@@ -319,21 +319,19 @@ class _IdeListRowState extends State<IdeListRow> {
     );
     // Paint the outline over the row so the keyboard focus stays visible
     // without changing its layout.
-    final outlineDecoration = outline == null
+    final focusBorder = outline == null
         ? null
-        : BoxDecoration(
-            borderRadius: radius,
-            border: ThemeSurfaceStyle.focusOutlineBorder(
-              context,
-              fallback: outline,
-              selected: selected && widget.paintSelection,
-            ),
+        : ThemeSurfaceStyle.focusOutlineBorder(
+            context,
+            fallback: outline,
+            selected: selected && widget.paintSelection,
           );
+    final outlineDecoration = focusBorder == null
+        ? null
+        : BoxDecoration(borderRadius: radius, border: focusBorder);
     final Widget rowSurface;
     if (style != null) {
       final paintSel = selected && widget.paintSelection;
-      final activeSel =
-          paintSel && (widget.focused || widget.keepSelectionActive);
       final opticalRow = OpticalHoverRim(
         borderRadius: radius,
         selected: paintSel,
@@ -343,17 +341,11 @@ class _IdeListRowState extends State<IdeListRow> {
         staticRimBottomColor: !paintSel && _hover ? style.hoverRimBottom : null,
         showLeftSelectionArc: paintSel,
         showLeftSelectionGlow: paintSel,
-        leftSelectionGlowAlphaScale: activeSel ? 1.0 : 0.72,
         showInnerTopHighlight: false,
         backgroundDuration: const Duration(milliseconds: 150),
         backgroundGradient: paintSel
             ? LinearGradient(
-                colors: [
-                  activeSel
-                      ? style.selectedFillStart
-                      : style.selectedFillStart.withValues(alpha: 0.075),
-                  style.selectedFillEnd,
-                ],
+                colors: [style.selectedFillStart, style.selectedFillEnd],
               )
             : _hover
             ? LinearGradient(colors: [style.hoverFillStart, style.hoverFillEnd])

@@ -114,6 +114,7 @@ class WelcomeFrame extends StatelessWidget {
                 ),
               ),
               borderRadius: BorderRadius.circular(IdeModal.cornerRadius),
+              enableHoverRim: true,
               fallbackDecoration: BoxDecoration(
                 color: IdeModal.surfaceOf(context),
                 borderRadius: BorderRadius.circular(IdeModal.cornerRadius),

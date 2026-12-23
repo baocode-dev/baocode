@@ -382,7 +382,6 @@ class _IdeGitPushDialogState extends State<IdeGitPushDialog> {
     return IdeListRow(
       height: 24,
       selected: selected,
-      enableHoverRim: false,
       tooltip: commit.message,
       onTap: () => setState(() => _selected = (push, commit)),
       builder: (context, _) => Row(
@@ -444,7 +443,6 @@ class _IdeGitPushDialogState extends State<IdeGitPushDialog> {
                   );
                   return IdeListRow(
                     height: 24,
-                    enableHoverRim: false,
                     tooltip: relative,
                     builder: (context, _) => Row(
                       children: [

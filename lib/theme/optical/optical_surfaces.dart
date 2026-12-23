@@ -557,35 +557,65 @@ class _GlowPainter extends CustomPainter {
       o.arrangement != arrangement;
 }
 
-class OpticalAmbientBackdrop extends StatelessWidget {
+class OpticalAmbientBackdrop extends SingleChildRenderObjectWidget {
   const OpticalAmbientBackdrop({
     super.key,
     this.arrangement = OpticalBackdropArrangement.sidebarChatPanel,
-    required this.child,
+    required Widget super.child,
   });
+
   final OpticalBackdropArrangement arrangement;
-  final Widget child;
+
   @override
-  Widget build(BuildContext context) {
-    final s = ThemeSurfaceStyle.current;
-    if (s == null) return child;
-    return Stack(
-      fit: StackFit.passthrough,
-      children: [
-        Positioned.fill(
-          child: IgnorePointer(
-            child: CustomPaint(
-              painter: _GlowPainter(
-                s,
-                _GlowKind.backdrop,
-                arrangement: arrangement,
-              ),
-            ),
-          ),
-        ),
-        child,
-      ],
-    );
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderOpticalAmbientBackdrop(ThemeSurfaceStyle.current, arrangement);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) =>
+      (renderObject as _RenderOpticalAmbientBackdrop).update(
+        ThemeSurfaceStyle.current,
+        arrangement,
+      );
+}
+
+class _RenderOpticalAmbientBackdrop extends RenderProxyBox {
+  _RenderOpticalAmbientBackdrop(this._style, this._arrangement)
+    : _painter = _style == null
+          ? null
+          : _GlowPainter(_style, _GlowKind.backdrop, arrangement: _arrangement);
+
+  ThemeSurfaceStyle? _style;
+  OpticalBackdropArrangement _arrangement;
+  _GlowPainter? _painter;
+
+  void update(
+    ThemeSurfaceStyle? style,
+    OpticalBackdropArrangement arrangement,
+  ) {
+    if (identical(_style, style) && _arrangement == arrangement) return;
+    _style = style;
+    _arrangement = arrangement;
+    _painter = style == null
+        ? null
+        : _GlowPainter(style, _GlowKind.backdrop, arrangement: arrangement);
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final p = _painter;
+    if (p != null && !size.isEmpty) {
+      final c = context.canvas;
+      if (offset != Offset.zero) {
+        c.save();
+        c.translate(offset.dx, offset.dy);
+        p.paint(c, size);
+        c.restore();
+      } else {
+        p.paint(c, size);
+      }
+    }
+    super.paint(context, offset);
   }
 }
 

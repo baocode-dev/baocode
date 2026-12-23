@@ -710,50 +710,63 @@ class _SuggestRow extends StatelessWidget {
     }
     final right =
         completion.labelDescription ?? (selected ? resolved.detail : null);
+    final focusBorder = focusOutline == null
+        ? null
+        : ThemeSurfaceStyle.focusOutlineBorder(
+            context,
+            fallback: focusOutline,
+            selected: selected,
+          );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
-          color: selected
-              ? colors['editorSuggestWidget.selectedBackground']
-              : null,
-          foregroundDecoration: focusOutline == null
-              ? null
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: focusBorder == null
+              ? const BoxDecoration()
               : BoxDecoration(
-                  border: ThemeSurfaceStyle.focusOutlineBorder(
-                    context,
-                    fallback: focusOutline,
-                    selected: selected,
-                  ),
+                  borderRadius: BorderRadius.circular(5),
+                  border: focusBorder,
                 ),
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Row(
-            children: [
-              Icon(icon.icon, size: 14, color: iconColor),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text.rich(
-                  TextSpan(children: spans),
-                  style: base,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (right != null && right.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    right.replaceAll('\n', ' '),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            selected: selected,
+            showLeftSelectionArc: selected,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
+              color: selected
+                  ? colors['editorSuggestWidget.selectedBackground']
+                  : null,
+            ),
+            child: Row(
+              children: [
+                Icon(icon.icon, size: 14, color: iconColor),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(children: spans),
+                    style: base,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    // `.details-label`.
-                    style: TextStyle(fontSize: 11.5, color: foreground),
                   ),
                 ),
+                if (right != null && right.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      right.replaceAll('\n', ' '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      // `.details-label`.
+                      style: TextStyle(fontSize: 11.5, color: foreground),
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -1045,50 +1058,59 @@ class IdeCodeActionMenuWidget extends StatelessWidget {
             : foreground;
         final icon = iconFor(action);
         final outline = focused ? colors.get('contrastActiveBorder') : null;
-        Widget row = Container(
-          height: 22,
-          color: focused ? colors['list.hoverBackground'] : null,
-          foregroundDecoration: outline == null
-              ? null
+        Widget row = DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: outline == null
+              ? const BoxDecoration()
               : BoxDecoration(border: Border.all(color: outline)),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 14,
-                color: disabled
-                    ? disabledForeground
-                    : icon != Codicons.lightBulb
-                    ? rowForeground
-                    : colors[action.isPreferred
-                          ? 'editorLightBulbAutoFix.foreground'
-                          : 'editorLightBulb.foreground'],
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  action.action.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: disabled ? disabledForeground : rowForeground,
-                  ),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: focused,
+            enabled: !disabled,
+            height: 22,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
+              color: focused ? colors['list.hoverBackground'] : null,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 14,
+                  color: disabled
+                      ? disabledForeground
+                      : icon != Codicons.lightBulb
+                      ? rowForeground
+                      : colors[action.isPreferred
+                            ? 'editorLightBulbAutoFix.foreground'
+                            : 'editorLightBulb.foreground'],
                 ),
-              ),
-              if (action.isPreferred && !disabled) ...[
                 const SizedBox(width: 6),
-                IdeHover(
-                  message: context.l10n.langPreferred,
-                  child: Icon(
-                    Codicons.starFull,
-                    size: 11,
-                    color: colors['editorLightBulbAutoFix.foreground'],
+                Flexible(
+                  child: Text(
+                    action.action.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: disabled ? disabledForeground : rowForeground,
+                    ),
                   ),
                 ),
+                if (action.isPreferred && !disabled) ...[
+                  const SizedBox(width: 6),
+                  IdeHover(
+                    message: context.l10n.langPreferred,
+                    child: Icon(
+                      Codicons.starFull,
+                      size: 11,
+                      color: colors['editorLightBulbAutoFix.foreground'],
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         );
         if (disabled) {

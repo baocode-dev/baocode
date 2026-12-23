@@ -10,6 +10,8 @@ import '../l10n/l10n.dart';
 import '../sidebar/sidebar.dart' show SidebarPull, SidebarStash, SidebarStashes;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/thread_status_mark.dart';
 import '../workspace/workspace.dart';
@@ -145,14 +147,29 @@ class StashRowBox extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
-        padding: padding ?? const EdgeInsets.fromLTRB(6, 5, 8, 5),
-        decoration: BoxDecoration(
-          color: hovered && onTap != null ? AppColors.hover : null,
+      child: DecoratedBox(
+        decoration: ThemeSurfaceStyle.current == null
+            ? const BoxDecoration()
+            : BoxDecoration(
+                borderRadius: BorderRadius.circular(6),
+                border: ThemeSurfaceStyle.subtleOutlineBorder(
+                  context,
+                  fallback: AppColors.border,
+                ),
+              ),
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: hovered && onTap != null,
+          enabled: onTap != null,
+          padding: padding ?? const EdgeInsets.fromLTRB(6, 5, 8, 5),
           borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: AppColors.border),
+          fallbackDecoration: BoxDecoration(
+            color: hovered && onTap != null ? AppColors.hover : null,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: child,
         ),
-        child: child,
       ),
     ),
   );

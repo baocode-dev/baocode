@@ -2134,7 +2134,14 @@ class _SidebarState extends State<Sidebar>
         colors.get('list.focusAndSelectionOutline') ??
         colors.get('contrastActiveBorder') ??
         colors.get('list.focusOutline');
-    if (foreground && outline == null) return const SizedBox.shrink();
+    final focusBorder = foreground && outline != null
+        ? ThemeSurfaceStyle.focusOutlineBorder(
+            context,
+            fallback: outline,
+            selected: true,
+          )
+        : null;
+    if (foreground && focusBorder == null) return const SizedBox.shrink();
     return Flow(
       delegate: _SelectionSlideDelegate(
         offsetOf: _selectionSlideScreenY,
@@ -2149,14 +2156,7 @@ class _SidebarState extends State<Sidebar>
             height: _rowHeight,
             margin: const EdgeInsets.symmetric(horizontal: IdeListColors.inset),
             decoration: foreground
-                ? BoxDecoration(
-                    borderRadius: radius,
-                    border: ThemeSurfaceStyle.focusOutlineBorder(
-                      context,
-                      fallback: outline!,
-                      selected: true,
-                    ),
-                  )
+                ? BoxDecoration(borderRadius: radius, border: focusBorder)
                 : BoxDecoration(
                     borderRadius: radius,
                     color: IdeListColors.activeSelection,
@@ -4241,22 +4241,54 @@ class _PinZone extends StatelessWidget {
   final bool active;
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: height,
-    margin: const EdgeInsets.only(top: 2),
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      color: active ? AppColors.hover : Colors.transparent,
-      border: Border.all(
-        color: active ? themeColors['focusBorder'] : AppColors.partBorder,
+  Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(5);
+    if (style != null) {
+      return OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: active,
+        selected: active,
+        enableHoverRim: false,
+        height: height,
+        margin: const EdgeInsets.only(top: 2),
+        alignment: Alignment.center,
+        borderRadius: radius,
+        child: Container(
+          alignment: Alignment.center,
+          decoration: active
+              ? null
+              : BoxDecoration(
+                  border: ThemeSurfaceStyle.subtleOutlineBorder(
+                    context,
+                    fallback: AppColors.partBorder,
+                  ),
+                  borderRadius: radius,
+                ),
+          child: Text(
+            context.l10n.sidebarDropToPin,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+          ),
+        ),
+      );
+    }
+    return Container(
+      height: height,
+      margin: const EdgeInsets.only(top: 2),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: active ? AppColors.hover : Colors.transparent,
+        border: Border.all(
+          color: active ? themeColors['focusBorder'] : AppColors.partBorder,
+        ),
+        borderRadius: radius,
       ),
-      borderRadius: BorderRadius.circular(5),
-    ),
-    child: Text(
-      context.l10n.sidebarDropToPin,
-      style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
-    ),
-  );
+      child: Text(
+        context.l10n.sidebarDropToPin,
+        style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+      ),
+    );
+  }
 }
 
 /// Something in the list a drag finds by [slot]: where it is built is

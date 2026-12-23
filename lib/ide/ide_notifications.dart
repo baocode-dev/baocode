@@ -467,6 +467,7 @@ class _Toast extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         showTopHighlight: false,
         showTopAura: false,
+        enableHoverRim: true,
         shadows: ThemeSurfaceStyle.current?.elev2Shadows,
         fallbackDecoration: BoxDecoration(
           color: IdeNotificationColors.background,
@@ -564,6 +565,7 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
               ),
               borderRadius: BorderRadius.circular(10),
               showTopAura: false,
+              enableHoverRim: true,
               shadows: ThemeSurfaceStyle.current?.menuShadows,
               fallbackDecoration: BoxDecoration(
                 color: IdeNotificationColors.background,

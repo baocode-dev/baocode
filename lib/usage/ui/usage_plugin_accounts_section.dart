@@ -593,7 +593,6 @@ class _AccountSummaryLine extends StatelessWidget {
             tier: OpticalControlTier.row,
             hovered: hovered,
             selected: isActive,
-            enableHoverRim: false,
             showSelectedOutline: false,
             padding: rowPadding,
             borderRadius: radius,

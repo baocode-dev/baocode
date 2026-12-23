@@ -443,11 +443,15 @@ class UsageIconButton extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onPressed,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.ghost,
+          hovered: hovered && onPressed != null,
+          enabled: onPressed != null,
           width: 26,
           height: 26,
           alignment: Alignment.center,
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(13),
+          fallbackDecoration: BoxDecoration(
             color: hovered && onPressed != null
                 ? AppColors.hover
                 : Colors.transparent,

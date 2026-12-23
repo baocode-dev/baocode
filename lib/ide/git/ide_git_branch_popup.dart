@@ -596,10 +596,13 @@ class _IdeGitBranchPopupState extends State<IdeGitBranchPopup> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _choose(items, index),
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: active,
           margin: const EdgeInsets.symmetric(horizontal: 4),
           padding: const EdgeInsets.symmetric(horizontal: 6),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          fallbackDecoration: BoxDecoration(
             color: active ? IdeMenuColors.selectionBackground : null,
             borderRadius: BorderRadius.circular(6),
           ),

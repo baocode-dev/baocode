@@ -3334,14 +3334,21 @@ class IdeGitGraph extends StatelessWidget {
           // What is behind the circles: the row's list color over the side
           // bar (media/scm.css).
           final colors = themeColors;
+          final style = ThemeSurfaceStyle.current;
           final background = Color.alphaBlend(
-            selected
-                ? colors[controller.focusNode.hasFocus
-                      ? 'list.activeSelectionBackground'
-                      : 'list.inactiveSelectionBackground']
-                : hovered
-                ? colors['list.hoverBackground']
-                : Colors.transparent,
+            style != null
+                ? (selected
+                      ? style.selectedFillStart
+                      : hovered
+                      ? style.hoverFillStart
+                      : Colors.transparent)
+                : (selected
+                      ? colors[controller.focusNode.hasFocus
+                            ? 'list.activeSelectionBackground'
+                            : 'list.inactiveSelectionBackground']
+                      : hovered
+                      ? colors['list.hoverBackground']
+                      : Colors.transparent),
             this.background ??
                 IslandSurface.colorOf(context) ??
                 AppColors.background,

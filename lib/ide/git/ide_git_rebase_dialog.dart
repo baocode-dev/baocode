@@ -516,7 +516,6 @@ class _IdeGitRebaseDialogState extends State<IdeGitRebaseDialog> {
       height: IdeGitRebaseDialog.rowHeight,
       selected: _selection.contains(entry),
       focused: _listFocus.hasFocus,
-      enableHoverRim: false,
       onTap: () {
         _listFocus.requestFocus();
         final keys = HardwareKeyboard.instance;

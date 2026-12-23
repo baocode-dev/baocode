@@ -3069,10 +3069,13 @@ class StashBanner extends StatelessWidget {
   final List<(String, VoidCallback)> actions;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => OpticalHoverRim.card(
+    borderRadius: BorderRadius.circular(10),
+    frosted: true,
+    showInnerTopHighlight: true,
     margin: const EdgeInsets.only(top: 8),
     padding: const EdgeInsets.fromLTRB(14, 9, 12, 9),
-    decoration: BoxDecoration(
+    fallbackDecoration: BoxDecoration(
       color: SettingsColors.card,
       borderRadius: BorderRadius.circular(10),
     ),

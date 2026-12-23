@@ -7,6 +7,7 @@ import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'model_dialogs.dart';
@@ -229,9 +230,11 @@ class _ClaudeSettingsGuardDialogState
     BuildContext context,
     String text, {
     bool mono = false,
-  }) => Container(
+  }) => OpticalHoverRim.card(
+    borderRadius: BorderRadius.circular(6),
+    frosted: true,
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    decoration: BoxDecoration(
+    fallbackDecoration: BoxDecoration(
       color: SettingsColors.card,
       borderRadius: BorderRadius.circular(6),
       border: ThemeSurfaceStyle.subtleOutlineBorder(
@@ -253,8 +256,12 @@ class _ClaudeSettingsGuardDialogState
     BuildContext context,
     AppLocalizations l10n,
     List<ClaudeSettingsOverride> overrides,
-  ) => Container(
-    decoration: BoxDecoration(
+  ) => OpticalHoverRim.card(
+    borderRadius: BorderRadius.circular(8),
+    frosted: true,
+    showInnerTopHighlight: true,
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    fallbackDecoration: BoxDecoration(
       color: SettingsColors.card,
       borderRadius: BorderRadius.circular(8),
       border: ThemeSurfaceStyle.subtleOutlineBorder(
@@ -262,14 +269,19 @@ class _ClaudeSettingsGuardDialogState
         fallback: SettingsColors.stroke,
       ),
     ),
-    padding: const EdgeInsets.symmetric(vertical: 4),
     child: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final (i, item) in overrides.indexed) ...[
           if (i > 0)
-            Divider(height: 1, thickness: 1, color: SettingsColors.divider),
+            Divider(
+              height: 1,
+              thickness: 1,
+              color:
+                  ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
+                  SettingsColors.divider,
+            ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             child: Row(

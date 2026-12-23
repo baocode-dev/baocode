@@ -255,14 +255,20 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
   }) {
     final s = ThemeSurfaceStyle.current;
     if (s == null) {
+      final clipped = clipBehavior != Clip.none
+          ? ClipRRect(
+              borderRadius: borderRadius,
+              clipBehavior: clipBehavior,
+              child: child,
+            )
+          : child;
       return _fallback(
-        child,
+        clipped,
         key: key,
         w: width,
         pad: padding,
         mar: margin,
         dec: fallbackDecoration,
-        clip: clipBehavior,
       );
     }
     final hc = themeColors.highContrast;

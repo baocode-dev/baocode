@@ -15,10 +15,13 @@ import 'package:baocode/chat/composer/composer.dart' show ChatComposer;
 import 'package:baocode/chat/composer/composer_embeds.dart' show ComposerImages;
 import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:baocode/chat/panels/activity_strip.dart';
+import 'package:baocode/chat/panels/goal_panel.dart';
 import 'package:baocode/chat/panels/interaction_panel.dart';
 import 'package:baocode/chat/panels/panel_card.dart';
 import 'package:baocode/chat/panels/queue_panel.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
+import 'package:baocode/chat/panels/todo_panel.dart';
+import 'package:baocode/chat/todo_board.dart';
 import 'package:baocode/chat/side_panel/side_panel_controller.dart'
     show ChatLayout;
 import 'package:baocode/chat/widgets/activity_row.dart';
@@ -76,6 +79,7 @@ import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/theme/theme_surface_style.dart';
 import 'package:baocode/theme/window_blur.dart';
 import 'package:baocode/theme/workbench_theme.dart';
+import 'package:baocode/usage/ui/usage_charts.dart';
 import 'package:baocode/usage/ui/usage_filters.dart';
 import 'package:baocode/workbench.dart' show Workbench;
 import 'package:baocode/workspace/islands.dart';
@@ -253,11 +257,37 @@ void main() {
     );
     await pumpRow(focused: true, selected: true);
     expect(
-      outlineFor(
-        Border.all(color: style.listFocusSelectedOutlineColor, width: 0.5),
+      find.descendant(
+        of: find.byType(IdeListRow),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is DecoratedBox &&
+              widget.position == DecorationPosition.foreground &&
+              widget.decoration is BoxDecoration &&
+              (widget.decoration as BoxDecoration).border != null,
+        ),
       ),
-      findsOneWidget,
+      findsNothing,
     );
+    final focusedRim = tester.widget<OpticalHoverRim>(
+      find.descendant(
+        of: find.byType(IdeListRow),
+        matching: find.byType(OpticalHoverRim),
+      ),
+    );
+    await pumpRow(focused: false, selected: true);
+    final unfocusedRim = tester.widget<OpticalHoverRim>(
+      find.descendant(
+        of: find.byType(IdeListRow),
+        matching: find.byType(OpticalHoverRim),
+      ),
+    );
+    expect(unfocusedRim.backgroundGradient, focusedRim.backgroundGradient);
+    expect(
+      unfocusedRim.leftSelectionGlowAlphaScale,
+      focusedRim.leftSelectionGlowAlphaScale,
+    );
+    expect(focusedRim.leftSelectionGlowAlphaScale, 1.0);
     await pumpRow(focused: false);
     expect(
       find.descendant(
@@ -2549,8 +2579,8 @@ void main() {
       );
       expect(pickerControl.tier, OpticalControlTier.menuTrigger);
 
-      // Collapsed single-row ActivityStrip keeps restrained outer-capsule rim,
-      // while QueuePanel outer card disables hover rim.
+      // Collapsed single-row ActivityStrip and QueuePanel dock card enable
+      // optical hover rims in Obsidian Indigo.
       final stripRim = tester.widget<OpticalHoverRim>(
         find
             .descendant(
@@ -2568,7 +2598,7 @@ void main() {
             )
             .first,
       );
-      expect(queueRim.enabled, isFalse);
+      expect(queueRim.enabled, isTrue);
 
       // Flat IdeEditorTab places flatGap Padding outside OpticalHoverRim.
       final tabRimFinder = find.descendant(
@@ -4878,12 +4908,19 @@ void main() {
         SpecularScale.surface,
       ]);
       expect(style.selectedArcStrokeWidth, 1.2);
-      expect(style.listFocusSelectedOutlineColor, const Color(0x6BA7B2FF));
       expect(style.listFocusOutlineColor, const Color(0x78A7B2FF));
       expect(style.subtleStrokeColor, const Color(0x1EFFFFFF));
+      expect(style.hoverFillStart, const Color(0x16808FFF));
+      expect(style.hoverFillEnd, const Color(0x09D8E0FF));
+      expect(style.hoverRimTop, const Color(0x24A7B2FF));
+      expect(style.hoverRimBottom, const Color(0x0F808FFF));
+      expect(style.menuSelectedFillStart, const Color(0x1C808FFF));
+      expect(style.menuSelectedFillEnd, const Color(0x07FFFFFF));
+      expect(style.menuSelectedRimTop, const Color(0x2DA7B2FF));
+      expect(style.menuSelectedRimBottom, const Color(0x12808FFF));
 
-      late Border focusSelected;
-      late Border focusUnselected;
+      Border? focusSelected;
+      Border? focusUnselected;
       late Border subtleBorder;
       const fallbackColor = Color(0xFF123456);
 
@@ -4959,10 +4996,7 @@ void main() {
       await tester.pumpWidget(buildSuite());
       await tester.pumpAndSettle();
 
-      expect(
-        focusSelected,
-        Border.all(color: style.listFocusSelectedOutlineColor, width: 0.5),
-      );
+      expect(focusSelected, isNull);
       expect(
         focusUnselected,
         Border.all(color: style.listFocusOutlineColor, width: 0.5),
@@ -5101,6 +5135,7 @@ void main() {
         ),
       );
       expect(settingsRim.showInnerTopHighlight, isTrue);
+      expect(settingsRim.enabled, isTrue);
       expect((settingsRim.backgroundGradient! as LinearGradient).colors, [
         style.cardFrostedTop,
         style.cardFrostedBottom,
@@ -5742,6 +5777,145 @@ void main() {
       expect(tester.binding.hasScheduledFrame, isFalse);
       final pressRo = pressKey.currentContext!.findRenderObject()!;
       expect(pressRo.paintBounds.isFinite, isTrue);
+    },
+  );
+
+  testWidgets(
+    'OpticalAmbientBackdrop and OpticalRunningBorder preserve child state '
+    'across optical and non-optical theme switches',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+      var backdropInits = 0, backdropDisposes = 0;
+      var runnerInits = 0, runnerDisposes = 0;
+
+      Widget buildTree() => MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: OpticalAmbientBackdrop(
+            child: Column(
+              children: [
+                _LifecycleProbe(
+                  onInit: () => backdropInits++,
+                  onDispose: () => backdropDisposes++,
+                ),
+                OpticalRunningBorder(
+                  running: true,
+                  focused: true,
+                  borderRadius: BorderRadius.circular(12),
+                  child: _LifecycleProbe(
+                    onInit: () => runnerInits++,
+                    onDispose: () => runnerDisposes++,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildTree());
+      await tester.pump();
+      expect(backdropInits, 1);
+      expect(backdropDisposes, 0);
+      expect(runnerInits, 1);
+      expect(runnerDisposes, 0);
+
+      // Switch to non-optical Dark theme: child subtrees stay mounted and
+      // OpticalRunningBorder releases dynamic boundaries.
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pumpWidget(buildTree());
+      await tester.pump();
+      expect(ThemeSurfaceStyle.current, isNull);
+      expect(backdropInits, 1);
+      expect(backdropDisposes, 0);
+      expect(runnerInits, 1);
+      expect(runnerDisposes, 0);
+      expect(
+        _countActiveRepaintBoundaries(
+          tester.renderObject(find.byType(OpticalRunningBorder)),
+        ),
+        0,
+      );
+
+      // Switch back to Obsidian Indigo: still zero unmount/remount.
+      await tester.runAsync(
+        () =>
+            themes.setColorTheme(ThemeSettingDefaults.colorThemeObsidianIndigo),
+      );
+      await tester.pumpWidget(buildTree());
+      await tester.pump();
+      expect(ThemeSurfaceStyle.current, isNotNull);
+      expect(backdropInits, 1);
+      expect(backdropDisposes, 0);
+      expect(runnerInits, 1);
+      expect(runnerDisposes, 0);
+    },
+  );
+
+  testWidgets(
+    'Modals, usage stat tiles, dock cards enable hover rims while small '
+    'popup menu surfaces keep hover rims off by default',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.current!;
+      final board = TodoBoard(const [
+        (content: 'Check optical rims', status: 'in_progress'),
+      ], TodoBoardPhase.working);
+      const goal = KernelGoal('Keep tests green');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const IdeModalSurface(
+                    child: SizedBox(width: 360, height: 60),
+                  ),
+                  const UsageStatTile(label: 'Tokens', value: '12.4k'),
+                  TodoDock(board: board),
+                  GoalPanel(
+                    goal: goal,
+                    activity: GoalActivity.working,
+                    onDismiss: () {},
+                  ),
+                  OpticalDialogSurface(
+                    key: const ValueKey('default-dialog-surface'),
+                    style: style,
+                    child: const SizedBox(width: 160, height: 48),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      bool firstRimEnabled(Finder container) => tester
+          .widget<OpticalHoverRim>(
+            find
+                .descendant(
+                  of: container,
+                  matching: find.byType(OpticalHoverRim),
+                )
+                .first,
+          )
+          .enabled;
+
+      expect(firstRimEnabled(find.byType(IdeModalSurface)), isTrue);
+      expect(firstRimEnabled(find.byType(UsageStatTile)), isTrue);
+      expect(firstRimEnabled(find.byType(TodoDock)), isTrue);
+      expect(firstRimEnabled(find.byType(GoalPanel)), isTrue);
+      expect(
+        firstRimEnabled(find.byKey(const ValueKey('default-dialog-surface'))),
+        isFalse,
+      );
     },
   );
 }

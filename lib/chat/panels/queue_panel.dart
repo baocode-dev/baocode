@@ -109,7 +109,7 @@ class _QueuePanelState extends State<QueuePanel> {
     return OpticalHoverRim.card(
       borderRadius: borderRadius,
       margin: const EdgeInsets.symmetric(horizontal: 10),
-      enabled: false,
+      enabled: true,
       fallbackDecoration: BoxDecoration(
         color: AppColors.bubbleFill,
         borderRadius: borderRadius,

@@ -374,6 +374,7 @@ class SettingsCard extends StatelessWidget {
     borderRadius: BorderRadius.circular(12),
     frosted: true,
     showInnerTopHighlight: true,
+    enabled: true,
     fallbackDecoration: BoxDecoration(
       color: background,
       borderRadius: BorderRadius.circular(12),

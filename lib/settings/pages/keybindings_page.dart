@@ -1016,7 +1016,6 @@ class _KeybindingsSettingsPageState extends State<KeybindingsSettingsPage> {
       height: KeybindingsSettingsPage.rowHeight,
       selected: selected,
       focused: focused,
-      enableHoverRim: false,
       onTap: () {
         _select(index, reveal: false);
         _listFocus.requestFocus();

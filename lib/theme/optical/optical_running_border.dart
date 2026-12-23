@@ -132,17 +132,13 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
   Widget build(BuildContext context) {
     final s = ThemeSurfaceStyle.current;
     _sync();
-    if (s == null) {
-      _clearPainter();
-      return widget.child;
-    }
-    final active = widget.running || widget.focused;
-    final animated = widget.running && !_still;
-    final dpr = _contextDpr(context);
+    final active = s != null && (widget.running || widget.focused);
+    final animated = s != null && widget.running && !_still;
     _RunningBorderPainter? p;
     if (!active) {
       _clearPainter();
     } else {
+      final dpr = _contextDpr(context);
       p = _painter;
       if (p == null ||
           !identical(p.style, s) ||

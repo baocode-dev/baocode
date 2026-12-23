@@ -1701,9 +1701,14 @@ class _SidebarHostRowState extends State<_SidebarHostRow> {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _handleTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            selected: selected,
+            showLeftSelectionArc: selected,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(6),
+            fallbackDecoration: BoxDecoration(
               color: selected
                   ? IdeListColors.activeSelection
                   : hovered
@@ -1799,9 +1804,14 @@ class _DirectConnectRow extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            selected: selected,
+            showLeftSelectionArc: selected,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(6),
+            fallbackDecoration: BoxDecoration(
               color: selected
                   ? IdeListColors.activeSelection
                   : hovered
@@ -1857,9 +1867,12 @@ class _OpenConfigLink extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: hovered,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(6),
+        fallbackDecoration: BoxDecoration(
           color: hovered ? IdeListColors.hover : null,
           borderRadius: BorderRadius.circular(6),
         ),
@@ -2064,9 +2077,12 @@ class _GhostTextAction extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.ghost,
+        hovered: hovered,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(5),
+        fallbackDecoration: BoxDecoration(
           color: hovered ? SettingsColors.hover : null,
           borderRadius: BorderRadius.circular(5),
         ),

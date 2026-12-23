@@ -48,10 +48,10 @@ class SpecularMetrics {
         surfaceGlowAlpha: selected ? 0.055 : 0.048,
       ),
       SpecularScale.surface => SpecularMetrics(
-        radius: (s * 0.48).clamp(165.0, 215.0),
+        radius: (s * 0.54).clamp(185.0, 240.0),
         strokeWidth: 1.0,
-        peakAlpha: 0.34,
-        midAlpha: 0.19,
+        peakAlpha: 0.48,
+        midAlpha: 0.27,
         restRimAlpha: 0.0,
         surfaceGlowAlpha: 0.0,
       ),
@@ -89,7 +89,6 @@ class ThemeSurfaceStyle {
         )
       : rimStrokeWidth;
 
-  final listFocusSelectedOutlineColor = const Color(0x6BA7B2FF);
   final listFocusOutlineColor = const Color(0x78A7B2FF);
   final subtleStrokeColor = const Color(0x1EFFFFFF);
   final segmentedTrackTop = const Color(0x52080A10);
@@ -100,10 +99,12 @@ class ThemeSurfaceStyle {
   final compactPillHoverRimBottom = const Color(0x05808FFF);
   final compactPillSpecularPeakColor = const Color(0xFFC8D0FF);
 
-  /// Focus outline border for list/completion rows: switches to a refined
-  /// hairline on optical non-high-contrast themes while preserving [fallback]
-  /// elsewhere.
-  static Border focusOutlineBorder(
+  /// Focus outline border for list/completion rows: returns `null` for
+  /// selected rows on optical non-high-contrast themes (so they keep the
+  /// unified gradient hairline without an extra solid ring), switches to a
+  /// refined hairline for unfocused-selection keyboard focus, and preserves
+  /// [fallback] elsewhere.
+  static Border? focusOutlineBorder(
     BuildContext context, {
     required Color fallback,
     required bool selected,
@@ -112,11 +113,10 @@ class ThemeSurfaceStyle {
     if (s == null || themeColors.highContrast) {
       return Border.all(color: fallback);
     }
+    if (selected) return null;
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
     return Border.all(
-      color: selected
-          ? s.listFocusSelectedOutlineColor
-          : s.listFocusOutlineColor,
+      color: s.listFocusOutlineColor,
       width: s.rimStrokeWidthFor(dpr),
     );
   }
@@ -207,10 +207,10 @@ class ThemeSurfaceStyle {
   final tabHoverRimBottom = const Color(0x0DFFFFFF);
   final rowHoverTop = const Color(0x0CE0E6FF);
   final rowHoverBottom = const Color(0x06C8D2FF);
-  final hoverFillStart = const Color(0x0B808FFF);
-  final hoverFillEnd = const Color(0x03D8E0FF);
-  final hoverRimTop = const Color(0x14A7B2FF);
-  final hoverRimBottom = const Color(0x07808FFF);
+  final hoverFillStart = const Color(0x16808FFF);
+  final hoverFillEnd = const Color(0x09D8E0FF);
+  final hoverRimTop = const Color(0x24A7B2FF);
+  final hoverRimBottom = const Color(0x0F808FFF);
   final selectedArcColors = const [
     Color(0xF5F4F7FF),
     Color(0xC7B0BCFF),
@@ -223,10 +223,10 @@ class ThemeSurfaceStyle {
   final selectedFillEnd = const Color(0x08FFFFFF);
   final selectedOutlineTop = const Color(0x2BA7B2FF);
   final selectedOutlineBottom = const Color(0x12808FFF);
-  final menuSelectedFillStart = const Color(0x14808FFF);
-  final menuSelectedFillEnd = const Color(0x04FFFFFF);
-  final menuSelectedRimTop = const Color(0x24A7B2FF);
-  final menuSelectedRimBottom = const Color(0x0D808FFF);
+  final menuSelectedFillStart = const Color(0x1C808FFF);
+  final menuSelectedFillEnd = const Color(0x07FFFFFF);
+  final menuSelectedRimTop = const Color(0x2DA7B2FF);
+  final menuSelectedRimBottom = const Color(0x12808FFF);
   final sendButtonTop = const Color(0xFF6E7AE2);
   final sendButtonBottom = const Color(0xFF5E6AD2);
   final sendButtonInnerHighlight = const Color(0x38FFFFFF);

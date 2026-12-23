@@ -587,7 +587,7 @@ class _StashPanelViewState extends State<StashPanelView> {
         onKeyEvent: _key,
         child: ColoredBox(
           color: AppColors.sidebarSurface,
-          child: style != null ? OpticalAmbientBackdrop(child: layout) : layout,
+          child: OpticalAmbientBackdrop(child: layout),
         ),
       ),
     );
@@ -1813,11 +1813,15 @@ class _AllStashesState extends State<_AllStashes> {
                           _filter(box.localToGlobal(Offset.zero) & box.size),
                         );
                       },
-                      child: Container(
+                      child: OpticalControlSurface(
+                        tier: OpticalControlTier.ghost,
+                        hovered: hovered,
+                        selected: filtered,
                         width: 20,
                         height: 20,
                         alignment: Alignment.center,
-                        decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(4),
+                        fallbackDecoration: BoxDecoration(
                           color: filtered || hovered
                               ? AppColors.hover
                               : Colors.transparent,
@@ -1873,10 +1877,14 @@ class _AllStashesState extends State<_AllStashes> {
           builder: (context, hovered) => GestureDetector(
             key: const ValueKey('stash-sidebar-grouping'),
             onTap: menu.open,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.menuTrigger,
+              hovered: hovered || menu.isOpen,
+              selected: menu.isOpen,
               height: 20,
               padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(4),
+              fallbackDecoration: BoxDecoration(
                 color: hovered || menu.isOpen
                     ? AppColors.hover
                     : Colors.transparent,
@@ -1988,7 +1996,9 @@ class _AllStashesState extends State<_AllStashes> {
             _collapsedGroups.add(group.id);
           }
         }),
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: hovered,
           height: _groupHeaderHeight,
           margin: EdgeInsets.only(
             top: first ? 0 : _groupHeaderTopMargin,
@@ -1996,7 +2006,8 @@ class _AllStashesState extends State<_AllStashes> {
             right: 4,
           ),
           padding: const EdgeInsets.only(left: 6, right: 8),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(5),
+          fallbackDecoration: BoxDecoration(
             color: hovered ? AppColors.hover : Colors.transparent,
             borderRadius: BorderRadius.circular(5),
           ),
@@ -2185,28 +2196,38 @@ class _DragFeedback extends StatelessWidget {
   final String label;
 
   @override
-  Widget build(BuildContext context) => Transform.translate(
-    offset: const Offset(12, 4),
-    child: Container(
-      constraints: const BoxConstraints(maxWidth: 220),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: themeColors['list.activeSelectionBackground'],
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.partBorder),
-      ),
-      child: Text(
-        label,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          color: themeColors['list.activeSelectionForeground'],
-          fontSize: 12,
-          decoration: TextDecoration.none,
+  Widget build(BuildContext context) {
+    final isOptical = ThemeSurfaceStyle.current != null;
+    return Transform.translate(
+      offset: const Offset(12, 4),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 220),
+        child: OpticalHoverRim.card(
+          borderRadius: BorderRadius.circular(12),
+          frosted: true,
+          showInnerTopHighlight: true,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          fallbackDecoration: BoxDecoration(
+            color: themeColors['list.activeSelectionBackground'],
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppColors.partBorder),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: isOptical
+                  ? AppColors.textPrimary
+                  : themeColors['list.activeSelectionForeground'],
+              fontSize: 12,
+              decoration: TextDecoration.none,
+            ),
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// A button of the panel's bars: with a [label], a capsule (an icon
