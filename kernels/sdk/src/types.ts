@@ -1178,8 +1178,15 @@ export interface KernelHostContext {
     note: Record<string, unknown>,
     op?: "note" | "append",
   ): void;
-  readStoreChain(instanceId: string): Promise<{
+  readStoreChain(
+    instanceId: string,
+    options?: {
+      knownLeaf?: string | null;
+      knownLength?: number;
+    },
+  ): Promise<{
     chain: Record<string, unknown>[];
+    unchanged?: boolean;
     file?: string | null;
     sessionId?: string | null;
     leaf?: string | null;
