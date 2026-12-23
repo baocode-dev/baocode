@@ -168,6 +168,30 @@ test("offline quota leaves CLI ready and account errors never expose raw RPC dat
   expect(JSON.stringify(failed)).not.toContain("secret-data");
 });
 
+test("account/read failure falls back to local auth.json and still fetches quota", async () => {
+  const f = fixture("failed");
+  const codexHome = join(f.host.pluginDataDir, ".codex");
+  mkdirSync(codexHome, { recursive: true });
+  const header = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    email: "fallback-user@example.org",
+    "https://api.openai.com/auth": { chatgpt_plan_type: "plus" },
+  })).toString("base64url");
+  writeFileSync(join(codexHome, "auth.json"), JSON.stringify({
+    tokens: { id_token: `${header}.${payload}.sig`, access_token: "at", refresh_token: "rt" },
+  }));
+
+  const [panel, quota] = await Promise.all([
+    codexStatusHooks.getStatus(f.host),
+    codexStatusHooks.getQuota(f.host),
+  ]);
+  expect(panel.setupStage).toBe("ready");
+  expect(panel.account).toBe("f***@example.org");
+  expect(quota.groups.map((g) => g.name)).toEqual(["Codex", "Extra"]);
+  expect(f.requests().filter((r) => r.method.startsWith("account/")).map((r) => r.method))
+    .toEqual(["account/read", "account/rateLimits/read"]);
+});
+
 test("local browser and remote device sign-in match completion IDs and refresh the host", async () => {
   for (const remote of [false, true]) {
     const f = fixture("out");

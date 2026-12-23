@@ -19,9 +19,15 @@ import {
   INSTALL_COMMAND,
   managedBinaryPath,
   openCodex,
+  parseCodexAuthFile,
   redactDiagnostics,
   resolveCodexBinary,
+  resolveEffectiveCodexHome,
 } from "./connection.ts";
+
+const ACCOUNT_READ_TIMEOUT_MS = 8_000;
+const RATE_LIMITS_TIMEOUT_MS = 8_000;
+const INSPECT_TIMEOUT_MS = 20_000;
 
 function t(en: string, zh: string, vi: string): LocalizedText {
   return { en, zh, vi };
@@ -259,6 +265,26 @@ function quotaCard(quota: PluginQuotaSnapshot, result?: Record<string, unknown>)
   return card;
 }
 
+function fallbackAccountReadFromLocalAuth(
+  ctx: KernelHostContext,
+): Record<string, unknown> | null {
+  const codexHome = resolveEffectiveCodexHome(ctx);
+  if (!codexHome) return null;
+  const parsed = parseCodexAuthFile(join(codexHome, "auth.json"));
+  if (!parsed?.authType) return null;
+  if (parsed.authType === "apiKey") {
+    return { requiresOpenaiAuth: true, account: { type: "apiKey" } };
+  }
+  return {
+    requiresOpenaiAuth: true,
+    account: {
+      type: "chatgpt",
+      ...(parsed.email ? { email: parsed.email } : {}),
+      ...(parsed.plan ? { planType: parsed.plan } : {}),
+    },
+  };
+}
+
 async function inspect(ctx: KernelHostContext, signal: AbortSignal): Promise<Status> {
   const panel = await cliPanel(ctx);
   const quota: PluginQuotaSnapshot = { groups: [], updatedAt: Date.now() };
@@ -267,12 +293,32 @@ async function inspect(ctx: KernelHostContext, signal: AbortSignal): Promise<Sta
     signal.throwIfAborted();
     const client = await openCodex(ctx, signal);
     try {
-      const result = await client.request("account/read", { refreshToken: false }, 4000);
+      let result: Record<string, unknown>;
+      try {
+        result = await client.request(
+          "account/read",
+          { refreshToken: false },
+          ACCOUNT_READ_TIMEOUT_MS,
+        );
+      } catch (readErr) {
+        // Newer codex-cli (0.167+) runs online workspace routing discovery
+        // inside `account/read` even with `refreshToken: false`. When it times
+        // out or fails transiently while local auth.json already holds a valid
+        // session, fall back to local metadata so status & quota stay usable.
+        const fallback = fallbackAccountReadFromLocalAuth(ctx);
+        if (!fallback || signal.aborted) throw readErr;
+        ctx.log?.("warn", "Codex account/read failed; falling back to local auth.json", {
+          error: redactDiagnostics(readErr instanceof Error ? readErr.message : String(readErr)),
+        });
+        result = fallback;
+      }
       const subscription = addAccountCard(panel, result);
       quota.account = panel.account;
       if (!subscription) return { panel, quota };
       // Usage can fail independently of local authentication.
-      const limits = await client.request("account/rateLimits/read", undefined, 6500).catch(() => undefined);
+      const limits = await client
+        .request("account/rateLimits/read", undefined, RATE_LIMITS_TIMEOUT_MS)
+        .catch(() => undefined);
       if (limits) {
         quota.groups = quotaGroups(limits);
         quota.updatedAt = Date.now();
@@ -298,7 +344,7 @@ function readStatus(ctx: KernelHostContext): Promise<Status> {
   const pending = inspections.get(ctx);
   if (pending && pending.config === ctx.config && pending.env === ctx.env) return pending.task;
   const { config, env } = ctx;
-  const task: Promise<Status> = inspect(ctx, AbortSignal.timeout(12_000)).then((status) => {
+  const task: Promise<Status> = inspect(ctx, AbortSignal.timeout(INSPECT_TIMEOUT_MS)).then((status) => {
     // Logging out or switching the CLI while an old usage RPC was pending
     // must not republish the previous account's quota.
     if (inspections.get(ctx)?.task !== task || config !== ctx.config || env !== ctx.env) {
@@ -490,7 +536,10 @@ async function action(ctx: KernelHostContext, id: string, signal: AbortSignal): 
       return { ok: true, refreshModels: true, refreshStatus: true };
     case "refresh":
     case "refreshQuota": {
-      const { panel, quota, quotaError } = await inspect(ctx, AbortSignal.any([signal, AbortSignal.timeout(12_000)]));
+      const { panel, quota, quotaError } = await inspect(
+        ctx,
+        AbortSignal.any([signal, AbortSignal.timeout(INSPECT_TIMEOUT_MS)]),
+      );
       signal.throwIfAborted();
       ctx.reportStatusUpdated(panel);
       ctx.reportQuotaUpdated(quota);

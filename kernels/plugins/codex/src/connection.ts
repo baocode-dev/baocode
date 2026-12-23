@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   findExecutable,
@@ -167,7 +169,92 @@ export async function initializeCodex(client: CodexClient, ctx: KernelHostContex
   client.notify("initialized");
 }
 
-function readActiveCodexHomeSync(pluginDataDir: string | undefined): string | undefined {
+export interface ParsedCodexAuthFile {
+  email: string | null;
+  plan: string | null;
+  fingerprint: string;
+  authType: "chatgpt" | "apiKey" | null;
+}
+
+function extractJwtPayload(token: unknown): Record<string, unknown> | null {
+  if (typeof token !== "string") return null;
+  const parts = token.trim().split(".");
+  if (parts.length < 2 || !parts[1]) return null;
+  try {
+    const raw = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = raw.padEnd(Math.ceil(raw.length / 4) * 4, "=");
+    const parsed = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractJwtEmail(token: unknown): string | null {
+  const parsed = extractJwtPayload(token);
+  if (!parsed) return null;
+  if (typeof parsed.email === "string" && parsed.email.trim()) {
+    return parsed.email.trim();
+  }
+  const profile = parsed["https://api.openai.com/profile"];
+  if (profile && typeof profile === "object" && !Array.isArray(profile)) {
+    const email = (profile as Record<string, unknown>).email;
+    if (typeof email === "string" && email.trim()) return email.trim();
+  }
+  return null;
+}
+
+export function extractJwtPlan(token: unknown): string | null {
+  const parsed = extractJwtPayload(token);
+  if (!parsed) return null;
+  const auth = parsed["https://api.openai.com/auth"];
+  if (auth && typeof auth === "object" && !Array.isArray(auth)) {
+    const plan = (auth as Record<string, unknown>).chatgpt_plan_type;
+    if (typeof plan === "string" && plan.trim()) return plan.trim();
+  }
+  return null;
+}
+
+export function parseCodexAuthFile(authFile: string): ParsedCodexAuthFile | null {
+  try {
+    if (!existsSync(authFile)) return null;
+    const bytes = readFileSync(authFile);
+    if (bytes.byteLength === 0) return null;
+    const decoded = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+    const tokens =
+      decoded.tokens && typeof decoded.tokens === "object" && !Array.isArray(decoded.tokens)
+        ? (decoded.tokens as Record<string, unknown>)
+        : null;
+    const hasTokens =
+      (typeof tokens?.id_token === "string" && tokens.id_token.trim().length > 0) ||
+      (typeof tokens?.access_token === "string" && tokens.access_token.trim().length > 0) ||
+      (typeof tokens?.refresh_token === "string" && tokens.refresh_token.trim().length > 0);
+    const apiKey =
+      typeof decoded.OPENAI_API_KEY === "string" ? decoded.OPENAI_API_KEY.trim() : "";
+    const authType: "chatgpt" | "apiKey" | null = hasTokens
+      ? "chatgpt"
+      : apiKey
+        ? "apiKey"
+        : null;
+    const email = extractJwtEmail(tokens?.id_token);
+    const plan = extractJwtPlan(tokens?.id_token);
+    const seed =
+      (email ? email.toLowerCase() : "") ||
+      (typeof tokens?.account_id === "string" ? tokens.account_id.trim() : "") ||
+      (typeof tokens?.refresh_token === "string" ? tokens.refresh_token.trim() : "") ||
+      apiKey;
+    const fingerprint = createHash("sha256")
+      .update(seed || bytes)
+      .digest("hex");
+    return { email, plan, fingerprint, authType };
+  } catch {
+    return null;
+  }
+}
+
+export function readActiveCodexHomeSync(pluginDataDir: string | undefined): string | undefined {
   if (!pluginDataDir) return undefined;
   const indexPath = join(pluginDataDir, "accounts.json");
   if (!existsSync(indexPath)) return undefined;
@@ -183,6 +270,19 @@ function readActiveCodexHomeSync(pluginDataDir: string | undefined): string | un
   } catch {
     return undefined;
   }
+}
+
+export function resolveEffectiveCodexHome(
+  ctx: KernelHostContext,
+  codexHome?: string,
+): string | undefined {
+  if (codexHome) return codexHome;
+  const active = readActiveCodexHomeSync(ctx.pluginDataDir);
+  if (active) return active;
+  const fromEnv = (ctx.env.CODEX_HOME ?? "").trim();
+  if (fromEnv) return fromEnv;
+  const userHome = (ctx.env.HOME ?? ctx.env.USERPROFILE ?? homedir()).trim();
+  return userHome ? join(userHome, ".codex") : undefined;
 }
 
 /** Short-lived connections for host requests, never shared with a chat. */

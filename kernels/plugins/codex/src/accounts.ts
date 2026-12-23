@@ -30,7 +30,7 @@ import {
   type PluginAccountsSnapshot,
   type PluginQuotaGroup,
 } from "@baocode/kernel-sdk";
-import { openCodex, redactDiagnostics } from "./connection.ts";
+import { openCodex, parseCodexAuthFile, redactDiagnostics } from "./connection.ts";
 import { parseCodexQuotaGroups, signInCodexHome } from "./status.ts";
 
 export const CODEX_ACCOUNTS_MANIFEST: PluginAccountsManifest = Object.freeze({
@@ -65,76 +65,10 @@ function maskEmail(email: string): string {
   return `${local.slice(0, 2)}***${local.slice(local.length - 2)}${domain}`;
 }
 
-function extractJwtEmail(token: unknown): string | null {
-  if (typeof token !== "string") return null;
-  const parts = token.trim().split(".");
-  if (parts.length < 2 || !parts[1]) return null;
-  try {
-    const raw = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = raw.padEnd(Math.ceil(raw.length / 4) * 4, "=");
-    const parsed = JSON.parse(Buffer.from(padded, "base64").toString("utf8")) as Record<string, unknown>;
-    if (typeof parsed.email === "string" && parsed.email.trim()) {
-      return parsed.email.trim();
-    }
-    const profile = parsed["https://api.openai.com/profile"];
-    if (profile && typeof profile === "object" && !Array.isArray(profile)) {
-      const email = (profile as Record<string, unknown>).email;
-      if (typeof email === "string" && email.trim()) return email.trim();
-    }
-  } catch {
-    // Ignore malformed JWT payloads.
-  }
-  return null;
-}
-
-function extractJwtPlan(token: unknown): string | null {
-  if (typeof token !== "string") return null;
-  const parts = token.trim().split(".");
-  if (parts.length < 2 || !parts[1]) return null;
-  try {
-    const raw = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = raw.padEnd(Math.ceil(raw.length / 4) * 4, "=");
-    const parsed = JSON.parse(Buffer.from(padded, "base64").toString("utf8")) as Record<string, unknown>;
-    const auth = parsed["https://api.openai.com/auth"];
-    if (auth && typeof auth === "object" && !Array.isArray(auth)) {
-      const plan = (auth as Record<string, unknown>).chatgpt_plan_type;
-      if (typeof plan === "string" && plan.trim()) return plan.trim();
-    }
-  } catch {
-    // Ignore malformed JWT payloads.
-  }
-  return null;
-}
-
-function parseCodexAuthFile(authFile: string): {
-  email: string | null;
-  plan: string | null;
-  fingerprint: string;
-} | null {
-  try {
-    if (!existsSync(authFile)) return null;
-    const bytes = readFileSync(authFile);
-    if (bytes.byteLength === 0) return null;
-    const decoded = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
-    const tokens =
-      decoded.tokens && typeof decoded.tokens === "object" && !Array.isArray(decoded.tokens)
-        ? (decoded.tokens as Record<string, unknown>)
-        : null;
-    const email = extractJwtEmail(tokens?.id_token);
-    const plan = extractJwtPlan(tokens?.id_token);
-    const seed =
-      (email ? email.toLowerCase() : "") ||
-      (typeof tokens?.account_id === "string" ? tokens.account_id.trim() : "") ||
-      (typeof tokens?.refresh_token === "string" ? tokens.refresh_token.trim() : "") ||
-      (typeof decoded.OPENAI_API_KEY === "string" ? decoded.OPENAI_API_KEY.trim() : "");
-    const fingerprint = createHash("sha256")
-      .update(seed || bytes)
-      .digest("hex");
-    return { email, plan, fingerprint };
-  } catch {
-    return null;
-  }
-}
+const ACCOUNT_READ_TIMEOUT_MS = 10_000;
+const RATE_LIMITS_TIMEOUT_MS = 10_000;
+const SIGNED_OUT_ERROR =
+  /your access token could not be refreshed|please log out and sign in again|not logged in|authentication required|sign in required/i;
 
 function writePrivateJson(targetPath: string, payload: unknown): void {
   const isWin = process.platform === "win32";
@@ -681,9 +615,50 @@ async function probeSlot(
   signedOut: boolean;
   quotaGroups: PluginQuotaGroup[];
 }> {
+  const localAuth = parseCodexAuthFile(path.join(codexHome, "auth.json"));
+  if (localAuth?.authType === "apiKey") {
+    return { email: null, plan: null, signedOut: false, quotaGroups: [] };
+  }
+
   const client = await openCodex(ctx, signal, { codexHome });
   try {
-    const read = await client.request("account/read", { refreshToken: false }, 4_000);
+    // Newer codex-cli (0.167+) runs online workspace routing discovery inside
+    // `account/read` even with `refreshToken: false`, stalling 7–15s on slow or
+    // unreachable networks. When the isolated slot already has local ChatGPT
+    // OAuth tokens in auth.json, query rate limits directly without blocking on
+    // `account/read`.
+    if (localAuth?.authType === "chatgpt") {
+      try {
+        const limits = await client.request(
+          "account/rateLimits/read",
+          undefined,
+          RATE_LIMITS_TIMEOUT_MS,
+        );
+        return {
+          email: localAuth.email,
+          plan: localAuth.plan,
+          signedOut: false,
+          quotaGroups: parseCodexQuotaGroups(limits),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (SIGNED_OUT_ERROR.test(msg)) {
+          return {
+            email: localAuth.email,
+            plan: localAuth.plan,
+            signedOut: true,
+            quotaGroups: [],
+          };
+        }
+        throw err;
+      }
+    }
+
+    const read = await client.request(
+      "account/read",
+      { refreshToken: false },
+      ACCOUNT_READ_TIMEOUT_MS,
+    );
     const acct =
       read.account && typeof read.account === "object" && !Array.isArray(read.account)
         ? (read.account as Record<string, unknown>)
@@ -696,14 +671,16 @@ async function probeSlot(
     if (signedOut || type !== "chatgpt") {
       return { email, plan, signedOut, quotaGroups: [] };
     }
-    const limits = await client
-      .request("account/rateLimits/read", undefined, 6_500)
-      .catch(() => undefined);
+    const limits = await client.request(
+      "account/rateLimits/read",
+      undefined,
+      RATE_LIMITS_TIMEOUT_MS,
+    );
     return {
       email,
       plan,
       signedOut: false,
-      quotaGroups: limits ? parseCodexQuotaGroups(limits) : [],
+      quotaGroups: parseCodexQuotaGroups(limits),
     };
   } finally {
     await client.close();
@@ -871,6 +848,9 @@ export const codexAccountsHandler: KernelAccountsHandler = {
       ? [store.find(accountId)].filter((a): a is StoredCodexAccount => a !== undefined)
       : store.accounts.filter((a) => a.enabled);
 
+    let succeeded = 0;
+    let failed = 0;
+
     for (const slot of targets) {
       if (signal?.aborted) break;
       const codexHome = store.slotCodexHome(slot.id);
@@ -883,16 +863,55 @@ export const codexAccountsHandler: KernelAccountsHandler = {
           signedOut: res.signedOut,
           error: res.signedOut ? "Sign in required" : null,
         });
+        if (res.signedOut) failed++;
+        else succeeded++;
       } catch (err) {
         store.updateSlotQuota(slot.id, {
           error: redactDiagnostics(err instanceof Error ? err.message : String(err)),
         });
+        failed++;
       }
     }
 
     const snapshot = store.toSnapshot();
     ctx.reportAccountsUpdated(snapshot);
     publishActiveQuota(ctx, store);
+
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        message: t("Cancelled.", "已取消。", "Đã hủy."),
+        accounts: snapshot,
+      };
+    }
+
+    if (targets.length > 0 && succeeded === 0 && failed > 0) {
+      return {
+        ok: false,
+        message: t(
+          "Could not refresh Codex usage. Check your connection or sign in again.",
+          "无法刷新 Codex 用量，请检查网络或重新登录。",
+          "Không thể làm mới hạn mức Codex. Kiểm tra kết nối hoặc đăng nhập lại.",
+        ),
+        refreshStatus: true,
+        accounts: snapshot,
+      };
+    }
+
+    if (failed > 0) {
+      return {
+        ok: true,
+        message: t(
+          `Usage refreshed (${succeeded}/${targets.length} succeeded).`,
+          `用量已部分刷新（${succeeded}/${targets.length} 成功）。`,
+          `Đã làm mới một phần hạn mức (${succeeded}/${targets.length} thành công).`,
+        ),
+        refreshStatus: true,
+        refreshQuota: true,
+        accounts: snapshot,
+      };
+    }
+
     return {
       ok: true,
       message: t("Usage refreshed.", "用量已刷新。", "Đã làm mới hạn mức."),

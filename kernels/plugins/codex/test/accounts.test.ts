@@ -218,4 +218,95 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(accountsPushes.length).toBeGreaterThan(0);
     expect(quotaPushes.length).toBeGreaterThan(0);
   });
+
+  test("refreshQuota bypasses hanging account/read for local ChatGPT auth.json and reports failures honestly", async () => {
+    const dir = makeTempDir();
+    const pluginDataDir = path.join(dir, "codex-data");
+    const ambientHome = path.join(dir, "user-home");
+    writeCodexAuth(path.join(ambientHome, ".codex"), "hung@example.com", "plus", "rt-hung");
+
+    // Fake CLI whose `account/read` never replies (simulating codex-cli 0.167+
+    // workspace routing hang) while `account/rateLimits/read` succeeds or fails
+    // based on RATE_LIMIT_MODE.
+    const fakeBin = path.join(dir, "fake-codex-hung");
+    writeFileSync(
+      fakeBin,
+      `#!${process.execPath}
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.167.2");
+  process.exit(0);
+}
+const send = (v) => console.log(JSON.stringify(v));
+for await (const line of createInterface({ input: process.stdin })) {
+  const req = JSON.parse(line);
+  if (req.id === undefined) continue;
+  if (req.method === "initialize") {
+    send({ id: req.id, result: {} });
+  } else if (req.method === "account/read") {
+    // Intentionally hang forever; ChatGPT slots with local auth.json must not call this.
+  } else if (req.method === "account/rateLimits/read") {
+    if (process.env.RATE_LIMIT_MODE === "fail") {
+      send({ id: req.id, error: { code: -32603, message: "failed to fetch codex rate limits: proxy unreachable" } });
+    } else if (process.env.RATE_LIMIT_MODE === "signed-out") {
+      send({ id: req.id, error: { code: -32603, message: "Your access token could not be refreshed. Please log out and sign in again." } });
+    } else {
+      send({
+        id: req.id,
+        result: {
+          rateLimits: {
+            limitId: "codex",
+            primary: { windowDurationMins: 300, usedPercent: 30 },
+          },
+        },
+      });
+    }
+  }
+}
+`,
+      "utf8",
+    );
+    chmodSync(fakeBin, 0o755);
+
+    const ctx = {
+      protocolVersion: 2,
+      appVersion: "2.0.16",
+      platform: process.platform,
+      arch: process.arch,
+      dataDir: dir,
+      pluginDataDir,
+      locale: "zh",
+      config: { binaryPath: fakeBin },
+      secrets: {},
+      proxyEnv: {},
+      env: { PATH: dir, HOME: ambientHome },
+      hostInfo: { isRemote: false, platform: process.platform, arch: process.arch },
+      log() {},
+      async openUrl() { return true; },
+      reportActionProgress() {},
+      reportQuotaUpdated() {},
+      reportAccountsUpdated() {},
+      reportStatusUpdated() {},
+      reportModelsUpdated() {},
+    } as unknown as KernelHostContext;
+
+    const okRes = await codexAccountsHandler.refreshQuota!(ctx, undefined, new AbortController().signal);
+    expect(okRes.ok).toBe(true);
+    expect(okRes.accounts!.accounts[0]!.status).toBe("ready");
+    expect(okRes.accounts!.accounts[0]!.quotaGroups?.[0]?.buckets[0]?.remainingFraction).toBeCloseTo(0.7, 5);
+
+    // When all slots fail, refreshQuota must return ok: false and keep prior cached quota.
+    ctx.env = { PATH: dir, HOME: ambientHome, RATE_LIMIT_MODE: "fail" };
+    const failRes = await codexAccountsHandler.refreshQuota!(ctx, undefined, new AbortController().signal);
+    expect(failRes.ok).toBe(false);
+    expect(failRes.accounts!.accounts[0]!.status).toBe("error");
+    expect(failRes.accounts!.accounts[0]!.error).toContain("proxy unreachable");
+    expect(failRes.accounts!.accounts[0]!.quotaGroups?.[0]?.buckets[0]?.remainingFraction).toBeCloseTo(0.7, 5);
+
+    // Explicit auth revocation marks the slot signedOut and returns ok: false.
+    ctx.env = { PATH: dir, HOME: ambientHome, RATE_LIMIT_MODE: "signed-out" };
+    const outRes = await codexAccountsHandler.refreshQuota!(ctx, undefined, new AbortController().signal);
+    expect(outRes.ok).toBe(false);
+    expect(outRes.accounts!.accounts[0]!.status).toBe("signedOut");
+  });
 });
