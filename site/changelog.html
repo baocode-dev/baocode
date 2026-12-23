@@ -36,6 +36,25 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.0.16">
+    <h2 class="plain"><a href="#v2.0.16">2.0.16</a></h2>
+    <p>This release adds multi-account management and balancing for Antigravity and Codex, upgrades the official Codex plugin to API v2 with context window selection and per-model Fast mode, adds Gemini API Key and custom gateway auth to Antigravity, introduces repository rescanning in IDE Source Control, and delivers reliability fixes across plugins, Windows, macOS screen capture, and chat streaming.</p>
+    <p>New</p>
+    <ul>
+    <li>Multi-account management: adds multi-account support and load balancing for Antigravity and Codex, with a multi-account section in Plugins, a quick account and strategy picker in the composer, and pooled quota bars on the Usage page and chat quota bar.</li>
+    <li>Official Codex plugin upgrade: upgrades the bundled Codex plugin to API v2 with native streaming, approvals, structured questions, MCP status/reconnect/OAuth controls, subagent cards, background terminals, account quota status, and managed CLI installation, plus context window selection and per-model Fast mode toggles.</li>
+    <li>Antigravity API Key &amp; custom gateway: adds Gemini API Key and optional custom gateway URL authentication modes to the Antigravity plugin, filtering available models against the gateway without disturbing saved Google OAuth accounts.</li>
+    <li>Source Control repository rescan: lets you rescan project repositories directly from IDE Source Control without reopening the workspace, keeping the selected repository when still available.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity &amp; skills: folds xhigh thinking-level variants into their parent models, supports disable-model-invocation skills and slash commands, fixes slash command expansion, naming, and legacy remote fallback, and discovers skills when a plugin path points directly to SKILL.md.</li>
+    <li>Plugins &amp; Windows compatibility: resolves Windows executables via PATHEXT and unwraps .cmd shims, preserves concurrent Codex stream blocks, awaits bundled plugin sync before spawning plugin processes, and rebuilds the bundled kernel host with Bun 1.4.2.</li>
+    <li>macOS screen capture: wakes sleeping displays before starting ScreenCaptureKit capture, and hardens stream lifecycle handling, recovery, and wake throttling.</li>
+    <li>UI &amp; rendering: keeps unfocused step timers at 30 Hz and streamed chat updates at 66 ms, and avoids flashing the empty-state rescan button before Source Control finishes its initial load.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.15">
     <h2 class="plain"><a href="#v2.0.15">2.0.15</a></h2>
     <p>This release introduces the multi-kernel agent plugin system with signed hot updates (shipping Antigravity and Codex as official plugins), redesigns the dual-pane model picker alongside the Plugins, Skills, and Stash views, adds zero-permission multi-profile browser routing, and includes reliability and UI fixes across Codex, Antigravity, Claude Code, and chat rendering.</p>
