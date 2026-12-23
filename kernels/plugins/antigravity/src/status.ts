@@ -29,6 +29,8 @@ export type AgySetupStage =
   | "ready"
   | "error";
 
+export type AgyCliSource = "managed" | "system" | "custom" | "none";
+
 export interface AgyStatusState {
   version: string | null;
   latestVersion?: string | null;
@@ -48,11 +50,19 @@ export interface AgyStatusState {
   refreshingQuota?: boolean;
   checkingUpdate?: boolean;
   syncingCredentials?: boolean;
+  /** Account/auth/model error shown on the Account or API Key card. */
   error?: string | null;
+  /** CLI install/update/check error scoped strictly to the CLI card. */
+  cliError?: string | null;
   quotaError?: string | null;
   isRemote?: boolean;
   hostName?: string | null;
   binaryPathOverride?: string | null;
+  /** Which CLI binary source is currently active. */
+  cliSource?: AgyCliSource;
+  /** Resolved path of the active CLI executable when detected. */
+  resolvedExecutablePath?: string | null;
+  preferSystemCli?: boolean;
   authMode?: "oauth" | "apiKey";
   apiKeyConfigured?: boolean;
   apiBaseUrl?: string | null;
@@ -144,16 +154,18 @@ function resolveSetupStage(state: AgyStatusState): AgySetupStage {
   if (state.installing) return "installing";
   if (state.signingIn) return "signingIn";
   if (state.checked === false) return "checking";
-  if (state.error && state.version === null) return "error";
+  if ((state.cliError?.trim() || state.error?.trim()) && state.version === null) {
+    return "error";
+  }
   if (state.version === null) return "needsInstall";
   if (state.authMode === "apiKey") {
     if (!state.apiKeyConfigured) return "needsSignIn";
-    if (state.error) return "error";
+    if (state.error?.trim()) return "error";
     return "ready";
   }
   if (state.signedIn === false) return "needsSignIn";
   if (state.signedIn === true) return "ready";
-  if (state.error) return "error";
+  if (state.error?.trim()) return "error";
   return "idle";
 }
 
@@ -236,8 +248,12 @@ function buildSetupMessage(
         "等待浏览器完成 Google 登录…",
         "Đang chờ đăng nhập Google trong trình duyệt…",
       );
-    case "error":
-      if (state.error?.trim()) return state.error.trim();
+    case "error": {
+      const msg =
+        state.version === null
+          ? state.cliError?.trim() || state.error?.trim()
+          : state.error?.trim();
+      if (msg) return msg;
       return host
         ? t(
             `Antigravity on ${host} is unavailable.`,
@@ -249,6 +265,7 @@ function buildSetupMessage(
             "Antigravity 暂不可用。",
             "Antigravity không khả dụng.",
           );
+    }
     case "ready":
       return undefined;
     case "idle":
@@ -263,12 +280,19 @@ function buildSetupMessage(
 export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
   const version = state.version;
   const latest = state.latestVersion ?? null;
+  const isExternalCli =
+    state.cliSource === "system" ||
+    state.cliSource === "custom" ||
+    Boolean(state.binaryPathOverride?.trim()) ||
+    version === "system" ||
+    version === "custom";
   const outdated =
     version !== null &&
     latest !== null &&
     version !== "system" &&
     version !== "custom" &&
     latest !== version;
+  const canManagedUpdate = version !== null && outdated && !isExternalCli;
   const rawAccount = state.account?.trim() ?? "";
   const maskedAccount = rawAccount ? maskEmail(rawAccount) : null;
   const modelsCount =
@@ -278,6 +302,10 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
   const stage = resolveSetupStage(state);
   const setupMessage = buildSetupMessage(stage, state);
   const busy = Boolean(state.installing || state.signingIn);
+  const cliErrorText =
+    state.cliError?.trim() ||
+    (version === null ? state.error?.trim() : "") ||
+    "";
 
   // --- CLI Card ---
   const cliRows: PluginStatusRow[] = [];
@@ -336,6 +364,15 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
       value: state.binaryPathOverride.trim(),
       monospace: true,
     });
+  } else if (
+    state.cliSource === "system" &&
+    state.resolvedExecutablePath?.trim()
+  ) {
+    cliRows.push({
+      label: t("System CLI", "系统 CLI", "CLI hệ thống"),
+      value: state.resolvedExecutablePath.trim(),
+      monospace: true,
+    });
   }
 
   const cliActions: PluginActionSpec[] = [];
@@ -348,7 +385,7 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
       disabled: busy || state.checked === false,
       busyLabel: t("Installing…", "正在安装…", "Đang cài đặt…"),
     });
-  } else if (outdated) {
+  } else if (canManagedUpdate) {
     cliActions.push({
       id: "update",
       label: t("Update", "更新", "Cập nhật"),
@@ -368,14 +405,50 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
     });
   }
 
+  const cliBanner: PluginStatusCard["banner"] = cliErrorText
+    ? {
+        tone: "error" as const,
+        message: cliErrorText,
+        actions: [
+          {
+            id:
+              version === null
+                ? "install"
+                : canManagedUpdate
+                  ? "update"
+                  : "checkUpdate",
+            label: t("Retry", "重试", "Thử lại"),
+            icon: "refresh",
+            style: "primary" as const,
+            disabled: busy || Boolean(state.checkingUpdate),
+          },
+        ],
+      }
+    : outdated && isExternalCli && latest !== null
+      ? {
+          tone: "info" as const,
+          message: t(
+            `Version ${latest} is available. Update your external Antigravity CLI via its original installer (for example, run \`agy\` in a terminal).`,
+            `已有新版本 ${latest}。请通过原安装渠道更新当前外部 Antigravity CLI（例如在终端运行 agy 触发自更新）。`,
+            `Đã có phiên bản ${latest}. Hãy cập nhật Antigravity CLI bên ngoài qua trình cài đặt gốc (ví dụ chạy agy trong terminal).`,
+          ),
+        }
+      : undefined;
+
   const cliCard: PluginStatusCard = {
     id: "cli",
     title: "Antigravity CLI",
-    subtitle: t(
-      "Google's official Antigravity CLI, installed and updated automatically. Communicates exclusively over the official Agent Client Protocol (ACP).",
-      "Google 官方的 Antigravity CLI，自动安装并保持最新。仅通过官方 ACP 协议通信。",
-      "Antigravity CLI chính thức của Google, được cài đặt và cập nhật tự động. Chỉ giao tiếp qua giao thức ACP chính thức.",
-    ),
+    subtitle: isExternalCli
+      ? t(
+          "Using an external Antigravity CLI on this host. Communicates exclusively over the official Agent Client Protocol (ACP).",
+          "当前复用本机外部 Antigravity CLI。仅通过官方 ACP 协议通信。",
+          "Đang dùng Antigravity CLI bên ngoài trên máy này. Chỉ giao tiếp qua giao thức ACP chính thức.",
+        )
+      : t(
+          "Google's official Antigravity CLI, installed and updated automatically. Communicates exclusively over the official Agent Client Protocol (ACP).",
+          "Google 官方的 Antigravity CLI，自动安装并保持最新。仅通过官方 ACP 协议通信。",
+          "Antigravity CLI chính thức của Google, được cài đặt và cập nhật tự động. Chỉ giao tiếp qua giao thức ACP chính thức.",
+        ),
     badge: cliBadge,
     rows: cliRows,
     ...(state.installing
@@ -390,23 +463,7 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
           },
         }
       : {}),
-    ...(version === null && state.error?.trim()
-      ? {
-          banner: {
-            tone: "error" as const,
-            message: state.error.trim(),
-            actions: [
-              {
-                id: "install",
-                label: t("Retry", "重试", "Thử lại"),
-                icon: "refresh",
-                style: "primary" as const,
-                disabled: busy,
-              },
-            ],
-          },
-        }
-      : {}),
+    ...(cliBanner ? { banner: cliBanner } : {}),
     actions: cliActions,
   };
 

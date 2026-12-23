@@ -261,7 +261,7 @@ describe("package.json manifest", () => {
       readFileSync(path.join(PLUGIN_DIR, "package.json"), "utf8"),
     ) as Record<string, unknown>;
     expect(pkg.name).toBe("@baocode/kernel-antigravity");
-    expect(pkg.version).toBe("0.1.3");
+    expect(pkg.version).toBe("0.1.4");
     expect(pkg.type).toBe("module");
     expect(pkg.license).toBe("GPL-3.0-only");
     expect(pkg.main).toBe("./src/index.ts");
@@ -319,6 +319,16 @@ describe("package.json manifest", () => {
     assertTrilingualClean(
       schema.binaryPath?.description as LocalizedText,
       "binaryPath.description",
+    );
+    expect(schema.preferSystemCli?.type).toBe("boolean");
+    expect(schema.preferSystemCli?.default).toBe(false);
+    assertTrilingualClean(
+      schema.preferSystemCli?.title as LocalizedText,
+      "preferSystemCli.title",
+    );
+    assertTrilingualClean(
+      schema.preferSystemCli?.description as LocalizedText,
+      "preferSystemCli.description",
     );
     expect(schema.autoWarm?.type).toBe("boolean");
     expect(schema.autoWarm?.default).toBe(true);
@@ -588,6 +598,326 @@ with zipfile.ZipFile(${JSON.stringify(zipPath)}, "w") as zf:
     expect(readFileSync(path.join(target, "bin", "current"), "utf8")).toBe("1.0.0");
     expect(readFileSync(path.join(target, "home", "state.json"), "utf8")).toBe("existing");
     expect(readFileSync(path.join(target, "account_cache.json"), "utf8")).toBe('{"old":true}');
+  });
+
+  test("resumes interrupted and truncated downloads via HTTP Range, keeps .part on failure, and distinguishes download vs manifest errors", async () => {
+    const dir = makeTempDir();
+    const payload = Buffer.alloc(96 * 1024);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + 7) & 0xff;
+    const goodSha = sha512(payload);
+    const build = {
+      version: "1.6.3",
+      target: "windows_amd64",
+      url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3/agy.zip",
+      sha512: goodSha,
+    };
+
+    const makeRangeStream = (
+      slice: Uint8Array,
+      opts?: { failAfter?: number; stall?: boolean; prematureEof?: boolean },
+    ) => {
+      let emitted = false;
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (opts?.stall) {
+            if (!emitted) {
+              emitted = true;
+              controller.enqueue(slice.subarray(0, Math.min(1024, slice.length)));
+            }
+            return;
+          }
+          if (opts?.failAfter !== undefined) {
+            if (!emitted) {
+              emitted = true;
+              controller.enqueue(slice.subarray(0, opts.failAfter));
+              return;
+            }
+            controller.error(new Error("The socket connection was closed unexpectedly"));
+            return;
+          }
+          controller.enqueue(slice);
+          controller.close();
+        },
+      });
+    };
+
+    // 1. Mid-stream socket drop + premature EOF -> Range resume succeeds with If-Range
+    const seenHeaders: Array<{ range: string | null; ifRange: string | null }> = [];
+    let call = 0;
+    const resumeRelease = new AgyRelease({
+      downloadRetryBaseDelayMs: 0,
+      downloadMaxRetries: 3,
+      fetchFn: async (_input, init) => {
+        call++;
+        const hdrs = new Headers(init?.headers);
+        const range = hdrs.get("range");
+        const ifRange = hdrs.get("if-range");
+        seenHeaders.push({ range, ifRange });
+        if (call === 1) {
+          // Drop after 32 KiB
+          return new Response(
+            makeRangeStream(payload, { failAfter: 32 * 1024 }),
+            {
+              status: 200,
+              headers: {
+                "content-length": String(payload.length),
+                etag: '"v163"',
+              },
+            },
+          );
+        }
+        const m = /^bytes=(\d+)-$/.exec(range ?? "");
+        const start = m ? Number(m[1]) : 0;
+        if (call === 2) {
+          // Premature EOF after another 32 KiB
+          const end = payload.length - 1;
+          const remaining = payload.length - start;
+          return new Response(
+            makeRangeStream(payload.subarray(start, start + 32 * 1024), {
+              prematureEof: true,
+            }),
+            {
+              status: 206,
+              headers: {
+                "content-length": String(remaining),
+                "content-range": `bytes ${start}-${end}/${payload.length}`,
+                etag: '"v163"',
+              },
+            },
+          );
+        }
+        const rest = payload.subarray(start);
+        return new Response(makeRangeStream(rest), {
+          status: 206,
+          headers: {
+            "content-length": String(rest.length),
+            "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+            etag: '"v163"',
+          },
+        });
+      },
+    });
+
+    const dest1 = path.join(dir, "resumed.zip");
+    const progressPoints: number[] = [];
+    await resumeRelease.download(build, dest1, {
+      onProgress: (r) => progressPoints.push(r),
+    });
+    expect(await verifySha512(dest1, goodSha)).toBe(true);
+    expect(seenHeaders[0]).toEqual({ range: null, ifRange: null });
+    expect(seenHeaders[1]).toEqual({ range: `bytes=${32 * 1024}-`, ifRange: '"v163"' });
+    expect(seenHeaders[2]).toEqual({ range: `bytes=${64 * 1024}-`, ifRange: '"v163"' });
+    expect(progressPoints[progressPoints.length - 1]).toBe(payload.length);
+
+    // 2. Exhausted retries keep .part on disk and report a download error (not release feed);
+    //    subsequent download() call resumes from preserved .part and completes.
+    let phase2Calls = 0;
+    const flakyRelease = new AgyRelease({
+      downloadRetryBaseDelayMs: 0,
+      downloadMaxRetries: 2,
+      fetchFn: async (_input, init) => {
+        phase2Calls++;
+        const range = new Headers(init?.headers).get("range");
+        if (phase2Calls === 1) {
+          return new Response(
+            makeRangeStream(payload, { failAfter: 40 * 1024 }),
+            {
+              status: 200,
+              headers: { "content-length": String(payload.length) },
+            },
+          );
+        }
+        if (phase2Calls <= 4) {
+          throw new Error("The socket connection was closed unexpectedly");
+        }
+        const m = /^bytes=(\d+)-$/.exec(range ?? "");
+        const start = m ? Number(m[1]) : 0;
+        const rest = payload.subarray(start);
+        return new Response(makeRangeStream(rest), {
+          status: 206,
+          headers: {
+            "content-length": String(rest.length),
+            "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+          },
+        });
+      },
+    });
+    const dest2 = path.join(dir, "keep-part.zip");
+    let caught: unknown = null;
+    try {
+      await flakyRelease.download(build, dest2);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(AgyUnavailable);
+    expect((caught as AgyUnavailable).message).toContain("download");
+    expect((caught as AgyUnavailable).message.toLowerCase()).not.toContain("release feed");
+    expect((caught as AgyUnavailable).detail).toContain("socket connection was closed");
+    expect(existsSync(dest2)).toBe(true);
+    expect(statSync(dest2).size).toBe(40 * 1024);
+
+    // Second invocation resumes seamlessly from the preserved 40 KiB .part file.
+    await flakyRelease.download(build, dest2);
+    expect(await verifySha512(dest2, goodSha)).toBe(true);
+
+    // 3. 416 Range Not Satisfiable: valid complete .part succeeds without redownload;
+    //    corrupted/oversized .part resets and redownloads cleanly.
+    const dest416Ok = path.join(dir, "done-416.zip");
+    writeFileSync(dest416Ok, payload);
+    const rel416Ok = new AgyRelease({
+      downloadRetryBaseDelayMs: 0,
+      fetchFn: async () => new Response(null, { status: 416 }),
+    });
+    await rel416Ok.download(build, dest416Ok);
+    expect(await verifySha512(dest416Ok, goodSha)).toBe(true);
+
+    const dest416Bad = path.join(dir, "bad-416.zip");
+    writeFileSync(dest416Bad, Buffer.alloc(payload.length + 10, 0xaa));
+    let calls416Bad = 0;
+    const rel416Bad = new AgyRelease({
+      downloadRetryBaseDelayMs: 0,
+      fetchFn: async (_input, init) => {
+        calls416Bad++;
+        if (new Headers(init?.headers).get("range")) {
+          return new Response(null, { status: 416 });
+        }
+        return new Response(payload, {
+          status: 200,
+          headers: { "content-length": String(payload.length) },
+        });
+      },
+    });
+    await rel416Bad.download(build, dest416Bad);
+    expect(calls416Bad).toBe(2);
+    expect(await verifySha512(dest416Bad, goodSha)).toBe(true);
+
+    // 4. Server ignoring Range with 200 OK overwrites cleanly (no duplicate bytes).
+    const dest200 = path.join(dir, "ignore-range.zip");
+    writeFileSync(dest200, payload.subarray(0, 1024));
+    const rel200 = new AgyRelease({
+      downloadRetryBaseDelayMs: 0,
+      fetchFn: async () =>
+        new Response(payload, {
+          status: 200,
+          headers: { "content-length": String(payload.length) },
+        }),
+    });
+    await rel200.download(build, dest200);
+    expect(statSync(dest200).size).toBe(payload.length);
+    expect(await verifySha512(dest200, goodSha)).toBe(true);
+
+    // 5. Corrupted pre-existing .part resets once and redownloads cleanly.
+    const destCorruptPart = path.join(dir, "corrupt-part.zip");
+    writeFileSync(destCorruptPart, Buffer.alloc(4096, 0x55));
+    let corruptCalls = 0;
+    const relCorrupt = new AgyRelease({
+      downloadRetryBaseDelayMs: 0,
+      fetchFn: async (_input, init) => {
+        corruptCalls++;
+        const range = new Headers(init?.headers).get("range");
+        if (range) {
+          const start = Number(/^bytes=(\d+)-$/.exec(range)![1]);
+          const rest = payload.subarray(start);
+          return new Response(rest, {
+            status: 206,
+            headers: {
+              "content-length": String(rest.length),
+              "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+            },
+          });
+        }
+        return new Response(payload, {
+          status: 200,
+          headers: { "content-length": String(payload.length) },
+        });
+      },
+    });
+    await relCorrupt.download(build, destCorruptPart);
+    expect(corruptCalls).toBe(2);
+    expect(await verifySha512(destCorruptPart, goodSha)).toBe(true);
+
+    // 6. Stream idle timeout triggers retry and resumes; user abort cleans up .part.
+    let stallCalls = 0;
+    const relStall = new AgyRelease({
+      downloadRetryBaseDelayMs: 0,
+      downloadIdleTimeoutMs: 40,
+      downloadMaxRetries: 1,
+      fetchFn: async (_input, init) => {
+        stallCalls++;
+        const range = new Headers(init?.headers).get("range");
+        if (stallCalls === 1) {
+          return new Response(makeRangeStream(payload, { stall: true }), {
+            status: 200,
+            headers: { "content-length": String(payload.length) },
+          });
+        }
+        const start = range ? Number(/^bytes=(\d+)-$/.exec(range)![1]) : 0;
+        const rest = payload.subarray(start);
+        return new Response(rest, {
+          status: 206,
+          headers: {
+            "content-length": String(rest.length),
+            "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+          },
+        });
+      },
+    });
+    const destStall = path.join(dir, "stall.zip");
+    await relStall.download(build, destStall);
+    expect(stallCalls).toBe(2);
+    expect(await verifySha512(destStall, goodSha)).toBe(true);
+
+    // 7. Manifest fetch failure still reports release feed error, distinct from download.
+    const relManifestErr = new AgyRelease({
+      fetchFn: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+    });
+    await expect(relManifestErr.latest("windows_amd64")).rejects.toThrow(
+      "release feed could not be reached",
+    );
+
+    // 8. Cancellation deletes .part file.
+    const destCancel = path.join(dir, "cancel.zip");
+    writeFileSync(destCancel, payload.subarray(0, 1024));
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      rel200.download(build, destCancel, { signal: ac.signal }),
+    ).rejects.toThrow("cancelled");
+  });
+
+  test("ManagedAgy.pruneStaleParts cleans old version partials and locateSystem detects Windows Local\\agy\\bin", async () => {
+    const dir = makeTempDir();
+    const root = path.join(dir, "antigravity");
+    const managed = new ManagedAgy(root);
+    mkdirSync(managed.binDir, { recursive: true });
+    const oldPart = path.join(managed.binDir, ".part-1.6.1-windows_amd64.zip");
+    const curPart = path.join(managed.binDir, ".part-1.6.3-windows_amd64.zip");
+    const keepOther = path.join(managed.binDir, "current");
+    writeFileSync(oldPart, "old");
+    writeFileSync(curPart, "cur");
+    writeFileSync(keepOther, "1.6.2");
+
+    await managed.pruneStaleParts(curPart);
+    expect(existsSync(oldPart)).toBe(false);
+    expect(existsSync(curPart)).toBe(true);
+    expect(existsSync(keepOther)).toBe(true);
+
+    // Windows default candidate discovery includes %LOCALAPPDATA%\agy\bin\agy.exe
+    const localAppData = path.join(dir, "LocalAppData");
+    const agyExe = path.join(localAppData, "agy", "bin", "agy.exe");
+    mkdirSync(path.dirname(agyExe), { recursive: true });
+    writeFileSync(agyExe, "fake-exe");
+    const winManaged = new ManagedAgy(path.join(dir, "win-agy"), {
+      platform: "win32",
+    });
+    const found = winManaged.locateSystem({
+      USERPROFILE: dir,
+      LOCALAPPDATA: localAppData,
+      PATH: "",
+    });
+    expect(found).toBe(agyExe);
   });
 });
 
@@ -1927,6 +2257,126 @@ exit 0
       if (prevPath === undefined) delete process.env.PATH;
       else process.env.PATH = prevPath;
     }
+  });
+
+  test("isolates CLI update errors from Google Account / API Key cards and supports preferSystemCli locally", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(homeDir, { recursive: true });
+
+    // Seed an installed managed CLI 1.6.0
+    const root = path.join(dataDir, "antigravity");
+    const managedBin = path.join(root, "bin", "1.6.0", "antigravity");
+    mkdirSync(path.dirname(managedBin), { recursive: true });
+    writeExecutable(managedBin, "#!/bin/sh\necho 1.6.0\n");
+    writeFileSync(path.join(root, "bin", "current"), "1.6.0");
+
+    // Seed account cache so Google Account card is signed in
+    writeFileSync(
+      path.join(root, "account_cache.json"),
+      JSON.stringify({
+        version: 1,
+        account: "dev@example.com",
+        models: [{ id: "gemini-3-pro", label: "Gemini 3 Pro" }],
+      }),
+    );
+
+    const payload = Buffer.from("new-version-binary-content");
+    const release = new AgyRelease({
+      downloadRetryBaseDelayMs: 0,
+      downloadMaxRetries: 1,
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith(".json")) {
+          return new Response(
+            JSON.stringify({
+              version: "1.6.3",
+              url: `${DEFAULT_DOWNLOADS_PREFIX}1.6.3/antigravity`,
+              sha512: sha512(payload),
+            }),
+            { status: 200 },
+          );
+        }
+        throw new Error("The socket connection was closed unexpectedly");
+      },
+    });
+
+    const host = createMockHost({ dataDir, homeDir });
+    const rt = new AgyRuntimeManager(host.ctx, {
+      adoptLegacy: false,
+      release,
+      systemCandidates: () => [],
+    });
+    await rt.getStatus({ refresh: true });
+    expect(rt.statusState.version).toBe("1.6.0");
+    expect(rt.statusState.latestVersion).toBe("1.6.3");
+    expect(rt.statusState.signedIn).toBe(true);
+
+    // Update fails during download -> error stays scoped to CLI card only
+    await expect(rt.install()).rejects.toThrow("Antigravity download was interrupted");
+    const panel = await rt.getStatus();
+    expect(panel.setupStage).toBe("ready");
+    const cliCard = panel.cards.find((c) => c.id === "cli")!;
+    const accountCard = panel.cards.find((c) => c.id === "account")!;
+    expect(cliCard.banner?.tone).toBe("error");
+    expect(String(cliCard.banner?.message ?? "")).toContain("download was interrupted");
+    expect(String(cliCard.banner?.message ?? "").toLowerCase()).not.toContain("release feed");
+    expect(cliCard.banner?.actions?.map((a) => a.id)).toEqual(["update"]);
+    expect(accountCard.banner).toBeUndefined();
+
+    // API Key mode also keeps CLI errors off the API Key card
+    const apiHost = createMockHost({
+      dataDir,
+      homeDir,
+      config: { authMode: "apiKey" },
+    });
+    apiHost.ctx.secrets.apiKey = "AIza-test-key";
+    const apiRt = new AgyRuntimeManager(apiHost.ctx, {
+      adoptLegacy: false,
+      release,
+      systemCandidates: () => [],
+    });
+    await apiRt.getStatus({ refresh: true });
+    await expect(apiRt.install()).rejects.toThrow("download was interrupted");
+    const apiPanel = await apiRt.getStatus();
+    expect(apiPanel.setupStage).toBe("ready");
+    expect(apiPanel.cards.find((c) => c.id === "cli")?.banner?.tone).toBe("error");
+    expect(apiPanel.cards.find((c) => c.id === "account")?.banner).toBeUndefined();
+
+    // Local preferSystemCli: false ignores system agy; true adopts it and hides managed Update button
+    const sysBin = path.join(dir, "sys-agy", "agy");
+    writeExecutable(sysBin, "#!/bin/sh\necho 'Antigravity CLI 1.6.2'\n");
+    const cleanEnv = () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: homeDir });
+
+    const hostManagedOnly = createMockHost({ dataDir, homeDir, config: { preferSystemCli: false } });
+    const rtManagedOnly = new AgyRuntimeManager(hostManagedOnly.ctx, {
+      adoptLegacy: false,
+      environment: cleanEnv,
+      systemCandidates: () => [sysBin],
+    });
+    expect(await rtManagedOnly.version()).toBe("1.6.0");
+    expect(rtManagedOnly.statusState.cliSource).toBe("managed");
+
+    const hostSystem = createMockHost({ dataDir, homeDir, config: { preferSystemCli: true } });
+    const rtSystem = new AgyRuntimeManager(hostSystem.ctx, {
+      adoptLegacy: false,
+      release,
+      environment: cleanEnv,
+      systemCandidates: () => [sysBin],
+    });
+    expect(await rtSystem.version()).toBe("1.6.2");
+    expect(await rtSystem.resolveExecutable()).toBe(sysBin);
+    expect(rtSystem.statusState.cliSource).toBe("system");
+    expect(rtSystem.statusState.resolvedExecutablePath).toBe(sysBin);
+
+    await rtSystem.latestVersion();
+    const sysPanel = await rtSystem.getStatus();
+    const sysCliCard = sysPanel.cards.find((c) => c.id === "cli")!;
+    expect(sysCliCard.actions?.map((a) => a.id)).toEqual(["checkUpdate"]);
+    expect(sysCliCard.banner?.tone).toBe("info");
+    expect(sysCliCard.rows?.some((r) => r.value === sysBin)).toBe(true);
   });
 
   test("signIn triggers best-effort models({ refresh: true }) and tolerates transient refresh errors", async () => {

@@ -103,6 +103,7 @@ import {
   verifySha512,
 } from "./release.ts";
 import {
+  type AgyCliSource,
   type AgyStatusState,
   buildAgyQuotaSnapshot,
   buildAgyStatusPanel,
@@ -806,6 +807,7 @@ export interface AgyRuntimeOptions {
   readLocalCredentials?: () => Promise<Record<string, unknown> | null>;
   now?: () => Date;
   binaryPath?: string;
+  preferSystemCli?: boolean;
   autoWarm?: boolean;
   authMode?: AgyAuthMode;
   apiKey?: string;
@@ -883,7 +885,10 @@ export class AgyRuntimeManager {
   private _checkingUpdate = false;
   private _syncingCredentials = false;
   private _error: string | null = null;
+  private _cliError: string | null = null;
   private _quotaError: string | null = null;
+  private _cliSource: AgyCliSource = "none";
+  private _resolvedExecutablePath: string | null = null;
 
   constructor(ctx: KernelHostContext, options: AgyRuntimeOptions = {}) {
     this.ctx = ctx;
@@ -1030,6 +1035,35 @@ export class AgyRuntimeManager {
     if (typeof raw !== "string") return null;
     const trimmed = raw.trim();
     return trimmed.length > 0 ? trimmed : null;
+  }
+
+  get preferSystemCli(): boolean {
+    if (this.options.preferSystemCli !== undefined) {
+      return this.options.preferSystemCli;
+    }
+    return Boolean(this.ctx.config.preferSystemCli);
+  }
+
+  private get shouldUseSystemCli(): boolean {
+    return this.isRemote || this.preferSystemCli;
+  }
+
+  /**
+   * Called when `binaryPath` or `preferSystemCli` changes in plugin config.
+   * Drops any pre-warmed process, clears CLI errors, and re-probes version/source.
+   */
+  handleCliConfigChanged(): void {
+    this.dropSpare();
+    this._cliError = null;
+    this._checked = false;
+    this.emitStatus();
+    void this.version()
+      .then(() => {
+        this.emitStatus();
+      })
+      .catch(() => {
+        this.emitStatus();
+      });
   }
 
   get authMode(): AgyAuthMode {
@@ -1322,7 +1356,7 @@ export class AgyRuntimeManager {
       }
       return hit;
     }
-    return this.isRemote
+    return this.shouldUseSystemCli
       ? this.managed.resolveExecutable(resolvedEnv)
       : this.managed.executable();
   }
@@ -1330,19 +1364,44 @@ export class AgyRuntimeManager {
   async version(): Promise<string | null> {
     const env = await this.runEnvironment();
     let result: string | null;
+    let source: AgyCliSource = "none";
+    let executablePath: string | null = null;
+
     if (this.binaryPathOverride) {
+      source = "custom";
       const hit = this.resolveConfiguredBinary(env);
       if (!hit) {
         result = null;
       } else {
+        executablePath = hit;
         result = (await runVersionCommand(hit, env)) ?? "custom";
       }
-    } else if (this.isRemote) {
-      result = await this.managed.resolvedVersion(env);
+    } else if (this.shouldUseSystemCli) {
+      const system = this.managed.locateSystem(env);
+      if (system !== null) {
+        source = "system";
+        executablePath = system;
+        result = (await runVersionCommand(system, env)) ?? "system";
+      } else {
+        const managedVersion = await this.managed.version();
+        if (managedVersion !== null) {
+          source = "managed";
+          executablePath = this.managed.executableOf(managedVersion);
+        }
+        result = managedVersion;
+      }
     } else {
-      result = await this.managed.version();
+      const managedVersion = await this.managed.version();
+      if (managedVersion !== null) {
+        source = "managed";
+        executablePath = this.managed.executableOf(managedVersion);
+      }
+      result = managedVersion;
     }
+
     this._version = result;
+    this._cliSource = source;
+    this._resolvedExecutablePath = executablePath;
     this._checked = true;
     return result;
   }
@@ -1406,8 +1465,14 @@ export class AgyRuntimeManager {
     }
   }
 
-  async latestVersion(signal?: AbortSignal): Promise<string> {
+  async latestVersion(
+    signal?: AbortSignal,
+    opts?: { silent?: boolean },
+  ): Promise<string> {
     this._checkingUpdate = true;
+    if (!opts?.silent) {
+      this._cliError = null;
+    }
     this.emitStatus();
     try {
       const release = this.createRelease(
@@ -1418,7 +1483,22 @@ export class AgyRuntimeManager {
         probeTimeoutMs: this.isRemote ? this.remoteProbeTimeoutMs : undefined,
       });
       this._latestVersion = build.version;
+      this._cliError = null;
       return build.version;
+    } catch (error) {
+      if (
+        !opts?.silent &&
+        !(error instanceof AgyUnavailable && error.cancelled) &&
+        !signal?.aborted
+      ) {
+        this._cliError =
+          error instanceof AgyUnavailable
+            ? error.toString()
+            : error instanceof Error
+              ? error.message
+              : String(error);
+      }
+      throw error;
     } finally {
       this._checkingUpdate = false;
       this.emitStatus();
@@ -1461,7 +1541,7 @@ export class AgyRuntimeManager {
           zh: "正在下载 Antigravity CLI…",
           vi: "Đang tải Antigravity CLI…",
         };
-    this._error = null;
+    this._cliError = null;
     this.ctx.reportActionProgress?.(actionId, 0, this._installMessage);
     this.emitStatus();
 
@@ -1484,6 +1564,7 @@ export class AgyRuntimeManager {
       });
       const targetExe = this.managed.executableOf(build.version);
       let partPath = this.managed.partOf(build);
+      await this.managed.pruneStaleParts(partPath);
 
       if (!existsSync(targetExe)) {
         if (this.isRemote) {
@@ -1492,6 +1573,7 @@ export class AgyRuntimeManager {
             await release.download(build, partPath, {
               signal,
               probeTimeoutMs: probeMs,
+              failFastBeforeFirstByte: Boolean(this.downloadAssetFn),
               onProgress: (received, total) => {
                 if (total > 0) {
                   const frac = Math.max(0, Math.min(1, received / total));
@@ -1580,14 +1662,19 @@ export class AgyRuntimeManager {
         prunePrevious: this.live.size === 0,
       });
       this.dropSpare();
-      this._version = build.version;
       this._latestVersion = build.version;
-      this._checked = true;
+      this._cliError = null;
+      await this.version();
       report(1);
       return build;
     } catch (error) {
       if (!(error instanceof AgyUnavailable && error.cancelled)) {
-        this._error = error instanceof Error ? error.message : String(error);
+        this._cliError =
+          error instanceof AgyUnavailable
+            ? error.toString()
+            : error instanceof Error
+              ? error.message
+              : String(error);
       }
       throw error;
     } finally {
@@ -3614,10 +3701,14 @@ export class AgyRuntimeManager {
       checkingUpdate: this._checkingUpdate,
       syncingCredentials: this._syncingCredentials,
       error: this._error,
+      cliError: this._cliError,
       quotaError: this._quotaError,
       isRemote: this.isRemote,
       hostName: this.hostName,
       binaryPathOverride: this.binaryPathOverride,
+      cliSource: this._cliSource,
+      resolvedExecutablePath: this._resolvedExecutablePath,
+      preferSystemCli: this.preferSystemCli,
       authMode: this.authMode,
       apiKeyConfigured: Boolean(this.apiKey),
       apiBaseUrl: this.apiBaseUrl,
@@ -3650,7 +3741,7 @@ export class AgyRuntimeManager {
       }
       if (opts?.refresh) {
         try {
-          await this.latestVersion();
+          await this.latestVersion(undefined, { silent: true });
         } catch {
           // Offline: keep installed version only.
         }

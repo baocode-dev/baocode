@@ -135,7 +135,9 @@ export type AntigravityRuntimeLike = Pick<
   | "prepareSessionAccount"
   | "ensureTurnAccount"
   | "failoverAccount"
->;
+> & {
+  handleCliConfigChanged?: () => void;
+};
 
 export interface CreateAntigravityKernelOptions {
   /** Override runtime instantiation (primarily for tests). */
@@ -160,6 +162,7 @@ export function createAntigravityKernel(
   let runtime: AntigravityRuntimeLike | null = null;
   let unsubConfig: (() => void) | null = null;
   let lastBinaryPath: string | null = null;
+  let lastPreferSystemCli = false;
   let lastProxyKey = "";
   let lastAuthKey = "";
 
@@ -182,6 +185,7 @@ export function createAntigravityKernel(
     runtime = factory(ctx, options.runtimeOptions);
     lastBinaryPath =
       typeof ctx.config.binaryPath === "string" ? ctx.config.binaryPath : null;
+    lastPreferSystemCli = Boolean(ctx.config.preferSystemCli);
     lastProxyKey = JSON.stringify(ctx.proxyEnv ?? {});
     lastAuthKey = authConfigKey(ctx.config ?? {}, ctx.secrets ?? {});
     if (typeof ctx.onConfigUpdated === "function") {
@@ -190,23 +194,31 @@ export function createAntigravityKernel(
           typeof update.config.binaryPath === "string"
             ? update.config.binaryPath
             : null;
+        const nextPreferSystemCli = Boolean(update.config.preferSystemCli);
         const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
         const nextAuthKey = authConfigKey(
           update.config ?? {},
           update.secrets ?? {},
         );
-        const authChanged = nextAuthKey !== lastAuthKey;
-        if (
+        const cliChanged =
           nextBinary !== lastBinaryPath ||
-          nextProxyKey !== lastProxyKey ||
-          authChanged
-        ) {
+          nextPreferSystemCli !== lastPreferSystemCli;
+        const authChanged = nextAuthKey !== lastAuthKey;
+        if (cliChanged || nextProxyKey !== lastProxyKey || authChanged) {
           lastBinaryPath = nextBinary;
+          lastPreferSystemCli = nextPreferSystemCli;
           lastProxyKey = nextProxyKey;
           lastAuthKey = nextAuthKey;
+          let handled = false;
+          if (cliChanged && typeof runtime?.handleCliConfigChanged === "function") {
+            runtime.handleCliConfigChanged();
+            handled = true;
+          }
           if (authChanged && typeof runtime?.handleAuthConfigChanged === "function") {
             runtime.handleAuthConfigChanged();
-          } else {
+            handled = true;
+          }
+          if (!handled) {
             runtime?.dropSpare();
           }
         }

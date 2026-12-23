@@ -40,6 +40,12 @@ export const DEFAULT_DOWNLOADS_PREFIX =
 /** Default fast probe timeout (ms) for direct remote downloads before falling back to desktop upload. */
 export const DEFAULT_REMOTE_PROBE_TIMEOUT_MS = 4_000;
 
+/** Default retry and stall-detection settings for package downloads. */
+export const DEFAULT_DOWNLOAD_MAX_RETRIES = 5;
+export const DEFAULT_DOWNLOAD_RETRY_BASE_MS = 1_000;
+export const DEFAULT_DOWNLOAD_RETRY_MAX_MS = 16_000;
+export const DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
+
 export const AGY_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 export const AGY_SHA512_PATTERN = /^[a-fA-F0-9]{128}$/;
 
@@ -308,12 +314,148 @@ export interface AgyReleaseOptions {
   probeTimeoutMs?: number;
   /** Optional proxy URL forwarded to Bun's `fetch` when configured. */
   proxyUrl?: string;
+  /** Default max consecutive download retries (default 5). */
+  downloadMaxRetries?: number;
+  /** Default base backoff delay in ms for download retries (default 1000). */
+  downloadRetryBaseDelayMs?: number;
+  /** Default max backoff delay in ms for download retries (default 16000). */
+  downloadRetryMaxDelayMs?: number;
+  /** Default stream idle timeout in ms for downloads (default 30000). */
+  downloadIdleTimeoutMs?: number;
 }
 
 export interface AgyDownloadOptions {
   onProgress?: (received: number, total: number) => void;
   signal?: AbortSignal;
   probeTimeoutMs?: number;
+  /** Maximum consecutive retry attempts when a download stalls or fails with no progress (default 5). */
+  maxRetries?: number;
+  /** Base exponential-backoff delay in milliseconds (default 1000). */
+  retryBaseDelayMs?: number;
+  /** Maximum exponential-backoff delay in milliseconds (default 16000). */
+  retryMaxDelayMs?: number;
+  /** Abort a stalled stream when no bytes arrive for this duration in milliseconds (default 30000). */
+  idleTimeoutMs?: number;
+  /** Fail immediately without retrying if an error occurs before any bytes have been received. */
+  failFastBeforeFirstByte?: boolean;
+}
+
+type ReleaseFetchPhase = "manifest" | "download";
+
+interface ContentRangeInfo {
+  start: number;
+  end: number;
+  total: number | null;
+}
+
+function parseContentRange(header: string | null): ContentRangeInfo | null {
+  if (!header) return null;
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(header.trim());
+  if (!match) return null;
+  const start = Number.parseInt(match[1]!, 10);
+  const end = Number.parseInt(match[2]!, 10);
+  const total = match[3] === "*" ? null : Number.parseInt(match[3]!, 10);
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    end < start ||
+    (total !== null && (!Number.isFinite(total) || total <= end))
+  ) {
+    return null;
+  }
+  return { start, end, total };
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return (
+    status === 408 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+function fileSizeOrZero(filePath: string): number {
+  try {
+    const st = statSync(filePath);
+    return st.isFile() && st.size > 0 ? st.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function closeWriteStream(
+  sink: ReturnType<typeof createWriteStream>,
+  graceful: boolean,
+): Promise<void> {
+  if (sink.closed) return;
+  const closed = new Promise<void>((resolve) => {
+    if (sink.closed) {
+      resolve();
+      return;
+    }
+    sink.once("close", () => resolve());
+  });
+  if (graceful && !sink.destroyed) {
+    await new Promise<void>((resolve, reject) => {
+      sink.end((err?: Error | null) => (err ? reject(err) : resolve()));
+    }).catch(() => {
+      if (!sink.closed) sink.destroy();
+    });
+  } else if (!sink.destroyed) {
+    sink.destroy();
+  }
+  await closed;
+}
+
+async function sleepWithSignal(
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) {
+    throw new AgyUnavailable("Installing Antigravity was cancelled", {
+      cancelled: true,
+    });
+  }
+  if (ms <= 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        new AgyUnavailable("Installing Antigravity was cancelled", {
+          cancelled: true,
+        }),
+      );
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function computeBackoffDelay(
+  failureCount: number,
+  baseMs: number,
+  maxMs: number,
+): number {
+  if (baseMs <= 0) return 0;
+  const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, failureCount - 1));
+  const jitter = 0.8 + Math.random() * 0.4;
+  return Math.max(0, Math.round(exp * jitter));
+}
+
+class RetryableDownloadError extends Error {
+  readonly unavailable: AgyUnavailable;
+  constructor(unavailable: AgyUnavailable) {
+    super(unavailable.message);
+    this.name = "RetryableDownloadError";
+    this.unavailable = unavailable;
+  }
 }
 
 /** Resolves an HTTP(S) proxy URL from environment variables, matching `findProxyForEnvironment`. */
@@ -368,6 +510,10 @@ export class AgyRelease {
   readonly probeTimeoutMs?: number;
   private readonly fetchFn: FetchLike;
   private readonly proxyUrl?: string;
+  private readonly downloadMaxRetries?: number;
+  private readonly downloadRetryBaseDelayMs?: number;
+  private readonly downloadRetryMaxDelayMs?: number;
+  private readonly downloadIdleTimeoutMs?: number;
 
   constructor(options?: AgyReleaseOptions) {
     this.feed = (options?.feed ?? DEFAULT_RELEASE_FEED).replace(/\/+$/, "");
@@ -379,6 +525,10 @@ export class AgyRelease {
     this.probeTimeoutMs = options?.probeTimeoutMs;
     this.fetchFn = options?.fetchFn ?? ((input, init) => fetch(input, init));
     this.proxyUrl = options?.proxyUrl;
+    this.downloadMaxRetries = options?.downloadMaxRetries;
+    this.downloadRetryBaseDelayMs = options?.downloadRetryBaseDelayMs;
+    this.downloadRetryMaxDelayMs = options?.downloadRetryMaxDelayMs;
+    this.downloadIdleTimeoutMs = options?.downloadIdleTimeoutMs;
   }
 
   manifestUrl(target: string): string {
@@ -400,6 +550,7 @@ export class AgyRelease {
     const url = this.manifestUrl(target);
     const timeoutMs = opts?.probeTimeoutMs ?? this.probeTimeoutMs;
     const response = await this.fetchWithTimeout(url, {
+      phase: "manifest",
       signal: opts?.signal,
       timeoutMs,
       allowedPrefixes: [this.manifestAllowedPrefix()],
@@ -418,16 +569,19 @@ export class AgyRelease {
         opts?.signal,
       );
     } catch (error) {
-      throw this.classifyNetworkError(error, opts?.signal);
+      throw this.classifyNetworkError(error, opts?.signal, "manifest");
     }
     return parseReleaseManifest(text, target, this.allowedPrefixes);
   }
 
   /**
-   * Downloads `build` to `destPath` while verifying its SHA-512 checksum in a
-   * single streaming pass. Reports `(received, total)` (`total` is `-1` when
-   * `Content-Length` is absent). Removes `destPath` on failure, cancellation,
-   * or checksum mismatch.
+   * Downloads `build` to `destPath` with HTTP `Range` resumption, exponential
+   * backoff retries, stream idle-timeout detection, and SHA-512 verification.
+   *
+   * Reports `(received, total)` (`total` is `-1` when unknown). Keeps any
+   * partial file at `destPath` on transient network failure so a subsequent
+   * attempt can resume, and deletes `destPath` on cancellation or checksum
+   * mismatch.
    */
   async download(
     build: AgyBuild,
@@ -452,126 +606,417 @@ export class AgyRelease {
 
     await mkdir(path.dirname(destPath), { recursive: true });
     const timeoutMs = opts?.probeTimeoutMs ?? this.probeTimeoutMs;
+    const maxRetries = Math.max(
+      0,
+      opts?.maxRetries ??
+        this.downloadMaxRetries ??
+        DEFAULT_DOWNLOAD_MAX_RETRIES,
+    );
+    const retryBaseDelayMs = Math.max(
+      0,
+      opts?.retryBaseDelayMs ??
+        this.downloadRetryBaseDelayMs ??
+        DEFAULT_DOWNLOAD_RETRY_BASE_MS,
+    );
+    const retryMaxDelayMs = Math.max(
+      retryBaseDelayMs,
+      opts?.retryMaxDelayMs ??
+        this.downloadRetryMaxDelayMs ??
+        DEFAULT_DOWNLOAD_RETRY_MAX_MS,
+    );
+    const idleTimeoutMs =
+      opts?.idleTimeoutMs ??
+      this.downloadIdleTimeoutMs ??
+      DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS;
+    const failFastBeforeFirstByte = opts?.failFastBeforeFirstByte === true;
+    const maxSegments = 64;
 
-    try {
-      const response = await this.fetchWithTimeout(build.url, {
-        signal: opts?.signal,
-        timeoutMs,
-        allowedPrefixes: this.allowedPrefixes,
-      });
+    let usedPreexistingPart = fileSizeOrZero(destPath) > 0;
+    let restartedAfterReset = false;
+    let everReceivedBytes = false;
+    let etag: string | null = null;
+    let knownTotal = -1;
+    let consecutiveFailures = 0;
+    let segments = 0;
 
+    while (true) {
       if (opts?.signal?.aborted) {
-        throw new AgyUnavailable("Installing Antigravity was cancelled", {
-          cancelled: true,
-        });
-      }
-      if (response.status !== 200) {
-        try {
-          await response.body?.cancel();
-        } catch {
-          // Ignore cancel errors.
-        }
-        throw new AgyUnavailable(
-          `Antigravity could not be downloaded (${response.status})`,
-        );
-      }
-
-      const rawLength = response.headers.get("content-length");
-      const parsedLength = rawLength ? Number.parseInt(rawLength, 10) : -1;
-      const total =
-        Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : -1;
-      let received = 0;
-
-      const hasher = createHash("sha512");
-      const sink = createWriteStream(destPath);
-      const sinkError = new Promise<never>((_, reject) => {
-        sink.once("error", reject);
-      });
-      sinkError.catch(() => {});
-      const onAbort = () => {
-        sink.destroy(new Error("aborted"));
-      };
-      opts?.signal?.addEventListener("abort", onAbort, { once: true });
-
-      try {
-        if (response.body) {
-          const reader = response.body.getReader();
-          try {
-            while (true) {
-              if (opts?.signal?.aborted) {
-                throw new AgyUnavailable(
-                  "Installing Antigravity was cancelled",
-                  { cancelled: true },
-                );
-              }
-              const { done, value } = await Promise.race([
-                reader.read(),
-                sinkError,
-              ]);
-              if (done) break;
-              if (!value || value.byteLength === 0) continue;
-              hasher.update(value);
-              const ok = sink.write(value);
-              if (!ok) {
-                await Promise.race([
-                  new Promise<void>((resolve) => sink.once("drain", resolve)),
-                  sinkError,
-                ]);
-              }
-              received += value.byteLength;
-              opts?.onProgress?.(received, total);
-            }
-          } finally {
-            reader.releaseLock();
-          }
-        }
-        await Promise.race([
-          new Promise<void>((resolve, reject) => {
-            sink.end((err?: Error | null) => (err ? reject(err) : resolve()));
-          }),
-          sinkError,
-        ]);
-      } finally {
-        opts?.signal?.removeEventListener("abort", onAbort);
-        if (!sink.closed) {
-          sink.destroy();
-        }
-      }
-
-      if (opts?.signal?.aborted) {
-        throw new AgyUnavailable("Installing Antigravity was cancelled", {
-          cancelled: true,
-        });
-      }
-
-      const actual = hasher.digest("hex").toLowerCase();
-      if (actual !== build.sha512.toLowerCase()) {
         await unlinkQuietly(destPath);
-        throw new AgyUnavailable(
-          "Antigravity’s download did not match its checksum",
-          { checksumMismatch: true },
-        );
-      }
-    } catch (error) {
-      await unlinkQuietly(destPath);
-      if (opts?.signal?.aborted) {
         throw new AgyUnavailable("Installing Antigravity was cancelled", {
           cancelled: true,
-          cause: error,
         });
       }
-      if (error instanceof AgyUnavailable) throw error;
-      throw this.classifyNetworkError(error, opts?.signal);
+
+      const existingSize = fileSizeOrZero(destPath);
+      const headers: Record<string, string> = {};
+      if (existingSize > 0) {
+        headers.Range = `bytes=${existingSize}-`;
+        if (etag && !etag.startsWith("W/")) {
+          headers["If-Range"] = etag;
+        }
+      }
+
+      const attemptController = new AbortController();
+      const onUserAbort = () => attemptController.abort();
+      opts?.signal?.addEventListener("abort", onUserAbort, { once: true });
+
+      let attemptBytes = 0;
+      let idleTimedOut = false;
+      try {
+        const response = await this.fetchWithTimeout(build.url, {
+          phase: "download",
+          signal: opts?.signal,
+          attemptController,
+          timeoutMs,
+          allowedPrefixes: this.allowedPrefixes,
+          headers,
+        });
+
+        if (opts?.signal?.aborted) {
+          try {
+            await response.body?.cancel();
+          } catch {
+            // Ignore cancel errors.
+          }
+          await unlinkQuietly(destPath);
+          throw new AgyUnavailable("Installing Antigravity was cancelled", {
+            cancelled: true,
+          });
+        }
+
+        if (response.status === 416 && existingSize > 0) {
+          try {
+            await response.body?.cancel();
+          } catch {
+            // Ignore cancel errors.
+          }
+          if (await verifySha512(destPath, build.sha512)) {
+            opts?.onProgress?.(
+              existingSize,
+              knownTotal > 0 ? knownTotal : existingSize,
+            );
+            return;
+          }
+          await unlinkQuietly(destPath);
+          etag = null;
+          knownTotal = -1;
+          usedPreexistingPart = false;
+          if (!restartedAfterReset) {
+            restartedAfterReset = true;
+            consecutiveFailures = 0;
+            continue;
+          }
+          throw new AgyUnavailable(
+            "Antigravity could not be downloaded (416)",
+          );
+        }
+
+        if (isRetryableHttpStatus(response.status)) {
+          try {
+            await response.body?.cancel();
+          } catch {
+            // Ignore cancel errors.
+          }
+          throw new RetryableDownloadError(
+            new AgyUnavailable(
+              `Antigravity could not be downloaded (${response.status})`,
+            ),
+          );
+        }
+
+        let appendMode = false;
+        let expectedSegmentBytes = -1;
+        if (response.status === 206 && existingSize > 0) {
+          const range = parseContentRange(response.headers.get("content-range"));
+          if (!range || range.start !== existingSize) {
+            try {
+              await response.body?.cancel();
+            } catch {
+              // Ignore cancel errors.
+            }
+            await unlinkQuietly(destPath);
+            etag = null;
+            knownTotal = -1;
+            usedPreexistingPart = false;
+            if (!restartedAfterReset) {
+              restartedAfterReset = true;
+              consecutiveFailures = 0;
+              continue;
+            }
+            throw new AgyUnavailable(
+              "Antigravity download returned an invalid byte range",
+            );
+          }
+          appendMode = true;
+          expectedSegmentBytes = range.end - range.start + 1;
+          if (range.total !== null) {
+            knownTotal = range.total;
+          }
+        } else if (response.status === 200) {
+          appendMode = false;
+          usedPreexistingPart = false;
+          const rawLength = response.headers.get("content-length");
+          const parsedLength = rawLength ? Number.parseInt(rawLength, 10) : -1;
+          if (Number.isFinite(parsedLength) && parsedLength >= 0) {
+            expectedSegmentBytes = parsedLength;
+            knownTotal = parsedLength;
+          } else {
+            expectedSegmentBytes = -1;
+          }
+        } else {
+          try {
+            await response.body?.cancel();
+          } catch {
+            // Ignore cancel errors.
+          }
+          throw new AgyUnavailable(
+            `Antigravity could not be downloaded (${response.status})`,
+          );
+        }
+
+        const respEtag = response.headers.get("etag")?.trim();
+        if (respEtag) {
+          etag = respEtag;
+        }
+
+        let received = appendMode ? existingSize : 0;
+        const total = knownTotal;
+        if (appendMode && received > 0) {
+          opts?.onProgress?.(received, total);
+        }
+
+        const hasher = appendMode ? null : createHash("sha512");
+        const sink = createWriteStream(destPath, {
+          flags: appendMode ? "a" : "w",
+        });
+        let sinkFailed = false;
+        const sinkError = new Promise<never>((_, reject) => {
+          sink.once("error", (err) => {
+            sinkFailed = true;
+            reject(err);
+          });
+        });
+        sinkError.catch(() => {});
+        const onSinkAbort = () => {
+          sink.destroy(new Error("aborted"));
+        };
+        opts?.signal?.addEventListener("abort", onSinkAbort, { once: true });
+
+        let readError: unknown = null;
+        try {
+          if (response.body) {
+            const reader = response.body.getReader();
+            let streamEnded = false;
+            try {
+              while (true) {
+                if (opts?.signal?.aborted) {
+                  throw new AgyUnavailable(
+                    "Installing Antigravity was cancelled",
+                    { cancelled: true },
+                  );
+                }
+                let idleTimer: ReturnType<typeof setTimeout> | undefined;
+                let chunk: ReadableStreamReadResult<Uint8Array>;
+                try {
+                  if (idleTimeoutMs > 0) {
+                    const idlePromise = new Promise<never>((_, reject) => {
+                      idleTimer = setTimeout(() => {
+                        idleTimedOut = true;
+                        attemptController.abort();
+                        reject(new Error("Download stream stalled"));
+                      }, idleTimeoutMs);
+                      idleTimer.unref?.();
+                    });
+                    chunk = await Promise.race([
+                      reader.read(),
+                      sinkError,
+                      idlePromise,
+                    ]);
+                  } else {
+                    chunk = await Promise.race([reader.read(), sinkError]);
+                  }
+                } finally {
+                  if (idleTimer !== undefined) clearTimeout(idleTimer);
+                }
+                if (chunk.done) {
+                  streamEnded = true;
+                  break;
+                }
+                const value = chunk.value;
+                if (!value || value.byteLength === 0) continue;
+                hasher?.update(value);
+                const ok = sink.write(value);
+                if (!ok) {
+                  await Promise.race([
+                    new Promise<void>((resolve) => sink.once("drain", resolve)),
+                    sinkError,
+                  ]);
+                }
+                attemptBytes += value.byteLength;
+                everReceivedBytes = true;
+                received += value.byteLength;
+                opts?.onProgress?.(received, total);
+              }
+            } finally {
+              if (!streamEnded) {
+                await reader.cancel().catch(() => {});
+              }
+              reader.releaseLock();
+            }
+          }
+        } catch (err) {
+          readError = err;
+        } finally {
+          opts?.signal?.removeEventListener("abort", onSinkAbort);
+          const gracefulFlush = !sinkFailed && !opts?.signal?.aborted;
+          await closeWriteStream(sink, gracefulFlush);
+        }
+
+        if (opts?.signal?.aborted) {
+          await unlinkQuietly(destPath);
+          throw new AgyUnavailable("Installing Antigravity was cancelled", {
+            cancelled: true,
+            cause: readError ?? undefined,
+          });
+        }
+
+        if (readError !== null) {
+          if (sinkFailed) {
+            await unlinkQuietly(destPath);
+            throw new AgyUnavailable("Antigravity could not be written to disk", {
+              detail:
+                readError instanceof Error
+                  ? readError.message
+                  : String(readError),
+              cause: readError,
+            });
+          }
+          if (idleTimedOut) {
+            throw new RetryableDownloadError(
+              new AgyUnavailable("Antigravity download timed out", {
+                detail: `No data received for ${Math.round(idleTimeoutMs / 1000)}s`,
+                cause: readError,
+              }),
+            );
+          }
+          throw new RetryableDownloadError(
+            this.classifyNetworkError(readError, opts?.signal, "download"),
+          );
+        }
+
+        const truncatedSegment =
+          expectedSegmentBytes >= 0 && attemptBytes < expectedSegmentBytes;
+        const incompleteTotal = knownTotal > 0 && received < knownTotal;
+        if (truncatedSegment || incompleteTotal) {
+          throw new RetryableDownloadError(
+            new AgyUnavailable("Antigravity download was interrupted", {
+              detail:
+                knownTotal > 0
+                  ? `Received ${received} of ${knownTotal} bytes`
+                  : `Received ${attemptBytes} of ${expectedSegmentBytes} bytes`,
+            }),
+          );
+        }
+
+        const matched =
+          hasher !== null
+            ? hasher.digest("hex").toLowerCase() === build.sha512.toLowerCase()
+            : await verifySha512(destPath, build.sha512);
+        if (!matched) {
+          await unlinkQuietly(destPath);
+          if (usedPreexistingPart && !restartedAfterReset) {
+            restartedAfterReset = true;
+            usedPreexistingPart = false;
+            etag = null;
+            knownTotal = -1;
+            consecutiveFailures = 0;
+            continue;
+          }
+          throw new AgyUnavailable(
+            "Antigravity’s download did not match its checksum",
+            { checksumMismatch: true },
+          );
+        }
+        return;
+      } catch (error) {
+        if (opts?.signal?.aborted) {
+          await unlinkQuietly(destPath);
+          throw new AgyUnavailable("Installing Antigravity was cancelled", {
+            cancelled: true,
+            cause: error,
+          });
+        }
+
+        let retryable: AgyUnavailable | null = null;
+        if (error instanceof RetryableDownloadError) {
+          retryable = error.unavailable;
+        } else if (error instanceof AgyUnavailable) {
+          if (error.cancelled || error.checksumMismatch || error.invalidFeed) {
+            if (error.cancelled || error.checksumMismatch) {
+              await unlinkQuietly(destPath);
+            }
+            throw error;
+          }
+          // Network/timeout errors raised inside fetchWithTimeout are retryable.
+          const msg = error.message.toLowerCase();
+          if (
+            msg.includes("timed out") ||
+            msg.includes("interrupted") ||
+            msg.includes("could not be reached")
+          ) {
+            retryable = error;
+          } else {
+            throw error;
+          }
+        } else {
+          retryable = this.classifyNetworkError(error, opts?.signal, "download");
+        }
+
+        if (
+          failFastBeforeFirstByte &&
+          !everReceivedBytes &&
+          !usedPreexistingPart
+        ) {
+          throw retryable;
+        }
+
+        if (attemptBytes > 0) {
+          segments++;
+          consecutiveFailures = 0;
+          if (segments >= maxSegments) {
+            throw retryable;
+          }
+          const shortDelay = Math.min(retryBaseDelayMs, 500);
+          await sleepWithSignal(shortDelay, opts?.signal);
+          continue;
+        }
+
+        consecutiveFailures++;
+        if (consecutiveFailures > maxRetries) {
+          throw retryable;
+        }
+        const delayMs = computeBackoffDelay(
+          consecutiveFailures,
+          retryBaseDelayMs,
+          retryMaxDelayMs,
+        );
+        await sleepWithSignal(delayMs, opts?.signal);
+      } finally {
+        opts?.signal?.removeEventListener("abort", onUserAbort);
+      }
     }
   }
 
   private async fetchWithTimeout(
     url: string,
     opts: {
+      phase: ReleaseFetchPhase;
       signal?: AbortSignal;
+      attemptController?: AbortController;
       timeoutMs?: number;
       allowedPrefixes: readonly string[];
       allowSameOriginRedirect?: boolean;
+      headers?: Record<string, string>;
     },
   ): Promise<Response> {
     let current = url;
@@ -581,11 +1026,13 @@ export class AgyRelease {
           cancelled: true,
         });
       }
-      const controller = new AbortController();
+      const controller = opts.attemptController ?? new AbortController();
       let timedOut = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const onAbort = () => controller.abort();
-      opts.signal?.addEventListener("abort", onAbort, { once: true });
+      if (!opts.attemptController) {
+        opts.signal?.addEventListener("abort", onAbort, { once: true });
+      }
       if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
         timer = setTimeout(() => {
           timedOut = true;
@@ -600,6 +1047,9 @@ export class AgyRelease {
           method: "GET",
           redirect: "manual",
           signal: controller.signal,
+          ...(opts.headers && Object.keys(opts.headers).length > 0
+            ? { headers: opts.headers }
+            : {}),
         };
         if (this.proxyUrl) {
           init.proxy = this.proxyUrl;
@@ -607,14 +1057,19 @@ export class AgyRelease {
         response = await this.fetchFn(current, init);
       } catch (error) {
         if (timedOut) {
-          throw new AgyUnavailable("Antigravity’s release feed timed out", {
-            cause: error,
-          });
+          throw new AgyUnavailable(
+            opts.phase === "download"
+              ? "Antigravity download timed out"
+              : "Antigravity’s release feed timed out",
+            { cause: error },
+          );
         }
-        throw this.classifyNetworkError(error, opts.signal);
+        throw this.classifyNetworkError(error, opts.signal, opts.phase);
       } finally {
         if (timer !== undefined) clearTimeout(timer);
-        opts.signal?.removeEventListener("abort", onAbort);
+        if (!opts.attemptController) {
+          opts.signal?.removeEventListener("abort", onAbort);
+        }
       }
 
       if (!isRedirectStatus(response.status)) {
@@ -629,7 +1084,9 @@ export class AgyRelease {
       }
       if (!location || hop === MAX_REDIRECTS) {
         throw new AgyUnavailable(
-          `Antigravity’s release feed answered ${response.status}`,
+          opts.phase === "download"
+            ? `Antigravity could not be downloaded (${response.status})`
+            : `Antigravity’s release feed answered ${response.status}`,
         );
       }
       let nextUrl: string;
@@ -652,7 +1109,11 @@ export class AgyRelease {
       }
       current = nextUrl;
     }
-    throw new AgyUnavailable("Antigravity’s release feed could not be reached");
+    throw new AgyUnavailable(
+      opts.phase === "download"
+        ? "Antigravity download was interrupted"
+        : "Antigravity’s release feed could not be reached",
+    );
   }
 
   private async withDeadline<T>(
@@ -705,6 +1166,7 @@ export class AgyRelease {
   private classifyNetworkError(
     error: unknown,
     signal?: AbortSignal,
+    phase: ReleaseFetchPhase = "manifest",
   ): AgyUnavailable {
     if (error instanceof AgyUnavailable) return error;
     if (signal?.aborted) {
@@ -714,14 +1176,22 @@ export class AgyRelease {
       });
     }
     if (error instanceof Error && error.name === "TimeoutError") {
-      return new AgyUnavailable("Antigravity’s release feed timed out", {
-        cause: error,
-      });
+      return new AgyUnavailable(
+        phase === "download"
+          ? "Antigravity download timed out"
+          : "Antigravity’s release feed timed out",
+        { cause: error },
+      );
     }
-    return new AgyUnavailable("Antigravity’s release feed could not be reached", {
-      detail: error instanceof Error ? error.message : String(error),
-      cause: error,
-    });
+    return new AgyUnavailable(
+      phase === "download"
+        ? "Antigravity download was interrupted"
+        : "Antigravity’s release feed could not be reached",
+      {
+        detail: error instanceof Error ? error.message : String(error),
+        cause: error,
+      },
+    );
   }
 }
 
@@ -1065,6 +1535,29 @@ export class ManagedAgy {
         ? ".zip"
         : "";
     return path.join(this.binDir, `.part-${build.version}-${build.target}${ext}`);
+  }
+
+  /**
+   * Removes stale `.part-*` files left in `binDir` from previous versions or
+   * targets while keeping `keepFilePath` (if provided) so in-progress downloads
+   * of the current target can resume.
+   */
+  async pruneStaleParts(keepFilePath?: string): Promise<void> {
+    if (!existsSync(this.binDir)) return;
+    const keepResolved = keepFilePath ? path.resolve(keepFilePath) : null;
+    let entries;
+    try {
+      entries = await readdir(this.binDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.name.startsWith(".part-")) continue;
+      if (!entry.isFile()) continue;
+      const full = path.join(this.binDir, entry.name);
+      if (keepResolved && path.resolve(full) === keepResolved) continue;
+      await unlinkQuietly(full);
+    }
   }
 
   /**
@@ -1414,14 +1907,17 @@ function defaultSystemCandidates(
     if (win) {
       const localAppData = environment.LOCALAPPDATA;
       if (localAppData) {
+        dirs.push(path.join(localAppData, "agy", "bin"));
         dirs.push(path.join(localAppData, "Programs", "antigravity"));
         dirs.push(path.join(localAppData, "antigravity", "bin"));
       }
+      dirs.push(path.join(home, ".agy", "bin"));
       dirs.push(path.join(home, ".antigravity", "bin"));
       dirs.push(path.join(home, ".local", "bin"));
     } else {
       dirs.push(
         path.join(home, ".local", "bin"),
+        path.join(home, ".agy", "bin"),
         path.join(home, ".antigravity", "bin"),
         path.join(home, ".gemini", "antigravity-cli", "bin"),
         "/usr/local/bin",

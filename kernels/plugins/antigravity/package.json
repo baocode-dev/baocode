@@ -1,6 +1,6 @@
 {
   "name": "@baocode/kernel-antigravity",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "BaoCode kernel plugin for Google Antigravity CLI (ACP)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -181,6 +181,20 @@
           "vi": "Để trống để dùng bản quản lý tự động"
         },
         "pathKind": "file"
+      },
+      "preferSystemCli": {
+        "type": "boolean",
+        "title": {
+          "en": "Prefer system CLI",
+          "zh": "优先使用本机终端 CLI",
+          "vi": "Ưu tiên CLI hệ thống"
+        },
+        "description": {
+          "en": "Automatically detect and reuse an existing agy / antigravity CLI installed on this machine instead of downloading a separate managed copy.",
+          "zh": "自动探测并复用本机已安装的 agy / antigravity CLI，无需由 BaoCode 单独下载和更新副本。",
+          "vi": "Tự động phát hiện và dùng lại CLI agy / antigravity đã cài trên máy thay vì tải bản quản lý riêng."
+        },
+        "default": false
       },
       "autoWarm": {
         "type": "boolean",
