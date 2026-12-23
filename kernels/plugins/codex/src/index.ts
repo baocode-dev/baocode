@@ -53,10 +53,46 @@ import { codexAccountsHandler, resolveCodexHomeForAccount } from "./accounts.ts"
 import { codexStatusHooks, rateLimitWindows } from "./status.ts";
 import { CodexClient, CodexRpcError } from "./client.ts";
 import { prepareCodexMcpConfig, type CodexMcpConfig } from "./mcp.ts";
+import {
+  GOAL_CHECK_SYSTEM,
+  GOAL_CHECK_TIMEOUT_MS,
+  MAX_GOAL_CHECKS,
+  buildGoalCheckPrompt,
+  buildGoalContinuationPrompt,
+  buildGoalInitialPrompt,
+  buildGoalInstruction,
+  extractActiveGoalFromChain,
+  extractTranscriptFromChain,
+  formatGoalTranscript,
+  parseGoalCommand,
+  parseGoalVerdict,
+  toGoalStatusStoreEntry,
+  trimTranscriptEntries,
+  type ActiveGoalState,
+  type GoalStatusRecord,
+  type GoalVerdict,
+} from "./goal.ts";
+import {
+  buildSessionCommands,
+  commandsSignature,
+  dedupeCodexSkills,
+  expandBriefCommand,
+  expandBriefSkill,
+  expandCodexSkillInline,
+  findDollarSkillMentions,
+  formatSkillsListNotice,
+  normalizeSkillPathKey,
+  parseSkillsListDetails,
+  resolveSkillExtraRoots,
+  resolveSlashSkillInvocation,
+  scanLocalCodexSkills,
+  type CodexSkillEntry,
+  type ResolvedSkillCatalog,
+} from "./skills.ts";
 
 const DEFAULT_CONTEXT_WINDOW = 272_000;
 const MAX_CATALOG_PAGES = 5;
-const SLASH_COMMAND_PATTERN = /^\/[A-Za-z0-9:_-]+(?:\s|$)/;
+const SLASH_COMMAND_PATTERN = /^\/[^\s/]+(?:\s|$)/;
 const UNSUPPORTED_INSTRUCTIONS_PATTERN =
   /unknown field|unrecognized field|invalid param|baseInstructions|developerInstructions/i;
 const UNSUPPORTED_CONFIG_PATTERN =
@@ -64,6 +100,10 @@ const UNSUPPORTED_CONFIG_PATTERN =
 const SERVICE_TIER_FIELD_PATTERN = /serviceTier|service_tier/i;
 const UNSUPPORTED_SERVICE_TIER_PATTERN =
   /unknown field|unrecognized field|invalid param|serviceTier|service_tier/i;
+const UNSUPPORTED_SKILL_INPUT_PATTERN =
+  /unknown variant|unknown field|invalid.*skill|unsupported.*skill|UserInput/i;
+const UNSUPPORTED_ISOLATION_PATTERN =
+  /unknown field|unrecognized field|invalid param|isolatedDynamicTools|dynamicTools|environments/i;
 
 function normalizeFastSelection(value: string | undefined): "fast" | "standard" {
   const lower = value?.trim().toLowerCase();
@@ -397,12 +437,23 @@ interface QueuedTurn {
 }
 
 const COMMANDS: KernelCommand[] = [
+  {
+    name: "goal",
+    description: "Set a goal the agent keeps working toward until it is met",
+    argumentHint: "<condition | clear>",
+  },
+  {
+    name: "skill",
+    description: "List or invoke an available skill",
+    argumentHint: "[name] [args]",
+  },
   { name: "review", description: "Review uncommitted changes" },
   { name: "compact", description: "Summarize the conversation" },
   { name: "init", description: "Write an AGENTS.md for this project" },
   { name: "diff", description: "Ask Codex to summarize the current Git diff" },
   { name: "new", description: "Start a new chat" },
 ];
+const BUILTIN_COMMAND_NAMES = new Set(COMMANDS.map((c) => c.name.toLowerCase()));
 
 function configuredString(config: Record<string, unknown>, key: string): string | undefined {
   const value = config[key];
@@ -561,7 +612,7 @@ class CodexSession implements KernelSession {
   private activeTurnId: string | null = null;
   private serverTurnId: string | null = null;
   private turnStartedAt: number | null = null;
-  private turnResolver: (() => void) | null = null;
+  private subTurnResolver: ((interrupted: boolean) => void) | null = null;
   private lastTotalUsage: CodexTokenBreakdown | null = null;
   private turnBaselineTotal: CodexTokenBreakdown | null = null;
   private turnLatestTotal: CodexTokenBreakdown | null = null;
@@ -569,6 +620,28 @@ class CodexSession implements KernelSession {
   private turnPrevTotalKey: string | null = null;
   private readonly sentTurns = new Set<string>();
   private readonly cancelledTurns = new Set<string>();
+
+  private localSkills: CodexSkillEntry[] = [];
+  private serverSkills: CodexSkillEntry[] | null = null;
+  private disabledSkillNames = new Set<string>();
+  private disabledSkillPaths = new Set<string>();
+  private lastCommandsSig = "";
+  private skillsRefreshPromise: Promise<void> | null = null;
+  private serverRejectsSkillInput = false;
+
+  private activeGoal: ActiveGoalState | null = null;
+  private goalRestored = false;
+  private goalRestorePromise: Promise<void> | null = null;
+  private goalCheckAbort: AbortController | null = null;
+  private goalTranscript: string[] = [];
+  private goalCheckTokens = 0;
+  private readonly auxThreads = new Map<
+    string,
+    {
+      onNotification: (method: string, params: Record<string, unknown>) => void;
+      onAbort: (error: Error) => void;
+    }
+  >();
 
   private readonly textLength = new Map<string, number>();
   private readonly reasoning = new Map<string, string>();
@@ -616,10 +689,55 @@ class CodexSession implements KernelSession {
     }
     this.contextWindow = this.resolveContextWindow() ?? DEFAULT_CONTEXT_WINDOW;
     this.resumeId = ctx.resume?.id;
+    this.localSkills = scanLocalCodexSkills({
+      cwd: ctx.cwd,
+      host: ctx.host,
+      accountCodexHome: resolveCodexHomeForAccount(ctx.host, ctx.accountId),
+    });
     this.emitInitialState(ctx.emit);
+    if (ctx.resume?.id || ctx.sessionId) {
+      void this.restoreGoalIfNeeded();
+    }
+  }
+
+  private getSkillCatalog(): ResolvedSkillCatalog {
+    const brief = this.resolveBrief();
+    const allowBrief = Boolean(brief && brief.ownPrompt !== true);
+    const briefCommands = allowBrief && Array.isArray(brief?.commands) ? brief.commands : [];
+    const briefSkills =
+      allowBrief && !Array.isArray(brief?.commands) && Array.isArray(brief?.skills)
+        ? brief.skills
+        : [];
+    const enabledLocal = this.localSkills.filter(
+      (s) =>
+        !this.disabledSkillNames.has(s.name.toLowerCase()) &&
+        !this.disabledSkillPaths.has(normalizeSkillPathKey(s.path)),
+    );
+    const codexSkills = this.serverSkills
+      ? dedupeCodexSkills([...this.serverSkills, ...enabledLocal])
+      : enabledLocal;
+    return {
+      codexSkills,
+      briefCommands,
+      briefSkills,
+    };
+  }
+
+  private buildCommands(): KernelCommand[] {
+    return buildSessionCommands(COMMANDS, this.getSkillCatalog(), this.resolveBrief());
+  }
+
+  private emitCommandsIfChanged(emit: SessionEmitter): void {
+    const commands = this.buildCommands();
+    const sig = commandsSignature(commands);
+    if (sig === this.lastCommandsSig) return;
+    this.lastCommandsSig = sig;
+    emit.state({ commands });
   }
 
   private emitInitialState(emit: SessionEmitter): void {
+    const commands = this.buildCommands();
+    this.lastCommandsSig = commandsSignature(commands);
     emit.state({
       health: { status: "idle" },
       ...(this.ctx.resume?.id ? { sessionId: this.ctx.resume.id } : {}),
@@ -630,7 +748,7 @@ class CodexSession implements KernelSession {
       effort: this.buildEffortState(),
       contextSize: this.buildContextState(),
       fast: this.buildFastState(),
-      commands: COMMANDS,
+      commands,
       contextWindow: this.contextWindow,
     });
   }
@@ -798,24 +916,30 @@ class CodexSession implements KernelSession {
     const index = this.queue.findIndex((e) => e.turn.id === turnId);
     if (index < 0) return;
     const entry = this.queue[index];
+    const trimmed = entry.turn.text.trimStart();
+    const isGoalCommand = parseGoalCommand(trimmed) !== null;
     if (
       !this.threadId ||
       !this.client ||
       !this.serverTurnId ||
       this.manualCompact ||
-      SLASH_COMMAND_PATTERN.test(entry.turn.text.trimStart())
+      SLASH_COMMAND_PATTERN.test(trimmed)
     ) {
       this.moveQueued(turnId, 0);
+      if (isGoalCommand) {
+        void this.cancel();
+      }
       return;
     }
     this.queue.splice(index, 1);
     const generation = this.generation;
     try {
+      const built = this.buildTurnInput(entry.turn);
       await this.client.request("turn/steer", {
         threadId: this.threadId,
         expectedTurnId: this.serverTurnId,
         clientUserMessageId: turnId,
-        input: this.turnInput(entry.turn),
+        input: built.input,
       });
       entry.emit.userMessage(turnId, entry.turn);
       entry.resolve();
@@ -836,30 +960,225 @@ class CodexSession implements KernelSession {
     }
   }
 
-  private turnInput(turn: KernelTurn, reminder?: string | null): Array<Record<string, unknown>> {
-    const command = turn.text.trim();
-    const prompt =
-      command === "/init"
-        ? "Inspect this project and create or update AGENTS.md with concise repository-specific instructions."
-        : command === "/diff"
-          ? "Inspect and summarize the staged and unstaged Git diff in this workspace. Do not modify any files."
-          : turn.text;
-    const texts = [prompt];
-    if (reminder) {
-      if (SLASH_COMMAND_PATTERN.test(command)) texts.push(reminder);
-      else texts.unshift(reminder);
+  private totalSessionTokens(): number {
+    const threadTokens = this.lastTotalUsage
+      ? this.lastTotalUsage.input + this.lastTotalUsage.output
+      : 0;
+    return threadTokens + this.goalCheckTokens;
+  }
+
+  private appendGoalTranscript(role: string, text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.goalTranscript.push(`${role}:\n${trimmed.slice(0, 4000)}`);
+    if (this.goalTranscript.length > 200) {
+      this.goalTranscript = trimTranscriptEntries(this.goalTranscript);
     }
-    return [
-      ...[...texts, ...(turn.notes ?? [])].map((text) => ({
-        type: "text",
-        text,
-        text_elements: [],
-      })),
-      ...(turn.images ?? []).map((image) => ({
-        type: "image",
-        url: `data:${image.mediaType || "image/png"};base64,${image.data}`,
-      })),
-    ];
+  }
+
+  private recordGoalStatus(record: GoalStatusRecord): void {
+    try {
+      this.ctx.host.storeNote?.(this.ctx.instanceId, toGoalStatusStoreEntry(record), "append");
+    } catch (err) {
+      this.ctx.host.log?.("warn", "Failed to persist Codex goal_status record", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private restoreGoalIfNeeded(): Promise<void> {
+    if (this.goalRestored) return Promise.resolve();
+    if (this.goalRestorePromise) return this.goalRestorePromise;
+    const reader = this.ctx.host.readStoreChain;
+    if (typeof reader !== "function") {
+      this.goalRestored = true;
+      return Promise.resolve();
+    }
+    const promise = (async () => {
+      try {
+        const snapshot = await reader.call(this.ctx.host, this.ctx.instanceId);
+        const chain = Array.isArray(snapshot?.chain) ? snapshot.chain : [];
+        if (chain.length > 0) {
+          if (!this.activeGoal) {
+            this.activeGoal = extractActiveGoalFromChain(chain, this.totalSessionTokens());
+          }
+          if (this.goalTranscript.length === 0) {
+            this.goalTranscript = extractTranscriptFromChain(chain);
+          }
+        }
+      } catch {
+        // Ignore store-chain errors when unavailable (e.g. unit tests or ephemeral sessions).
+      } finally {
+        this.goalRestored = true;
+      }
+    })().finally(() => {
+      if (this.goalRestorePromise === promise) this.goalRestorePromise = null;
+    });
+    this.goalRestorePromise = promise;
+    return promise;
+  }
+
+  private buildTurnInput(
+    turn: KernelTurn,
+    opts?: {
+      reminder?: string | null;
+      overrideText?: string;
+      includeAttachments?: boolean;
+      allowSkillResolve?: boolean;
+    },
+  ): { input: Array<Record<string, unknown>>; fallbackInput?: Array<Record<string, unknown>> } {
+    const rawText = opts?.overrideText ?? turn.text;
+    const command = rawText.trim();
+    const isRemote = Boolean(this.ctx.host.hostInfo?.isRemote);
+    const includeAttachments = opts?.includeAttachments !== false;
+    const allowSkillResolve = opts?.allowSkillResolve !== false;
+    const notes = includeAttachments ? (turn.notes ?? []) : [];
+    const imageItems = includeAttachments
+      ? (turn.images ?? []).map((image) => ({
+          type: "image",
+          url: `data:${image.mediaType || "image/png"};base64,${image.data}`,
+        }))
+      : [];
+
+    const makeTextItems = (primary: string, extraTexts: string[] = []): Array<Record<string, unknown>> => {
+      const texts = [primary, ...extraTexts];
+      if (opts?.reminder) {
+        if (SLASH_COMMAND_PATTERN.test(command)) texts.push(opts.reminder);
+        else texts.unshift(opts.reminder);
+      }
+      return [
+        ...[...texts, ...notes].map((text) => ({
+          type: "text",
+          text,
+          text_elements: [],
+        })),
+        ...imageItems,
+      ];
+    };
+
+    if (command === "/init") {
+      return {
+        input: makeTextItems(
+          "Inspect this project and create or update AGENTS.md with concise repository-specific instructions.",
+        ),
+      };
+    }
+    if (command === "/diff") {
+      return {
+        input: makeTextItems(
+          "Inspect and summarize the staged and unstaged Git diff in this workspace. Do not modify any files.",
+        ),
+      };
+    }
+
+    if (allowSkillResolve) {
+      const catalog = this.getSkillCatalog();
+      const slash = resolveSlashSkillInvocation(rawText, catalog, BUILTIN_COMMAND_NAMES);
+      if (slash?.kind === "invoke") {
+        if (slash.target.kind === "codex") {
+          const { skill } = slash.target;
+          const promptText = slash.args
+            ? `Use $${skill.name}\n\n${slash.args}`
+            : (skill.defaultPrompt ?? `Use $${skill.name}.`);
+          const fallbackText = expandCodexSkillInline(skill, slash.args, !isRemote);
+          const fallbackInput = makeTextItems(fallbackText);
+          if (this.serverRejectsSkillInput) {
+            return { input: fallbackInput };
+          }
+          return {
+            input: [
+              ...makeTextItems(promptText),
+              { type: "skill", name: skill.name, path: skill.path },
+            ],
+            fallbackInput,
+          };
+        }
+        if (slash.target.kind === "briefCommand") {
+          const expanded = expandBriefCommand(
+            slash.target.command,
+            slash.args,
+            this.ctx.sessionId ?? this.threadId ?? "",
+            !isRemote,
+          );
+          return { input: makeTextItems(expanded) };
+        }
+        const expanded = expandBriefSkill(slash.target.skill, slash.args);
+        return { input: makeTextItems(expanded) };
+      }
+
+      const mentions = findDollarSkillMentions(rawText, catalog.codexSkills);
+      if (mentions.length > 0) {
+        const inlineExtras = mentions.map((s) => expandCodexSkillInline(s, "", !isRemote));
+        const fallbackInput = makeTextItems(rawText, inlineExtras);
+        if (this.serverRejectsSkillInput) {
+          return { input: fallbackInput };
+        }
+        return {
+          input: [
+            ...makeTextItems(rawText),
+            ...mentions.map((s) => ({ type: "skill", name: s.name, path: s.path })),
+          ],
+          fallbackInput,
+        };
+      }
+    }
+
+    return { input: makeTextItems(rawText) };
+  }
+
+  private async startCodexSubTurn(
+    client: CodexClient,
+    params: Record<string, unknown>,
+    fallbackInput?: Array<Record<string, unknown>>,
+  ): Promise<{ turn?: { id?: string } }> {
+    let usedFallbackInput = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return (await client.request<{ turn?: { id?: string } }>("turn/start", params)) ?? {};
+      } catch (err) {
+        if (this.disposed || client.isClosed || this.client !== client) throw err;
+        if (
+          params.serviceTier !== undefined &&
+          this.isUnsupportedServiceTierError(err, Boolean(fallbackInput && !usedFallbackInput))
+        ) {
+          this.serverRejectsServiceTier = true;
+          this.ctx.host.log(
+            "warn",
+            "Codex turn/start rejected serviceTier; retrying without fast service tier",
+            { error: err instanceof Error ? err.message : String(err) },
+          );
+          delete params.serviceTier;
+          continue;
+        }
+        if (
+          fallbackInput &&
+          !usedFallbackInput &&
+          this.isUnsupportedSkillInputError(err)
+        ) {
+          this.serverRejectsSkillInput = true;
+          usedFallbackInput = true;
+          this.ctx.host.log(
+            "warn",
+            "Codex turn/start rejected native skill input; falling back to inline skill expansion",
+            { error: err instanceof Error ? err.message : String(err) },
+          );
+          params.input = fallbackInput;
+          continue;
+        }
+        if (params.serviceTier !== undefined && this.isUnsupportedServiceTierError(err)) {
+          this.serverRejectsServiceTier = true;
+          this.ctx.host.log(
+            "warn",
+            "Codex turn/start rejected serviceTier; retrying without fast service tier",
+            { error: err instanceof Error ? err.message : String(err) },
+          );
+          delete params.serviceTier;
+          continue;
+        }
+        throw err;
+      }
+    }
+    return {};
   }
 
   private async runTurn(turn: KernelTurn, emit: SessionEmitter): Promise<void> {
@@ -875,19 +1194,117 @@ class CodexSession implements KernelSession {
     emit.turnStarted(turn.id);
     emit.userMessage(turn.id, turn);
 
-    const turnDone = new Promise<void>((resolve) => {
-      this.turnResolver = resolve;
-    });
-
     try {
       const command = turn.text.trim();
       if (command === "/new") {
+        if (this.activeGoal) {
+          this.recordGoalStatus({
+            condition: this.activeGoal.condition,
+            met: true,
+            sentinel: true,
+          });
+          this.activeGoal = null;
+        }
         this.resetThread();
         emit.state({ sessionId: null });
         emit.notice(turn.id + ":new", "command", "Started a new Codex conversation.");
         this.endTurn(turn.id, false);
         return;
       }
+
+      await this.restoreGoalIfNeeded();
+      if (this.activeTurnId !== turn.id) return;
+
+      const goalCmd = parseGoalCommand(command);
+      let initialPromptOverride: string | undefined;
+      let allowSkillResolve = true;
+      if (goalCmd) {
+        allowSkillResolve = false;
+        if (goalCmd.action === "status") {
+          emit.notice(
+            `${turn.id}:goal`,
+            "command",
+            this.activeGoal ? `Goal active: ${this.activeGoal.condition}` : "No goal set",
+          );
+          this.endTurn(turn.id, false);
+          return;
+        }
+        if (goalCmd.action === "clear") {
+          if (!this.activeGoal) {
+            emit.notice(`${turn.id}:goal`, "command", "No goal set");
+          } else {
+            const prev = this.activeGoal.condition;
+            this.recordGoalStatus({ condition: prev, met: true, sentinel: true });
+            this.activeGoal = null;
+            emit.notice(`${turn.id}:goal`, "command", `Goal cleared: ${prev}`);
+          }
+          this.endTurn(turn.id, false);
+          return;
+        }
+        if (this.activeGoal) {
+          this.recordGoalStatus({
+            condition: this.activeGoal.condition,
+            met: true,
+            sentinel: true,
+          });
+        }
+        this.activeGoal = {
+          condition: goalCmd.condition,
+          setAt: Date.now(),
+          checks: 0,
+          tokensAtStart: this.totalSessionTokens(),
+        };
+        this.recordGoalStatus({
+          condition: goalCmd.condition,
+          met: false,
+          sentinel: true,
+        });
+        emit.notice(`${turn.id}:goal`, "command", `Goal set: ${goalCmd.condition}`);
+        initialPromptOverride = buildGoalInitialPrompt(goalCmd.condition);
+      }
+
+      if (allowSkillResolve && /^\/(?:skills?)(?:\s|$)/i.test(command)) {
+        if (this.skillsRefreshPromise) {
+          await Promise.race([this.skillsRefreshPromise, Bun.sleep(2_500)]);
+          if (this.activeTurnId !== turn.id) return;
+        }
+        const parsedSkill = resolveSlashSkillInvocation(
+          command,
+          this.getSkillCatalog(),
+          BUILTIN_COMMAND_NAMES,
+        );
+        if (parsedSkill?.kind === "listSkills") {
+          emit.notice(`${turn.id}:skills`, "command", formatSkillsListNotice(this.getSkillCatalog()));
+          this.endTurn(turn.id, false);
+          return;
+        }
+        if (parsedSkill?.kind === "unknownSkill") {
+          // If not yet connected, connect once and refresh server skills before giving up.
+          if (!this.client) {
+            await this.ensureConnected(emit);
+            if (this.activeTurnId !== turn.id) return;
+          }
+          if (this.skillsRefreshPromise) {
+            await Promise.race([this.skillsRefreshPromise, Bun.sleep(2_500)]);
+            if (this.activeTurnId !== turn.id) return;
+          }
+          const retryParsed = resolveSlashSkillInvocation(
+            command,
+            this.getSkillCatalog(),
+            BUILTIN_COMMAND_NAMES,
+          );
+          if (!retryParsed || retryParsed.kind === "unknownSkill") {
+            emit.notice(
+              `${turn.id}:skills`,
+              "command",
+              `Unknown skill: ${parsedSkill.name}.\n\n${formatSkillsListNotice(this.getSkillCatalog())}`,
+            );
+            this.endTurn(turn.id, false);
+            return;
+          }
+        }
+      }
+
       const client = await this.ensureConnected(emit);
       if (this.activeTurnId !== turn.id) return;
       const threadId = await this.ensureThread(emit);
@@ -906,6 +1323,9 @@ class CodexSession implements KernelSession {
         }
         this.manualCompact = !review;
         if (this.manualCompact) emit.activity("compacting");
+        const subTurnDone = new Promise<boolean>((resolve) => {
+          this.subTurnResolver = resolve;
+        });
         const result = review
           ? await client.request<{ turn?: { id?: string } }>("review/start", {
               threadId,
@@ -916,8 +1336,20 @@ class CodexSession implements KernelSession {
             })
           : await client.request<{ turn?: { id?: string } }>("thread/compact/start", { threadId });
         this.acceptTurnId(turn.id, result.turn?.id);
-        await turnDone;
+        const subInterrupted = await subTurnDone;
+        if (this.activeTurnId === turn.id) this.endTurn(turn.id, subInterrupted);
         return;
+      }
+
+      // If this turn looks like a skill invocation and server skills are still
+      // loading, wait briefly so system/remote skills can resolve cleanly.
+      if (
+        allowSkillResolve &&
+        this.skillsRefreshPromise &&
+        (command.startsWith("/") || command.includes("$"))
+      ) {
+        await Promise.race([this.skillsRefreshPromise, Bun.sleep(2_500)]);
+        if (this.activeTurnId !== turn.id) return;
       }
 
       let fallbackReminder: string | null = null;
@@ -930,72 +1362,178 @@ class CodexSession implements KernelSession {
         const brief = this.resolveBrief();
         fallbackReminder = brief ? formatForeignBriefReminder(brief) : null;
       }
-      const input = this.turnInput(turn, fallbackReminder);
-      const { sandbox, approvalPolicy } = this.policy();
-      const effort =
-        this.effortOptionsByModel[this.selectedModel]?.length === 0
-          ? undefined
-          : (this.effortByModel[this.selectedModel] ?? this.selectedEffort);
-      this.readOnlyTurn ||= sandbox === "read-only";
-      const requestedModel = this.requestModel();
-      const params: Record<string, unknown> = {
-        threadId,
-        input,
-        model: requestedModel,
-        approvalPolicy: this.readOnlyTurn ? "never" : approvalPolicy,
-        sandboxPolicy: toSandboxPolicy(this.readOnlyTurn ? "read-only" : sandbox),
-        clientUserMessageId: turn.id,
-      };
-      if (this.ctx.cwd) params.cwd = this.ctx.cwd;
-      if (effort && (requestedModel || this.ctx.settings.effort || this.ctx.effort))
-        params.effort = effort;
-      const desiredServiceTier = this.resolveServiceTierForRequest();
-      if (desiredServiceTier !== undefined) {
-        params.serviceTier = desiredServiceTier;
-      }
-      const plan = this.selectedMode === "plan";
-      if ((plan || this.inPlanMode) && requestedModel) {
-        params.collaborationMode = {
-          mode: plan ? "plan" : "default",
-          settings: {
-            model: requestedModel,
-            reasoning_effort: effort ?? null,
-            developer_instructions: null,
-          },
-        };
-      }
 
-      let started: { turn?: { id?: string } };
-      try {
-        started =
-          (await client.request<{ turn?: { id?: string } }>("turn/start", params)) ?? {};
-      } catch (err) {
-        if (
-          params.serviceTier === undefined ||
-          this.disposed ||
-          client.isClosed ||
-          this.client !== client ||
-          !this.isUnsupportedServiceTierError(err)
-        ) {
-          throw err;
-        }
-        this.serverRejectsServiceTier = true;
-        this.ctx.host.log(
-          "warn",
-          "Codex turn/start rejected serviceTier; retrying without fast service tier",
-          { error: err instanceof Error ? err.message : String(err) },
+      let continuationReason: string | null = null;
+      let iteration = 0;
+      const skipGoalCheck = command === "/diff";
+
+      while (true) {
+        if (this.activeTurnId !== turn.id) return;
+        const goal = this.activeGoal;
+        const goalReminder = goal ? buildGoalInstruction(goal.condition) : null;
+        const combinedReminder =
+          iteration === 0
+            ? [fallbackReminder, goalReminder].filter(Boolean).join("\n\n") || null
+            : goalReminder;
+
+        const built =
+          iteration === 0
+            ? this.buildTurnInput(turn, {
+                reminder: combinedReminder,
+                overrideText: initialPromptOverride,
+                includeAttachments: true,
+                allowSkillResolve,
+              })
+            : this.buildTurnInput(turn, {
+                reminder: combinedReminder,
+                overrideText: buildGoalContinuationPrompt(
+                  goal!.condition,
+                  continuationReason || "The goal is not met yet.",
+                ),
+                includeAttachments: false,
+                allowSkillResolve: false,
+              });
+
+        this.appendGoalTranscript(
+          "User",
+          iteration === 0
+            ? (initialPromptOverride ?? turn.text)
+            : buildGoalContinuationPrompt(
+                goal!.condition,
+                continuationReason || "The goal is not met yet.",
+              ),
         );
-        delete params.serviceTier;
-        started =
-          (await client.request<{ turn?: { id?: string } }>("turn/start", params)) ?? {};
+
+        const { sandbox, approvalPolicy } = this.policy();
+        const effort =
+          this.effortOptionsByModel[this.selectedModel]?.length === 0
+            ? undefined
+            : (this.effortByModel[this.selectedModel] ?? this.selectedEffort);
+        this.readOnlyTurn ||= sandbox === "read-only";
+        const requestedModel = this.requestModel();
+        const params: Record<string, unknown> = {
+          threadId,
+          input: built.input,
+          model: requestedModel,
+          approvalPolicy: this.readOnlyTurn ? "never" : approvalPolicy,
+          sandboxPolicy: toSandboxPolicy(this.readOnlyTurn ? "read-only" : sandbox),
+          clientUserMessageId: iteration === 0 ? turn.id : `${turn.id}:goal:${iteration}`,
+        };
+        if (this.ctx.cwd) params.cwd = this.ctx.cwd;
+        if (effort && (requestedModel || this.ctx.settings.effort || this.ctx.effort))
+          params.effort = effort;
+        const desiredServiceTier = this.resolveServiceTierForRequest();
+        if (desiredServiceTier !== undefined) {
+          params.serviceTier = desiredServiceTier;
+        }
+        const plan = this.selectedMode === "plan";
+        if ((plan || this.inPlanMode) && requestedModel) {
+          params.collaborationMode = {
+            mode: plan ? "plan" : "default",
+            settings: {
+              model: requestedModel,
+              reasoning_effort: effort ?? null,
+              developer_instructions: null,
+            },
+          };
+        }
+
+        const subTurnDone = new Promise<boolean>((resolve) => {
+          this.subTurnResolver = resolve;
+        });
+        const started = await this.startCodexSubTurn(client, params, built.fallbackInput);
+        if (params.serviceTier !== undefined) {
+          this.appliedServiceTier =
+            typeof params.serviceTier === "string" ? params.serviceTier : null;
+        }
+        this.threadHasRollout = true;
+        this.inPlanMode = plan && !!requestedModel;
+        this.acceptTurnId(turn.id, started.turn?.id);
+
+        const subInterrupted = await subTurnDone;
+        if (this.activeTurnId !== turn.id) return;
+
+        if (
+          subInterrupted ||
+          skipGoalCheck ||
+          this.pendingPlan ||
+          !this.activeGoal ||
+          this.disposed ||
+          this.client !== client
+        ) {
+          this.endTurn(turn.id, subInterrupted);
+          return;
+        }
+
+        const currentGoal = this.activeGoal;
+        const checkAbort = new AbortController();
+        this.goalCheckAbort = checkAbort;
+        emit.activity("waiting");
+        let verdict: GoalVerdict;
+        try {
+          verdict = await this.verifyGoal(client, currentGoal.condition, checkAbort.signal);
+        } catch (err) {
+          emit.activity(null);
+          if (checkAbort.signal.aborted || this.activeTurnId !== turn.id) {
+            if (this.activeTurnId === turn.id) this.endTurn(turn.id, true);
+            return;
+          }
+          const message = err instanceof Error ? err.message : String(err);
+          emit.notice(`${turn.id}:goal-check-error`, "warning", `Goal check failed: ${message}`);
+          this.endTurn(turn.id, false);
+          return;
+        } finally {
+          if (this.goalCheckAbort === checkAbort) this.goalCheckAbort = null;
+        }
+        emit.activity(null);
+        if (this.activeTurnId !== turn.id || this.activeGoal !== currentGoal) {
+          if (this.activeTurnId === turn.id) this.endTurn(turn.id, true);
+          return;
+        }
+
+        currentGoal.checks += 1;
+        if (verdict.ok) {
+          this.recordGoalStatus({
+            condition: currentGoal.condition,
+            met: true,
+            reason: verdict.reason,
+            iterations: currentGoal.checks,
+            durationMs: Math.max(0, Date.now() - currentGoal.setAt),
+            tokens: Math.max(0, this.totalSessionTokens() - currentGoal.tokensAtStart),
+          });
+          this.activeGoal = null;
+          this.endTurn(turn.id, false);
+          return;
+        }
+
+        if (currentGoal.checks >= MAX_GOAL_CHECKS) {
+          this.recordGoalStatus({
+            condition: currentGoal.condition,
+            met: false,
+            failed: true,
+            reason: verdict.reason,
+            iterations: currentGoal.checks,
+            durationMs: Math.max(0, Date.now() - currentGoal.setAt),
+            tokens: Math.max(0, this.totalSessionTokens() - currentGoal.tokensAtStart),
+          });
+          this.activeGoal = null;
+          this.endTurn(turn.id, false);
+          return;
+        }
+
+        this.recordGoalStatus({
+          condition: currentGoal.condition,
+          met: false,
+          reason: verdict.reason,
+        });
+        emit.notice(
+          `${turn.id}:goal:${currentGoal.checks}`,
+          "command",
+          `Goal active: ${currentGoal.condition}`,
+        );
+        continuationReason = verdict.reason;
+        iteration += 1;
       }
-      if (params.serviceTier !== undefined) {
-        this.appliedServiceTier =
-          typeof params.serviceTier === "string" ? params.serviceTier : null;
-      }
-      this.threadHasRollout = true;
-      this.inPlanMode = plan && !!requestedModel;
-      this.acceptTurnId(turn.id, started.turn?.id);
     } catch (err) {
       if (this.activeTurnId !== turn.id) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -1005,8 +1543,6 @@ class CodexSession implements KernelSession {
       }
       return;
     }
-
-    await turnDone;
   }
 
   private acceptTurnId(id: string, serverId?: string): void {
@@ -1016,13 +1552,15 @@ class CodexSession implements KernelSession {
       this.finishedIds.add(serverId);
       return;
     }
+    if (!this.turnIds.has(id)) this.turnIds.set(id, serverId);
+    if (this.finishedIds.has(serverId)) return;
     this.serverTurnId = serverId;
-    this.turnIds.set(id, serverId);
   }
 
   async cancel(): Promise<void> {
     const turnId = this.activeTurnId;
     if (!turnId) return;
+    this.goalCheckAbort?.abort(new DOMException("Codex goal check cancelled", "AbortError"));
     if (!this.serverTurnId) {
       this.cancelledTurns.add(turnId);
       if (this.cancelledTurns.size > 32)
@@ -1255,6 +1793,8 @@ class CodexSession implements KernelSession {
     this.turnIds.clear();
     this.briefInjectedThreads.clear();
     this.pendingBriefFallbackThreads.clear();
+    this.goalTranscript = [];
+    this.goalCheckTokens = 0;
   }
 
   async release(): Promise<void> {
@@ -1292,9 +1832,224 @@ class CodexSession implements KernelSession {
     await target.close();
   }
 
+  private abortAuxThreads(reason: Error): void {
+    for (const entry of [...this.auxThreads.values()]) {
+      entry.onAbort(reason);
+    }
+    this.auxThreads.clear();
+  }
+
+  private declineAuxRequest(client: CodexClient, id: string | number, method: string): void {
+    switch (method) {
+      case "item/commandExecution/requestApproval":
+      case "item/fileChange/requestApproval":
+      case "item/mcpToolCall/requestApproval":
+        client.respond(id, { decision: "decline" });
+        return;
+      case "item/permissions/requestApproval":
+        client.respond(id, { permissions: {}, scope: "turn" });
+        return;
+      case "mcpServer/elicitation/request":
+      case "mcpServer/elicitation":
+        client.respond(id, { action: "decline", content: null, _meta: null });
+        return;
+      case "item/tool/requestUserInput":
+        client.respond(id, { answers: {} });
+        return;
+      case "item/tool/call":
+        client.respond(id, { success: false, contentItems: [] });
+        return;
+      default:
+        client.respondError(id, -32601, "Unsupported auxiliary request");
+    }
+  }
+
+  private async verifyGoal(
+    client: CodexClient,
+    condition: string,
+    signal: AbortSignal,
+  ): Promise<GoalVerdict> {
+    const cancelled = new DOMException("Codex goal check cancelled", "AbortError");
+    if (signal.aborted) throw cancelled;
+    const conversation = formatGoalTranscript(this.goalTranscript);
+    const checkPrompt = buildGoalCheckPrompt(condition, conversation || "(no messages yet)");
+
+    const baseParams: Record<string, unknown> = {
+      model: this.requestModel(),
+      approvalPolicy: "never",
+      sandbox: "read-only",
+      ephemeral: true,
+      isolatedDynamicTools: true,
+      environments: [],
+      dynamicTools: [],
+      baseInstructions:
+        "Answer the user directly using only the supplied text. Do not use tools.",
+      developerInstructions: GOAL_CHECK_SYSTEM,
+    };
+    if (this.ctx.cwd) baseParams.cwd = this.ctx.cwd;
+
+    let embeddedSystemPrompt = false;
+    let started: { thread?: { id?: string } } = {};
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        started =
+          (await client.request<{ thread?: { id?: string } }>("thread/start", baseParams, 15_000)) ??
+          {};
+        break;
+      } catch (err) {
+        if (signal.aborted || this.disposed || client.isClosed || this.client !== client) {
+          throw signal.aborted ? cancelled : err;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        if (
+          baseParams.isolatedDynamicTools !== undefined &&
+          (UNSUPPORTED_ISOLATION_PATTERN.test(message) ||
+            (err instanceof CodexRpcError && err.code === -32602))
+        ) {
+          delete baseParams.isolatedDynamicTools;
+          delete baseParams.environments;
+          delete baseParams.dynamicTools;
+          continue;
+        }
+        if (
+          (baseParams.baseInstructions !== undefined ||
+            baseParams.developerInstructions !== undefined) &&
+          UNSUPPORTED_INSTRUCTIONS_PATTERN.test(message)
+        ) {
+          delete baseParams.baseInstructions;
+          delete baseParams.developerInstructions;
+          embeddedSystemPrompt = true;
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    const checkThreadId = started.thread?.id;
+    if (!checkThreadId) {
+      throw new Error("Codex did not start an ephemeral goal-check thread.");
+    }
+
+    let checkTurnId: string | undefined;
+    let finalText = "";
+    const messages = new Map<string, string>();
+    let settled = false;
+    let finish!: (error?: Error) => void;
+    const done = new Promise<Error | undefined>((resolve) => {
+      finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        resolve(error);
+      };
+    });
+
+    const capture = (item: Record<string, unknown>) => {
+      if (item.type !== "agentMessage" || typeof item.id !== "string") return;
+      if (item.phase === "commentary") {
+        messages.delete(item.id);
+        return;
+      }
+      if (typeof item.text === "string" && item.text) {
+        messages.set(item.id, item.text);
+        if (item.phase === "final_answer") finalText = item.text;
+      }
+    };
+
+    this.auxThreads.set(checkThreadId, {
+      onNotification: (method, event) => {
+        const turn = asCodexRecord(event.turn);
+        const id = nonEmptyCodexString(event.turnId) ?? nonEmptyCodexString(turn?.id);
+        if (checkTurnId && id && id !== checkTurnId) return;
+        if (method === "turn/started" && id) checkTurnId = id;
+        if (
+          method === "item/agentMessage/delta" &&
+          typeof event.itemId === "string" &&
+          typeof event.delta === "string" &&
+          event.delta
+        ) {
+          messages.set(event.itemId, (messages.get(event.itemId) ?? "") + event.delta);
+        } else if (method === "item/completed" && asCodexRecord(event.item)) {
+          capture(asCodexRecord(event.item)!);
+        } else if (method === "thread/tokenUsage/updated") {
+          const tokenUsage = asCodexRecord(event.tokenUsage);
+          const counts = asCodexRecord(tokenUsage?.total) ?? asCodexRecord(tokenUsage?.last);
+          const total = typeof counts?.totalTokens === "number" ? counts.totalTokens : 0;
+          if (total > 0) this.goalCheckTokens += total;
+        } else if (method === "error" && event.willRetry !== true) {
+          const errObj = asCodexRecord(event.error);
+          finish(new Error(String(errObj?.message ?? "Codex goal check failed")));
+        } else if (method === "turn/completed" && turn) {
+          if (turn.status !== "completed") {
+            const errObj = asCodexRecord(turn.error);
+            finish(new Error(String(errObj?.message ?? `Codex goal check ${turn.status}`)));
+            return;
+          }
+          if (Array.isArray(turn.items)) {
+            for (const item of turn.items) {
+              const rec = asCodexRecord(item);
+              if (rec) capture(rec);
+            }
+          }
+          finish();
+        }
+      },
+      onAbort: (error) => finish(error),
+    });
+
+    const onAbort = () => {
+      if (checkTurnId) {
+        void client
+          .request("turn/interrupt", { threadId: checkThreadId, turnId: checkTurnId })
+          .catch(() => {});
+      }
+      finish(cancelled);
+    };
+    const timer = setTimeout(() => {
+      if (checkTurnId) {
+        void client
+          .request("turn/interrupt", { threadId: checkThreadId, turnId: checkTurnId })
+          .catch(() => {});
+      }
+      finish(new Error("Codex goal check timed out"));
+    }, GOAL_CHECK_TIMEOUT_MS);
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      const promptText = embeddedSystemPrompt
+        ? `${GOAL_CHECK_SYSTEM}\n\n${checkPrompt}`
+        : checkPrompt;
+      const turnParams: Record<string, unknown> = {
+        threadId: checkThreadId,
+        input: [{ type: "text", text: promptText, text_elements: [] }],
+        model: this.requestModel(),
+        approvalPolicy: "never",
+        sandboxPolicy: { type: "readOnly", networkAccess: false },
+      };
+      if (this.ctx.cwd) turnParams.cwd = this.ctx.cwd;
+      const result = await client.request<{ turn?: { id?: string } }>("turn/start", turnParams, 15_000);
+      checkTurnId = result?.turn?.id ?? checkTurnId;
+      const error = await done;
+      if (error) throw error;
+      const answer = (finalText || [...messages.values()].join("\n")).trim();
+      if (!answer) throw new Error("Codex goal check returned no answer.");
+      return parseGoalVerdict(answer);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      this.auxThreads.delete(checkThreadId);
+      if (!client.isClosed) {
+        void client.request("thread/unsubscribe", { threadId: checkThreadId }, 3_000).catch(() => {});
+      }
+    }
+  }
+
   private async stopClient(): Promise<void> {
     ++this.generation;
     this.threadPromise = null;
+    this.skillsRefreshPromise = null;
+    this.serverRejectsSkillInput = false;
+    this.goalCheckAbort?.abort(new DOMException("Codex session stopped", "AbortError"));
+    this.abortAuxThreads(new Error("Codex session stopped"));
     for (const { turn } of [...this.queue]) this.cancelQueued(turn.id);
     this.dropTerminals();
     this.mcpStatus?.dispose();
@@ -1362,7 +2117,18 @@ class CodexSession implements KernelSession {
             if (this.client === client) this.handleNotification(method, params);
           },
           onRequest: (id, method, params) => {
-            if (this.client === client && this.interactions && this.activeTurnId) {
+            if (this.client !== client) {
+              client.respondError(id, -32601, "No active Codex turn");
+              return;
+            }
+            const reqThreadId =
+              nonEmptyCodexString(params.threadId) ??
+              nonEmptyCodexString(params.thread_id);
+            if (reqThreadId && this.auxThreads.has(reqThreadId)) {
+              this.declineAuxRequest(client, id, method);
+              return;
+            }
+            if (this.interactions && this.activeTurnId) {
               this.interactions.request(id, method, params);
             } else {
               client.respondError(id, -32601, "No active Codex turn");
@@ -1439,6 +2205,7 @@ class CodexSession implements KernelSession {
         await this.closeMcpConfig(mcpConfig);
         throw new Error("Codex session disposed");
       }
+      this.kickoffSkillsRefresh(client, emit, false, accountCodexHome);
       emit.health({ status: "ready" });
       return client;
     })().finally(() => {
@@ -1449,6 +2216,60 @@ class CodexSession implements KernelSession {
 
     this.connectPromise = promise;
     return promise;
+  }
+
+  private kickoffSkillsRefresh(
+    client: CodexClient,
+    emit: SessionEmitter,
+    forceReload = false,
+    accountCodexHome?: string,
+  ): void {
+    const resolvedHome =
+      accountCodexHome ?? resolveCodexHomeForAccount(this.ctx.host, this.ctx.accountId);
+    const promise = this.refreshSkills(client, emit, forceReload, resolvedHome).finally(() => {
+      if (this.skillsRefreshPromise === promise) this.skillsRefreshPromise = null;
+    });
+    this.skillsRefreshPromise = promise;
+  }
+
+  private async refreshSkills(
+    client: CodexClient,
+    emit: SessionEmitter,
+    forceReload: boolean,
+    accountCodexHome: string | undefined,
+  ): Promise<void> {
+    try {
+      if (!forceReload) {
+        const extraRoots = resolveSkillExtraRoots(
+          this.ctx.host,
+          accountCodexHome,
+          this.resolveBrief(),
+        );
+        if (extraRoots.length > 0 && this.client === client && !client.isClosed) {
+          await client.request("skills/extraRoots/set", { extraRoots }, 5_000).catch(() => {});
+        }
+      }
+      if (this.client !== client || client.isClosed) return;
+      const params: Record<string, unknown> = {};
+      if (this.ctx.cwd) params.cwds = [this.ctx.cwd];
+      if (forceReload) params.forceReload = true;
+      const res = await client.request("skills/list", params, 5_000);
+      if (this.client !== client || this.disposed) return;
+      const parsed = parseSkillsListDetails(res);
+      this.serverSkills = parsed.skills;
+      this.disabledSkillNames = parsed.disabledNames;
+      this.disabledSkillPaths = parsed.disabledPaths;
+      if (forceReload) {
+        this.localSkills = scanLocalCodexSkills({
+          cwd: this.ctx.cwd,
+          host: this.ctx.host,
+          accountCodexHome,
+        });
+      }
+      this.emitCommandsIfChanged(emit);
+    } catch {
+      // Older Codex CLIs or test fixtures may not support skills/list; keep local + brief skills.
+    }
   }
 
   private async refreshModels(client: CodexClient, emit: SessionEmitter): Promise<void> {
@@ -1548,6 +2369,13 @@ class CodexSession implements KernelSession {
     if (strict) return false;
     if (err instanceof CodexRpcError && err.code === -32602) return true;
     return UNSUPPORTED_SERVICE_TIER_PATTERN.test(message);
+  }
+
+  private isUnsupportedSkillInputError(err: unknown): boolean {
+    const message = err instanceof Error ? err.message : String(err);
+    if (SERVICE_TIER_FIELD_PATTERN.test(message)) return false;
+    if (err instanceof CodexRpcError && err.code === -32602) return true;
+    return UNSUPPORTED_SKILL_INPUT_PATTERN.test(message);
   }
 
   private captureNativeServiceTier(
@@ -1822,8 +2650,11 @@ class CodexSession implements KernelSession {
       this.appliedContextWindow = null;
       this.appliedServiceTier = undefined;
       this.serverRejectsServiceTier = false;
+      this.serverRejectsSkillInput = false;
+      this.skillsRefreshPromise = null;
       this.client = null;
       this.lastTotalUsage = null;
+      this.abortAuxThreads(new Error(`Codex app-server exited (code ${code ?? "null"})`));
       void this.closeMcpConfig();
     }
 
@@ -1855,6 +2686,10 @@ class CodexSession implements KernelSession {
       this.updateLimits(params.rateLimits);
       return;
     }
+    if (method === "skills/changed") {
+      if (this.client) this.kickoffSkillsRefresh(this.client, this.currentEmit, true);
+      return;
+    }
     if (this.mcpStatus?.notification(method, params)) return;
     const itemRec = asCodexRecord(params.item);
     const eventThreadId =
@@ -1863,6 +2698,10 @@ class CodexSession implements KernelSession {
       nonEmptyCodexString(asCodexRecord(params.thread)?.id) ??
       nonEmptyCodexString(itemRec?.threadId) ??
       nonEmptyCodexString(itemRec?.thread_id);
+    if (eventThreadId && this.auxThreads.has(eventThreadId)) {
+      this.auxThreads.get(eventThreadId)!.onNotification(method, params);
+      return;
+    }
     const external = Boolean(eventThreadId && eventThreadId !== this.threadId);
     const serverId =
       nonEmptyCodexString(params.turnId) ??
@@ -1896,10 +2735,12 @@ class CodexSession implements KernelSession {
           );
         }
         if (this.activeTurnId) {
-          this.endTurn(
-            this.activeTurnId,
-            turn?.status === "interrupted" || turn?.status === "failed",
-          );
+          const interrupted = turn?.status === "interrupted" || turn?.status === "failed";
+          if (this.subTurnResolver) {
+            this.completeSubTurn(interrupted);
+          } else {
+            this.endTurn(this.activeTurnId, interrupted);
+          }
         }
         return;
       }
@@ -2187,6 +3028,7 @@ class CodexSession implements KernelSession {
           return;
         }
         const text = typeof item.text === "string" ? item.text : undefined;
+        if (text) this.appendGoalTranscript("Assistant", text);
         this.currentEmit.assistantDone(id, text, { at: Date.now() });
         return;
       }
@@ -2200,6 +3042,16 @@ class CodexSession implements KernelSession {
         };
         this.terminals?.observe(merged);
         this.emitCommandItem(id, merged);
+        const cmdText = typeof merged.command === "string" ? merged.command : "";
+        const cmdOut = typeof merged.aggregatedOutput === "string" ? merged.aggregatedOutput : "";
+        if (cmdText) {
+          const exitCode = typeof merged.exitCode === "number" ? ` (exit ${merged.exitCode})` : "";
+          const snippet = cmdOut.trim().slice(-1500);
+          this.appendGoalTranscript(
+            "Command",
+            snippet ? `${cmdText}${exitCode}\n${snippet}` : `${cmdText}${exitCode}`,
+          );
+        }
         this.commandStartedAt.delete(id);
         this.commands.delete(id);
         this.commandOutput.delete(id);
@@ -2231,12 +3083,26 @@ class CodexSession implements KernelSession {
             typeof change.diff === "string" ? change.diff : "",
             change.kind?.type,
           );
+          this.appendGoalTranscript(
+            "FileChange",
+            `${change.kind?.type ?? "modify"} ${change.path}`,
+          );
         }
         return;
       }
       case "mcpToolCall": {
         const merged = { ...(this.mcpToolCalls.get(id) ?? {}), ...item };
         this.emitMcpToolCallItem(id, merged, true);
+        const server = nonEmptyCodexString(merged.server) ?? "mcp";
+        const tool = nonEmptyCodexString(merged.tool) ?? "tool";
+        const statusRaw = nonEmptyCodexString(merged.status) ?? "completed";
+        const { output } = extractCodexMcpContent(merged.result);
+        this.appendGoalTranscript(
+          "Tool",
+          output
+            ? `mcp__${server}__${tool} (${statusRaw}): ${output.slice(-1000)}`
+            : `mcp__${server}__${tool} (${statusRaw})`,
+        );
         this.mcpToolCalls.delete(id);
         return;
       }
@@ -2415,9 +3281,7 @@ class CodexSession implements KernelSession {
     );
   }
 
-  private endTurn(turnId: string, interrupted: boolean): void {
-    if (this.activeTurnId !== turnId) return;
-    this.activeTurnId = null;
+  private flushSubTurnItems(interrupted: boolean): void {
     if (this.serverTurnId) {
       this.finishedIds.add(this.serverTurnId);
       if (this.finishedIds.size > 128)
@@ -2457,6 +3321,19 @@ class CodexSession implements KernelSession {
       }
     }
     this.interactions?.clear();
+  }
+
+  private completeSubTurn(interrupted: boolean): void {
+    this.flushSubTurnItems(interrupted);
+    const resolve = this.subTurnResolver;
+    this.subTurnResolver = null;
+    resolve?.(interrupted);
+  }
+
+  private endTurn(turnId: string, interrupted: boolean): void {
+    if (this.activeTurnId !== turnId) return;
+    this.activeTurnId = null;
+    this.flushSubTurnItems(interrupted);
 
     const usage = this.consumeTurnUsage();
     const finishedAt = Date.now();
@@ -2468,9 +3345,9 @@ class CodexSession implements KernelSession {
     });
     this.turnStartedAt = null;
 
-    const resolve = this.turnResolver;
-    this.turnResolver = null;
-    resolve?.();
+    const resolve = this.subTurnResolver;
+    this.subTurnResolver = null;
+    resolve?.(interrupted);
   }
 
   private consumeTurnUsage(): TurnUsage | undefined {
