@@ -11,6 +11,8 @@ import {
   DEFAULT_MODELS,
   getModels,
   listModels,
+  readLastModels,
+  saveLastModels,
 } from "../src/models.ts";
 
 function server(...responses: unknown[]) {
@@ -249,4 +251,64 @@ describe("Codex model discovery", () => {
     expect(Date.now() - start).toBeLessThan(5_000);
     assertClosed();
   }, 6_000);
+
+  test("persists full model metadata scoped per account/CODEX_HOME and tolerates corrupt cache", async () => {
+    const { ctx } = picker("normal");
+    await getModels(ctx);
+    const saved = readLastModels(ctx);
+    expect(saved?.models.map((m) => m.id)).toEqual(["b", "a"]);
+    expect(saved?.defaultModel).toBe("b");
+    expect(saved?.effortsByModel.b).toEqual([{ id: "max", label: "Max" }]);
+
+    // Full snapshot preserves per-model fast tiers, empty opt-out arrays, and defaults
+    saveLastModels(
+      ctx,
+      {
+        models: [
+          { id: "std", label: "Standard", brand: "openai" },
+          { id: "fast-pro", label: "Fast Pro", description: "Fast", brand: "openai" },
+        ],
+        effortsByModel: {
+          "fast-pro": [
+            { id: "low", label: "Low" },
+            { id: "xhigh", label: "Extra high" },
+          ],
+          std: [],
+        },
+        fastByModel: {
+          "fast-pro": [{ id: "fast", label: "Fast", icon: "fast" }],
+          std: [],
+        },
+        fastWireTierByModel: { "fast-pro": "priority" },
+        defaults: { "fast-pro": "xhigh" },
+        defaultModel: "fast-pro",
+      },
+      { accountId: "acct-a" },
+    );
+
+    const acctA = readLastModels(ctx, { accountId: "acct-a" });
+    expect(acctA?.models.map((m) => m.id)).toEqual(["fast-pro", "std"]);
+    expect(acctA?.defaultModel).toBe("fast-pro");
+    expect(acctA?.effortsByModel["fast-pro"]?.map((e) => e.id)).toEqual(["low", "xhigh"]);
+    expect(acctA?.effortsByModel.std).toEqual([]);
+    expect(acctA?.fastByModel["fast-pro"]?.map((f) => f.id)).toEqual(["fast"]);
+    expect(acctA?.fastByModel.std).toEqual([]);
+    expect(acctA?.fastWireTierByModel["fast-pro"]).toBe("priority");
+    expect(acctA?.defaults["fast-pro"]).toBe("xhigh");
+
+    // Account B does not inherit Account A's cached catalog
+    expect(readLastModels(ctx, { accountId: "acct-b" })).toBeUndefined();
+
+    // Corrupt JSON returns undefined cleanly
+    const corruptDir = mkdtempSync(join(tmpdir(), "baocode-models-corrupt-"));
+    dirs.push(corruptDir);
+    const corruptCtx = {
+      config: {},
+      appVersion: "test",
+      pluginDataDir: corruptDir,
+      env: {},
+    } as unknown as KernelHostContext;
+    writeFileSync(join(corruptDir, "last-models.json"), "{broken");
+    expect(readLastModels(corruptCtx)).toBeUndefined();
+  });
 });

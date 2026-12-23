@@ -12,9 +12,11 @@ import {
 } from "@baocode/kernel-sdk";
 import { redactDiagnostics } from "../src/connection.ts";
 import plugin from "../src/index.ts";
+import { DEFAULT_MODELS, setModelRetryDelaysForTest } from "../src/models.ts";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  setModelRetryDelaysForTest();
   for (const dispose of cleanup.splice(0)) await dispose();
 });
 
@@ -22,7 +24,7 @@ afterEach(async () => {
 // read, arrive before the response, or be delivered after cancellation.
 function fixtureScript() {
   return String.raw`
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 let tid;
@@ -42,6 +44,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "initialize": reply({}); break;
     case "model/list":
       if (process.env.FAIL_MODEL_LIST) { fail(-32601, "unsupported"); break; }
+      if (process.env.MODEL_LIST_FAILURES) {
+        const asked = readFileSync(process.env.TEST_LOG, "utf8").split('"method":"model/list"').length - 1;
+        if (asked <= Number(process.env.MODEL_LIST_FAILURES)) {
+          if (process.env.MODEL_LIST_EMPTY_ON_FAIL) { reply({ data: [] }); break; }
+          fail(-32000, "request timed out with Bearer secret_token_123456");
+          break;
+        }
+      }
       reply({ data: [
         {
           model:"test",
@@ -78,7 +88,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (process.env.REJECT_SERVICE_TIER && params.serviceTier !== undefined) { fail(-32602, "unknown field serviceTier"); break; }
       tid = "thread-" + (++counter);
       if (process.env.DELAY_START) await Bun.sleep(90);
-      reply({thread:{id:tid}}); break;
+      reply({thread:{id:tid}, ...(process.env.START_MODEL ? { model: process.env.START_MODEL } : {})}); break;
     case "thread/fork": reply({thread:{id:"copy",cwd:process.cwd()}}); break;
     case "thread/name/set": reply({}); event("thread/name/updated", { threadId:params.threadId, threadName:params.name }); break;
     case "fuzzyFileSearch": reply({files:[{path:"a.ts"}]}); break;
@@ -391,6 +401,114 @@ describe("Codex integrated session", () => {
     expect(params.collaborationMode).toBeUndefined();
     expect(params.sandboxPolicy.type).toBe("readOnly");
     expect(params.approvalPolicy).toBe("never");
+  });
+
+  test("retries transient and empty model/list failures, preserves full effort/fast snapshot, and isolates accounts", async () => {
+    setModelRetryDelaysForTest([25, 40]);
+    const { session, host, emit, states, logs, requests } = await make({}, false, {
+      MODEL_LIST_FAILURES: "1",
+      WITH_FAST_TIERS: "1",
+    });
+    const options = () => states.filter((s) => s.model).at(-1)!.model!.options!.map((o) => o.id);
+    await session.prepare!(emit);
+    expect(options()).toEqual(DEFAULT_MODELS.map((o) => o.id));
+    const warn = logs.find((l) => l.message === "Codex session could not load models");
+    expect(warn?.level).toBe("warn");
+    expect(JSON.stringify(warn?.data)).not.toContain("secret_token_123456");
+
+    await until(() => options().includes("test"));
+    expect(options()).toEqual(["test", "simple"]);
+    expect(requests("model/list")).toHaveLength(2);
+
+    // Next session immediately boots with cached models + effort + fast metadata (no placeholder clobber)
+    const next: KernelStatePatch[] = [];
+    const second = await plugin.createSession({
+      host,
+      instanceId: "next-default",
+      cwd: host.pluginDataDir,
+      settings: {},
+      mcpServers: [],
+      sdkServers: [],
+      emit: createSessionEmitter(
+        () => {},
+        (s) => next.push(s),
+      ),
+    } as unknown as KernelSessionContext);
+    cleanup.unshift(async () => second.dispose?.());
+    expect(next[0]!.model!.options!.map((o) => o.id)).toEqual(["test", "simple"]);
+    expect(next[0]!.model!.selected).toBe("test");
+    expect(next[0]!.effort!.optionsByModel?.test?.map((o) => o.id)).toEqual(["low", "high"]);
+    expect(next[0]!.effort!.selected).toBe("high");
+    expect(next[0]!.fast!.optionsByModel?.test?.map((o) => o.id)).toEqual(["fast"]);
+    expect(next[0]!.fast!.optionsByModel?.simple).toEqual([]);
+
+    // Different accountId does not inherit the default account's cached catalog
+    const otherStates: KernelStatePatch[] = [];
+    const other = await plugin.createSession({
+      host,
+      instanceId: "next-other-account",
+      accountId: "codex-other",
+      cwd: host.pluginDataDir,
+      settings: {},
+      mcpServers: [],
+      sdkServers: [],
+      emit: createSessionEmitter(
+        () => {},
+        (s) => otherStates.push(s),
+      ),
+    } as unknown as KernelSessionContext);
+    cleanup.unshift(async () => other.dispose?.());
+    expect(otherStates[0]!.model!.options!.map((o) => o.id)).toEqual(
+      DEFAULT_MODELS.map((o) => o.id),
+    );
+
+    // Empty catalog on first load also retries and recovers
+    const emptyRes = await make({}, false, {
+      MODEL_LIST_FAILURES: "1",
+      MODEL_LIST_EMPTY_ON_FAIL: "1",
+    });
+    const emptyOptions = () =>
+      emptyRes.states.filter((s) => s.model).at(-1)!.model!.options!.map((o) => o.id);
+    await emptyRes.session.prepare!(emptyRes.emit);
+    await until(() => emptyOptions().includes("test"));
+    expect(emptyRes.requests("model/list")).toHaveLength(2);
+  });
+
+  test("late catalog keeps thread-started model even when absent from list, and respects -32601 / dispose / exhaustion", async () => {
+    setModelRetryDelaysForTest([40, 40]);
+    const { session, emit, send, states } = await make({}, false, {
+      MODEL_LIST_FAILURES: "1",
+      START_MODEL: "internal-custom-model",
+    });
+    await session.prepare!(emit);
+    await send("hello");
+    const last = () => states.filter((s) => s.model).at(-1)!.model!;
+    await until(() => last().options!.some((o) => o.id === "test"));
+    expect(last().selected).toBe("internal-custom-model");
+    expect(last().options!.map((o) => o.id)).toContain("internal-custom-model");
+
+    // -32601 unsupported method never retries
+    setModelRetryDelaysForTest([20, 20]);
+    const unsupported = await make({}, false, { FAIL_MODEL_LIST: "1" });
+    await unsupported.session.prepare!(unsupported.emit);
+    await Bun.sleep(90);
+    expect(unsupported.requests("model/list")).toHaveLength(1);
+
+    // Exhausted retries stop cleanly after 1 initial + 2 retries = 3 requests
+    const exhausted = await make({}, false, { MODEL_LIST_FAILURES: "99" });
+    await exhausted.session.prepare!(exhausted.emit);
+    await until(() => exhausted.requests("model/list").length === 3);
+    await Bun.sleep(90);
+    expect(exhausted.requests("model/list")).toHaveLength(3);
+
+    // dispose() cancels pending retry timer immediately
+    setModelRetryDelaysForTest([120]);
+    const disposed = await make({}, false, { MODEL_LIST_FAILURES: "99" });
+    await disposed.session.prepare!(disposed.emit);
+    expect(disposed.requests("model/list")).toHaveLength(1);
+    await disposed.session.dispose!();
+    await Bun.sleep(180);
+    expect(disposed.requests("model/list")).toHaveLength(1);
   });
 
   test("dontAsk caps full-access sandbox to workspace-write and auto-declines approval prompts", async () => {

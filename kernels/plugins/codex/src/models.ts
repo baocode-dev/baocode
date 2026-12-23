@@ -1,6 +1,14 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { KernelHostContext, KernelOption, ModelListResult } from "@baocode/kernel-sdk";
 import { type CodexClient, CodexRpcError } from "./client.ts";
-import { CATALOG_TIMEOUT_MS, openCodex, redactDiagnostics } from "./connection.ts";
+import {
+  CATALOG_TIMEOUT_MS,
+  openCodex,
+  redactDiagnostics,
+  resolveEffectiveCodexHome,
+} from "./connection.ts";
 
 export const DEFAULT_MODELS: KernelOption[] = [
   {
@@ -46,13 +54,34 @@ export const DEFAULT_FAST: KernelOption[] = [
   },
 ];
 
-interface CodexModelList {
+export interface CodexModelList {
   models: KernelOption[];
   effortsByModel: Record<string, KernelOption[]>;
   fastByModel: Record<string, KernelOption[]>;
   fastWireTierByModel: Record<string, string>;
   defaults: Record<string, string>;
   defaultModel?: string;
+}
+
+export interface LastModelsScope {
+  accountId?: string;
+  codexHome?: string;
+}
+
+/** Default waits between retry attempts when a session cannot load the model catalog. */
+export const DEFAULT_MODEL_RETRY_DELAYS_MS: readonly number[] = Object.freeze([
+  2_000, 5_000, 15_000, 30_000, 60_000,
+]);
+
+let activeModelRetryDelaysMs: readonly number[] = DEFAULT_MODEL_RETRY_DELAYS_MS;
+
+export function getModelRetryDelaysMs(): readonly number[] {
+  return activeModelRetryDelaysMs;
+}
+
+/** Test hook to override retry backoff delays without sleeping for seconds. */
+export function setModelRetryDelaysForTest(delays?: readonly number[]): void {
+  activeModelRetryDelaysMs = delays ? [...delays] : DEFAULT_MODEL_RETRY_DELAYS_MS;
 }
 
 function field(value: unknown): string | undefined {
@@ -203,6 +232,178 @@ export async function listModels(client: CodexClient): Promise<CodexModelList> {
   };
 }
 
+const LAST_MODELS_FILE = "last-models.json";
+
+function lastModelsCachePath(
+  host: KernelHostContext,
+  scope?: LastModelsScope,
+): string | undefined {
+  if (!host.pluginDataDir) return undefined;
+  const explicitHome = scope?.codexHome?.trim();
+  const explicitAccount = scope?.accountId?.trim();
+  const scopedHome = explicitHome || resolveEffectiveCodexHome(host);
+  let scopeKey: string | undefined;
+  if (explicitHome) {
+    scopeKey = `home:${resolve(explicitHome)}`;
+  } else if (explicitAccount) {
+    scopeKey = `account:${explicitAccount}`;
+  } else if (scopedHome) {
+    scopeKey = `home:${resolve(scopedHome)}`;
+  }
+  if (!scopeKey) return join(host.pluginDataDir, LAST_MODELS_FILE);
+  const digest = createHash("sha256").update(scopeKey).digest("hex").slice(0, 12);
+  return join(host.pluginDataDir, `last-models-${digest}.json`);
+}
+
+function sanitizeCachedOption(raw: unknown): KernelOption | undefined {
+  const row = record(raw);
+  const id = field(row.id);
+  const label = field(row.label);
+  if (!id || !label || id === "*" || Object.hasOwn(Object.prototype, id)) return undefined;
+  const description = field(row.description);
+  const brand = field(row.brand);
+  const icon = field(row.icon);
+  return {
+    id,
+    label,
+    ...(description ? { description } : {}),
+    ...(brand ? { brand } : {}),
+    ...(icon ? { icon } : {}),
+  };
+}
+
+function sanitizeCachedOptionMap(
+  raw: unknown,
+  allowedModels: Set<string>,
+): Record<string, KernelOption[]> {
+  const out: Record<string, KernelOption[]> = Object.create(null);
+  const map = record(raw);
+  for (const [key, value] of Object.entries(map)) {
+    if (!allowedModels.has(key) || !Array.isArray(value)) continue;
+    const seen = new Set<string>();
+    const options: KernelOption[] = [];
+    for (const item of value) {
+      const option = sanitizeCachedOption(item);
+      if (!option || seen.has(option.id)) continue;
+      seen.add(option.id);
+      options.push(option);
+    }
+    out[key] = options;
+  }
+  return out;
+}
+
+function sanitizeCachedStringMap(
+  raw: unknown,
+  allowedModels: Set<string>,
+): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  const map = record(raw);
+  for (const [key, value] of Object.entries(map)) {
+    if (!allowedModels.has(key)) continue;
+    const text = field(value);
+    if (text) out[key] = text;
+  }
+  return out;
+}
+
+function parseCachedModelList(raw: unknown): CodexModelList | undefined {
+  // Accept both the full v1 snapshot object and a bare KernelOption[] array.
+  const rows = Array.isArray(raw) ? raw : record(raw).models;
+  if (!Array.isArray(rows)) return undefined;
+  const seen = new Set<string>();
+  const models: KernelOption[] = [];
+  for (const row of rows) {
+    const option = sanitizeCachedOption(row);
+    if (!option || seen.has(option.id)) continue;
+    seen.add(option.id);
+    models.push({ ...option, brand: option.brand ?? "openai" });
+  }
+  if (!models.length) return undefined;
+  if (Array.isArray(raw)) {
+    return {
+      models,
+      effortsByModel: Object.create(null),
+      fastByModel: Object.create(null),
+      fastWireTierByModel: Object.create(null),
+      defaults: Object.create(null),
+      defaultModel: models[0]!.id,
+    };
+  }
+  const obj = record(raw);
+  const rawDefault = field(obj.defaultModel);
+  const defaultModel = rawDefault && seen.has(rawDefault) ? rawDefault : models[0]!.id;
+  return {
+    models,
+    effortsByModel: sanitizeCachedOptionMap(obj.effortsByModel, seen),
+    fastByModel: sanitizeCachedOptionMap(obj.fastByModel, seen),
+    fastWireTierByModel: sanitizeCachedStringMap(obj.fastWireTierByModel, seen),
+    defaults: sanitizeCachedStringMap(obj.defaults, seen),
+    defaultModel,
+  };
+}
+
+/**
+ * Reads the last full model catalog returned by Codex for this host/account
+ * scope, with the server default placed first. Shown until a live `model/list`
+ * completes so transient timeouts do not overwrite the UI with placeholders.
+ */
+export function readLastModels(
+  host: KernelHostContext,
+  scope?: LastModelsScope,
+): CodexModelList | undefined {
+  const file = lastModelsCachePath(host, scope);
+  if (!file) return undefined;
+  try {
+    const decoded: unknown = JSON.parse(readFileSync(file, "utf8"));
+    return parseCachedModelList(decoded);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Atomically persists the full model catalog (models, per-model efforts, fast
+ * service-tier metadata, and defaults) scoped to the active account / CODEX_HOME.
+ */
+export function saveLastModels(
+  host: KernelHostContext,
+  catalog: CodexModelList,
+  scope?: LastModelsScope,
+): void {
+  if (!catalog.models.length) return;
+  const file = lastModelsCachePath(host, scope);
+  if (!file) return;
+  const defaultModel = catalog.defaultModel;
+  const ordered = defaultModel
+    ? [
+        ...catalog.models.filter((m) => m.id === defaultModel),
+        ...catalog.models.filter((m) => m.id !== defaultModel),
+      ]
+    : [...catalog.models];
+  const payload = {
+    version: 1,
+    models: ordered,
+    effortsByModel: catalog.effortsByModel,
+    fastByModel: catalog.fastByModel,
+    fastWireTierByModel: catalog.fastWireTierByModel,
+    defaults: catalog.defaults,
+    ...(defaultModel ? { defaultModel } : {}),
+  };
+  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    mkdirSync(host.pluginDataDir, { recursive: true });
+    writeFileSync(temp, JSON.stringify(payload));
+    renameSync(temp, file);
+  } catch {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // Ignore cleanup error.
+    }
+  }
+}
+
 /** Read the picker without creating a thread. The host allows five seconds,
  * including up to ~1 second for terminating an unresponsive CLI. */
 export async function getModels(ctx: KernelHostContext): Promise<ModelListResult> {
@@ -211,15 +412,21 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
   let client: CodexClient | undefined;
   try {
     client = await openCodex(ctx, controller.signal);
-    const { models, effortsByModel, fastByModel, defaultModel } = await listModels(client);
+    const catalog = await listModels(client);
+    const models = [...catalog.models];
     // plugin/models has no selected field; put the server default first.
-    const index = models.findIndex((option) => option.id === defaultModel);
+    const index = models.findIndex((option) => option.id === catalog.defaultModel);
     if (index > 0) models.unshift(...models.splice(index, 1));
+    if (models.length > 0) {
+      saveLastModels(ctx, { ...catalog, models });
+    }
     return {
       models,
-      effortsByModel,
+      effortsByModel: catalog.effortsByModel,
       defaultContexts: [...DEFAULT_CONTEXTS],
-      ...(Object.keys(fastByModel).length > 0 ? { fastByModel } : {}),
+      ...(Object.keys(catalog.fastByModel).length > 0
+        ? { fastByModel: catalog.fastByModel }
+        : {}),
     };
   } catch (error) {
     if (controller.signal.aborted) throw new Error("Codex model discovery timed out");

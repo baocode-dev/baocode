@@ -46,8 +46,11 @@ import {
   DEFAULT_EFFORTS,
   DEFAULT_FAST,
   DEFAULT_MODELS,
+  getModelRetryDelaysMs,
   getModels,
   listModels,
+  readLastModels,
+  saveLastModels,
 } from "./models.ts";
 import { codexAccountsHandler, resolveCodexHomeForAccount } from "./accounts.ts";
 import { codexStatusHooks, rateLimitWindows } from "./status.ts";
@@ -610,6 +613,7 @@ class CodexSession implements KernelSession {
   private inPlanMode = false;
   private manualCompact = false;
   private hasServerModels = false;
+  private modelRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private readOnlyTurn = false;
   private diffTurn = false;
   private compactReported = false;
@@ -693,9 +697,21 @@ class CodexSession implements KernelSession {
     this.currentEmit = ctx.emit;
     this.disablesBuiltinTools =
       Array.isArray(ctx.workspace?.tools) && ctx.workspace.tools.length === 0;
+    const accountCodexHome = resolveCodexHomeForAccount(ctx.host, ctx.accountId);
+    const cachedCatalog = readLastModels(ctx.host, {
+      accountId: ctx.accountId,
+      codexHome: accountCodexHome,
+    });
+    if (cachedCatalog) {
+      this.models = cachedCatalog.models;
+      this.effortOptionsByModel = cachedCatalog.effortsByModel;
+      this.fastOptionsByModel = cachedCatalog.fastByModel;
+      this.fastWireTierByModel = cachedCatalog.fastWireTierByModel;
+      this.hasServerFastMetadata = Object.keys(cachedCatalog.fastByModel).length > 0;
+    }
     const model = ctx.settings.model || ctx.model;
     this.explicitModel = !!model;
-    this.selectedModel = model || DEFAULT_MODELS[0].id;
+    this.selectedModel = model || cachedCatalog?.defaultModel || this.models[0]!.id;
     this.selectedMode =
       ctx.settings.mode === "ask"
         ? "ask"
@@ -704,9 +720,24 @@ class CodexSession implements KernelSession {
           : "agent";
     const permission = ctx.settings.permission || ctx.permissionMode;
     this.selectedPermission = PERMISSIONS.find((opt) => opt.id === permission)?.id ?? "default";
-    this.selectedEffort = ctx.settings.effort || ctx.effort || "medium";
-    if (ctx.settings.effort || ctx.effort)
-      this.effortByModel[this.selectedModel] = this.selectedEffort;
+    const rawEffort = ctx.settings.effort || ctx.effort;
+    this.selectedEffort = rawEffort || "medium";
+    if (rawEffort) this.effortByModel[this.selectedModel] = this.selectedEffort;
+    if (cachedCatalog) {
+      for (const { id } of cachedCatalog.models) {
+        const choices = cachedCatalog.effortsByModel[id];
+        if (choices && !choices.length) {
+          delete this.effortByModel[id];
+          continue;
+        }
+        const existing = this.effortByModel[id];
+        if (!existing || (choices && !choices.some((item) => item.id === existing))) {
+          const fallback = cachedCatalog.defaults[id] || choices?.[0]?.id;
+          if (fallback) this.effortByModel[id] = fallback;
+        }
+      }
+      this.selectedEffort = this.effortByModel[this.selectedModel] ?? this.selectedEffort;
+    }
     const rawContext =
       nonEmptyCodexString(ctx.settings.context) ??
       (typeof ctx.autocompact === "number" && ctx.autocompact > 0
@@ -720,12 +751,18 @@ class CodexSession implements KernelSession {
       this.selectedFast = normalizeFastSelection(rawFast);
       this.fastByModel[this.selectedModel] = this.selectedFast;
     }
+    if (cachedCatalog && !this.modelSupportsFast(this.selectedModel)) {
+      this.selectedFast = "standard";
+      if (this.fastByModel[this.selectedModel] === "fast") {
+        this.fastByModel[this.selectedModel] = "standard";
+      }
+    }
     this.contextWindow = this.resolveContextWindow() ?? DEFAULT_CONTEXT_WINDOW;
     this.resumeId = ctx.resume?.id;
     this.localSkills = scanLocalCodexSkills({
       cwd: ctx.cwd,
       host: ctx.host,
-      accountCodexHome: resolveCodexHomeForAccount(ctx.host, ctx.accountId),
+      accountCodexHome,
     });
     this.emitInitialState(ctx.emit);
     if (ctx.resume?.id || ctx.sessionId) {
@@ -1888,6 +1925,7 @@ class CodexSession implements KernelSession {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.clearModelRetry();
     await this.stopClient();
   }
 
@@ -2120,6 +2158,7 @@ class CodexSession implements KernelSession {
 
   private async stopClient(): Promise<void> {
     ++this.generation;
+    this.clearModelRetry();
     this.threadPromise = null;
     this.skillsRefreshPromise = null;
     this.serverRejectsSkillInput = false;
@@ -2389,23 +2428,59 @@ class CodexSession implements KernelSession {
     }
   }
 
-  private async refreshModels(client: CodexClient, emit: SessionEmitter): Promise<void> {
+  private clearModelRetry(): void {
+    if (this.modelRetryTimer !== null) {
+      clearTimeout(this.modelRetryTimer);
+      this.modelRetryTimer = null;
+    }
+  }
+
+  private async refreshModels(
+    client: CodexClient,
+    emit: SessionEmitter,
+    attempt = 0,
+  ): Promise<void> {
+    this.clearModelRetry();
     try {
+      const catalog = await listModels(client);
+      if (this.client !== client || this.disposed) return;
+      if (!catalog.models.length) {
+        if (this.hasServerModels) return;
+        throw new Error("Codex model/list returned an empty catalog");
+      }
       const { models, effortsByModel, fastByModel, fastWireTierByModel, defaults, defaultModel } =
-        await listModels(client);
-      if (this.client !== client || !models.length) return;
+        catalog;
+      saveLastModels(this.ctx.host, catalog, {
+        accountId: this.ctx.accountId,
+        codexHome: resolveCodexHomeForAccount(this.ctx.host, this.ctx.accountId),
+      });
+      // A thread opened before a retry succeeded already runs on its own model.
+      const keepSelected = this.explicitModel || (attempt > 0 && this.hasServerModels);
+      const nextModels = [...models];
+      if (
+        keepSelected &&
+        this.selectedModel &&
+        !nextModels.some((option) => option.id === this.selectedModel)
+      ) {
+        const preserved = this.models.find((option) => option.id === this.selectedModel) ?? {
+          id: this.selectedModel,
+          label: this.selectedModel,
+          brand: "openai",
+        };
+        nextModels.push(preserved);
+      }
       this.hasServerModels = true;
-      this.models = models;
+      this.models = nextModels;
       this.effortOptionsByModel = effortsByModel;
       this.fastOptionsByModel = fastByModel;
       this.fastWireTierByModel = fastWireTierByModel;
       this.hasServerFastMetadata = Object.keys(fastByModel).length > 0;
-      if (!this.explicitModel) this.selectedModel = defaultModel ?? models[0].id;
+      if (!keepSelected) this.selectedModel = defaultModel ?? nextModels[0]!.id;
       const requested = this.ctx.settings.effort || this.ctx.effort;
       if (requested && !this.effortByModel[this.selectedModel]) {
         this.effortByModel[this.selectedModel] = requested;
       }
-      for (const { id } of models) {
+      for (const { id } of nextModels) {
         if (!this.modelSupportsFast(id) && this.fastByModel[id] === "fast") {
           this.fastByModel[id] = "standard";
         }
@@ -2431,8 +2506,23 @@ class CodexSession implements KernelSession {
         effort: this.buildEffortState(),
         fast: this.buildFastState(),
       });
-    } catch {
-      // Gracefully keep DEFAULT_MODELS when model/list is unsupported or fails.
+    } catch (error) {
+      if (this.client !== client || this.disposed) return;
+      // Older CLIs have no model/list: keep the current options, asking again won't help.
+      if (error instanceof CodexRpcError && error.code === -32601) return;
+      const delay = getModelRetryDelaysMs()[attempt];
+      this.ctx.host.log?.("warn", "Codex session could not load models", {
+        error: redactDiagnostics(error instanceof Error ? error.message : String(error)),
+        attempt: attempt + 1,
+        ...(delay !== undefined ? { retryInMs: delay } : {}),
+      });
+      if (delay === undefined || client.isClosed) return;
+      this.modelRetryTimer = setTimeout(() => {
+        this.modelRetryTimer = null;
+        if (this.client !== client || this.disposed || client.isClosed) return;
+        void this.refreshModels(client, this.currentEmit, attempt + 1);
+      }, delay);
+      this.modelRetryTimer.unref?.();
     }
   }
 
@@ -2828,6 +2918,7 @@ class CodexSession implements KernelSession {
       this.pendingClient = null;
     }
     if (this.client === client) {
+      this.clearModelRetry();
       this.dropTerminals();
       this.mcpStatus?.dispose();
       this.mcpStatus = undefined;
