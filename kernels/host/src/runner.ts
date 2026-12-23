@@ -790,13 +790,25 @@ async function main(): Promise<void> {
         entry: note,
       });
     },
-    async readStoreChain(instanceId: string): Promise<{
+    async readStoreChain(
+      instanceId: string,
+      options?: {
+        knownLeaf?: string | null;
+        knownLength?: number;
+      },
+    ): Promise<{
       chain: Record<string, unknown>[];
+      unchanged?: boolean;
       file?: string | null;
       sessionId?: string | null;
       leaf?: string | null;
     }> {
-      const result = await requestHost("host/readStoreChain", { instanceId });
+      const params: Record<string, unknown> = { instanceId };
+      if (options && typeof options.knownLength === "number") {
+        params.knownLength = options.knownLength;
+        if (options.knownLeaf !== undefined) params.knownLeaf = options.knownLeaf;
+      }
+      const result = await requestHost("host/readStoreChain", params);
       const rec = asRecord(result);
       const chain = Array.isArray(rec.chain)
         ? (rec.chain.filter(
@@ -805,10 +817,12 @@ async function main(): Promise<void> {
         : [];
       const out: {
         chain: Record<string, unknown>[];
+        unchanged?: boolean;
         file?: string | null;
         sessionId?: string | null;
         leaf?: string | null;
       } = { chain };
+      if (rec.unchanged === true) out.unchanged = true;
       if (typeof rec.file === "string" || rec.file === null) out.file = rec.file;
       if (typeof rec.sessionId === "string" || rec.sessionId === null) {
         out.sessionId = rec.sessionId;

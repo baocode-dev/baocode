@@ -420,6 +420,7 @@ class ClaudeCodeKernel
   DateTime? _turnStarted;
   final Map<String, KernelTurn> _sent = {};
   final Set<String> _queued = {};
+  int _rewindingCount = 0;
 
   /// Turns stopped here: the CLI's word that it took one up (sent just
   /// before, it may not have yet) does not start it again.
@@ -1501,6 +1502,7 @@ class ClaudeCodeKernel
   /// Gives the CLI the messages held for it, as far as [_holds] lets it: one
   /// waiting there was taken up, or taken back.
   void _release() {
+    if (_rewindingCount > 0) return;
     while (_held.isNotEmpty && !_holds) {
       final MapEntry(key: id, value: ask) = _held.entries.first;
       _held.remove(id);
@@ -1897,6 +1899,8 @@ class ClaudeCodeKernel
     String? lastSeen,
   }) {
     final rewound = Completer<bool>();
+    final queuedAtRequest = [..._queued];
+    _rewindingCount++;
     _writes = _writes
         .then(
           (_) => _request('rewind_conversation', {
@@ -1915,6 +1919,14 @@ class ClaudeCodeKernel
               'rewind_conversation',
               '${response['error'] ?? response['reason'] ?? 'turned down'}',
             );
+          }
+          final qIdx = queuedAtRequest.indexOf(itemId);
+          final dropped = qIdx >= 0
+              ? queuedAtRequest.sublist(qIdx)
+              : queuedAtRequest;
+          for (final id in dropped) {
+            _queued.remove(id);
+            _held.remove(id);
           }
           final at = _turnKernels.indexWhere((t) => t.promptId == itemId);
           if (at >= 0) _turnKernels.removeRange(at, _turnKernels.length);
@@ -1940,6 +1952,10 @@ class ClaudeCodeKernel
             ),
           );
           rewound.complete(false);
+        })
+        .whenComplete(() {
+          if (_rewindingCount > 0) _rewindingCount--;
+          if (!_disposed) _release();
         });
     return rewound.future;
   }

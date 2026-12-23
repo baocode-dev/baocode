@@ -3777,9 +3777,19 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     String subtype,
     Map<String, Object?> request,
   ) async {
+    if (subtype == 'rewind_conversation' ||
+        subtype == 'interrupt' ||
+        subtype == 'cancel_async_message') {
+      await _rawMessageChain.catchError((_) {});
+      if (_closed) return;
+    }
     if (_plugin == null) {
       if (subtype == 'interrupt') {
         _respond(id);
+        return;
+      }
+      if (subtype == 'cancel_async_message') {
+        _respond(id, const {'cancelled': false});
         return;
       }
       if (subtype == 'get_context_usage') {
@@ -3796,10 +3806,6 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
     }
     try {
-      if (subtype == 'rewind_conversation') {
-        await _rawMessageChain.catchError((_) {});
-        if (_closed) return;
-      }
       final plugin = _ensurePlugin();
       if (plugin is! PluginKernel) {
         _refuse(id, 'Not supported by $label');

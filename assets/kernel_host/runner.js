@@ -538,11 +538,19 @@ async function main() {
         entry: note
       });
     },
-    async readStoreChain(instanceId) {
-      const result = await requestHost("host/readStoreChain", { instanceId });
+    async readStoreChain(instanceId, options) {
+      const params = { instanceId };
+      if (options && typeof options.knownLength === "number") {
+        params.knownLength = options.knownLength;
+        if (options.knownLeaf !== undefined)
+          params.knownLeaf = options.knownLeaf;
+      }
+      const result = await requestHost("host/readStoreChain", params);
       const rec = asRecord(result);
       const chain = Array.isArray(rec.chain) ? rec.chain.filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry)) : [];
       const out = { chain };
+      if (rec.unchanged === true)
+        out.unchanged = true;
       if (typeof rec.file === "string" || rec.file === null)
         out.file = rec.file;
       if (typeof rec.sessionId === "string" || rec.sessionId === null) {

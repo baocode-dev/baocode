@@ -199,6 +199,34 @@ class FakeCli implements ClaudeCodeTransport {
   Future<void> get exited async {}
 }
 
+/// A CLI that delays the response to `rewind_conversation` until [gate] fires.
+class _GatedRewindCli extends FakeCli {
+  _GatedRewindCli(this.gate);
+
+  final Completer<Map<String, Object?>> gate;
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (message['type'] == 'control_request' &&
+        (message['request'] as Map)['subtype'] == 'rewind_conversation') {
+      written.add(message);
+      final reqId = message['request_id'];
+      gate.future.then((payload) {
+        push({
+          'type': 'control_response',
+          'response': {
+            'subtype': 'success',
+            'request_id': reqId,
+            'response': payload,
+          },
+        });
+      });
+      return;
+    }
+    super.write(message);
+  }
+}
+
 /// A CLI whose answers to `get_usage` are [replies], in turn (the last
 /// one again once they run out).
 class _UsageCli extends FakeCli {
@@ -4952,6 +4980,50 @@ void main() {
             'rewind',
       ];
       expect(order, ['rewind', 'user']);
+      kernel.dispose();
+    });
+
+    test('rewind clears prior queued and held messages without leaking held turns during rewind', () async {
+      final rewindGate = Completer<Map<String, Object?>>();
+      final cli = _GatedRewindCli(rewindGate);
+      final (:kernel, :transcript, :events) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      // u2 is sent to CLI as queued; u3 is held locally under afterTurn mode.
+      kernel.send(const KernelTurn(id: 'u2', text: 'second'));
+      kernel.send(const KernelTurn(id: 'u3', text: 'third'));
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u2']);
+
+      final rewound = kernel.rewind(itemId: 'u1', index: 0, turns: 1);
+      await pumpEventQueue();
+      // Even if the plugin emits cancelled for u2 while rewind is in flight,
+      // u3 (held) must NOT be released to the CLI before rewind completes.
+      cli.push({
+        'type': 'command_lifecycle',
+        'command_uuid': 'u2',
+        'state': 'cancelled',
+      });
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u2']);
+
+      rewindGate.complete({'rewound': true});
+      expect(await rewound, isTrue);
+      // Finish the interrupted u1 turn so a fresh turn + queue can run.
+      cli.push({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'session_id': 's',
+      });
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u2']);
+
+      // Subsequent queued turns must not be permanently blocked by stale _queued IDs.
+      kernel.send(const KernelTurn(id: 'u4', text: 'fourth'));
+      kernel.send(const KernelTurn(id: 'u5', text: 'fifth'));
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u2', 'u4', 'u5']);
       kernel.dispose();
     });
 

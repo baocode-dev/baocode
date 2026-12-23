@@ -688,6 +688,21 @@ class PluginProcess {
           leaf: null,
         );
       }
+      final knownLength = params is Map ? params['knownLength'] : null;
+      final hasKnownLeaf = params is Map && params.containsKey('knownLeaf');
+      final knownLeaf = hasKnownLeaf ? params['knownLeaf'] : null;
+      if (knownLength is int &&
+          knownLength == snapshot.chain.length &&
+          (!hasKnownLeaf
+              ? snapshot.leaf == null
+              : knownLeaf == snapshot.leaf)) {
+        return {
+          'unchanged': true,
+          'file': snapshot.file,
+          'sessionId': snapshot.sessionId,
+          'leaf': snapshot.leaf,
+        };
+      }
       return {
         'chain': snapshot.chain,
         'file': snapshot.file,
