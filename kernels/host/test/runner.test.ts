@@ -537,6 +537,26 @@ describe("kernels/host runner", () => {
       `len=${256 * 1024}`,
     );
 
+    // Multi-megabyte line split into small chunks with CRLF split across boundary
+    const hugeLen = 4 * 1024 * 1024;
+    const hugeFrame = JSON.stringify({
+      jsonrpc: "2.0",
+      id: "huge",
+      method: "session/send",
+      params: { instanceId: "s1", turn: { id: "huge", text: "B".repeat(hugeLen) } },
+    });
+    for (let i = 0; i < hugeFrame.length; i += 16 * 1024) {
+      harness.writeRaw(hugeFrame.slice(i, i + 16 * 1024));
+    }
+    harness.writeRaw("\r");
+    harness.writeRaw("\n");
+    const findHuge = () =>
+      harness.notifications.find(
+        (n) => n.method === "session/event" && (n.params as { event: { id?: string } }).event.id === "huge:r",
+      );
+    for (let t = 0; t < 500 && !findHuge(); t++) await new Promise((r) => setTimeout(r, 10));
+    expect((findHuge()?.params as { event: { item: { text: string } } }).event.item.text).toBe(`len=${hugeLen}`);
+
     // $/cancel an in-flight slow request
     const slowPromise = harness.request("session/send", {
       instanceId: "s1",

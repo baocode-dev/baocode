@@ -36,6 +36,42 @@ function asRecord(value) {
   }
   return {};
 }
+async function readStreamLines(stream, onLine) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder("utf-8");
+  const parts = [];
+  const flush = (tail) => {
+    if (parts.length === 0)
+      return onLine(tail);
+    if (tail.length > 0)
+      parts.push(tail);
+    onLine(parts.splice(0).join(""));
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      const text = decoder.decode(value, { stream: true });
+      let start = 0;
+      let idx = text.indexOf(`
+`);
+      while (idx !== -1) {
+        flush(text.slice(start, idx));
+        start = idx + 1;
+        idx = text.indexOf(`
+`, start);
+      }
+      if (start < text.length)
+        parts.push(text.slice(start));
+    }
+    const tail = decoder.decode();
+    if (parts.length > 0 || tail.length > 0)
+      flush(tail);
+  } catch {} finally {
+    reader.releaseLock();
+  }
+}
 
 class AcpClient {
   proc;
@@ -221,56 +257,10 @@ class AcpClient {
     }
   }
   async readStderr(stream) {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done)
-          break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf(`
-`);
-        while (idx !== -1) {
-          this.pushStderr(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 1);
-          idx = buffer.indexOf(`
-`);
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.length > 0)
-        this.pushStderr(buffer);
-    } catch {} finally {
-      reader.releaseLock();
-    }
+    await readStreamLines(stream, (line) => this.pushStderr(line));
   }
   async readStdout(stream) {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done)
-          break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf(`
-`);
-        while (idx !== -1) {
-          this.handleLine(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 1);
-          idx = buffer.indexOf(`
-`);
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.length > 0)
-        this.handleLine(buffer);
-    } catch {} finally {
-      reader.releaseLock();
-    }
+    await readStreamLines(stream, (line) => this.handleLine(line));
   }
   handleLine(rawLine) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
