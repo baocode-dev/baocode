@@ -522,6 +522,12 @@ class RemoteMcpServer {
             '$defaultReadLimit lines; what follows the tab is the file\'s '
             'text). Supports images (PNG, JPEG, GIF, WebP), PDF files (pass '
             '`pages`, e.g. `"1-5"`), and Jupyter notebooks (`.ipynb`).',
+        'annotations': const {
+          'readOnlyHint': true,
+          'destructiveHint': false,
+          'idempotentHint': true,
+          'openWorldHint': false,
+        },
         'inputSchema': const {
           'type': 'object',
           'properties': {
@@ -561,6 +567,12 @@ class RemoteMcpServer {
             '`Read`) and occur once unless `replace_all` is true. Preserves '
             'line endings and encoding. Prefer `Write` for creating new files '
             'or rewriting a file whole.',
+        'annotations': const {
+          'readOnlyHint': false,
+          'destructiveHint': false,
+          'idempotentHint': false,
+          'openWorldHint': false,
+        },
         'inputSchema': const {
           'type': 'object',
           'properties': {
@@ -600,6 +612,12 @@ class RemoteMcpServer {
             'session (refused if unread or modified externally); preserves '
             'line endings and encoding on overwrite. Use `Edit` to change part '
             'of a file; `Write` is for new files or full rewrites.',
+        'annotations': const {
+          'readOnlyHint': false,
+          'destructiveHint': true,
+          'idempotentHint': true,
+          'openWorldHint': false,
+        },
         'inputSchema': const {
           'type': 'object',
           'properties': {
@@ -636,6 +654,12 @@ class RemoteMcpServer {
             '`grep`, `sed`, `awk`, `find`, `jq`, `tar`, `diff`, and coreutils) '
             'is provisioned automatically when available. Output is truncated '
             'to 30,000 characters per stream.$noteSuffix',
+        'annotations': const {
+          'readOnlyHint': false,
+          'destructiveHint': true,
+          'idempotentHint': false,
+          'openWorldHint': true,
+        },
         'inputSchema': {
           'type': 'object',
           'properties': {
@@ -679,6 +703,12 @@ class RemoteMcpServer {
             'Stops a running background `Bash` task on the remote host '
             '`$hostLabel` by its `task_id` (or alias `shell_id`) and says '
             'whether it was stopped.',
+        'annotations': const {
+          'readOnlyHint': false,
+          'destructiveHint': false,
+          'idempotentHint': true,
+          'openWorldHint': false,
+        },
         'inputSchema': const {
           'type': 'object',
           'properties': {

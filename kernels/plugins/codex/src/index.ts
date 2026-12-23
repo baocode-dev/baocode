@@ -104,6 +104,12 @@ const UNSUPPORTED_SKILL_INPUT_PATTERN =
   /unknown variant|unknown field|invalid.*skill|unsupported.*skill|UserInput/i;
 const UNSUPPORTED_ISOLATION_PATTERN =
   /unknown field|unrecognized field|invalid param|isolatedDynamicTools|dynamicTools|environments/i;
+const APPROVAL_POLICY_FIELD_PATTERN =
+  /approvalPolicy|approval_policy|granular|sandbox_approval|skill_approval|request_permissions|mcp_elicitations|AskForApproval/i;
+const UNSUPPORTED_APPROVAL_POLICY_PATTERN =
+  /unknown variant|unknown field|unrecognized field|invalid type|expected a string|invalid param|approvalPolicy|approval_policy|granular|AskForApproval/i;
+const UNSUPPORTED_REMOTE_APPROVAL_MODE_PATTERN =
+  /default_tools_approval_mode|unknown configuration field[^\n]*mcp_servers|unknown field[^\n]*mcp_servers/i;
 
 function normalizeFastSelection(value: string | undefined): "fast" | "standard" {
   const lower = value?.trim().toLowerCase();
@@ -144,6 +150,30 @@ function normalizeContextSelection(value: string | undefined): string {
 
 type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 type ApprovalPolicy = "untrusted" | "on-request" | "never";
+interface GranularApprovalPolicy {
+  granular: {
+    sandbox_approval: boolean;
+    rules: boolean;
+    skill_approval: boolean;
+    request_permissions: boolean;
+    mcp_elicitations: boolean;
+  };
+}
+type CodexApprovalPolicy = ApprovalPolicy | GranularApprovalPolicy;
+
+const GRANULAR_MCP_ONLY_APPROVAL: GranularApprovalPolicy = {
+  granular: {
+    sandbox_approval: false,
+    rules: false,
+    skill_approval: false,
+    request_permissions: false,
+    mcp_elicitations: true,
+  },
+};
+
+function isGranularApprovalPolicy(value: unknown): value is GranularApprovalPolicy {
+  return typeof value === "object" && value !== null && "granular" in value;
+}
 
 function asCodexRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -581,6 +611,7 @@ class CodexSession implements KernelSession {
   private manualCompact = false;
   private hasServerModels = false;
   private readOnlyTurn = false;
+  private diffTurn = false;
   private compactReported = false;
   private readonly edits = new Map<string, Promise<void>>();
   private readonly editHooks = new Set<Promise<void>>();
@@ -605,6 +636,8 @@ class CodexSession implements KernelSession {
   private hasServerFastMetadata = false;
   private appliedServiceTier: string | null | undefined = undefined;
   private serverRejectsServiceTier = false;
+  private serverRejectsGranularApproval = false;
+  private serverRejectsRemoteApprovalMode = false;
   private appliedContextWindow: number | null = null;
   private threadHasRollout = false;
   private contextWindow = DEFAULT_CONTEXT_WINDOW;
@@ -840,20 +873,36 @@ class CodexSession implements KernelSession {
     return this.explicitModel || this.hasServerModels ? this.selectedModel : undefined;
   }
 
-  private policy() {
+  private policy(forceReadOnly = false): {
+    sandbox: SandboxMode;
+    approvalPolicy: CodexApprovalPolicy;
+  } {
     const config = this.ctx.host.config;
     const configured = configuredSandboxMode(config);
     const sandbox: SandboxMode =
-      this.selectedMode !== "agent" || this.disablesBuiltinTools
+      forceReadOnly || this.selectedMode !== "agent" || this.disablesBuiltinTools
         ? "read-only"
         : (this.selectedPermission === "acceptEdits" || this.selectedPermission === "dontAsk") &&
             configured !== "read-only"
           ? "workspace-write"
           : configured;
-    const noPrompts =
-      this.selectedPermission === "dontAsk" || this.selectedPermission === "bypassPermissions";
-    const approvalPolicy =
-      sandbox === "read-only" || noPrompts ? "never" : configuredApprovalPolicy(config);
+    if (this.selectedPermission === "dontAsk") {
+      return { sandbox, approvalPolicy: "never" };
+    }
+    const needsGranularMcp =
+      !forceReadOnly &&
+      (this.disablesBuiltinTools ||
+        (this.selectedMode === "agent" && this.selectedPermission === "bypassPermissions"));
+    if (needsGranularMcp) {
+      return {
+        sandbox,
+        approvalPolicy: this.serverRejectsGranularApproval ? "never" : GRANULAR_MCP_ONLY_APPROVAL,
+      };
+    }
+    const approvalPolicy: CodexApprovalPolicy =
+      sandbox === "read-only" || this.selectedPermission === "bypassPermissions"
+        ? "never"
+        : configuredApprovalPolicy(config);
     return { sandbox, approvalPolicy };
   }
 
@@ -1132,14 +1181,16 @@ class CodexSession implements KernelSession {
     fallbackInput?: Array<Record<string, unknown>>,
   ): Promise<{ turn?: { id?: string } }> {
     let usedFallbackInput = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
         return (await client.request<{ turn?: { id?: string } }>("turn/start", params)) ?? {};
       } catch (err) {
         if (this.disposed || client.isClosed || this.client !== client) throw err;
+        const hasFallbackInput = Boolean(fallbackInput && !usedFallbackInput);
+        const hasGranularApproval = isGranularApprovalPolicy(params.approvalPolicy);
         if (
           params.serviceTier !== undefined &&
-          this.isUnsupportedServiceTierError(err, Boolean(fallbackInput && !usedFallbackInput))
+          this.isUnsupportedServiceTierError(err, hasFallbackInput || hasGranularApproval)
         ) {
           this.serverRejectsServiceTier = true;
           this.ctx.host.log(
@@ -1148,6 +1199,19 @@ class CodexSession implements KernelSession {
             { error: err instanceof Error ? err.message : String(err) },
           );
           delete params.serviceTier;
+          continue;
+        }
+        if (
+          hasGranularApproval &&
+          this.isUnsupportedGranularApprovalError(err, hasFallbackInput)
+        ) {
+          this.serverRejectsGranularApproval = true;
+          this.ctx.host.log(
+            "warn",
+            "Codex turn/start rejected granular approvalPolicy; falling back to never",
+            { error: err instanceof Error ? err.message : String(err) },
+          );
+          params.approvalPolicy = "never";
           continue;
         }
         if (
@@ -1163,6 +1227,16 @@ class CodexSession implements KernelSession {
             { error: err instanceof Error ? err.message : String(err) },
           );
           params.input = fallbackInput;
+          continue;
+        }
+        if (hasGranularApproval && this.isUnsupportedGranularApprovalError(err)) {
+          this.serverRejectsGranularApproval = true;
+          this.ctx.host.log(
+            "warn",
+            "Codex turn/start rejected granular approvalPolicy; falling back to never",
+            { error: err instanceof Error ? err.message : String(err) },
+          );
+          params.approvalPolicy = "never";
           continue;
         }
         if (params.serviceTier !== undefined && this.isUnsupportedServiceTierError(err)) {
@@ -1188,7 +1262,8 @@ class CodexSession implements KernelSession {
     this.serverTurnId = null;
     this.turnStartedAt = Date.now();
     this.manualCompact = false;
-    this.readOnlyTurn = turn.text.trim() === "/diff" || this.policy().sandbox === "read-only";
+    this.diffTurn = turn.text.trim() === "/diff";
+    this.readOnlyTurn = this.diffTurn || this.policy(this.diffTurn).sandbox === "read-only";
     this.compactReported = false;
 
     emit.turnStarted(turn.id);
@@ -1404,7 +1479,7 @@ class CodexSession implements KernelSession {
               ),
         );
 
-        const { sandbox, approvalPolicy } = this.policy();
+        const { sandbox, approvalPolicy } = this.policy(this.diffTurn);
         const effort =
           this.effortOptionsByModel[this.selectedModel]?.length === 0
             ? undefined
@@ -1415,7 +1490,7 @@ class CodexSession implements KernelSession {
           threadId,
           input: built.input,
           model: requestedModel,
-          approvalPolicy: this.readOnlyTurn ? "never" : approvalPolicy,
+          approvalPolicy,
           sandboxPolicy: toSandboxPolicy(this.readOnlyTurn ? "read-only" : sandbox),
           clientUserMessageId: iteration === 0 ? turn.id : `${turn.id}:goal:${iteration}`,
         };
@@ -2095,79 +2170,117 @@ class CodexSession implements KernelSession {
       if (this.disposed || this.generation !== generation) {
         throw new Error("Codex session disposed");
       }
-      const mcpConfig = prepareCodexMcpConfig(this.ctx);
       const accountCodexHome = resolveCodexHomeForAccount(
         this.ctx.host,
         this.ctx.accountId,
       );
-      let client: CodexClient;
-      try {
-        client = new CodexClient({
-          executable,
-          // Keep all `-c` overrides after `app-server --stdio` (alongside user
-          // extraArgs) so Codex's clap parser never drops pre-subcommand `-c`.
-          extraArgs: [...mcpConfig.args, ...resolveExtraArgs(this.ctx.host)],
-          cwd: this.ctx.cwd,
-          env: {
-            ...this.ctx.host.env,
-            ...(accountCodexHome ? { CODEX_HOME: accountCodexHome } : {}),
-            ...mcpConfig.env,
-          },
-          onNotification: (method, params) => {
-            if (this.client === client) this.handleNotification(method, params);
-          },
-          onRequest: (id, method, params) => {
-            if (this.client !== client) {
-              client.respondError(id, -32601, "No active Codex turn");
-              return;
-            }
-            const reqThreadId =
-              nonEmptyCodexString(params.threadId) ??
-              nonEmptyCodexString(params.thread_id);
-            if (reqThreadId && this.auxThreads.has(reqThreadId)) {
-              this.declineAuxRequest(client, id, method);
-              return;
-            }
-            if (this.interactions && this.activeTurnId) {
-              this.interactions.request(id, method, params);
-            } else {
-              client.respondError(id, -32601, "No active Codex turn");
-            }
-          },
-          onExit: (code, stderrTail) => this.handleProcessExit(client, code, stderrTail),
-          onLog: (line) => this.ctx.host.log?.("debug", redactDiagnostics(line)),
-        });
-      } catch (err) {
-        await mcpConfig.close();
-        if (!this.disposed) {
-          const message = err instanceof Error ? err.message : String(err);
-          emit.health({ status: "failed", message });
+      let client!: CodexClient;
+      let mcpConfig!: CodexMcpConfig;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const approveRemoteTools =
+          this.disablesBuiltinTools && !this.serverRejectsRemoteApprovalMode;
+        const attemptMcpConfig = prepareCodexMcpConfig(this.ctx, { approveRemoteTools });
+        let initializing = true;
+        let attemptClient: CodexClient;
+        try {
+          attemptClient = new CodexClient({
+            executable,
+            // Keep all `-c` overrides after `app-server --stdio` (alongside user
+            // extraArgs) so Codex's clap parser never drops pre-subcommand `-c`.
+            extraArgs: [...attemptMcpConfig.args, ...resolveExtraArgs(this.ctx.host)],
+            cwd: this.ctx.cwd,
+            env: {
+              ...this.ctx.host.env,
+              ...(accountCodexHome ? { CODEX_HOME: accountCodexHome } : {}),
+              ...attemptMcpConfig.env,
+            },
+            onNotification: (method, params) => {
+              if (this.client === attemptClient) this.handleNotification(method, params);
+            },
+            onRequest: (id, method, params) => {
+              if (this.client !== attemptClient) {
+                attemptClient.respondError(id, -32601, "No active Codex turn");
+                return;
+              }
+              const reqThreadId =
+                nonEmptyCodexString(params.threadId) ??
+                nonEmptyCodexString(params.thread_id);
+              if (reqThreadId && this.auxThreads.has(reqThreadId)) {
+                this.declineAuxRequest(attemptClient, id, method);
+                return;
+              }
+              if (this.interactions && this.activeTurnId) {
+                this.interactions.request(id, method, params);
+              } else {
+                attemptClient.respondError(id, -32601, "No active Codex turn");
+              }
+            },
+            onExit: (code, stderrTail) => {
+              if (initializing) return;
+              this.handleProcessExit(attemptClient, code, stderrTail);
+            },
+            onLog: (line) => this.ctx.host.log?.("debug", redactDiagnostics(line)),
+          });
+        } catch (err) {
+          await attemptMcpConfig.close();
+          if (!this.disposed) {
+            const message = err instanceof Error ? err.message : String(err);
+            emit.health({ status: "failed", message });
+          }
+          throw err;
         }
-        throw err;
-      }
-      if (this.disposed) {
-        await client.close();
-        await mcpConfig.close();
-        throw new Error("Codex session disposed");
-      }
-      this.pendingClient = client;
-      this.mcpConfig = mcpConfig;
-
-      try {
-        await initializeCodex(client, this.ctx.host);
-        if (this.disposed || this.pendingClient !== client) {
+        if (this.disposed) {
+          await attemptClient.close();
+          await attemptMcpConfig.close();
           throw new Error("Codex session disposed");
         }
-      } catch (err) {
-        if (this.pendingClient === client) this.pendingClient = null;
-        if (this.client === client) this.client = null;
-        await client.close();
-        await this.closeMcpConfig(mcpConfig);
-        if (!this.disposed) {
-          const message = err instanceof Error ? err.message : String(err);
-          emit.health({ status: "failed", message });
+        this.pendingClient = attemptClient;
+        this.mcpConfig = attemptMcpConfig;
+
+        try {
+          await initializeCodex(attemptClient, this.ctx.host);
+          if (this.disposed || this.pendingClient !== attemptClient) {
+            throw new Error("Codex session disposed");
+          }
+          initializing = false;
+          client = attemptClient;
+          mcpConfig = attemptMcpConfig;
+          break;
+        } catch (err) {
+          initializing = false;
+          const stderrTail = attemptClient.stderrTail;
+          const diag = `${err instanceof Error ? err.message : String(err)}\n${stderrTail}`;
+          if (this.pendingClient === attemptClient) this.pendingClient = null;
+          if (this.client === attemptClient) this.client = null;
+          await attemptClient.close();
+          await this.closeMcpConfig(attemptMcpConfig);
+          if (
+            approveRemoteTools &&
+            !this.disposed &&
+            this.generation === generation &&
+            UNSUPPORTED_REMOTE_APPROVAL_MODE_PATTERN.test(diag)
+          ) {
+            this.serverRejectsRemoteApprovalMode = true;
+            this.ctx.host.log?.(
+              "warn",
+              "Codex CLI rejected default_tools_approval_mode on remote MCP server; retrying without it",
+              {
+                error: redactDiagnostics(diag).slice(-500),
+              },
+            );
+            continue;
+          }
+          if (!this.disposed) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (stderrTail) {
+              this.ctx.host.log?.("warn", "Codex app-server failed to initialize", {
+                stderr: redactDiagnostics(stderrTail).slice(-2000),
+              });
+            }
+            emit.health({ status: "failed", message });
+          }
+          throw err;
         }
-        throw err;
       }
 
       this.pendingClient = null;
@@ -2189,6 +2302,10 @@ class CodexSession implements KernelSession {
           this.policy().sandbox !== "read-only" &&
           this.selectedPermission !== "dontAsk",
         (url) => this.ctx.host.openUrl(url),
+        () =>
+          !this.diffTurn &&
+          this.selectedMode === "agent" &&
+          this.selectedPermission === "bypassPermissions",
       );
       this.mcpStatus = new CodexMcpStatus(
         this.ctx,
@@ -2358,7 +2475,9 @@ class CodexSession implements KernelSession {
 
   private isUnsupportedConfigError(err: unknown): boolean {
     const message = err instanceof Error ? err.message : String(err);
-    if (SERVICE_TIER_FIELD_PATTERN.test(message)) return false;
+    if (SERVICE_TIER_FIELD_PATTERN.test(message) || APPROVAL_POLICY_FIELD_PATTERN.test(message)) {
+      return false;
+    }
     if (err instanceof CodexRpcError && err.code === -32602) return true;
     return UNSUPPORTED_CONFIG_PATTERN.test(message);
   }
@@ -2366,14 +2485,25 @@ class CodexSession implements KernelSession {
   private isUnsupportedServiceTierError(err: unknown, strict = false): boolean {
     const message = err instanceof Error ? err.message : String(err);
     if (SERVICE_TIER_FIELD_PATTERN.test(message)) return true;
-    if (strict) return false;
+    if (strict || APPROVAL_POLICY_FIELD_PATTERN.test(message)) return false;
     if (err instanceof CodexRpcError && err.code === -32602) return true;
     return UNSUPPORTED_SERVICE_TIER_PATTERN.test(message);
   }
 
-  private isUnsupportedSkillInputError(err: unknown): boolean {
+  private isUnsupportedGranularApprovalError(err: unknown, strict = false): boolean {
     const message = err instanceof Error ? err.message : String(err);
     if (SERVICE_TIER_FIELD_PATTERN.test(message)) return false;
+    if (APPROVAL_POLICY_FIELD_PATTERN.test(message)) return true;
+    if (strict) return false;
+    if (err instanceof CodexRpcError && err.code === -32602) return true;
+    return UNSUPPORTED_APPROVAL_POLICY_PATTERN.test(message);
+  }
+
+  private isUnsupportedSkillInputError(err: unknown): boolean {
+    const message = err instanceof Error ? err.message : String(err);
+    if (SERVICE_TIER_FIELD_PATTERN.test(message) || APPROVAL_POLICY_FIELD_PATTERN.test(message)) {
+      return false;
+    }
     if (err instanceof CodexRpcError && err.code === -32602) return true;
     return UNSUPPORTED_SKILL_INPUT_PATTERN.test(message);
   }
@@ -2427,7 +2557,7 @@ class CodexSession implements KernelSession {
       }
       try {
         let res: { thread?: { id?: string }; model?: string; serviceTier?: string | null } = {};
-        for (let attempt = 0; attempt < 3; attempt++) {
+        for (let attempt = 0; attempt < 5; attempt++) {
           try {
             res =
               (await client.request<{
@@ -2438,9 +2568,13 @@ class CodexSession implements KernelSession {
             break;
           } catch (err) {
             if (this.disposed || client.isClosed || this.client !== client) throw err;
+            const hasGranularApproval = isGranularApprovalPolicy(params.approvalPolicy);
             if (
               params.serviceTier !== undefined &&
-              this.isUnsupportedServiceTierError(err, params.config !== undefined)
+              this.isUnsupportedServiceTierError(
+                err,
+                params.config !== undefined || hasGranularApproval,
+              )
             ) {
               this.serverRejectsServiceTier = true;
               this.ctx.host.log(
@@ -2451,6 +2585,19 @@ class CodexSession implements KernelSession {
               delete params.serviceTier;
               continue;
             }
+            if (
+              hasGranularApproval &&
+              this.isUnsupportedGranularApprovalError(err, params.config !== undefined)
+            ) {
+              this.serverRejectsGranularApproval = true;
+              this.ctx.host.log(
+                "warn",
+                "Codex thread/resume rejected granular approvalPolicy; falling back to never",
+                { error: err instanceof Error ? err.message : String(err) },
+              );
+              params.approvalPolicy = "never";
+              continue;
+            }
             if (params.config && this.isUnsupportedConfigError(err)) {
               this.ctx.host.log(
                 "warn",
@@ -2458,6 +2605,16 @@ class CodexSession implements KernelSession {
                 { error: err instanceof Error ? err.message : String(err) },
               );
               delete params.config;
+              continue;
+            }
+            if (hasGranularApproval && this.isUnsupportedGranularApprovalError(err)) {
+              this.serverRejectsGranularApproval = true;
+              this.ctx.host.log(
+                "warn",
+                "Codex thread/resume rejected granular approvalPolicy; falling back to never",
+                { error: err instanceof Error ? err.message : String(err) },
+              );
+              params.approvalPolicy = "never";
               continue;
             }
             if (params.serviceTier !== undefined && this.isUnsupportedServiceTierError(err)) {
@@ -2538,7 +2695,7 @@ class CodexSession implements KernelSession {
     }
 
     let started: { thread?: { id?: string }; model?: string; serviceTier?: string | null } = {};
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
         started =
           (await client.request<{
@@ -2550,9 +2707,13 @@ class CodexSession implements KernelSession {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (this.disposed || client.isClosed) throw err;
+        const hasGranularApproval = isGranularApprovalPolicy(params.approvalPolicy);
         if (
           params.serviceTier !== undefined &&
-          this.isUnsupportedServiceTierError(err, usedNativeBrief || params.config !== undefined)
+          this.isUnsupportedServiceTierError(
+            err,
+            usedNativeBrief || params.config !== undefined || hasGranularApproval,
+          )
         ) {
           this.serverRejectsServiceTier = true;
           this.ctx.host.log(
@@ -2561,6 +2722,22 @@ class CodexSession implements KernelSession {
             { error: message },
           );
           delete params.serviceTier;
+          continue;
+        }
+        if (
+          hasGranularApproval &&
+          this.isUnsupportedGranularApprovalError(
+            err,
+            usedNativeBrief || params.config !== undefined,
+          )
+        ) {
+          this.serverRejectsGranularApproval = true;
+          this.ctx.host.log(
+            "warn",
+            "Codex thread/start rejected granular approvalPolicy; falling back to never",
+            { error: message },
+          );
+          params.approvalPolicy = "never";
           continue;
         }
         if (usedNativeBrief && UNSUPPORTED_INSTRUCTIONS_PATTERN.test(message)) {
@@ -2582,6 +2759,16 @@ class CodexSession implements KernelSession {
             { error: message },
           );
           delete params.config;
+          continue;
+        }
+        if (hasGranularApproval && this.isUnsupportedGranularApprovalError(err)) {
+          this.serverRejectsGranularApproval = true;
+          this.ctx.host.log(
+            "warn",
+            "Codex thread/start rejected granular approvalPolicy; falling back to never",
+            { error: message },
+          );
+          params.approvalPolicy = "never";
           continue;
         }
         if (params.serviceTier !== undefined && this.isUnsupportedServiceTierError(err)) {
@@ -2650,6 +2837,7 @@ class CodexSession implements KernelSession {
       this.appliedContextWindow = null;
       this.appliedServiceTier = undefined;
       this.serverRejectsServiceTier = false;
+      this.serverRejectsGranularApproval = false;
       this.serverRejectsSkillInput = false;
       this.skillsRefreshPromise = null;
       this.client = null;
@@ -3333,6 +3521,7 @@ class CodexSession implements KernelSession {
   private endTurn(turnId: string, interrupted: boolean): void {
     if (this.activeTurnId !== turnId) return;
     this.activeTurnId = null;
+    this.diffTurn = false;
     this.flushSubTurnItems(interrupted);
 
     const usage = this.consumeTurnUsage();

@@ -223,8 +223,19 @@ function startTokenHidingRelay(routes: Map<string, RelayRoute>): {
  *   BaoCode's `/mcp/<token>/<name>` endpoints), exposes a token-free loopback
  *   relay path so the bearer token is also absent from CLI argv.
  */
+export interface PrepareCodexMcpOptions {
+  /**
+   * When true (remote workspaces with builtin tools disabled), injects
+   * `default_tools_approval_mode = "approve"` on the host `remote` MCP server
+   * so Codex delegates authorization to BaoCode's RemoteMcpServer instead of
+   * rejecting tool calls under `never` / read-only approval policies.
+   */
+  approveRemoteTools?: boolean;
+}
+
 export function prepareCodexMcpConfig(
   ctx: Pick<KernelSessionContext, "instanceId" | "mcpServers" | "sdkServers" | "host">,
+  options?: PrepareCodexMcpOptions,
 ): CodexMcpConfig {
   const resolved = resolveSessionMcpServers(ctx);
   if (resolved.servers.length === 0) {
@@ -280,6 +291,9 @@ export function prepareCodexMcpConfig(
       if (server.name === "remote") {
         // Match remote bash's 600s cap plus RPC overhead (Codex defaults to 60s).
         fields.push(`tool_timeout_sec = 660`);
+        if (options?.approveRemoteTools) {
+          fields.push(`default_tools_approval_mode = "approve"`);
+        }
       }
       if (envVar) {
         fields.push(`bearer_token_env_var = ${formatTomlString(envVar)}`);

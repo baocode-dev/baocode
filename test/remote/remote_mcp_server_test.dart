@@ -493,6 +493,36 @@ void main() {
     expect(byName['Read']!['description'], contains('PDF'));
     expect(byName['Read']!['description'], contains('.ipynb'));
     expect(byName['Bash']!['description'], contains('output_file'));
+    expect(byName['Read']!['annotations'], {
+      'readOnlyHint': true,
+      'destructiveHint': false,
+      'idempotentHint': true,
+      'openWorldHint': false,
+    });
+    expect(byName['Edit']!['annotations'], {
+      'readOnlyHint': false,
+      'destructiveHint': false,
+      'idempotentHint': false,
+      'openWorldHint': false,
+    });
+    expect(byName['Write']!['annotations'], {
+      'readOnlyHint': false,
+      'destructiveHint': true,
+      'idempotentHint': true,
+      'openWorldHint': false,
+    });
+    expect(byName['Bash']!['annotations'], {
+      'readOnlyHint': false,
+      'destructiveHint': true,
+      'idempotentHint': false,
+      'openWorldHint': true,
+    });
+    expect(byName['TaskStop']!['annotations'], {
+      'readOnlyHint': false,
+      'destructiveHint': false,
+      'idempotentHint': true,
+      'openWorldHint': false,
+    });
     expect(byName['Bash']!['description'], contains('TaskStop'));
     expect(
       byName['Bash']!['description'],

@@ -7,7 +7,11 @@ import {
 } from "@baocode/kernel-sdk";
 import { CodexInteractions } from "../src/interactions.ts";
 
-function setup(canGrant?: () => boolean, openUrl?: (url: string) => Promise<boolean>) {
+function setup(
+  canGrant?: () => boolean,
+  openUrl?: (url: string) => Promise<boolean>,
+  autoApproveMcp?: () => boolean,
+) {
   const requests: InteractionRequest[] = [];
   const resolved: string[] = [];
   const responses: [RpcId, unknown][] = [];
@@ -19,7 +23,7 @@ function setup(canGrant?: () => boolean, openUrl?: (url: string) => Promise<bool
   const rpc = new CodexInteractions({
     respond: (id, result) => responses.push([id, result]),
     respondError: (id, code) => errors.push([id, code]),
-  }, () => emit, canGrant, openUrl);
+  }, () => emit, canGrant, openUrl, autoApproveMcp);
   const answer = (input: InteractionAnswer) => rpc.answer(requests.at(-1)!.id, input);
   return { rpc, requests, resolved, responses, errors, answer };
 }
@@ -263,5 +267,76 @@ describe("Codex server requests", () => {
       answer({ type: "question", picks: [[pick]], skipped: pick === "2" });
       expect(responses[i]).toEqual([i, cancelled]);
     }
+  });
+
+  test("autoApproveMcp only auto-accepts pure MCP approvals and never bypasses forms, URLs or local grants", () => {
+    let autoMcp = true;
+    const { rpc, requests, responses } = setup(
+      () => true,
+      async () => true,
+      () => autoMcp,
+    );
+    // Pure item/mcpToolCall/requestApproval -> auto accept
+    rpc.request(1, "item/mcpToolCall/requestApproval", {
+      server: "thirdparty",
+      tool: "query",
+      arguments: { q: "hi" },
+    });
+    // Pure empty-schema elicitation approval -> auto accept
+    rpc.request(2, elicitation, {
+      mode: "form",
+      serverName: "thirdparty",
+      message: "Run tool?",
+      requestedSchema: { type: "object", properties: {} },
+      _meta: { tool_name: "query" },
+    });
+    // Server forbids accept -> still declined
+    rpc.request(3, "item/mcpToolCall/requestApproval", {
+      server: "thirdparty",
+      tool: "danger",
+      availableDecisions: ["decline"],
+    });
+    expect(requests).toEqual([]);
+    expect(responses).toEqual([
+      [1, { decision: "accept" }],
+      [2, { action: "accept", content: {}, _meta: null }],
+      [3, { decision: "decline" }],
+    ]);
+
+    // Interactive MCP forms, URLs, and local command/file/permission grants still prompt
+    rpc.request(4, elicitation, {
+      mode: "form",
+      serverName: "thirdparty",
+      message: "Provide input",
+      requestedSchema: {
+        type: "object",
+        required: ["env"],
+        properties: { env: { type: "string" } },
+      },
+    });
+    rpc.request(5, elicitation, {
+      mode: "url",
+      serverName: "thirdparty",
+      url: "https://example.org/auth",
+    });
+    rpc.request(6, command, { command: "rm -rf /tmp/foo" });
+    rpc.request(7, file, { grantRoot: "/repo" });
+    rpc.request(8, permission, { permissions: { network: { enabled: true } } });
+    expect(requests.map((r) => r.type)).toEqual([
+      "question",
+      "approval",
+      "approval",
+      "approval",
+      "approval",
+    ]);
+
+    // Turning autoMcp off restores prompting for pure MCP approvals
+    autoMcp = false;
+    rpc.request(9, "item/mcpToolCall/requestApproval", {
+      server: "thirdparty",
+      tool: "query",
+    });
+    expect(requests).toHaveLength(6);
+    expect(requests.at(-1)).toMatchObject({ type: "approval", toolName: "mcp__thirdparty__query" });
   });
 });
