@@ -5135,12 +5135,16 @@ class SidebarIconButton extends StatelessWidget {
     this.command,
     this.keyContext = ChatKeys.chatLayout,
     this.spinning = false,
+    this.borderRadius,
   });
 
   final IconData icon;
 
   /// Its icon turning: what it started still goes on.
   final bool spinning;
+
+  /// Optional hover surface corner radius; defaults to `BorderRadius.circular(5)`.
+  final BorderRadius? borderRadius;
 
   /// What it does: its label, and its hover's text.
   final String tooltip;
@@ -5204,12 +5208,12 @@ class SidebarIconButton extends StatelessWidget {
               width: size,
               height: size,
               alignment: Alignment.center,
-              borderRadius: BorderRadius.circular(5),
+              borderRadius: borderRadius ?? BorderRadius.circular(5),
               fallbackDecoration: BoxDecoration(
                 color: hovered
                     ? themeColors['toolbar.hoverBackground']
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(5),
+                borderRadius: borderRadius ?? BorderRadius.circular(5),
               ),
               child: switch (AppIcon(
                 icon,

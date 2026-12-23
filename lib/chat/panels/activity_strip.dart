@@ -820,6 +820,7 @@ class _IconAction extends StatelessWidget {
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) {
             final styled = ThemeSurfaceStyle.current != null;
+            final pill = styled && _StripShape.isPill(context);
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onTap,
@@ -827,7 +828,7 @@ class _IconAction extends StatelessWidget {
                 tier: OpticalControlTier.ghost,
                 hovered: hovered,
                 padding: styled ? const EdgeInsets.all(2) : null,
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(pill ? 9 : 4),
                 child: Icon(
                   icon,
                   size: 14,

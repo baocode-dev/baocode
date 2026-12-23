@@ -419,9 +419,12 @@ class _StashPanelViewState extends State<StashPanelView> {
               ? OpticalHoverRim(
                   scale: SpecularScale.surface,
                   borderRadius: islandRadius,
+                  enabled: !themeColors.highContrast,
                   showStaticRim: true,
                   showTopHighlight: true,
-                  outsetShadows: style.islandShadows,
+                  outsetShadows: themeColors.highContrast
+                      ? null
+                      : style.islandShadows,
                   child: OpticalCardSurface(
                     style: style,
                     frosted: true,

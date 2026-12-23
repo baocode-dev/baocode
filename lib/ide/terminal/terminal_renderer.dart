@@ -1373,7 +1373,11 @@ class TerminalRenderer {
           devicePixelRatio: dpr,
           fontSize: fontSize,
           charSize: charSize,
-          backgroundColor: ui.Color(bg == 0 ? _backgroundArgb : bg),
+          backgroundColor: bg != 0
+              ? ui.Color(bg)
+              : (_background != null && _background!.a < 1.0
+                    ? null
+                    : ui.Color(_backgroundArgb)),
           variantOffset: blockPatternCodepoints.contains(data[base + _iCode])
               ? (flags >> _fVariantShift) & 3
               : null,

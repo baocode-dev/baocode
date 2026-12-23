@@ -12,7 +12,11 @@ final class _RRectAngleLut {
       halfH = sz.height * 0.5,
       sy = sz.height / sz.width {
     final l = rrect.left, t = rrect.top, r = rrect.right, b = rrect.bottom;
-    final w = math.max(0.0, r - l), h = math.max(0.0, b - t);
+    if (r <= l || b <= t) {
+      total = 0.0;
+      return;
+    }
+    final w = r - l, h = b - t;
     final mr = math.min(w, h) * 0.5;
     final rtl = rrect.tlRadiusX.clamp(0.0, mr);
     final rtr = rrect.trRadiusX.clamp(0.0, mr);
@@ -291,9 +295,10 @@ class _RunningBorderPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (size.isEmpty) return;
+    if (size.isEmpty || !size.width.isFinite || !size.height.isFinite) return;
 
     if (running && !still) {
+      if (size.width <= 1.2 || size.height <= 1.2) return;
       var lut = _lut;
       if (lut == null ||
           lut.sz != size ||
@@ -313,13 +318,15 @@ class _RunningBorderPainter extends CustomPainter {
       if (lut.total <= 0) return;
 
       final u = loop.value - 0.375;
-      final base = (u - u.floor()) * 256.0;
-      final bi = base.toInt(), bf = base - bi;
+      var frac = u - u.floor();
+      if (frac < 0.0 || frac >= 1.0) frac = 0.0;
+      final base = frac * 256.0;
+      final bi = base.toInt().clamp(0, 255), bf = base - bi;
       final rad = lut.rad, norm = lut.norm;
       final tailA = rad[bi] + (rad[bi + 1] - rad[bi]) * bf;
       final tailN = norm[bi] + (norm[bi + 1] - norm[bi]) * bf;
       double sample(double o) {
-        final s = base + o, si = s.toInt();
+        final s = base + o, si = s.toInt().clamp(0, norm.length - 2);
         return norm[si] + (norm[si + 1] - norm[si]) * (s - si) - tailN;
       }
 

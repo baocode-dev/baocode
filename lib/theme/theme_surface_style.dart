@@ -114,7 +114,9 @@ class ThemeSurfaceStyle {
     }
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
     return Border.all(
-      color: selected ? s.listFocusSelectedOutlineColor : s.listFocusOutlineColor,
+      color: selected
+          ? s.listFocusSelectedOutlineColor
+          : s.listFocusOutlineColor,
       width: s.rimStrokeWidthFor(dpr),
     );
   }

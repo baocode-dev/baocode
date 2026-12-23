@@ -226,7 +226,7 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
             ),
           )
         else
-          _MenuRow(item: item, onSelected: _select, secondary: secondary),
+          _MenuRow(item: item, onSelected: _select),
     ],
   );
 
@@ -279,7 +279,6 @@ class _MenuRow extends StatelessWidget {
     required this.onSelected,
     this.selected = false,
     this.submenu = false,
-    this.secondary = false,
   });
 
   final HeaderMenuItem item;
@@ -288,7 +287,6 @@ class _MenuRow extends StatelessWidget {
   /// Shown as hovered: the menu whose commands are open beside it.
   final bool selected;
   final bool submenu;
-  final bool secondary;
 
   @override
   Widget build(BuildContext context) {

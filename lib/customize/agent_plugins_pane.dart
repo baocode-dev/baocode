@@ -55,7 +55,8 @@ import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart' show SpecularScale, ThemeSurfaceStyle;
+import '../theme/theme_surface_style.dart'
+    show SpecularScale, ThemeSurfaceStyle;
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
@@ -1683,6 +1684,7 @@ class _PluginToastPill extends StatelessWidget {
       borderRadius: BorderRadius.circular(999),
       showTopHighlight: false,
       showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(999),
@@ -5646,6 +5648,7 @@ class _PluginAccountRow extends StatelessWidget {
                       group: group,
                       locale: locale,
                       now: now,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
                     ),
                 ] else if (account.error == null) ...[
                   const SizedBox(height: 3),
@@ -5718,6 +5721,7 @@ class _PluginAccountRow extends StatelessWidget {
                   icon: Codicons.ellipsis,
                   tooltip: l10n.modelsMore,
                   iconSize: 14,
+                  checked: menuState.isOpen,
                   onPressed: busy ? null : menuState.open,
                 ),
               ),
@@ -6049,11 +6053,13 @@ class _PluginQuotaGroupRow extends StatelessWidget {
     required this.group,
     required this.locale,
     required this.now,
+    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
   });
 
   final PluginQuotaGroup group;
   final String locale;
   final DateTime now;
+  final EdgeInsetsGeometry padding;
 
   String _windowLabel(AppLocalizations l10n, PluginQuotaBucket bucket) {
     final named = bucket.name.resolve(locale).trim();
@@ -6175,10 +6181,7 @@ class _PluginQuotaGroupRow extends StatelessWidget {
     if (detail != null && detail.isNotEmpty) {
       content = IdeHover(message: detail, child: content);
     }
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-      child: content,
-    );
+    return Padding(padding: padding, child: content);
   }
 }
 

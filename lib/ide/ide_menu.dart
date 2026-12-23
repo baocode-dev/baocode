@@ -26,6 +26,7 @@ import 'package:flutter/services.dart';
 
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
 import '../l10n/l10n.dart';
+import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
@@ -994,7 +995,7 @@ class _MenuItem extends StatelessWidget {
                       softWrap: false,
                       style: TextStyle(
                         color: style != null && enabled && (selected || checked)
-                            ? const Color(0xFFD6DCEB)
+                            ? AppColors.textPrimary
                             : color,
                         fontWeight: style != null && checked
                             ? FontWeight.w500

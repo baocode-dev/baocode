@@ -149,13 +149,15 @@ class Island extends StatelessWidget {
     final radius = radiusOf(topLeft: topLeft);
     final style = ThemeSurfaceStyle.current;
     if (style != null) {
+      final hc = themeColors.highContrast;
       final hasSync = OpticalSyncScope.maybeOf(context) != null;
       final surface = OpticalHoverRim(
         scale: SpecularScale.surface,
         borderRadius: radius,
+        enabled: !hc,
         showStaticRim: true,
         showTopHighlight: true,
-        outsetShadows: style.islandShadows,
+        outsetShadows: hc ? null : style.islandShadows,
         syncWithScope: hasSync,
         topBorderGap: cardLink?.tabFoot,
         child: OpticalCardSurface(
@@ -742,11 +744,14 @@ class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
     }
   }
 
+  final _staticCache = IslandTabStaticCache();
+
   @override
   void dispose() {
     _bindSync(null);
     _syncNotifier.dispose();
     _releaseFoot();
+    _staticCache.dispose();
     super.dispose();
   }
 
@@ -812,8 +817,11 @@ class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
     if (!widget.active) return widget.child;
     final sync = _sync;
     final style = ThemeSurfaceStyle.current;
-    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
-    final rimStroke = style?.rimStrokeWidthFor(dpr) ?? 1.0;
+    final rimStroke = style == null
+        ? 1.0
+        : style.rimStrokeWidthFor(
+            MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0,
+          );
     return CustomPaint(
       key: _paintKey,
       painter: IslandTabShape(
@@ -828,6 +836,7 @@ class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
         topAuraColor: widget.topAuraColor,
         resolveCard: widget.topAuraColor != null ? _resolveCard : null,
         onFootMeasured: widget.topAuraColor != null ? _reportFoot : null,
+        staticCache: widget.topAuraColor != null ? _staticCache : null,
         syncRepaint: sync != null ? _syncNotifier : null,
         resolveCursor: sync != null ? () => _localSyncCursor(sync) : null,
         resolveOpacity: sync != null ? () => sync.opacity.value : null,
@@ -840,12 +849,7 @@ class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
   }
 }
 
-typedef _TabCornerSeg = ({
-  Path arc,
-  Offset mid,
-  double halfChord,
-  bool isTop,
-});
+typedef _TabCornerSeg = ({Path arc, Offset mid, double halfChord, bool isTop});
 
 typedef _OpticalTabGeom = ({
   Path outline,
@@ -855,6 +859,32 @@ typedef _OpticalTabGeom = ({
   double footRight,
   double footReach,
 });
+
+/// Per-active-tab cache for the static parts of [IslandTabShape] (base fill,
+/// top radial aura, vertical rim stroke, top wrap glow, and corner AA) as a
+/// single [ui.Picture]. During 60–120 Hz synchronized cursor specular tracking,
+/// only the dynamic cursor specular stroke is rebuilt each frame.
+class IslandTabStaticCache {
+  ui.Picture? _picture;
+  Object? _key;
+
+  void draw(Canvas canvas, Object key, void Function(Canvas) record) {
+    if (_picture == null || _key != key) {
+      _picture?.dispose();
+      _key = key;
+      final rec = ui.PictureRecorder();
+      record(Canvas(rec));
+      _picture = rec.endRecording();
+    }
+    canvas.drawPicture(_picture!);
+  }
+
+  void dispose() {
+    _picture?.dispose();
+    _picture = null;
+    _key = null;
+  }
+}
 
 /// The tab in front: its box with rounded top corners, flaring at its foot
 /// into the card under it; its outline along all but the foot, which
@@ -874,6 +904,7 @@ class IslandTabShape extends CustomPainter {
     this.topAuraColor,
     this.resolveCard,
     this.onFootMeasured,
+    this.staticCache,
     Listenable? syncRepaint,
     this.resolveCursor,
     this.resolveOpacity,
@@ -1091,6 +1122,7 @@ class IslandTabShape extends CustomPainter {
   final ({double tabLeft, double cardTop, double cardWidth})? Function()?
   resolveCard;
   final void Function(double left, double right)? onFootMeasured;
+  final IslandTabStaticCache? staticCache;
   final Offset? Function()? resolveCursor;
   final double Function()? resolveOpacity;
   final VoidCallback? onSpecularPainted;
@@ -1099,6 +1131,7 @@ class IslandTabShape extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty || !size.width.isFinite || !size.height.isFinite) return;
     const r = IslandTab.radius;
     final w = size.width;
     final h = size.height;
@@ -1119,106 +1152,224 @@ class IslandTabShape extends CustomPainter {
 
     double? seamClipL;
     double? seamClipR;
-    if (topAuraColor case final aura?) {
+    if (topAuraColor != null && card != null) {
       final geom = opticalGeom!;
-      if (card != null) {
-        double snapPx(double v) => (v / sw).roundToDouble() * sw;
-        final gL = flareLeft
-            ? snapPx(card.tabLeft + geom.footLeft)
-            : snapPx(card.tabLeft + sw);
-        final gR = snapPx(card.tabLeft + geom.footRight);
-        onFootMeasured?.call(gL, gR);
-        seamClipL = flareLeft ? gL - card.tabLeft : -4.0;
-        seamClipR = gR - card.tabLeft;
-      }
-      // Keep the translucent tab fill strictly above the card's top edge so
-      // it never double-composites over the frosted card surface.
-      canvas
-        ..save()
-        ..clipRect(
-          Rect.fromLTRB(
-            seamClipL ?? -geom.footReach,
-            0,
-            seamClipR ?? (w + geom.footReach),
-            seamY,
-          ),
-          doAntiAlias: false,
-        );
-      _solidFillP.color = fill;
-      canvas.drawPath(shape, _solidFillP);
-      // Paint the exact same top radial aura as OpticalCardSurface, aligned in
-      // card coordinates so the tab and card fuse with zero color step. Drawing
-      // `shape` directly with a shader localMatrix avoids both ClipPath SW
-      // rasterization and non-uniform Canvas.scale.
-      final cardW = card?.cardWidth ?? w;
-      final cx = card != null ? cardW * 0.5 - card.tabLeft : w * 0.5;
-      final cy = seamY - 28.0;
-      final rx = math.max(cardW * 0.66, 160.0);
-      const ry = 170.0;
-      final clear = aura.withValues(alpha: 0.0);
-      final auraShader = createEllipticRadialShader(
-        Offset(cx, cy),
-        rx,
-        ry,
-        [aura, clear, clear],
-        const [0.0, 0.74, 1.0],
-      );
-      _shaderFillP.shader = auraShader;
-      try {
-        canvas.drawPath(shape, _shaderFillP);
-      } finally {
-        _shaderFillP.shader = null;
-        auraShader.dispose();
-      }
-      canvas.restore();
-    } else {
-      _solidFillP.color = fill;
-      canvas.drawPath(shape, _solidFillP);
-      if (seamCover != null && w > 4) {
-        _solidFillP.color = seamCover!;
-        canvas.drawRect(
-          Rect.fromLTRB(1.0, h - 0.5, w - 1.0, h + overhang + 0.5),
-          _solidFillP,
-        );
-      }
+      double snapPx(double v) => (v / sw).roundToDouble() * sw;
+      final gL = flareLeft
+          ? snapPx(card.tabLeft + geom.footLeft)
+          : snapPx(card.tabLeft + sw);
+      final gR = snapPx(card.tabLeft + geom.footRight);
+      onFootMeasured?.call(gL, gR);
+      seamClipL = flareLeft ? gL - card.tabLeft : -4.0;
+      seamClipR = gR - card.tabLeft;
     }
+
     final clippedStroke =
         opticalGeom != null && seamClipL != null && seamClipR != null;
-    if (clippedStroke) {
-      canvas
-        ..save()
-        ..clipRect(
-          Rect.fromLTRB(seamClipL, -4.0, seamClipR, seamY + 4.0),
-          doAntiAlias: false,
-        );
-    }
     final strokeEndY = topAuraColor != null ? seamY + rimHalf : h + overhang;
     // Slightly exceed 1.0 physical px on optical outlines so GPU stroke
     // tessellation uses analytic AA instead of hairline end-cap double-draws.
     final outlineSw = opticalGeom != null ? sw + 0.02 : sw;
     final join = opticalGeom != null ? StrokeJoin.round : StrokeJoin.miter;
-    _solidStrokeP
-      ..strokeWidth = outlineSw
-      ..strokeJoin = join;
-    _shaderStrokeP
-      ..strokeWidth = outlineSw
-      ..strokeJoin = join;
-    if (lineBottom != null) {
-      final lineShader = ui.Gradient.linear(
-        Offset.zero,
-        Offset(0, strokeEndY),
-        [line, lineBottom!],
-      );
-      _shaderStrokeP.shader = lineShader;
-      try {
-        canvas.drawPath(outline, _shaderStrokeP);
-      } finally {
-        _shaderStrokeP.shader = null;
-        lineShader.dispose();
+
+    void paintStatic(Canvas c) {
+      if (topAuraColor case final aura?) {
+        final geom = opticalGeom!;
+        // Keep the translucent tab fill strictly above the card's top edge so
+        // it never double-composites over the frosted card surface.
+        c
+          ..save()
+          ..clipRect(
+            Rect.fromLTRB(
+              seamClipL ?? -geom.footReach,
+              0,
+              seamClipR ?? (w + geom.footReach),
+              seamY,
+            ),
+            doAntiAlias: false,
+          );
+        _solidFillP.color = fill;
+        c.drawPath(shape, _solidFillP);
+        // Paint the exact same top radial aura as OpticalCardSurface, aligned in
+        // card coordinates so the tab and card fuse with zero color step.
+        final cardW = card?.cardWidth ?? w;
+        final cx = card != null ? cardW * 0.5 - card.tabLeft : w * 0.5;
+        final cy = seamY - 28.0;
+        final rx = math.max(cardW * 0.66, 160.0);
+        const ry = 170.0;
+        final clear = aura.withValues(alpha: 0.0);
+        final auraShader = createEllipticRadialShader(
+          Offset(cx, cy),
+          rx,
+          ry,
+          [aura, clear, clear],
+          const [0.0, 0.74, 1.0],
+        );
+        _shaderFillP.shader = auraShader;
+        try {
+          c.drawPath(shape, _shaderFillP);
+        } finally {
+          _shaderFillP.shader = null;
+          auraShader.dispose();
+        }
+        c.restore();
+      } else {
+        _solidFillP.color = fill;
+        c.drawPath(shape, _solidFillP);
+        if (seamCover != null && w > 4) {
+          _solidFillP.color = seamCover!;
+          c.drawRect(
+            Rect.fromLTRB(1.0, h - 0.5, w - 1.0, h + overhang + 0.5),
+            _solidFillP,
+          );
+        }
       }
+      if (clippedStroke) {
+        c
+          ..save()
+          ..clipRect(
+            Rect.fromLTRB(seamClipL!, -4.0, seamClipR!, seamY + 4.0),
+            doAntiAlias: false,
+          );
+      }
+      _solidStrokeP
+        ..strokeWidth = outlineSw
+        ..strokeJoin = join;
+      _shaderStrokeP
+        ..strokeWidth = outlineSw
+        ..strokeJoin = join;
+      if (lineBottom != null) {
+        final lineShader = ui.Gradient.linear(
+          Offset.zero,
+          Offset(0, strokeEndY),
+          [line, lineBottom!],
+        );
+        _shaderStrokeP.shader = lineShader;
+        try {
+          c.drawPath(outline, _shaderStrokeP);
+        } finally {
+          _shaderStrokeP.shader = null;
+          lineShader.dispose();
+        }
+      } else {
+        _solidStrokeP.color = line;
+        c.drawPath(outline, _solidStrokeP);
+      }
+      if (opticalGeom != null &&
+          topGlowCore != null &&
+          topGlowFlank != null &&
+          w > r * 2 + 8) {
+        // Smooth cosine-squared top glow that wraps naturally into the top
+        // corners and upper vertical edges with zero tangent drop.
+        const stops = [0.0, 0.16, 0.33, 0.50, 0.68, 0.85, 1.0];
+        final coreA = topGlowCore!.a * 0.78;
+        final flankA = topGlowFlank!.a;
+        final glowColors = <Color>[
+          for (final t in stops)
+            (() {
+              final cs = math.cos(t * math.pi * 0.5);
+              final env = cs * cs;
+              final hue = Color.lerp(
+                topGlowCore!,
+                topGlowFlank!,
+                (t * 1.15).clamp(0.0, 1.0),
+              )!;
+              final peakA = ui.lerpDouble(coreA, flankA * 1.35, t)!;
+              return hue.withValues(alpha: (peakA * env).clamp(0.0, 1.0));
+            })(),
+        ];
+        final wrapShader = createEllipticRadialShader(
+          Offset(w * 0.5, rimHalf),
+          math.max(1.0, (w - sw) * 0.66),
+          18.0,
+          glowColors,
+          stops,
+        );
+        _shaderStrokeP.shader = wrapShader;
+        try {
+          c.drawPath(outline, _shaderStrokeP);
+        } finally {
+          _shaderStrokeP.shader = null;
+          wrapShader.dispose();
+        }
+        // Corner-only subtle sub-pixel AA feather fading to 0 before every
+        // tangent so straight rims stay 1px crisp while curved arcs stay smooth.
+        _smoothAaStrokeP.strokeWidth = sw * 1.40;
+        for (final seg in opticalGeom.corners) {
+          final base = seg.isTop
+              ? Color.alphaBlend(topGlowFlank!.withValues(alpha: 0.14), line)
+              : (lineBottom ?? line);
+          final aPeak = (base.a * (seg.isTop ? 0.28 : 0.22)).clamp(0.0, 1.0);
+          final aaShader = ui.Gradient.radial(
+            seg.mid,
+            math.max(1.0, seg.halfChord * 0.92),
+            [
+              base.withValues(alpha: aPeak),
+              base.withValues(alpha: aPeak * 0.55),
+              base.withValues(alpha: 0.0),
+            ],
+            const [0.0, 0.52, 1.0],
+          );
+          _smoothAaStrokeP.shader = aaShader;
+          try {
+            c.drawPath(seg.arc, _smoothAaStrokeP);
+          } finally {
+            _smoothAaStrokeP.shader = null;
+            aaShader.dispose();
+          }
+        }
+      } else if (topGlowCore != null && topGlowFlank != null && w > r * 2 + 8) {
+        final topGlowShader = ui.Gradient.linear(
+          Offset(r, rimHalf),
+          Offset(w - r, rimHalf),
+          [
+            const Color(0x00FFFFFF),
+            topGlowFlank!,
+            topGlowCore!,
+            topGlowFlank!,
+            const Color(0x00FFFFFF),
+          ],
+          const [0.0, 0.22, 0.50, 0.78, 1.0],
+        );
+        _shaderStrokeP.shader = topGlowShader;
+        try {
+          c.drawLine(
+            Offset(r, rimHalf),
+            Offset(w - r, rimHalf),
+            _shaderStrokeP,
+          );
+        } finally {
+          _shaderStrokeP.shader = null;
+          topGlowShader.dispose();
+        }
+      }
+      if (clippedStroke) {
+        c.restore();
+      }
+    }
+
+    if (staticCache case final cache?) {
+      final cacheKey = (
+        w,
+        h,
+        sw,
+        overhang,
+        flareLeft,
+        seamY,
+        card?.tabLeft,
+        card?.cardWidth,
+        seamClipL,
+        seamClipR,
+        fill.toARGB32(),
+        line.toARGB32(),
+        lineBottom?.toARGB32(),
+        topAuraColor?.toARGB32(),
+        topGlowCore?.toARGB32(),
+        topGlowFlank?.toARGB32(),
+      );
+      cache.draw(canvas, cacheKey, paintStatic);
     } else {
-      _solidStrokeP.color = line;
-      canvas.drawPath(outline, _solidStrokeP);
+      paintStatic(canvas);
     }
 
     // Synchronized cursor-tracked specular refraction along the active tab's
@@ -1231,6 +1382,17 @@ class IslandTabShape extends CustomPainter {
           cursor.dx <= w + specR &&
           cursor.dy >= -specR &&
           cursor.dy <= h + specR) {
+        if (clippedStroke) {
+          canvas
+            ..save()
+            ..clipRect(
+              Rect.fromLTRB(seamClipL, -4.0, seamClipR, seamY + 4.0),
+              doAntiAlias: false,
+            );
+        }
+        _shaderStrokeP
+          ..strokeWidth = outlineSw
+          ..strokeJoin = join;
         final clearMid = specularMid!.withValues(alpha: 0.0);
         final specShader = ui.Gradient.radial(
           cursor,
@@ -1250,103 +1412,11 @@ class IslandTabShape extends CustomPainter {
           _shaderStrokeP.shader = null;
           specShader.dispose();
         }
+        if (clippedStroke) {
+          canvas.restore();
+        }
         onSpecularPainted?.call();
       }
-    }
-
-    if (opticalGeom != null &&
-        topGlowCore != null &&
-        topGlowFlank != null &&
-        w > r * 2 + 8) {
-      // Smooth cosine-squared top glow that wraps naturally into the top
-      // corners and upper vertical edges with zero tangent drop.
-      const stops = [0.0, 0.16, 0.33, 0.50, 0.68, 0.85, 1.0];
-      final coreA = topGlowCore!.a * 0.78;
-      final flankA = topGlowFlank!.a;
-      final glowColors = <Color>[
-        for (final t in stops)
-          (() {
-            final c = math.cos(t * math.pi * 0.5);
-            final env = c * c;
-            final hue = Color.lerp(
-              topGlowCore!,
-              topGlowFlank!,
-              (t * 1.15).clamp(0.0, 1.0),
-            )!;
-            final peakA = ui.lerpDouble(coreA, flankA * 1.35, t)!;
-            return hue.withValues(alpha: (peakA * env).clamp(0.0, 1.0));
-          })(),
-      ];
-      final wrapShader = createEllipticRadialShader(
-        Offset(w * 0.5, rimHalf),
-        math.max(1.0, (w - sw) * 0.66),
-        18.0,
-        glowColors,
-        stops,
-      );
-      _shaderStrokeP.shader = wrapShader;
-      try {
-        canvas.drawPath(outline, _shaderStrokeP);
-      } finally {
-        _shaderStrokeP.shader = null;
-        wrapShader.dispose();
-      }
-      // Corner-only subtle sub-pixel AA feather fading to 0 before every
-      // tangent so straight rims stay 1px crisp while curved arcs stay smooth.
-      _smoothAaStrokeP.strokeWidth = sw * 1.40;
-      for (final seg in opticalGeom.corners) {
-        final base = seg.isTop
-            ? Color.alphaBlend(
-                topGlowFlank!.withValues(alpha: 0.14),
-                line,
-              )
-            : (lineBottom ?? line);
-        final aPeak = (base.a * (seg.isTop ? 0.28 : 0.22)).clamp(0.0, 1.0);
-        final aaShader = ui.Gradient.radial(
-          seg.mid,
-          math.max(1.0, seg.halfChord * 0.92),
-          [
-            base.withValues(alpha: aPeak),
-            base.withValues(alpha: aPeak * 0.55),
-            base.withValues(alpha: 0.0),
-          ],
-          const [0.0, 0.52, 1.0],
-        );
-        _smoothAaStrokeP.shader = aaShader;
-        try {
-          canvas.drawPath(seg.arc, _smoothAaStrokeP);
-        } finally {
-          _smoothAaStrokeP.shader = null;
-          aaShader.dispose();
-        }
-      }
-    } else if (topGlowCore != null && topGlowFlank != null && w > r * 2 + 8) {
-      final topGlowShader = ui.Gradient.linear(
-        Offset(r, rimHalf),
-        Offset(w - r, rimHalf),
-        [
-          const Color(0x00FFFFFF),
-          topGlowFlank!,
-          topGlowCore!,
-          topGlowFlank!,
-          const Color(0x00FFFFFF),
-        ],
-        const [0.0, 0.22, 0.50, 0.78, 1.0],
-      );
-      _shaderStrokeP.shader = topGlowShader;
-      try {
-        canvas.drawLine(
-          Offset(r, rimHalf),
-          Offset(w - r, rimHalf),
-          _shaderStrokeP,
-        );
-      } finally {
-        _shaderStrokeP.shader = null;
-        topGlowShader.dispose();
-      }
-    }
-    if (clippedStroke) {
-      canvas.restore();
     }
   }
 
@@ -1409,39 +1479,6 @@ class _IslandSegmentState extends State<IslandSegment> {
     unawaited(Scrollable.ensureVisible(context));
   });
 
-  Widget _opticalBox(ThemeSurfaceStyle style) {
-    final showRim = widget.selected || _hovered;
-    return OpticalHoverRim(
-      scale: SpecularScale.compact,
-      borderRadius: BorderRadius.circular(Islands.controlRadius),
-      selected: widget.selected,
-      enabled: !themeColors.highContrast,
-      showStaticRim: showRim,
-      staticRimTopColor: widget.selected
-          ? style.tabActiveRimTop
-          : (_hovered ? style.tabHoverRimTop : null),
-      staticRimBottomColor: widget.selected
-          ? style.tabActiveRimBottom
-          : (_hovered ? style.tabHoverRimBottom : null),
-      showInnerTopHighlight: widget.selected,
-      outsetShadows: null,
-      height: IslandSegment.height,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      alignment: Alignment.center,
-      backgroundDuration: const Duration(milliseconds: 140),
-      backgroundGradient: showRim
-          ? LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: widget.selected
-                  ? [style.activeTabTop, style.activeTabBottom]
-                  : [style.tabHoverTop, style.tabHoverBottom],
-            )
-          : null,
-      child: widget.child,
-    );
-  }
-
   @override
   Widget build(BuildContext context) => MouseRegion(
     cursor: SystemMouseCursors.click,
@@ -1451,22 +1488,23 @@ class _IslandSegmentState extends State<IslandSegment> {
       behavior: HitTestBehavior.opaque,
       onTap: widget.onTap,
       child: Center(
-        child: switch (ThemeSurfaceStyle.current) {
-          final style? => _opticalBox(style),
-          null => Container(
-            height: IslandSegment.height,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: Islands.segmentFill(
-                selected: widget.selected,
-                hovered: _hovered,
-              ),
-              borderRadius: BorderRadius.circular(Islands.controlRadius),
+        child: OpticalControlSurface.tab(
+          borderRadius: BorderRadius.circular(Islands.controlRadius),
+          selected: widget.selected,
+          hovered: _hovered,
+          backgroundDuration: const Duration(milliseconds: 140),
+          height: IslandSegment.height,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          fallbackDecoration: BoxDecoration(
+            color: Islands.segmentFill(
+              selected: widget.selected,
+              hovered: _hovered,
             ),
-            child: widget.child,
+            borderRadius: BorderRadius.circular(Islands.controlRadius),
           ),
-        },
+          child: widget.child,
+        ),
       ),
     ),
   );

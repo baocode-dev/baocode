@@ -54,12 +54,16 @@ ui.Shader createEllipticRadialShader(
   List<Color> colors,
   List<double> stops,
 ) {
-  if ((rx - ry).abs() <= 1e-4) return _rSh(center, rx, colors, stops);
+  final safeRx = rx.isFinite && rx > 1e-4 ? rx : 1.0;
+  final safeRy = ry.isFinite && ry > 1e-4 ? ry : 1.0;
+  if ((safeRx - safeRy).abs() <= 1e-4) {
+    return _rSh(center, safeRx, colors, stops);
+  }
   _ellipticMat
-    ..[5] = ry / rx
+    ..[5] = safeRy / safeRx
     ..[12] = center.dx
     ..[13] = center.dy;
-  return _rSh(Offset.zero, rx, colors, stops, _ellipticMat);
+  return _rSh(Offset.zero, safeRx, colors, stops, _ellipticMat);
 }
 
 double _step(double cur, double tgt, double d) =>
@@ -120,12 +124,15 @@ final class _MotionHub with WidgetsBindingObserver {
 
   static void _frame(Duration ts) {
     _scheduled = false;
-    for (final c in _active.toList(growable: false)) {
-      if (_active.contains(c) && !c.tick(ts)) _active.remove(c);
-    }
-    if (_active.isNotEmpty && !_scheduled) {
-      _scheduled = true;
-      SchedulerBinding.instance.scheduleFrameCallback(_frame);
+    try {
+      for (final c in _active.toList(growable: false)) {
+        if (_active.contains(c) && !c.tick(ts)) _active.remove(c);
+      }
+    } finally {
+      if (_active.isNotEmpty && !_scheduled) {
+        _scheduled = true;
+        SchedulerBinding.instance.scheduleFrameCallback(_frame);
+      }
     }
   }
 
@@ -219,7 +226,11 @@ Widget _fallback(
 }
 
 RRect _rrectFor(Rect r, BorderRadius br, BoxShape sh, double stroke) {
-  if (sh != BoxShape.circle) return br.toRRect(r).deflate(stroke * 0.5);
+  if (sh != BoxShape.circle) {
+    final inset = stroke * 0.5;
+    if (r.width <= stroke || r.height <= stroke) return RRect.zero;
+    return br.toRRect(r).deflate(inset);
+  }
   final d = math.min(r.width, r.height), s = math.max(0.0, d - stroke);
   return RRect.fromRectAndRadius(
     Rect.fromCenter(center: r.center, width: s, height: s),

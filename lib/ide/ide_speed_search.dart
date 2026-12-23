@@ -108,14 +108,16 @@ class IdeSpeedSearchField extends StatelessWidget {
           : style.focusedRingBottomColor,
       showInnerTopHighlight: false,
       semanticTint: tint,
-      outsetShadows: [
-        ...style.elev2Shadows,
-        BoxShadow(
-          color: tint.withValues(alpha: none ? 0.18 : 0.16),
-          blurRadius: 10,
-          spreadRadius: -3,
-        ),
-      ],
+      outsetShadows: themeColors.highContrast
+          ? null
+          : [
+              ...style.elev2Shadows,
+              BoxShadow(
+                color: tint.withValues(alpha: none ? 0.18 : 0.16),
+                blurRadius: 10,
+                spreadRadius: -3,
+              ),
+            ],
       child: box,
     );
   }

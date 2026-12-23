@@ -133,6 +133,7 @@ import 'theme/codicons.dart';
 import 'icons/project_icon_view.dart';
 import 'theme/app_theme.dart';
 import 'theme/theme_optical_widgets.dart';
+import 'theme/theme_surface_style.dart';
 import 'theme/workbench_theme.dart' show WorkbenchThemeService, themeColors;
 import 'tips/feature_tip.dart';
 import 'tips/feature_tips_controller.dart';
@@ -3238,7 +3239,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                       Expanded(child: _buildContent(narrow)),
                     ],
                   );
-                  if (!WindowControls.drawsHeader) return column;
+                  if (!WindowControls.drawsHeader ||
+                      (_showsIde && ThemeSurfaceStyle.current == null)) {
+                    return column;
+                  }
                   return ColoredBox(
                     color: _showsIde
                         ? IdeModernUI.shell

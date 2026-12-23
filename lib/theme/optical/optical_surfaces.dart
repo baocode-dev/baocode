@@ -69,7 +69,11 @@ class _InsetRectClipper extends CustomClipper<Rect> {
   const _InsetRectClipper(this.inset);
   final EdgeInsets inset;
   @override
-  Rect getClip(Size size) => inset.deflateRect(Offset.zero & size);
+  Rect getClip(Size size) {
+    final rect = inset.deflateRect(Offset.zero & size);
+    return (rect.width <= 0 || rect.height <= 0) ? Rect.zero : rect;
+  }
+
   @override
   bool shouldReclip(_InsetRectClipper old) => old.inset != inset;
 }
@@ -79,7 +83,13 @@ class _InsetRRectClipper extends CustomClipper<RRect> {
   final BorderRadius br;
   final EdgeInsets inset;
   @override
-  RRect getClip(Size size) => br.toRRect(inset.deflateRect(Offset.zero & size));
+  RRect getClip(Size size) {
+    final rect = inset.deflateRect(Offset.zero & size);
+    return (rect.width <= 0 || rect.height <= 0)
+        ? RRect.zero
+        : br.toRRect(rect);
+  }
+
   @override
   bool shouldReclip(_InsetRRectClipper old) =>
       old.br != br || old.inset != inset;
@@ -144,7 +154,7 @@ final class _GlowAtlas {
 
   static final _entries = <Object, _GlowEntry>{};
   static final _shaders = <Object, ui.ImageShader>{};
-  static final _pendingShaders = <ui.ImageShader>[];
+  static final _pendingShaders = <ui.Shader>[];
   static var _totalBytes = 0;
   static var _shaderFlushScheduled = false;
 
@@ -157,7 +167,7 @@ final class _GlowAtlas {
     totalBytes: _totalBytes,
   );
 
-  static void _retireShader(ui.ImageShader sh) {
+  static void _retireShader(ui.Shader sh) {
     try {
       final sb = SchedulerBinding.instance;
       final phase = sb.schedulerPhase;
@@ -280,7 +290,26 @@ final class _GlowAtlas {
     return sh;
   }
 
+  static ui.Shader? _scrimShader;
+  static (ThemeSurfaceStyle, double)? _scrimKey;
+
+  static ui.Shader? scrimShaderFor(ThemeSurfaceStyle style) {
+    final h = style.backdropTopScrimHeight;
+    final cols = style.backdropTopScrimColors;
+    if (h <= 0 || cols.length < 2) return null;
+    final key = (style, h);
+    if (_scrimShader != null && _scrimKey == key) return _scrimShader;
+    if (_scrimShader case final prev?) _retireShader(prev);
+    _scrimKey = key;
+    return _scrimShader = _vSh(h, cols, style.backdropTopScrimStops);
+  }
+
   static void clear({bool flush = false}) {
+    if (_scrimShader case final scrim?) {
+      flush ? scrim.dispose() : _retireShader(scrim);
+      _scrimShader = null;
+      _scrimKey = null;
+    }
     for (final sh in _shaders.values) {
       flush ? sh.dispose() : _retireShader(sh);
     }
@@ -333,6 +362,7 @@ class _GlowPainter extends CustomPainter {
   // (fx, fy, rxF, minRx, ryF, minRy, stop) for the 4 ambient blobs:
   // [0] conversation top accent, [1] sidebar indigo-violet glow,
   // [2] side-panel cool-blue glow, [3] conversation bottom violet glow.
+  // The two right-sidebar layouts are exact horizontal mirrors (x -> 1 - x).
   static const _bgSidebarChatPanel = [
     (0.50, -48.0, 0.56, 460.0, 0.44, 320.0, 0.74),
     (0.14, 0.08, 0.42, 460.0, 0.48, 320.0, 0.72),
@@ -345,25 +375,17 @@ class _GlowPainter extends CustomPainter {
     (0.42, 0.14, 0.28, 340.0, 0.46, 310.0, 0.74),
     (0.76, 0.96, 0.36, 400.0, 0.42, 280.0, 0.74),
   ];
-  static const _bgPanelChatSidebar = [
-    (0.50, -48.0, 0.56, 460.0, 0.44, 320.0, 0.74),
-    (0.86, 0.08, 0.42, 460.0, 0.48, 320.0, 0.72),
-    (0.16, 0.12, 0.44, 480.0, 0.50, 340.0, 0.74),
-    (0.48, 0.96, 0.36, 400.0, 0.42, 280.0, 0.74),
-  ];
-  static const _bgChatPanelSidebar = [
-    (0.24, -48.0, 0.48, 420.0, 0.44, 320.0, 0.74),
-    (0.86, 0.08, 0.35, 400.0, 0.48, 320.0, 0.72),
-    (0.58, 0.14, 0.28, 340.0, 0.46, 310.0, 0.74),
-    (0.24, 0.96, 0.36, 400.0, 0.42, 280.0, 0.74),
-  ];
+
+  bool get _mirrored =>
+      arrangement == OpticalBackdropArrangement.panelChatSidebar ||
+      arrangement == OpticalBackdropArrangement.chatPanelSidebar;
 
   List<(double, double, double, double, double, double, double)> get _bg =>
       switch (arrangement) {
-        OpticalBackdropArrangement.sidebarChatPanel => _bgSidebarChatPanel,
-        OpticalBackdropArrangement.sidebarPanelChat => _bgSidebarPanelChat,
-        OpticalBackdropArrangement.panelChatSidebar => _bgPanelChatSidebar,
-        OpticalBackdropArrangement.chatPanelSidebar => _bgChatPanelSidebar,
+        OpticalBackdropArrangement.sidebarChatPanel ||
+        OpticalBackdropArrangement.panelChatSidebar => _bgSidebarChatPanel,
+        OpticalBackdropArrangement.sidebarPanelChat ||
+        OpticalBackdropArrangement.chatPanelSidebar => _bgSidebarPanelChat,
       };
 
   void _fillShape(Canvas c, Rect rect, RRect? rr, ui.Shader sh) =>
@@ -373,12 +395,13 @@ class _GlowPainter extends CustomPainter {
 
   void _paintBackdropBlobs(Canvas c, double w, double h) {
     final rect = Rect.fromLTWH(0, 0, w, h);
+    final mirrored = _mirrored;
     for (var i = 0; i < _bg.length; i++) {
       final (fx, fy, rxF, mRx, ryF, mRy, st) = _bg[i];
       final col = style.ambientColors[i];
       final rx = math.max(w * rxF, mRx), ry = math.max(h * ryF, mRy);
       if (rx <= 0 || ry <= 0 || col.a <= 0) continue;
-      final x = w * fx, y = fy < 0 ? fy : h * fy;
+      final x = w * (mirrored ? 1.0 - fx : fx), y = fy < 0 ? fy : h * fy;
       final ex = rx * st + 2.0, ey = ry * st + 2.0;
       final vis = rect.intersect(Rect.fromLTRB(x - ex, y - ey, x + ex, y + ey));
       if (vis.isEmpty) continue;
@@ -447,7 +470,7 @@ class _GlowPainter extends CustomPainter {
 
   @override
   void paint(Canvas c, Size sz) {
-    if (sz.isEmpty) return;
+    if (sz.isEmpty || !sz.width.isFinite || !sz.height.isFinite) return;
     final rect = Offset.zero & sz, w = sz.width, h = sz.height;
     final rr = borderRadius?.toRRect(rect);
     final useAtlas = w >= 160 && h >= 120;
@@ -482,15 +505,16 @@ class _GlowPainter extends CustomPainter {
         }
       }
       if (!painted) _paintBackdropBlobs(c, w, h);
-      final scrimH = style.backdropTopScrimHeight;
-      final scrimCols = style.backdropTopScrimColors;
-      if (scrimH > 0 && scrimCols.length >= 2) {
-        _withShader(
-          _shaderP,
-          _vSh(scrimH, scrimCols, style.backdropTopScrimStops),
-          () =>
-              c.drawRect(Rect.fromLTWH(0, 0, w, math.min(scrimH, h)), _shaderP),
-        );
+      if (_GlowAtlas.scrimShaderFor(style) case final scrim?) {
+        _shaderP.shader = scrim;
+        try {
+          c.drawRect(
+            Rect.fromLTWH(0, 0, w, math.min(style.backdropTopScrimHeight, h)),
+            _shaderP,
+          );
+        } finally {
+          _shaderP.shader = null;
+        }
       }
       return;
     }
@@ -1330,6 +1354,7 @@ class OpticalControlSurface extends StatelessWidget {
     bool hovered = false,
     bool selected = false,
     bool enabled = true,
+    Duration backgroundDuration = const Duration(milliseconds: 130),
     double? height,
     BoxConstraints? constraints,
     EdgeInsetsGeometry? padding,
@@ -1366,6 +1391,7 @@ class OpticalControlSurface extends StatelessWidget {
           : (hov ? s.tabHoverRimBottom : null),
       showInnerTopHighlight: selected,
       outsetShadows: null,
+      backgroundDuration: backgroundDuration,
       backgroundGradient: lit
           ? _vg(
               selected ? s.activeTabTop : s.tabHoverTop,

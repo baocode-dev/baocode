@@ -96,8 +96,11 @@ class IdeSwitch extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: knob,
                     shape: BoxShape.circle,
-                    boxShadow: const [
-                      BoxShadow(color: Color(0x33000000), blurRadius: 1.5),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0x33000000),
+                        blurRadius: style != null ? 1.5 : 2,
+                      ),
                     ],
                   ),
                 ),

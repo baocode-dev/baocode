@@ -1577,36 +1577,42 @@ class _FilterChip extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => HoverBuilder(
-    cursor: SystemMouseCursors.click,
-    builder: (context, hovered) => GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: OpticalControlSurface(
-        tier: selected
-            ? OpticalControlTier.chip
-            : OpticalControlTier.menuTrigger,
-        borderRadius: BorderRadius.circular(6),
-        hovered: hovered,
-        selected: selected,
-        height: 24,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        alignment: Alignment.center,
-        fallbackDecoration: BoxDecoration(
-          color: selected
-              ? themeColors['toolbar.activeBackground']
-              : hovered
-              ? AppColors.hover
-              : Colors.transparent,
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: selected,
+    label: label,
+    child: HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: OpticalControlSurface(
+          tier: selected
+              ? OpticalControlTier.chip
+              : OpticalControlTier.menuTrigger,
           borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            color: selected || (ThemeSurfaceStyle.current != null && hovered)
-                ? AppColors.textPrimary
-                : AppColors.textMuted,
+          hovered: hovered,
+          selected: selected,
+          softPillHover: true,
+          height: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          fallbackDecoration: BoxDecoration(
+            color: selected
+                ? themeColors['toolbar.activeBackground']
+                : hovered
+                ? AppColors.hover
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              color: selected || (ThemeSurfaceStyle.current != null && hovered)
+                  ? AppColors.textPrimary
+                  : AppColors.textMuted,
+            ),
           ),
         ),
       ),

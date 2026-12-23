@@ -1294,15 +1294,14 @@ void main() {
     expect(dropdownRim.showStaticRim, isFalse);
     expect(dropdownRim.showInnerTopHighlight, isFalse);
     expect(dropdownRim.outsetShadows, isNull);
-    final dropdownBox = tester.widget<AnimatedContainer>(
+    expect(dropdownRim.backgroundGradient, isNull);
+    expect(
       find.descendant(
         of: find.byType(SettingsDropdown),
         matching: find.byType(AnimatedContainer),
       ),
+      findsNothing,
     );
-    final dropdownDeco = dropdownBox.decoration! as BoxDecoration;
-    expect(dropdownDeco.gradient, isNull);
-    expect(dropdownDeco.border, isNull);
 
     // Secondary OpticalDialogSurface disables dynamic hover rim by default.
     final dialogRim = tester.widget<OpticalHoverRim>(
@@ -4843,10 +4842,12 @@ void main() {
       await menuMouse.moveTo(tester.getCenter(find.text('Pinned')));
       await tester.pumpAndSettle();
       final pinnedRim = tester.widget<OpticalHoverRim>(
-        find.ancestor(
-          of: find.text('Pinned'),
-          matching: find.byType(OpticalHoverRim),
-        ).first,
+        find
+            .ancestor(
+              of: find.text('Pinned'),
+              matching: find.byType(OpticalHoverRim),
+            )
+            .first,
       );
       expect(pinnedRim.enabled, isTrue);
       expect(pinnedRim.showStaticRim, isTrue);
@@ -5100,10 +5101,10 @@ void main() {
         ),
       );
       expect(settingsRim.showInnerTopHighlight, isTrue);
-      expect(
-        (settingsRim.backgroundGradient! as LinearGradient).colors,
-        [style.cardFrostedTop, style.cardFrostedBottom],
-      );
+      expect((settingsRim.backgroundGradient! as LinearGradient).colors, [
+        style.cardFrostedTop,
+        style.cardFrostedBottom,
+      ]);
 
       final pluginRimFinder = find.descendant(
         of: find.byType(PluginGridCard),
@@ -5112,10 +5113,10 @@ void main() {
       final pluginRimRest = tester.widget<OpticalHoverRim>(pluginRimFinder);
       expect(pluginRimRest.showInnerTopHighlight, isTrue);
       expect(pluginRimRest.enabled, isTrue);
-      expect(
-        (pluginRimRest.backgroundGradient! as LinearGradient).colors,
-        [style.cardFrostedTop, style.cardFrostedBottom],
-      );
+      expect((pluginRimRest.backgroundGradient! as LinearGradient).colors, [
+        style.cardFrostedTop,
+        style.cardFrostedBottom,
+      ]);
       final pluginInner = tester.widget<AnimatedContainer>(
         find.descendant(
           of: find.byType(PluginGridCard),
@@ -5129,13 +5130,10 @@ void main() {
       await mouse.moveTo(tester.getCenter(find.byType(PluginGridCard)));
       await tester.pumpAndSettle();
       final pluginRimHovered = tester.widget<OpticalHoverRim>(pluginRimFinder);
-      expect(
-        (pluginRimHovered.backgroundGradient! as LinearGradient).colors,
-        [
-          Color.alphaBlend(style.rowHoverTop, style.cardFrostedTop),
-          Color.alphaBlend(style.rowHoverBottom, style.cardFrostedBottom),
-        ],
-      );
+      expect((pluginRimHovered.backgroundGradient! as LinearGradient).colors, [
+        Color.alphaBlend(style.rowHoverTop, style.cardFrostedTop),
+        Color.alphaBlend(style.rowHoverBottom, style.cardFrostedBottom),
+      ]);
       await mouse.removePointer();
       await tester.pumpAndSettle();
 
@@ -5159,76 +5157,73 @@ void main() {
     },
   );
 
-  test(
-    'Workbench.resolveBackdropArrangement maps all four layouts when shared '
-    'side panel is visible and falls back cleanly otherwise',
-    () {
+  test('Workbench.resolveBackdropArrangement maps all four layouts when shared '
+      'side panel is visible and falls back cleanly otherwise', () {
+    expect(
+      Workbench.resolveBackdropArrangement(
+        layout: ChatLayout.sidebarChatPanel,
+        sharedSidePanelVisible: true,
+      ),
+      OpticalBackdropArrangement.sidebarChatPanel,
+    );
+    expect(
+      Workbench.resolveBackdropArrangement(
+        layout: ChatLayout.sidebarPanelChat,
+        sharedSidePanelVisible: true,
+      ),
+      OpticalBackdropArrangement.sidebarPanelChat,
+    );
+    expect(
+      Workbench.resolveBackdropArrangement(
+        layout: ChatLayout.panelChatSidebar,
+        sharedSidePanelVisible: true,
+      ),
+      OpticalBackdropArrangement.panelChatSidebar,
+    );
+    expect(
+      Workbench.resolveBackdropArrangement(
+        layout: ChatLayout.chatPanelSidebar,
+        sharedSidePanelVisible: true,
+      ),
+      OpticalBackdropArrangement.chatPanelSidebar,
+    );
+
+    for (final layout in [
+      ChatLayout.sidebarChatPanel,
+      ChatLayout.sidebarPanelChat,
+    ]) {
       expect(
         Workbench.resolveBackdropArrangement(
-          layout: ChatLayout.sidebarChatPanel,
-          sharedSidePanelVisible: true,
+          layout: layout,
+          sharedSidePanelVisible: false,
         ),
         OpticalBackdropArrangement.sidebarChatPanel,
       );
+    }
+    for (final layout in [
+      ChatLayout.panelChatSidebar,
+      ChatLayout.chatPanelSidebar,
+    ]) {
       expect(
         Workbench.resolveBackdropArrangement(
-          layout: ChatLayout.sidebarPanelChat,
-          sharedSidePanelVisible: true,
-        ),
-        OpticalBackdropArrangement.sidebarPanelChat,
-      );
-      expect(
-        Workbench.resolveBackdropArrangement(
-          layout: ChatLayout.panelChatSidebar,
-          sharedSidePanelVisible: true,
+          layout: layout,
+          sharedSidePanelVisible: false,
         ),
         OpticalBackdropArrangement.panelChatSidebar,
       );
+    }
+
+    for (final layout in ChatLayout.values) {
       expect(
         Workbench.resolveBackdropArrangement(
-          layout: ChatLayout.chatPanelSidebar,
+          layout: layout,
           sharedSidePanelVisible: true,
+          showsIde: true,
         ),
-        OpticalBackdropArrangement.chatPanelSidebar,
+        OpticalBackdropArrangement.sidebarChatPanel,
       );
-
-      for (final layout in [
-        ChatLayout.sidebarChatPanel,
-        ChatLayout.sidebarPanelChat,
-      ]) {
-        expect(
-          Workbench.resolveBackdropArrangement(
-            layout: layout,
-            sharedSidePanelVisible: false,
-          ),
-          OpticalBackdropArrangement.sidebarChatPanel,
-        );
-      }
-      for (final layout in [
-        ChatLayout.panelChatSidebar,
-        ChatLayout.chatPanelSidebar,
-      ]) {
-        expect(
-          Workbench.resolveBackdropArrangement(
-            layout: layout,
-            sharedSidePanelVisible: false,
-          ),
-          OpticalBackdropArrangement.panelChatSidebar,
-        );
-      }
-
-      for (final layout in ChatLayout.values) {
-        expect(
-          Workbench.resolveBackdropArrangement(
-            layout: layout,
-            sharedSidePanelVisible: true,
-            showsIde: true,
-          ),
-          OpticalBackdropArrangement.sidebarChatPanel,
-        );
-      }
-    },
-  );
+    }
+  });
 
   testWidgets(
     'OpticalAmbientBackdrop follows all four arrangements with mirrored glow, '
@@ -5515,6 +5510,155 @@ void main() {
       expect(darkMeterSurface.width, 23);
       expect(darkMeterSurface.height, 22);
       expect(darkMeterSurface.borderRadius, BorderRadius.circular(5));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Optical lifecycle & boundary guards: shimmer detach clears ShaderMaskLayer, '
+    'OpticalSyncScope preserves child across theme switch, and degenerate sizes stay safe',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+
+      // 1. RenderOpticalShimmerMask clears ShaderMaskLayer on real detach
+      //    (via GlobalKey reparenting) so re-attaching never composites a
+      //    disposed ui.Shader.
+      final shimmerKey = GlobalKey();
+      final maskWidget = OpticalShimmerMask(
+        key: shimmerKey,
+        repaint: null,
+        blendMode: BlendMode.srcIn,
+        shaderBuilder: (bounds) =>
+            const LinearGradient(colors: [Color(0xFFFFFFFF), Color(0xFF808FFF)])
+                .createShader(bounds),
+        child: const SizedBox(width: 80, height: 18, child: Text('Run')),
+      );
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(child: maskWidget),
+        ),
+      );
+      await tester.pump();
+      final maskRo = tester.renderObject<RenderOpticalShimmerMask>(
+        find.byKey(shimmerKey),
+      );
+      final layerBefore = maskRo.debugMaskLayer;
+      expect(layerBefore, isA<ShaderMaskLayer>());
+      // Reparent via GlobalKey triggers dropChild -> detach -> adoptChild -> attach.
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(alignment: Alignment.topLeft, child: maskWidget),
+        ),
+      );
+      await tester.pump();
+      expect(maskRo.debugMaskLayer, isA<ShaderMaskLayer>());
+      expect(identical(maskRo.debugMaskLayer, layerBefore), isFalse);
+      expect(tester.takeException(), isNull);
+
+      // 2. OpticalSyncScope keeps child State identity intact when toggling
+      //    between Obsidian Indigo and Bao Dark while hovered.
+      var childInits = 0, childDisposes = 0;
+      Widget syncHost() => Directionality(
+        textDirection: TextDirection.ltr,
+        child: OpticalSyncScope(
+          child: SizedBox(
+            width: 240,
+            height: 120,
+            child: _LifecycleProbe(
+              onInit: () => childInits++,
+              onDispose: () => childDisposes++,
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(syncHost());
+      await tester.pump();
+      expect(childInits, 1);
+      expect(childDisposes, 0);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: const Offset(40, 40));
+      await tester.pump(const Duration(milliseconds: 30));
+
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pumpWidget(syncHost());
+      await tester.pump();
+      expect(childInits, 1);
+      expect(childDisposes, 0);
+
+      await tester.runAsync(
+        () =>
+            themes.setColorTheme(ThemeSettingDefaults.colorThemeObsidianIndigo),
+      );
+      await tester.pumpWidget(syncHost());
+      await tester.pump();
+      expect(childInits, 1);
+      expect(childDisposes, 0);
+
+      // 3. Degenerate sub-stroke sizes paint cleanly for OpticalRunningBorder,
+      //    OpticalHoverRim, OpticalRRectClip, and zero-size IslandTabShape.
+      var measuredFoot = false;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 1.0,
+                height: 20.0,
+                child: OpticalRunningBorder(
+                  running: true,
+                  focused: true,
+                  borderRadius: BorderRadius.circular(12),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+              SizedBox(
+                width: 0.5,
+                height: 0.5,
+                child: OpticalHoverRim(
+                  borderRadius: BorderRadius.circular(8),
+                  showStaticRim: true,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+              SizedBox(
+                width: 1.0,
+                height: 1.0,
+                child: OpticalRRectClip(
+                  borderRadius: BorderRadius.circular(8),
+                  inset: const EdgeInsets.all(2),
+                  child: const ColoredBox(color: Color(0xFFFFFFFF)),
+                ),
+              ),
+              SizedBox(
+                width: 0.0,
+                height: 28.0,
+                child: CustomPaint(
+                  painter: IslandTabShape(
+                    fill: const Color(0xFF151822),
+                    line: const Color(0x33FFFFFF),
+                    topAuraColor: const Color(0x1E808FFF),
+                    resolveCard: () =>
+                        (tabLeft: 10.0, cardTop: 28.0, cardWidth: 300.0),
+                    onFootMeasured: (_, _) => measuredFoot = true,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(measuredFoot, isFalse);
       expect(tester.takeException(), isNull);
     },
   );

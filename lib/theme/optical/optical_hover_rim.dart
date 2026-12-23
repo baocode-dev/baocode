@@ -12,7 +12,7 @@ class OpticalSyncData {
 
 class _SyncInherited extends InheritedWidget {
   const _SyncInherited({required this.data, required super.child});
-  final OpticalSyncData data;
+  final OpticalSyncData? data;
   @override
   bool updateShouldNotify(_SyncInherited old) => old.data != data;
 }
@@ -123,14 +123,18 @@ class _OpticalSyncScopeState extends State<OpticalSyncScope>
     return false;
   }
 
-  @override
-  void deactivate() {
+  void _resetTracking() {
     _MotionHub.remove(this);
     _MotionHub.untrackHover(this);
     _hovered = _hasPending = _pendingEnter = false;
     _raw = _tgt = _op.value = 0;
     _lastTs = null;
     _pendingPos = _ptr.value = null;
+  }
+
+  @override
+  void deactivate() {
+    _resetTracking();
     super.deactivate();
   }
 
@@ -145,13 +149,19 @@ class _OpticalSyncScopeState extends State<OpticalSyncScope>
 
   @override
   Widget build(BuildContext context) {
-    if (ThemeSurfaceStyle.current == null) return widget.child;
+    final active = ThemeSurfaceStyle.current != null;
+    if (!active &&
+        (_hovered || _hasPending || _raw != 0 || _ptr.value != null)) {
+      _resetTracking();
+    }
+    // Keep the outer widget structure stable across theme switches so toggling
+    // between optical and non-optical themes never unmounts child subtrees.
     return MouseRegion(
       opaque: false,
-      onEnter: (e) => _queuePtr(e.position, true),
-      onHover: (e) => _queuePtr(e.position, false),
-      onExit: (_) => _queuePtr(null, false),
-      child: _SyncInherited(data: _data, child: widget.child),
+      onEnter: active ? (e) => _queuePtr(e.position, true) : null,
+      onHover: active ? (e) => _queuePtr(e.position, false) : null,
+      onExit: active ? (_) => _queuePtr(null, false) : null,
+      child: _SyncInherited(data: active ? _data : null, child: widget.child),
     );
   }
 }
@@ -256,13 +266,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
       );
     }
     final hc = themeColors.highContrast;
-    var body = clipBehavior != Clip.none
-        ? ClipRRect(
-            borderRadius: borderRadius,
-            clipBehavior: clipBehavior,
-            child: child,
-          )
-        : child;
+    Widget body;
     if (backgroundColor != null) {
       body = Container(
         padding: padding,
@@ -270,8 +274,17 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
           color: backgroundColor,
           borderRadius: borderRadius,
         ),
-        child: body,
+        clipBehavior: clipBehavior,
+        child: child,
       );
+    } else {
+      body = clipBehavior != Clip.none
+          ? ClipRRect(
+              borderRadius: borderRadius,
+              clipBehavior: clipBehavior,
+              child: child,
+            )
+          : child;
     }
     final baseTop = frosted ? s.cardFrostedTop : s.bubbleSurfaceTop;
     final baseBot = frosted ? s.cardFrostedBottom : s.bubbleSurfaceBottom;
@@ -307,8 +320,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
       : TextDirection.ltr;
 
   bool _still(BuildContext c) =>
-      c.getInheritedWidgetOfExactType<MediaQuery>()?.data.disableAnimations ??
-      false;
+      MediaQuery.maybeDisableAnimationsOf(c) ?? false;
 
   double _dpr(BuildContext c) => _contextDpr(c);
 
@@ -382,10 +394,14 @@ class RenderOpticalBox extends RenderProxyBox
   SpecularMetrics? _metrics;
   Color? _peakC, _midC, _clearC, _washC;
   ui.Shader? _restSh, _rimSh, _topHLSh, _inlineHLSh, _bgSh;
+  ui.Shader? _selGlowSh, _selOutlineSh, _selArcSh;
   Gradient? _bgShGrad;
   (double, int, int, int)? _rimKey;
   (double, double, double, int, int, double, double, double)? _topHLKey;
   (double, double, int, int, double)? _inlineHLKey;
+  (double, int)? _selGlowKey;
+  (double, int, int)? _selOutlineKey;
+  (double, double, int)? _selArcKey;
 
   Gradient? get targetGradient => _targetGrad;
   bool get _trackHover => _style != null && _w.enabled && _sync == null;
@@ -427,13 +443,20 @@ class RenderOpticalBox extends RenderProxyBox
     _disposeShader(_topHLSh);
     _disposeShader(_inlineHLSh);
     _disposeShader(_bgSh);
+    _disposeShader(_selGlowSh);
+    _disposeShader(_selOutlineSh);
+    _disposeShader(_selArcSh);
     _restSh = _rimSh = _topHLSh = _inlineHLSh = _bgSh = null;
+    _selGlowSh = _selOutlineSh = _selArcSh = null;
     _restSz = _bgShSz = null;
     _bgShGrad = null;
     _restOp = -1;
     _rimKey = null;
     _topHLKey = null;
     _inlineHLKey = null;
+    _selGlowKey = null;
+    _selOutlineKey = null;
+    _selArcKey = null;
   }
 
   @override
@@ -627,11 +650,20 @@ class RenderOpticalBox extends RenderProxyBox
       _specSz = null;
       dirty = true;
     }
-    if (p.enabled != w.enabled) {
+    final styleCleared = style == null && _style != null;
+    if (p.enabled != w.enabled || styleCleared) {
       _hovered = _dead = _syncActive = _syncInRange = _hasPendingHover = false;
       _pendingEnter = false;
       _pendingPos = _cursor = null;
       _MotionHub.untrackHover(this);
+      if (styleCleared) {
+        _MotionHub.remove(this);
+        _down = false;
+        _fromGrad = null;
+        _gradT = 1;
+        _dispGrad = _targetGrad = w.backgroundGradient;
+        _lastTs = null;
+      }
       _lastSyncOp = _fadeRaw = _fadeTgt = _fadeVal = 0;
       dirty = true;
     }
@@ -675,8 +707,10 @@ class RenderOpticalBox extends RenderProxyBox
     _bindGap(_w.topBorderGap, false);
     _clearCachedShaders();
     _hovered = _down = _dead = _syncActive = _syncInRange = false;
+    final wasBoundary = _boundaryActive;
     _boundaryActive = _hasPendingHover = _pendingEnter = false;
     _childBoundary?.enabled = false;
+    if (wasBoundary) markNeedsCompositingBitsUpdate();
     _lastSyncOp = _fadeRaw = _fadeTgt = _fadeVal = 0;
     _pendingPos = _cursor = _fromGrad = _lastTs = null;
     _gradT = 1;
@@ -1097,17 +1131,24 @@ class RenderOpticalBox extends RenderProxyBox
           1.0,
         ),
       );
-      _withShader(
-        _fillP,
-        createEllipticRadialShader(
+      final key = (sz.height, g.toARGB32());
+      if (_selGlowSh == null || _selGlowKey != key) {
+        _disposeShader(_selGlowSh);
+        _selGlowKey = key;
+        _selGlowSh = createEllipticRadialShader(
           Offset(0, sz.height * 0.5),
           64,
           math.max(sz.height, 16),
           [g, _a(g, g.a * 0.30), _a(g, 0)],
           const [0.0, 0.55, 1.0],
-        ),
-        () => c.drawRRect(_geom(sz, false), _fillP),
-      );
+        );
+      }
+      _fillP.shader = _selGlowSh;
+      try {
+        c.drawRRect(_geom(sz, false), _fillP);
+      } finally {
+        _fillP.shader = null;
+      }
     }
     if (_dispGrad case final grad?) {
       if (_gradT >= 1) {
@@ -1314,26 +1355,40 @@ class RenderOpticalBox extends RenderProxyBox
       }
     }
     if ((bits & 8) != 0 && !circle) {
-      _strokeTemp(
-        c,
-        _geom(sz, true),
-        _vSh(sz.height, [s.selectedOutlineTop, s.selectedOutlineBottom]),
-        rimStroke,
+      final outlineKey = (
+        sz.height,
+        s.selectedOutlineTop.toARGB32(),
+        s.selectedOutlineBottom.toARGB32(),
       );
+      if (_selOutlineSh == null || _selOutlineKey != outlineKey) {
+        _disposeShader(_selOutlineSh);
+        _selOutlineKey = outlineKey;
+        _selOutlineSh = _vSh(sz.height, [
+          s.selectedOutlineTop,
+          s.selectedOutlineBottom,
+        ]);
+      }
+      _strokeCached(c, _geom(sz, true), _selOutlineSh!, rimStroke);
       final cy = sz.height * 0.5, sy = math.max(sz.height * 0.92, 18.0) / 28.0;
       final arcW = s.selectedArcStrokeWidth;
-      _arcMat[5] = sy;
-      _arcMat[13] = cy * (1 - sy);
-      _strokeTemp(
-        c,
-        _rrectFor(Offset.zero & sz, br, w.shape, arcW),
-        _rSh(Offset(0, cy), 28, s.selectedArcColors, const [
+      final arcKey = (cy, sy, s.selectedArcColors.first.toARGB32());
+      if (_selArcSh == null || _selArcKey != arcKey) {
+        _disposeShader(_selArcSh);
+        _selArcKey = arcKey;
+        _arcMat[5] = sy;
+        _arcMat[13] = cy * (1 - sy);
+        _selArcSh = _rSh(Offset(0, cy), 28, s.selectedArcColors, const [
           0.0,
           0.28,
           0.62,
           0.86,
           1.0,
-        ], _arcMat),
+        ], _arcMat);
+      }
+      _strokeCached(
+        c,
+        _rrectFor(Offset.zero & sz, br, w.shape, arcW),
+        _selArcSh!,
         arcW,
       );
     }

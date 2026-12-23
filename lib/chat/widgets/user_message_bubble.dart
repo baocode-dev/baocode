@@ -684,6 +684,7 @@ class _RenderCollapsed extends RenderBox
       context.paintChild(_content, offset);
       return;
     }
+    if (size.isEmpty || !size.width.isFinite || !size.height.isFinite) return;
     final overlayOffset = (_overlay.parentData! as _CollapsedParentData).offset;
     // Over the overlay, shifted up by [_fadeOffset]; below it the gradient
     // clamps to hidden, down through the overshoot.
@@ -1019,7 +1020,12 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
   @override
   void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
     final size = configuration.size;
-    if (size == null || size.isEmpty) return;
+    if (size == null ||
+        size.isEmpty ||
+        !size.width.isFinite ||
+        !size.height.isFinite) {
+      return;
+    }
     final rect = Offset.zero & size;
     final dpr = configuration.devicePixelRatio;
     final rimStroke = style.rimStrokeWidthFor(dpr ?? 2.0);

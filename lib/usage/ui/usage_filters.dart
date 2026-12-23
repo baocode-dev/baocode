@@ -381,7 +381,9 @@ class _Segment extends StatelessWidget {
             child: Text(
               label,
               style: TextStyle(
-                color: selected || hovered ? AppColors.text : AppColors.textMuted,
+                color: selected || hovered
+                    ? AppColors.text
+                    : AppColors.textMuted,
                 fontSize: dense ? 11 : 11.5,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
               ),

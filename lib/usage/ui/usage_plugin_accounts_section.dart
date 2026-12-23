@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../chat/widgets/hover_builder.dart';
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_spinning.dart';
 import '../../kernel/agent_kernel.dart' show KernelCapability;
@@ -11,6 +12,8 @@ import '../../l10n/l10n.dart';
 import '../../models/codex/codex_quota_format.dart' show quotaResets;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import 'usage_charts.dart';
 import 'usage_style.dart';
 
@@ -561,12 +564,33 @@ class _AccountSummaryLine extends StatelessWidget {
       ],
     );
     if (onTap == null) return row;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: row,
+    final radius = BorderRadius.circular(5);
+    return Semantics(
+      button: true,
+      selected: isActive,
+      label: label,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            selected: isActive,
+            enableHoverRim: false,
+            showSelectedOutline: false,
+            padding: ThemeSurfaceStyle.current != null
+                ? const EdgeInsets.symmetric(horizontal: 6, vertical: 3)
+                : const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            borderRadius: radius,
+            fallbackDecoration: BoxDecoration(
+              color: hovered ? AppColors.hover : Colors.transparent,
+              borderRadius: radius,
+            ),
+            child: row,
+          ),
+        ),
       ),
     );
   }

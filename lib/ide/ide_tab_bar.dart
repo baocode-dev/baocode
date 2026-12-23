@@ -864,44 +864,17 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
               left: padding,
               right: onClose == null ? padding : (compactClose ? 3 : 5),
             ),
-            decoration: island != null
+            decoration: island != null || (flat && style != null)
                 ? null
                 // As a panel's views ([IslandSegment]).
                 : flat
-                ? style != null
-                      ? BoxDecoration(
-                          gradient: active
-                              ? LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    style.activeTabTop,
-                                    style.activeTabBottom,
-                                  ],
-                                )
-                              : hovered
-                              ? LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    style.tabHoverTop,
-                                    style.tabHoverBottom,
-                                  ],
-                                )
-                              : null,
-                          borderRadius: BorderRadius.circular(
-                            Islands.controlRadius,
-                          ),
-                        )
-                      : BoxDecoration(
-                          color: Islands.segmentFill(
-                            selected: active,
-                            hovered: hovered,
-                          ),
-                          borderRadius: BorderRadius.circular(
-                            Islands.controlRadius,
-                          ),
-                        )
+                ? BoxDecoration(
+                    color: Islands.segmentFill(
+                      selected: active,
+                      hovered: hovered,
+                    ),
+                    borderRadius: BorderRadius.circular(Islands.controlRadius),
+                  )
                 : BoxDecoration(
                     // The active tab in the editor's own color (by default),
                     // merging with it.
@@ -1021,20 +994,10 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
       ),
     );
     if (flat && style != null) {
-      tab = OpticalHoverRim(
-        scale: SpecularScale.compact,
+      tab = OpticalControlSurface.tab(
         borderRadius: BorderRadius.circular(Islands.controlRadius),
         selected: active,
-        enabled: !themeColors.highContrast,
-        showStaticRim: active || hovered,
-        staticRimTopColor: active
-            ? style.tabActiveRimTop
-            : (hovered ? style.tabHoverRimTop : null),
-        staticRimBottomColor: active
-            ? style.tabActiveRimBottom
-            : (hovered ? style.tabHoverRimBottom : null),
-        showInnerTopHighlight: active,
-        outsetShadows: null,
+        hovered: hovered,
         child: tab,
       );
     }

@@ -1358,6 +1358,9 @@ class StashViewState extends State<StashView> with _StashActions {
               icon: Codicons.close,
               tooltip: l10n.stashClearPicked,
               size: 26,
+              borderRadius: ThemeSurfaceStyle.current != null
+                  ? BorderRadius.circular(13)
+                  : null,
               onTap: () => setState(_picked.clear),
             ),
           ],
@@ -2748,33 +2751,45 @@ class _BatchAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final danger = themeColors['errorForeground'];
-    return HoverBuilder(
-      cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          height: 28,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: hovered
-                ? (destructive
-                      ? danger.withValues(alpha: 0.14)
-                      : SettingsColors.hover)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(7),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              color: destructive
-                  ? danger
-                  : hovered
-                  ? SettingsColors.textPrimary
-                  : SettingsColors.textSecondary,
+    final optical = ThemeSurfaceStyle.current != null;
+    final radius = BorderRadius.circular(optical ? 999 : 7);
+    return Semantics(
+      button: true,
+      label: label,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            scale: SpecularScale.compact,
+            hovered: hovered,
+            softPillHover: true,
+            semanticTint: destructive ? danger : null,
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            alignment: Alignment.center,
+            borderRadius: radius,
+            fallbackDecoration: BoxDecoration(
+              color: hovered
+                  ? (destructive
+                        ? danger.withValues(alpha: 0.14)
+                        : SettingsColors.hover)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: destructive
+                    ? danger
+                    : hovered
+                    ? SettingsColors.textPrimary
+                    : SettingsColors.textSecondary,
+              ),
             ),
           ),
         ),

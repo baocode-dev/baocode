@@ -2533,7 +2533,7 @@ class _SendButton extends StatelessWidget {
             button = OpticalHoverRim(
               scale: SpecularScale.micro,
               shape: BoxShape.circle,
-              enabled: active,
+              enabled: active && !themeColors.highContrast,
               semanticTint: stopOptical
                   ? style.stopButtonForeground
                   : colors['button.background'],

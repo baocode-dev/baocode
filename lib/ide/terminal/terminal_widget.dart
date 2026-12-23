@@ -680,9 +680,10 @@ class _TerminalWidgetState extends State<TerminalWidget>
     final cellHeight = _cellHeight;
     if (cellHeight <= 0) return;
     _scrollTop = scrollTop.clamp(0.0, _maxScrollTop);
-    final newRow = ((_scrollTop + _scrollEpsilon) / cellHeight)
-        .floor()
-        .clamp(0, _source.buffer.ybase);
+    final newRow = ((_scrollTop + _scrollEpsilon) / cellHeight).floor().clamp(
+      0,
+      _source.buffer.ybase,
+    );
     final diff = newRow - _source.buffer.ydisp;
     if (diff != 0) {
       _scrolling = true;
@@ -736,9 +737,7 @@ class _TerminalWidgetState extends State<TerminalWidget>
   bool _canScroll(double delta) {
     if (widget.capturesWheel?.call() ?? false) return true;
     _syncScrollTop();
-    return delta < 0
-        ? _scrollTop > 0
-        : delta > 0 && _scrollTop < _maxScrollTop;
+    return delta < 0 ? _scrollTop > 0 : delta > 0 && _scrollTop < _maxScrollTop;
   }
 
   double _defaultScrollDelta(double deltaY) {

@@ -43,9 +43,26 @@ ui.Shader createBottomFadeShader(Rect fade) => ui.Gradient.linear(
   _bottomFadeStops,
 );
 
+final List<ui.Shader> _pendingRetiredShaders = <ui.Shader>[];
+var _retiredShaderFlushScheduled = false;
+
+void _flushRetiredShaders() {
+  _retiredShaderFlushScheduled = false;
+  if (_pendingRetiredShaders.isEmpty) return;
+  final batch = _pendingRetiredShaders.toList(growable: false);
+  _pendingRetiredShaders.clear();
+  for (final sh in batch) {
+    try {
+      sh.dispose();
+    } catch (_) {}
+  }
+}
+
 /// Safely disposes [shader] after the current compositing frame finishes so
 /// any [ShaderMaskLayer] referencing it is never invalidated mid-frame.
-/// Disposes immediately when the scheduler is idle with no pending frame.
+/// Batches multiple retirements within the same frame into a single post-frame
+/// flush, and disposes immediately when the scheduler is idle with no pending
+/// frame.
 void retireShader(ui.Shader? shader) {
   if (shader == null) return;
   try {
@@ -57,11 +74,10 @@ void retireShader(ui.Shader? shader) {
       shader.dispose();
       return;
     }
-    sb.addPostFrameCallback((_) {
-      try {
-        shader.dispose();
-      } catch (_) {}
-    });
+    _pendingRetiredShaders.add(shader);
+    if (_retiredShaderFlushScheduled) return;
+    _retiredShaderFlushScheduled = true;
+    sb.addPostFrameCallback((_) => _flushRetiredShaders());
   } catch (_) {
     try {
       shader.dispose();
@@ -152,8 +168,10 @@ class RenderOpticalShimmerMask extends RenderProxyBox {
   @override
   void detach() {
     _repaint?.removeListener(markNeedsPaint);
+    _maskLayer.layer = null;
     retireShader(_shader);
     _shader = null;
+    markNeedsPaint();
     super.detach();
   }
 
