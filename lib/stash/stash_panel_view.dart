@@ -2037,7 +2037,6 @@ class _AllStashesState extends State<_AllStashes> {
     final store = _controller.store;
     final focused = widget.focusNode.hasFocus;
     final selected = _selection.contains(note.id);
-    final active = selected && focused;
     final done = note.status == StashStatus.done;
     final headline = store.headline(note);
     final title = note.isDraft
@@ -2045,10 +2044,8 @@ class _AllStashesState extends State<_AllStashes> {
         : headline.isEmpty
         ? l10n.stashNew
         : headline;
-    final foreground = active
+    final foreground = selected
         ? IdeListColors.activeSelectionForeground
-        : selected
-        ? IdeListColors.inactiveSelectionForeground
         : AppColors.text;
     final project = note.project;
     final tooltip = [
@@ -2064,6 +2061,7 @@ class _AllStashesState extends State<_AllStashes> {
       selected: selected,
       focusedItem: note.id == _editing,
       focused: focused,
+      keepSelectionActive: true,
       tooltip: _dragging == null ? tooltip : null,
       onTap: () => _click(notes, note),
       onDoubleTap: widget.onEdit,
@@ -2102,7 +2100,7 @@ class _AllStashesState extends State<_AllStashes> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: note.isDraft && !active
+                            color: note.isDraft && !selected
                                 ? AppColors.textMuted
                                 : foreground,
                             fontSize: 12.5,
@@ -2118,7 +2116,7 @@ class _AllStashesState extends State<_AllStashes> {
                     child: Icon(
                       Codicons.pinned,
                       size: 12,
-                      color: active ? foreground : AppColors.textFaint,
+                      color: selected ? foreground : AppColors.textFaint,
                     ),
                   ),
               ],

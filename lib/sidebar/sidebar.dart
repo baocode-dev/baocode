@@ -4855,7 +4855,7 @@ class _ThreadRow extends StatelessWidget {
                 style: TextStyle(
                   color: selected
                       ? ThemeSurfaceStyle.current?.selectedTimeColor ??
-                            AppColors.textFaint
+                            foreground.withValues(alpha: foreground.a * 0.72)
                       : AppColors.textFaint,
                   fontSize: 11,
                   fontWeight: selected && ThemeSurfaceStyle.current != null

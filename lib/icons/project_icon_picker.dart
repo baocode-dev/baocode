@@ -11,6 +11,7 @@ import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_hover.dart';
+import '../ide/ide_menu.dart' show IdeMenuColors;
 import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
 import '../theme/app_theme.dart';
@@ -1202,7 +1203,7 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
                   color: hovered
-                      ? colors['menu.selectionBackground']
+                      ? IdeMenuColors.selectionBackground
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(4),
                 ),
