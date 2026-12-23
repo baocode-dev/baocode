@@ -3080,6 +3080,53 @@ class ClaudeTranslator {
     }
   }
 
+  /// Records the high-water mark only for historical posts and idle workers in
+  /// [snapshot] that predate [cutoff].
+  ///
+  /// Used as a fallback on resumed sessions when replay could not restore the
+  /// swarm snapshot and the user already sent a new turn before the first live
+  /// `swarm_update` arrived: pre-existing posts older than [cutoff] are not
+  /// re-emitted at the bottom, while posts from a newly started swarm (or
+  /// fresh replies posted after [cutoff]) still render live.
+  ///
+  /// Returns `true` when [snapshot] contained at least one message strictly
+  /// older than [cutoff].
+  bool recordSwarmHistoryBefore(SwarmSnapshot snapshot, DateTime cutoff) {
+    final cutoffUtc = cutoff.toUtc();
+    var hasHistoricalMessage = false;
+    final latestMsgTimeByMember = <String, DateTime>{};
+    for (final msg in snapshot.messages) {
+      final ts = msg.timestamp?.toUtc();
+      if (ts == null) continue;
+      final prev = latestMsgTimeByMember[msg.agent];
+      if (prev == null || ts.isAfter(prev)) {
+        latestMsgTimeByMember[msg.agent] = ts;
+      }
+      if (msg.isBrief) {
+        for (final target in msg.mentions) {
+          final targetPrev = latestMsgTimeByMember[target];
+          if (targetPrev == null || ts.isAfter(targetPrev)) {
+            latestMsgTimeByMember[target] = ts;
+          }
+        }
+      }
+      if (ts.isBefore(cutoffUtc)) {
+        hasHistoricalMessage = true;
+        if (msg.seq > _swarmHistoryMaxSeq) _swarmHistoryMaxSeq = msg.seq;
+      }
+    }
+    if (!hasHistoricalMessage) return false;
+    for (final member in snapshot.members) {
+      if (member.role == SwarmMemberRole.coordinator) continue;
+      final workerId = '$swarmWorkerPrefix${member.name}';
+      if (_agents.containsKey(workerId)) continue;
+      final latestTs = latestMsgTimeByMember[member.name];
+      if (latestTs != null && !latestTs.isBefore(cutoffUtc)) continue;
+      _swarmHistoryWorkers.add(member.name);
+    }
+    return true;
+  }
+
   /// Emits a single non-brief worker board post into the main conversation if
   /// not already emitted.
   bool emitSwarmMessage(String swarmId, SwarmMessage msg) {

@@ -133,25 +133,28 @@ void main() {
       expect(rebuilt.searchableText(), isNot(contains('nebula')));
     });
 
-    test('excludes dead rewound branches from branch() and searchableText()', () {
-      final file = writeSession('branch', [
-        userLine('u1', null, 'Root prompt'),
-        assistantLine('a1', 'u1', 'Root answer'),
-        // Dead branch:
-        userLine('u2_dead', 'a1', 'Dead branch secret'),
-        assistantLine('a2_dead', 'u2_dead', 'Dead branch reply'),
-        // Live branch forked from a1:
-        userLine('u2_live', 'a1', 'Live branch prompt'),
-        assistantLine('a2_live', 'u2_live', 'Live branch reply'),
-      ]);
-      final store = SessionIndexStore(cacheDir: indexDir);
-      final idx = store.openSync(file.path);
-      final branchIds = [for (final r in idx.branch()) idx.ids[r]];
-      expect(branchIds, ['u1', 'a1', 'u2_live', 'a2_live']);
-      final text = idx.searchableText();
-      expect(text, contains('Live branch prompt'));
-      expect(text, isNot(contains('Dead branch secret')));
-    });
+    test(
+      'excludes dead rewound branches from branch() and searchableText()',
+      () {
+        final file = writeSession('branch', [
+          userLine('u1', null, 'Root prompt'),
+          assistantLine('a1', 'u1', 'Root answer'),
+          // Dead branch:
+          userLine('u2_dead', 'a1', 'Dead branch secret'),
+          assistantLine('a2_dead', 'u2_dead', 'Dead branch reply'),
+          // Live branch forked from a1:
+          userLine('u2_live', 'a1', 'Live branch prompt'),
+          assistantLine('a2_live', 'u2_live', 'Live branch reply'),
+        ]);
+        final store = SessionIndexStore(cacheDir: indexDir);
+        final idx = store.openSync(file.path);
+        final branchIds = [for (final r in idx.branch()) idx.ids[r]];
+        expect(branchIds, ['u1', 'a1', 'u2_live', 'a2_live']);
+        final text = idx.searchableText();
+        expect(text, contains('Live branch prompt'));
+        expect(text, isNot(contains('Dead branch secret')));
+      },
+    );
   });
 
   group('ClaudeSessions.readPage whole-turn alignment & until', () {
@@ -182,12 +185,10 @@ void main() {
         maxSingleTurnBytes: 10000,
         indexDir: indexDir,
       );
-      expect([for (final e in page1.entries) e['uuid']], [
-        'u3',
-        'tu3',
-        'tr3',
-        'a3',
-      ]);
+      expect(
+        [for (final e in page1.entries) e['uuid']],
+        ['u3', 'tu3', 'tr3', 'a3'],
+      );
       expect(page1.earlier, 'u3');
 
       // Loading earlier gets Turn 2 whole (starting at u2), never splitting Turn 1.
@@ -199,12 +200,10 @@ void main() {
         maxSingleTurnBytes: 10000,
         indexDir: indexDir,
       );
-      expect([for (final e in page2.entries) e['uuid']], [
-        'u2',
-        'tu2',
-        'tr2',
-        'a2',
-      ]);
+      expect(
+        [for (final e in page2.entries) e['uuid']],
+        ['u2', 'tu2', 'tr2', 'a2'],
+      );
       expect(page2.earlier, 'u2');
 
       // bytes large enough for 1.5 turns stops cleanly at Turn 2 boundary, never
@@ -220,25 +219,28 @@ void main() {
       expect(firstId, anyOf('u2', 'u3'));
     });
 
-    test('safety-cuts an astronomical single turn exceeding maxSingleTurnBytes', () async {
-      final huge = 'z' * 800;
-      final file = writeSession('astro', [
-        userLine('u1', null, 'Huge turn'),
-        assistantLine('a1', 'u1', huge, messageId: 'm1'),
-        assistantLine('a2', 'a1', huge, messageId: 'm2'),
-        assistantLine('a3', 'a2', huge, messageId: 'm3'),
-      ]);
+    test(
+      'safety-cuts an astronomical single turn exceeding maxSingleTurnBytes',
+      () async {
+        final huge = 'z' * 800;
+        final file = writeSession('astro', [
+          userLine('u1', null, 'Huge turn'),
+          assistantLine('a1', 'u1', huge, messageId: 'm1'),
+          assistantLine('a2', 'a1', huge, messageId: 'm2'),
+          assistantLine('a3', 'a2', huge, messageId: 'm3'),
+        ]);
 
-      final page = await ClaudeSessions.readPage(
-        file.path,
-        turns: 10,
-        bytes: 500,
-        maxSingleTurnBytes: 1200,
-        indexDir: indexDir,
-      );
-      expect(page.earlier, isNotNull);
-      expect(page.entries.first['uuid'], isNot('u1'));
-    });
+        final page = await ClaudeSessions.readPage(
+          file.path,
+          turns: 10,
+          bytes: 500,
+          maxSingleTurnBytes: 1200,
+          indexDir: indexDir,
+        );
+        expect(page.earlier, isNotNull);
+        expect(page.entries.first['uuid'], isNot('u1'));
+      },
+    );
 
     test('until loads directly back to target prompt and searchEarlier finds unloaded turns', () async {
       final entries = <Map<String, Object?>>[];
@@ -289,55 +291,157 @@ void main() {
   });
 
   group('Performance on large sessions', () {
-    test('cached index readPage and searchEarlier stay fast on a multi-MB session', () async {
-      final entries = <Map<String, Object?>>[];
-      String? parent;
-      // 120 turns with ~40 KB tool output each (~5 MB total).
-      final bigToolOutput = 'line of tool output 0123456789\n' * 1200;
-      for (var n = 1; n <= 120; n++) {
-        final u = 'u$n';
-        final tu = 'tu$n';
-        final tr = 'tr$n';
-        final a = 'a$n';
-        entries.add(
-          userLine(u, parent, n == 5 ? 'Find the golden needle' : 'Task $n'),
+    test(
+      'cached index readPage and searchEarlier stay fast on a multi-MB session',
+      () async {
+        final entries = <Map<String, Object?>>[];
+        String? parent;
+        // 120 turns with ~40 KB tool output each (~5 MB total).
+        final bigToolOutput = 'line of tool output 0123456789\n' * 1200;
+        for (var n = 1; n <= 120; n++) {
+          final u = 'u$n';
+          final tu = 'tu$n';
+          final tr = 'tr$n';
+          final a = 'a$n';
+          entries.add(
+            userLine(u, parent, n == 5 ? 'Find the golden needle' : 'Task $n'),
+          );
+          entries.add(toolUseLine(tu, u, 'call_$n'));
+          entries.add(toolResultLine(tr, tu, 'call_$n', bigToolOutput));
+          entries.add(assistantLine(a, tr, 'Completed task $n.'));
+          parent = a;
+        }
+        final file = writeSession('perf_5mb', entries);
+        expect(file.lengthSync(), greaterThan(4 * 1024 * 1024));
+
+        // Warm up persisted index once.
+        final page = await ClaudeSessions.readPage(
+          file.path,
+          turns: 10,
+          indexDir: indexDir,
         );
-        entries.add(toolUseLine(tu, u, 'call_$n'));
-        entries.add(toolResultLine(tr, tu, 'call_$n', bigToolOutput));
-        entries.add(assistantLine(a, tr, 'Completed task $n.'));
-        parent = a;
+        expect(page.earlier, isNotNull);
+
+        // Measure cached searchEarlier & incremental append.
+        final sw = Stopwatch()..start();
+        final hits = await ClaudeSessions.searchEarlier(
+          file.path,
+          'golden needle',
+          caseSensitive: false,
+          before: page.earlier,
+          indexDir: indexDir,
+        );
+        sw.stop();
+        expect(hits.single.promptUuid, 'u5');
+        expect(hits.single.occurrences, 1);
+        // Even in debug/test VM, searching the cached index must be fast.
+        expect(sw.elapsedMilliseconds, lessThan(500));
+
+        // Disk index should be tiny compared to the 5 MB .jsonl (tool outputs stripped).
+        final store = SessionIndexStore(cacheDir: indexDir);
+        final idxFile = File(store.indexFilePath(file.path)!);
+        expect(idxFile.existsSync(), isTrue);
+        expect(idxFile.lengthSync(), lessThan(100 * 1024));
+      },
+    );
+  });
+
+  group('Plugin session sync markers in SessionIndex and readPage', () {
+    test('indexes latest active markers per plugin, surfaces them on first page '
+        'only, and clears them on null remoteSessionId', () async {
+      final entries = <Map<String, Object?>>[
+        userLine('u1', null, 'Turn 1'),
+        assistantLine('a1', 'u1', 'Reply 1'),
+        // Legacy antigravity marker on turn 1 (well before the latest page).
+        {'type': 'antigravity-session', 'agySessionId': 'agy-old'},
+        userLine('u2', 'a1', 'Turn 2'),
+        assistantLine('a2', 'u2', 'Reply 2'),
+        // Newer antigravity marker + another plugin marker.
+        {
+          'type': 'kernel-session',
+          'kernelId': 'antigravity',
+          'remoteSessionId': 'agy-latest',
+          'syncedUuid': 'a2',
+        },
+        {
+          'type': 'kernel-session',
+          'kernelId': 'codex',
+          'remoteSessionId': 'codex-1',
+          'syncedUuid': 'a2',
+        },
+      ];
+      var parent = 'a2';
+      for (var n = 3; n <= 14; n++) {
+        entries.add(userLine('u$n', parent, 'Turn $n'));
+        entries.add(assistantLine('a$n', 'u$n', 'Reply $n'));
+        parent = 'a$n';
       }
-      final file = writeSession('perf_5mb', entries);
-      expect(file.lengthSync(), greaterThan(4 * 1024 * 1024));
+      final file = writeSession('sync_markers', entries);
 
-      // Warm up persisted index once.
-      final page = await ClaudeSessions.readPage(
+      // Initial page (last 3 turns) includes the latest marker per plugin even
+      // though the markers were written on turn 2.
+      final first = await ClaudeSessions.readPage(
         file.path,
-        turns: 10,
+        turns: 3,
         indexDir: indexDir,
       );
-      expect(page.earlier, isNotNull);
+      expect(first.earlier, 'u12');
+      final markers = [
+        for (final e in first.entries)
+          if (e['type'] == 'antigravity-session' ||
+              e['type'] == 'kernel-session')
+            e,
+      ];
+      expect(markers, hasLength(2));
+      expect(markers[0]['kernelId'], 'antigravity');
+      expect(markers[0]['remoteSessionId'], 'agy-latest');
+      expect(markers[1]['kernelId'], 'codex');
+      expect(markers[1]['remoteSessionId'], 'codex-1');
 
-      // Measure cached searchEarlier & incremental append.
-      final sw = Stopwatch()..start();
-      final hits = await ClaudeSessions.searchEarlier(
+      // Earlier pages do not duplicate sync markers.
+      final earlier = await ClaudeSessions.readPage(
         file.path,
-        'golden needle',
-        caseSensitive: false,
-        before: page.earlier,
+        turns: 3,
+        before: first.earlier,
         indexDir: indexDir,
       );
-      sw.stop();
-      expect(hits.single.promptUuid, 'u5');
-      expect(hits.single.occurrences, 1);
-      // Even in debug/test VM, searching the cached index must be fast.
-      expect(sw.elapsedMilliseconds, lessThan(500));
+      expect(
+        earlier.entries.where(
+          (e) =>
+              e['type'] == 'antigravity-session' ||
+              e['type'] == 'kernel-session',
+        ),
+        isEmpty,
+      );
 
-      // Disk index should be tiny compared to the 5 MB .jsonl (tool outputs stripped).
+      // Persisted index round-trips syncMarkers across reload.
       final store = SessionIndexStore(cacheDir: indexDir);
-      final idxFile = File(store.indexFilePath(file.path)!);
-      expect(idxFile.existsSync(), isTrue);
-      expect(idxFile.lengthSync(), lessThan(100 * 1024));
+      final reloaded = store.loadDisk(file.path);
+      expect(reloaded, isNotNull);
+      expect(
+        reloaded!.syncMarkers.keys,
+        unorderedEquals(['antigravity', 'codex']),
+      );
+
+      // Appending a cleared marker (`remoteSessionId: null`) removes that
+      // plugin's active marker while keeping other plugins intact.
+      file.writeAsStringSync(
+        '${jsonEncode({'type': 'kernel-session', 'kernelId': 'antigravity', 'remoteSessionId': null, 'syncedUuid': null})}\n',
+        mode: FileMode.append,
+      );
+      final afterClear = await ClaudeSessions.readPage(
+        file.path,
+        turns: 3,
+        indexDir: indexDir,
+      );
+      final remaining = [
+        for (final e in afterClear.entries)
+          if (e['type'] == 'antigravity-session' ||
+              e['type'] == 'kernel-session')
+            e,
+      ];
+      expect(remaining, hasLength(1));
+      expect(remaining.single['kernelId'], 'codex');
     });
   });
 }
