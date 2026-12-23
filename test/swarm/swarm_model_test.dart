@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:baocode/chat/chat_models.dart';
@@ -6,6 +7,7 @@ import 'package:baocode/chat/composer/composer_mock_data.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
@@ -951,4 +953,153 @@ void main() {
     ]);
     expect(transcript.swarm?.title, 'Restored Swarm');
   });
+
+  test('resumed session without restored swarm treats first live swarm_update '
+      'as history and only emits subsequent posts', () async {
+    final previous = KernelPluginManager.current;
+    KernelPluginManager.current = FakeAntigravityPluginManager(
+      onRestoreSwarm: (_, {required sessionId, remoteSessionId, cwd}) async =>
+          null,
+    );
+    addTearDown(() => KernelPluginManager.current = previous);
+
+    final membersJson = jsonEncode({
+      'title': 'Resumed Swarm',
+      'members': {
+        'coordinator': {
+          'conversation_id': 'agy-swarm-2',
+          'role': 'coordinator',
+          'phase': 'RUNNING',
+          'wake_mode': 'waiting',
+          'killed': false,
+        },
+        'worker-a': {
+          'conversation_id': '22222222-2222-2222-2222-222222222222',
+          'role': 'worker',
+          'phase': 'RUNNING',
+          'wake_mode': 'waiting',
+          'killed': false,
+        },
+      },
+    });
+    final brief = jsonEncode({
+      'seq': 1,
+      'agent': 'coordinator',
+      'kind': 'brief',
+      'text': '@worker-a ship it',
+    });
+    final oldPost = jsonEncode({
+      'seq': 2,
+      'agent': 'worker-a',
+      'text': '@coordinator Historical reply',
+    });
+    final newPost = jsonEncode({
+      'seq': 3,
+      'agent': 'worker-a',
+      'text': '@coordinator New live reply',
+    });
+    final initial = buildSwarmSnapshot(
+      swarmId: 'agy-swarm-2',
+      membersJson: membersJson,
+      boardJsonl: '$brief\n$oldPost',
+    )!;
+    final updated = buildSwarmSnapshot(
+      swarmId: 'agy-swarm-2',
+      membersJson: membersJson,
+      boardJsonl: '$brief\n$oldPost\n$newPost',
+    )!;
+
+    final transport = _SwarmUpdateTransport();
+    final session = SessionRecord(
+      id: 'claude-sess-2',
+      title: 'Swarm',
+      updatedAt: DateTime.utc(2026),
+      cwd: '/tmp/app',
+      path: '/tmp/app/claude-sess-2.jsonl',
+    );
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      KernelContext(cwd: '/tmp/app', resume: session),
+      providers: ModelProviders.memory(),
+      start: (_) async => transport,
+      readHistory: (_) async => const [],
+    );
+    addTearDown(kernel.dispose);
+    final transcript = Transcript();
+    kernel.events.listen(transcript.apply);
+    kernel.prepare();
+    await pumpEventQueue();
+
+    transport.push({
+      'type': 'system',
+      'subtype': 'swarm_update',
+      'swarm': initial.toJson(),
+    });
+    await pumpEventQueue();
+
+    List<UserMessageItem> agentBubbles() => [
+      for (var i = 0; i < transcript.length; i++)
+        if (transcript.itemAt(i) case final UserMessageItem msg
+            when msg.fromAgent != null)
+          msg,
+    ];
+    expect(agentBubbles(), isEmpty);
+    expect(transcript.swarm?.title, 'Resumed Swarm');
+
+    transport.push({
+      'type': 'system',
+      'subtype': 'swarm_update',
+      'swarm': updated.toJson(),
+    });
+    await pumpEventQueue();
+
+    expect(agentBubbles().map((m) => m.text).toList(), [
+      '@coordinator New live reply',
+    ]);
+  });
+}
+
+class _SwarmUpdateTransport implements ClaudeCodeTransport {
+  final StreamController<Map<String, Object?>> _out =
+      StreamController.broadcast();
+
+  @override
+  Stream<Map<String, Object?>> get messages => _out.stream;
+
+  void push(Map<String, Object?> message) => _out.add(message);
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (message['type'] != 'control_request') return;
+    final request = (message['request'] as Map).cast<String, Object?>();
+    final payload = request['subtype'] == 'initialize'
+        ? <String, Object?>{
+            'commands': const <Object?>[],
+            'models': const [
+              {
+                'value': 'sonnet',
+                'displayName': 'Sonnet',
+                'description': 'Claude Sonnet',
+              },
+            ],
+            'current_permission_mode': 'default',
+          }
+        : const <String, Object?>{};
+    push({
+      'type': 'control_response',
+      'response': {
+        'subtype': 'success',
+        'request_id': message['request_id'],
+        'response': payload,
+      },
+    });
+  }
+
+  @override
+  void close() {
+    if (!_out.isClosed) _out.close();
+  }
+
+  @override
+  Future<void> get exited async {}
 }

@@ -2579,6 +2579,10 @@ class ClaudeCodeKernel
       case 'system' when message['subtype'] == 'swarm_update':
         if (message['swarm'] case final Map<Object?, Object?> raw) {
           final snapshot = SwarmSnapshot.fromJson(raw.cast<String, Object?>());
+          if (_context.resume != null && _restoredSwarm == null) {
+            _restoredSwarm = snapshot;
+            _translator.recordSwarmHistory(snapshot);
+          }
           _translator.applySwarm(snapshot);
           emit(SwarmReported(nextSeq, snapshot));
         }
