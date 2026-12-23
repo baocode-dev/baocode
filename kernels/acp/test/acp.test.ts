@@ -2090,4 +2090,38 @@ for await (const chunk of Bun.stdin.stream()) {
     await session.dispose!();
     expect(purposes).toEqual(["health", "catalog", "catalog", "session"]);
   });
+
+  test("AcpClient handles multi-megabyte chunked stdout frames with split CRLF in linear time", async () => {
+    const dir = makeTempDir("baocode-acp-huge-");
+    const scriptPath = join(dir, "huge-frame-agent.ts");
+    const payloadLen = 4 * 1024 * 1024;
+    writeFileSync(
+      scriptPath,
+      `
+const payload = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { blob: "A".repeat(${payloadLen}) } });
+for await (const chunk of Bun.stdin.stream()) {
+  if (new TextDecoder().decode(chunk).includes("\\n")) break;
+}
+const encoder = new TextEncoder();
+for (let i = 0; i < payload.length; i += 16 * 1024) {
+  await Bun.write(Bun.stdout, encoder.encode(payload.slice(i, i + 16 * 1024)));
+}
+await Bun.write(Bun.stdout, encoder.encode("\\r"));
+await Bun.write(Bun.stdout, encoder.encode("\\n"));
+`,
+    );
+    const client = new AcpClient({
+      command: process.execPath,
+      args: ["run", scriptPath],
+      cwd: dir,
+      defaultTimeoutMs: 15_000,
+    });
+    try {
+      const res = await client.request("ping", {});
+      expect(typeof res.blob).toBe("string");
+      expect((res.blob as string).length).toBe(payloadLen);
+    } finally {
+      await client.close();
+    }
+  });
 });

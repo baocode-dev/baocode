@@ -362,56 +362,52 @@ export class AgyProcessTransport {
     this.pushStderr(line);
   }
 
-  private async readStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
+  private async readStreamLines(
+    stream: ReadableStream<Uint8Array>,
+    onLine: (line: string) => void,
+  ): Promise<void> {
     const reader = stream.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: false });
-    let buffer = "";
+    const parts: string[] = [];
+    const flush = (tail: string) => {
+      if (parts.length === 0) return onLine(tail);
+      if (tail.length > 0) parts.push(tail);
+      onLine(parts.splice(0).join(""));
+    };
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf("\n");
+        const text = decoder.decode(value, { stream: true });
+        let start = 0;
+        let idx = text.indexOf("\n");
         while (idx !== -1) {
-          this.handleLine(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 1);
-          idx = buffer.indexOf("\n");
+          flush(text.slice(start, idx));
+          start = idx + 1;
+          idx = text.indexOf("\n", start);
         }
+        if (start < text.length) parts.push(text.slice(start));
       }
-      buffer += decoder.decode();
-      if (buffer.length > 0) this.handleLine(buffer);
+      const tail = decoder.decode();
+      if (parts.length > 0 || tail.length > 0) flush(tail);
     } catch {
       // Stream cancelled on kill.
     } finally {
       reader.releaseLock();
+    }
+  }
+
+  private async readStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
+    try {
+      await this.readStreamLines(stream, (line) => this.handleLine(line));
+    } finally {
       this.stdoutClosed = true;
       this.tryFinish();
     }
   }
 
   private async readStderr(stream: ReadableStream<Uint8Array>): Promise<void> {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8", { fatal: false });
-    let buffer = "";
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf("\n");
-        while (idx !== -1) {
-          this.pushStderr(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 1);
-          idx = buffer.indexOf("\n");
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.length > 0) this.pushStderr(buffer);
-    } catch {
-      // Ignore.
-    } finally {
-      reader.releaseLock();
-    }
+    await this.readStreamLines(stream, (line) => this.pushStderr(line));
   }
 
   private tryFinish(): void {

@@ -2765,3 +2765,55 @@ describe("API Key / custom gateway mode", () => {
     expect(rtBad.statusState.error).toContain("invalid or unauthorized");
   });
 });
+
+describe("AgyAcpTransport", () => {
+  test("handles multi-megabyte chunked stdout frames with split CRLF in linear time", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    const workDir = path.join(dir, "work");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+    mkdirSync(workDir);
+
+    const payloadLen = 4 * 1024 * 1024;
+    const fakeAgy = path.join(dir, "fake-huge-acp");
+    writeExecutable(
+      fakeAgy,
+      `#!${process.execPath}
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+for await (const chunk of Bun.stdin.stream()) {
+  if (decoder.decode(chunk).includes("\\n")) break;
+}
+const payload = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { blob: "B".repeat(${payloadLen}) } });
+for (let i = 0; i < payload.length; i += 16 * 1024) {
+  await Bun.write(Bun.stdout, encoder.encode(payload.slice(i, i + 16 * 1024)));
+}
+await Bun.write(Bun.stdout, encoder.encode("\\r"));
+await Bun.write(Bun.stdout, encoder.encode("\\n"));
+`,
+    );
+
+    const host = createMockHost({ dataDir, homeDir });
+    const runtime = new AgyRuntimeManager(host.ctx, {
+      binaryPath: fakeAgy,
+      autoWarm: false,
+      adoptLegacy: false,
+      probeCredential: async () => null,
+    });
+    try {
+      const transport = await runtime.start(workDir);
+      const received = new Promise<Record<string, unknown>>((resolve) => {
+        transport.onMessage((msg) => resolve(msg));
+      });
+      transport.write({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
+      const msg = await received;
+      const result = msg.result as { blob?: string } | undefined;
+      expect(result?.blob?.length).toBe(payloadLen);
+      await transport.close();
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+});
