@@ -739,6 +739,7 @@ void main() {
             chain: [
               {'uuid': 'u1'},
             ],
+            extras: null,
             file: '/tmp/s.jsonl',
             sessionId: inst,
             leaf: 'u1',
@@ -2566,6 +2567,7 @@ export default defineKernel({
             },
             onReadStoreChain: () async => (
               chain: chain,
+              extras: null,
               file: null,
               sessionId: 'i1',
               leaf: chain.isEmpty ? null : chain.last['uuid'] as String?,

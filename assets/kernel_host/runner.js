@@ -551,6 +551,9 @@ async function main() {
       const out = { chain };
       if (rec.unchanged === true)
         out.unchanged = true;
+      if (Array.isArray(rec.extras)) {
+        out.extras = rec.extras.filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry));
+      }
       if (typeof rec.file === "string" || rec.file === null)
         out.file = rec.file;
       if (typeof rec.sessionId === "string" || rec.sessionId === null) {

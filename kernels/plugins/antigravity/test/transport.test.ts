@@ -4570,7 +4570,7 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     writeFileSync(
       staleStoreFile,
       `${JSON.stringify({
-        type: "agy_sync",
+        type: "antigravity-session",
         agySessionId: "stale-old-session",
         syncedUuid: "u0",
         handedOff: 100,
@@ -4631,5 +4631,229 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(syncReads).toBe(2);
     expect(seenMethods.some((m) => m.sessionId === "stale-old-session")).toBe(false);
     await t3.end();
+  });
+
+  test("extras passthrough avoids disk scan, storeAppend strips toolUseResult in memory, and compaction stubbing rehydrates after rewind", async () => {
+    const msg = (uuid: string, text = uuid) => ({
+      type: "user",
+      uuid,
+      message: { role: "user", content: [{ type: "text", text }] },
+    });
+
+    // 1. Host returns extras (both populated and empty []): plugin trusts res.extras
+    // and never falls back to synchronous readFileSync on storeFile.
+    const decoyFile = join(root, "decoy-giant-session.jsonl");
+    writeFileSync(
+      decoyFile,
+      `${JSON.stringify({
+        type: "antigravity-session",
+        agySessionId: "decoy-from-disk",
+        syncedUuid: "u0",
+        handedOff: 99,
+      })}\n`,
+      "utf8",
+    );
+
+    const cEmpty = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-extras-empty",
+      initialChain: [msg("u0")],
+    });
+    cEmpty.store.file = decoyFile;
+    const origReadEmpty = cEmpty.host.readStoreChain!.bind(cEmpty.host);
+    cEmpty.host.readStoreChain = async (id) => ({
+      ...(await origReadEmpty(id)),
+      extras: [],
+    });
+    const rtEmpty = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("Ok.")), brainDir);
+    const tEmpty = new AgyTransport(cEmpty.ctx, { runtime: rtEmpty, brainDir, timings: FAST_TIMINGS });
+    await tEmpty.prepare();
+    expect(tEmpty.knownAgySessionIds().has("decoy-from-disk")).toBe(false);
+    await tEmpty.end();
+
+    const cPop = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-extras-pop",
+      initialChain: [msg("u0")],
+    });
+    cPop.store.file = decoyFile;
+    const origReadPop = cPop.host.readStoreChain!.bind(cPop.host);
+    cPop.host.readStoreChain = async (id) => ({
+      ...(await origReadPop(id)),
+      extras: [{ type: "antigravity-session", agySessionId: "from-host-extras", syncedUuid: "u0", handedOff: 12 }],
+    });
+    const rtPop = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("Ok.")), brainDir);
+    const tPop = new AgyTransport(cPop.ctx, { runtime: rtPop, brainDir, timings: FAST_TIMINGS });
+    await tPop.prepare();
+    expect(tPop.knownAgySessionIds().has("from-host-extras")).toBe(true);
+    expect(tPop.knownAgySessionIds().has("decoy-from-disk")).toBe(false);
+    await tPop.end();
+
+    // 2. Edit toolUseResult stays in host storeNote(append) but is stripped from plugin's in-memory chain;
+    //    recordCompaction stubs pre-boundary entries; rewinding past boundary re-hydrates full entries.
+    const editFile = join(cwd, "big.txt");
+    writeFileSync(editFile, "before-line\n", "utf8");
+    const promptsSeen: string[] = [];
+    let promptIdx = 0;
+    const rt = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: "agy-mem-bound" };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            promptIdx++;
+            const blocks = (params.prompt as Array<{ text?: string }>) ?? [];
+            promptsSeen.push(blocks.map((b) => b.text ?? "").join("\n"));
+            if (promptIdx === 1) {
+              agent.say("agy-mem-bound", {
+                sessionUpdate: "tool_call",
+                toolCallId: "edit-1",
+                title: "Edit big.txt",
+                kind: "edit",
+                status: "in_progress",
+                rawInput: {
+                  TargetFile: editFile,
+                  TargetContent: "before-line",
+                  ReplacementContent: "after-line",
+                },
+              });
+              writeFileSync(editFile, "after-line\n", "utf8");
+              agent.say("agy-mem-bound", {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "edit-1",
+                status: "completed",
+                content: [
+                  { type: "diff", path: editFile, oldText: "before-line\n", newText: "after-line\n" },
+                ],
+                rawOutput: "Edited",
+              });
+              agent.say("agy-mem-bound", {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Done editing pre-compaction file." },
+              });
+              agent.say("agy-mem-bound", {
+                sessionUpdate: "usage_update",
+                used: 40_000,
+                size: 400_000,
+              });
+              return { stopReason: "end_turn", usage: { inputTokens: 39_000, outputTokens: 1_000 } };
+            }
+            if (promptIdx === 2) {
+              const tlog = join(brainDir, "agy-mem-bound", ".system_generated", "logs", "transcript.jsonl");
+              mkdirSync(dirname(tlog), { recursive: true });
+              writeFileSync(
+                tlog,
+                `${JSON.stringify({
+                  step_index: 2,
+                  type: "CHECKPOINT",
+                  status: "DONE",
+                  content: "# Summary\nCompacted summary.",
+                })}\n`,
+              );
+              agent.say("agy-mem-bound", {
+                sessionUpdate: "usage_update",
+                used: 42_000,
+                size: 400_000,
+              });
+              return { stopReason: "end_turn", usage: { inputTokens: 41_000, outputTokens: 200 } };
+            }
+            agent.say("agy-mem-bound", {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "After rewind reply." },
+            });
+            agent.say("agy-mem-bound", {
+              sessionUpdate: "usage_update",
+              used: 12_000,
+              size: 400_000,
+            });
+            return { stopReason: "end_turn", usage: { inputTokens: 11_000, outputTokens: 1_000 } };
+          }
+          return {};
+        }),
+      brainDir,
+    );
+
+    const c = createHostAndSessionCtx({ root, cwd, sessionId: "sess-mem-bound" });
+    const origStoreNote = c.host.storeNote!.bind(c.host);
+    c.host.storeNote = (id, note, op = "note") => {
+      if (op === "note" && note.op === "rewindTo") {
+        const entry = note.entry as Record<string, unknown> | undefined;
+        if (entry && typeof entry.uuid === "string") {
+          const at = c.store.chain.findIndex((e) => e.uuid === entry.uuid);
+          if (at >= 0) c.store.chain.splice(at);
+        }
+      }
+      origStoreNote(id, note, op);
+    };
+    const readCalls: Array<{ conditional: boolean; unchanged: boolean }> = [];
+    const origRead = c.host.readStoreChain!.bind(c.host);
+    c.host.readStoreChain = async (id, options) => {
+      const full = await origRead(id);
+      const conditional = Boolean(options && typeof options.knownLength === "number");
+      if (
+        conditional &&
+        options!.knownLength === full.chain.length &&
+        options!.knownLeaf === full.leaf
+      ) {
+        readCalls.push({ conditional: true, unchanged: true });
+        return {
+          chain: [],
+          unchanged: true,
+          file: full.file,
+          sessionId: full.sessionId,
+          leaf: full.leaf,
+        };
+      }
+      readCalls.push({ conditional, unchanged: false });
+      return { ...full, extras: [...c.store.extras] };
+    };
+
+    const t = new AgyTransport(c.ctx, { runtime: rt, brainDir, timings: FAST_TIMINGS });
+    const h = new KernelHarness(t, c.stream, c.onStream);
+    await h.send("UNIQUE_PRE_COMPACT_PROMPT_MARKER");
+
+    // Host store received full toolUseResult (with originalFile), while plugin memory stripped it.
+    const hostToolEntry = c.store.chain.find((e) => "toolUseResult" in e);
+    expect(hostToolEntry).toBeDefined();
+    const chainOf = () => (t as unknown as { chain: Record<string, unknown>[] }).chain;
+    expect(chainOf().some((e) => "toolUseResult" in e)).toBe(false);
+
+    // Trigger compaction -> pre-boundary entries in plugin memory become stubs.
+    await h.send("/compact");
+    const boundaryIdx = chainOf().findIndex(
+      (e) => e.type === "system" && e.subtype === "compact_boundary",
+    );
+    expect(boundaryIdx).toBeGreaterThan(0);
+    for (let i = 0; i < boundaryIdx; i++) {
+      expect(chainOf()[i]?._agyStub).toBe(true);
+      expect(chainOf()[i]?.message).toBeUndefined();
+    }
+    expect(chainOf()[boundaryIdx + 1]?.isCompactSummary).toBe(true);
+
+    // Rewind past the compact_boundary (to the /compact prompt right before boundary):
+    // exposes pre-compaction stubs, resetting storeHydrated so the next turn re-fetches full text.
+    const compactPromptUuid = c.store.chain[boundaryIdx - 1]?.uuid as string;
+    expect(typeof compactPromptUuid).toBe("string");
+    const readsBeforeRewind = readCalls.length;
+    expect(
+      await t.rawControl("rewind_conversation", {
+        target_message_uuid: compactPromptUuid,
+        interrupt_if_running: true,
+      }),
+    ).toEqual({ rewound: true });
+    expect(chainOf().every((e) => e._agyStub === true)).toBe(true);
+
+    await h.send("turn after rewind across boundary");
+    const postRewindReads = readCalls.slice(readsBeforeRewind);
+    expect(postRewindReads.some((r) => !r.conditional && !r.unchanged)).toBe(true);
+    // In-memory chain has been rehydrated with full pre-compaction content (still without toolUseResult).
+    expect(chainOf().some((e) => e._agyStub === true)).toBe(false);
+    expect(chainOf().some((e) => "toolUseResult" in e)).toBe(false);
+    // Handoff prompt for the post-rewind turn received the restored original prompt text.
+    expect(promptsSeen[promptsSeen.length - 1]).toContain("UNIQUE_PRE_COMPACT_PROMPT_MARKER");
+    await t.end();
   });
 });

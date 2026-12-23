@@ -830,8 +830,18 @@ describe("kernels/host runner", () => {
           return {
             send() {},
             async contextUsage() {
-              const chain = await ctx.host.readStoreChain(ctx.instanceId);
-              return { used: chain.chain.length, file: chain.file, leaf: chain.leaf };
+              const first = await ctx.host.readStoreChain(ctx.instanceId);
+              const second = await ctx.host.readStoreChain(ctx.instanceId, {
+                knownLeaf: first.leaf,
+                knownLength: first.chain.length,
+              });
+              return {
+                used: first.chain.length,
+                file: first.file,
+                leaf: first.leaf,
+                extrasCount: Array.isArray(first.extras) ? first.extras.length : -1,
+                secondUnchanged: second.unchanged === true,
+              };
             },
             async rawControl(subtype, request, requestId) {
               if (subtype === "void") return;
@@ -885,8 +895,17 @@ describe("kernels/host runner", () => {
             secrets.delete(String(p.key));
             return {};
           case "host/readStoreChain":
+            if (p.knownLength === 2 && p.knownLeaf === "u2") {
+              return {
+                unchanged: true,
+                file: "/tmp/s.jsonl",
+                sessionId: "sess-abc",
+                leaf: "u2",
+              };
+            }
             return {
               chain: [{ uuid: "u1" }, { uuid: "u2" }],
+              extras: [{ type: "custom-title", customTitle: "Hello" }],
               file: "/tmp/s.jsonl",
               sessionId: "sess-abc",
               leaf: "u2",
@@ -1095,7 +1114,13 @@ describe("kernels/host runner", () => {
     expect(
       await harness.request("session/contextUsage", { instanceId: "v2-i1" }),
     ).toEqual({
-      usage: { used: 2, file: "/tmp/s.jsonl", leaf: "u2" },
+      usage: {
+        used: 2,
+        file: "/tmp/s.jsonl",
+        leaf: "u2",
+        extrasCount: 1,
+        secondUnchanged: true,
+      },
     });
     expect(
       await harness.request("session/setConfig", {
