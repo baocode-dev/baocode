@@ -5137,8 +5137,8 @@ void main() {
       expect(settingsRim.showInnerTopHighlight, isTrue);
       expect(settingsRim.enabled, isTrue);
       expect((settingsRim.backgroundGradient! as LinearGradient).colors, [
-        style.cardFrostedTop,
-        style.cardFrostedBottom,
+        style.frostedCardTop,
+        style.frostedCardBody,
       ]);
 
       final pluginRimFinder = find.descendant(
@@ -5149,8 +5149,8 @@ void main() {
       expect(pluginRimRest.showInnerTopHighlight, isTrue);
       expect(pluginRimRest.enabled, isTrue);
       expect((pluginRimRest.backgroundGradient! as LinearGradient).colors, [
-        style.cardFrostedTop,
-        style.cardFrostedBottom,
+        style.frostedCardTop,
+        style.frostedCardBody,
       ]);
       final pluginInner = tester.widget<AnimatedContainer>(
         find.descendant(
@@ -5166,8 +5166,8 @@ void main() {
       await tester.pumpAndSettle();
       final pluginRimHovered = tester.widget<OpticalHoverRim>(pluginRimFinder);
       expect((pluginRimHovered.backgroundGradient! as LinearGradient).colors, [
-        Color.alphaBlend(style.rowHoverTop, style.cardFrostedTop),
-        Color.alphaBlend(style.rowHoverBottom, style.cardFrostedBottom),
+        Color.alphaBlend(style.rowHoverTop, style.frostedCardTop),
+        Color.alphaBlend(style.rowHoverBottom, style.frostedCardBody),
       ]);
       await mouse.removePointer();
       await tester.pumpAndSettle();
@@ -5916,6 +5916,233 @@ void main() {
         firstRimEnabled(find.byKey(const ValueKey('default-dialog-surface'))),
         isFalse,
       );
+    },
+  );
+
+  testWidgets(
+    'OpticalHoverRim.card and OpticalDialogSurface keep hover specular without '
+    'allocating dynamic RepaintBoundary layers, and oversized surface rims '
+    'skip offscreen boundaries',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+      final shotKey = GlobalKey();
+      final cardKey = GlobalKey();
+      final modalKey = GlobalKey();
+      final tallKey = GlobalKey();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            backgroundColor: const Color(0xFF07070B),
+            body: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  RepaintBoundary(
+                    key: shotKey,
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: SizedBox(
+                        key: cardKey,
+                        width: 360,
+                        child: const SettingsCard(
+                          children: [
+                            SizedBox(height: 120),
+                            SizedBox(height: 120),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    key: modalKey,
+                    width: 360,
+                    height: 140,
+                    child: const IdeModalSurface(child: SizedBox.expand()),
+                  ),
+                  OpticalHoverRim(
+                    key: tallKey,
+                    scale: SpecularScale.surface,
+                    borderRadius: const BorderRadius.all(Radius.circular(12)),
+                    showStaticRim: true,
+                    width: 640,
+                    height: 2600,
+                    child: const SizedBox.expand(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<int> topEdgeLuma() async {
+        final ro =
+            shotKey.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final img = await tester.runAsync(() => ro.toImage(pixelRatio: 1.0));
+        final bd = await tester.runAsync(
+          () => img!.toByteData(format: ui.ImageByteFormat.rawRgba),
+        );
+        final w = img!.width;
+        img.dispose();
+        final px = bd!.buffer.asUint8List();
+        var sum = 0;
+        for (var x = 80; x < 140; x++) {
+          for (var y = 7; y <= 10; y++) {
+            final i = (y * w + x) * 4;
+            sum += px[i] + px[i + 1] + px[i + 2];
+          }
+        }
+        return sum;
+      }
+
+      final restLuma = await topEdgeLuma();
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+
+      // 1. Hovering SettingsCard edge illuminates specular with 0 boundaries.
+      final cardRect = tester.getRect(find.byKey(cardKey));
+      await mouse.moveTo(cardRect.topLeft + const Offset(102, 4));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      final hoverLuma = await topEdgeLuma();
+      expect(hoverLuma, greaterThan(restLuma));
+      expect(
+        _countActiveRepaintBoundaries(
+          cardKey.currentContext!.findRenderObject()!,
+        ),
+        0,
+      );
+
+      // 2. Hovering IdeModalSurface edge uses 0 dynamic boundaries.
+      final modalRect = tester.getRect(find.byKey(modalKey));
+      await mouse.moveTo(modalRect.topLeft + const Offset(24, 6));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        _countActiveRepaintBoundaries(
+          modalKey.currentContext!.findRenderObject()!,
+        ),
+        0,
+      );
+
+      // 3. Oversized scrollable surface rim stays below offscreen budget (0).
+      final tallRect = tester.getRect(find.byKey(tallKey));
+      await mouse.moveTo(tallRect.topLeft + const Offset(24, 6));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        _countActiveRepaintBoundaries(
+          tallKey.currentContext!.findRenderObject()!,
+        ),
+        0,
+      );
+    },
+  );
+
+  testWidgets(
+    'Frosted SettingsCards of different heights render identical body pixels '
+    'below the fixed top transition band',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+      final shotKey = GlobalKey();
+      final shortKey = GlobalKey();
+      final tallKey = GlobalKey();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            backgroundColor: const Color(0xFF07070B),
+            body: SingleChildScrollView(
+              child: RepaintBoundary(
+                key: shotKey,
+                child: ColoredBox(
+                  color: const Color(0xFF07070B),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          key: shortKey,
+                          height: 150,
+                          child: const SettingsCard(
+                            children: [SizedBox(height: 150)],
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          key: tallKey,
+                          height: 760,
+                          child: const SettingsCard(
+                            children: [SizedBox(height: 760)],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final ro =
+          shotKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final img = await tester.runAsync(() => ro.toImage(pixelRatio: 1.0));
+      final bd = await tester.runAsync(
+        () => img!.toByteData(format: ui.ImageByteFormat.rawRgba),
+      );
+      final w = img!.width;
+      img.dispose();
+      final px = bd!.buffer.asUint8List();
+
+      final origin = tester.getTopLeft(find.byKey(shotKey));
+      final shortRect = tester.getRect(find.byKey(shortKey)).shift(-origin);
+      final tallRect = tester.getRect(find.byKey(tallKey)).shift(-origin);
+
+      (int, int, int) rgbAt(int x, int y) {
+        final i = (y * w + x) * 4;
+        return (px[i], px[i + 1], px[i + 2]);
+      }
+
+      final x = (shortRect.left + shortRect.width * 0.5).round();
+      final shortBody = rgbAt(x, (shortRect.top + 110).round());
+      final tallBodyTop = rgbAt(x, (tallRect.top + 110).round());
+      final tallBodyMid = rgbAt(x, (tallRect.top + 420).round());
+
+      // Below the 72px top transition, short and tall cards must match closely.
+      expect((shortBody.$1 - tallBodyTop.$1).abs(), lessThanOrEqualTo(1));
+      expect((shortBody.$2 - tallBodyTop.$2).abs(), lessThanOrEqualTo(1));
+      expect((shortBody.$3 - tallBodyTop.$3).abs(), lessThanOrEqualTo(1));
+      expect((shortBody.$1 - tallBodyMid.$1).abs(), lessThanOrEqualTo(1));
+      expect((shortBody.$2 - tallBodyMid.$2).abs(), lessThanOrEqualTo(1));
+      expect((shortBody.$3 - tallBodyMid.$3).abs(), lessThanOrEqualTo(1));
+
+      // Verify cached identity, smooth hover lerp, and empty/short rect safety.
+      final style = ThemeSurfaceStyle.current!;
+      final restG = style.frostedCardGradient();
+      final hoverG = style.frostedCardGradient(hovered: true);
+      expect(identical(restG, style.frostedCardGradient()), isTrue);
+      expect(
+        identical(hoverG, style.frostedCardGradient(hovered: true)),
+        isTrue,
+      );
+      final midG = Gradient.lerp(restG, hoverG, 0.5);
+      expect(midG, isA<LinearGradient>());
+      final emptySh = restG.createShader(Rect.zero);
+      final shortSh = restG.createShader(const Rect.fromLTWH(0, 0, 200, 32));
+      emptySh.dispose();
+      shortSh.dispose();
     },
   );
 }

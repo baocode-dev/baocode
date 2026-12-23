@@ -1,8 +1,70 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 
 import 'workbench_theme.dart';
+
+/// Vertical linear gradient whose color transition finishes within a fixed
+/// logical height [span] (clamped to the painted box height for short strips),
+/// then clamps smoothly to the bottom color so short and tall cards share the
+/// exact same body luminance.
+@immutable
+class _FixedSpanVerticalGradient extends LinearGradient {
+  const _FixedSpanVerticalGradient({required super.colors, required this.span})
+    : super(begin: Alignment.topCenter, end: Alignment.bottomCenter);
+
+  final double span;
+
+  @override
+  ui.Shader createShader(Rect rect, {TextDirection? textDirection}) {
+    final endY = math.min(rect.bottom, rect.top + span);
+    if (rect.isEmpty || !endY.isFinite || endY <= rect.top) {
+      return super.createShader(rect, textDirection: textDirection);
+    }
+    return ui.Gradient.linear(
+      Offset(rect.left, rect.top),
+      Offset(rect.left, endY),
+      colors,
+      stops,
+      ui.TileMode.clamp,
+    );
+  }
+
+  static _FixedSpanVerticalGradient? _lerpFixed(
+    _FixedSpanVerticalGradient a,
+    _FixedSpanVerticalGradient b,
+    double t,
+  ) {
+    if (a.colors.length != b.colors.length) return null;
+    return _FixedSpanVerticalGradient(
+      colors: [
+        for (var i = 0; i < a.colors.length; i++)
+          Color.lerp(a.colors[i], b.colors[i], t)!,
+      ],
+      span: ui.lerpDouble(a.span, b.span, t) ?? b.span,
+    );
+  }
+
+  @override
+  Gradient? lerpFrom(Gradient? a, double t) => a is _FixedSpanVerticalGradient
+      ? _lerpFixed(a, this, t)
+      : super.lerpFrom(a, t);
+
+  @override
+  Gradient? lerpTo(Gradient? b, double t) => b is _FixedSpanVerticalGradient
+      ? _lerpFixed(this, b, t)
+      : super.lerpTo(b, t);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _FixedSpanVerticalGradient &&
+      other.span == span &&
+      super == other;
+
+  @override
+  int get hashCode => Object.hash(super.hashCode, span);
+}
 
 /// Size tier for cursor-tracked specular hover highlights.
 enum SpecularScale { micro, compact, surface }
@@ -158,6 +220,9 @@ class ThemeSurfaceStyle {
     Color(0xCF0E1017),
     Color(0xDB0C0E14),
   ];
+  final frostedCardTop = const Color(0xC8121622);
+  final frostedCardBody = const Color(0xD40F121B);
+  final double frostedCardTopSpan = 72.0;
   final cardTopAuraColor = const Color(0x1E808FFF);
   final cardHeaderDividerColor = const Color(0x0DFFFFFF);
   Color get rimTopColor => rimColors[0];
@@ -165,6 +230,24 @@ class ThemeSurfaceStyle {
   Color get cardSurfaceMid => cardSurfaceColors[1];
   Color get cardFrostedTop => cardFrostedColors[0];
   Color get cardFrostedBottom => cardFrostedColors[2];
+
+  late final LinearGradient _frostedCardRestGradient =
+      _FixedSpanVerticalGradient(
+        colors: [frostedCardTop, frostedCardBody],
+        span: frostedCardTopSpan,
+      );
+  late final LinearGradient _frostedCardHoverGradient =
+      _FixedSpanVerticalGradient(
+        colors: [
+          Color.alphaBlend(rowHoverTop, frostedCardTop),
+          Color.alphaBlend(rowHoverBottom, frostedCardBody),
+        ],
+        span: frostedCardTopSpan,
+      );
+
+  /// Cached fixed-span top-to-body gradient for grouped frosted cards.
+  LinearGradient frostedCardGradient({bool hovered = false}) =>
+      hovered ? _frostedCardHoverGradient : _frostedCardRestGradient;
 
   // Tabs, composer, popovers, and bubbles.
   final tabTopGlowCore = const Color(0x6BD7DEFF);

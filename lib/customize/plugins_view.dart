@@ -713,13 +713,7 @@ class PluginsViewState extends State<PluginsView> {
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       decoration: BoxDecoration(
         color: style == null ? SettingsColors.card : null,
-        gradient: style == null
-            ? null
-            : LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [style.cardFrostedTop, style.cardFrostedBottom],
-              ),
+        gradient: style?.frostedCardGradient(),
         border: Border(
           bottom: BorderSide(
             color: style?.cardHeaderDividerColor ?? SettingsColors.divider,

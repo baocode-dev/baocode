@@ -191,6 +191,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
     this.enabled = true,
     this.softPillSpecular = false,
     this.syncWithScope = false,
+    bool? isolateRepaints,
     this.topBorderGap,
     this.semanticTint,
     this.backgroundGradient,
@@ -202,14 +203,15 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
     this.constraints,
     this.padding,
     this.alignment,
-  }) : _bits =
+  }) : isolateRepaints = isolateRepaints ?? scale == SpecularScale.surface,
+       _bits =
            (showStaticRim ? 1 : 0) |
            (showTopHighlight ? 2 : 0) |
            (showInnerTopHighlight ? 4 : 0) |
            (showLeftSelectionArc && selected ? 8 : 0) |
            (showLeftSelectionGlow && selected ? 16 : 0),
        super(
-         child: scale == SpecularScale.surface
+         child: (isolateRepaints ?? scale == SpecularScale.surface)
              ? _OpticalBoundary.auto(child: child)
              : child,
        );
@@ -219,7 +221,11 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
   final BoxShape shape;
   final bool selected, showStaticRim, showTopHighlight, showInnerTopHighlight;
   final bool showLeftSelectionArc, showLeftSelectionGlow, enabled;
-  final bool softPillSpecular, syncWithScope, pressed, supportsPressScale;
+  final bool softPillSpecular,
+      syncWithScope,
+      isolateRepaints,
+      pressed,
+      supportsPressScale;
   final ValueListenable<({double left, double right})?>? topBorderGap;
   final int _bits;
   final double leftSelectionGlowAlphaScale;
@@ -292,15 +298,26 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
             )
           : child;
     }
-    final baseTop = frosted ? s.cardFrostedTop : s.bubbleSurfaceTop;
-    final baseBot = frosted ? s.cardFrostedBottom : s.bubbleSurfaceBottom;
-    final top = hovered ? Color.alphaBlend(s.rowHoverTop, baseTop) : baseTop;
-    final bot = hovered ? Color.alphaBlend(s.rowHoverBottom, baseBot) : baseBot;
+    final Gradient? bgGradient;
+    if (backgroundColor != null) {
+      bgGradient = null;
+    } else if (frosted) {
+      bgGradient = s.frostedCardGradient(hovered: hovered);
+    } else {
+      final top = hovered
+          ? Color.alphaBlend(s.rowHoverTop, s.bubbleSurfaceTop)
+          : s.bubbleSurfaceTop;
+      final bot = hovered
+          ? Color.alphaBlend(s.rowHoverBottom, s.bubbleSurfaceBottom)
+          : s.bubbleSurfaceBottom;
+      bgGradient = _vg(top, bot);
+    }
     final rim = OpticalHoverRim(
       key: key,
       scale: scale,
       borderRadius: borderRadius,
       enabled: enabled && !hc,
+      isolateRepaints: false,
       showStaticRim: true,
       staticRimTopColor: accentColor != null
           ? _a(accentColor, 0.56)
@@ -311,7 +328,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
       showInnerTopHighlight: showInnerTopHighlight,
       semanticTint: accentColor,
       outsetShadows: null,
-      backgroundGradient: backgroundColor != null ? null : _vg(top, bot),
+      backgroundGradient: bgGradient,
       width: width,
       padding: backgroundColor != null ? null : padding,
       child: body,
@@ -419,14 +436,24 @@ class RenderOpticalBox extends RenderProxyBox
       ? 0.97
       : 1.0;
 
+  static const _kMaxBoundaryPixels = 16 * 1024 * 1024;
+  static const _kMaxBoundaryLogicalHeight = 2400.0;
+
   _RenderOpticalBoundary? get _childBoundary =>
       child is _RenderOpticalBoundary ? child! as _RenderOpticalBoundary : null;
+
+  bool get _withinBoundaryBudget {
+    if (!hasSize || size.isEmpty) return true;
+    if (size.height > _kMaxBoundaryLogicalHeight) return false;
+    return size.width * size.height * _dpr * _dpr <= _kMaxBoundaryPixels;
+  }
 
   bool get _wantsBoundary =>
       attached &&
       _style != null &&
-      _w.scale == SpecularScale.surface &&
+      _w.isolateRepaints &&
       _w.enabled &&
+      _withinBoundaryBudget &&
       (_fadeVal > 0.001 ||
           _fadeTgt > 0.001 ||
           _syncActive ||

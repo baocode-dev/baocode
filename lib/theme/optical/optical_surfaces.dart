@@ -849,6 +849,7 @@ class OpticalDialogSurface extends StatelessWidget {
       scale: _popup ? SpecularScale.compact : SpecularScale.surface,
       borderRadius: borderRadius,
       enabled: enableHoverRim && !hc,
+      isolateRepaints: false,
       showStaticRim: true,
       staticRimTopColor: _popup
           ? null
