@@ -14,6 +14,16 @@ LinearGradient _vg(Color t, Color b) => LinearGradient(
 LinearGradient _hg(Color l, Color r) => LinearGradient(colors: [l, r]);
 ui.Shader _vSh(double h, List<Color> c, [List<double>? st]) =>
     ui.Gradient.linear(Offset.zero, Offset(0, h), c, st);
+ui.Shader _fiveStopLineShader(Offset p1, Offset p2, Color flank, Color core) {
+  final cl = _a(flank, 0);
+  return ui.Gradient.linear(
+    p1,
+    p2,
+    [cl, flank, core, flank, cl],
+    const [0.0, 0.24, 0.50, 0.76, 1.0],
+  );
+}
+
 ui.Shader _rSh(
   Offset c,
   double r,
@@ -27,6 +37,51 @@ void _disposeShader(ui.Shader? sh) {
   try {
     sh.dispose();
   } catch (_) {}
+}
+
+/// Defers GPU resource disposal ([ui.Image] / [ui.Shader]) until after the
+/// active compositing frame finishes, coalescing multiple retirements into a
+/// single post-frame flush and disposing immediately when the scheduler is idle.
+final class _RetireQueue<T> {
+  _RetireQueue(this._dispose);
+  final void Function(T) _dispose;
+  final List<T> _pending = <T>[];
+  var _scheduled = false;
+
+  int get pendingCount => _pending.length;
+
+  void retire(T resource) {
+    try {
+      final sb = SchedulerBinding.instance;
+      final phase = sb.schedulerPhase;
+      if ((phase == SchedulerPhase.idle ||
+              phase == SchedulerPhase.postFrameCallbacks) &&
+          !sb.hasScheduledFrame) {
+        _dispose(resource);
+        return;
+      }
+      _pending.add(resource);
+      if (_scheduled) return;
+      _scheduled = true;
+      sb.addPostFrameCallback((_) => flush());
+    } catch (_) {
+      try {
+        _dispose(resource);
+      } catch (_) {}
+    }
+  }
+
+  void flush() {
+    _scheduled = false;
+    if (_pending.isEmpty) return;
+    final batch = _pending.toList(growable: false);
+    _pending.clear();
+    for (final item in batch) {
+      try {
+        _dispose(item);
+      } catch (_) {}
+    }
+  }
 }
 
 void _withShader(Paint p, ui.Shader sh, void Function() draw) {

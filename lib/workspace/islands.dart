@@ -870,11 +870,12 @@ class IslandTabStaticCache {
 
   void draw(Canvas canvas, Object key, void Function(Canvas) record) {
     if (_picture == null || _key != key) {
-      _picture?.dispose();
-      _key = key;
       final rec = ui.PictureRecorder();
       record(Canvas(rec));
-      _picture = rec.endRecording();
+      final next = rec.endRecording();
+      _picture?.dispose();
+      _picture = next;
+      _key = key;
     }
     canvas.drawPicture(_picture!);
   }
@@ -1433,7 +1434,8 @@ class IslandTabShape extends CustomPainter {
       old.topGlowFlank != topGlowFlank ||
       old.topAuraColor != topAuraColor ||
       old.specularPeak != specularPeak ||
-      old.specularMid != specularMid;
+      old.specularMid != specularMid ||
+      !identical(old.staticCache, staticCache);
 }
 
 /// A segment of a segmented control on a card (a panel's views): the one

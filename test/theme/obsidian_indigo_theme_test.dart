@@ -5662,6 +5662,51 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'IslandTabStaticCache reuses recorded picture across cursor specular '
+    'frames and OpticalControlSurface.tab caches static gradients per style',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+
+      // 1. IslandTabStaticCache records once for identical keys and re-records
+      //    only when a visual parameter changes.
+      final cache = IslandTabStaticCache();
+      addTearDown(cache.dispose);
+      var recordings = 0;
+      void drawFrame(Object key) {
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        cache.draw(c, key, (picCanvas) {
+          recordings++;
+          picCanvas.drawRect(
+            const Rect.fromLTWH(0, 0, 120, 32),
+            Paint()..color = const Color(0xFF151822),
+          );
+        });
+        rec.endRecording().dispose();
+      }
+
+      drawFrame(('k', 1));
+      drawFrame(('k', 1));
+      drawFrame(('k', 1));
+      expect(recordings, 1);
+      drawFrame(('k', 2));
+      expect(recordings, 2);
+
+      // 2. OpticalControlSurface.tab reuses the same cached gradient instances
+      //    across rebuilds on the same theme style.
+      final a = OpticalControlSurface.tab(
+        selected: true,
+        child: const SizedBox(width: 40, height: 20),
+      ) as OpticalHoverRim;
+      final b = OpticalControlSurface.tab(
+        selected: true,
+        child: const SizedBox(width: 40, height: 20),
+      ) as OpticalHoverRim;
+      expect(identical(a.backgroundGradient, b.backgroundGradient), isTrue);
+    },
+  );
 }
 
 Future<WorkbenchThemeService> _mountObsidianTheme(WidgetTester tester) async {

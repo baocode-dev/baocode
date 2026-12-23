@@ -154,9 +154,8 @@ final class _GlowAtlas {
 
   static final _entries = <Object, _GlowEntry>{};
   static final _shaders = <Object, ui.ImageShader>{};
-  static final _pendingShaders = <ui.Shader>[];
+  static final _retiredShaders = _RetireQueue<ui.Shader>((sh) => sh.dispose());
   static var _totalBytes = 0;
-  static var _shaderFlushScheduled = false;
 
   static bool get hasCachedTextures =>
       _entries.isNotEmpty || _shaders.isNotEmpty;
@@ -167,38 +166,9 @@ final class _GlowAtlas {
     totalBytes: _totalBytes,
   );
 
-  static void _retireShader(ui.Shader sh) {
-    try {
-      final sb = SchedulerBinding.instance;
-      final phase = sb.schedulerPhase;
-      if ((phase == SchedulerPhase.idle ||
-              phase == SchedulerPhase.postFrameCallbacks) &&
-          !sb.hasScheduledFrame) {
-        sh.dispose();
-        return;
-      }
-      _pendingShaders.add(sh);
-      if (_shaderFlushScheduled) return;
-      _shaderFlushScheduled = true;
-      sb.addPostFrameCallback((_) => _flushShaders());
-    } catch (_) {
-      try {
-        sh.dispose();
-      } catch (_) {}
-    }
-  }
+  static void _retireShader(ui.Shader sh) => _retiredShaders.retire(sh);
 
-  static void _flushShaders() {
-    _shaderFlushScheduled = false;
-    if (_pendingShaders.isEmpty) return;
-    final batch = _pendingShaders.toList(growable: false);
-    _pendingShaders.clear();
-    for (final sh in batch) {
-      try {
-        sh.dispose();
-      } catch (_) {}
-    }
-  }
+  static void _flushShaders() => _retiredShaders.flush();
 
   static void _evictOldestEntry() {
     if (_entries.isEmpty) return;
@@ -1346,6 +1316,9 @@ class OpticalControlSurface extends StatelessWidget {
     );
   }
 
+  static ThemeSurfaceStyle? _tabStyle;
+  static late LinearGradient _tabActiveG, _tabHoverG;
+
   /// Theme-scoped tab/toggle pill surface with zero-overhead fallback.
   static Widget tab({
     required Widget child,
@@ -1374,6 +1347,11 @@ class OpticalControlSurface extends StatelessWidget {
         dec: fallbackDecoration,
       );
     }
+    if (!identical(_tabStyle, s)) {
+      _tabStyle = s;
+      _tabActiveG = _vg(s.activeTabTop, s.activeTabBottom);
+      _tabHoverG = _vg(s.tabHoverTop, s.tabHoverBottom);
+    }
     final lit = selected || (hovered && enabled);
     final hov = !selected && hovered && enabled;
     final hc = themeColors.highContrast;
@@ -1392,12 +1370,7 @@ class OpticalControlSurface extends StatelessWidget {
       showInnerTopHighlight: selected,
       outsetShadows: null,
       backgroundDuration: backgroundDuration,
-      backgroundGradient: lit
-          ? _vg(
-              selected ? s.activeTabTop : s.tabHoverTop,
-              selected ? s.activeTabBottom : s.tabHoverBottom,
-            )
-          : null,
+      backgroundGradient: lit ? (selected ? _tabActiveG : _tabHoverG) : null,
       height: height,
       constraints: constraints,
       padding: padding,

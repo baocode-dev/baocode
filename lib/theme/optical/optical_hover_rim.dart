@@ -384,7 +384,7 @@ class RenderOpticalBox extends RenderProxyBox
   TextDirection _dir;
   double _dpr;
   double _fadeRaw = 0, _fadeTgt = 0, _fadeVal = 0;
-  double _gradT = 1, _press = 1, _restOp = -1;
+  double _gradT = 1, _press = 1, _restOp = -1, _restAlpha = -1;
   Gradient? _targetGrad, _fromGrad, _dispGrad;
   Offset? _cursor;
   Duration? _lastTs;
@@ -450,7 +450,7 @@ class RenderOpticalBox extends RenderProxyBox
     _selGlowSh = _selOutlineSh = _selArcSh = null;
     _restSz = _bgShSz = null;
     _bgShGrad = null;
-    _restOp = -1;
+    _restOp = _restAlpha = -1;
     _rimKey = null;
     _topHLKey = null;
     _inlineHLKey = null;
@@ -1106,6 +1106,23 @@ class RenderOpticalBox extends RenderProxyBox
     }
   }
 
+  void _drawLineCached(
+    Canvas c,
+    Offset p1,
+    Offset p2,
+    ui.Shader sh,
+    double sw,
+  ) {
+    _strokeP
+      ..strokeWidth = sw
+      ..shader = sh;
+    try {
+      c.drawLine(p1, p2, _strokeP);
+    } finally {
+      _strokeP.shader = null;
+    }
+  }
+
   void _strokeTemp(Canvas c, RRect rr, ui.Shader sh, [double sw = 1]) {
     _strokeP.strokeWidth = sw;
     _withShader(_strokeP, sh, () => c.drawRRect(rr, _strokeP));
@@ -1249,22 +1266,9 @@ class RenderOpticalBox extends RenderProxyBox
           if (_inlineHLSh == null || _inlineHLKey != key) {
             _disposeShader(_inlineHLSh);
             _inlineHLKey = key;
-            final cl = _a(flank, 0);
-            _inlineHLSh = ui.Gradient.linear(
-              p1,
-              p2,
-              [cl, flank, core, flank, cl],
-              const [0.0, 0.24, 0.50, 0.76, 1.0],
-            );
+            _inlineHLSh = _fiveStopLineShader(p1, p2, flank, core);
           }
-          _strokeP
-            ..strokeWidth = rimStroke
-            ..shader = _inlineHLSh;
-          try {
-            c.drawLine(p1, p2, _strokeP);
-          } finally {
-            _strokeP.shader = null;
-          }
+          _drawLineCached(c, p1, p2, _inlineHLSh!, rimStroke);
         }
       }
     }
@@ -1287,15 +1291,10 @@ class RenderOpticalBox extends RenderProxyBox
         if (_topHLSh == null || _topHLKey != key) {
           _disposeShader(_topHLSh);
           _topHLKey = key;
-          final cl = _a(f, 0);
           if (gapLeft == null || gapRight == null) {
-            _topHLSh = ui.Gradient.linear(
-              p1,
-              p2,
-              [cl, f, tc, f, cl],
-              const [0.0, 0.24, 0.50, 0.76, 1.0],
-            );
+            _topHLSh = _fiveStopLineShader(p1, p2, f, tc);
           } else {
+            final cl = _a(f, 0);
             const fadeW = 28.0;
             final span = (sz.width - r) - l;
             final gL = gapLeft;
@@ -1344,14 +1343,7 @@ class RenderOpticalBox extends RenderProxyBox
             _topHLSh = ui.Gradient.linear(p1, p2, colors, stops);
           }
         }
-        _strokeP
-          ..strokeWidth = rimStroke
-          ..shader = _topHLSh;
-        try {
-          c.drawLine(p1, p2, _strokeP);
-        } finally {
-          _strokeP.shader = null;
-        }
+        _drawLineCached(c, p1, p2, _topHLSh!, rimStroke);
       }
     }
     if ((bits & 8) != 0 && !circle) {
@@ -1484,10 +1476,14 @@ class RenderOpticalBox extends RenderProxyBox
         ? _geom(sz, true)
         : _rrectFor(Offset.zero & sz, _w.borderRadius, _w.shape, specStroke);
     if (m.restRimAlpha > 0) {
-      if (_restSh == null || _restSz != sz || _restOp != op) {
+      if (_restSh == null ||
+          _restSz != sz ||
+          _restOp != op ||
+          _restAlpha != m.restRimAlpha) {
         _disposeShader(_restSh);
         _restSz = sz;
         _restOp = op;
+        _restAlpha = m.restRimAlpha;
         _restCols[0] = _a(const Color(0xFFFFFFFF), m.restRimAlpha * op);
         _restCols[1] = _a(const Color(0xFFFFFFFF), m.restRimAlpha * 0.35 * op);
         _restSh = _vSh(sz.height, _restCols);

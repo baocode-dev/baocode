@@ -258,14 +258,13 @@ final class _ShadowAtlas {
   static const _maxTotalBytes = 16 * 1024 * 1024;
   static const _maxTexPx = 1024;
   static const _midPx = 4;
-  static const _transientIdleMicros = 45 * 1000 * 1000;
+  static const _transientIdleMicros = 20 * 1000 * 1000;
 
   static final _clock = Stopwatch()..start();
   static final _sliceCache = <Object, _ShadowSlice>{};
   static final _sizedCache = <Object, _ShadowSlice>{};
-  static final _pendingDispose = <ui.Image>[];
+  static final _retiredImages = _RetireQueue<ui.Image>((img) => img.dispose());
   static var _totalBytes = 0;
-  static var _disposeScheduled = false;
   static var _hookRegistered = false;
   static var _lastSweepMicros = 0;
   static String? _lastThemeId;
@@ -287,38 +286,9 @@ final class _ShadowAtlas {
     });
   }
 
-  static void _retire(ui.Image img) {
-    try {
-      final sb = SchedulerBinding.instance;
-      final phase = sb.schedulerPhase;
-      if ((phase == SchedulerPhase.idle ||
-              phase == SchedulerPhase.postFrameCallbacks) &&
-          !sb.hasScheduledFrame) {
-        img.dispose();
-        return;
-      }
-      _pendingDispose.add(img);
-      if (_disposeScheduled) return;
-      _disposeScheduled = true;
-      sb.addPostFrameCallback((_) => _flushDisposals());
-    } catch (_) {
-      try {
-        img.dispose();
-      } catch (_) {}
-    }
-  }
+  static void _retire(ui.Image img) => _retiredImages.retire(img);
 
-  static void _flushDisposals() {
-    _disposeScheduled = false;
-    if (_pendingDispose.isEmpty) return;
-    final batch = _pendingDispose.toList(growable: false);
-    _pendingDispose.clear();
-    for (final img in batch) {
-      try {
-        img.dispose();
-      } catch (_) {}
-    }
-  }
+  static void _flushDisposals() => _retiredImages.flush();
 
   static void trimTransient({bool flush = false}) {
     if (_sizedCache.isEmpty) return;
@@ -371,7 +341,7 @@ final class _ShadowAtlas {
   stats() => (
     sliceEntries: _sliceCache.length,
     sizedEntries: _sizedCache.length,
-    pendingDisposals: _pendingDispose.length,
+    pendingDisposals: _retiredImages.pendingCount,
     totalBytes: _totalBytes,
   );
 
