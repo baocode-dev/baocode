@@ -1815,6 +1815,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarGroupingProject => '项目';
 
   @override
+  String get sidebarFolderTree => '文件夹层级';
+
+  @override
   String get sidebarGroupingDate => '日期';
 
   @override

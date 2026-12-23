@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as paths;
 import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/chat/widgets/hover_scroll_text.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
@@ -179,6 +180,50 @@ Future<void> runUntilQuestion(WidgetTester tester, ChatSession session) async {
 }
 
 void main() {
+  testWidgets('folder tree folds paths and retains nested project chats', (
+    tester,
+  ) async {
+    final root = paths.absolute('work', 'alpha');
+    final client = paths.join(root, 'client');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a', paths.join(client, 'one'), 1),
+        kept('b', paths.join(client, 'two'), 2),
+        kept('c', client, 3),
+        kept('d', paths.join(root, 'server'), 4),
+        kept('e', paths.absolute('work', 'beta'), 5),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    await tester.pump();
+    Finder label(String text) => inSidebar(find.text(text));
+    expect(label('alpha'), findsOneWidget);
+    expect(label('client'), findsOneWidget);
+    expect(
+      tester.getTopLeft(label('one')).dx,
+      greaterThan(tester.getTopLeft(label('client')).dx),
+    );
+    await tester.tap(label('client'));
+    await tester.pump();
+    expect(label('two'), findsNothing);
+    expect(label('server'), findsOneWidget);
+    await tester.tap(label('alpha'));
+    await tester.pump();
+    expect(label('client'), findsNothing);
+    expect(label('beta'), findsOneWidget);
+    await tester.tap(label('alpha'));
+    await tester.pump();
+    expect(label('one'), findsNothing);
+    await tester.tap(label('client'));
+    await tester.pump();
+    expect(label('Chat a'), findsOneWidget);
+    workspace.sidebarGrouping = 'project';
+    await tester.pump();
+    expect(label('alpha'), findsNothing);
+    expect(label('two'), findsOneWidget);
+  });
+
   testWidgets('lists agents by project and opens the one clicked', (
     tester,
   ) async {

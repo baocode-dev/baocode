@@ -1889,6 +1889,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarGroupingProject => 'Dự án';
 
   @override
+  String get sidebarFolderTree => 'Cây thư mục';
+
+  @override
   String get sidebarGroupingDate => 'Ngày';
 
   @override

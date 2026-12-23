@@ -1856,6 +1856,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarGroupingProject => 'Project';
 
   @override
+  String get sidebarFolderTree => 'Folder tree';
+
+  @override
   String get sidebarGroupingDate => 'Date';
 
   @override

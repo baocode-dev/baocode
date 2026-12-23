@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:path/path.dart' as paths;
 
 import '../base/give_way_row.dart';
 import '../base/smooth_scroll.dart';
@@ -60,6 +61,7 @@ import 'sidebar_times.dart';
 import '../theme/svg_icons.dart';
 
 enum SidebarGrouping {
+  folders('Folder tree', Icons.folder_open_outlined),
   project('Project', Icons.folder_outlined),
   time('Date', Icons.schedule_rounded),
   status('Status', Icons.radio_button_checked_rounded);
@@ -71,6 +73,7 @@ enum SidebarGrouping {
   final IconData icon;
 
   String localizedLabel(AppLocalizations l10n) => switch (this) {
+    folders => l10n.sidebarFolderTree,
     project => l10n.sidebarGroupingProject,
     time => l10n.sidebarGroupingDate,
     status => l10n.sidebarGroupingStatus,
@@ -78,6 +81,7 @@ enum SidebarGrouping {
 
   /// `By project`, as the list's heading says how it is grouped.
   String localizedBy(AppLocalizations l10n) => switch (this) {
+    folders => localizedLabel(l10n),
     project => l10n.sidebarByProject,
     time => l10n.sidebarByDate,
     status => l10n.sidebarByStatus,
@@ -105,7 +109,11 @@ class _Group {
     this.threads, {
     this.project,
     this.archivedOf,
+    this.parents = const [],
   });
+
+  final List<String> parents;
+  bool get folder => id.startsWith('folder:');
 
   final String id;
   final String label;
@@ -118,6 +126,56 @@ class _Group {
   final Project? archivedOf;
 
   bool get pinned => id == _pinnedGroup;
+}
+
+class _FolderNode {
+  final children = <String, _FolderNode>{};
+  _Group? projectGroup;
+
+  Iterable<_Group> flatten(List<String> parents) sync* {
+    for (final MapEntry(key: path, value: node) in children.entries) {
+      final group = node.projectGroup;
+      // Skip unbranched ancestors such as the drive and home directory.
+      if (group == null && node.children.length == 1) {
+        yield* node.flatten(parents);
+        continue;
+      }
+      final id = group?.id ?? 'folder:$path';
+      yield _Group(
+        id,
+        group?.label ?? Project.at(path).name,
+        group?.threads ?? const [],
+        project: group?.project,
+        parents: parents,
+      );
+      yield* node.flatten([...parents, id]);
+    }
+  }
+}
+
+List<_Group> _folderTree(List<_Group> projects, Workspace workspace) {
+  final root = _FolderNode();
+  final pinned = <_Group>[];
+  for (final group in projects) {
+    final project = group.project!;
+    if (workspace.isPinnedProject(project)) {
+      pinned.add(group);
+      continue;
+    }
+    final path = project.path;
+    if (project.host != null || !paths.isAbsolute(path)) {
+      root.children[group.id] = _FolderNode()..projectGroup = group;
+      continue;
+    }
+    var node = root;
+    var key = '';
+    for (final part in paths.split(path)) {
+      key = paths.join(key, part);
+      node = node.children.putIfAbsent(key, _FolderNode.new);
+    }
+    node.projectGroup = group;
+  }
+  return [...pinned, ...root.flatten(const [])];
 }
 
 const _pinnedGroup = 'pinned';
@@ -832,7 +890,8 @@ class _SidebarState extends State<Sidebar>
   /// reachable without scrolling past a long project.
   double? _maxProjectSectionHeight(int projectCount) {
     final viewport = _listViewportHeight;
-    if (_grouping != SidebarGrouping.project ||
+    if ((_grouping != SidebarGrouping.project &&
+            _grouping != SidebarGrouping.folders) ||
         _speedQuery.isNotEmpty ||
         projectCount <= 1 ||
         viewport == null ||
@@ -1132,7 +1191,7 @@ class _SidebarState extends State<Sidebar>
         : null;
     setState(_speedClear);
     if (group == null) return;
-    if (_collapsed(group)) _workspace.toggleCollapsed(group.id);
+    _workspace.setCollapsed([...group.parents, group.id], false);
     final first = _rows(group).threads.firstOrNull;
     if (first != null) setState(() => _listSelection.select(first));
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1212,12 +1271,13 @@ class _SidebarState extends State<Sidebar>
 
     List<_Group> grouped() {
       switch (_grouping) {
+        case SidebarGrouping.folders:
         case SidebarGrouping.project:
           final byProject = <Project, List<AgentThread>>{};
           for (final thread in rest) {
             (byProject[thread.project] ??= []).add(thread);
           }
-          return [
+          final projects = [
             for (final project in _workspace.sidebarProjectsHere)
               _Group(
                 Workspace.projectGroup(project.path),
@@ -1234,6 +1294,9 @@ class _SidebarState extends State<Sidebar>
                 project: project,
               ),
           ];
+          return _grouping == SidebarGrouping.folders && projects.length > 1
+              ? _folderTree(projects, _workspace)
+              : projects;
         case SidebarGrouping.time:
           final todayList = <AgentThread>[];
           final yesterdayList = <AgentThread>[];
@@ -2200,7 +2263,10 @@ class _SidebarState extends State<Sidebar>
     final all = [
       for (final group in _groups())
         // Empty projects stay to start an agent in; other empty groups go.
-        if (group.threads.isNotEmpty || group.project != null || group.pinned)
+        if (group.folder ||
+            group.threads.isNotEmpty ||
+            group.project != null ||
+            group.pinned)
           group,
     ];
     _listGroups = all;
@@ -2216,6 +2282,9 @@ class _SidebarState extends State<Sidebar>
     final maxSectionHeight = _maxProjectSectionHeight(_listProjects.length);
     final activeSections = <String>{};
     for (final group in groups) {
+      if (_speedQuery.isEmpty && group.parents.any(_workspace.isCollapsed)) {
+        continue;
+      }
       rows.add(
         _ListRow(_ListRowKind.header, group, ValueKey(group.id), _headerHeight),
       );
@@ -2549,7 +2618,15 @@ class _SidebarState extends State<Sidebar>
                             key: row.key,
                             clipBehavior: Clip.none,
                             children: [
-                              Positioned.fill(child: child),
+                              Positioned.fill(
+                                left: _speedQuery.isEmpty
+                                    ? math.min(
+                                        60.0,
+                                        row.group.parents.length * 12.0,
+                                      )
+                                    : 0,
+                                child: child,
+                              ),
                               if (before)
                                 const Positioned(
                                   top: 0,
@@ -2645,7 +2722,15 @@ class _SidebarState extends State<Sidebar>
               _collapsed(group) &&
               group.threads.contains(_current)),
       pinned: project != null && _workspace.isPinnedProject(project),
-      icon: project == null
+      icon: group.folder
+          ? Icon(
+              _collapsed(group)
+                  ? Icons.folder_outlined
+                  : Icons.folder_open_outlined,
+              size: 16,
+              color: AppColors.textMuted,
+            )
+          : project == null
           ? null
           : _Slot(
               slot: _iconSlot(project),
@@ -2659,7 +2744,11 @@ class _SidebarState extends State<Sidebar>
     );
     // Projects are ordered by dragging their headers, where there are
     // several to order.
-    if (project == null || projects.length < 2) return header;
+    if (project == null ||
+        projects.length < 2 ||
+        _grouping == SidebarGrouping.folders) {
+      return header;
+    }
     return _ProjectDragSource(
       onStart: () => setState(() => _draggedProject = project),
       onUpdate: (position) => _moveProjectDrag(position, projects),

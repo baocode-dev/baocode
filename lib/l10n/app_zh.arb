@@ -546,6 +546,7 @@
   "chatTitleSummarizeFailed": "未能生成标题，再试一次",
   "sidebarNewAgent": "新对话",
   "sidebarGroupingProject": "项目",
+  "sidebarFolderTree": "文件夹层级",
   "sidebarGroupingDate": "日期",
   "sidebarGroupingStatus": "状态",
   "sidebarByProject": "按项目",
