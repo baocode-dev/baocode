@@ -3619,8 +3619,19 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     };
   }
 
+  static const _forwardedExtraTypes = {
+    syncType,
+    legacyAgySyncType,
+    'custom-title',
+    'ai-title',
+  };
+
   Future<PluginStoreChainSnapshot> _readStoreChain() async => (
     chain: List<Map<String, Object?>>.of(_store.chain),
+    extras: [
+      for (final entry in _store.extras)
+        if (_forwardedExtraTypes.contains(entry['type'])) entry,
+    ],
     file: _remoteWorkspace != null ? null : _store.file,
     sessionId: _store.sessionId,
     leaf: _store.leaf,

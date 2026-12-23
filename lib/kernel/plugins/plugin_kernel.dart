@@ -820,6 +820,7 @@ class PluginKernel
                 if (handler == null || _disposed) {
                   return Future.value((
                     chain: const <Map<String, Object?>>[],
+                    extras: const <Map<String, Object?>>[],
                     file: null,
                     sessionId: null,
                     leaf: null,

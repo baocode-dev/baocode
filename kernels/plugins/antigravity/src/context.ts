@@ -97,7 +97,16 @@ export function agyContextUsage({
   const results = new Map<string, number>();
   const names = new Map<string, string>();
 
-  for (let i = 0; i < chain.length; i++) {
+  let start = 0;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const entry = chain[i];
+    if (entry && entry.type === "system" && entry.subtype === "compact_boundary") {
+      start = i + 1;
+      break;
+    }
+  }
+
+  for (let i = start; i < chain.length; i++) {
     const entry = chain[i];
     if (!entry) continue;
     const message = entry.message;
