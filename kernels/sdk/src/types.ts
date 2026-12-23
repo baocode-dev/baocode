@@ -1187,6 +1187,7 @@ export interface KernelHostContext {
   ): Promise<{
     chain: Record<string, unknown>[];
     unchanged?: boolean;
+    extras?: Record<string, unknown>[];
     file?: string | null;
     sessionId?: string | null;
     leaf?: string | null;

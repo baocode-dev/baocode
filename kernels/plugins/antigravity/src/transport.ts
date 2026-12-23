@@ -1566,6 +1566,7 @@ export class AgyTransport implements KernelSession {
   private chain: Record<string, unknown>[] = [];
   private extras: Record<string, unknown>[] = [];
   private storeHydrated = false;
+  private extrasHydrated = false;
   private hydrating: Promise<void> | null = null;
 
   private readonly kernel: ControlChannel;
@@ -2083,23 +2084,87 @@ export class AgyTransport implements KernelSession {
             res.chain.some((e) => e.uuid === localLeaf) ||
             res.chain.length >= this.chain.length;
           if (hostHasLocalLeaf) {
-            this.chain = [...res.chain];
+            this.chain = res.chain.map(AgyTransport.stripToolUseResult);
+            this.compactMemoryChain();
+            this.cachedUsage = null;
+            this.cachedUsageKey = null;
           }
         }
       }
-      if (!this.storeHydrated) {
-        if (Array.isArray(res.extras) && res.extras.length > 0) {
+      if (!this.extrasHydrated) {
+        if (Array.isArray(res.extras)) {
           this.extras = [...res.extras];
           if (!this.syncBootstrapped) this.applySyncMarkerFromExtras();
         } else if (this.storeFile && existsSync(this.storeFile)) {
           this.scanFileForExtras(this.storeFile);
           if (!this.syncBootstrapped) this.applySyncMarkerFromExtras();
         }
+        this.extrasHydrated = true;
       }
       this.storeHydrated = true;
     } catch {
       // Leave storeHydrated unchanged so later turns/rewinds can retry.
     }
+  }
+
+  private static stripToolUseResult(
+    entry: Record<string, unknown>,
+  ): Record<string, unknown> {
+    if (!("toolUseResult" in entry)) return entry;
+    const { toolUseResult: _dropped, ...slim } = entry;
+    return slim;
+  }
+
+  private static stubChainEntry(
+    entry: Record<string, unknown>,
+  ): Record<string, unknown> {
+    if (entry._agyStub === true) return entry;
+    const stub: Record<string, unknown> = { _agyStub: true };
+    if (typeof entry.uuid === "string") stub.uuid = entry.uuid;
+    if (typeof entry.type === "string") stub.type = entry.type;
+    if (typeof entry.subtype === "string") stub.subtype = entry.subtype;
+    if (entry.agyLocalOnly === true) stub.agyLocalOnly = true;
+    return stub;
+  }
+
+  private compactMemoryChain(): void {
+    let lastBoundary = -1;
+    for (let i = this.chain.length - 1; i >= 0; i--) {
+      const entry = this.chain[i];
+      if (entry.type === "system" && entry.subtype === "compact_boundary") {
+        lastBoundary = i;
+        break;
+      }
+    }
+    if (lastBoundary <= 0) return;
+    let changed = false;
+    for (let i = 0; i < lastBoundary; i++) {
+      const prev = this.chain[i];
+      const next = AgyTransport.stubChainEntry(prev);
+      if (next !== prev) {
+        this.chain[i] = next;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.cachedUsage = null;
+      this.cachedUsageKey = null;
+    }
+  }
+
+  private hasStubbedActiveChain(): boolean {
+    let start = 0;
+    for (let i = this.chain.length - 1; i >= 0; i--) {
+      const entry = this.chain[i];
+      if (entry.type === "system" && entry.subtype === "compact_boundary") {
+        start = i + 1;
+        break;
+      }
+    }
+    for (let i = start; i < this.chain.length; i++) {
+      if (this.chain[i]._agyStub === true) return true;
+    }
+    return false;
   }
 
   private sendHostStore(
@@ -2126,8 +2191,8 @@ export class AgyTransport implements KernelSession {
       uuid: entry.uuid ?? randomUUID(),
       timestamp: entry.timestamp ?? new Date().toISOString(),
     };
-    this.chain.push(full);
     this.sendHostStore(full, "append");
+    this.chain.push(AgyTransport.stripToolUseResult(full));
     return full;
   }
 
@@ -2144,6 +2209,13 @@ export class AgyTransport implements KernelSession {
     const at = this.chain.findIndex((e) => e.uuid === uuid);
     if (at < 0) return false;
     this.chain.splice(at);
+    // Rewinding past a compact_boundary exposes pre-compaction stubs in the
+    // active tail; force the next hydrateStore() to re-fetch full entries.
+    if (this.hasStubbedActiveChain()) {
+      this.storeHydrated = false;
+    }
+    this.cachedUsage = null;
+    this.cachedUsageKey = null;
     // `plugin_process_io.dart` unwraps `{ op, entry }` when `runner.ts` forwards
     // `op: "note"`, routing directly to `PluginClaudeTransport._handleStoreNote('rewindTo', ...)`.
     this.sendHostStore({ op: "rewindTo", entry: { uuid } }, "note");
@@ -3218,6 +3290,7 @@ export class AgyTransport implements KernelSession {
         isCompactSummary: true,
         isVisibleInTranscriptOnly: true,
       });
+      this.compactMemoryChain();
     }
 
     const compactMeta: Record<string, unknown> = { trigger };

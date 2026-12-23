@@ -683,6 +683,7 @@ class PluginProcess {
       } else {
         snapshot = (
           chain: const <Map<String, Object?>>[],
+          extras: const <Map<String, Object?>>[],
           file: null,
           sessionId: null,
           leaf: null,
@@ -704,7 +705,8 @@ class PluginProcess {
         };
       }
       return {
-        'chain': snapshot.chain,
+        'chain': _projectStoreChainForPlugin(snapshot.chain),
+        if (snapshot.extras != null) 'extras': snapshot.extras,
         'file': snapshot.file,
         'sessionId': snapshot.sessionId,
         'leaf': snapshot.leaf,
@@ -1411,4 +1413,53 @@ class _LocalProcessChannel implements PluginTransportChannel {
     }
     await _registry.remove(_process.pid);
   }
+}
+
+/// Projects a host session chain into a lightweight view for plugin RPCs
+/// without mutating the underlying [SessionStore] or JSONL file:
+/// - Entries before the last `compact_boundary` are replaced by minimal stubs
+///   (keeping `uuid`, `type`, `subtype`, `agyLocalOnly`, plus tiny
+///   `goal_status` attachments needed by plugins such as Codex `/goal`).
+/// - Entries after the last `compact_boundary` have `toolUseResult` (e.g.
+///   full `originalFile` blobs for Edit UI diffs) stripped.
+List<Map<String, Object?>> _projectStoreChainForPlugin(
+  List<Map<String, Object?>> chain,
+) {
+  var lastBoundary = -1;
+  for (var i = chain.length - 1; i >= 0; i--) {
+    final entry = chain[i];
+    if (entry['type'] == 'system' && entry['subtype'] == 'compact_boundary') {
+      lastBoundary = i;
+      break;
+    }
+  }
+  return [
+    for (var i = 0; i < chain.length; i++)
+      _projectStoreEntryForPlugin(chain[i], beforeCompaction: i < lastBoundary),
+  ];
+}
+
+Map<String, Object?> _projectStoreEntryForPlugin(
+  Map<String, Object?> entry, {
+  required bool beforeCompaction,
+}) {
+  if (beforeCompaction) {
+    if (entry['type'] == 'attachment' &&
+        entry['attachment'] is Map &&
+        (entry['attachment']! as Map)['type'] == 'goal_status') {
+      return entry;
+    }
+    return <String, Object?>{
+      '_agyStub': true,
+      if (entry['uuid'] case final Object uuid) 'uuid': uuid,
+      if (entry['type'] case final Object type) 'type': type,
+      if (entry['subtype'] case final Object subtype) 'subtype': subtype,
+      if (entry['agyLocalOnly'] == true) 'agyLocalOnly': true,
+    };
+  }
+  if (!entry.containsKey('toolUseResult')) return entry;
+  return <String, Object?>{
+    for (final MapEntry(:key, :value) in entry.entries)
+      if (key != 'toolUseResult') key: value,
+  };
 }

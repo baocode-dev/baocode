@@ -43,6 +43,7 @@ typedef PluginLoopbackForward = ({int localPort, String id});
 /// Snapshot returned by `host/readStoreChain`.
 typedef PluginStoreChainSnapshot = ({
   List<Map<String, Object?>> chain,
+  List<Map<String, Object?>>? extras,
   String? file,
   String? sessionId,
   String? leaf,

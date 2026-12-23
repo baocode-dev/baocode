@@ -1732,6 +1732,45 @@ describe("context", () => {
     expect(usedSum).toBe(200);
     expect(scaled.messageBreakdown.userMessageTokens).toBeLessThanOrEqual(100);
   });
+
+  test("agyContextUsage ignores entries before the last compact_boundary", () => {
+    const usage = agyContextUsage({
+      used: 1000,
+      size: 10_000,
+      chain: [
+        {
+          type: "user",
+          message: {
+            content: [
+              { type: "text", text: "u".repeat(2000) },
+              { type: "tool_result", tool_use_id: "toolu_agy_old", content: "r".repeat(2000) },
+            ],
+          },
+        },
+        {
+          type: "assistant",
+          message: {
+            id: "msg_agy_old",
+            content: [
+              { type: "text", text: "a".repeat(2000) },
+              { type: "tool_use", id: "toolu_agy_old", name: "Edit", input: { old: "x".repeat(2000) } },
+            ],
+          },
+        },
+        { type: "system", subtype: "compact_boundary", content: "Conversation compacted" },
+        { type: "user", message: { content: "s".repeat(40) }, isCompactSummary: true },
+        {
+          type: "assistant",
+          message: { id: "msg_agy_new", content: [{ type: "text", text: "n".repeat(80) }] },
+        },
+      ],
+    });
+    expect(usage.messageBreakdown.userMessageTokens).toBe(10);
+    expect(usage.messageBreakdown.assistantMessageTokens).toBe(20);
+    expect(usage.messageBreakdown.toolCallTokens).toBe(0);
+    expect(usage.messageBreakdown.toolResultTokens).toBe(0);
+    expect(usage.messageBreakdown.toolCallsByType).toEqual([]);
+  });
 });
 
 // --- 6. AgyRuntimeManager ----------------------------------------------------
