@@ -1698,49 +1698,56 @@ class CodexSession implements KernelSession {
     const turnId = this.activeTurnId;
     if (!turnId) return;
     this.clearStallWatchdog();
+    const wasGoalChecking = this.goalCheckAbort !== null;
     this.goalCheckAbort?.abort(new DOMException("Codex goal check cancelled", "AbortError"));
     const client = this.client;
     const serverTurnId = this.serverTurnId;
     if (!serverTurnId) {
-      this.cancelledTurns.add(turnId);
-      if (this.cancelledTurns.size > 32) {
-        const oldest = this.cancelledTurns.values().next().value!;
-        this.cancelledTurns.delete(oldest);
-        const settleOldest = this.pendingCancelResolvers.get(oldest);
-        this.pendingCancelResolvers.delete(oldest);
-        settleOldest?.();
-      }
-      if (client && !client.isClosed) {
-        const graceMs = activeCodexSessionTimings.cancelGraceMs;
-        if (graceMs > 0) {
-          this.trackPendingInterrupt(
-            new Promise<void>((resolve) => {
-              let settled = false;
-              const finish = (): void => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                this.pendingCancelResolvers.delete(turnId);
-                resolve();
-              };
-              const timer = setTimeout(() => {
-                this.pendingCancelResolvers.delete(turnId);
-                if (this.cancelledTurns.has(turnId) && this.client === client && !this.disposed) {
-                  this.cancelledTurns.delete(turnId);
-                  void this.recycleHungClient(client).finally(() => {
-                    if (!settled) {
-                      settled = true;
-                      resolve();
-                    }
-                  });
-                  return;
-                }
-                finish();
-              }, graceMs);
-              timer.unref?.();
-              this.pendingCancelResolvers.set(turnId, finish);
-            }),
-          );
+      if (!wasGoalChecking) {
+        this.cancelledTurns.add(turnId);
+        if (this.cancelledTurns.size > 32) {
+          const oldest = this.cancelledTurns.values().next().value!;
+          this.cancelledTurns.delete(oldest);
+          const settleOldest = this.pendingCancelResolvers.get(oldest);
+          this.pendingCancelResolvers.delete(oldest);
+          settleOldest?.();
+        }
+        if (client && !client.isClosed) {
+          const graceMs = activeCodexSessionTimings.cancelGraceMs;
+          if (graceMs > 0) {
+            this.trackPendingInterrupt(
+              new Promise<void>((resolve) => {
+                let settled = false;
+                const finish = (): void => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  this.pendingCancelResolvers.delete(turnId);
+                  resolve();
+                };
+                const timer = setTimeout(() => {
+                  this.pendingCancelResolvers.delete(turnId);
+                  if (
+                    this.cancelledTurns.has(turnId) &&
+                    this.client === client &&
+                    !this.disposed
+                  ) {
+                    this.cancelledTurns.delete(turnId);
+                    void this.recycleHungClient(client).finally(() => {
+                      if (!settled) {
+                        settled = true;
+                        resolve();
+                      }
+                    });
+                    return;
+                  }
+                  finish();
+                }, graceMs);
+                timer.unref?.();
+                this.pendingCancelResolvers.set(turnId, finish);
+              }),
+            );
+          }
         }
       }
     } else {
@@ -3799,7 +3806,18 @@ class CodexSession implements KernelSession {
     this.interactions?.clear();
   }
 
+  private recordFinishedServerTurn(): void {
+    const serverId = this.serverTurnId;
+    this.serverTurnId = null;
+    if (!serverId) return;
+    this.finishedIds.add(serverId);
+    if (this.finishedIds.size > 128) {
+      this.finishedIds.delete(this.finishedIds.values().next().value!);
+    }
+  }
+
   private completeSubTurn(interrupted: boolean): void {
+    this.recordFinishedServerTurn();
     this.flushSubTurnItems(interrupted);
     const resolve = this.subTurnResolver;
     this.subTurnResolver = null;
@@ -3809,6 +3827,7 @@ class CodexSession implements KernelSession {
   private endTurn(turnId: string, interrupted: boolean): void {
     if (this.activeTurnId !== turnId) return;
     this.clearStallWatchdog();
+    this.recordFinishedServerTurn();
     this.activeTurnId = null;
     this.diffTurn = false;
     this.flushSubTurnItems(interrupted);
