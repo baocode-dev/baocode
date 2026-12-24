@@ -14,6 +14,8 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+#[cfg(any(target_os = "android", test))]
+mod dns;
 mod frame;
 mod log;
 
@@ -405,6 +407,10 @@ async fn bind(secret: &[u8; 32], config: &BindConfig, port: u16) -> Result<Endpo
         .relay_mode(relay_mode)
         .net_report_config(net_report)
         .transport_config(transport);
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.dns_resolver(dns::system());
+    }
     if !config.portmap {
         builder = builder.portmapper_config(PortmapperConfig::Disabled);
     }
