@@ -1229,7 +1229,7 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
               _linkIcon(
                 icon,
                 recognizer,
-                const EdgeInsets.only(left: 3, right: 3),
+                const EdgeInsets.only(left: 3, right: 2),
               )
             else
               inlineCodePad,
@@ -1409,7 +1409,7 @@ InlineSpan _fileTagSpan({
   return InlineCodeSpan(
     style: MarkdownView.codeStyle.copyWith(color: color),
     children: [
-      _linkIcon(icon, recognizer, const EdgeInsets.only(left: 4, right: 3)),
+      _linkIcon(icon, recognizer, const EdgeInsets.only(left: 3, right: 2)),
       TextSpan(
         text: hostBasename(link.path),
         recognizer: recognizer,
