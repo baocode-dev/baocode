@@ -26,6 +26,7 @@ import 'package:baocode/orchestrator/ui/orchestrator_member_drawer.dart'
     show OrchestratorMemberStreamView;
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart';
+import 'package:baocode/workspace/islands.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -2119,6 +2120,139 @@ void main() {
       await tester.pumpAndSettle();
       expect(railFinder, findsOneWidget);
       expect(tester.getTopLeft(railFinder).dy, closeTo(baseY, 1));
+    },
+  );
+
+  testWidgets(
+    'titled card merges orchestrator controls as text buttons into single header, allows inline mode rename, and spans full-bleed dot grid behind header & composer',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'fake-card-header',
+        label: 'Fake',
+        icon: Icons.smart_toy,
+        description: '',
+        create: (_) => _FakeModeKernel(descriptor),
+      );
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      addTearDown(store.dispose);
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/workspace/card'),
+        historyCount: 0,
+        orchestratorStore: store,
+        orchestratorSessionStore: OrchestratorSessionStore(
+          storage: MemoryOrchestratorSessionStorage(),
+        ),
+      );
+      addTearDown(session.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ChatScreen(
+            session: session,
+            title: '评审最近代码改动并给结论',
+            island: const Color(0xFF1E2025),
+            cardTrailing: const Row(
+              key: ValueKey('card-trailing-icons'),
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.terminal, size: 16),
+                SizedBox(width: 8),
+                Icon(Icons.view_sidebar, size: 16),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Enter Design Mode for an existing mode.
+      session.startOrchestratorDesign(
+        existingModeId: OrchestratorStore.customDefaultId,
+      );
+      await tester.pumpAndSettle();
+
+      // 1) Text buttons sit on the EXACT SAME single header row to the left of
+      // `cardTrailing` (zero double-stacked second header bar!).
+      final cancelBtn = find.byKey(const ValueKey('canvas-cancel-design-btn'));
+      final saveBtn = find.byKey(const ValueKey('canvas-save-btn'));
+      final trailingIcons = find.byKey(const ValueKey('card-trailing-icons'));
+      expect(cancelBtn, findsOneWidget);
+      expect(saveBtn, findsOneWidget);
+      expect(
+        tester.getCenter(saveBtn).dy,
+        closeTo(tester.getCenter(trailingIcons).dy, 2),
+      );
+      expect(
+        tester.getTopRight(saveBtn).dx,
+        lessThan(tester.getTopLeft(trailingIcons).dx),
+      );
+
+      // 2) Full-bleed dot-grid spans continuously across the entire Island card
+      // (behind the single card header AND behind the bottom composer).
+      final backdrop = find.byType(OrchestratorDotGridBackdrop);
+      expect(backdrop, findsOneWidget);
+      final islandRect = tester.getRect(find.byType(Island));
+      final backdropRect = tester.getRect(backdrop);
+      expect(backdropRect.top, closeTo(islandRect.top, 2));
+      expect(backdropRect.bottom, closeTo(islandRect.bottom, 2));
+
+      // 3) Clicking the mode name in the single header lets the user rename the
+      // orchestrator mode inline!
+      final nameDisplay = find.byKey(
+        const ValueKey('orchestrator-mode-name-display'),
+      );
+      expect(nameDisplay, findsOneWidget);
+      expect(
+        tester.getCenter(nameDisplay).dy,
+        closeTo(tester.getCenter(trailingIcons).dy, 2),
+      );
+      await tester.tap(nameDisplay);
+      await tester.pumpAndSettle();
+      final nameInput = find.byKey(
+        const ValueKey('orchestrator-mode-name-input'),
+      );
+      expect(nameInput, findsOneWidget);
+      await tester.enterText(nameInput, '蓝鲸全栈精锐队');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(session.orchestrator.draft?.mode.name, '蓝鲸全栈精锐队');
+      expect(find.text('蓝鲸全栈精锐队'), findsOneWidget);
+
+      // Save & enable -> lands in collapsed standby (single header still holds
+      // `展开 / 编辑 / 退出` text buttons, zero dot-grid until expanded!).
+      await tester.tap(saveBtn);
+      await tester.pumpAndSettle();
+      expect(session.isDesigningOrchestrator, isFalse);
+      expect(session.activeOrchestratorMode?.name, '蓝鲸全栈精锐队');
+      expect(find.byType(OrchestratorDotGridBackdrop), findsNothing);
+      final toggleBtn = find.byKey(
+        const ValueKey('orchestrator-dock-toggle-btn'),
+      );
+      expect(
+        tester.getCenter(toggleBtn).dy,
+        closeTo(tester.getCenter(trailingIcons).dy, 2),
+      );
+
+      // Expanding standby brings back seamless full-bleed dot-grid across card!
+      await tester.tap(toggleBtn);
+      await tester.pumpAndSettle();
+      expect(find.byType(OrchestratorDotGridBackdrop), findsOneWidget);
+      final expandedBackdrop = tester.getRect(
+        find.byType(OrchestratorDotGridBackdrop),
+      );
+      expect(expandedBackdrop.top, closeTo(islandRect.top, 2));
+      expect(expandedBackdrop.bottom, closeTo(islandRect.bottom, 2));
     },
   );
 }

@@ -457,6 +457,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   final List<OrchestratorDecisionRequest> _decisions = [];
   OrchestratorDeliverySummary? _delivery;
   String _lastDispatchPrompt = '';
+  String _pendingDesignName = '';
   bool _pendingExitNote = false;
   final List<OrchestratorTimelineItem> _timeline = [];
   final Map<String, OrchestratorRunArchive> _archivedRuns = {};
@@ -519,6 +520,7 @@ class OrchestratorRuntime extends ChangeNotifier {
 
   OrchestratorPhase get phase => _phase;
   String get coordinatorActivitySummary => _lastDispatchPrompt;
+  String get pendingDesignName => _pendingDesignName;
   OrchestratorMode? get activeMode => _activeMode;
   OrchestratorDraft? get draft => _draft;
   List<OrchestratorAgentOption> get availableAgents =>
@@ -749,9 +751,24 @@ class OrchestratorRuntime extends ChangeNotifier {
   ///
   /// Preserves all prior cards in [_timeline] so earlier blueprints and
   /// war-room runs never vanish.
+  /// Renames the active design draft in place (or records the desired name
+  /// before the first draft is generated so it applies automatically).
+  void renameDesignMode(String rawName) {
+    final trimmed = rawName.trim();
+    if (trimmed.isEmpty) return;
+    _pendingDesignName = trimmed;
+    final current = _draft;
+    if (current != null && current.mode.name != trimmed) {
+      updateDraftMode(current.mode.copyWith(name: trimmed));
+      return;
+    }
+    _notify();
+  }
+
   void startDesign({String? existingModeId, String? initialPrompt}) {
     _availableAgents = List.unmodifiable(host.listAvailableAgents());
     _pendingExitNote = false;
+    _pendingDesignName = '';
     _phase = OrchestratorPhase.designing;
     _activeDesignBlueprintId = null;
     _designMessages.clear();
@@ -804,6 +821,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_phase != OrchestratorPhase.designing) return;
     _draft = null;
     _activeDesignBlueprintId = null;
+    _pendingDesignName = '';
     _designMessages.clear();
     _phase = _members.any((m) => !m.status.isTerminal)
         ? OrchestratorPhase.running
@@ -823,14 +841,19 @@ class OrchestratorRuntime extends ChangeNotifier {
     _availableAgents = List.unmodifiable(host.listAvailableAgents());
     _phase = OrchestratorPhase.designing;
     OrchestratorRuntimeRegistry.promote(this);
+    final effectiveMode =
+        (_draft == null && _pendingDesignName.trim().isNotEmpty)
+        ? mode.copyWith(name: _pendingDesignName.trim())
+        : mode;
     final nextDraft = OrchestratorDraft(
-      mode: mode,
+      mode: effectiveMode,
       isSaved: false,
-      isEditingExisting: _draft?.isEditingExisting ?? (store.byId(mode.id) != null),
+      isEditingExisting:
+          _draft?.isEditingExisting ?? (store.byId(effectiveMode.id) != null),
       editingNodeId: _draft?.editingNodeId,
       highlightedNodeId: highlightedNodeId,
       availableAgents: _availableAgents,
-      validationWarnings: _validateMode(mode),
+      validationWarnings: _validateMode(effectiveMode),
     );
     _draft = nextDraft;
 
@@ -1282,6 +1305,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       _activeMode = _draft!.mode;
     }
     _activeDesignBlueprintId = null;
+    _pendingDesignName = '';
     _designMessages.clear();
     _phase = OrchestratorPhase.idle;
     if (_activeMode != null) {

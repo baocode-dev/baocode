@@ -8,27 +8,30 @@ import '../../chat/composer/composer.dart';
 import '../../chat/composer/composer_draft.dart';
 import '../../chat/open_editor.dart';
 import '../../chat/widgets/user_message_bubble.dart';
-import '../../theme/app_theme.dart';
-import '../../theme/codicons.dart';
 import '../orchestrator_events.dart';
 import '../orchestrator_mode.dart';
 import '../orchestrator_runtime.dart';
 import 'orchestrator_canvas.dart';
 import 'orchestrator_card_primitives.dart';
+import 'orchestrator_header_controls.dart';
 
-/// Isolated full-pane Design Studio overlay for creating or editing reusable
+/// Isolated Design Studio body for creating or editing reusable
 /// [OrchestratorMode] templates without mutating or polluting the user's main
 /// business conversation.
 ///
-/// When hosted on a live workspace, conversational design turns execute on an
-/// ephemeral sidebar-invisible [ChatSession] (`session.orchestratorDesignSession`)
-/// and are disposed automatically when the overlay closes.
+/// Renders transparent over [ChatScreen]'s seamless full-bleed dot-grid
+/// backdrop; when hosted inside a titled BaoCode card, the editable mode title
+/// and `取消 / 保存并启用` text buttons live in BaoCode's single native card
+/// header (`showEmbeddedHeader: false`), eliminating double-stacked headers.
 class OrchestratorDesignOverlay extends StatefulWidget {
   const OrchestratorDesignOverlay({
     super.key,
     required this.session,
     required this.runtime,
     required this.maxContentWidth,
+    this.camera,
+    this.paintLocalBackdrop = false,
+    this.showEmbeddedHeader = false,
     this.coordinatorAgentId,
     this.coordinatorIconBuilder,
     this.coordinatorModelId,
@@ -45,6 +48,9 @@ class OrchestratorDesignOverlay extends StatefulWidget {
   final ChatSession session;
   final OrchestratorRuntime runtime;
   final double maxContentWidth;
+  final TransformationController? camera;
+  final bool paintLocalBackdrop;
+  final bool showEmbeddedHeader;
   final String? coordinatorAgentId;
   final Widget Function(double size, Color color)? coordinatorIconBuilder;
   final String? coordinatorModelId;
@@ -63,14 +69,15 @@ class OrchestratorDesignOverlay extends StatefulWidget {
 }
 
 class _OrchestratorDesignOverlayState extends State<OrchestratorDesignOverlay> {
-  final TransformationController _camera = TransformationController();
+  late final TransformationController _ownedCamera = TransformationController();
+  TransformationController get _camera => widget.camera ?? _ownedCamera;
   final ComposerDraft _localDraft = ComposerDraft();
   final ScrollController _offlineScroll = ScrollController();
   double _streamHeight = 148;
 
   @override
   void dispose() {
-    _camera.dispose();
+    _ownedCamera.dispose();
     _localDraft.dispose();
     _offlineScroll.dispose();
     super.dispose();
@@ -126,93 +133,57 @@ class _OrchestratorDesignOverlayState extends State<OrchestratorDesignOverlay> {
       listenable: listenable,
       builder: (context, _) {
         final draft = runtime.draft;
-        final isEditingExisting = draft?.isEditingExisting ?? false;
-        final headerTitle = draft != null && draft.mode.name.trim().isNotEmpty
-            ? (isEditingExisting
-                  ? '编辑编排模式 · ${draft.mode.name}'
-                  : '新建编排模式 · ${draft.mode.name}')
-            : (isEditingExisting ? '编辑编排模式' : '新建编排模式');
+        final hasLiveStream =
+            designSession != null &&
+            (designSession.itemCount > 0 || designSession.isStreaming);
+        final offlineMsgs = runtime.designMessages;
+        // Only show the lower design dialogue pane when the active backend
+        // actually has messages (never draw an empty gap below the divider).
+        final showStream = designSession != null
+            ? hasLiveStream
+            : offlineMsgs.isNotEmpty;
 
         return Material(
           key: const ValueKey('orchestrator-design-overlay'),
-          color: AppColors.background,
+          color: Colors.transparent,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Crisp isolated header bar
-              Container(
-                height: 38,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  border: Border(bottom: BorderSide(color: p.border)),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Codicons.typeHierarchySub,
-                      size: 13.5,
-                      color: p.accent,
-                    ),
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        headerTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: p.textPrimary,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
+              if (widget.showEmbeddedHeader)
+                Container(
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  decoration: BoxDecoration(
+                    border: Border(bottom: BorderSide(color: p.border)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: OrchestratorHeaderTitle(
+                          runtime: runtime,
+                          designing: true,
+                          isLive: false,
+                          expanded: true,
+                          onRenameMode: runtime.renameDesignMode,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '独立设计层 · 不写入业务对话',
-                      style: TextStyle(color: p.textFaint, fontSize: 11),
-                    ),
-                    const Spacer(),
-                    if (widget.onCancelDesign != null) ...[
-                      OrchestratorCompactButton(
-                        key: const ValueKey('canvas-cancel-design-btn'),
-                        label: '取消',
-                        tone: OrchestratorButtonTone.ghost,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4.5,
-                        ),
-                        fontSize: 11.5,
-                        onTap: widget.onCancelDesign,
+                      const SizedBox(width: 8),
+                      OrchestratorHeaderActionsRow(
+                        designing: true,
+                        hasDraft: draft != null,
+                        isLive: false,
+                        expanded: true,
+                        onCancelDesign: widget.onCancelDesign,
+                        onSaveDraft: widget.onSaveDraft,
                       ),
-                      if (draft != null) const SizedBox(width: 6),
                     ],
-                    if (draft != null)
-                      OrchestratorCompactButton(
-                        key: const ValueKey('canvas-save-btn'),
-                        label: '保存并启用',
-                        tone: OrchestratorButtonTone.primary,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 4.5,
-                        ),
-                        fontSize: 11.5,
-                        onTap: widget.onSaveDraft,
-                      ),
-                  ],
+                  ),
                 ),
-              ),
 
               // Upper blueprint canvas + optional lower ephemeral design dialogue
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final hasLiveStream =
-                        designSession != null &&
-                        (designSession.itemCount > 0 ||
-                            designSession.isStreaming);
-                    final offlineMsgs = runtime.designMessages;
-                    final showStream = hasLiveStream || offlineMsgs.isNotEmpty;
                     final maxStreamH = math
                         .max(96.0, constraints.maxHeight * 0.45)
                         .clamp(96.0, 340.0);
@@ -228,6 +199,7 @@ class _OrchestratorDesignOverlayState extends State<OrchestratorDesignOverlay> {
                           child: OrchestratorInfiniteCanvas(
                             runtime: runtime,
                             camera: _camera,
+                            paintLocalBackdrop: widget.paintLocalBackdrop,
                             showTopRightButtons: false,
                             coordinatorAgentId: widget.coordinatorAgentId,
                             coordinatorIconBuilder:

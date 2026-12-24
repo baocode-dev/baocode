@@ -68,6 +68,7 @@ class OrchestratorInfiniteCanvas extends StatefulWidget {
     super.key,
     required this.runtime,
     this.camera,
+    this.paintLocalBackdrop = true,
     this.replayArchive,
     this.liveOverride,
     this.showTopRightButtons = true,
@@ -102,6 +103,11 @@ class OrchestratorInfiniteCanvas extends StatefulWidget {
   /// Optional externally owned camera controller so [OrchestratorDotGridBackdrop]
   /// stays locked to the canvas transform.
   final TransformationController? camera;
+
+  /// Whether this canvas paints its own local [OrchestratorDotGridBackdrop].
+  /// Set `false` when [ChatScreen] paints a single seamless full-bleed
+  /// dot-grid behind the header, canvas, stream, and composer.
+  final bool paintLocalBackdrop;
 
   /// Optional archived completed run to render in read-only history replay mode
   /// (`历史回看`) without mutating [runtime]'s active state.
@@ -1072,13 +1078,14 @@ class _OrchestratorInfiniteCanvasState
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // Always paint the contained infinite dot-grid strictly within
-              // this topology canvas so it never bleeds over normal chat text.
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: OrchestratorDotGridBackdrop(camera: _transform),
+              // Paint a local dot-grid only when not backed by ChatScreen's
+              // seamless full-bleed backdrop.
+              if (widget.paintLocalBackdrop)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: OrchestratorDotGridBackdrop(camera: _transform),
+                  ),
                 ),
-              ),
 
               if (graph.nodes.isEmpty)
                 _buildEmptyDesignCanvas(context, p)
