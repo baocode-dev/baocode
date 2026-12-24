@@ -4309,5 +4309,16 @@
   "mcpConnectionHeading": "连接状态",
   "mcpToolsHeading": "工具",
   "stashResetFilters": "重置",
-  "stashListHint": "{modifier} 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用"
+  "stashListHint": "{modifier} 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用",
+  "modelsDisplayNames": "模型显示名",
+  "modelsDisplayNamesDescription": "桌面端和手机端统一的模型显示名；留空时按默认规则自动精简。",
+  "modelsDisplayNamesEdit": "编辑",
+  "modelsDisplayNamesCount": "已自定义 {count} 项",
+  "modelsDisplayNamesSearch": "筛选模型…",
+  "modelsDisplayNamesCustomHeading": "自定义规则",
+  "modelsDisplayNamesAddRule": "添加规则",
+  "modelsDisplayNamesKeyPlaceholder": "模型 ID 或原名",
+  "modelsDisplayNamesValuePlaceholder": "显示名",
+  "modelsDisplayNamesResetAll": "全部重置",
+  "modelsDisplayNamesEmpty": "尚未发现模型，可在下方按模型 ID 或原名添加显示名规则。"
 }

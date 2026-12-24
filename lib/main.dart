@@ -90,6 +90,7 @@ import 'l10n/l10n.dart';
 import 'models/codex/codex_api.dart' show loadCodexVersion;
 import 'models/featured_upstreams.dart';
 import 'models/magpie_follow.dart';
+import 'models/model_display_name.dart' show ModelDisplayNamesSetting;
 import 'models/model_icons.dart';
 import 'models/model_providers.dart';
 import 'models/model_runtime.dart';
@@ -618,6 +619,22 @@ void followSettingsFiles(SettingsFiles files) {
           debugPrint(
             '${ModelPickerRailOrderSetting.settingKey} not kept: $error',
           );
+        }),
+  );
+  // User-defined display names for plugin and built-in models (provider models
+  // keep their own display name in ProviderModel.label).
+  ModelDisplayNamesSetting.current = () => ModelDisplayNamesSetting.parse(
+    files.settings[ModelDisplayNamesSetting.settingKey],
+  );
+  ModelDisplayNamesSetting.changes = files.settings;
+  ModelDisplayNamesSetting.write = (displayNames) => unawaited(
+    files.settings
+        .update(
+          ModelDisplayNamesSetting.settingKey,
+          displayNames.isEmpty ? null : displayNames,
+        )
+        .catchError((Object error) {
+          debugPrint('${ModelDisplayNamesSetting.settingKey} not kept: $error');
         }),
   );
   // A message edited and sent again: whether the files changed after it

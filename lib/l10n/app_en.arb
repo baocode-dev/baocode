@@ -9979,5 +9979,23 @@
         "type": "String"
       }
     }
-  }
+  },
+  "modelsDisplayNames": "Model Display Names",
+  "modelsDisplayNamesDescription": "Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.",
+  "modelsDisplayNamesEdit": "Edit",
+  "modelsDisplayNamesCount": "{count, plural, =1{1 custom} other{{count} custom}}",
+  "@modelsDisplayNamesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "modelsDisplayNamesSearch": "Filter models…",
+  "modelsDisplayNamesCustomHeading": "Custom rules",
+  "modelsDisplayNamesAddRule": "Add rule",
+  "modelsDisplayNamesKeyPlaceholder": "Model ID or name",
+  "modelsDisplayNamesValuePlaceholder": "Display name",
+  "modelsDisplayNamesResetAll": "Reset all",
+  "modelsDisplayNamesEmpty": "No models discovered yet. Add a custom rule below by model ID or original name."
 }

@@ -25916,6 +25916,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{modifier}-click to select multiple · Click status to mark done · Drag to reference'**
   String stashListHint(String modifier);
+
+  /// No description provided for @modelsDisplayNames.
+  ///
+  /// In en, this message translates to:
+  /// **'Model Display Names'**
+  String get modelsDisplayNames;
+
+  /// No description provided for @modelsDisplayNamesDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.'**
+  String get modelsDisplayNamesDescription;
+
+  /// No description provided for @modelsDisplayNamesEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get modelsDisplayNamesEdit;
+
+  /// No description provided for @modelsDisplayNamesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 custom} other{{count} custom}}'**
+  String modelsDisplayNamesCount(int count);
+
+  /// No description provided for @modelsDisplayNamesSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter models…'**
+  String get modelsDisplayNamesSearch;
+
+  /// No description provided for @modelsDisplayNamesCustomHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom rules'**
+  String get modelsDisplayNamesCustomHeading;
+
+  /// No description provided for @modelsDisplayNamesAddRule.
+  ///
+  /// In en, this message translates to:
+  /// **'Add rule'**
+  String get modelsDisplayNamesAddRule;
+
+  /// No description provided for @modelsDisplayNamesKeyPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Model ID or name'**
+  String get modelsDisplayNamesKeyPlaceholder;
+
+  /// No description provided for @modelsDisplayNamesValuePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Display name'**
+  String get modelsDisplayNamesValuePlaceholder;
+
+  /// No description provided for @modelsDisplayNamesResetAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset all'**
+  String get modelsDisplayNamesResetAll;
+
+  /// No description provided for @modelsDisplayNamesEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No models discovered yet. Add a custom rule below by model ID or original name.'**
+  String get modelsDisplayNamesEmpty;
 }
 
 class _AppLocalizationsDelegate

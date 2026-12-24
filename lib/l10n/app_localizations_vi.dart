@@ -15996,4 +15996,41 @@ class AppLocalizationsVi extends AppLocalizations {
   String stashListHint(String modifier) {
     return 'Nhấn $modifier để chọn nhiều · Nhấn trạng thái để hoàn thành · Kéo để tham chiếu';
   }
+
+  @override
+  String get modelsDisplayNames => 'Tên hiển thị mô hình';
+
+  @override
+  String get modelsDisplayNamesDescription =>
+      'Tên hiển thị thống nhất trên máy tính và điện thoại. Để trống để rút gọn tự động.';
+
+  @override
+  String get modelsDisplayNamesEdit => 'Sửa';
+
+  @override
+  String modelsDisplayNamesCount(int count) {
+    return '$count tùy chỉnh';
+  }
+
+  @override
+  String get modelsDisplayNamesSearch => 'Lọc mô hình…';
+
+  @override
+  String get modelsDisplayNamesCustomHeading => 'Quy tắc tùy chỉnh';
+
+  @override
+  String get modelsDisplayNamesAddRule => 'Thêm quy tắc';
+
+  @override
+  String get modelsDisplayNamesKeyPlaceholder => 'ID hoặc tên mô hình';
+
+  @override
+  String get modelsDisplayNamesValuePlaceholder => 'Tên hiển thị';
+
+  @override
+  String get modelsDisplayNamesResetAll => 'Đặt lại tất cả';
+
+  @override
+  String get modelsDisplayNamesEmpty =>
+      'Chưa phát hiện mô hình nào. Hãy thêm quy tắc tùy chỉnh bên dưới theo ID hoặc tên.';
 }

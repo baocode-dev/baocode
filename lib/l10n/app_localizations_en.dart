@@ -15931,4 +15931,47 @@ class AppLocalizationsEn extends AppLocalizations {
   String stashListHint(String modifier) {
     return '$modifier-click to select multiple · Click status to mark done · Drag to reference';
   }
+
+  @override
+  String get modelsDisplayNames => 'Model Display Names';
+
+  @override
+  String get modelsDisplayNamesDescription =>
+      'Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.';
+
+  @override
+  String get modelsDisplayNamesEdit => 'Edit';
+
+  @override
+  String modelsDisplayNamesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count custom',
+      one: '1 custom',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get modelsDisplayNamesSearch => 'Filter models…';
+
+  @override
+  String get modelsDisplayNamesCustomHeading => 'Custom rules';
+
+  @override
+  String get modelsDisplayNamesAddRule => 'Add rule';
+
+  @override
+  String get modelsDisplayNamesKeyPlaceholder => 'Model ID or name';
+
+  @override
+  String get modelsDisplayNamesValuePlaceholder => 'Display name';
+
+  @override
+  String get modelsDisplayNamesResetAll => 'Reset all';
+
+  @override
+  String get modelsDisplayNamesEmpty =>
+      'No models discovered yet. Add a custom rule below by model ID or original name.';
 }

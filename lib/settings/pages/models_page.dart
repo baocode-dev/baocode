@@ -26,6 +26,7 @@ import '../../models/auxiliary_model_menu.dart';
 import '../../models/featured_upstreams.dart';
 import '../../models/magpie.dart';
 import '../../models/magpie_follow.dart';
+import '../../models/model_display_name.dart' show ModelDisplayNamesSetting;
 import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
@@ -44,6 +45,7 @@ import 'claude_settings_guard_dialog.dart';
 import 'codex_import_dialog.dart';
 import 'featured_upstreams_strip.dart';
 import 'model_dialogs.dart';
+import 'model_display_names_dialog.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
 import '../../ide/ide_back_button.dart';
@@ -254,7 +256,12 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_providers, _magpie, _claudeSettingsGuard]),
+    listenable: Listenable.merge([
+      _providers,
+      _magpie,
+      _claudeSettingsGuard,
+      ?ModelDisplayNamesSetting.changes,
+    ]),
     builder: (context, _) {
       final open = _providers.provider(_open);
       if (open != null) {
@@ -369,6 +376,46 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     );
   }
 
+  Widget _displayNamesRow(BuildContext context) {
+    final l10n = context.l10n;
+    var count = ModelDisplayNamesSetting.current().length;
+    for (final provider in _providers.enabled) {
+      for (final model in provider.enabledModels) {
+        if (model.label?.trim().isNotEmpty == true) count++;
+      }
+    }
+    final muted = themeColors['descriptionForeground'];
+    return SettingsRow(
+      label: l10n.modelsDisplayNames,
+      description: l10n.modelsDisplayNamesDescription,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (count > 0) ...[
+            Text(
+              l10n.modelsDisplayNamesCount(count),
+              style: TextStyle(fontSize: 12, color: muted),
+            ),
+            const SizedBox(width: 8),
+          ],
+          IdeButton(
+            label: l10n.modelsDisplayNamesEdit,
+            secondary: true,
+            onPressed: () async {
+              final result = await showModelDisplayNamesDialog(
+                context,
+                providers: _providers,
+              );
+              if (result != null) {
+                await applyModelDisplayNames(result, providers: _providers);
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _list(BuildContext context) {
     final l10n = context.l10n;
     // The newest such: one imported later takes the place of one before.
@@ -447,6 +494,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
             ),
             _auxiliaryRow(context),
             _imageRow(context),
+            _displayNamesRow(context),
           ],
         ),
         SettingsGroup(

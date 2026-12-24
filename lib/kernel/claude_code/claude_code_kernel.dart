@@ -15,6 +15,11 @@ import '../../models/codex/codex_service.dart';
 import '../../icons/brand_logos.dart' show BrandLogo;
 import '../../models/launch_environment.dart';
 import '../../models/model_brand.dart';
+import '../../models/model_display_name.dart'
+    show
+        ModelDisplayNamesSetting,
+        formatModelDisplayName,
+        resolveModelDisplayName;
 import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
@@ -183,6 +188,8 @@ class ClaudeCodeKernel
     _bindPluginManager();
     KernelPluginManager.currentChanges.addListener(_pluginManagerChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
+    _displayNamesChanges = ModelDisplayNamesSetting.changes;
+    _displayNamesChanges?.addListener(_displayNamesChanged);
     _live.add(this);
     if (_modelRefreshWanted && _remoteHost == null && _builtinOffered) {
       scheduleMicrotask(() => unawaited(refreshBuiltinModels()));
@@ -296,6 +303,7 @@ class ClaudeCodeKernel
   final ClaudeGoalReader? _readGoal;
   final ClaudeSessionForker? _forkSession;
   final ClaudeUsageSwitch _usageOffBy;
+  Listenable? _displayNamesChanges;
 
   /// A build that refused an option BaoCode starts it with, run in a
   /// folder: whether another, newer, may be started instead (see
@@ -1392,6 +1400,8 @@ class ClaudeCodeKernel
     _pluginManager?.quotaChanges.removeListener(_pluginQuotaChanged);
     _pluginManager = null;
     ExtensionSwitches.changes?.removeListener(_applySwitches);
+    _displayNamesChanges?.removeListener(_displayNamesChanged);
+    _displayNamesChanges = null;
     _live.remove(this);
     _cancelSdkCalls();
     _stopFollowing();
@@ -4959,8 +4969,11 @@ class ClaudeCodeKernel
             KernelOption(
               id,
               // "Default (recommended)": the recommending goes without
-              // saying.
-              variants.first.label.replaceFirst(_recommendedSuffix, ''),
+              // saying; apply user display-name overrides or auto-shorten.
+              resolveModelDisplayName(
+                id,
+                variants.first.label.replaceFirst(_recommendedSuffix, ''),
+              ),
               Icons.bolt_rounded,
               variants.first.description,
               group: _builtinGroup,
@@ -4970,7 +4983,9 @@ class ClaudeCodeKernel
         for (final info in provider.enabledModels)
           KernelOption(
             modelRef(provider.id, info.id),
-            provider.labelOf(info),
+            info.label?.trim().isNotEmpty == true
+                ? provider.labelOf(info)
+                : formatModelDisplayName(provider.labelOf(info), id: info.id),
             Icons.hub_outlined,
             [
               info.id,
@@ -5072,7 +5087,7 @@ class ClaudeCodeKernel
           options.add(
             KernelOption(
               ref,
-              m.label,
+              resolveModelDisplayName(ref, m.label),
               m.icon,
               m.description,
               caution: m.caution,
@@ -5085,12 +5100,16 @@ class ClaudeCodeKernel
       if (selectedRef != null &&
           selectedRef.pluginId == plugin.id &&
           !sawSelected) {
+        final ref = pluginModelRef(plugin.id, selectedRef.modelId);
         options.add(
           KernelOption(
-            pluginModelRef(plugin.id, selectedRef.modelId),
-            selectedRef.modelId == pluginDefaultModelId
-                ? 'Default'
-                : selectedRef.modelId,
+            ref,
+            resolveModelDisplayName(
+              ref,
+              selectedRef.modelId == pluginDefaultModelId
+                  ? 'Default'
+                  : selectedRef.modelId,
+            ),
             Icons.hub_outlined,
             '',
             iconBuilder: iconBuilder,
@@ -5621,6 +5640,11 @@ class ClaudeCodeKernel
       }
     },
   );
+
+  void _displayNamesChanged() {
+    if (_disposed) return;
+    emitInfoChanged();
+  }
 
   @override
   void emitInfoChanged() {
