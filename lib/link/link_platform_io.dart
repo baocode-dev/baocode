@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_link/bao_link_io.dart';
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:bonsoir/bonsoir.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -109,7 +110,7 @@ class IoLinkPlatform implements LinkPlatform {
 
   static Future<String?> _run(String command, List<String> arguments) async {
     try {
-      final result = await Process.run(command, arguments);
+      final result = await runCommandOnProcessIsolate(command, arguments);
       if (result.exitCode != 0) return null;
       final out = '${result.stdout}'.trim();
       return out.isEmpty ? null : out;

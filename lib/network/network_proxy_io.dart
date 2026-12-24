@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart';
 
 import '../kernel/claude_code/claude_environment.dart';
@@ -229,9 +230,11 @@ class NetworkProxyOverrides extends HttpOverrides {
 /// elsewhere, and when it cannot be read.
 Future<ProxyRoute> readSystemProxy() async {
   if (Platform.isMacOS) {
-    final result = await Process.run('/usr/sbin/scutil', const [
-      '--proxy',
-    ]).timeout(const Duration(seconds: 3));
+    final result = await runCommandOnProcessIsolate(
+      '/usr/sbin/scutil',
+      const ['--proxy'],
+      timeout: const Duration(seconds: 3),
+    );
     if (result.exitCode != 0) return const ProxyRoute.direct();
     return parseScutilProxy('${result.stdout}');
   }
