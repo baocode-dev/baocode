@@ -16,6 +16,7 @@ import '../chat_column.dart';
 import '../chat_models.dart';
 import '../composer/composer_files.dart' show splitCodeAppendix;
 import '../floating/hover_tooltip.dart';
+import '../marked_message_hue.dart';
 import '../user_message_style.dart';
 import 'user_message_bubble.dart' show UserMessageBubble, UserMessagePreview;
 
@@ -1006,6 +1007,7 @@ class _ChatMinimapState extends State<ChatMinimap>
   void initState() {
     super.initState();
     widget.marks?.addListener(_marksChanged);
+    MarkedMessageHue.current.addListener(_marksChanged);
   }
 
   /// The marks changed: the marked marks redraw, and the peek's button
@@ -1030,6 +1032,7 @@ class _ChatMinimapState extends State<ChatMinimap>
   @override
   void dispose() {
     widget.marks?.removeListener(_marksChanged);
+    MarkedMessageHue.current.removeListener(_marksChanged);
     _peekClear?.cancel();
     _rail?.removeListener(_railChanged);
     _ticker.dispose();
@@ -1224,6 +1227,8 @@ class _ChatMinimapState extends State<ChatMinimap>
   /// How thick a user's message's mark is.
   static const _userMark = 3.0;
   final Paint _userPaint = Paint();
+  final Paint _markGlowPaint = Paint()
+    ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 2.5);
 
   final Map<int, ui.Image> _tiles = {};
 
@@ -1466,10 +1471,20 @@ class _ChatMinimapState extends State<ChatMinimap>
           : 0.0;
       final out = ChatMinimap._outset * lit;
       final marked = i < _marked.length && _marked[i];
-      // Marked for review: the opposite of the accent's hue, a little
-      // thicker.
-      final thickness = _userMark + (marked ? 1.5 : 0) + 2 * lit;
-      _userPaint.color = (marked ? AppColors.mark : accent).withValues(
+      if (marked) {
+        _paintMarkedRibbon(
+          canvas,
+          size,
+          y,
+          edge: edge,
+          lit: lit,
+          hover: hover,
+          out: out,
+        );
+        continue;
+      }
+      final thickness = _userMark + 2 * lit;
+      _userPaint.color = accent.withValues(
         alpha: edge * (0.78 + 0.1 * hover + (0.22 - 0.1 * hover) * lit),
       );
       canvas.drawRRect(
@@ -1483,6 +1498,68 @@ class _ChatMinimapState extends State<ChatMinimap>
         _userPaint,
       );
     }
+  }
+
+  /// A message marked for review: a horizontal bookmark ribbon with a
+  /// swallowtail notch, spilling from the track toward the conversation's
+  /// column (to the left when the minimap is on the right), in
+  /// [AppColors.mark] with a faint glow.
+  void _paintMarkedRibbon(
+    Canvas canvas,
+    Size size,
+    double y, {
+    required double edge,
+    required double lit,
+    required double hover,
+    required double out,
+  }) {
+    final h = 6.5 + 1.5 * lit;
+    final extra = 8.0 + 2.0 * lit;
+    const notch = 4.0;
+    final right = widget.at == ChatMinimapSide.right;
+    final left = 1 - out;
+    final rightEdge = size.width - 1 + out;
+    final l = right ? left - extra : left;
+    final r = right ? rightEdge : rightEdge + extra;
+    final body = Path()
+      ..addRRect(
+        RRect.fromLTRBR(l, y - h / 2, r, y + h / 2, Radius.circular(h / 2)),
+      );
+    final cut = Path();
+    if (right) {
+      cut
+        ..moveTo(l - 1, y - h)
+        ..lineTo(l + notch, y)
+        ..lineTo(l - 1, y + h)
+        ..close();
+    } else {
+      cut
+        ..moveTo(r + 1, y - h)
+        ..lineTo(r - notch, y)
+        ..lineTo(r + 1, y + h)
+        ..close();
+    }
+    final ribbon = Path.combine(ui.PathOperation.difference, body, cut);
+    final mark = AppColors.mark;
+    _markGlowPaint.color = mark.withValues(alpha: edge * 0.38);
+    canvas.drawPath(ribbon, _markGlowPaint);
+    _userPaint.color = mark.withValues(
+      alpha: edge * (0.82 + 0.1 * hover + (0.18 - 0.1 * hover) * lit),
+    );
+    canvas.drawPath(ribbon, _userPaint);
+    // A small gap near the rounded end, as a bookmark's fold.
+    final gap = right ? r - 9.5 : l + 4.5;
+    _userPaint.color = AppColors.code.withValues(alpha: edge * 0.6);
+    canvas.drawRRect(
+      RRect.fromLTRBR(
+        gap,
+        y - 0.9,
+        gap + 5,
+        y + 0.9,
+        const Radius.circular(0.9),
+      ),
+      _userPaint,
+    );
   }
 
   /// The tiles of the strokes from [from] down to [to] in the minimap, the

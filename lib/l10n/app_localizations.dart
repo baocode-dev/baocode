@@ -13631,6 +13631,48 @@ abstract class AppLocalizations {
   /// **'Right'**
   String get minimapSideRight;
 
+  /// No description provided for @appearanceSettingsMarkedMessageHue.
+  ///
+  /// In en, this message translates to:
+  /// **'Marked Message Colour'**
+  String get appearanceSettingsMarkedMessageHue;
+
+  /// No description provided for @appearanceSettingsMarkedMessageHueDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The colour of messages marked for review on the minimap, turned from the theme\'s accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).'**
+  String get appearanceSettingsMarkedMessageHueDescription;
+
+  /// No description provided for @appearanceSettingsMarkedMessageHueLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Marked message colour: {hue}'**
+  String appearanceSettingsMarkedMessageHueLabel(String hue);
+
+  /// No description provided for @markedMessageHueSplit.
+  ///
+  /// In en, this message translates to:
+  /// **'Split complementary (150°)'**
+  String get markedMessageHueSplit;
+
+  /// No description provided for @markedMessageHueComplementary.
+  ///
+  /// In en, this message translates to:
+  /// **'Complementary (180°)'**
+  String get markedMessageHueComplementary;
+
+  /// No description provided for @markedMessageHueTriadic.
+  ///
+  /// In en, this message translates to:
+  /// **'Triadic (120°)'**
+  String get markedMessageHueTriadic;
+
+  /// No description provided for @markedMessageHueTetradic.
+  ///
+  /// In en, this message translates to:
+  /// **'Tetradic (90°)'**
+  String get markedMessageHueTetradic;
+
   /// No description provided for @appearanceSettingsCodeFont.
   ///
   /// In en, this message translates to:

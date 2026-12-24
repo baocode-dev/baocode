@@ -8470,6 +8470,30 @@ class AppLocalizationsVi extends AppLocalizations {
   String get minimapSideRight => 'Phải';
 
   @override
+  String get appearanceSettingsMarkedMessageHue => 'Màu tin nhắn được đánh dấu';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      'Màu của tin nhắn được đánh dấu để xem lại trên minimap, xoay từ sắc độ nhấn của chủ đề: bổ sung tách (150°) theo mặc định, bổ sung (180°), tam giác (120°) hoặc tứ giác (90°).';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return 'Màu tin nhắn được đánh dấu: $hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => 'Bổ sung tách (150°)';
+
+  @override
+  String get markedMessageHueComplementary => 'Bổ sung (180°)';
+
+  @override
+  String get markedMessageHueTriadic => 'Tam giác (120°)';
+
+  @override
+  String get markedMessageHueTetradic => 'Tứ giác (90°)';
+
+  @override
   String get appearanceSettingsCodeFont => 'Phông chữ mã nguồn';
 
   @override

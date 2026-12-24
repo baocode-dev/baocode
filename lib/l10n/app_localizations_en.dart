@@ -8423,6 +8423,30 @@ class AppLocalizationsEn extends AppLocalizations {
   String get minimapSideRight => 'Right';
 
   @override
+  String get appearanceSettingsMarkedMessageHue => 'Marked Message Colour';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      'The colour of messages marked for review on the minimap, turned from the theme\'s accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return 'Marked message colour: $hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => 'Split complementary (150°)';
+
+  @override
+  String get markedMessageHueComplementary => 'Complementary (180°)';
+
+  @override
+  String get markedMessageHueTriadic => 'Triadic (120°)';
+
+  @override
+  String get markedMessageHueTetradic => 'Tetradic (90°)';
+
+  @override
   String get appearanceSettingsCodeFont => 'Code Font';
 
   @override

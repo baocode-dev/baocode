@@ -7937,6 +7937,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get minimapSideRight => '右侧';
 
   @override
+  String get appearanceSettingsMarkedMessageHue => '标记消息颜色';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      '缩略图上被标记为待审查的消息所用的颜色，由主题强调色的色相旋转得到：默认分裂互补（150°），也可选互补（180°）、三元色（120°）、四分色（90°）。';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return '标记消息颜色：$hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => '分裂互补（150°）';
+
+  @override
+  String get markedMessageHueComplementary => '互补（180°）';
+
+  @override
+  String get markedMessageHueTriadic => '三元色（120°）';
+
+  @override
+  String get markedMessageHueTetradic => '四分色（90°）';
+
+  @override
   String get appearanceSettingsCodeFont => '代码字体';
 
   @override

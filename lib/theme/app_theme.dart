@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../chat/marked_message_hue.dart';
 import '../ide/terminal/terminal_colors.dart';
 import '../platform/app_platform.dart';
 import 'code_font.dart';
@@ -52,7 +53,6 @@ final class _AppColorsCache {
     unfocusedConversationMaterialSurface = background.withValues(
       alpha: background.a * conversationTint,
     );
-    mark = _markColor(accent, code);
 
     final editorFg = colors['editor.foreground'];
     final line = _firstColor(colors, const [
@@ -100,7 +100,6 @@ final class _AppColorsCache {
   final Color removed;
   final Color removedBackground;
   final Color caution;
-  late final Color mark;
   late final Color sidebarMaterialSurface;
   late final Color conversationMaterialSurface;
   late final Color unfocusedConversationMaterialSurface;
@@ -125,14 +124,14 @@ final class _AppColorsCache {
     return colors['textLink.foreground'];
   }
 
-  /// The opposite hue of the theme's [accent], vivid enough and kept at
-  /// least 3:1 against [background]: the color a message marked for review
-  /// shows in, distinct from the accent the other messages' marks use, in
-  /// every theme.
-  static Color _markColor(Color accent, Color background) {
+  /// The theme's [accent] turned by [degrees] around the hue wheel, vivid
+  /// enough and kept at least 3:1 against [background]: the color a message
+  /// marked for review shows in, distinct from the accent the other
+  /// messages' marks use, in every theme.
+  static Color markColor(Color accent, Color background, int degrees) {
     final base = HSLColor.fromColor(accent);
     final saturated = base.saturation < 0.65 ? base.withSaturation(0.65) : base;
-    var color = saturated.withHue((base.hue + 180) % 360).toColor();
+    var color = saturated.withHue((base.hue + degrees) % 360).toColor();
     final dark = background.computeLuminance() < 0.5;
     for (var i = 0; i < 24 && _contrast(color, background) < 3.0; i++) {
       final hsl = HSLColor.fromColor(color);
@@ -341,10 +340,15 @@ abstract final class AppColors {
   /// permission checks.
   static Color get caution => _snap.caution;
 
-  /// A message marked for review on the conversation minimap: the opposite
-  /// hue of [accent], clear on the conversation's background in every
-  /// theme (see [_AppColorsCache._markColor]).
-  static Color get mark => _snap.mark;
+  /// A message marked for review on the conversation minimap: [accent]'s
+  /// hue turned by [MarkedMessageHue] (150° split complementary by default),
+  /// clear on the conversation's background in every theme (see
+  /// [_AppColorsCache.markColor]).
+  static Color get mark => _AppColorsCache.markColor(
+    _snap.accent,
+    _snap.code,
+    MarkedMessageHue.current.value.degrees,
+  );
 
   // Shell commands, in the terminal's colors: the program run, quoted
   // strings, options. As the terminal resolves them ([terminalColorTheme]):

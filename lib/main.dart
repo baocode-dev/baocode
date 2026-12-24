@@ -25,6 +25,7 @@ import 'chat/composer/session_model_picker.dart'
     show ModelPickerRailOrderSetting;
 import 'chat/chat_message_marks.dart';
 import 'chat/chat_width.dart';
+import 'chat/marked_message_hue.dart';
 import 'chat/chat_word_wrap.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
@@ -766,6 +767,12 @@ void followSettingsFiles(SettingsFiles files) {
   ChatMessageMarks.follow(
     files.settings,
     () => files.settings[ChatMessageMarks.settingKey],
+  );
+  // Settings → Appearance: how far a marked message's colour turns from the
+  // theme's accent hue.
+  MarkedMessageHue.follow(
+    files.settings,
+    () => files.settings[MarkedMessageHue.settingKey],
   );
   // Settings → Appearance: what an agent and a subagent show running.
   PixelLoaderRole.follow(files.settings, (key) => files.settings[key]);

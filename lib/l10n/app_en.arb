@@ -5954,6 +5954,20 @@
   },
   "minimapSideLeft": "Left",
   "minimapSideRight": "Right",
+  "appearanceSettingsMarkedMessageHue": "Marked Message Colour",
+  "appearanceSettingsMarkedMessageHueDescription": "The colour of messages marked for review on the minimap, turned from the theme's accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).",
+  "appearanceSettingsMarkedMessageHueLabel": "Marked message colour: {hue}",
+  "@appearanceSettingsMarkedMessageHueLabel": {
+    "placeholders": {
+      "hue": {
+        "type": "String"
+      }
+    }
+  },
+  "markedMessageHueSplit": "Split complementary (150°)",
+  "markedMessageHueComplementary": "Complementary (180°)",
+  "markedMessageHueTriadic": "Triadic (120°)",
+  "markedMessageHueTetradic": "Tetradic (90°)",
   "appearanceSettingsCodeFont": "Code Font",
   "appearanceSettingsCodeFontDescription": "The font code is drawn in: in the editor, the terminal, the chat and the previews. Family names in order, separated by commas, or a preset.",
   "appearanceSettingsCodeFontDefault": "Default",
