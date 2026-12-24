@@ -80,8 +80,9 @@ class ModelProxy {
     WebSearch? webSearch,
     NativeSearchSupport? searchSupport,
     this.connectionTimeout = const Duration(seconds: 30),
-    this.requestTimeout = const Duration(seconds: 120),
-    this.streamIdleTimeout = const Duration(seconds: 120),
+    this.requestTimeout = const Duration(seconds: 300),
+    this.firstTokenTimeout,
+    this.streamIdleTimeout = const Duration(seconds: 180),
     this.errorBodyTimeout = const Duration(seconds: 15),
     @visibleForTesting String? token,
   }) : token = token ?? _newToken(),
@@ -101,8 +102,13 @@ class ModelProxy {
   /// Max wait for upstream connection + response headers (TTFB).
   final Duration requestTimeout;
 
-  /// Max quiet interval between upstream stream chunks (also bounds non-stream
-  /// response reads).
+  /// Max wait between receiving 200 SSE headers and the first meaningful
+  /// content/reasoning/tool event (covers long-context prefill and hidden
+  /// reasoning). Defaults to [streamIdleTimeout] when omitted.
+  final Duration? firstTokenTimeout;
+
+  /// Max quiet interval between meaningful upstream stream events (also bounds
+  /// non-stream response reads).
   final Duration streamIdleTimeout;
 
   /// Max wait for reading upstream error bodies (>= 400) or client request body.
@@ -309,6 +315,119 @@ class ModelProxy {
     cancelError: () => const _ClientGone(),
     label: upstreamName,
   );
+
+  /// Watches decoded upstream SSE lines with a progress-based idle timeout
+  /// that ignores keep-alive comments, pings, and empty deltas.
+  Stream<String> _watchUpstreamLines(
+    Stream<List<int>> answer, {
+    required String upstreamName,
+    required bool Function(String line) isProgress,
+    Duration? idleTimeout,
+    Duration? initialTimeout,
+    Duration? totalTimeout,
+  }) => watchProgressStream<String>(
+    answer
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter()),
+    idleTimeout: idleTimeout ?? streamIdleTimeout,
+    initialTimeout: initialTimeout ?? firstTokenTimeout ?? streamIdleTimeout,
+    isProgress: isProgress,
+    totalTimeout: totalTimeout,
+    cancel: _slot?.gone,
+    cancelError: () => const _ClientGone(),
+    label: upstreamName,
+  );
+
+  /// Whether an OpenAI Responses SSE line carries meaningful model progress
+  /// (ignoring SSE comments, pings, `response.created`/`in_progress`/`queued`,
+  /// and empty keep-alive text deltas).
+  static bool _isResponsesProgressLine(String line) {
+    if (!line.startsWith('data:')) return false;
+    final data = line.substring(5).trim();
+    if (data.isEmpty) return false;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(data);
+    } on FormatException {
+      return false;
+    }
+    if (decoded is! Map) return false;
+    final type = decoded['type'];
+    if (type is! String || type.isEmpty) return false;
+    if (type == 'ping' ||
+        type == 'keepalive' ||
+        type == 'keep_alive' ||
+        type == 'response.created' ||
+        type == 'response.in_progress' ||
+        type == 'response.queued') {
+      return false;
+    }
+    if (type == 'response.output_text.delta') {
+      final delta = decoded['delta'];
+      return delta is String && delta.isNotEmpty;
+    }
+    if (type == 'response.reasoning_summary_text.delta') {
+      final delta = decoded['delta'];
+      return delta is String && delta.isNotEmpty;
+    }
+    return true;
+  }
+
+  /// Whether an OpenAI Chat Completions SSE line carries meaningful progress
+  /// (ignoring SSE comments, pings, and empty delta keep-alives).
+  static bool _isOpenAIChatProgressLine(String line) {
+    if (!line.startsWith('data:')) return false;
+    final data = line.substring(5).trim();
+    if (data.isEmpty) return false;
+    if (data == '[DONE]') return true;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(data);
+    } on FormatException {
+      return false;
+    }
+    if (decoded is! Map) return false;
+    if (decoded['error'] != null) return true;
+    if (decoded['usage'] != null) return true;
+    final choices = decoded['choices'];
+    if (choices is! List || choices.isEmpty) return false;
+    final first = choices.first;
+    if (first is! Map) return false;
+    final finish = first['finish_reason'];
+    if (finish is String && finish.isNotEmpty) return true;
+    final delta = first['delta'];
+    if (delta is! Map) return false;
+    for (final key in const [
+      'content',
+      'reasoning_content',
+      'reasoning',
+      'reasoning_details',
+      'tool_calls',
+      'function_call',
+    ]) {
+      final value = delta[key];
+      if (value is String && value.isNotEmpty) return true;
+      if (value is List && value.isNotEmpty) return true;
+      if (value is Map && value.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  /// Whether a Gemini / Antigravity SSE line carries meaningful payload data.
+  static bool _isGeminiProgressLine(String line) {
+    if (!line.startsWith('data:')) return false;
+    final data = line.substring(5).trim();
+    if (data.isEmpty) return false;
+    if (data == '[DONE]') return true;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(data);
+    } on FormatException {
+      return false;
+    }
+    if (decoded is Map && decoded['type'] == 'ping') return false;
+    return decoded is Map || decoded is List;
+  }
 
   /// Reads an upstream error response body (>= 400) within [errorBodyTimeout],
   /// aborting if the client disconnects. On read timeout, returns empty string
@@ -691,9 +810,13 @@ class ModelProxy {
         );
       }
       _onError?.call(provider.id, null);
-      lines = _watchUpstream(answer, upstreamName: provider.name)
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .transform(const LineSplitter());
+      lines = _watchUpstreamLines(
+        answer,
+        upstreamName: provider.name,
+        isProgress: provider.protocol == ProviderProtocol.openaiChat
+            ? _isOpenAIChatProgressLine
+            : _isResponsesProgressLine,
+      );
     }
     // The upstream's own lines, as they came, while debugging.
     final trace = meter?.trace;
@@ -729,6 +852,13 @@ class ModelProxy {
       }
       if (!done && !translator.messageStarted) {
         throw HttpException('${provider.name} ended without a reply');
+      }
+      if (!done &&
+          translator.finishReason.isEmpty &&
+          !translator.messageStopSent) {
+        throw HttpException(
+          '${provider.name} stream ended before finish_reason or [DONE]',
+        );
       }
       if (!done) {
         for (final frame in translator.convert('data: [DONE]')) {
@@ -773,6 +903,11 @@ class ModelProxy {
         held.write(events);
         meter?.events(events);
       }
+      if (!translator.completed && !translator.errored) {
+        throw HttpException(
+          '${provider.name} stream ended before response.completed',
+        );
+      }
       if (!_searched(provider, probe, '$held')) {
         return _searchHere(body, probe.search, response);
       }
@@ -788,6 +923,11 @@ class ModelProxy {
       response.write(events);
       meter?.events(events);
       await response.flush();
+    }
+    if (!translator.completed && !translator.errored) {
+      throw HttpException(
+        '${provider.name} stream ended before response.completed',
+      );
     }
     return response.close();
   }
@@ -1028,6 +1168,30 @@ class ModelProxy {
       ?..headersSent = true
       ..eventsStarted = isSse;
     response.bufferOutput = false;
+    if (isSse) {
+      final tracker = _AnthropicSseTracker();
+      final watched = watchProgressStream<List<int>>(
+        answer,
+        idleTimeout: streamIdleTimeout,
+        initialTimeout: firstTokenTimeout ?? streamIdleTimeout,
+        isProgress: tracker.feed,
+        cancel: _slot?.gone,
+        cancelError: () => const _ClientGone(),
+        label: provider.name,
+      );
+      await for (final chunk in watched) {
+        response.add(chunk);
+        meter?.bytes(chunk);
+        await response.flush();
+      }
+      tracker.flush();
+      if (!tracker.sawMessageStop && !tracker.sawError) {
+        throw HttpException(
+          '${provider.name} stream ended before message_stop',
+        );
+      }
+      return response.close();
+    }
     await for (final chunk in _watchUpstream(
       answer,
       upstreamName: provider.name,
@@ -1199,9 +1363,11 @@ class ModelProxy {
         }
         // A limit reached may come as the stream's first event.
         final iterator = StreamIterator(
-          _watchUpstream(upstream, upstreamName: provider.name)
-              .transform(const Utf8Decoder(allowMalformed: true))
-              .transform(const LineSplitter()),
+          _watchUpstreamLines(
+            upstream,
+            upstreamName: provider.name,
+            isProgress: _isResponsesProgressLine,
+          ),
         );
         final head = <String>[];
         DateTime? limited;
@@ -1438,9 +1604,11 @@ class ModelProxy {
           ?..answered()
           ..account = account.displayName;
         final trace = meter?.trace;
-        final lines = _watchUpstream(upstream, upstreamName: provider.name)
-            .transform(const Utf8Decoder(allowMalformed: true))
-            .transform(const LineSplitter());
+        final lines = _watchUpstreamLines(
+          upstream,
+          upstreamName: provider.name,
+          isProgress: _isGeminiProgressLine,
+        );
         final translator = AntigravityResponseTranslator(
           model: '${body['model'] ?? modelId}',
           store: _signatures,
@@ -1622,9 +1790,11 @@ class ModelProxy {
       return response.close();
     }
 
-    final lines = _watchUpstream(answer, upstreamName: provider.name)
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter());
+    final lines = _watchUpstreamLines(
+      answer,
+      upstreamName: provider.name,
+      isProgress: _isGeminiProgressLine,
+    );
     var sawData = false;
     final rawFallback = StringBuffer();
     const fallbackCap = 4 << 20;
@@ -1913,6 +2083,92 @@ class ModelProxy {
       await response.close().catchError((_) {});
     }
   }
+}
+
+/// Tracks Anthropic SSE passthrough chunks to distinguish real protocol
+/// progress from keep-alive comments / `ping` frames and detect streams that
+/// close cleanly without `message_stop` or `error`.
+class _AnthropicSseTracker {
+  final _utf8 = const Utf8Decoder(allowMalformed: true);
+  final StringBuffer _pending = StringBuffer();
+  late final ByteConversionSink _sink = _utf8.startChunkedConversion(
+    _LineSink(_pending.write),
+  );
+
+  bool sawMessageStop = false;
+  bool sawError = false;
+
+  bool feed(List<int> chunk) {
+    if (chunk.isEmpty) return false;
+    _sink.add(chunk);
+    return _drain(finalFlush: false);
+  }
+
+  void flush() {
+    _sink.close();
+    _drain(finalFlush: true);
+  }
+
+  bool _drain({required bool finalFlush}) {
+    final buffered = _pending.toString();
+    if (buffered.isEmpty) return false;
+    final String toScan;
+    if (finalFlush) {
+      toScan = buffered;
+      _pending.clear();
+    } else {
+      final cut = buffered.lastIndexOf('\n');
+      if (cut < 0) return false;
+      toScan = buffered.substring(0, cut);
+      _pending
+        ..clear()
+        ..write(buffered.substring(cut + 1));
+    }
+    var progress = false;
+    for (final line in const LineSplitter().convert(toScan)) {
+      if (!line.startsWith('data:')) continue;
+      final data = line.substring(5).trim();
+      if (data.isEmpty) continue;
+      Object? decoded;
+      try {
+        decoded = jsonDecode(data);
+      } on FormatException {
+        continue;
+      }
+      if (decoded is! Map) continue;
+      final type = decoded['type'];
+      if (type == 'message_stop') {
+        sawMessageStop = true;
+        progress = true;
+      } else if (type == 'error') {
+        sawError = true;
+        progress = true;
+      } else if (type == 'ping' || type == 'message_start') {
+        // Keep-alive or pre-content envelope: wait for actual content/stop.
+      } else if (type == 'content_block_delta') {
+        final delta = decoded['delta'];
+        if (delta is Map) {
+          final text = delta['text'] ?? delta['thinking'] ?? delta['partial_json'] ?? delta['signature'];
+          if (text is String && text.isNotEmpty) progress = true;
+        }
+      } else if (type is String && type.isNotEmpty) {
+        progress = true;
+      }
+    }
+    return progress;
+  }
+}
+
+class _LineSink implements Sink<String> {
+  _LineSink(this._write);
+
+  final void Function(String text) _write;
+
+  @override
+  void add(String data) => _write(data);
+
+  @override
+  void close() {}
 }
 
 /// A web search tool's request whose model is not known to run the tool

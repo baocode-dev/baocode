@@ -3054,6 +3054,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get activityPlanning => 'Planning next move';
 
   @override
+  String get activityRetrying => 'Retrying request';
+
+  @override
+  String get activityRunningTool => 'Running tool';
+
+  @override
+  String get activityWaitingSubagent => 'Waiting for subagent';
+
+  @override
+  String get activityStalled => 'Waiting for response (no progress)';
+
+  @override
   String get activityMusings =>
       'Pondering\nNoodling\nPercolating\nCogitating\nSimmering\nMarinating\nTinkering\nGrokking\nMulling it over\nConnecting the dots\nChasing a hunch\nBrewing a plan\nHatching a plan\nWeighing the options\nUntangling threads\nHerding tokens\nSummoning context\nAsking the rubber duck\nReading the tea leaves\nSketching on a napkin\nDoodling in the margins\nSquinting at the diff\nCounting parentheses\nBefriending the compiler\nNegotiating with types\nWrangling edge cases\nTracing the stack\nFlipping through the docs\nSpelunking the codebase\nLining up the ducks\nShaking the magic 8-ball\nWarming up the neurons\nFolding thoughts\nBinding the monad\nAsking the oracle\nStirring the pot\nPolishing the plan';
 

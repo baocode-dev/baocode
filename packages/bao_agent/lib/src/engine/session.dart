@@ -506,8 +506,11 @@ class AgentSession {
       headers: headers,
       environment: env,
       maxRetries: asInt(env['CLAUDE_CODE_MAX_RETRIES']) ?? 10,
+      headerTimeout: Duration(
+        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 360000,
+      ),
       idleTimeout: Duration(
-        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 120000,
+        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 180000,
       ),
       userAgent: 'baocode-agent/1.0 (dart)',
       // As the CLI gives it (JSON with a `session_id`): what our model

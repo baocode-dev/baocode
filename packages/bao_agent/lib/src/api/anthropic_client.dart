@@ -20,7 +20,7 @@ class ApiConfig {
     this.maxTimeoutRetries = 3,
     this.connectTimeout = const Duration(seconds: 30),
     this.headerTimeout,
-    this.idleTimeout = const Duration(seconds: 120),
+    this.idleTimeout = const Duration(seconds: 180),
     this.userAgent = 'baocode-agent',
     this.userId,
     this.deviceId,
@@ -340,6 +340,7 @@ class AnthropicClient implements ModelClient {
             .transform(const Utf8Decoder(allowMalformed: true))
             .transform(const SseDecoder()),
         idleTimeout: config.idleTimeout,
+        initialTimeout: config.effectiveHeaderTimeout,
         onTimeout: () => client.close(force: true),
       );
       try {
@@ -387,16 +388,25 @@ class AnthropicClient implements ModelClient {
   }
 
   /// Filters out non-JSON and `ping` keep-alive events BEFORE applying
-  /// [idleTimeout] so an upstream/proxy sending only `ping` frames cannot
-  /// keep a stalled response alive forever.
+  /// [idleTimeout] so an upstream/proxy sending only `ping` or empty delta
+  /// frames cannot keep a stalled response alive forever.
+  ///
+  /// Uses [initialTimeout] (when provided) before the first meaningful content
+  /// or terminal event arrives, then switches to [idleTimeout].
   static Stream<Map<String, Object?>> _watchProgressEvents(
     Stream<SseEvent> source, {
     required Duration idleTimeout,
+    Duration? initialTimeout,
     required void Function() onTimeout,
   }) {
     StreamSubscription<SseEvent>? subscription;
     Timer? timer;
+    var sawProgress = false;
+    final progressWatch = Stopwatch()..start();
     late final StreamController<Map<String, Object?>> controller;
+
+    Duration currentLimit() =>
+        sawProgress ? idleTimeout : (initialTimeout ?? idleTimeout);
 
     void stopTimer() {
       timer?.cancel();
@@ -405,7 +415,11 @@ class AnthropicClient implements ModelClient {
 
     void arm() {
       timer?.cancel();
-      timer = Timer(idleTimeout, () {
+      final remaining = currentLimit() - progressWatch.elapsed;
+      final delay = remaining > Duration.zero
+          ? remaining
+          : const Duration(milliseconds: 1);
+      timer = Timer(delay, () {
         final sub = subscription;
         subscription = null;
         if (sub != null) unawaited(sub.cancel().catchError((_) {}));
@@ -424,8 +438,26 @@ class AnthropicClient implements ModelClient {
       });
     }
 
+    bool isMeaningfulProgress(Object? type, Map<String, Object?> json) {
+      if (type == 'message_start') return false;
+      if (type == 'content_block_delta') {
+        final delta = json['delta'];
+        if (delta is Map) {
+          final text =
+              delta['text'] ??
+              delta['thinking'] ??
+              delta['partial_json'] ??
+              delta['signature'];
+          return text is String && text.isNotEmpty;
+        }
+        return false;
+      }
+      return true;
+    }
+
     controller = StreamController<Map<String, Object?>>(
       onListen: () {
+        progressWatch.reset();
         arm();
         subscription = source.listen(
           (event) {
@@ -433,7 +465,11 @@ class AnthropicClient implements ModelClient {
             if (json == null) return;
             final type = json['type'] ?? event.event;
             if (type == 'ping') return;
-            arm();
+            if (isMeaningfulProgress(type, json)) {
+              sawProgress = true;
+              progressWatch.reset();
+              arm();
+            }
             final normalized = json.containsKey('type') || type == null
                 ? json
                 : {...json, 'type': type};

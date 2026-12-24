@@ -148,7 +148,7 @@ class ProcessTransport implements ClaudeCodeTransport {
         workingDirectory: launch.cwd,
         environment: {
           if ((cli.environment['API_TIMEOUT_MS'] ?? '').isEmpty)
-            'API_TIMEOUT_MS': '180000',
+            'API_TIMEOUT_MS': '360000',
           ...cli.environment,
           ...proxy,
           ...certificates,

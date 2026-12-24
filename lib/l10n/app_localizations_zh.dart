@@ -2968,6 +2968,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get activityPlanning => '正在规划下一步';
 
   @override
+  String get activityRetrying => '正在重试请求';
+
+  @override
+  String get activityRunningTool => '正在执行工具';
+
+  @override
+  String get activityWaitingSubagent => '正在等待子智能体';
+
+  @override
+  String get activityStalled => '长时间无进展，可能已卡住';
+
+  @override
   String get activityMusings =>
       '冥思苦想\n琢磨一下\n慢慢酝酿\n深思熟虑\n文火慢炖\n修修补补\n融会贯通\n反复掂量\n连点成线\n追一个直觉\n酝酿计划\n孵化方案\n权衡利弊\n理清头绪\n赶着一群 token\n召唤上下文\n请教小黄鸭\n在餐巾纸上打草稿\n眯眼看 diff\n数括号\n和编译器交朋友\n与类型系统谈判\n驯服边界情况\n追踪调用栈\n翻阅文档\n探索代码库\n摇一摇魔法 8 号球\n绑定 Monad\n求问神谕\n打磨计划\n打个腹稿\n掐指一算\n抽丝剥茧\n顺藤摸瓜\n在脑子里跑一遍\n把思路捋直\n拆解问题';
 

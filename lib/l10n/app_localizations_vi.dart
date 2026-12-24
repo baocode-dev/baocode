@@ -3090,6 +3090,18 @@ class AppLocalizationsVi extends AppLocalizations {
   String get activityPlanning => 'Lên kế hoạch cho bước đi tiếp theo';
 
   @override
+  String get activityRetrying => 'Đang thử lại yêu cầu';
+
+  @override
+  String get activityRunningTool => 'Đang chạy công cụ';
+
+  @override
+  String get activityWaitingSubagent => 'Đang chờ tác nhân phụ';
+
+  @override
+  String get activityStalled => 'Đang chờ phản hồi (không có tiến triển)';
+
+  @override
   String get activityMusings =>
       'suy ngẫm\nmì ống\nthấm qua\nSuy nghĩ\nĐun sôi\nướp\nmày mò\nGrokking\nSuy nghĩ kỹ lại\nKết nối các dấu chấm\nTheo đuổi linh cảm\nLập một kế hoạch\nẤp ủ một kế hoạch\nCân nhắc các lựa chọn\nGỡ rối chủ đề\nMã thông báo chăn gia súc\nBối cảnh triệu tập\nHỏi con vịt cao su\nĐọc lá trà\nPhác thảo trên khăn ăn\nViết nguệch ngoạc ở lề\nNheo mắt trước sự khác biệt\nĐếm dấu ngoặc đơn\nKết bạn với trình biên dịch\nĐàm phán với các loại\nTrường hợp cạnh tranh\nTruy tìm ngăn xếp\nLật qua các tài liệu\nĐánh vần cơ sở mã\nXếp hàng vịt\nLắc 8 quả bóng thần kỳ\nLàm nóng các tế bào thần kinh\ngấp suy nghĩ\nRàng buộc đơn nguyên\nHỏi nhà tiên tri\nKhuấy nồi\nĐánh bóng kế hoạch';
 

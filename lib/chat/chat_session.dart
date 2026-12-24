@@ -1180,6 +1180,30 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         output: output,
         startedAt: _transcript.turnStartedAt,
       ),
+      KernelActivityKind.retrying => LiveStatusItem(
+        'Retrying request',
+        visible: _statusVisible,
+        output: output,
+        startedAt: _transcript.turnStartedAt,
+      ),
+      KernelActivityKind.runningTool => LiveStatusItem(
+        'Running tool',
+        visible: _statusVisible,
+        output: output,
+        startedAt: _transcript.turnStartedAt,
+      ),
+      KernelActivityKind.waitingSubagent => LiveStatusItem(
+        'Waiting for subagent',
+        visible: _statusVisible,
+        output: output,
+        startedAt: _transcript.turnStartedAt,
+      ),
+      KernelActivityKind.stalled => LiveStatusItem(
+        'Waiting for response (no progress)',
+        visible: _statusVisible,
+        output: output,
+        startedAt: _transcript.turnStartedAt,
+      ),
       _ => LiveStatusItem(
         'Planning next move',
         whimsical: true,
@@ -1193,9 +1217,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Not while the agent waits on the user; nor after a thought under way,
   /// which says so itself; nor after its text, unless all has been quiet
-  /// for [quietAfterText].
+  /// for [quietAfterText]. Always shown while retrying or stalled so a silent
+  /// hang behind a streaming block never stays invisible.
   bool get _statusVisible {
     if (pendingInteraction != null) return false;
+    final kind = _transcript.activity?.kind;
+    if (kind == KernelActivityKind.stalled ||
+        kind == KernelActivityKind.retrying) {
+      return true;
+    }
     return switch (_last) {
       ThinkingItem() => !_transcript.isStreamingAt(_transcript.length - 1),
       AssistantTextItem() => _quiet,

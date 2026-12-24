@@ -5320,6 +5320,30 @@ abstract class AppLocalizations {
   /// **'Planning next move'**
   String get activityPlanning;
 
+  /// No description provided for @activityRetrying.
+  ///
+  /// In en, this message translates to:
+  /// **'Retrying request'**
+  String get activityRetrying;
+
+  /// No description provided for @activityRunningTool.
+  ///
+  /// In en, this message translates to:
+  /// **'Running tool'**
+  String get activityRunningTool;
+
+  /// No description provided for @activityWaitingSubagent.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for subagent'**
+  String get activityWaitingSubagent;
+
+  /// No description provided for @activityStalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for response (no progress)'**
+  String get activityStalled;
+
   /// What the agent 'does' while the model has yet to answer: whimsical phrases, one per line, shown one at a time with dots after them. Any number of lines.
   ///
   /// In en, this message translates to:

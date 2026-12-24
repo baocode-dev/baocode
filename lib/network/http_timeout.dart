@@ -204,6 +204,135 @@ Stream<List<int>> watchHttpResponseStream(
   return controller.stream;
 }
 
+/// Wraps [source] with a progress-based idle timeout that ONLY resets its
+/// timer when [isProgress] returns true for an item (so SSE comments, `ping`
+/// keep-alives, and empty deltas cannot keep a stalled stream alive forever).
+///
+/// Before the first meaningful progress item arrives, [initialTimeout] (or
+/// [idleTimeout] when omitted) bounds the wait (e.g. long-context prefill or
+/// hidden reasoning before TTFT); afterwards, [idleTimeout] bounds gaps
+/// between meaningful progress events.
+Stream<T> watchProgressStream<T>(
+  Stream<T> source, {
+  required Duration idleTimeout,
+  Duration? initialTimeout,
+  required bool Function(T item) isProgress,
+  Duration? totalTimeout,
+  Future<void>? cancel,
+  Object Function()? cancelError,
+  String? label,
+}) {
+  StreamSubscription<T>? subscription;
+  Timer? idleTimer;
+  Timer? totalTimer;
+  var sawProgress = false;
+  final progressWatch = Stopwatch()..start();
+  late final StreamController<T> controller;
+
+  Duration currentIdleLimit() =>
+      sawProgress ? idleTimeout : (initialTimeout ?? idleTimeout);
+
+  void stopTimers() {
+    idleTimer?.cancel();
+    idleTimer = null;
+    totalTimer?.cancel();
+    totalTimer = null;
+  }
+
+  void abortWith(Object error) {
+    stopTimers();
+    final sub = subscription;
+    subscription = null;
+    if (sub != null) unawaited(sub.cancel().catchError((_) {}));
+    if (!controller.isClosed) {
+      controller
+        ..addError(error)
+        ..close();
+    }
+  }
+
+  void armIdle() {
+    idleTimer?.cancel();
+    final limit = currentIdleLimit();
+    final remaining = limit - progressWatch.elapsed;
+    final delay = remaining > Duration.zero
+        ? remaining
+        : const Duration(milliseconds: 1);
+    idleTimer = Timer(delay, () {
+      abortWith(
+        TimeoutException(
+          label == null
+              ? 'Stream stalled: no progress received within ${limit.inSeconds}s'
+              : '$label stalled: no progress received within ${limit.inSeconds}s',
+          limit,
+        ),
+      );
+    });
+  }
+
+  controller = StreamController<T>(
+    onListen: () {
+      progressWatch.reset();
+      armIdle();
+      if (totalTimeout != null) {
+        totalTimer = Timer(totalTimeout, () {
+          abortWith(
+            TimeoutException(
+              label == null
+                  ? 'Stream exceeded total timeout of ${totalTimeout.inSeconds}s'
+                  : '$label exceeded total timeout of ${totalTimeout.inSeconds}s',
+              totalTimeout,
+            ),
+          );
+        });
+      }
+      if (cancel != null) {
+        unawaited(
+          cancel.then((_) {
+            abortWith(
+              cancelError?.call() ?? const HttpException('Stream cancelled'),
+            );
+          }),
+        );
+      }
+      subscription = source.listen(
+        (item) {
+          if (isProgress(item)) {
+            sawProgress = true;
+            progressWatch.reset();
+            armIdle();
+          }
+          if (!controller.isClosed) controller.add(item);
+        },
+        onError: (Object error, StackTrace stack) {
+          stopTimers();
+          if (!controller.isClosed) controller.addError(error, stack);
+        },
+        onDone: () {
+          stopTimers();
+          if (!controller.isClosed) controller.close();
+        },
+        cancelOnError: true,
+      );
+    },
+    onPause: () {
+      idleTimer?.cancel();
+      subscription?.pause();
+    },
+    onResume: () {
+      if (subscription != null && !controller.isClosed) armIdle();
+      subscription?.resume();
+    },
+    onCancel: () {
+      stopTimers();
+      final sub = subscription;
+      subscription = null;
+      return sub?.cancel();
+    },
+  );
+  return controller.stream;
+}
+
 /// Decodes [response] as UTF-8 text bounded by [timeout] (and optional
 /// [cancel]). Throws [TimeoutException] if the body stalls or exceeds
 /// [timeout], cancelling the underlying response stream immediately.

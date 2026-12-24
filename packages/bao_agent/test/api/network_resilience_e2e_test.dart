@@ -279,6 +279,185 @@ void main() {
         expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
       },
     );
+
+    test(
+      'empty text_delta keep-alive frames cannot defeat AnthropicClient idleTimeout',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final timers = <Timer>[];
+        final open = <HttpResponse>[];
+        var attempts = 0;
+        server.listen((request) async {
+          await request.drain<void>();
+          attempts++;
+          final res = request.response
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          if (attempts == 1) {
+            open.add(res);
+            res.write(
+              'event: message_start\n'
+              'data: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}\n\n'
+              'event: content_block_start\n'
+              'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+            );
+            await res.flush();
+            timers.add(
+              Timer.periodic(const Duration(milliseconds: 40), (timer) {
+                try {
+                  res.write(
+                    'event: content_block_delta\n'
+                    'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}\n\n',
+                  );
+                  unawaited(res.flush().catchError((_) {}));
+                } on Object {
+                  timer.cancel();
+                }
+              }),
+            );
+            return;
+          }
+          for (final line in okSse('survived empty delta')) {
+            res.write('$line\n');
+          }
+          await res.close();
+        });
+        addTearDown(() async {
+          for (final t in timers) {
+            t.cancel();
+          }
+          for (final r in open) {
+            try {
+              await r.close();
+            } on Object {
+              // Already closed or bound by in-flight flush.
+            }
+          }
+          await server.close(force: true);
+        });
+
+        final client = AnthropicClient(
+          ApiConfig(
+            baseUrl: 'http://127.0.0.1:${server.port}',
+            apiKey: 'sk-test',
+            maxRetries: 2,
+            maxTimeoutRetries: 2,
+            idleTimeout: const Duration(milliseconds: 220),
+          ),
+        );
+        final events = await client.stream(sampleRequest).toList();
+        expect(attempts, 2);
+        expect(events.last['type'], 'message_stop');
+      },
+    );
+
+    test(
+      'AgentEngine stream_restart and final failure tombstone aborted tool_use without writing orphan JSONL branches',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('bao-tombstone-e2e-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        var attempt = 0;
+        server.listen((request) async {
+          final raw = await utf8.decodeStream(request);
+          final body = jsonDecode(raw) as Map<String, Object?>;
+          final res = request.response
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          if (body['tools'] == null) {
+            for (final line in okSse('Title')) {
+              res.write('$line\n');
+            }
+            await res.close();
+            return;
+          }
+          attempt++;
+          if (attempt == 1) {
+            // Emit ListAgents tool_use block stop, then drop stream before message_stop.
+            res.write(
+              'event: message_start\n'
+              'data: {"type":"message_start","message":{"id":"msg_drop_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}\n\n'
+              'event: content_block_start\n'
+              'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_drop_1","name":"ListAgents","input":{}}}\n\n'
+              'event: content_block_stop\n'
+              'data: {"type":"content_block_stop","index":0}\n\n',
+            );
+            await res.flush();
+            await res.close();
+            return;
+          }
+          if (attempt == 2) {
+            // Retry succeeds with a fresh ListAgents call + message_stop.
+            res.write(
+              'event: message_start\n'
+              'data: {"type":"message_start","message":{"id":"msg_ok_2","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}\n\n'
+              'event: content_block_start\n'
+              'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_ok_2","name":"ListAgents","input":{}}}\n\n'
+              'event: content_block_stop\n'
+              'data: {"type":"content_block_stop","index":0}\n\n'
+              'event: message_delta\n'
+              'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}\n\n'
+              'event: message_stop\n'
+              'data: {"type":"message_stop"}\n\n',
+            );
+            await res.close();
+            return;
+          }
+          for (final line in okSse('Clean recovery')) {
+            res.write('$line\n');
+          }
+          await res.close();
+        });
+        addTearDown(() => server.close(force: true));
+
+        final emitted = <Map<String, Object?>>[];
+        final idle = Completer<void>();
+        final engine = AgentEngine(
+          EngineOptions(
+            cwd: dir.path,
+            configDir: dir.path,
+            persist: true,
+            environment: {
+              'ANTHROPIC_BASE_URL': 'http://127.0.0.1:${server.port}',
+              'ANTHROPIC_API_KEY': 'sk-test',
+              'API_TIMEOUT_MS': '5000',
+            },
+          ),
+          send: (msg) {
+            emitted.add(msg);
+            if (msg['type'] == 'system' &&
+                msg['subtype'] == 'session_state_changed' &&
+                msg['state'] == 'idle' &&
+                !idle.isCompleted) {
+              idle.complete();
+            }
+          },
+        );
+        addTearDown(engine.close);
+
+        engine.receive({
+          'type': 'user',
+          'uuid': 'u-1',
+          'message': {'role': 'user', 'content': 'list agents'},
+        });
+        await idle.future.timeout(const Duration(seconds: 10));
+
+        expect(attempt, 3);
+        // Tombstone MUST be emitted for aborted tool_use before retry.
+        final tombstones = emitted.where((m) => m['type'] == 'tombstone').toList();
+        expect(tombstones, hasLength(1));
+        expect(jsonEncode(tombstones.single), contains('toolu_drop_1'));
+        // Persisted JSONL MUST contain ONLY toolu_ok_2 and its tool_result, never toolu_drop_1.
+        final sessionFile = File(engine.session.store.file!);
+        final text = sessionFile.readAsStringSync();
+        expect(text, isNot(contains('toolu_drop_1')));
+        expect(text, contains('toolu_ok_2'));
+        expect(text, contains('tool_result'));
+      },
+    );
   });
 
   group('WebFetchTool network stall and cancel E2E', () {
@@ -427,7 +606,11 @@ void main() {
         });
         addTearDown(() async {
           for (final r in open) {
-            await r.close().catchError((_) {});
+            try {
+              await r.close();
+            } on Object {
+              // Already closed or bound by in-flight flush.
+            }
           }
           await server.close(force: true);
         });

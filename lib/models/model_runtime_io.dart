@@ -69,6 +69,9 @@ final ModelProxy _proxy = () {
       ),
     ),
     usage: () => UsageLedger.current,
+    requestTimeout: const Duration(seconds: 360),
+    firstTokenTimeout: const Duration(seconds: 360),
+    streamIdleTimeout: const Duration(seconds: 180),
   );
   NetworkProxy.instance.routeChanges.addListener(() {
     proxy.resetConnections();

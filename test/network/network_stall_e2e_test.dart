@@ -1206,4 +1206,762 @@ void main() {
       },
     );
   });
+
+  group('ModelProxy premature EOF, keep-alive immunity & firstTokenTimeout E2E', () {
+    test(
+      'Responses and Anthropic passthrough emit SSE error (not silent 200 EOF) when stream ends before completion',
+      () async {
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        upstream.listen((request) async {
+          await request.drain<void>();
+          final res = request.response
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          if (request.uri.path.contains('responses')) {
+            // Reproduces exact bug report: ListAgents output_item.done followed
+            // by clean EOF with no response.completed.
+            res.write(
+              'data: {"type":"response.created","response":{"id":"resp_trunc","model":"gpt-6.3-astra"}}\n\n'
+              'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_1","name":"ListAgents","arguments":""}}\n\n'
+              'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}\n\n'
+              'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_1","name":"ListAgents","arguments":"{}"}}\n\n',
+            );
+          } else {
+            res.write(
+              'event: message_start\n'
+              'data: {"type":"message_start","message":{"id":"msg_trunc","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n'
+              'event: content_block_start\n'
+              'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"ListAgents","input":{}}}\n\n'
+              'event: content_block_stop\n'
+              'data: {"type":"content_block_stop","index":0}\n\n',
+            );
+          }
+          await res.flush();
+          await res.close();
+        });
+        addTearDown(() => upstream.close(force: true));
+
+        final base = 'http://127.0.0.1:${upstream.port}/v1';
+        final providers = {
+          'resp': ModelProvider(
+            id: 'resp',
+            name: 'ResponsesTrunc',
+            protocol: ProviderProtocol.openaiResponses,
+            baseUrl: base,
+            models: const [ProviderModel(id: 'gpt-6.3-astra')],
+          ),
+          'anth': ModelProvider(
+            id: 'anth',
+            name: 'AnthropicTrunc',
+            protocol: ProviderProtocol.anthropic,
+            baseUrl: base,
+            models: const [ProviderModel(id: 'claude-sonnet-4-5')],
+          ),
+        };
+        final proxy = ModelProxy(
+          provider: (id) => providers[id],
+          key: (_) async => 'sk-test',
+          findProxy: (_) => 'DIRECT',
+          token: 'tok',
+        );
+        addTearDown(proxy.close);
+
+        for (final entry in providers.entries) {
+          final endpoint = await proxy.endpoint(entry.key);
+          final res = await _postRaw(
+            Uri.parse('${endpoint.baseUrl}/v1/messages'),
+            {
+              'model': entry.value.models.first.id,
+              'stream': true,
+              'messages': [
+                {'role': 'user', 'content': 'check agents'},
+              ],
+            },
+            headers: {'authorization': 'Bearer tok'},
+          );
+          expect(res.status, 200);
+          expect(
+            res.body,
+            contains('event: error'),
+            reason: '${entry.key} must emit SSE error on truncated stream',
+          );
+          expect(
+            res.body,
+            isNot(contains('event: message_stop')),
+            reason: '${entry.key} must not emit message_stop on truncated stream',
+          );
+        }
+      },
+    );
+
+    test(
+      'SSE keep-alive comments, pings, and empty deltas cannot defeat ModelProxy progress timeout',
+      () async {
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final timers = <Timer>[];
+        final open = <HttpResponse>[];
+        upstream.listen((request) async {
+          await request.drain<void>();
+          final res = request.response
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          open.add(res);
+          if (request.uri.path.contains('responses')) {
+            res.write(
+              'data: {"type":"response.created","response":{"id":"resp_ka","model":"gpt-6.3-astra"}}\n\n'
+              'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_ka","name":"ListAgents","arguments":"{}"}}\n\n',
+            );
+            await res.flush();
+            timers.add(
+              Timer.periodic(const Duration(milliseconds: 40), (timer) {
+                try {
+                  res.write(
+                    ': keep-alive\n\n'
+                    'data: {"type":"response.output_text.delta","delta":""}\n\n',
+                  );
+                  unawaited(res.flush().catchError((_) {}));
+                } on Object {
+                  timer.cancel();
+                }
+              }),
+            );
+          } else {
+            res.write(
+              'event: message_start\n'
+              'data: {"type":"message_start","message":{"id":"msg_ka","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
+            );
+            await res.flush();
+            timers.add(
+              Timer.periodic(const Duration(milliseconds: 40), (timer) {
+                try {
+                  res.write('event: ping\ndata: {"type":"ping"}\n\n');
+                  unawaited(res.flush().catchError((_) {}));
+                } on Object {
+                  timer.cancel();
+                }
+              }),
+            );
+          }
+        });
+        addTearDown(() async {
+          for (final t in timers) {
+            t.cancel();
+          }
+          for (final r in open) {
+            try {
+              await r.close();
+            } on Object {
+              // Already closed or bound by in-flight flush.
+            }
+          }
+          await upstream.close(force: true);
+        });
+
+        final base = 'http://127.0.0.1:${upstream.port}/v1';
+        final providers = {
+          'resp': ModelProvider(
+            id: 'resp',
+            name: 'ResponsesKA',
+            protocol: ProviderProtocol.openaiResponses,
+            baseUrl: base,
+            models: const [ProviderModel(id: 'gpt-6.3-astra')],
+          ),
+          'anth': ModelProvider(
+            id: 'anth',
+            name: 'AnthropicKA',
+            protocol: ProviderProtocol.anthropic,
+            baseUrl: base,
+            models: const [ProviderModel(id: 'claude-sonnet-4-5')],
+          ),
+        };
+        final proxy = ModelProxy(
+          provider: (id) => providers[id],
+          key: (_) async => 'sk-test',
+          findProxy: (_) => 'DIRECT',
+          requestTimeout: const Duration(seconds: 2),
+          streamIdleTimeout: const Duration(milliseconds: 220),
+          token: 'tok',
+        );
+        addTearDown(proxy.close);
+
+        for (final entry in providers.entries) {
+          final endpoint = await proxy.endpoint(entry.key);
+          final watch = Stopwatch()..start();
+          final res = await _postRaw(
+            Uri.parse('${endpoint.baseUrl}/v1/messages'),
+            {
+              'model': entry.value.models.first.id,
+              'stream': true,
+              'messages': [
+                {'role': 'user', 'content': 'hi'},
+              ],
+            },
+            headers: {'authorization': 'Bearer tok'},
+          );
+          watch.stop();
+          expect(res.status, 200);
+          expect(res.body, contains('"timeout_error"'));
+          expect(res.body, isNot(contains('event: message_stop')));
+          expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+        }
+      },
+    );
+
+    test(
+      'firstTokenTimeout allows slow reasoning TTFT while streamIdleTimeout still catches post-content stalls',
+      () async {
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final open = <HttpResponse>[];
+        var call = 0;
+        upstream.listen((request) async {
+          await request.drain<void>();
+          call++;
+          final res = request.response
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          res.write(
+            'data: {"type":"response.created","response":{"id":"r_$call","model":"gpt-6.3-astra"}}\n\n',
+          );
+          await res.flush();
+          if (call == 1) {
+            // Slow TTFT (320ms > streamIdleTimeout 160ms, < firstTokenTimeout 700ms).
+            await Future<void>.delayed(const Duration(milliseconds: 320));
+            res.write(
+              'data: {"type":"response.output_text.delta","delta":"Slow reasoning reply","output_index":0}\n\n'
+              'data: {"type":"response.completed","response":{"id":"r_1","status":"completed","usage":{"input_tokens":10,"output_tokens":5}}}\n\n',
+            );
+            await res.close();
+          } else {
+            // Fast first token, then post-content stall (> streamIdleTimeout 160ms).
+            open.add(res);
+            res.write(
+              'data: {"type":"response.output_text.delta","delta":"Half","output_index":0}\n\n',
+            );
+            await res.flush();
+          }
+        });
+        addTearDown(() async {
+          for (final r in open) {
+            await r.close().catchError((_) {});
+          }
+          await upstream.close(force: true);
+        });
+
+        final provider = ModelProvider(
+          id: 'resp',
+          name: 'SlowReasoning',
+          protocol: ProviderProtocol.openaiResponses,
+          baseUrl: 'http://127.0.0.1:${upstream.port}/v1',
+          models: const [ProviderModel(id: 'gpt-6.3-astra')],
+        );
+        final proxy = ModelProxy(
+          provider: (id) => id == 'resp' ? provider : null,
+          key: (_) async => 'sk-test',
+          findProxy: (_) => 'DIRECT',
+          requestTimeout: const Duration(seconds: 2),
+          firstTokenTimeout: const Duration(milliseconds: 700),
+          streamIdleTimeout: const Duration(milliseconds: 160),
+          token: 'tok',
+        );
+        addTearDown(proxy.close);
+
+        final endpoint = await proxy.endpoint('resp');
+        final okRes = await _postRaw(
+          Uri.parse('${endpoint.baseUrl}/v1/messages'),
+          {
+            'model': 'gpt-6.3-astra',
+            'stream': true,
+            'messages': [
+              {'role': 'user', 'content': 'think slowly'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        expect(okRes.status, 200);
+        expect(okRes.body, contains('Slow reasoning reply'));
+        expect(okRes.body, contains('event: message_stop'));
+
+        final watch = Stopwatch()..start();
+        final stalledRes = await _postRaw(
+          Uri.parse('${endpoint.baseUrl}/v1/messages'),
+          {
+            'model': 'gpt-6.3-astra',
+            'stream': true,
+            'messages': [
+              {'role': 'user', 'content': 'stall mid-stream'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        watch.stop();
+        expect(stalledRes.status, 200);
+        expect(stalledRes.body, contains('"timeout_error"'));
+        expect(watch.elapsed, lessThan(const Duration(milliseconds: 600)));
+      },
+    );
+
+    test(
+      'full-stack Responses truncation after ListAgents tool_use retries cleanly with zero duplicate JSONL branches or orphan UI cards',
+      () async {
+        final root = Directory.systemTemp
+            .createTempSync('baocode-listagents-e2e-')
+            .resolveSymbolicLinksSync();
+        final cwd = p.join(root, 'project');
+        final config = p.join(root, 'config');
+        Directory(cwd).createSync();
+        Directory(config).createSync();
+        addTearDown(() => Directory(root).deleteSync(recursive: true));
+
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        var mainCalls = 0;
+        upstream.listen((request) async {
+          final raw = await utf8.decodeStream(request);
+          final decoded = jsonDecode(raw) as Map<String, Object?>;
+          final res = request.response
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          if (decoded['tools'] == null) {
+            res.write(
+              'data: {"type":"response.created","response":{"id":"r_title","model":"gpt-6.3-astra"}}\n\n'
+              'data: {"type":"response.output_text.delta","delta":"Agents","output_index":0}\n\n'
+              'data: {"type":"response.completed","response":{"id":"r_title","status":"completed","usage":{"input_tokens":5,"output_tokens":1}}}\n\n',
+            );
+            await res.close();
+            return;
+          }
+          mainCalls++;
+          if (mainCalls == 1) {
+            // Exact bug report failure: ListAgents finishes content_block_stop,
+            // then upstream disconnects before response.completed.
+            res.write(
+              'data: {"type":"response.created","response":{"id":"resp_aborted","model":"gpt-6.3-astra"}}\n\n'
+              'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_aborted","name":"ListAgents","arguments":""}}\n\n'
+              'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}\n\n'
+              'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_aborted","name":"ListAgents","arguments":"{}"}}\n\n',
+            );
+            await res.flush();
+            await res.close();
+            return;
+          }
+          if (mainCalls == 2) {
+            // Retry succeeds with a fresh ListAgents call + response.completed.
+            res.write(
+              'data: {"type":"response.created","response":{"id":"resp_good","model":"gpt-6.3-astra"}}\n\n'
+              'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_good","name":"ListAgents","arguments":""}}\n\n'
+              'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}\n\n'
+              'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_good","name":"ListAgents","arguments":"{}"}}\n\n'
+              'data: {"type":"response.completed","response":{"id":"resp_good","status":"completed","usage":{"input_tokens":10,"output_tokens":5}}}\n\n',
+            );
+            await res.close();
+            return;
+          }
+          res.write(
+            'data: {"type":"response.created","response":{"id":"resp_final","model":"gpt-6.3-astra"}}\n\n'
+            'data: {"type":"response.output_text.delta","delta":"All agents checked.","output_index":0}\n\n'
+            'data: {"type":"response.completed","response":{"id":"resp_final","status":"completed","usage":{"input_tokens":12,"output_tokens":4}}}\n\n',
+          );
+          await res.close();
+        });
+        addTearDown(() => upstream.close(force: true));
+
+        final provider = ModelProvider(
+          id: 'resp',
+          name: 'ThirdPartyAstra',
+          protocol: ProviderProtocol.openaiResponses,
+          baseUrl: 'http://127.0.0.1:${upstream.port}/v1',
+          models: const [ProviderModel(id: 'gpt-6.3-astra')],
+        );
+        final proxy = ModelProxy(
+          provider: (id) => id == 'resp' ? provider : null,
+          key: (_) async => 'sk-test',
+          findProxy: (_) => 'DIRECT',
+          token: 'tok',
+        );
+        addTearDown(proxy.close);
+
+        final endpoint = await proxy.endpoint('resp');
+        ClaudeEnvironment.use({
+          'HOME': root,
+          'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',
+          ClaudeEnvironment.dataPathVariable: config,
+        });
+        addTearDown(() => ClaudeEnvironment.use(null));
+        NetworkProxy.instance.follow(
+          ValueNotifier(0),
+          (key) => key == ProxyMode.settingKey ? ProxyMode.off.value : null,
+        );
+
+        final providers = ModelProviders.memory(providers: [provider]);
+        final kernel = ClaudeCodeKernel(
+          KernelRegistry.claudeCode,
+          KernelContext(
+            cwd: cwd,
+            settings: {'model': modelRef('resp', 'gpt-6.3-astra')},
+          ),
+          start: DartCoreTransport.start,
+          providers: providers,
+          providerEnvironment: (_, _) async => {
+            'ANTHROPIC_BASE_URL': endpoint.baseUrl,
+            'ANTHROPIC_AUTH_TOKEN': endpoint.token,
+            'ANTHROPIC_API_KEY': '',
+            'ANTHROPIC_MODEL': 'gpt-6.3-astra',
+            'API_TIMEOUT_MS': '5000',
+            'NO_PROXY': '127.0.0.1,localhost',
+            'no_proxy': '127.0.0.1,localhost',
+          },
+        );
+        addTearDown(kernel.dispose);
+
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+
+        kernel.send(
+          const KernelTurn(
+            id: '33333333-3333-4333-8333-333333333333',
+            text: 'List running agents',
+          ),
+        );
+        for (var i = 0; i < 200 && transcript.lastTurnEndSeq == 0; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+
+        expect(transcript.lastTurnEndSeq, greaterThan(0));
+        expect(mainCalls, 3);
+        // Orphan aborted tool_use must have been removed via tombstone.
+        final toolCalls = transcript.liveItems
+            .map((e) => e.$2)
+            .whereType<ToolCallItem>()
+            .toList();
+        expect(toolCalls, hasLength(1));
+        expect(toolCalls.single.status, ToolStatus.succeeded);
+        expect(
+          transcript.liveItems
+              .map((e) => e.$2)
+              .whereType<AssistantTextItem>()
+              .last
+              .text,
+          'All agents checked.',
+        );
+        // JSONL on disk must have ONLY the committed ListAgents call (no orphan branch).
+        final jsonlFiles = Directory(config)
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((f) => f.path.endsWith('.jsonl'))
+            .toList();
+        expect(jsonlFiles, hasLength(1));
+        final jsonl = jsonlFiles.single.readAsStringSync();
+        expect(jsonl, isNot(contains('call_aborted')));
+        expect(jsonl, contains('call_good'));
+        expect(jsonl, contains('tool_result'));
+      },
+    );
+  });
+
+  group('ClaudeCodeKernel turn stall watchdog E2E', () {
+    test(
+      'warns on silent stall, clears warning when progress arrives, and auto-recovers past hard deadline',
+      () async {
+        final transports = <_ControllableTransport>[];
+        final kernel = ClaudeCodeKernel(
+          KernelRegistry.claudeCode,
+          const KernelContext(cwd: '/tmp'),
+          stallWarnAfter: const Duration(milliseconds: 120),
+          toolStallWarnAfter: const Duration(seconds: 5),
+          stallAfter: const Duration(milliseconds: 350),
+          toolStallAfter: const Duration(seconds: 10),
+          stallCheckEvery: const Duration(milliseconds: 25),
+          start: (_) async {
+            final t = _ControllableTransport();
+            transports.add(t);
+            return t;
+          },
+        );
+        addTearDown(kernel.dispose);
+
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+
+        // Turn 1: goes silent -> Stage 1 warning -> late progress clears it -> completes.
+        kernel.send(const KernelTurn(id: 'turn-warn-recover', text: 'slow'));
+        for (var i = 0; i < 40 && transcript.activity?.kind != KernelActivityKind.stalled; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(transcript.activity?.kind, KernelActivityKind.stalled);
+        expect(
+          transcript.liveItems.any((e) => e.$1 == 'stall-warn:turn-warn-recover'),
+          isTrue,
+        );
+
+        // Meaningful delta arrives before Stage 2: warning clears and turn completes.
+        transports.single.push({
+          'type': 'stream_event',
+          'parent_tool_use_id': null,
+          'event': {
+            'type': 'content_block_start',
+            'index': 0,
+            'content_block': {'type': 'text', 'text': ''},
+          },
+        });
+        transports.single.push({
+          'type': 'stream_event',
+          'parent_tool_use_id': null,
+          'event': {
+            'type': 'content_block_delta',
+            'index': 0,
+            'delta': {'type': 'text_delta', 'text': 'Finally answered'},
+          },
+        });
+        transports.single.push({
+          'type': 'stream_event',
+          'parent_tool_use_id': null,
+          'event': {'type': 'message_stop'},
+        });
+        transports.single.push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'result': 'Finally answered',
+        });
+        await pumpEventQueue();
+        expect(
+          transcript.liveItems.any((e) => e.$1 == 'stall-warn:turn-warn-recover'),
+          isFalse,
+        );
+        expect(transcript.activeTurn, isNull);
+        expect(transcript.lastTurnInterrupted, isFalse);
+
+        // Turn 2: stays silent past Stage 2 -> auto-recovery tears down transport.
+        kernel.send(const KernelTurn(id: 'turn-hard-stall', text: 'hang'));
+        for (var i = 0; i < 80 && transcript.activeTurn != null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+        expect(transcript.activeTurn, isNull);
+        expect(transcript.lastTurnInterrupted, isTrue);
+        expect(transports[0].closed, isTrue);
+        expect(
+          transcript.liveItems.any(
+            (e) =>
+                e.$1 == 'stall:turn-hard-stall' &&
+                e.$2 is NoticeItem &&
+                (e.$2 as NoticeItem).kind == NoticeKind.error,
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'background subagent task_progress, streaming open tool_use, and api_retry spam do NOT silence stall watchdog',
+      () async {
+        final transports = <_ControllableTransport>[];
+        final kernel = ClaudeCodeKernel(
+          KernelRegistry.claudeCode,
+          const KernelContext(cwd: '/tmp'),
+          stallWarnAfter: const Duration(milliseconds: 100),
+          toolStallWarnAfter: const Duration(seconds: 5),
+          stallAfter: const Duration(milliseconds: 260),
+          toolStallAfter: const Duration(seconds: 10),
+          stallCheckEvery: const Duration(milliseconds: 20),
+          start: (_) async {
+            final t = _ControllableTransport();
+            transports.add(t);
+            return t;
+          },
+        );
+        addTearDown(kernel.dispose);
+
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+
+        kernel.send(const KernelTurn(id: 'turn-bg-noise', text: 'parallel'));
+        for (var i = 0; i < 30 && transports.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        final t = transports.single;
+        // Register a running background subagent + open streamed ListAgents
+        // without message_stop (reproducing exact bug report state).
+        t.push({
+          'type': 'system',
+          'subtype': 'task_started',
+          'task_id': 'bg-agent-1',
+          'task_type': 'local_agent',
+          'description': 'Background worker',
+          'is_backgrounded': true,
+        });
+        t.push({
+          'type': 'stream_event',
+          'parent_tool_use_id': null,
+          'event': {
+            'type': 'message_start',
+            'message': {'id': 'm1', 'model': 'gpt-6.3-astra', 'usage': {}},
+          },
+        });
+        t.push({
+          'type': 'stream_event',
+          'parent_tool_use_id': null,
+          'event': {
+            'type': 'content_block_start',
+            'index': 0,
+            'content_block': {
+              'type': 'tool_use',
+              'id': 'tu_list',
+              'name': 'ListAgents',
+              'input': <String, Object?>{},
+            },
+          },
+        });
+        t.push({
+          'type': 'stream_event',
+          'parent_tool_use_id': null,
+          'event': {'type': 'content_block_stop', 'index': 0},
+        });
+        // Spam background task_progress + api_retry every 30ms.
+        var attempt = 0;
+        final noise = Timer.periodic(const Duration(milliseconds: 30), (_) {
+          if (t.closed) return;
+          attempt++;
+          t.push({
+            'type': 'system',
+            'subtype': 'task_progress',
+            'task_id': 'bg-agent-1',
+            'description': 'still working',
+            'usage': {'total_tokens': attempt * 10, 'tool_uses': attempt},
+          });
+          t.push({
+            'type': 'system',
+            'subtype': 'api_retry',
+            'attempt': attempt,
+            'max_retries': 10,
+            'retry_delay_ms': 1000,
+            'error': 'SocketException 10054',
+          });
+        });
+        addTearDown(noise.cancel);
+
+        final watch = Stopwatch()..start();
+        for (var i = 0; i < 80 && transcript.activeTurn != null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+        watch.stop();
+        noise.cancel();
+
+        // Must have used stallAfter (260ms), NOT toolStallAfter (10s), and NOT
+        // been kept alive by background task_progress or api_retry spam.
+        expect(transcript.activeTurn, isNull);
+        expect(transcript.lastTurnInterrupted, isTrue);
+        expect(t.closed, isTrue);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      },
+    );
+
+    test(
+      'pending user permission suspends stall watchdog until answered',
+      () async {
+        final transports = <_ControllableTransport>[];
+        final kernel = ClaudeCodeKernel(
+          KernelRegistry.claudeCode,
+          const KernelContext(cwd: '/tmp'),
+          stallWarnAfter: const Duration(milliseconds: 80),
+          stallAfter: const Duration(milliseconds: 160),
+          stallCheckEvery: const Duration(milliseconds: 20),
+          start: (_) async {
+            final t = _ControllableTransport();
+            transports.add(t);
+            return t;
+          },
+        );
+        addTearDown(kernel.dispose);
+
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+
+        kernel.send(const KernelTurn(id: 'turn-perm', text: 'run cmd'));
+        for (var i = 0; i < 30 && transports.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        transports.single.push({
+          'type': 'control_request',
+          'request_id': 'perm-1',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'Bash',
+            'input': {'command': 'echo hi'},
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        // Still alive waiting for user approval, never stalled or closed.
+        expect(transcript.activeTurn, 'turn-perm');
+        expect(transports.single.closed, isFalse);
+        expect(transcript.pendingInteraction?.id, 'perm-1');
+
+        // Cleanly finish after approval.
+        kernel.answer(
+          'perm-1',
+          const ApprovalAnswer(ApprovalDecision.allowOnce),
+        );
+        transports.single.push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'result': 'done',
+        });
+        await pumpEventQueue();
+        expect(transcript.activeTurn, isNull);
+      },
+    );
+  });
+}
+
+/// Minimal programmable transport for testing ClaudeCodeKernel turn stall
+/// watchdog behaviors deterministically.
+class _ControllableTransport implements ClaudeCodeTransport {
+  final StreamController<Map<String, Object?>> _out =
+      StreamController.broadcast();
+  final Completer<void> _exited = Completer<void>();
+  bool closed = false;
+
+  void push(Map<String, Object?> message) {
+    if (!closed && !_out.isClosed) _out.add(message);
+  }
+
+  @override
+  Stream<Map<String, Object?>> get messages => _out.stream;
+
+  @override
+  Future<void> get exited => _exited.future;
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (message['type'] == 'control_request') {
+      final id = message['request_id'] as String;
+      final req = message['request'] as Map;
+      final subtype = req['subtype'] as String;
+      push({
+        'type': 'control_response',
+        'response': {
+          'subtype': 'success',
+          'request_id': id,
+          'response': subtype == 'initialize'
+              ? {
+                  'commands': const <Object?>[],
+                  'models': const <Object?>[],
+                  'current_permission_mode': 'default',
+                }
+              : const <String, Object?>{},
+        },
+      });
+    }
+  }
+
+  @override
+  void close() {
+    if (closed) return;
+    closed = true;
+    if (!_exited.isCompleted) _exited.complete();
+    if (!_out.isClosed) _out.close();
+  }
 }

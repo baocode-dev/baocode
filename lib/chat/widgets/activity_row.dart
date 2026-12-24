@@ -615,5 +615,9 @@ String localizedActivityLabel(String label, AppLocalizations l10n) =>
     switch (label) {
       'Compacting conversation' => l10n.activityCompacting,
       'Planning next move' => l10n.activityPlanning,
+      'Retrying request' => l10n.activityRetrying,
+      'Running tool' => l10n.activityRunningTool,
+      'Waiting for subagent' => l10n.activityWaitingSubagent,
+      'Waiting for response (no progress)' => l10n.activityStalled,
       _ => label,
     };

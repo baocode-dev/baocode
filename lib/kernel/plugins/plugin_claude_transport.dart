@@ -1934,7 +1934,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       case ActivityReported(:final activity):
         final status = switch (activity?.kind) {
           KernelActivityKind.compacting => 'compacting',
-          KernelActivityKind.waiting => 'requesting',
+          KernelActivityKind.waiting ||
+          KernelActivityKind.retrying ||
+          KernelActivityKind.runningTool ||
+          KernelActivityKind.waitingSubagent ||
+          KernelActivityKind.stalled => 'requesting',
           null => null,
         };
         _emit({'type': 'system', 'subtype': 'status', 'status': status});
