@@ -331,7 +331,11 @@ class _ActivityStripState extends State<ActivityStrip> {
           child: _StripShape(
             pill: singleRow,
             onPillHover: style != null && singleRow
-                ? (hovered) => _pillHovered.value = hovered
+                ? (hovered) {
+                    if (mounted && _pillHovered.value != hovered) {
+                      _pillHovered.value = hovered;
+                    }
+                  }
                 : null,
             child: Padding(
               padding: style != null
@@ -516,7 +520,13 @@ class _StripRowState extends State<_StripRow> {
     super.didChangeDependencies();
     final next = _StripShape.of(context)?.onPillHover;
     if (!identical(next, _onPillHover)) {
-      if (next == null) _hovered = false;
+      final prev = _onPillHover;
+      if (next == null) {
+        if (_hovered && prev != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => prev(false));
+        }
+        _hovered = false;
+      }
       _onPillHover = next;
     }
   }

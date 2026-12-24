@@ -575,7 +575,7 @@ class _MusingState extends State<_Musing> {
             );
           },
         );
-        return surfaceStyle != null ? stack : RepaintBoundary(child: stack);
+        return RepaintBoundary(child: stack);
       },
     );
   }

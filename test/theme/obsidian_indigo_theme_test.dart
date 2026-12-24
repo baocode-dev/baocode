@@ -3774,11 +3774,11 @@ void main() {
       expect(find.byType(OpticalFrostedSurface), findsOneWidget);
       expect(find.byType(BackdropFilter), findsNothing);
       expect(
-        find.ancestor(
-          of: find.byType(ComposerImages),
-          matching: find.byType(RepaintBoundary),
-        ),
-        findsWidgets,
+        tester
+            .renderObject(find.byType(ComposerImages))
+            .parent!
+            .isRepaintBoundary,
+        isTrue,
       );
 
       await tester.pumpWidget(composerHost(onSubmit: (_) {}));
@@ -3792,7 +3792,7 @@ void main() {
       await tester.pumpWidget(composerHost());
       await tester.pump();
       final imagesRo = tester.renderObject(find.byType(ComposerImages));
-      expect(imagesRo.parent, isNot(isA<RenderRepaintBoundary>()));
+      expect(imagesRo.parent!.isRepaintBoundary, isFalse);
 
       // 4. Real OpticalRunningBorder toggles 2 dynamic boundaries only while
       //    animating and expands paintBounds to keep shadows + blur halo unclipped.
@@ -3910,7 +3910,7 @@ void main() {
     final optPixels = await renderClipped(
       OpticalRRectClip(borderRadius: asymRadius, child: fillSample),
     );
-    expect(find.byType(ClipRRect), findsNWidgets(2));
+    expect(find.byType(OpticalRRectClip), findsOneWidget);
     expect(find.byType(ClipPath), findsNothing);
     var maxClipDiff = 0;
     for (var i = 0; i < refPixels.length; i++) {
@@ -3922,6 +3922,56 @@ void main() {
       lessThanOrEqualTo(1),
       reason: 'OpticalRRectClip diverged from ClipRRect by $maxClipDiff/255',
     );
+
+    // Composited child (needsCompositing == true) also matches pixel-for-pixel.
+    final compPixels = await renderClipped(
+      OpticalRRectClip(
+        borderRadius: asymRadius,
+        child: const RepaintBoundary(child: fillSample),
+      ),
+    );
+    var maxCompDiff = 0;
+    for (var i = 0; i < refPixels.length; i++) {
+      final d = (refPixels[i] - compPixels[i]).abs();
+      if (d > maxCompDiff) maxCompDiff = d;
+    }
+    expect(
+      maxCompDiff,
+      lessThanOrEqualTo(1),
+      reason:
+          'Composited OpticalRRectClip diverged from ClipRRect by $maxCompDiff/255',
+    );
+
+    // Corner radius animation across topLeft 0 <-> 16 never unmounts child.
+    var clipInits = 0, clipDisposes = 0;
+    Widget buildAnimClip(BorderRadius br, {Clip clip = Clip.antiAlias}) =>
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: SizedBox(
+              width: 160,
+              height: 96,
+              child: OpticalRRectClip(
+                borderRadius: br,
+                clipBehavior: clip,
+                child: _LifecycleProbe(
+                  onInit: () => clipInits++,
+                  onDispose: () => clipDisposes++,
+                ),
+              ),
+            ),
+          ),
+        );
+    await tester.pumpWidget(buildAnimClip(Island.radiusOf(topLeft: 0)));
+    await tester.pumpWidget(buildAnimClip(Island.radiusOf(topLeft: 6)));
+    await tester.pumpWidget(buildAnimClip(Island.radiusOf(topLeft: 16)));
+    await tester.pumpWidget(buildAnimClip(BorderRadius.zero));
+    await tester.pumpWidget(
+      buildAnimClip(Island.radiusOf(topLeft: 0), clip: Clip.none),
+    );
+    await tester.pumpWidget(buildAnimClip(Island.radiusOf(topLeft: 0)));
+    expect(clipInits, 1);
+    expect(clipDisposes, 0);
 
     // Degenerate tiny box (< 2*r) and inset variants render without error.
     await tester.pumpWidget(
@@ -6143,6 +6193,278 @@ void main() {
       final shortSh = restG.createShader(const Rect.fromLTWH(0, 0, 200, 32));
       emptySh.dispose();
       shortSh.dispose();
+    },
+  );
+
+  testWidgets('ActivityStrip unmounting while hovering single-row pill disposes cleanly, '
+      'RenderOpticalBox releases boundary when layout grows past budget, and '
+      'OpticalSyncScope resets without notifying during build', (tester) async {
+    final themes = await _mountObsidianTheme(tester);
+
+    // 1. Unmount ActivityStrip while hovering single-row pill: zero errors.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: SizedBox(
+            width: 480,
+            child: ActivityStrip(
+              tasks: const [],
+              changes: const [
+                FileChange(path: 'lib/a.dart', added: 4, removed: 1),
+              ],
+              onKeep: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(find.byType(ActivityStrip)));
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    // 2. RenderOpticalBox releases active boundary when layout grows > 2400px.
+    final rimKey = GlobalKey();
+    Widget buildResizable(double height) => MaterialApp(
+      theme: buildAppTheme(),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: OpticalHoverRim(
+            key: rimKey,
+            scale: SpecularScale.surface,
+            borderRadius: const BorderRadius.all(Radius.circular(12)),
+            showStaticRim: true,
+            width: 320,
+            height: height,
+            child: const SizedBox.expand(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(buildResizable(320));
+    await tester.pumpAndSettle();
+    await mouse.moveTo(
+      tester.getTopLeft(find.byKey(rimKey)) + const Offset(20, 4),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(
+      _countActiveRepaintBoundaries(rimKey.currentContext!.findRenderObject()!),
+      2,
+    );
+    await tester.pumpWidget(buildResizable(2600));
+    await tester.pump();
+    expect(
+      _countActiveRepaintBoundaries(rimKey.currentContext!.findRenderObject()!),
+      0,
+    );
+
+    // 3. OpticalSyncScope defers ValueNotifier reset off build() on theme switch.
+    var listenerCallsDuringBuild = 0;
+    var inBuild = false;
+    OpticalSyncData? captured;
+    void onSync() {
+      if (inBuild) listenerCallsDuringBuild++;
+    }
+
+    Widget buildSyncHost() => MaterialApp(
+      theme: buildAppTheme(),
+      home: Scaffold(
+        body: OpticalSyncScope(
+          child: Builder(
+            builder: (context) {
+              inBuild = true;
+              final data = OpticalSyncScope.maybeOf(context);
+              if (data != null && captured == null) {
+                captured = data;
+                data.opacity.addListener(onSync);
+                data.globalPointer.addListener(onSync);
+              }
+              inBuild = false;
+              return const SizedBox.expand();
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(buildSyncHost());
+    await tester.pump();
+    await mouse.moveTo(const Offset(100, 100));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(captured!.opacity.value, greaterThan(0));
+
+    await tester.runAsync(
+      () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+    );
+    await tester.pumpWidget(buildSyncHost());
+    expect(listenerCallsDuringBuild, 0);
+    await tester.pump();
+    expect(captured!.opacity.value, 0.0);
+    expect(captured!.globalPointer.value, isNull);
+    captured!.opacity.removeListener(onSync);
+    captured!.globalPointer.removeListener(onSync);
+  });
+
+  testWidgets(
+    'Island hover allocates 0 dynamic RepaintBoundary layers, open-top rim gap '
+    'renders cleanly for square topLeft tabs, and high-refresh MotionHub paces '
+    '120Hz sweeps to ~60Hz with zero leaked timers',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+
+      // 1. Island keeps isolateRepaints=false so hovering/scrolling never
+      //    allocates giant offscreen Metal textures.
+      final islandKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 480,
+                height: 360,
+                child: Island(
+                  key: islandKey,
+                  color: const Color(0xFF101218),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(
+        tester.getTopLeft(find.byKey(islandKey)) + const Offset(24, 6),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(
+        _countActiveRepaintBoundaries(
+          islandKey.currentContext!.findRenderObject()!,
+        ),
+        0,
+      );
+
+      // 2. Open-top rim path handles square topLeft (active first tab) without
+      //    ClipOp.difference, keeping the tab foot gap clear and side/right rims lit.
+      final gap = ValueNotifier<({double left, double right})?>((
+        left: 1.0,
+        right: 90.0,
+      ));
+      addTearDown(gap.dispose);
+      final shotKey = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: const MediaQueryData(devicePixelRatio: 1.0),
+            child: Center(
+              child: RepaintBoundary(
+                key: shotKey,
+                child: ColoredBox(
+                  color: const Color(0xFF000000),
+                  child: OpticalHoverRim(
+                    scale: SpecularScale.surface,
+                    isolateRepaints: false,
+                    borderRadius: const BorderRadius.only(
+                      topLeft: Radius.zero,
+                      topRight: Radius.circular(14),
+                      bottomLeft: Radius.circular(14),
+                      bottomRight: Radius.circular(14),
+                    ),
+                    showStaticRim: true,
+                    showTopHighlight: true,
+                    staticRimTopColor: const Color(0xFFFFFFFF),
+                    staticRimBottomColor: const Color(0xFFFFFFFF),
+                    topBorderGap: gap,
+                    child: const SizedBox(width: 240, height: 100),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final ro =
+          shotKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final img = await tester.runAsync(() => ro.toImage(pixelRatio: 1.0));
+      final bd = await tester.runAsync(
+        () => img!.toByteData(format: ui.ImageByteFormat.rawRgba),
+      );
+      final w = img!.width;
+      img.dispose();
+      final px = bd!.buffer.asUint8List();
+      int maxLumaTop(int x) {
+        var best = 0;
+        for (var y = 0; y <= 2; y++) {
+          final i = (y * w + x) * 4;
+          final luma = math.max(px[i], math.max(px[i + 1], px[i + 2]));
+          if (luma > best) best = luma;
+        }
+        return best;
+      }
+
+      // Inside tab foot [1, 90]: top rim cleared; outside gap & left wall: lit.
+      expect(maxLumaTop(45), 0);
+      expect(maxLumaTop(160), greaterThan(100));
+      final leftWall = (50 * w + 0) * 4;
+      expect(px[leftWall], greaterThan(100));
+
+      // 3. High-refresh (>75Hz) MotionHub paces 120Hz (8ms) hover sweeps to ~60Hz
+      //    and cancels its timer cleanly on unmount.
+      debugOpticalHighRefreshOverride = true;
+      addTearDown(() => debugOpticalHighRefreshOverride = null);
+      var syncNotifies = 0;
+      OpticalSyncData? syncData;
+      void onSync() => syncNotifies++;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: OpticalSyncScope(
+              child: Builder(
+                builder: (context) {
+                  final d = OpticalSyncScope.maybeOf(context);
+                  if (d != null && syncData == null) {
+                    syncData = d;
+                    d.globalPointer.addListener(onSync);
+                  }
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await mouse.moveTo(const Offset(40, 40));
+      await tester.pump(const Duration(milliseconds: 220));
+      syncNotifies = 0;
+      for (var i = 1; i <= 12; i++) {
+        await mouse.moveTo(Offset(40.0 + i * 8.0, 40.0));
+        await tester.pump(const Duration(milliseconds: 8));
+      }
+      // 12 x 8ms = 96ms at 60Hz pacing => at most 7 updates (vs 12 at 120Hz).
+      expect(syncNotifies, inInclusiveRange(4, 7));
+      syncData!.globalPointer.removeListener(onSync);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(tester.takeException(), isNull);
     },
   );
 }

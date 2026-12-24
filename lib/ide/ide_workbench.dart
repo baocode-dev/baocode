@@ -844,12 +844,17 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
         ),
       ],
     );
-    final Widget surface = style == null
-        ? Material(color: IdeModernUI.shell, child: stack)
-        : WindowControls.drawsHeader &&
-              context.findAncestorWidgetOfExactType<OpticalAmbientBackdrop>() !=
-                  null
-        ? Material(type: MaterialType.transparency, child: stack)
+    final hasOuterBackdrop =
+        WindowControls.drawsHeader &&
+        context.findAncestorWidgetOfExactType<OpticalAmbientBackdrop>() != null;
+    final Widget surface = hasOuterBackdrop
+        ? Material(
+            type: style == null
+                ? MaterialType.canvas
+                : MaterialType.transparency,
+            color: style == null ? IdeModernUI.shell : null,
+            child: stack,
+          )
         : ColoredBox(
             color: IdeModernUI.shell,
             child: OpticalAmbientBackdrop(

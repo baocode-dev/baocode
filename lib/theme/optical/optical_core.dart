@@ -140,21 +140,71 @@ abstract interface class _HoverClient {
 }
 
 final class _MotionHub with WidgetsBindingObserver {
+  // On high-refresh-rate displays (>75Hz, e.g. 120Hz ProMotion macOS), pace
+  // optical hover sweeps and 165ms rim fades to ~60Hz via Timer instead of
+  // scheduling skipped vsync callbacks (which would trigger full-window Metal
+  // redraws on macOS). First-frame response from idle stays 0ms, and 60Hz
+  // displays / widget tests schedule frames directly so pumpAndSettle works
+  // natively.
+  static const _kHighRefreshPaceMicros = 15500;
+
   static final _instance = _MotionHub();
   static final _active = <_AnimClient>{};
   static final _hovering = <_HoverClient>{};
   static var _scheduled = false;
   static var _observing = false;
+  static Timer? _paceTimer;
+  static int? _lastDispatchMicros;
+  static bool? _debugForceHighRefresh;
+
+  static bool get _isHighRefresh {
+    if (_debugForceHighRefresh case final forced?) return forced;
+    try {
+      for (final d in ui.PlatformDispatcher.instance.displays) {
+        if (d.refreshRate > 75.0) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  static void _scheduleNextFrame() {
+    if (_scheduled) return;
+    _paceTimer?.cancel();
+    _paceTimer = null;
+    _scheduled = true;
+    SchedulerBinding.instance.scheduleFrameCallback(_frame);
+  }
+
+  static void _onPaceTimer() {
+    _paceTimer = null;
+    if (_active.isNotEmpty) _scheduleNextFrame();
+  }
 
   static void add(_AnimClient c) {
     _active.add(c);
-    if (!_scheduled) {
-      _scheduled = true;
-      SchedulerBinding.instance.scheduleFrameCallback(_frame);
+    if (_scheduled || _paceTimer != null) return;
+    if (_isHighRefresh) {
+      final prev = _lastDispatchMicros;
+      if (prev != null) {
+        final elapsed = clock.now().microsecondsSinceEpoch - prev;
+        if (elapsed >= 0 && elapsed < _kHighRefreshPaceMicros) {
+          _paceTimer = Timer(
+            Duration(microseconds: _kHighRefreshPaceMicros - elapsed),
+            _onPaceTimer,
+          );
+          return;
+        }
+      }
     }
+    _scheduleNextFrame();
   }
 
-  static void remove(_AnimClient c) => _active.remove(c);
+  static void remove(_AnimClient c) {
+    if (_active.remove(c) && _active.isEmpty) {
+      _paceTimer?.cancel();
+      _paceTimer = null;
+    }
+  }
 
   static void trackHover(_HoverClient c) {
     _hovering.add(c);
@@ -180,14 +230,21 @@ final class _MotionHub with WidgetsBindingObserver {
 
   static void _frame(Duration ts) {
     _scheduled = false;
+    _lastDispatchMicros = clock.now().microsecondsSinceEpoch;
     try {
       for (final c in _active.toList(growable: false)) {
         if (_active.contains(c) && !c.tick(ts)) _active.remove(c);
       }
     } finally {
       if (_active.isNotEmpty && !_scheduled) {
-        _scheduled = true;
-        SchedulerBinding.instance.scheduleFrameCallback(_frame);
+        if (_isHighRefresh) {
+          _paceTimer ??= Timer(
+            const Duration(microseconds: _kHighRefreshPaceMicros),
+            _onPaceTimer,
+          );
+        } else {
+          _scheduleNextFrame();
+        }
       }
     }
   }
@@ -212,6 +269,12 @@ final class _MotionHub with WidgetsBindingObserver {
     _Cache.clear();
     _RunningBorderPainter.clearStaticCaches();
   }
+}
+
+@visibleForTesting
+set debugOpticalHighRefreshOverride(bool? value) {
+  _MotionHub._debugForceHighRefresh = value;
+  _MotionHub._lastDispatchMicros = null;
 }
 
 final class _Cache {
@@ -304,14 +367,17 @@ double _contextDpr(BuildContext context) =>
 // Dynamic repaint boundary
 // ---------------------------------------------------------------------------
 
-class _OpticalBoundary extends SingleChildRenderObjectWidget {
-  const _OpticalBoundary({
+/// Repaint boundary that toggles [RenderObject.isRepaintBoundary] in place
+/// without altering widget-tree depth or unmounting child subtrees.
+class OpticalRepaintBoundary extends SingleChildRenderObjectWidget {
+  const OpticalRepaintBoundary({
+    super.key,
     required this.enabled,
     this.paintOutset = EdgeInsets.zero,
-    required super.child,
+    required Widget super.child,
   }) : _auto = false;
 
-  const _OpticalBoundary.auto({required super.child})
+  const OpticalRepaintBoundary._auto({required Widget super.child})
     : enabled = false,
       paintOutset = EdgeInsets.zero,
       _auto = true;
@@ -320,16 +386,13 @@ class _OpticalBoundary extends SingleChildRenderObjectWidget {
   final EdgeInsets paintOutset;
 
   @override
-  _RenderOpticalBoundary createRenderObject(BuildContext context) =>
+  RenderObject createRenderObject(BuildContext context) =>
       _RenderOpticalBoundary(enabled, paintOutset);
 
   @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderOpticalBoundary renderObject,
-  ) {
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
     if (_auto) return;
-    renderObject
+    (renderObject as _RenderOpticalBoundary)
       ..enabled = enabled
       ..paintOutset = paintOutset;
   }

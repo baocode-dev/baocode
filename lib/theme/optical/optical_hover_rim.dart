@@ -123,13 +123,29 @@ class _OpticalSyncScopeState extends State<OpticalSyncScope>
     return false;
   }
 
-  void _resetTracking() {
+  bool _resetFlushScheduled = false;
+
+  void _resetTracking({bool deferNotifiers = false}) {
     _MotionHub.remove(this);
     _MotionHub.untrackHover(this);
     _hovered = _hasPending = _pendingEnter = false;
-    _raw = _tgt = _op.value = 0;
+    _raw = _tgt = 0;
     _lastTs = null;
-    _pendingPos = _ptr.value = null;
+    _pendingPos = null;
+    if (!deferNotifiers) {
+      _op.value = 0;
+      _ptr.value = null;
+      return;
+    }
+    if ((_op.value != 0 || _ptr.value != null) && !_resetFlushScheduled) {
+      _resetFlushScheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _resetFlushScheduled = false;
+        if (!mounted || ThemeSurfaceStyle.current != null) return;
+        _op.value = 0;
+        _ptr.value = null;
+      });
+    }
   }
 
   @override
@@ -151,8 +167,12 @@ class _OpticalSyncScopeState extends State<OpticalSyncScope>
   Widget build(BuildContext context) {
     final active = ThemeSurfaceStyle.current != null;
     if (!active &&
-        (_hovered || _hasPending || _raw != 0 || _ptr.value != null)) {
-      _resetTracking();
+        (_hovered ||
+            _hasPending ||
+            _raw != 0 ||
+            _op.value != 0 ||
+            _ptr.value != null)) {
+      _resetTracking(deferNotifiers: true);
     }
     // Keep the outer widget structure stable across theme switches so toggling
     // between optical and non-optical themes never unmounts child subtrees.
@@ -212,7 +232,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
            (showLeftSelectionGlow && selected ? 16 : 0),
        super(
          child: (isolateRepaints ?? scale == SpecularScale.surface)
-             ? _OpticalBoundary.auto(child: child)
+             ? OpticalRepaintBoundary._auto(child: child)
              : child,
        );
 
@@ -414,6 +434,8 @@ class RenderOpticalBox extends RenderProxyBox
   Offset _childOff = Offset.zero;
   Size? _geomSz, _specSz, _restSz, _bgShSz;
   RRect? _clipRR, _rimRR;
+  Path? _openRimPath;
+  (Size, double, double, double)? _openRimKey;
   SpecularMetrics? _metrics;
   Color? _peakC, _midC, _clearC, _washC;
   ui.Shader? _restSh, _rimSh, _topHLSh, _inlineHLSh, _bgSh;
@@ -436,8 +458,8 @@ class RenderOpticalBox extends RenderProxyBox
       ? 0.97
       : 1.0;
 
-  static const _kMaxBoundaryPixels = 16 * 1024 * 1024;
-  static const _kMaxBoundaryLogicalHeight = 2400.0;
+  static const _kMaxBoundaryPixels = 4 * 1024 * 1024;
+  static const _kMaxBoundaryLogicalHeight = 1600.0;
 
   _RenderOpticalBoundary? get _childBoundary =>
       child is _RenderOpticalBoundary ? child! as _RenderOpticalBoundary : null;
@@ -490,6 +512,8 @@ class RenderOpticalBox extends RenderProxyBox
     _selGlowKey = null;
     _selOutlineKey = null;
     _selArcKey = null;
+    _openRimPath = null;
+    _openRimKey = null;
   }
 
   @override
@@ -867,13 +891,18 @@ class RenderOpticalBox extends RenderProxyBox
     if (!_hasLayout) {
       _childOff = Offset.zero;
       super.performLayout();
-      return;
+    } else {
+      final pad = _padding, outer = _outerConstraints(constraints), box = child;
+      box?.layout(_innerConstraints(outer, pad), parentUsesSize: true);
+      final cSz = box?.size ?? Size.zero;
+      size = outer.constrain(pad.inflateSize(cSz));
+      _childOff = box == null ? Offset.zero : _childOffset(size, cSz, pad);
     }
-    final pad = _padding, outer = _outerConstraints(constraints), box = child;
-    box?.layout(_innerConstraints(outer, pad), parentUsesSize: true);
-    final cSz = box?.size ?? Size.zero;
-    size = outer.constrain(pad.inflateSize(cSz));
-    _childOff = box == null ? Offset.zero : _childOffset(size, cSz, pad);
+    final want = _wantsBoundary;
+    if (_boundaryActive != want ||
+        (_childBoundary?.isRepaintBoundary ?? want) != want) {
+      _syncBoundary(notifyParent: false);
+    }
   }
 
   @override
@@ -1122,6 +1151,8 @@ class RenderOpticalBox extends RenderProxyBox
     if (_geomSz != sz) {
       _geomSz = sz;
       _clipRR = _rimRR = null;
+      _openRimPath = null;
+      _openRimKey = null;
     }
     final rect = Offset.zero & sz;
     final sw = _style?.rimStrokeWidthFor(_dpr) ?? 1.0;
@@ -1130,12 +1161,71 @@ class RenderOpticalBox extends RenderProxyBox
         : (_clipRR ??= _rrectFor(rect, _w.borderRadius, _w.shape, 0));
   }
 
-  void _strokeCached(Canvas c, RRect rr, ui.Shader sh, [double sw = 1]) {
+  static bool _canOpenTopRim(RRect rr, double gL, double gR) =>
+      gL >= rr.left + rr.tlRadiusX && gR <= rr.right - rr.trRadiusX;
+
+  /// Builds a single clockwise open-top rounded-rect path that skips the flat
+  /// top segment `[gL, gR]`, avoiding `ClipOp.difference` (which forces a
+  /// Metal stencil attachment on the main window render pass).
+  Path _openRimFor(Size sz, RRect rr, double stroke, double gL, double gR) {
+    final key = (sz, stroke, gL, gR);
+    final cached = _openRimPath;
+    if (cached != null && _openRimKey == key) return cached;
+    final tlX = rr.tlRadiusX, tlY = rr.tlRadiusY;
+    final trX = rr.trRadiusX, trY = rr.trRadiusY;
+    final brX = rr.brRadiusX, brY = rr.brRadiusY;
+    final blX = rr.blRadiusX, blY = rr.blRadiusY;
+    final path = Path()
+      ..moveTo(gR, rr.top)
+      ..lineTo(rr.right - trX, rr.top);
+    if (trX > 0 || trY > 0) {
+      path.arcToPoint(
+        Offset(rr.right, rr.top + trY),
+        radius: Radius.elliptical(trX, trY),
+      );
+    }
+    path.lineTo(rr.right, rr.bottom - brY);
+    if (brX > 0 || brY > 0) {
+      path.arcToPoint(
+        Offset(rr.right - brX, rr.bottom),
+        radius: Radius.elliptical(brX, brY),
+      );
+    }
+    path.lineTo(rr.left + blX, rr.bottom);
+    if (blX > 0 || blY > 0) {
+      path.arcToPoint(
+        Offset(rr.left, rr.bottom - blY),
+        radius: Radius.elliptical(blX, blY),
+      );
+    }
+    path.lineTo(rr.left, rr.top + tlY);
+    if (tlX > 0 || tlY > 0) {
+      path.arcToPoint(
+        Offset(rr.left + tlX, rr.top),
+        radius: Radius.elliptical(tlX, tlY),
+      );
+    }
+    if (gL > rr.left + tlX) {
+      path.lineTo(gL, rr.top);
+    }
+    _openRimKey = key;
+    return _openRimPath = path;
+  }
+
+  void _strokeCached(
+    Canvas c,
+    RRect rr,
+    ui.Shader sh, [
+    double sw = 1,
+    Path? openPath,
+  ]) {
     _strokeP
       ..strokeWidth = sw
       ..shader = sh;
     try {
-      c.drawRRect(rr, _strokeP);
+      openPath != null
+          ? c.drawPath(openPath, _strokeP)
+          : c.drawRRect(rr, _strokeP);
     } finally {
       _strokeP.shader = null;
     }
@@ -1158,9 +1248,21 @@ class RenderOpticalBox extends RenderProxyBox
     }
   }
 
-  void _strokeTemp(Canvas c, RRect rr, ui.Shader sh, [double sw = 1]) {
+  void _strokeTemp(
+    Canvas c,
+    RRect rr,
+    ui.Shader sh, [
+    double sw = 1,
+    Path? openPath,
+  ]) {
     _strokeP.strokeWidth = sw;
-    _withShader(_strokeP, sh, () => c.drawRRect(rr, _strokeP));
+    _withShader(
+      _strokeP,
+      sh,
+      () => openPath != null
+          ? c.drawPath(openPath, _strokeP)
+          : c.drawRRect(rr, _strokeP),
+    );
   }
 
   void _paintBg(Canvas c, Size sz, ThemeSurfaceStyle s) {
@@ -1234,6 +1336,7 @@ class RenderOpticalBox extends RenderProxyBox
     final rimStroke = s.rimStrokeWidthFor(_dpr);
     final rimHalf = rimStroke * 0.5;
     var clippedGap = false;
+    var openGap = false;
     double? gapLeft;
     double? gapRight;
     if (w.topBorderGap?.value case final gap?
@@ -1246,14 +1349,19 @@ class RenderOpticalBox extends RenderProxyBox
       if (gR > gL) {
         gapLeft = gL;
         gapRight = gR;
-        c
-          ..save()
-          ..clipRect(
-            Rect.fromLTRB(gL, -2, gR, 2.0),
-            clipOp: ui.ClipOp.difference,
-            doAntiAlias: false,
-          );
-        clippedGap = true;
+        final rimRR = _geom(sz, true);
+        if ((bits & 8) == 0 && _canOpenTopRim(rimRR, gL, gR)) {
+          openGap = true;
+        } else {
+          c
+            ..save()
+            ..clipRect(
+              Rect.fromLTRB(gL, -2, gR, 2.0),
+              clipOp: ui.ClipOp.difference,
+              doAntiAlias: false,
+            );
+          clippedGap = true;
+        }
       }
     }
     if ((bits & 1) != 0) {
@@ -1276,34 +1384,55 @@ class RenderOpticalBox extends RenderProxyBox
           custom ? null : const [0.0, 0.38, 1.0],
         );
       }
-      _strokeCached(c, _geom(sz, true), _rimSh!, rimStroke);
+      final rimRR = _geom(sz, true);
+      final openPath = openGap
+          ? _openRimFor(sz, rimRR, rimStroke, gapLeft!, gapRight!)
+          : null;
+      _strokeCached(c, rimRR, _rimSh!, rimStroke, openPath);
     }
     if ((bits & 4) != 0 && (bits & 2) == 0 && !circle && sz.width > 12) {
       final core = w.innerTopHighlightColor ?? s.innerTopHighlightColor;
       if (core.a > 0.001) {
         final l = math.max(br.topLeft.x * 0.85, 4.0);
         final r = math.max(br.topRight.x * 0.85, 4.0);
-        if (sz.width - l - r > 6) {
+        final endX = sz.width - r;
+        if (endX - l > 6) {
           final flank = s.topHighlightFlankColor.a > 0.001
               ? _a(
                   s.topHighlightFlankColor,
                   (s.topHighlightFlankColor.a * 0.85).clamp(0.0, 1.0),
                 )
               : _a(core, core.a * 0.55);
-          final p1 = Offset(l, rimHalf), p2 = Offset(sz.width - r, rimHalf);
-          final key = (
-            l,
-            sz.width - r,
-            core.toARGB32(),
-            flank.toARGB32(),
-            rimHalf,
-          );
+          final p1 = Offset(l, rimHalf), p2 = Offset(endX, rimHalf);
+          final key = (l, endX, core.toARGB32(), flank.toARGB32(), rimHalf);
           if (_inlineHLSh == null || _inlineHLKey != key) {
             _disposeShader(_inlineHLSh);
             _inlineHLKey = key;
             _inlineHLSh = _fiveStopLineShader(p1, p2, flank, core);
           }
-          _drawLineCached(c, p1, p2, _inlineHLSh!, rimStroke);
+          if (openGap) {
+            final gL = gapLeft!, gR = gapRight!;
+            if (gL > l) {
+              _drawLineCached(
+                c,
+                p1,
+                Offset(math.min(gL, endX), rimHalf),
+                _inlineHLSh!,
+                rimStroke,
+              );
+            }
+            if (gR < endX) {
+              _drawLineCached(
+                c,
+                Offset(math.max(gR, l), rimHalf),
+                p2,
+                _inlineHLSh!,
+                rimStroke,
+              );
+            }
+          } else {
+            _drawLineCached(c, p1, p2, _inlineHLSh!, rimStroke);
+          }
         }
       }
     }
@@ -1419,7 +1548,16 @@ class RenderOpticalBox extends RenderProxyBox
         arcW,
       );
     }
-    if (op > 0.001) _paintSpecular(c, sz, s, op);
+    if (op > 0.001) {
+      _paintSpecular(
+        c,
+        sz,
+        s,
+        op,
+        openGapLeft: openGap ? gapLeft : null,
+        openGapRight: openGap ? gapRight : null,
+      );
+    }
     if (clippedGap) c.restore();
   }
 
@@ -1478,7 +1616,14 @@ class RenderOpticalBox extends RenderProxyBox
     }
   }
 
-  void _paintSpecular(Canvas canvas, Size sz, ThemeSurfaceStyle s, double op) {
+  void _paintSpecular(
+    Canvas canvas,
+    Size sz,
+    ThemeSurfaceStyle s,
+    double op, {
+    double? openGapLeft,
+    double? openGapRight,
+  }) {
     final sync = _sync, g = sync?.globalPointer.value;
     final cur = sync != null ? (g == null ? null : globalToLocal(g)) : _cursor;
     if (cur == null) return;
@@ -1510,6 +1655,12 @@ class RenderOpticalBox extends RenderProxyBox
     final brr = specStroke == rimStroke
         ? _geom(sz, true)
         : _rrectFor(Offset.zero & sz, _w.borderRadius, _w.shape, specStroke);
+    final openPath =
+        openGapLeft != null &&
+            openGapRight != null &&
+            _canOpenTopRim(brr, openGapLeft, openGapRight)
+        ? _openRimFor(sz, brr, specStroke, openGapLeft, openGapRight)
+        : null;
     if (m.restRimAlpha > 0) {
       if (_restSh == null ||
           _restSz != sz ||
@@ -1523,7 +1674,7 @@ class RenderOpticalBox extends RenderProxyBox
         _restCols[1] = _a(const Color(0xFFFFFFFF), m.restRimAlpha * 0.35 * op);
         _restSh = _vSh(sz.height, _restCols);
       }
-      _strokeCached(canvas, brr, _restSh!, specStroke);
+      _strokeCached(canvas, brr, _restSh!, specStroke, openPath);
     }
     _specCols[0] = _a(_peakC!, m.peakAlpha * op);
     _specCols[1] = _a(_midC!, m.midAlpha * op);
@@ -1533,6 +1684,7 @@ class RenderOpticalBox extends RenderProxyBox
       brr,
       _rSh(cur, m.radius, _specCols, const [0.0, 0.42, 0.74, 1.0]),
       specStroke,
+      openPath,
     );
   }
 }

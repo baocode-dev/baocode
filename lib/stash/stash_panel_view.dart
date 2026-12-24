@@ -420,6 +420,7 @@ class _StashPanelViewState extends State<StashPanelView> {
                   scale: SpecularScale.surface,
                   borderRadius: islandRadius,
                   enabled: !themeColors.highContrast,
+                  isolateRepaints: false,
                   showStaticRim: true,
                   showTopHighlight: true,
                   outsetShadows: themeColors.highContrast

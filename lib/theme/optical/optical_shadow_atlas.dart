@@ -258,7 +258,7 @@ final class _ShadowAtlas {
   static const _maxTotalBytes = 16 * 1024 * 1024;
   static const _maxTexPx = 1024;
   static const _midPx = 4;
-  static const _transientIdleMicros = 20 * 1000 * 1000;
+  static const _transientIdleMicros = 10 * 1000 * 1000;
 
   static final _clock = Stopwatch()..start();
   static final _sliceCache = <Object, _ShadowSlice>{};

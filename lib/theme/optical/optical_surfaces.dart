@@ -1,25 +1,25 @@
 part of '../theme_optical_widgets.dart';
 
 /// Clips [child] to [borderRadius] (optionally inset by [inset]) while keeping
-/// rounded-rect clips on the GPU analytic path.
+/// rounded-rect clips on the GPU analytic path and keeping widget-tree depth
+/// constant so animating corners (e.g. `topLeft` 0 ↔ 16) never unmounts [child].
 ///
 /// A tabbed card with a square top-left corner and three equal circular corners
 /// is decomposed into the exact intersection of two uniform-radius rounded
 /// rects when the box is at least `2 * r` wide and tall, avoiding CPU mask
 /// uploads with zero corner anti-aliasing overlap.
-class OpticalRRectClip extends StatelessWidget {
+class OpticalRRectClip extends SingleChildRenderObjectWidget {
   const OpticalRRectClip({
     super.key,
     required this.borderRadius,
     this.inset = EdgeInsets.zero,
     this.clipBehavior = Clip.antiAlias,
-    required this.child,
+    required Widget super.child,
   });
 
   final BorderRadius borderRadius;
   final EdgeInsets inset;
   final Clip clipBehavior;
-  final Widget child;
 
   static double? _squareTopLeftRadius(BorderRadius br) {
     final tr = br.topRight;
@@ -28,109 +28,187 @@ class OpticalRRectClip extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    if (clipBehavior == Clip.none) return child;
-    final hasInset = inset != EdgeInsets.zero;
-    if (borderRadius == BorderRadius.zero) {
-      return hasInset
-          ? ClipRect(
-              clipper: _InsetRectClipper(inset),
-              clipBehavior: clipBehavior,
-              child: child,
-            )
-          : child;
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderOpticalRRectClip(borderRadius, inset, clipBehavior);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
+    (renderObject as _RenderOpticalRRectClip)
+      ..borderRadius = borderRadius
+      ..inset = inset
+      ..clipBehavior = clipBehavior;
+  }
+}
+
+class _RenderOpticalRRectClip extends RenderProxyBox {
+  _RenderOpticalRRectClip(this._borderRadius, this._inset, this._clipBehavior);
+
+  BorderRadius _borderRadius;
+  EdgeInsets _inset;
+  Clip _clipBehavior;
+
+  final _outerClip = LayerHandle<ClipRRectLayer>();
+  final _innerClip = LayerHandle<ClipRRectLayer>();
+  final _rectClip = LayerHandle<ClipRectLayer>();
+
+  @visibleForTesting
+  bool get debugUsesDualAnalyticClip =>
+      _clipBehavior != Clip.none &&
+      OpticalRRectClip._squareTopLeftRadius(_borderRadius) != null;
+
+  set borderRadius(BorderRadius value) {
+    if (_borderRadius == value) return;
+    _borderRadius = value;
+    markNeedsPaint();
+  }
+
+  set inset(EdgeInsets value) {
+    if (_inset == value) return;
+    _inset = value;
+    markNeedsPaint();
+  }
+
+  set clipBehavior(Clip value) {
+    if (_clipBehavior == value) return;
+    _clipBehavior = value;
+    markNeedsPaint();
+  }
+
+  void _clearLayers() {
+    _outerClip.layer = null;
+    _innerClip.layer = null;
+    _rectClip.layer = null;
+  }
+
+  @override
+  void detach() {
+    _clearLayers();
+    super.detach();
+  }
+
+  @override
+  void dispose() {
+    _clearLayers();
+    super.dispose();
+  }
+
+  bool get _hasActiveClip =>
+      _clipBehavior != Clip.none &&
+      (_borderRadius != BorderRadius.zero || _inset != EdgeInsets.zero);
+
+  Rect _clipRectFor(Size sz) => _inset.deflateRect(Offset.zero & sz);
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (_hasActiveClip) {
+      final rect = _clipRectFor(size);
+      if (rect.width <= 0 || rect.height <= 0 || !rect.contains(position)) {
+        return false;
+      }
+      if (_borderRadius != BorderRadius.zero &&
+          !_borderRadius.toRRect(rect).contains(position)) {
+        return false;
+      }
     }
-    if (_squareTopLeftRadius(borderRadius) case final r?) {
-      return ClipRRect(
-        clipper: _SquareTopLeftClipper(r, inset, rightPass: true),
-        clipBehavior: clipBehavior,
-        child: ClipRRect(
-          clipper: _SquareTopLeftClipper(r, inset, rightPass: false),
-          clipBehavior: clipBehavior,
-          child: child,
-        ),
+    return super.hitTest(result, position: position);
+  }
+
+  @override
+  Rect? describeApproximatePaintClip(RenderObject child) =>
+      _hasActiveClip ? _clipRectFor(size) : null;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) {
+      _clearLayers();
+      return;
+    }
+    if (!_hasActiveClip) {
+      _clearLayers();
+      super.paint(context, offset);
+      return;
+    }
+    final rect = _clipRectFor(size);
+    if (rect.width <= 0 || rect.height <= 0) {
+      _clearLayers();
+      return;
+    }
+    if (_borderRadius == BorderRadius.zero) {
+      _outerClip.layer = null;
+      _innerClip.layer = null;
+      _rectClip.layer = context.pushClipRect(
+        needsCompositing,
+        offset,
+        rect,
+        super.paint,
+        clipBehavior: _clipBehavior,
+        oldLayer: _rectClip.layer,
       );
+      return;
     }
-    return hasInset
-        ? ClipRRect(
-            clipper: _InsetRRectClipper(borderRadius, inset),
-            clipBehavior: clipBehavior,
-            child: child,
-          )
-        : ClipRRect(
-            borderRadius: borderRadius,
-            clipBehavior: clipBehavior,
-            child: child,
-          );
-  }
-}
-
-class _InsetRectClipper extends CustomClipper<Rect> {
-  const _InsetRectClipper(this.inset);
-  final EdgeInsets inset;
-  @override
-  Rect getClip(Size size) {
-    final rect = inset.deflateRect(Offset.zero & size);
-    return (rect.width <= 0 || rect.height <= 0) ? Rect.zero : rect;
-  }
-
-  @override
-  bool shouldReclip(_InsetRectClipper old) => old.inset != inset;
-}
-
-class _InsetRRectClipper extends CustomClipper<RRect> {
-  const _InsetRRectClipper(this.br, this.inset);
-  final BorderRadius br;
-  final EdgeInsets inset;
-  @override
-  RRect getClip(Size size) {
-    final rect = inset.deflateRect(Offset.zero & size);
-    return (rect.width <= 0 || rect.height <= 0)
-        ? RRect.zero
-        : br.toRRect(rect);
-  }
-
-  @override
-  bool shouldReclip(_InsetRRectClipper old) =>
-      old.br != br || old.inset != inset;
-}
-
-class _SquareTopLeftClipper extends CustomClipper<RRect> {
-  const _SquareTopLeftClipper(this.r, this.inset, {required this.rightPass});
-  final double r;
-  final EdgeInsets inset;
-  final bool rightPass;
-
-  @override
-  RRect getClip(Size size) {
-    final rect = inset.deflateRect(Offset.zero & size);
-    if (rect.width <= 0 || rect.height <= 0) return RRect.zero;
-    final cr = Radius.circular(r);
-    if (rect.width < r * 2 || rect.height < r * 2) {
-      return rightPass
-          ? RRect.fromRectAndCorners(
+    _rectClip.layer = null;
+    final sqR = OpticalRRectClip._squareTopLeftRadius(_borderRadius);
+    if (sqR != null && rect.width >= sqR * 2 && rect.height >= sqR * 2) {
+      final cr = Radius.circular(sqR);
+      final outer = RRect.fromRectAndRadius(
+        Rect.fromLTRB(rect.left - sqR, rect.top, rect.right, rect.bottom),
+        cr,
+      );
+      final inner = RRect.fromRectAndRadius(
+        Rect.fromLTRB(rect.left, rect.top - sqR, rect.right + sqR, rect.bottom),
+        cr,
+      );
+      if (needsCompositing) {
+        _outerClip.layer = context.pushClipRRect(
+          true,
+          offset,
+          rect,
+          outer,
+          (innerContext, innerOffset) {
+            _innerClip.layer = innerContext.pushClipRRect(
+              true,
+              innerOffset,
               rect,
-              topLeft: Radius.zero,
-              topRight: cr,
-              bottomLeft: cr,
-              bottomRight: cr,
-            )
-          : RRect.fromRectAndRadius(rect, Radius.zero);
+              inner,
+              super.paint,
+              clipBehavior: _clipBehavior,
+              oldLayer: _innerClip.layer,
+            );
+          },
+          clipBehavior: _clipBehavior,
+          oldLayer: _outerClip.layer,
+        );
+      } else {
+        _outerClip.layer = null;
+        _innerClip.layer = null;
+        final canvas = context.canvas..save();
+        final saveLayer = _clipBehavior == Clip.antiAliasWithSaveLayer;
+        final aa = _clipBehavior != Clip.hardEdge;
+        if (saveLayer) {
+          canvas.saveLayer(rect.shift(offset), Paint());
+        }
+        canvas
+          ..clipRRect(outer.shift(offset), doAntiAlias: aa)
+          ..clipRRect(inner.shift(offset), doAntiAlias: aa);
+        super.paint(context, offset);
+        if (saveLayer) {
+          canvas.restore();
+        }
+        canvas.restore();
+      }
+      return;
     }
-    return rightPass
-        ? RRect.fromRectAndRadius(
-            Rect.fromLTRB(rect.left - r, rect.top, rect.right, rect.bottom),
-            cr,
-          )
-        : RRect.fromRectAndRadius(
-            Rect.fromLTRB(rect.left, rect.top - r, rect.right + r, rect.bottom),
-            cr,
-          );
+    _innerClip.layer = null;
+    _outerClip.layer = context.pushClipRRect(
+      needsCompositing,
+      offset,
+      rect,
+      _borderRadius.toRRect(rect),
+      super.paint,
+      clipBehavior: _clipBehavior,
+      oldLayer: _outerClip.layer,
+    );
   }
-
-  @override
-  bool shouldReclip(_SquareTopLeftClipper old) =>
-      old.r != r || old.inset != inset || old.rightPass != rightPass;
 }
 
 enum _GlowKind { backdrop, cardFrosted, cardMatte, dialogAura }
@@ -254,7 +332,7 @@ final class _GlowAtlas {
       TileMode.clamp,
       TileMode.clamp,
       m,
-      filterQuality: FilterQuality.medium,
+      filterQuality: FilterQuality.low,
     );
     _shaders[sKey] = sh;
     return sh;
@@ -341,8 +419,8 @@ class _GlowPainter extends CustomPainter {
   final OpticalBackdropArrangement arrangement;
 
   static final _shaderP = Paint();
-  static final _blitP = Paint()..filterQuality = FilterQuality.medium;
-  static final _blitShaderP = Paint()..filterQuality = FilterQuality.medium;
+  static final _blitP = Paint()..filterQuality = FilterQuality.low;
+  static final _blitShaderP = Paint()..filterQuality = FilterQuality.low;
   // (fx, fy, rxF, minRx, ryF, minRy, stop) for the 4 ambient blobs:
   // [0] conversation top accent, [1] sidebar indigo-violet glow,
   // [2] side-panel cool-blue glow, [3] conversation bottom violet glow.
@@ -466,9 +544,9 @@ class _GlowPainter extends CustomPainter {
         final hQ = (h / 32.0).round().clamp(4, 256);
         final key = (0, style, arrangement.index, wQ, hQ);
         final longSide = math.max(w, h);
-        final scale = 256.0 / longSide;
-        final texW = (w * scale).round().clamp(64, 256);
-        final texH = (h * scale).round().clamp(64, 256);
+        final scale = 160.0 / longSide;
+        final texW = (w * scale).round().clamp(48, 160);
+        final texH = (h * scale).round().clamp(48, 160);
         final entry = _GlowAtlas.getOrBake(
           key,
           texW,
@@ -514,8 +592,8 @@ class _GlowPainter extends CustomPainter {
         wQ,
         hQ,
       );
-      final texW = 128;
-      final texH = (h / 4.0).ceil().clamp(64, 256);
+      final texW = 64;
+      final texH = (h / 6.0).ceil().clamp(48, 128);
       final entry = _GlowAtlas.getOrBake(
         key,
         texW,
@@ -636,24 +714,15 @@ class OpticalCardSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasRadius = borderRadius != BorderRadius.zero;
-    return Stack(
-      fit: StackFit.passthrough,
-      children: [
-        Positioned.fill(
-          child: IgnorePointer(
-            child: CustomPaint(
-              painter: _GlowPainter(
-                style,
-                frosted ? _GlowKind.cardFrosted : _GlowKind.cardMatte,
-                borderRadius: hasRadius ? borderRadius : null,
-              ),
-            ),
-          ),
-        ),
-        clipChild && hasRadius
-            ? OpticalRRectClip(borderRadius: borderRadius, child: child)
-            : child,
-      ],
+    return CustomPaint(
+      painter: _GlowPainter(
+        style,
+        frosted ? _GlowKind.cardFrosted : _GlowKind.cardMatte,
+        borderRadius: hasRadius ? borderRadius : null,
+      ),
+      child: clipChild && hasRadius
+          ? OpticalRRectClip(borderRadius: borderRadius, child: child)
+          : child,
     );
   }
 }

@@ -160,12 +160,12 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
       }
     }
     final outset = animated ? _runningOutset(s) : EdgeInsets.zero;
-    return _OpticalBoundary(
+    return OpticalRepaintBoundary(
       enabled: animated,
       paintOutset: outset,
       child: CustomPaint(
         foregroundPainter: p,
-        child: _OpticalBoundary(
+        child: OpticalRepaintBoundary(
           enabled: animated,
           paintOutset: outset,
           child: widget.child,
@@ -231,21 +231,13 @@ class _RunningBorderPainter extends CustomPainter {
   static final _baseP = Paint()..style = PaintingStyle.stroke;
   static final _haloPaints = <Paint>[
     Paint()
-      ..color = const Color(0x07FFFFFF)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 13.6,
-    Paint()
-      ..color = const Color(0x0DFFFFFF)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 9.6,
-    Paint()
-      ..color = const Color(0x11FFFFFF)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 6.2,
-    Paint()
       ..color = const Color(0x0EFFFFFF)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.4,
+      ..strokeWidth = 11.2,
+    Paint()
+      ..color = const Color(0x21FFFFFF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 5.0,
   ];
   static final _beamP = Paint()
     ..style = PaintingStyle.stroke

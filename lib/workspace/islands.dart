@@ -155,6 +155,7 @@ class Island extends StatelessWidget {
         scale: SpecularScale.surface,
         borderRadius: radius,
         enabled: !hc,
+        isolateRepaints: false,
         showStaticRim: true,
         showTopHighlight: true,
         outsetShadows: hc ? null : style.islandShadows,
@@ -936,8 +937,7 @@ class IslandTabShape extends CustomPainter {
     ..strokeWidth = 1;
   static final _smoothAaStrokeP = Paint()
     ..style = PaintingStyle.stroke
-    ..strokeCap = StrokeCap.round
-    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 0.22);
+    ..strokeCap = StrokeCap.round;
 
   static final _pathCache =
       <(Size, bool, double), ({Path outline, Path shape})>{};
