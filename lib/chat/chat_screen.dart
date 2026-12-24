@@ -1259,11 +1259,15 @@ class _ChatScreenState extends State<ChatScreen>
           child: SizedBox(
             height: ChatScreen.cardHeaderHeight,
             child: Padding(
-              // Its buttons first, their left edge on the rail's at the left.
+              // When the rounded orchestrator capsule leads the card header,
+              // give it equal 4px clearance on top, bottom, and left so it
+              // sits concentrically inside the card's 16px rounded corner.
               padding: EdgeInsets.only(
-                left: start && window
-                    ? ChatScreen.cardHeaderEnd
-                    : Islands.inset,
+                left: orchTitle != null && leading.isEmpty
+                    ? 4.0
+                    : (start && window
+                          ? ChatScreen.cardHeaderEnd
+                          : Islands.inset),
                 right: ChatScreen.cardHeaderEnd,
               ),
               child: Row(

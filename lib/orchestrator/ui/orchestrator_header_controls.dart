@@ -7,8 +7,6 @@ import '../../icons/brand_logos.dart';
 import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/thickness_border.dart';
 import '../orchestrator_events.dart';
 import '../orchestrator_mode.dart';
 import '../orchestrator_runtime.dart';
@@ -90,10 +88,10 @@ class OrchestratorAgentIconStack extends StatelessWidget {
   final Color cutoutColor;
   final int maxVisible;
 
-  static const double badgeSize = 18.0;
-  static const double innerSize = 15.5;
-  static const double iconSize = 10.0;
-  static const double step = 11.5;
+  static const double badgeSize = 16.0;
+  static const double innerSize = 14.0;
+  static const double iconSize = 9.0;
+  static const double step = 10.5;
 
   Widget _brandIcon(
     String agentId,
@@ -447,37 +445,38 @@ class _OrchestratorHeaderTitleState extends State<OrchestratorHeaderTitle> {
           ? SystemMouseCursors.text
           : SystemMouseCursors.click,
       builder: (context, hovered) {
-        // Noticeably lifted capsule surface over the header background.
+        // Restrained flat subtle capsule (zero glossy bevel or heavy shadow).
         final baseFill = Color.alphaBlend(
           (isDark ? Colors.white : Colors.black).withValues(
             alpha: isDark
-                ? (hovered ? 0.115 : 0.085)
-                : (hovered ? 0.075 : 0.052),
+                ? (hovered ? 0.085 : 0.058)
+                : (hovered ? 0.06 : 0.04),
           ),
           AppColors.surface,
         );
+        final borderColor = isWarn
+            ? p.warnBorder
+            : (hovered || _editingName ? p.borderStrong : p.border);
 
-        final capsule = OpticalControlSurface(
-          tier: OpticalControlTier.glass,
-          hovered: hovered,
-          borderRadius: BorderRadius.circular(999),
-          padding: const EdgeInsets.fromLTRB(5, 2.5, 9, 2.5),
-          fallbackDecoration: ThicknessBorderDecoration.fromSurface(
+        // Height 22 (R=11) with 3px left/top/bottom padding around the 16px
+        // (R=8) stacked badges keeps inner & outer rounded corners concentric.
+        final capsule = Container(
+          height: 22,
+          padding: const EdgeInsets.fromLTRB(3, 0, 8, 0),
+          decoration: BoxDecoration(
             color: baseFill,
-            borderRadius: 999,
-            isDark: isDark,
-            emphasized: hovered || _editingName,
-            tint: isWarn ? p.warn : null,
-            tintStrength: 0.45,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: borderColor, width: 1),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               OrchestratorAgentIconStack(
                 agents: agents,
                 cutoutColor: baseFill,
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
               if (_editingName)
                 ConstrainedBox(
                   constraints: const BoxConstraints(
