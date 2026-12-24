@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <string>
 
@@ -19,6 +20,15 @@
 #endif
 
 namespace {
+
+// GUID_CONSOLE_DISPLAY_STATE ({6FE69556-704A-47A0-8F24-C28D936FDA47}):
+// notifies on monitor off (0) / on (1) / dimmed (2) — including Modern
+// Standby (S0ix) wakes where Windows does not send PBT_APMRESUME*.
+constexpr GUID kConsoleDisplayStateGuid = {
+    0x6fe69556,
+    0x704a,
+    0x47a0,
+    {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
 
 // The longest the engine blocks waiting for a frame of the content's new
 // size (kWindowResizeTimeout in flutter_windows_view.cc): a move of the
@@ -407,6 +417,9 @@ bool Win32Window::Create(const std::wstring& title,
   wts_registered_ =
       ::WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) !=
       FALSE;
+  display_power_state_.reset();
+  power_notify_ = ::RegisterPowerSettingNotification(
+      window, &kConsoleDisplayStateGuid, DEVICE_NOTIFY_WINDOW_HANDLE);
 
   return OnCreate();
 }
@@ -442,6 +455,11 @@ Win32Window::MessageHandler(HWND hwnd,
                             LPARAM const lparam) noexcept {
   switch (message) {
     case WM_DESTROY:
+      if (power_notify_ != nullptr) {
+        ::UnregisterPowerSettingNotification(power_notify_);
+        power_notify_ = nullptr;
+      }
+      display_power_state_.reset();
       if (wts_registered_) {
         ::WTSUnRegisterSessionNotification(hwnd);
         wts_registered_ = false;
@@ -472,8 +490,10 @@ Win32Window::MessageHandler(HWND hwnd,
       if (child_content_ != nullptr) {
         SetFocus(child_content_);
       }
-      // Back in front: a resync that gave up tries again.
-      if (LOWORD(wparam) != WA_INACTIVE && resync_pending_) {
+      // Back in front: a resync that gave up tries again (skip hidden windows
+      // activated only to host the system tray menu).
+      if (LOWORD(wparam) != WA_INACTIVE && resync_pending_ &&
+          ::IsWindowVisible(hwnd)) {
         resync_attempts_ = 0;
         ScheduleResync(kResyncDelayMilliseconds);
       }
@@ -495,6 +515,22 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_POWERBROADCAST:
       if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
         RequestResync("power resume");
+      } else if (wparam == PBT_POWERSETTINGCHANGE && lparam != 0) {
+        const auto* setting =
+            reinterpret_cast<const POWERBROADCAST_SETTING*>(lparam);
+        if (std::memcmp(&setting->PowerSetting, &kConsoleDisplayStateGuid,
+                        sizeof(GUID)) == 0 &&
+            setting->DataLength >= sizeof(DWORD)) {
+          DWORD state = 0;
+          std::memcpy(&state, setting->Data, sizeof(state));
+          // RegisterPowerSettingNotification delivers the initial state right
+          // away; only resync on a real off (0) -> on (1) display wake.
+          if (display_power_state_.has_value() && *display_power_state_ == 0 &&
+              state == 1) {
+            RequestResync("display power on");
+          }
+          display_power_state_ = state;
+        }
       }
       break;
 
@@ -676,6 +712,7 @@ void Win32Window::SizeContent() {
   // Pending, a quick move clears nothing: back to the size of the engine's
   // surface, the engine does not wait at all.
   if (resync_pending_) {
+    ++resync_gen_;
     resync_attempts_ = 0;
     ScheduleResync(kResyncDelayMilliseconds);
   }
@@ -701,6 +738,7 @@ void Win32Window::RequestResync(const char* reason) {
   if (child_content_ == nullptr || window_handle_ == nullptr) {
     return;
   }
+  ++resync_gen_;
   if (!resync_pending_) {
     const RECT client = GetClientArea();
     LogContent("%p: content %ldx%ld resync requested (%s)", window_handle_,
@@ -752,6 +790,7 @@ void Win32Window::ResyncContent() {
       ::IsIconic(window_handle_)) {
     return;
   }
+  const uint64_t gen = resync_gen_;
   const RECT client = GetClientArea();
   if (HeightOf(client) <= 2) {
     resync_pending_ = false;
@@ -829,6 +868,14 @@ void Win32Window::ResyncContent() {
       ScheduleResync((std::min)(kMaxResyncDelayMilliseconds,
                                 kResyncDelayMilliseconds << resync_attempts_));
     }
+    return;
+  }
+  if (resync_gen_ != gen) {
+    resync_pending_ = true;
+    resync_attempts_ = 0;
+    ScheduleResync(kResyncDelayMilliseconds);
+    LogContent("%p: resync superseded while completing %ldx%ld: retrying",
+               window_handle_, WidthOf(client), HeightOf(client));
     return;
   }
   resync_pending_ = false;

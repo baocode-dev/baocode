@@ -111,15 +111,19 @@ void WriteOwnReport(const char* reason) {
 
 DWORD WINAPI WritePresentStall(LPVOID param) {
   std::unique_ptr<std::string> reason(static_cast<std::string*>(param));
-  const char* text =
-      (reason != nullptr && !reason->empty())
-          ? reason->c_str()
-          : "Presentation stalled: no frame timings while active.";
-  ::AcquireSRWLockExclusive(&g_report_lock);
-  crash_report::Write(ReportFolder(), ::GetCurrentProcess(),
-                      ::GetCurrentProcessId(), g_windows_thread, text,
-                      L"present");
-  ::ReleaseSRWLockExclusive(&g_report_lock);
+  if (g_loop_ended.load() == 0) {
+    const char* text =
+        (reason != nullptr && !reason->empty())
+            ? reason->c_str()
+            : "Presentation stalled: no frame timings while active.";
+    ::AcquireSRWLockExclusive(&g_report_lock);
+    if (g_loop_ended.load() == 0) {
+      crash_report::Write(ReportFolder(), ::GetCurrentProcess(),
+                          ::GetCurrentProcessId(), g_windows_thread, text,
+                          L"present");
+    }
+    ::ReleaseSRWLockExclusive(&g_report_lock);
+  }
   g_present_writing.store(false);
   return 0;
 }
@@ -254,7 +258,7 @@ void LogsFolderNamed(const std::wstring& logs) {
 }
 
 bool ReportPresentStall(const char* reason) {
-  if (g_present_reports.load() >= kMaxReports) {
+  if (g_loop_ended.load() != 0 || g_present_reports.load() >= kMaxReports) {
     return false;
   }
   if (g_present_writing.exchange(true)) {

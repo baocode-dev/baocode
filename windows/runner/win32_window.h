@@ -229,9 +229,12 @@ class Win32Window {
   HWND child_content_ = nullptr;
 
   // Whether the content may be out of step with the engine (see
-  // SizeContent), and how many times ResyncContent tried in vain since.
+  // SizeContent), how many times ResyncContent tried in vain since, and a
+  // monotonic generation bumped on every new resync request so an in-flight
+  // ResyncContent cannot clear a request that arrived re-entrantly.
   bool resync_pending_ = false;
   int resync_attempts_ = 0;
+  uint64_t resync_gen_ = 0;
 
   // Nesting depth and monotonic counter of MoveContent calls, to detect
   // re-entrant resizes triggered while the engine pumps its task runner
@@ -245,6 +248,11 @@ class Win32Window {
 
   // Whether WTSRegisterSessionNotification succeeded on window_handle_.
   bool wts_registered_ = false;
+
+  // GUID_CONSOLE_DISPLAY_STATE registration and last observed state (0=off,
+  // 1=on, 2=dimmed) for Modern Standby / display-only power wakes.
+  HPOWERNOTIFY power_notify_ = nullptr;
+  std::optional<DWORD> display_power_state_;
 
   // See SetFullScreen: whether it is, and how it was before.
   bool full_screen_ = false;

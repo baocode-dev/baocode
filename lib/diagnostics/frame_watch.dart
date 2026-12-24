@@ -160,11 +160,9 @@ class FrameWatch with WidgetsBindingObserver {
       _reportPresentStall(stall);
       return;
     }
-    if (_present.pendingSubmitted >= _present.minSubmitted) {
-      final remaining = _present.remainingUntilCheck(now);
-      if (remaining != null) {
-        _presentTimer = Timer(remaining, _checkPresentStall);
-      }
+    final remaining = _present.remainingUntilCheck(now);
+    if (remaining != null) {
+      _presentTimer = Timer(remaining, _checkPresentStall);
     }
   }
 
@@ -512,7 +510,7 @@ class PresentStallTracker {
     this.minSubmitted = 2,
     this.cooldown = const Duration(seconds: 30),
     this.maxReports = 20,
-  });
+  }) : assert(minSubmitted >= 1);
 
   final Duration threshold;
   final int minSubmitted;
@@ -520,7 +518,7 @@ class PresentStallTracker {
   final int maxReports;
 
   bool _active = false;
-  int _firstUnackedMicros = -1;
+  int _armedAtMicros = -1;
   int _submittedSinceAck = 0;
   bool _stalled = false;
   int _stalledAtMicros = -1;
@@ -529,6 +527,7 @@ class PresentStallTracker {
 
   bool get isActive => _active;
   bool get isStalled => _stalled;
+  bool get isArmed => _armedAtMicros >= 0;
   int get pendingSubmitted => _submittedSinceAck;
   bool get canReportMore => _reports < maxReports;
 
@@ -539,28 +538,34 @@ class PresentStallTracker {
     if (_active == active) return;
     _active = active;
     if (!active) {
-      _firstUnackedMicros = -1;
+      _armedAtMicros = -1;
       _submittedSinceAck = 0;
       _stalled = false;
       _stalledAtMicros = -1;
     }
   }
 
-  /// Records a scene submitted to the engine at [nowMicros].
+  /// Records a scene submitted to the engine at [nowMicros]. The stall clock
+  /// starts only once [minSubmitted] unacknowledged scenes have arrived, so an
+  /// isolated frame followed much later by a second frame still gives that
+  /// second frame a full [threshold] window to present.
   void onSceneSubmitted(int nowMicros) {
     if (!_active) return;
-    if (_firstUnackedMicros < 0) _firstUnackedMicros = nowMicros;
     _submittedSinceAck++;
+    if (_armedAtMicros < 0 && _submittedSinceAck >= minSubmitted) {
+      _armedAtMicros = nowMicros;
+    }
   }
 
   /// Remaining duration until [check] could next report a stall, or null if
-  /// nothing is pending or the report cap has been reached.
+  /// not yet armed or the report cap has been reached.
   Duration? remainingUntilCheck(int nowMicros) {
-    if (!_active || _firstUnackedMicros < 0 || !canReportMore) return null;
+    if (!_active || _armedAtMicros < 0 || !canReportMore) return null;
     final untilThreshold =
-        _firstUnackedMicros + threshold.inMicroseconds - nowMicros;
-    final untilCooldown =
-        _lastReportedMicros + cooldown.inMicroseconds - nowMicros;
+        _armedAtMicros + threshold.inMicroseconds - nowMicros;
+    final untilCooldown = _reports > 0
+        ? _lastReportedMicros + cooldown.inMicroseconds - nowMicros
+        : 0;
     final waitMicros = untilThreshold > untilCooldown
         ? untilThreshold
         : untilCooldown;
@@ -568,19 +573,21 @@ class PresentStallTracker {
   }
 
   /// Checks at [nowMicros] whether submitted scenes have gone unacknowledged
-  /// past [threshold]. Returns details when a stall should be reported, else
-  /// null.
+  /// past [threshold] since arming. Returns details when a stall should be
+  /// reported, else null.
   ({Duration stalled, int submitted})? check(int nowMicros) {
-    if (!_active || _firstUnackedMicros < 0) return null;
-    if (_submittedSinceAck < minSubmitted) return null;
-    final waited = nowMicros - _firstUnackedMicros;
+    if (!_active || _armedAtMicros < 0) return null;
+    final waited = nowMicros - _armedAtMicros;
     if (waited < threshold.inMicroseconds) return null;
     if (!_stalled) {
       _stalled = true;
-      _stalledAtMicros = _firstUnackedMicros;
+      _stalledAtMicros = _armedAtMicros;
     }
     if (!canReportMore) return null;
-    if (nowMicros - _lastReportedMicros < cooldown.inMicroseconds) return null;
+    if (_reports > 0 &&
+        nowMicros - _lastReportedMicros < cooldown.inMicroseconds) {
+      return null;
+    }
     _reports++;
     _lastReportedMicros = nowMicros;
     return (
@@ -595,7 +602,7 @@ class PresentStallTracker {
     final recovered = _stalled && _stalledAtMicros >= 0
         ? Duration(microseconds: nowMicros - _stalledAtMicros)
         : null;
-    _firstUnackedMicros = -1;
+    _armedAtMicros = -1;
     _submittedSinceAck = 0;
     _stalled = false;
     _stalledAtMicros = -1;
