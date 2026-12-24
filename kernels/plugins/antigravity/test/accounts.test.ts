@@ -24,6 +24,7 @@ import {
   parseQuotaResetUntilMs,
   readGeminiDirTokenIdentity,
 } from "../src/accounts.ts";
+import { withAgyGeminiHome } from "../src/cli.ts";
 import {
   COMPANION_TOKEN_RELATIVE,
   PRIMARY_TOKEN_RELATIVE,
@@ -161,6 +162,42 @@ describe("Antigravity multi-account vault & cross-platform file storage", () => 
     expect(winEnv.SSH_CONNECTION).toBeUndefined();
     expect(usesFileTokenStorage(winEnv, true)).toBe(true);
     expect(usesFileTokenStorage(winEnv, false)).toBe(true);
+  });
+
+  test("file-mode CLI commands promote a companion-only token without replacing primary or unified credentials", async () => {
+    const geminiDir = makeTempDir();
+    const primary = path.join(geminiDir, PRIMARY_TOKEN_RELATIVE);
+    const companion = path.join(geminiDir, COMPANION_TOKEN_RELATIVE);
+    const payload = JSON.stringify({
+      id_token_email: "saved@gmail.com",
+      token: { access_token: "at", refresh_token: "rt" },
+    });
+    writeFileSync(companion, payload);
+
+    const run = (environment: Record<string, string>) =>
+      withAgyGeminiHome({
+        environment,
+        geminiDir,
+        action: async () =>
+          existsSync(primary) ? readFileSync(primary, "utf8") : null,
+      });
+    expect(await run({})).toBeNull();
+
+    const isolated = { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
+    expect(await run(isolated)).toBe(payload);
+    expect(readFileSync(companion, "utf8")).toBe(payload);
+
+    writeToken(geminiDir, "primary@gmail.com", "r-primary");
+    const existing = readFileSync(primary, "utf8");
+    expect(await run(isolated)).toBe(existing);
+
+    rmSync(primary);
+    writeToken(geminiDir, "team@company.com", "r-unified", { unified: true });
+    expect(await run(isolated)).toBeNull();
+    expect(readGeminiDirTokenIdentity(geminiDir)).toMatchObject({
+      email: "team@company.com",
+      isUnified: true,
+    });
   });
 
   test("copyTokensBetweenDirs swaps legacy and unified token formats cleanly without stale markers", () => {
@@ -464,7 +501,7 @@ process.stdin.on("data", (chunk) => {
     writeFileSync(
       fakeBin,
       `#!/usr/bin/env bun
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 const args = process.argv.slice(2);
 if (args.includes("--version")) {
@@ -491,13 +528,17 @@ process.stdin.on("data", (chunk) => {
       if (process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === "1") {
         writeFileSync(${JSON.stringify(forceFileFlag)}, "1");
       }
-      const tok = path.join(geminiDir, "antigravity-cli", "antigravity-oauth-token");
-      mkdirSync(path.dirname(tok), { recursive: true });
-      writeFileSync(tok, JSON.stringify({
+      writeFileSync(path.join(geminiDir, ${JSON.stringify(COMPANION_TOKEN_RELATIVE)}), JSON.stringify({
         id_token_email: "isolated@gmail.com",
         token: { access_token: "at-iso", refresh_token: "rt-iso" },
       }));
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    } else if (msg.method === "session/list") {
+      const authenticated = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === "1" &&
+        existsSync(path.join(geminiDir, ${JSON.stringify(PRIMARY_TOKEN_RELATIVE)}));
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, ...(authenticated
+        ? { result: { sessions: [] } }
+        : { error: { code: -32000, message: "Authentication required" } }) }) + "\\n");
     }
   }
 });
@@ -563,7 +604,10 @@ process.stdin.on("data", (chunk) => {
     expect(rt.usesIsolatedFileStorage).toBe(true);
     expect((await rt.runEnvironment()).AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
     expect(readGeminiDirTokenIdentity(rt.home)?.email).toBe("isolated@gmail.com");
+    expect(existsSync(path.join(rt.home, PRIMARY_TOKEN_RELATIVE))).toBe(false);
 
+    await rt.warmAndWait();
+    expect(rt.hasSpare).toBe(true);
     await rt.stopAll();
   });
 
