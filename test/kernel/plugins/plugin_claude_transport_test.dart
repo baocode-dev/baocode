@@ -657,6 +657,84 @@ void main() {
       expect(fake.sentTurns.single.notes, isEmpty);
     });
 
+    test('plugin diffs keep numbered hunks live and on replay', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-diff-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final file = p.join(temp.path, 'diff.jsonl');
+      const edit = CodeDiffItem(
+        directory: '/project/src',
+        fileName: 'task.rs',
+        lines: [
+          DiffLine(DiffLineType.context, 9, 'fn run() {'),
+          DiffLine(DiffLineType.removed, 10, '    old();'),
+          DiffLine(DiffLineType.added, 10, '    new();'),
+          DiffLine(DiffLineType.added, 11, ''),
+          DiffLine(DiffLineType.context, 12, '}'),
+          DiffLine(DiffLineType.removed, 40, 'obsolete();'),
+          DiffLine(DiffLineType.added, 41, 'replacement();'),
+        ],
+      );
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, resume: 'diff', pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 'diff', cwd: temp.path, file: file),
+        handoffDir: p.join(temp.path, 'handoff'),
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            k.push(ItemUpserted(k.nextSeq, 'edit', edit));
+            k.push(ItemCompleted(k.nextSeq, 'edit', item: edit));
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(transport.close);
+      final live = transport.messages
+          .takeWhile((m) => m['type'] != 'result')
+          .toList();
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-diff',
+        'message': {'role': 'user', 'content': 'Edit task.rs'},
+      });
+
+      void check(
+        Iterable<Map<String, Object?>> messages, {
+        required bool replay,
+      }) {
+        final events = <KernelEvent>[];
+        var seq = 0;
+        final translator = ClaudeTranslator(
+          emit: events.add,
+          nextSeq: () => ++seq,
+        )..replaying = replay;
+        for (final message in messages) {
+          translator.translate(message);
+        }
+        final diff = events
+            .whereType<ItemUpserted>()
+            .map((e) => e.item)
+            .whereType<CodeDiffItem>()
+            .single;
+        expect(diff.path, edit.path);
+        expect((diff.added, diff.removed), (3, 2));
+        expect(
+          diff.lines.map((l) => (l.type, l.lineNumber, l.text)),
+          edit.lines.map((l) => (l.type, l.lineNumber, l.text)),
+        );
+        expect(events.whereType<FileEdited>(), hasLength(replay ? 0 : 1));
+      }
+
+      check(await live, replay: false);
+      check(
+        File(file)
+            .readAsLinesSync()
+            .map((s) => jsonDecode(s) as Map<String, Object?>),
+        replay: true,
+      );
+    });
+
     test('performs lossless incremental handoff across Claude <-> Plugin switches and resumes remoteSessionId', () async {
       final temp = Directory.systemTemp.createTempSync('plg-handoff-');
       addTearDown(() => temp.deleteSync(recursive: true));

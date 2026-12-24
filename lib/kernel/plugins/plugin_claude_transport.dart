@@ -5,7 +5,14 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart'
-    show AgentPaths, ForeignBrief, McpBridge, SessionStore, newUuid;
+    show
+        AgentPaths,
+        ForeignBrief,
+        Hunk,
+        McpBridge,
+        SessionStore,
+        newUuid,
+        patchJson;
 import 'package:bao_remote/acp.dart'
     show
         ControlChannel,
@@ -2592,8 +2599,60 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         'filePath': item.path,
         'oldString': oldLines,
         'newString': newLines,
+        if (item.lines.isNotEmpty)
+          'structuredPatch': patchJson(_diffHunks(item.lines)),
       },
     );
+  }
+
+  // Plugins number removals in the old file and all other lines in the new
+  // file. A gap on either side skips unchanged lines in both files.
+  static List<Hunk> _diffHunks(List<DiffLine> lines) {
+    final hunks = <Hunk>[];
+    var oldLine = 1;
+    var newLine = 1;
+    var oldStart = 1;
+    var newStart = 1;
+    var body = <String>[];
+    void flush() {
+      if (body.isEmpty) return;
+      hunks.add(
+        Hunk(
+          oldStart: oldStart == oldLine ? oldStart - 1 : oldStart,
+          oldLines: oldLine - oldStart,
+          newStart: newStart == newLine ? newStart - 1 : newStart,
+          newLines: newLine - newStart,
+          lines: body,
+        ),
+      );
+      body = <String>[];
+    }
+
+    for (final line in lines) {
+      final expected = line.type == DiffLineType.removed ? oldLine : newLine;
+      if (line.lineNumber > 0 && line.lineNumber != expected) {
+        flush();
+        final gap = line.lineNumber - expected;
+        oldLine += gap;
+        newLine += gap;
+        oldStart = oldLine;
+        newStart = newLine;
+      }
+      switch (line.type) {
+        case DiffLineType.added:
+          body.add('+${line.text}');
+          newLine++;
+        case DiffLineType.removed:
+          body.add('-${line.text}');
+          oldLine++;
+        case DiffLineType.context:
+          body.add(' ${line.text}');
+          oldLine++;
+          newLine++;
+      }
+    }
+    flush();
+    return hunks;
   }
 
   void _handleAgentItem(
