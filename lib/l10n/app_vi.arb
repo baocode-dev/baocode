@@ -2229,7 +2229,7 @@
   "appearanceSettingsLigatures": "Ghép ký tự phông chữ",
   "appearanceSettingsLigaturesDescription": "Hiển thị các chuỗi như => và != thành một ký tự ghép nếu phông hỗ trợ. Không áp dụng cho Terminal.",
   "appearanceSettingsWordWrap": "Tự ngắt dòng",
-  "appearanceSettingsWordWrapDescription": "Tự ngắt dòng dài theo độ rộng trình chỉnh sửa. Có thể thay đổi bằng menu ngữ cảnh hoặc Command Palette (Toggle Word Wrap). Không áp dụng cho tệp dài hơn 5.000 dòng.",
+  "appearanceSettingsWordWrapDescription": "Tự ngắt dòng dài theo độ rộng trình chỉnh sửa. Có thể thay đổi bằng menu ngữ cảnh hoặc Command Palette (Toggle Word Wrap).",
   "appearanceSettingsCodeMinimap": "Minimap mã nguồn",
   "appearanceSettingsCodeMinimapDescription": "Bản đồ thu nhỏ của tệp ở bên phải trình chỉnh sửa mã. Ẩn khi khung quá hẹp. Có thể bật/tắt trong menu ngữ cảnh tab hoặc Command Palette (Toggle Minimap).",
   "appearanceSettingsUiScale": "Kích thước giao diện",

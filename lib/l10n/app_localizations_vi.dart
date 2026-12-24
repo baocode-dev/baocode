@@ -8523,7 +8523,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get appearanceSettingsWordWrapDescription =>
-      'Tự ngắt dòng dài theo độ rộng trình chỉnh sửa. Có thể thay đổi bằng menu ngữ cảnh hoặc Command Palette (Toggle Word Wrap). Không áp dụng cho tệp dài hơn 5.000 dòng.';
+      'Tự ngắt dòng dài theo độ rộng trình chỉnh sửa. Có thể thay đổi bằng menu ngữ cảnh hoặc Command Palette (Toggle Word Wrap).';
 
   @override
   String get appearanceSettingsCodeMinimap => 'Minimap mã nguồn';

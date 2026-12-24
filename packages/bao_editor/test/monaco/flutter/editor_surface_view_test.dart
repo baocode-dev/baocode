@@ -1140,7 +1140,7 @@ void main() {
   });
 
   testWidgets('wrapped: a long line takes rows, the caret moves down them; '
-      'a document too long is not wrapped (#203)', (tester) async {
+      'a document of many lines wraps too (#203)', (tester) async {
     final long = List.filled(60, 'word').join(' ');
     final controller = _controller('$long\nshort');
     final focus = await _mount(tester, controller, wrap: true);
@@ -1163,12 +1163,18 @@ void main() {
     final big = _controller(
       [
         long,
-        for (var i = 0; i < EditorSurface.maxWrappedLines; i++) 'x',
+        for (var i = 0; i < 5000; i++) 'x',
       ].join('\n'),
     );
     await _mount(tester, big, wrap: true);
     layout = _gutter(tester).layout;
-    expect(layout.wrap, isFalse);
+    expect(layout.wrap, isTrue);
+    expect(layout.lineRowsHeight(1), greaterThan(layout.lineHeight));
+    expect(layout.rows.length, greaterThan(big.document.snapshot.lineCount));
+    expect(
+      layout.contentHeight,
+      greaterThan(big.document.snapshot.lineCount * layout.lineHeight),
+    );
   });
 
   testWidgets('50k-line typing reshapes only visible lines', (tester) async {
