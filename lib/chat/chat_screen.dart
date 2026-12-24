@@ -1097,19 +1097,43 @@ class _ChatScreenState extends State<ChatScreen>
     final runtime = _session.orchestratorOrNull;
     if (runtime == null || !_hasOrchestratorHeaderControls) return null;
     final replay = _inspectingOrchestratorArchive;
-    return OrchestratorHeaderTitle(
+    final coord = _orchestratorCoordinatorMeta();
+    final capsule = OrchestratorHeaderTitle(
       runtime: runtime,
       designing: _session.isDesigningOrchestrator,
       isLive: _isOrchestratorLive,
       expanded: _orchestratorDockExpanded,
       replayArchive: replay,
       coordinatorStreaming: _session.isStreaming,
+      coordinatorAgentId: coord.agentId,
+      coordinatorIconBuilder: coord.iconBuilder,
       focusedMember: _focusedOrchestratorMember,
       conversationTitle: widget.title,
       onRenameMode: _renameOrchestratorMode,
       onToggleExpanded: () => setState(
         () => _orchestratorDockExpanded = !_orchestratorDockExpanded,
       ),
+    );
+    // In Design Mode, show the editable capsule cleanly on its own.
+    // In Use Mode (Standby / Live / History Replay), keep the capsule right in
+    // front of the conversation's native title so users never lose context.
+    if (_session.isDesigningOrchestrator) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TitleBarControls(child: capsule),
+      );
+    }
+    return Row(
+      children: [
+        TitleBarControls(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 280),
+            child: capsule,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(child: _buildTitle()),
+      ],
     );
   }
 

@@ -159,12 +159,18 @@ class _OrchestratorDesignOverlayState extends State<OrchestratorDesignOverlay> {
                   child: Row(
                     children: [
                       Expanded(
-                        child: OrchestratorHeaderTitle(
-                          runtime: runtime,
-                          designing: true,
-                          isLive: false,
-                          expanded: true,
-                          onRenameMode: runtime.renameDesignMode,
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: OrchestratorHeaderTitle(
+                            runtime: runtime,
+                            designing: true,
+                            isLive: false,
+                            expanded: true,
+                            coordinatorAgentId: widget.coordinatorAgentId,
+                            coordinatorIconBuilder:
+                                widget.coordinatorIconBuilder,
+                            onRenameMode: runtime.renameDesignMode,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),

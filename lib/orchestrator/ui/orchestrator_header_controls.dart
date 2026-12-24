@@ -3,9 +3,14 @@ import 'package:flutter/services.dart';
 
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/pixel_loader.dart';
+import '../../icons/brand_logos.dart';
+import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/thickness_border.dart';
 import '../orchestrator_events.dart';
+import '../orchestrator_mode.dart';
 import '../orchestrator_runtime.dart';
 import 'orchestrator_card_primitives.dart';
 
@@ -64,11 +69,156 @@ class OrchestratorHeaderTextButton extends StatelessWidget {
   }
 }
 
-/// Inline-editable orchestrator mode title for the single card header.
-///
-/// Clicking the mode name switches directly into a borderless text input so
-/// users can rename the orchestration mode in place (Enter / blur commits,
-/// Esc cancels).
+/// Stacked overlapping circular agent icons matching BaoCode's `StepWebIcons`
+/// favicon stack style (outer cutout ring + inner subtle circle + crisp brand
+/// mark), showing the distinct agents participating in an orchestration mode.
+class OrchestratorAgentIconStack extends StatelessWidget {
+  const OrchestratorAgentIconStack({
+    super.key,
+    required this.agents,
+    required this.cutoutColor,
+    this.maxVisible = 4,
+  });
+
+  final List<
+    ({
+      String agentId,
+      Widget Function(double size, Color color)? iconBuilder,
+    })
+  >
+  agents;
+  final Color cutoutColor;
+  final int maxVisible;
+
+  static const double badgeSize = 18.0;
+  static const double innerSize = 15.5;
+  static const double iconSize = 10.0;
+  static const double step = 11.5;
+
+  Widget _brandIcon(
+    String agentId,
+    Widget Function(double size, Color color)? iconBuilder,
+    Color color,
+  ) {
+    if (iconBuilder case final custom?) {
+      return SizedBox.square(
+        dimension: iconSize,
+        child: Center(child: custom(iconSize, color)),
+      );
+    }
+    final canonical = canonicalOrchestratorAgentId(agentId);
+    if (canonical == 'claude-code') {
+      return const ClaudeColorLogo(size: iconSize);
+    }
+    final manager = KernelPluginManager.current;
+    final endpoint =
+        manager?.endpointOf(agentId) ?? manager?.endpointOf(canonical);
+    if (endpoint?.iconBuilder case final pluginIcon?) {
+      return SizedBox.square(
+        dimension: iconSize,
+        child: Center(child: pluginIcon(iconSize, color)),
+      );
+    }
+    return switch (canonical) {
+      'codex' => BrandLogo('openai', size: iconSize, color: color),
+      'antigravity' || 'antigravity-acp' => Image(
+        image: const AssetImage('assets/provider_logos/antigravity.png'),
+        width: iconSize + 1,
+        height: iconSize + 1,
+        color: color,
+        colorBlendMode: BlendMode.srcIn,
+        filterQuality: FilterQuality.medium,
+      ),
+      _ => Icon(Codicons.typeHierarchySub, size: iconSize, color: color),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (agents.isEmpty) {
+      return Icon(
+        Codicons.typeHierarchySub,
+        size: 12.5,
+        color: AppColors.textMuted,
+      );
+    }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final visible = agents.length > maxVisible
+        ? agents.sublist(0, maxVisible)
+        : agents;
+    final rest = agents.length - visible.length;
+    final stackWidth = badgeSize + (visible.length - 1) * step;
+    final innerFill = Color.alphaBlend(
+      AppColors.text.withValues(alpha: isDark ? 0.11 : 0.07),
+      cutoutColor,
+    );
+    final outline = AppColors.text.withValues(alpha: isDark ? 0.16 : 0.12);
+
+    return Row(
+      key: const ValueKey('orchestrator-agent-icon-stack'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: stackWidth,
+          height: badgeSize,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              for (final (i, entry) in visible.indexed)
+                Positioned(
+                  left: i * step,
+                  top: 0,
+                  child: Container(
+                    width: badgeSize,
+                    height: badgeSize,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: cutoutColor,
+                    ),
+                    child: Container(
+                      width: innerSize,
+                      height: innerSize,
+                      alignment: Alignment.center,
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: innerFill,
+                      ),
+                      foregroundDecoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(color: outline, width: 0.9),
+                      ),
+                      child: _brandIcon(
+                        entry.agentId,
+                        entry.iconBuilder,
+                        AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (rest > 0) ...[
+          const SizedBox(width: 3),
+          Text(
+            '+$rest',
+            style: TextStyle(
+              color: AppColors.textFaint,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Slightly lifted capsule pill shown before the conversation title in
+/// BaoCode's single header bar: stacked participating agent icons + mode name
+/// (inline-editable in Design Mode or via double-click in Standby).
 class OrchestratorHeaderTitle extends StatefulWidget {
   const OrchestratorHeaderTitle({
     super.key,
@@ -78,6 +228,8 @@ class OrchestratorHeaderTitle extends StatefulWidget {
     required this.expanded,
     this.replayArchive,
     this.coordinatorStreaming = false,
+    this.coordinatorAgentId,
+    this.coordinatorIconBuilder,
     this.focusedMember,
     this.conversationTitle = '',
     this.onRenameMode,
@@ -90,6 +242,8 @@ class OrchestratorHeaderTitle extends StatefulWidget {
   final bool expanded;
   final OrchestratorRunArchive? replayArchive;
   final bool coordinatorStreaming;
+  final String? coordinatorAgentId;
+  final Widget Function(double size, Color color)? coordinatorIconBuilder;
   final OrchestratorMemberState? focusedMember;
   final String conversationTitle;
   final ValueChanged<String>? onRenameMode;
@@ -173,6 +327,62 @@ class _OrchestratorHeaderTitleState extends State<OrchestratorHeaderTitle> {
     setState(() => _editingName = false);
   }
 
+  List<
+    ({
+      String agentId,
+      Widget Function(double size, Color color)? iconBuilder,
+    })
+  >
+  _participatingAgents() {
+    final seen = <String>{};
+    final out =
+        <
+          ({
+            String agentId,
+            Widget Function(double size, Color color)? iconBuilder,
+          })
+        >[];
+
+    void add(
+      String? rawId, {
+      Widget Function(double size, Color color)? iconBuilder,
+    }) {
+      if (rawId == null || rawId.trim().isEmpty) return;
+      final canonical = canonicalOrchestratorAgentId(rawId);
+      if (seen.add(canonical)) {
+        out.add((agentId: rawId.trim(), iconBuilder: iconBuilder));
+      }
+    }
+
+    final replay = widget.replayArchive;
+    final mode = replay != null
+        ? replay.mode
+        : (widget.designing
+              ? widget.runtime.draft?.mode
+              : widget.runtime.activeMode);
+
+    // 1. Coordinator / Leader agent first.
+    final leader = mode?.leader;
+    if (leader == null || leader.strategy == OrchestratorLeaderStrategy.inherit) {
+      add(
+        widget.coordinatorAgentId,
+        iconBuilder: widget.coordinatorIconBuilder,
+      );
+    } else {
+      add(leader.agentId);
+    }
+
+    // 2. Active/archived members, then configured blueprint roles.
+    final members = replay?.members ?? widget.runtime.members;
+    for (final m in members) {
+      add(m.agentId);
+    }
+    for (final r in mode?.roles ?? const <OrchestratorRole>[]) {
+      add(r.agentId);
+    }
+    return out;
+  }
+
   static String _formatHHMM(DateTime dt) {
     final local = dt.toLocal();
     final h = local.hour.toString().padLeft(2, '0');
@@ -180,36 +390,7 @@ class _OrchestratorHeaderTitleState extends State<OrchestratorHeaderTitle> {
     return '$h:$m';
   }
 
-  Widget _buildLeadingIcon(OrchestratorPalette p) {
-    if (widget.replayArchive != null) {
-      return Icon(Codicons.history, size: 13, color: p.textMuted);
-    }
-    if (widget.designing) {
-      return Icon(Codicons.typeHierarchySub, size: 13, color: p.accent);
-    }
-    if (widget.isLive) {
-      final decision = widget.runtime.pendingDecision;
-      if (decision != null) {
-        return Icon(Codicons.question, size: 13, color: p.warn);
-      }
-      final alive = widget.runtime.members
-          .where((m) => m.status != OrchestratorMemberStatus.killed)
-          .toList();
-      final workingCount = alive
-          .where((m) => m.status == OrchestratorMemberStatus.working)
-          .length;
-      final spinning =
-          widget.coordinatorStreaming ||
-          workingCount > 0 ||
-          widget.runtime.phase == OrchestratorPhase.running;
-      if (spinning) {
-        return PixelLoader.agent(size: 11, color: p.accent);
-      }
-    }
-    return Icon(Codicons.typeHierarchySub, size: 13, color: p.accent);
-  }
-
-  String _statusSuffix() {
+  String _compactStatus() {
     final replay = widget.replayArchive;
     final focused = widget.focusedMember;
     if (replay != null) {
@@ -218,13 +399,10 @@ class _OrchestratorHeaderTitleState extends State<OrchestratorHeaderTitle> {
           ? '历史回看 $time · ${focused.name}'
           : '历史回看 $time';
     }
-    if (widget.designing) {
-      final roleCount = widget.runtime.draft?.mode.roles.length ?? 0;
-      return roleCount > 0 ? '$roleCount 角色' : '设计中';
-    }
+    if (widget.designing) return '';
     if (widget.isLive) {
       final decision = widget.runtime.pendingDecision;
-      if (focused != null) return '正在与「${focused.name}」对话';
+      if (focused != null) return focused.name;
       if (decision != null) return '待拍板 · ${decision.topic}';
       final alive = widget.runtime.members
           .where((m) => m.status != OrchestratorMemberStatus.killed)
@@ -236,157 +414,185 @@ class _OrchestratorHeaderTitleState extends State<OrchestratorHeaderTitle> {
       final working = alive
           .where((m) => m.status == OrchestratorMemberStatus.working)
           .length;
-      return '执行中 $working/${alive.length}';
+      return '$working/${alive.length}';
     }
-    final roleCount = widget.runtime.activeMode?.roles.length ?? 0;
-    return '$roleCount 角色就绪';
+    return '';
+  }
+
+  bool get _isSpinningLive {
+    if (!widget.isLive || widget.replayArchive != null) return false;
+    if (widget.runtime.pendingDecision != null) return false;
+    final working = widget.runtime.members
+        .where((m) => m.status == OrchestratorMemberStatus.working)
+        .isNotEmpty;
+    return widget.coordinatorStreaming ||
+        working ||
+        widget.runtime.phase == OrchestratorPhase.running;
   }
 
   @override
   Widget build(BuildContext context) {
     final p = OrchestratorPalette.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final name = _currentModeName();
-    final status = _statusSuffix();
+    final status = _compactStatus();
     final isWarn =
         widget.isLive &&
         widget.replayArchive == null &&
         widget.runtime.pendingDecision != null;
+    final agents = _participatingAgents();
 
-    Widget nameWidget;
-    if (_editingName) {
-      nameWidget = ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 96, maxWidth: 240),
-        child: IntrinsicWidth(
-          child: KeyboardListener(
-            focusNode: _keyFocusNode,
-            onKeyEvent: (event) {
-              if (event is KeyDownEvent &&
-                  event.logicalKey == LogicalKeyboardKey.escape) {
-                _cancelRename();
-              }
-            },
-            child: TextField(
-              key: const ValueKey('orchestrator-mode-name-input'),
-              controller: _controller,
-              focusNode: _focusNode,
-              autofocus: true,
-              maxLines: 1,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => _commitRename(),
-              onTapOutside: (_) => _commitRename(),
-              style: TextStyle(
-                color: p.textPrimary,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w500,
-              ),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: '输入编排名称…',
-                hintStyle: TextStyle(color: p.textFaint, fontSize: 12),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 4,
-                ),
-                filled: true,
-                fillColor: AppColors.bubbleFill,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(5),
-                  borderSide: BorderSide(color: p.borderStrong),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(5),
-                  borderSide: BorderSide(color: p.accent),
-                ),
-              ),
-            ),
+    return HoverBuilder(
+      cursor: _editingName
+          ? SystemMouseCursors.text
+          : SystemMouseCursors.click,
+      builder: (context, hovered) {
+        // Noticeably lifted capsule surface over the header background.
+        final baseFill = Color.alphaBlend(
+          (isDark ? Colors.white : Colors.black).withValues(
+            alpha: isDark
+                ? (hovered ? 0.115 : 0.085)
+                : (hovered ? 0.075 : 0.052),
           ),
-        ),
-      );
-    } else if (_canRename) {
-      nameWidget = HoverBuilder(
-        cursor: SystemMouseCursors.text,
-        builder: (context, hovered) => Tooltip(
-          message: '点击修改编排名称',
-          waitDuration: const Duration(milliseconds: 450),
-          child: GestureDetector(
-            key: const ValueKey('orchestrator-mode-name-display'),
-            behavior: HitTestBehavior.opaque,
-            onTap: _beginRename,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-              decoration: BoxDecoration(
-                color: hovered ? p.hoverBg : Colors.transparent,
-                borderRadius: BorderRadius.circular(5),
+          AppColors.surface,
+        );
+
+        final capsule = OpticalControlSurface(
+          tier: OpticalControlTier.glass,
+          hovered: hovered,
+          borderRadius: BorderRadius.circular(999),
+          padding: const EdgeInsets.fromLTRB(5, 2.5, 9, 2.5),
+          fallbackDecoration: ThicknessBorderDecoration.fromSurface(
+            color: baseFill,
+            borderRadius: 999,
+            isDark: isDark,
+            emphasized: hovered || _editingName,
+            tint: isWarn ? p.warn : null,
+            tintStrength: 0.45,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              OrchestratorAgentIconStack(
+                agents: agents,
+                cutoutColor: baseFill,
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: p.textPrimary,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
+              const SizedBox(width: 6),
+              if (_editingName)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: 84,
+                    maxWidth: 210,
+                  ),
+                  child: IntrinsicWidth(
+                    child: KeyboardListener(
+                      focusNode: _keyFocusNode,
+                      onKeyEvent: (event) {
+                        if (event is KeyDownEvent &&
+                            event.logicalKey == LogicalKeyboardKey.escape) {
+                          _cancelRename();
+                        }
+                      },
+                      child: TextField(
+                        key: const ValueKey('orchestrator-mode-name-input'),
+                        controller: _controller,
+                        focusNode: _focusNode,
+                        autofocus: true,
+                        maxLines: 1,
+                        textInputAction: TextInputAction.done,
+                        onSubmitted: (_) => _commitRename(),
+                        onTapOutside: (_) => _commitRename(),
+                        style: TextStyle(
+                          color: p.textPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: '输入编排名称…',
+                          hintStyle: TextStyle(
+                            color: p.textFaint,
+                            fontSize: 11.5,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 2,
+                            vertical: 1,
+                          ),
+                          border: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                        ),
                       ),
                     ),
                   ),
-                  if (hovered) ...[
-                    const SizedBox(width: 4),
-                    Icon(Codicons.edit, size: 11, color: p.textMuted),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    } else {
-      nameWidget = Text(
-        name,
-        key: const ValueKey('orchestrator-mode-name-display'),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          color: p.textPrimary,
-          fontSize: 12.5,
-          fontWeight: FontWeight.w500,
-        ),
-      );
-    }
-
-    return Row(
-      children: [
-        _buildLeadingIcon(p),
-        const SizedBox(width: 6),
-        Flexible(flex: 2, child: nameWidget),
-        if (status.isNotEmpty) ...[
-          const SizedBox(width: 6),
-          Flexible(
-            flex: 3,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.designing ? null : widget.onToggleExpanded,
-              child: MouseRegion(
-                cursor: widget.designing
-                    ? MouseCursor.defer
-                    : SystemMouseCursors.click,
-                child: Text(
-                  '· $status',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: isWarn ? p.warnText : p.textFaint,
-                    fontSize: 11.5,
+                )
+              else
+                Flexible(
+                  child: Text(
+                    name,
+                    key: const ValueKey('orchestrator-mode-name-display'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: p.textPrimary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
-              ),
-            ),
+              if (!_editingName && widget.designing && hovered && _canRename) ...[
+                const SizedBox(width: 4),
+                Icon(Codicons.edit, size: 10.5, color: p.textMuted),
+              ],
+              if (!_editingName && _isSpinningLive) ...[
+                const SizedBox(width: 6),
+                PixelLoader.agent(size: 9.5, color: p.accent),
+              ] else if (!_editingName && isWarn) ...[
+                const SizedBox(width: 5),
+                Icon(Codicons.question, size: 11.5, color: p.warn),
+              ],
+              if (!_editingName && status.isNotEmpty) ...[
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    status,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: isWarn ? p.warnText : p.textMuted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
-        ],
-      ],
+        );
+
+        final interactive = GestureDetector(
+          key: const ValueKey('orchestrator-header-capsule'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _editingName
+              ? null
+              : (widget.designing
+                    ? (_canRename ? _beginRename : null)
+                    : widget.onToggleExpanded),
+          child: capsule,
+        );
+
+        if (_editingName) return interactive;
+        final tooltip = widget.designing && _canRename
+            ? '点击修改编排名称'
+            : (widget.replayArchive != null
+                  ? '点击展开/收起历史拓扑'
+                  : '点击展开/收起拓扑');
+        return Tooltip(
+          message: tooltip,
+          waitDuration: const Duration(milliseconds: 500),
+          child: interactive,
+        );
+      },
     );
   }
 }

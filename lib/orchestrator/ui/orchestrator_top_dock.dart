@@ -130,16 +130,21 @@ class _OrchestratorTopDockState extends State<OrchestratorTopDock> {
             child: Row(
               children: [
                 Expanded(
-                  child: OrchestratorHeaderTitle(
-                    runtime: widget.runtime,
-                    designing: false,
-                    isLive: widget.isLive,
-                    expanded: widget.expanded,
-                    replayArchive: widget.replayArchive,
-                    coordinatorStreaming: widget.coordinatorStreaming,
-                    focusedMember: focused,
-                    onRenameMode: widget.onRenameMode,
-                    onToggleExpanded: widget.onToggleExpanded,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: OrchestratorHeaderTitle(
+                      runtime: widget.runtime,
+                      designing: false,
+                      isLive: widget.isLive,
+                      expanded: widget.expanded,
+                      replayArchive: widget.replayArchive,
+                      coordinatorStreaming: widget.coordinatorStreaming,
+                      coordinatorAgentId: widget.coordinatorAgentId,
+                      coordinatorIconBuilder: widget.coordinatorIconBuilder,
+                      focusedMember: focused,
+                      onRenameMode: widget.onRenameMode,
+                      onToggleExpanded: widget.onToggleExpanded,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),

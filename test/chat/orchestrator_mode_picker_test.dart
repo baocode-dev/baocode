@@ -2226,17 +2226,25 @@ void main() {
       expect(backdropRect.top, closeTo(islandRect.top, 2));
       expect(backdropRect.bottom, closeTo(islandRect.bottom, 2));
 
-      // 3) Clicking the mode name in the single header lets the user rename the
-      // orchestrator mode inline!
+      // 3) Both Design Mode and Use Mode render a lifted capsule with stacked
+      // participating agent icons + mode name (zero `角色` count clutter), and
+      // clicking the capsule in Design Mode renames the mode inline!
+      final capsule = find.byKey(const ValueKey('orchestrator-header-capsule'));
+      final iconStack = find.byKey(
+        const ValueKey('orchestrator-agent-icon-stack'),
+      );
       final nameDisplay = find.byKey(
         const ValueKey('orchestrator-mode-name-display'),
       );
+      expect(capsule, findsOneWidget);
+      expect(iconStack, findsOneWidget);
       expect(nameDisplay, findsOneWidget);
+      expect(find.textContaining('角色'), findsNothing);
       expect(
-        tester.getCenter(nameDisplay).dy,
+        tester.getCenter(capsule).dy,
         closeTo(tester.getCenter(trailingIcons).dy, 2),
       );
-      await tester.tap(nameDisplay);
+      await tester.tap(capsule);
       await tester.pumpAndSettle();
       final nameInput = find.byKey(
         const ValueKey('orchestrator-mode-name-input'),
@@ -2248,13 +2256,22 @@ void main() {
       expect(session.orchestrator.draft?.mode.name, '蓝鲸全栈精锐队');
       expect(find.text('蓝鲸全栈精锐队'), findsOneWidget);
 
-      // Save & enable -> lands in collapsed standby (single header still holds
-      // `展开 / 编辑 / 退出` text buttons, zero dot-grid until expanded!).
+      // Save & enable -> lands in collapsed standby: the stacked-icon capsule
+      // sits directly in FRONT of the native conversation title!
       await tester.tap(saveBtn);
       await tester.pumpAndSettle();
       expect(session.isDesigningOrchestrator, isFalse);
       expect(session.activeOrchestratorMode?.name, '蓝鲸全栈精锐队');
       expect(find.byType(OrchestratorDotGridBackdrop), findsNothing);
+      expect(capsule, findsOneWidget);
+      expect(iconStack, findsOneWidget);
+      expect(find.textContaining('角色'), findsNothing);
+      final convTitle = find.text('评审最近代码改动并给结论');
+      expect(convTitle, findsOneWidget);
+      expect(
+        tester.getTopRight(capsule).dx,
+        lessThan(tester.getTopLeft(convTitle).dx),
+      );
       final toggleBtn = find.byKey(
         const ValueKey('orchestrator-dock-toggle-btn'),
       );
@@ -2263,8 +2280,8 @@ void main() {
         closeTo(tester.getCenter(trailingIcons).dy, 2),
       );
 
-      // Expanding standby brings back seamless full-bleed dot-grid across card!
-      await tester.tap(toggleBtn);
+      // Clicking the capsule (or `展开`) expands standby with full-bleed dot-grid!
+      await tester.tap(capsule);
       await tester.pumpAndSettle();
       expect(find.byType(OrchestratorDotGridBackdrop), findsOneWidget);
       final expandedBackdrop = tester.getRect(
