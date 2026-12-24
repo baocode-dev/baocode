@@ -639,7 +639,8 @@ export class MainTranscriptState {
       !line.includes('"GENERIC"') &&
       !line.includes('"CHECKPOINT"') &&
       !line.includes('"USER_INPUT"') &&
-      !line.includes('"SYSTEM_MESSAGE"')
+      !line.includes('"SYSTEM_MESSAGE"') &&
+      !line.includes('"ERROR_MESSAGE"')
     ) {
       return;
     }

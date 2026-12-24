@@ -2503,8 +2503,17 @@ export class AgyTransport implements KernelSession {
 
   private canSteerLater(turn: ActiveTurn): boolean {
     if (!this.hasBackgroundWork || this.hasRunningForegroundTool) return false;
+    this.readMainTranscriptSync();
+    if (
+      turn.bgReplyCompleted &&
+      this.mainTranscript.size >= 0 &&
+      this.mainTranscript.completedTextPlannerStep <
+        this.mainTranscript.lastStepIndex
+    ) {
+      turn.bgReplyCompleted = false;
+      turn.promptEmittedText = false;
+    }
     if (!turn.bgReplyCompleted) {
-      this.readMainTranscriptSync();
       this.flushCompletedPlannerBlock({ drain: false });
     }
     return turn.bgReplyCompleted && this.block === null;
@@ -3290,6 +3299,7 @@ export class AgyTransport implements KernelSession {
     }
     if (await this.mainTranscript.syncFromFileAsync(filePath, st)) {
       this.claimedTranscriptSteps.clear();
+      this.flushedTextPlannerStep = -1;
     }
   }
 
@@ -3304,6 +3314,7 @@ export class AgyTransport implements KernelSession {
     if (!filePath) return [];
     if (this.mainTranscript.syncFromFile(filePath)) {
       this.claimedTranscriptSteps.clear();
+      this.flushedTextPlannerStep = -1;
     }
     return this.mainTranscript.effectiveEntries();
   }
@@ -3481,10 +3492,16 @@ export class AgyTransport implements KernelSession {
     const step = this.mainTranscript.completedTextPlannerStep;
     const content = this.mainTranscript.completedTextPlannerContent;
     if (
-      step <= this.flushedTextPlannerStep ||
-      step < this.mainTranscript.lastStepIndex ||
-      content === null
+      this.mainTranscript.size >= 0 &&
+      step < this.mainTranscript.lastStepIndex
     ) {
+      if (turn.bgReplyCompleted) {
+        turn.bgReplyCompleted = false;
+        turn.promptEmittedText = false;
+      }
+      return;
+    }
+    if (step <= this.flushedTextPlannerStep || content === null) {
       return;
     }
     const block = this.block;
@@ -3786,6 +3803,10 @@ export class AgyTransport implements KernelSession {
     const state = this.activeSubagentTasks.get(toolUseId);
     if (!state) return;
     this.activeSubagentTasks.delete(toolUseId);
+    if (this.turn && status !== "stopped" && this.hasBackgroundWork) {
+      this.turn.bgReplyCompleted = false;
+      this.turn.promptEmittedText = false;
+    }
     this.noteBackgroundActivity();
     const text = summary && summary.length > 0 ? summary : state.lastReply;
     const event: Record<string, unknown> = {
@@ -3956,6 +3977,15 @@ export class AgyTransport implements KernelSession {
     const bg = this.bgCommands.get(toolUseId);
     if (!bg) return;
     this.bgCommands.delete(toolUseId);
+    if (
+      this.turn &&
+      !bg.isDaemon &&
+      status !== "stopped" &&
+      this.hasBackgroundWork
+    ) {
+      this.turn.bgReplyCompleted = false;
+      this.turn.promptEmittedText = false;
+    }
     this.noteBackgroundActivity();
     if (bg.agyTaskId !== null) this.agyBgTaskIdToCall.delete(bg.agyTaskId);
     const event: Record<string, unknown> = {
@@ -5538,6 +5568,7 @@ export class AgyTransport implements KernelSession {
       }
       case "plan":
         this.closeOpen();
+        if (this.turn) this.turn.bgReplyCompleted = false;
         this.emitTodos(update);
         break;
       case "current_mode_update": {
