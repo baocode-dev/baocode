@@ -469,6 +469,7 @@ export class MainTranscriptState {
   entries: MainTranscriptEntry[] = [];
   pending: Array<{ name: string; args: Record<string, unknown> }> = [];
   checkpoints: string[] = [];
+  lastStepIndex = -1;
   completedTextPlannerStep = -1;
   completedTextPlannerContent: string | null = null;
 
@@ -481,6 +482,7 @@ export class MainTranscriptState {
     this.entries = [];
     this.pending = [];
     this.checkpoints = [];
+    this.lastStepIndex = -1;
     this.completedTextPlannerStep = -1;
     this.completedTextPlannerContent = null;
   }
@@ -635,7 +637,9 @@ export class MainTranscriptState {
     if (
       !line.includes('"PLANNER_RESPONSE"') &&
       !line.includes('"GENERIC"') &&
-      !line.includes('"CHECKPOINT"')
+      !line.includes('"CHECKPOINT"') &&
+      !line.includes('"USER_INPUT"') &&
+      !line.includes('"SYSTEM_MESSAGE"')
     ) {
       return;
     }
@@ -646,6 +650,10 @@ export class MainTranscriptState {
       return;
     }
     if (!isRecord(decoded)) return;
+    const stepIndex = toInt(decoded.step_index, -1);
+    if (stepIndex > this.lastStepIndex) {
+      this.lastStepIndex = stepIndex;
+    }
     const type = typeof decoded.type === "string" ? decoded.type : "";
     if (type === "PLANNER_RESPONSE") {
       const calls = decoded.tool_calls;

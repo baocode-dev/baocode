@@ -1444,6 +1444,8 @@ interface ActiveTurn {
   compacting: boolean;
   compactingPreUsed: number | null;
   emittedText: boolean;
+  promptEmittedText: boolean;
+  bgReplyCompleted: boolean;
   startedWithPlanSlash: boolean;
   planPath: string | null;
   planContent: string | null;
@@ -1469,6 +1471,8 @@ function createTurn(uuid: string): ActiveTurn {
     compacting: false,
     compactingPreUsed: null,
     emittedText: false,
+    promptEmittedText: false,
+    bgReplyCompleted: false,
     startedWithPlanSlash: false,
     planPath: null,
     planContent: null,
@@ -1935,8 +1939,14 @@ export class AgyTransport implements KernelSession {
         this.kernel.receive(message);
         break;
       case "user":
-        if (this.steer(message)) return;
+        if (
+          (message.priority === "now" || this.queue.length === 0) &&
+          this.steer(message)
+        ) {
+          return;
+        }
         this.queue.push(message);
+        this.drainSteerableQueued();
         this.next();
         break;
     }
@@ -2491,12 +2501,22 @@ export class AgyTransport implements KernelSession {
     return false;
   }
 
+  private canSteerLater(turn: ActiveTurn): boolean {
+    if (!this.hasBackgroundWork || this.hasRunningForegroundTool) return false;
+    if (!turn.bgReplyCompleted) {
+      this.readMainTranscriptSync();
+      this.flushCompletedPlannerBlock({ drain: false });
+    }
+    return turn.bgReplyCompleted && this.block === null;
+  }
+
   private steer(message: Record<string, unknown>): boolean {
     const turn = this.turn;
     const connection = this.connection;
     const session = this.agySession;
     const priority = message.priority;
-    if (priority !== "next" && priority !== "now") return false;
+    const isLater = priority === "later" || priority === undefined;
+    if (priority !== "next" && priority !== "now" && !isLater) return false;
     if (priority === "next" && this.hasRunningForegroundTool) return false;
     if (
       turn === null ||
@@ -2510,6 +2530,7 @@ export class AgyTransport implements KernelSession {
     ) {
       return false;
     }
+    if (isLater && !this.canSteerLater(turn)) return false;
     const uuid =
       typeof message.uuid === "string" ? message.uuid : randomUUID();
     const content = AgyTransport.contentOf(message);
@@ -2528,8 +2549,14 @@ export class AgyTransport implements KernelSession {
       this.queuedTurnDone.delete(uuid);
       void turn.done.promise.then(() => steeredDone.resolve());
     }
+    turn.bgReplyCompleted = false;
+    turn.promptEmittedText = false;
+    this.flushedTextPlannerStep = Math.max(
+      this.flushedTextPlannerStep,
+      this.mainTranscript.completedTextPlannerStep,
+    );
     turn.begun = new Date();
-    turn.prompt = connection.request(
+    const nextPrompt = connection.request(
       "session/prompt",
       {
         sessionId: session,
@@ -2537,11 +2564,15 @@ export class AgyTransport implements KernelSession {
       },
       { timeoutMs: 0 },
     );
+    // Avoid unhandledRejection if this steered prompt rejects before `run()`
+    // finishes awaiting the previous prompt; `run()` still observes it on await.
+    nextPrompt.catch(() => {});
+    turn.prompt = nextPrompt;
     return true;
   }
 
   private drainSteerableQueued(): void {
-    if (this.queue.length === 0 || this.hasRunningForegroundTool) return;
+    if (this.queue.length === 0) return;
     const next = this.queue[0];
     if (this.steer(next)) {
       this.queue.shift();
@@ -2748,6 +2779,10 @@ export class AgyTransport implements KernelSession {
           if (this.closed || (turn.cancelled && !turn.stalled)) break;
           await this.applyAcpMode();
           preCheckpoints = (await this.readMainCheckpointsAsync()).length;
+          this.flushedTextPlannerStep = Math.max(
+            this.flushedTextPlannerStep,
+            this.mainTranscript.completedTextPlannerStep,
+          );
           if (this.closed || (turn.cancelled && !turn.stalled)) break;
           if (this.connection === null) {
             throw new AcpError(ACP_CLOSED_CODE, "Antigravity stopped");
@@ -3422,24 +3457,53 @@ export class AgyTransport implements KernelSession {
     this.blockIdleTimer = setTimeout(() => {
       this.blockIdleTimer = null;
       if (!this.closed && this.block !== null && this.hasBackgroundWork) {
+        const wasText = this.block.kind === "text";
         this.closeOpen();
+        if (wasText && this.turn && !this.hasRunningForegroundTool) {
+          this.readMainTranscriptSync();
+          this.flushCompletedPlannerBlock({ drain: false });
+          if (!this.turn.bgReplyCompleted && this.mainTranscript.size < 0) {
+            this.turn.bgReplyCompleted = true;
+          }
+          if (this.turn.bgReplyCompleted) {
+            this.drainSteerableQueued();
+          }
+        }
       }
     }, this.timings.bgBlockIdleFlushDelayMs);
   }
 
-  private flushCompletedPlannerBlock(): void {
-    const block = this.block;
-    if (block === null || block.kind !== "text" || !this.hasBackgroundWork) {
-      return;
-    }
+  private flushCompletedPlannerBlock(
+    opts: { drain?: boolean } = {},
+  ): void {
+    const turn = this.turn;
+    if (!this.hasBackgroundWork || turn === null) return;
     const step = this.mainTranscript.completedTextPlannerStep;
     const content = this.mainTranscript.completedTextPlannerContent;
-    if (step <= this.flushedTextPlannerStep || content === null) return;
-    const buffered = block.text.trim();
-    if (!buffered) return;
-    if (content.trim() === buffered || content.includes(buffered)) {
+    if (
+      step <= this.flushedTextPlannerStep ||
+      step < this.mainTranscript.lastStepIndex ||
+      content === null
+    ) {
+      return;
+    }
+    const block = this.block;
+    if (block !== null) {
+      if (block.kind !== "text") return;
+      const buffered = block.text.trim();
+      if (!buffered) return;
+      if (content.trim() !== buffered && !content.includes(buffered)) return;
       this.flushedTextPlannerStep = step;
       this.closeOpen();
+    } else {
+      if (!turn.promptEmittedText) return;
+      this.flushedTextPlannerStep = step;
+    }
+    if (!this.hasRunningForegroundTool) {
+      turn.bgReplyCompleted = true;
+      if (opts.drain !== false) {
+        this.drainSteerableQueued();
+      }
     }
   }
 
@@ -3710,6 +3774,7 @@ export class AgyTransport implements KernelSession {
       });
     }
     this.watchSubagentTranscript(call.claudeId, convId);
+    this.ensureBgCommandPolling();
     this.scheduleBgBlockIdleFlush();
   }
 
@@ -3738,13 +3803,14 @@ export class AgyTransport implements KernelSession {
       event.usage = usage;
     }
     this.emitStream(event);
+    this.ensureBgCommandPolling();
   }
 
   private ensureBgCommandPolling(): void {
     const hasRunningBash = [...this.calls.values()].some(
       (c) => c.told && !c.done && c.parentToolUseId === null && c.name === "Bash",
     );
-    if (!hasRunningBash && this.bgCommands.size === 0) {
+    if (!hasRunningBash && !this.hasBackgroundWork) {
       if (this.bgPollTimer !== null) {
         clearInterval(this.bgPollTimer);
         this.bgPollTimer = null;
@@ -3769,7 +3835,7 @@ export class AgyTransport implements KernelSession {
     const runningBash = [...this.calls.values()].filter(
       (c) => c.told && !c.done && c.parentToolUseId === null && c.name === "Bash",
     );
-    if (runningBash.length === 0) {
+    if (runningBash.length === 0 && !this.hasBackgroundWork) {
       if (this.bgPollTimer !== null) {
         clearInterval(this.bgPollTimer);
         this.bgPollTimer = null;
@@ -5458,6 +5524,15 @@ export class AgyTransport implements KernelSession {
           typeof update.toolCallId === "string" ? update.toolCallId : null;
         if (!this.isChildCallId(toolCallId)) this.closeOpen();
         const call = this.trackToolCall(update);
+        if (
+          call &&
+          this.turn &&
+          !this.isChildCallId(toolCallId) &&
+          !this.bgCommands.has(call.claudeId) &&
+          call.acp.running
+        ) {
+          this.turn.bgReplyCompleted = false;
+        }
         if (call) return this.progress(call, connection);
         break;
       }
@@ -5733,7 +5808,13 @@ export class AgyTransport implements KernelSession {
 
   private chunk(kind: BlockKind, text: string): void {
     if (!text) return;
-    if (kind === "text" && this.turn) this.turn.emittedText = true;
+    if (this.turn) {
+      this.turn.bgReplyCompleted = false;
+      if (kind === "text") {
+        this.turn.emittedText = true;
+        this.turn.promptEmittedText = true;
+      }
+    }
     let block = this.block;
     if (block === null || block.kind !== kind) {
       this.closeOpen();
