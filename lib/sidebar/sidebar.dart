@@ -162,16 +162,29 @@ List<_Group> _folderTree(List<_Group> projects, Workspace workspace) {
       pinned.add(group);
       continue;
     }
-    final path = project.path;
-    if (project.host != null || !paths.isAbsolute(path)) {
+    // A workspace's own path is private storage. Only a single member
+    // gives it an unambiguous place in the local folder tree.
+    final space = workspace.workspaceOf(project);
+    final path = switch (space?.folders) {
+      null => project.path,
+      [final folder] => folder,
+      _ => null,
+    };
+    if (path == null || project.host != null || !paths.isAbsolute(path)) {
       root.children[group.id] = _FolderNode()..projectGroup = group;
       continue;
     }
     var node = root;
     var key = '';
-    for (final part in paths.split(path)) {
+    for (final part in paths.split(
+      space == null ? path : paths.dirname(path),
+    )) {
       key = paths.join(key, part);
       node = node.children.putIfAbsent(key, _FolderNode.new);
+    }
+    // Keep the workspace distinct from a project opened at the same path.
+    if (space != null) {
+      node = node.children.putIfAbsent(group.id, _FolderNode.new);
     }
     node.projectGroup = group;
   }

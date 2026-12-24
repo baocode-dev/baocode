@@ -180,6 +180,50 @@ Future<void> runUntilQuestion(WidgetTester tester, ChatSession session) async {
 }
 
 void main() {
+  testWidgets('folder tree places a workspace beside its member project', (
+    tester,
+  ) async {
+    final parent = paths.absolute('work', 'alpha');
+    final member = paths.join(parent, 'client');
+    final other = paths.absolute('work', 'beta');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a', member, 1), kept('b', other, 2)]),
+      preferences: MemoryPreferenceStore({
+        'workspaces': [
+          {
+            'id': 'single',
+            'name': 'Client workspace',
+            'path': paths.absolute('storage', 'single'),
+            'folders': [member],
+          },
+          {
+            'id': 'multi',
+            'name': 'Combined workspace',
+            'path': paths.absolute('storage', 'multi'),
+            'folders': [member, other],
+          },
+        ],
+      }),
+    );
+    workspace.sidebarGrouping = 'folders';
+    await tester.pump();
+    Finder label(String name) => inSidebar(find.text(name));
+    expect(label('Client workspace'), findsOneWidget);
+    expect(label('client'), findsOneWidget);
+    expect(label('alpha'), findsOneWidget);
+    await tester.tap(label('alpha'));
+    await tester.pump();
+    expect(label('Client workspace'), findsNothing);
+    expect(label('client'), findsNothing);
+    expect(label('Combined workspace'), findsOneWidget);
+    expect(label('beta'), findsOneWidget);
+    await tester.tap(label('alpha'));
+    await tester.pump();
+    expect(label('Client workspace'), findsOneWidget);
+    expect(label('Chat a'), findsOneWidget);
+  });
+
   testWidgets('folder tree folds paths and retains nested project chats', (
     tester,
   ) async {
