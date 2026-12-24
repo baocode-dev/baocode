@@ -25,6 +25,7 @@ import 'package:baocode/orchestrator/ui/orchestrator_canvas.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_member_drawer.dart'
     show OrchestratorMemberStreamView;
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/thickness_border.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/workspace/islands.dart';
 import 'package:flutter/material.dart';
@@ -967,6 +968,12 @@ void main() {
         final pos = (el as StatefulElement).state as ScrollableState;
         pos.position.jumpTo(pos.position.minScrollExtent);
       }
+      await tester.pump(const Duration(milliseconds: 220));
+
+      // Expand the single-line peer bubble to reveal reply action & file diff pill.
+      final peerHeader = find.byKey(const ValueKey('peer-header-1'));
+      await tester.ensureVisible(peerHeader);
+      await tester.tap(peerHeader);
       await tester.pump(const Duration(milliseconds: 220));
 
       final replyBtn = find.text('回复');
@@ -2198,7 +2205,19 @@ void main() {
         lessThan(tester.getTopLeft(trailingIcons).dx),
       );
 
-      // 2) Full-bleed dot-grid spans continuously across the entire Island card
+      // 2) Design-mode nodes preserve the exact next-button raised
+      // ThicknessBorderDecoration glass-pill texture (never flat dashed boxes).
+      final designPill = tester.widget<OpticalControlSurface>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('canvas-node-leader')),
+              matching: find.byType(OpticalControlSurface),
+            )
+            .first,
+      );
+      expect(designPill.fallbackDecoration, isA<ThicknessBorderDecoration>());
+
+      // Full-bleed dot-grid spans continuously across the entire Island card
       // (behind the single card header AND behind the bottom composer).
       final backdrop = find.byType(OrchestratorDotGridBackdrop);
       expect(backdrop, findsOneWidget);

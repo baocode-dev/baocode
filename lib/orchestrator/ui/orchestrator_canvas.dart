@@ -1560,7 +1560,6 @@ class _OrchestratorInfiniteCanvasState
     return _CanvasNodeChrome(
       nodeKey: const ValueKey('canvas-node-leader'),
       selected: selected,
-      dashed: _runtime.isDesigning,
       accentActive: _runtime.isRunning,
       showLeftPort: false,
       showRightPort: true,
@@ -1624,7 +1623,6 @@ class _OrchestratorInfiniteCanvasState
       child: _CanvasNodeChrome(
         nodeKey: ValueKey('canvas-node-${role.id}'),
         selected: selected,
-        dashed: _runtime.isDesigning,
         highlighted: _runtime.draft?.highlightedNodeId == role.id,
         showLeftPort: true,
         showRightPort: role.stage == OrchestratorRoleStage.build,
@@ -2719,7 +2717,6 @@ class _CanvasNodeChrome extends StatelessWidget {
   const _CanvasNodeChrome({
     this.nodeKey,
     required this.selected,
-    this.dashed = false,
     this.highlighted = false,
     this.accentActive = false,
     this.borderOverride,
@@ -2731,7 +2728,6 @@ class _CanvasNodeChrome extends StatelessWidget {
 
   final Key? nodeKey;
   final bool selected;
-  final bool dashed;
   final bool highlighted;
   final bool accentActive;
   final Color? borderOverride;
@@ -2776,15 +2772,9 @@ class _CanvasNodeChrome extends StatelessWidget {
         final faintFg = active
             ? primaryFg.withValues(alpha: 0.62)
             : p.textFaint;
-        final tint = active
-            ? colors['focusBorder']
-            : borderOverride ?? (accentActive ? p.accent : null);
-        final portBorder = tint ?? (hovered ? p.borderStrong : p.border);
-        final dashColor = active
-            ? colors['focusBorder']
-            : hovered
-            ? p.borderStrong
-            : p.textFaint.withValues(alpha: isDark ? 0.55 : 0.45);
+        final tint = active ? colors['focusBorder'] : borderOverride;
+        final portBorder =
+            tint ?? (accentActive ? p.accent : (hovered ? p.borderStrong : p.border));
 
         final pill = OpticalControlSurface(
           tier: active ? OpticalControlTier.chip : OpticalControlTier.glass,
@@ -2793,19 +2783,14 @@ class _CanvasNodeChrome extends StatelessWidget {
           borderRadius: BorderRadius.circular(13),
           width: double.infinity,
           padding: padding,
-          fallbackDecoration: dashed
-              ? BoxDecoration(
-                  color: (hovered ? hoveredFill : fill).withValues(alpha: 0.72),
-                  borderRadius: BorderRadius.circular(13),
-                )
-              : ThicknessBorderDecoration.fromSurface(
-                  color: hovered ? hoveredFill : fill,
-                  borderRadius: 13,
-                  isDark: isDark,
-                  emphasized: hovered || active,
-                  tint: tint,
-                  tintStrength: active ? 0.65 : 0.45,
-                ),
+          fallbackDecoration: ThicknessBorderDecoration.fromSurface(
+            color: hovered ? hoveredFill : fill,
+            borderRadius: 13,
+            isDark: isDark,
+            emphasized: hovered || active,
+            tint: tint,
+            tintStrength: 0.65,
+          ),
           child: builder(context, hovered, primaryFg, secondaryFg, faintFg),
         );
 
@@ -2814,17 +2799,7 @@ class _CanvasNodeChrome extends StatelessWidget {
           clipBehavior: Clip.none,
           alignment: Alignment.center,
           children: [
-            if (dashed)
-              CustomPaint(
-                foregroundPainter: _DashedRRectPainter(
-                  radius: 13,
-                  color: dashColor,
-                  strokeWidth: active ? 1.35 : 1.05,
-                ),
-                child: pill,
-              )
-            else
-              pill,
+            pill,
             if (showLeftPort)
               Positioned(
                 left: -3.5,
@@ -2846,52 +2821,6 @@ class _CanvasNodeChrome extends StatelessWidget {
       },
     );
   }
-}
-
-/// Draws a crisp dashed rounded border around Design-mode blueprint nodes so
-/// editing mode is visually unmistakable from live/standby solid pills.
-class _DashedRRectPainter extends CustomPainter {
-  const _DashedRRectPainter({
-    required this.radius,
-    required this.color,
-    required this.strokeWidth,
-  });
-
-  final double radius;
-  final Color color;
-  final double strokeWidth;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final rrect = RRect.fromRectAndRadius(
-      rect.deflate(strokeWidth / 2),
-      Radius.circular(radius),
-    );
-    final path = Path()..addRRect(rrect);
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round
-      ..isAntiAlias = true;
-    const dash = 5.0;
-    const gap = 3.5;
-    for (final metric in path.computeMetrics()) {
-      var dist = 0.0;
-      while (dist < metric.length) {
-        final end = math.min(dist + dash, metric.length);
-        canvas.drawPath(metric.extractPath(dist, end), paint);
-        dist += dash + gap;
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_DashedRRectPainter old) =>
-      old.radius != radius ||
-      old.color != color ||
-      old.strokeWidth != strokeWidth;
 }
 
 class _NodePortDot extends StatelessWidget {
