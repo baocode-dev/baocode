@@ -310,9 +310,8 @@ class _WindowHeaderState extends State<WindowHeader> {
       },
     );
     final transparentOptical =
-        !ide &&
         ThemeSurfaceStyle.current != null &&
-        (title == null || Islands.on(context));
+        (ide || title == null || Islands.on(context));
     return Material(
       type: transparentOptical
           ? MaterialType.transparency

@@ -24,6 +24,8 @@ import '../platform/app_platform.dart';
 import '../settings/pages/settings_widgets.dart' show SettingsColors;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import 'remote_files.dart';
@@ -1575,28 +1577,42 @@ class _FilterChip extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => HoverBuilder(
-    cursor: SystemMouseCursors.click,
-    builder: (context, hovered) => GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        height: 24,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected
-              ? themeColors['toolbar.activeBackground']
-              : hovered
-              ? AppColors.hover
-              : Colors.transparent,
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: selected,
+    label: label,
+    child: HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: OpticalControlSurface(
+          tier: selected
+              ? OpticalControlTier.chip
+              : OpticalControlTier.menuTrigger,
           borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            color: selected ? AppColors.textPrimary : AppColors.textMuted,
+          hovered: hovered,
+          selected: selected,
+          softPillHover: true,
+          height: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          fallbackDecoration: BoxDecoration(
+            color: selected
+                ? themeColors['toolbar.activeBackground']
+                : hovered
+                ? AppColors.hover
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              color: selected || (ThemeSurfaceStyle.current != null && hovered)
+                  ? AppColors.textPrimary
+                  : AppColors.textMuted,
+            ),
           ),
         ),
       ),
@@ -1685,9 +1701,14 @@ class _SidebarHostRowState extends State<_SidebarHostRow> {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _handleTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            selected: selected,
+            showLeftSelectionArc: selected,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(6),
+            fallbackDecoration: BoxDecoration(
               color: selected
                   ? IdeListColors.activeSelection
                   : hovered
@@ -1783,9 +1804,14 @@ class _DirectConnectRow extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            selected: selected,
+            showLeftSelectionArc: selected,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(6),
+            fallbackDecoration: BoxDecoration(
               color: selected
                   ? IdeListColors.activeSelection
                   : hovered
@@ -1841,9 +1867,12 @@ class _OpenConfigLink extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: hovered,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(6),
+        fallbackDecoration: BoxDecoration(
           color: hovered ? IdeListColors.hover : null,
           borderRadius: BorderRadius.circular(6),
         ),
@@ -2048,9 +2077,12 @@ class _GhostTextAction extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.ghost,
+        hovered: hovered,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(5),
+        fallbackDecoration: BoxDecoration(
           color: hovered ? SettingsColors.hover : null,
           borderRadius: BorderRadius.circular(5),
         ),

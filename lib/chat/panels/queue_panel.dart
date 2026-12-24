@@ -109,7 +109,7 @@ class _QueuePanelState extends State<QueuePanel> {
     return OpticalHoverRim.card(
       borderRadius: borderRadius,
       margin: const EdgeInsets.symmetric(horizontal: 10),
-      showInnerTopHighlight: true,
+      enabled: true,
       fallbackDecoration: BoxDecoration(
         color: AppColors.bubbleFill,
         borderRadius: borderRadius,
@@ -297,8 +297,10 @@ class _QueuedRow extends StatelessWidget {
           tier: OpticalControlTier.row,
           hovered: hovered,
           selected: expanded,
+          enableHoverRim: false,
+          showSelectedOutline: false,
           padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(6),
           fallbackDecoration: BoxDecoration(
             color: hovered || expanded ? AppColors.bubbleHover : null,
             borderRadius: BorderRadius.circular(8),

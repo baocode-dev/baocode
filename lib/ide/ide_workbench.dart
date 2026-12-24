@@ -12,6 +12,8 @@ import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
 import '../settings/user_settings.dart';
 import '../theme/app_theme.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
 import '../workspace/window_controls.dart';
@@ -798,59 +800,74 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
   /// notifications and the quick input over them.
   @override
   Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final stack = Stack(
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!WindowControls.drawsHeader) TitleBarPart(options: widget),
+            Expanded(
+              // The other half of the gap at the window's right
+              // (each card keeps half a gap about it).
+              child: Padding(
+                padding: EdgeInsets.only(right: IdeWorkbench.gap / 2),
+                child: WorkbenchGrid(options: widget),
+              ),
+            ),
+          ],
+        ),
+        // VS Code's toasts and center: 8px from the right, 36px
+        // from the bottom (`notificationsDialogs.css`).
+        Positioned(
+          right: 8,
+          bottom: 36,
+          top: AppMetrics.titleBarHeight,
+          left: 8,
+          child: Align(
+            alignment: Alignment.bottomRight,
+            child: IdeNotificationsCenter(notifications: _notifications),
+          ),
+        ),
+        Positioned(
+          right: 8,
+          bottom: 36,
+          left: 8,
+          child: Align(
+            alignment: Alignment.bottomRight,
+            child: IdeNotificationToasts(notifications: _notifications),
+          ),
+        ),
+        QuickInputPart(
+          service: _quickInput,
+          top: WindowControls.drawsHeader ? 0 : AppMetrics.titleBarHeight,
+        ),
+      ],
+    );
+    final hasOuterBackdrop =
+        WindowControls.drawsHeader &&
+        context.findAncestorWidgetOfExactType<OpticalAmbientBackdrop>() != null;
+    final Widget surface = hasOuterBackdrop
+        ? Material(
+            type: style == null
+                ? MaterialType.canvas
+                : MaterialType.transparency,
+            color: style == null ? IdeModernUI.shell : null,
+            child: stack,
+          )
+        : ColoredBox(
+            color: IdeModernUI.shell,
+            child: OpticalAmbientBackdrop(
+              child: Material(type: MaterialType.transparency, child: stack),
+            ),
+          );
     final focus = Focus(
       focusNode: _workbenchFocus,
       onKeyEvent: _keybindings.onKey,
       // The explorer's uploads and downloads show their progress here.
       child: IdeNotificationsScope(
         notifications: _notifications,
-        child: Material(
-          color: IdeModernUI.shell,
-          child: Stack(
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (!WindowControls.drawsHeader)
-                    TitleBarPart(options: widget),
-                  Expanded(
-                    // The other half of the gap at the window's right
-                    // (each card keeps half a gap about it).
-                    child: Padding(
-                      padding: EdgeInsets.only(right: IdeWorkbench.gap / 2),
-                      child: WorkbenchGrid(options: widget),
-                    ),
-                  ),
-                ],
-              ),
-              // VS Code's toasts and center: 8px from the right, 36px
-              // from the bottom (`notificationsDialogs.css`).
-              Positioned(
-                right: 8,
-                bottom: 36,
-                top: AppMetrics.titleBarHeight,
-                left: 8,
-                child: Align(
-                  alignment: Alignment.bottomRight,
-                  child: IdeNotificationsCenter(notifications: _notifications),
-                ),
-              ),
-              Positioned(
-                right: 8,
-                bottom: 36,
-                left: 8,
-                child: Align(
-                  alignment: Alignment.bottomRight,
-                  child: IdeNotificationToasts(notifications: _notifications),
-                ),
-              ),
-              QuickInputPart(
-                service: _quickInput,
-                top: WindowControls.drawsHeader ? 0 : AppMetrics.titleBarHeight,
-              ),
-            ],
-          ),
-        ),
+        child: surface,
       ),
     );
     // The mouse's back and forward buttons go back and forward, as

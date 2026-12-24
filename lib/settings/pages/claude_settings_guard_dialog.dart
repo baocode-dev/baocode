@@ -7,6 +7,8 @@ import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'model_dialogs.dart';
 import 'settings_widgets.dart';
@@ -164,17 +166,17 @@ class _ClaudeSettingsGuardDialogState
                   children: [
                     if (fileOverrides.isNotEmpty) ...[
                       if (audit.path.isNotEmpty) ...[
-                        _sourceHeader(audit.path, mono: true),
+                        _sourceHeader(context, audit.path, mono: true),
                         const SizedBox(height: 8),
                       ],
-                      _overrideList(l10n, fileOverrides),
+                      _overrideList(context, l10n, fileOverrides),
                     ],
                     if (fileOverrides.isNotEmpty && envOverrides.isNotEmpty)
                       const SizedBox(height: 12),
                     if (envOverrides.isNotEmpty) ...[
-                      _sourceHeader(l10n.claudeSettingsGuardEnvTitle),
+                      _sourceHeader(context, l10n.claudeSettingsGuardEnvTitle),
                       const SizedBox(height: 8),
-                      _overrideList(l10n, envOverrides),
+                      _overrideList(context, l10n, envOverrides),
                     ],
                   ],
                 ),
@@ -224,12 +226,21 @@ class _ClaudeSettingsGuardDialogState
     );
   }
 
-  Widget _sourceHeader(String text, {bool mono = false}) => Container(
+  Widget _sourceHeader(
+    BuildContext context,
+    String text, {
+    bool mono = false,
+  }) => OpticalHoverRim.card(
+    borderRadius: BorderRadius.circular(6),
+    frosted: true,
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    decoration: BoxDecoration(
+    fallbackDecoration: BoxDecoration(
       color: SettingsColors.card,
       borderRadius: BorderRadius.circular(6),
-      border: Border.all(color: SettingsColors.stroke),
+      border: ThemeSurfaceStyle.subtleOutlineBorder(
+        context,
+        fallback: SettingsColors.stroke,
+      ),
     ),
     child: SelectableText(
       text,
@@ -242,22 +253,35 @@ class _ClaudeSettingsGuardDialogState
   );
 
   Widget _overrideList(
+    BuildContext context,
     AppLocalizations l10n,
     List<ClaudeSettingsOverride> overrides,
-  ) => Container(
-    decoration: BoxDecoration(
+  ) => OpticalHoverRim.card(
+    borderRadius: BorderRadius.circular(8),
+    frosted: true,
+    showInnerTopHighlight: true,
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    fallbackDecoration: BoxDecoration(
       color: SettingsColors.card,
       borderRadius: BorderRadius.circular(8),
-      border: Border.all(color: SettingsColors.stroke),
+      border: ThemeSurfaceStyle.subtleOutlineBorder(
+        context,
+        fallback: SettingsColors.stroke,
+      ),
     ),
-    padding: const EdgeInsets.symmetric(vertical: 4),
     child: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final (i, item) in overrides.indexed) ...[
           if (i > 0)
-            Divider(height: 1, thickness: 1, color: SettingsColors.divider),
+            Divider(
+              height: 1,
+              thickness: 1,
+              color:
+                  ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
+                  SettingsColors.divider,
+            ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             child: Row(
@@ -301,7 +325,10 @@ class _ClaudeSettingsGuardDialogState
                   decoration: BoxDecoration(
                     color: SettingsColors.hover,
                     borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: SettingsColors.stroke),
+                    border: ThemeSurfaceStyle.subtleOutlineBorder(
+                      context,
+                      fallback: SettingsColors.stroke,
+                    ),
                   ),
                   child: Text(
                     _kindLabel(l10n, item.kind),

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../chat/widgets/hover_builder.dart';
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_spinning.dart';
 import '../../kernel/agent_kernel.dart' show KernelCapability;
@@ -11,6 +12,8 @@ import '../../l10n/l10n.dart';
 import '../../models/codex/codex_quota_format.dart' show quotaResets;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import 'usage_charts.dart';
 import 'usage_style.dart';
 
@@ -560,13 +563,42 @@ class _AccountSummaryLine extends StatelessWidget {
         Text(trailing, style: UsageText.tabular),
       ],
     );
-    if (onTap == null) return row;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: row,
+    final isOptical = ThemeSurfaceStyle.current != null;
+    if (!isOptical) {
+      if (onTap == null) return row;
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: row,
+        ),
+      );
+    }
+    const rowPadding = EdgeInsets.symmetric(horizontal: 6, vertical: 3);
+    if (onTap == null) {
+      return Padding(padding: rowPadding, child: row);
+    }
+    final radius = BorderRadius.circular(5);
+    return Semantics(
+      button: true,
+      selected: isActive,
+      label: label,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            selected: isActive,
+            showSelectedOutline: false,
+            padding: rowPadding,
+            borderRadius: radius,
+            child: row,
+          ),
+        ),
       ),
     );
   }

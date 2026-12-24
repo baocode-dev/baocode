@@ -372,6 +372,9 @@ class SettingsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => OpticalHoverRim.card(
     borderRadius: BorderRadius.circular(12),
+    frosted: true,
+    showInnerTopHighlight: true,
+    enabled: true,
     fallbackDecoration: BoxDecoration(
       color: background,
       borderRadius: BorderRadius.circular(12),
@@ -724,9 +727,10 @@ class SettingsSegmented<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(2),
-    decoration: BoxDecoration(
+  Widget build(BuildContext context) => OpticalControlSurface.segmentedTrack(
+    padding: const EdgeInsets.all(3),
+    fallbackPadding: const EdgeInsets.all(2),
+    fallbackDecoration: BoxDecoration(
       color: AppColors.code,
       borderRadius: BorderRadius.circular(999),
       border: Border.all(color: SettingsColors.stroke),
@@ -768,10 +772,15 @@ class _SettingsSegment extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          decoration: BoxDecoration(
+        child: OpticalControlSurface.segmentedItem(
+          selected: selected,
+          hovered: hovered,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 5),
+          fallbackPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 4,
+          ),
+          fallbackDecoration: BoxDecoration(
             color: selected
                 ? Color.alphaBlend(SettingsColors.hover, SettingsColors.card)
                 : hovered
@@ -785,7 +794,7 @@ class _SettingsSegment extends StatelessWidget {
           child: Text(
             label,
             style: SettingsText.description.copyWith(
-              color: selected
+              color: selected || (ThemeSurfaceStyle.current != null && hovered)
                   ? SettingsColors.textPrimary
                   : SettingsColors.textSecondary,
               fontWeight: selected ? FontWeight.w500 : FontWeight.normal,

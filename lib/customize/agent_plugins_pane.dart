@@ -55,6 +55,8 @@ import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart'
+    show SpecularScale, ThemeSurfaceStyle;
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
@@ -1300,7 +1302,9 @@ class _PluginGridCardState extends State<PluginGridCard> {
 
   @override
   Widget build(BuildContext context) {
-    final bg = _pressed || _hovered
+    final optical = ThemeSurfaceStyle.current != null;
+    final active = _pressed || _hovered;
+    final bg = active
         ? Color.alphaBlend(SettingsColors.hover, SettingsColors.card)
         : SettingsColors.card;
     final card = Semantics(
@@ -1326,14 +1330,16 @@ class _PluginGridCardState extends State<PluginGridCard> {
             curve: Curves.easeOut,
             height: 68,
             padding: const EdgeInsets.fromLTRB(16, 0, 14, 0),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(12),
-              border: switch (themeColors.get('contrastBorder')) {
-                final border? => Border.all(color: border),
-                null => null,
-              },
-            ),
+            decoration: optical
+                ? null
+                : BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: switch (themeColors.get('contrastBorder')) {
+                      final border? => Border.all(color: border),
+                      null => null,
+                    },
+                  ),
             child: Row(
               children: [
                 Opacity(
@@ -1398,7 +1404,12 @@ class _PluginGridCardState extends State<PluginGridCard> {
       ),
     );
     return OpticalHoverRim.card(
+      scale: SpecularScale.compact,
       borderRadius: BorderRadius.circular(12),
+      frosted: true,
+      showInnerTopHighlight: true,
+      enabled: true,
+      hovered: active,
       child: card,
     );
   }
@@ -1671,9 +1682,9 @@ class _PluginToastPill extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: 440),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       borderRadius: BorderRadius.circular(999),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(999),
@@ -4246,9 +4257,12 @@ class _TonalStrip extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => OpticalHoverRim.card(
+    borderRadius: BorderRadius.circular(10),
+    frosted: true,
+    showInnerTopHighlight: true,
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-    decoration: BoxDecoration(
+    fallbackDecoration: BoxDecoration(
       color: SettingsColors.card,
       borderRadius: BorderRadius.circular(10),
     ),
@@ -5637,6 +5651,7 @@ class _PluginAccountRow extends StatelessWidget {
                       group: group,
                       locale: locale,
                       now: now,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
                     ),
                 ] else if (account.error == null) ...[
                   const SizedBox(height: 3),
@@ -5709,6 +5724,7 @@ class _PluginAccountRow extends StatelessWidget {
                   icon: Codicons.ellipsis,
                   tooltip: l10n.modelsMore,
                   iconSize: 14,
+                  checked: menuState.isOpen,
                   onPressed: busy ? null : menuState.open,
                 ),
               ),
@@ -6040,11 +6056,13 @@ class _PluginQuotaGroupRow extends StatelessWidget {
     required this.group,
     required this.locale,
     required this.now,
+    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
   });
 
   final PluginQuotaGroup group;
   final String locale;
   final DateTime now;
+  final EdgeInsetsGeometry padding;
 
   String _windowLabel(AppLocalizations l10n, PluginQuotaBucket bucket) {
     final named = bucket.name.resolve(locale).trim();
@@ -6166,10 +6184,7 @@ class _PluginQuotaGroupRow extends StatelessWidget {
     if (detail != null && detail.isNotEmpty) {
       content = IdeHover(message: detail, child: content);
     }
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-      child: content,
-    );
+    return Padding(padding: padding, child: content);
   }
 }
 

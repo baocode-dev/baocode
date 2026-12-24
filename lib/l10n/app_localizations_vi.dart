@@ -4254,7 +4254,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get themeSelectPlaceholder => 'Chọn chủ đề màu';
 
   @override
-  String get themeObsidianIndigo => 'Obsidian Indigo (Alpha)';
+  String get themeObsidianIndigo => 'Obsidian Indigo (Beta)';
 
   @override
   String get dateNow => 'Hiện nay';

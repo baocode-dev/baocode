@@ -237,6 +237,7 @@ class _GoalPanelState extends State<GoalPanel> {
                   borderRadius: borderRadius,
                   margin: const EdgeInsets.symmetric(horizontal: 10),
                   showInnerTopHighlight: true,
+                  enabled: true,
                   clipBehavior: Clip.antiAlias,
                   accentColor: working ? _amber : null,
                   fallbackDecoration: BoxDecoration(

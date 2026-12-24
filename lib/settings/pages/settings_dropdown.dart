@@ -50,6 +50,7 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
       showIdeMenu(
         context,
         anchor: box.localToGlobal(Offset.zero) & box.size,
+        secondary: true,
         entries: widget.entries(),
       ).whenComplete(() {
         if (mounted) setState(() => _openMenu = false);
@@ -74,7 +75,8 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
         : fg;
     // Menu triggers stay flat at rest (no button fill, border, or elevation)
     // and reveal a restrained optical sheen on hover or while the menu is open.
-    final dropdown = Semantics(
+    final radius = BorderRadius.circular(6);
+    return Semantics(
       button: true,
       label: widget.semanticLabel,
       excludeSemantics: true,
@@ -86,34 +88,19 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _open,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            borderRadius: radius,
+            hovered: _hover,
+            selected: _openMenu,
             width: widget.width,
             height: 26,
             constraints: const BoxConstraints(maxWidth: 260),
             padding: const EdgeInsets.only(left: 9, right: 6),
-            decoration: BoxDecoration(
-              color: style != null
-                  ? null
-                  : (_hover ? AppColors.hover : Colors.transparent),
-              gradient: style != null && lit
-                  ? LinearGradient(
-                      begin: _openMenu
-                          ? Alignment.centerLeft
-                          : Alignment.topCenter,
-                      end: _openMenu
-                          ? Alignment.centerRight
-                          : Alignment.bottomCenter,
-                      colors: _openMenu
-                          ? [style.selectedFillStart, style.selectedFillEnd]
-                          : [style.rowHoverTop, style.rowHoverBottom],
-                    )
-                  : null,
-              borderRadius: BorderRadius.circular(6),
-              border: style == null
-                  ? Border.all(color: AppColors.borderStrong)
-                  : null,
+            fallbackDecoration: BoxDecoration(
+              color: _hover ? AppColors.hover : Colors.transparent,
+              borderRadius: radius,
+              border: Border.all(color: AppColors.borderStrong),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -134,16 +121,6 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
           ),
         ),
       ),
-    );
-    if (style == null) return dropdown;
-    return OpticalHoverRim(
-      scale: SpecularScale.compact,
-      borderRadius: BorderRadius.circular(6),
-      selected: _openMenu,
-      showStaticRim: _openMenu,
-      staticRimTopColor: style.selectedOutlineTop,
-      staticRimBottomColor: style.selectedOutlineBottom,
-      child: dropdown,
     );
   }
 }

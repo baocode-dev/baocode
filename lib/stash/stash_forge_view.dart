@@ -21,6 +21,7 @@ import '../settings/pages/settings_dropdown.dart';
 import '../settings/settings_dialog.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/workspace.dart' show AgentThread, Project;
@@ -1419,9 +1420,13 @@ class _StashImportDialogState extends State<StashImportDialog> {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: known == null ? toggle : null,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: hovered && known == null,
+          enabled: known == null,
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(5),
+          fallbackDecoration: BoxDecoration(
             color: hovered && known == null ? AppColors.hover : null,
             borderRadius: BorderRadius.circular(5),
           ),
@@ -1505,11 +1510,15 @@ class _Choice extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
         onTap: onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.chip,
+          hovered: hovered,
+          selected: selected,
           height: 24,
           padding: const EdgeInsets.symmetric(horizontal: 9),
           alignment: Alignment.center,
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          fallbackDecoration: BoxDecoration(
             color: selected
                 ? themeColors['badge.background'].withValues(alpha: .5)
                 : hovered

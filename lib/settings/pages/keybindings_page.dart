@@ -64,6 +64,7 @@ import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../jsonc_file.dart' show JsoncFileException;
 import 'settings_dropdown.dart';
@@ -1264,7 +1265,10 @@ class _NotSupportedTag extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 5),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: AppColors.partBorder),
+        border: ThemeSurfaceStyle.subtleOutlineBorder(
+          context,
+          fallback: AppColors.partBorder,
+        ),
       ),
       child: Text(
         context.l10n.kbNotSupported,

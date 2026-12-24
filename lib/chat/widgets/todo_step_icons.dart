@@ -246,16 +246,18 @@ class _RingSpinState extends State<_RingSpin> {
   @override
   Widget build(BuildContext context) {
     if (_still) return widget.child;
-    return AnimatedBuilder(
-      animation: _clock,
-      child: widget.child,
-      builder: (context, child) => Transform.rotate(
-        angle:
-            2 *
-            math.pi *
-            (_clock.time.inMicroseconds % _period.inMicroseconds) /
-            _period.inMicroseconds,
-        child: child,
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _clock,
+        child: widget.child,
+        builder: (context, child) => Transform.rotate(
+          angle:
+              2 *
+              math.pi *
+              (_clock.time.inMicroseconds % _period.inMicroseconds) /
+              _period.inMicroseconds,
+          child: child,
+        ),
       ),
     );
   }

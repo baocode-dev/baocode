@@ -1889,7 +1889,10 @@ class ChatComposerState extends State<ChatComposer>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ComposerImages(images: _pool, child: _editor!),
+            OpticalRepaintBoundary(
+              enabled: style != null,
+              child: ComposerImages(images: _pool, child: _editor!),
+            ),
             _buildToolbar(),
           ],
         ),
@@ -1913,15 +1916,14 @@ class ChatComposerState extends State<ChatComposer>
             ? style.composerFocusedInnerHighlight
             : style.innerTopHighlightColor,
         outsetShadows: focused && !running
-            ? [style.focusedGlowShadow, ...style.elev3Shadows]
+            ? style.composerFocusedShadows
             : running
-            ? [style.runningBeamHaloShadow, ...style.elev2Shadows]
-            : style.elev2Shadows,
+            ? style.composerRunningShadows
+            : style.composerIdleShadows,
         child: OpticalFrostedSurface(
           borderRadius: radius,
           topColor: style.composerFrostedTop,
           bottomColor: style.composerFrostedBottom,
-          blurSigma: 18,
           child: box,
         ),
       ),
@@ -2209,8 +2211,12 @@ class ChatComposerState extends State<ChatComposer>
       KernelChoiceKind.permission,
       option,
     );
+    final optical = ThemeSurfaceStyle.current != null;
+    final actionGap = optical ? 6.0 : 2.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+      padding: optical
+          ? const EdgeInsets.fromLTRB(6, 4, 8, 8)
+          : const EdgeInsets.fromLTRB(6, 4, 6, 6),
       child: LayoutBuilder(
         builder: (layoutContext, toolbarConstraints) {
           final slotMaxWidth = toolbarConstraints.hasBoundedWidth
@@ -2310,7 +2316,7 @@ class ChatComposerState extends State<ChatComposer>
                       ? _cancelPolish
                       : () => unawaited(_polish()),
                 ),
-                const SizedBox(width: 2),
+                SizedBox(width: actionGap),
               ],
               if ((widget.onToggleContextPanel, context) case (
                 final onToggle?,
@@ -2323,9 +2329,9 @@ class ChatComposerState extends State<ChatComposer>
                   tooltip: _hovers.ring,
                   onTap: onToggle,
                 ),
-                const SizedBox(width: 2),
+                SizedBox(width: actionGap),
               ],
-              const SizedBox(width: 2),
+              if (!optical) const SizedBox(width: 2),
               _SendButton(
                 streaming: _showsStop,
                 enabled: _canSend,
@@ -2358,6 +2364,7 @@ class _PolishButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colors = themeColors;
+    final optical = ThemeSurfaceStyle.current != null;
     final active = busy || enabled;
     return IdeHover(
       message: busy ? l10n.composerCancelPolish : l10n.composerPolishHint,
@@ -2372,10 +2379,10 @@ class _PolishButton extends StatelessWidget {
             tier: OpticalControlTier.ghost,
             hovered: hovered,
             enabled: active,
-            width: 23,
-            height: 22,
+            width: optical ? 24 : 23,
+            height: optical ? 24 : 22,
             alignment: Alignment.center,
-            borderRadius: BorderRadius.circular(5),
+            borderRadius: BorderRadius.circular(optical ? 12 : 5),
             fallbackDecoration: BoxDecoration(
               color: active && hovered
                   ? colors['toolbar.hoverBackground']
@@ -2394,7 +2401,7 @@ class _PolishButton extends StatelessWidget {
                     size: 14,
                     color: !enabled
                         ? AppColors.textFaint
-                        : ThemeSurfaceStyle.current != null && active && hovered
+                        : optical && active && hovered
                         ? AppColors.textPrimary
                         : colors['icon.foreground'],
                   ),
@@ -2524,7 +2531,7 @@ class _SendButton extends StatelessWidget {
             button = OpticalHoverRim(
               scale: SpecularScale.micro,
               shape: BoxShape.circle,
-              enabled: active,
+              enabled: active && !themeColors.highContrast,
               semanticTint: stopOptical
                   ? style.stopButtonForeground
                   : colors['button.background'],
@@ -2548,24 +2555,25 @@ class _CircularTopHighlightPainter extends CustomPainter {
   const _CircularTopHighlightPainter(this.color);
 
   final Color color;
+  static final _paint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.9
+    ..strokeCap = StrokeCap.round;
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Rect.fromLTWH(0.75, 0.75, size.width - 1.5, size.height - 1.5);
-    canvas.drawArc(
-      rect,
-      -math.pi * 0.82,
-      math.pi * 0.64,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.9
-        ..strokeCap = StrokeCap.round
-        ..shader = LinearGradient(
-          stops: const [0.0, 0.5, 1.0],
-          colors: [const Color(0x00FFFFFF), color, const Color(0x00FFFFFF)],
-        ).createShader(rect),
-    );
+    final shader = LinearGradient(
+      stops: const [0.0, 0.5, 1.0],
+      colors: [const Color(0x00FFFFFF), color, const Color(0x00FFFFFF)],
+    ).createShader(rect);
+    _paint.shader = shader;
+    try {
+      canvas.drawArc(rect, -math.pi * 0.82, math.pi * 0.64, false, _paint);
+    } finally {
+      _paint.shader = null;
+      shader.dispose();
+    }
   }
 
   @override

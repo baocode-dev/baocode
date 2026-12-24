@@ -12,6 +12,7 @@ import '../platform/app_platform.dart';
 import '../sidebar/sidebar.dart' show relativeTime;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import 'stash_actions.dart' show stashProjectLabel;
@@ -387,11 +388,16 @@ class _PaletteFilterChip extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.chip,
+        softPillHover: true,
+        hovered: hovered,
+        selected: selected,
         height: 22,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         alignment: Alignment.center,
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(5),
+        fallbackDecoration: BoxDecoration(
           color: selected
               ? themeColors['list.activeSelectionBackground']
               : hovered
@@ -444,10 +450,14 @@ class _StashPaletteRow extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          selected: selected,
+          showLeftSelectionArc: selected,
           margin: const EdgeInsets.symmetric(horizontal: 6),
           padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          fallbackDecoration: BoxDecoration(
             color: selected ? activeBg : Colors.transparent,
             borderRadius: BorderRadius.circular(6),
           ),

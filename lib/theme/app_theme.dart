@@ -535,8 +535,8 @@ ThemeData buildAppTheme() {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  surfaceStyle.popoverSurfaceTop.withValues(alpha: 0.94),
-                  surfaceStyle.popoverSurfaceBottom.withValues(alpha: 0.96),
+                  surfaceStyle.popoverSurfaceTop,
+                  surfaceStyle.popoverSurfaceBottom,
                 ],
               ),
               borderRadius: const BorderRadius.all(Radius.circular(6)),

@@ -655,7 +655,10 @@ class _DragRow extends StatelessWidget {
           decoration: BoxDecoration(
             color: AppColors.surfaceRaised,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: SettingsColors.stroke),
+            border: ThemeSurfaceStyle.subtleOutlineBorder(
+              context,
+              fallback: SettingsColors.stroke,
+            ),
             boxShadow: IdeHoverColors.shadow,
           ),
           child: Text(

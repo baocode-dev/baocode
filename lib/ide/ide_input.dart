@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 
 import '../base/smooth_scroll.dart' show BaoScrollBehavior;
 import '../chat/widgets/wheel_latch.dart';
+import '../theme/app_theme.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
@@ -448,7 +449,7 @@ class _IdeInputToggleState extends State<IdeInputToggle> {
                 color: checked
                     ? IdeInputColors.optionActiveForeground
                     : ThemeSurfaceStyle.current != null && _hover
-                    ? const Color(0xFFF4F6FA)
+                    ? AppColors.textPrimary
                     : colors['sideBar.foreground'],
               ),
             ),

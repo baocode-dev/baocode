@@ -142,9 +142,9 @@ class SidebarMenuState extends State<SidebarMenu> {
       width: widget.width,
       padding: const EdgeInsets.all(4),
       borderRadius: BorderRadius.circular(8),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.menuShadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),
@@ -205,39 +205,52 @@ class _MenuRowState extends State<_MenuRow> {
   }) {
     if (style != null) {
       final item = widget.item;
+      final showRim = item.checked || _hovered;
       return OpticalHoverRim(
         scale: SpecularScale.compact,
         borderRadius: BorderRadius.circular(6),
         selected: item.checked,
-        showStaticRim: item.checked && !_hovered,
-        staticRimTopColor: style.selectedOutlineTop.withValues(alpha: 0.14),
-        staticRimBottomColor: style.selectedOutlineBottom.withValues(
-          alpha: 0.05,
-        ),
-        showInnerTopHighlight: _hovered,
+        showStaticRim: showRim,
+        staticRimTopColor: item.checked
+            ? style.menuSelectedRimTop
+            : item.destructive && _hovered
+            ? destructiveColor.withValues(alpha: 0.32)
+            : _hovered
+            ? style.hoverRimTop
+            : null,
+        staticRimBottomColor: item.checked
+            ? style.menuSelectedRimBottom
+            : item.destructive && _hovered
+            ? destructiveColor.withValues(alpha: 0.14)
+            : _hovered
+            ? style.hoverRimBottom
+            : null,
+        showInnerTopHighlight: false,
         semanticTint: item.destructive ? destructiveColor : null,
         enabled: !themeColors.highContrast,
         height: 28,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         backgroundDuration: const Duration(milliseconds: 110),
-        backgroundGradient: _hovered
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: item.destructive
-                    ? [
-                        destructiveColor.withValues(alpha: 0.16),
-                        destructiveColor.withValues(alpha: 0.08),
-                      ]
-                    : [style.rowHoverTop, style.rowHoverBottom],
-              )
-            : item.checked
+        backgroundGradient: item.checked
             ? LinearGradient(
                 colors: [
-                  style.selectedFillStart.withValues(alpha: 0.08),
-                  style.selectedFillEnd.withValues(alpha: 0.015),
+                  style.menuSelectedFillStart,
+                  style.menuSelectedFillEnd,
                 ],
               )
+            : _hovered
+            ? item.destructive
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        destructiveColor.withValues(alpha: 0.16),
+                        destructiveColor.withValues(alpha: 0.08),
+                      ],
+                    )
+                  : LinearGradient(
+                      colors: [style.hoverFillStart, style.hoverFillEnd],
+                    )
             : null,
         child: child,
       );

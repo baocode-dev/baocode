@@ -26,6 +26,7 @@ import 'package:flutter/services.dart';
 
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
 import '../l10n/l10n.dart';
+import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
@@ -128,6 +129,7 @@ Future<void> showIdeMenu(
   bool alignRight = false,
   bool iconsInCheckColumn = false,
   bool speedSearch = false,
+  bool secondary = false,
   required List<IdeMenuEntry> entries,
 }) async {
   assert(position != null || anchor != null);
@@ -138,12 +140,18 @@ Future<void> showIdeMenu(
   final origin = anchor != null
       ? Rect.fromPoints(local(anchor.topLeft), local(anchor.bottomRight))
       : Rect.fromLTWH(local(position!).dx, local(position).dy, 0, 0);
+  final nested =
+      secondary ||
+      ModalRoute.of(context) is PopupRoute ||
+      context.findAncestorWidgetOfExactType<OpticalDialogSurface>() != null ||
+      context.findAncestorWidgetOfExactType<OpticalPopupSurface>() != null;
   final route = _IdeMenuRoute(
     entries: entries,
     origin: origin,
     alignRight: alignRight,
     iconsInCheckColumn: iconsInCheckColumn,
     speedSearch: speedSearch,
+    nested: nested,
     lively: IdeMotion.livelyOf(context),
     barrierLabel: context.l10n.menuDismissMenu,
     capturedThemes: InheritedTheme.capture(
@@ -265,12 +273,14 @@ class _IdeMenuRoute extends PopupRoute<VoidCallback> {
     this.lively = false,
     this.iconsInCheckColumn = false,
     this.speedSearch = false,
+    this.nested = false,
   });
 
   final List<IdeMenuEntry> entries;
   final Rect origin;
   final bool alignRight;
   final bool speedSearch;
+  final bool nested;
   final CapturedThemes capturedThemes;
 
   /// See [_IconsInCheckColumn].
@@ -308,6 +318,7 @@ class _IdeMenuRoute extends PopupRoute<VoidCallback> {
       origin: origin,
       alignRight: alignRight,
       speedSearch: speedSearch,
+      nested: nested,
       onChosen: (action) => Navigator.pop(context, action),
     );
     return capturedThemes.wrap(
@@ -378,12 +389,14 @@ class _MenuHost extends StatefulWidget {
     required this.alignRight,
     required this.onChosen,
     this.speedSearch = false,
+    this.nested = false,
   });
 
   final List<IdeMenuEntry> entries;
   final Rect origin;
   final bool alignRight;
   final bool speedSearch;
+  final bool nested;
   final ValueChanged<VoidCallback?> onChosen;
 
   @override
@@ -640,6 +653,7 @@ class _MenuHostState extends State<_MenuHost> {
               ),
               child: _MenuPanel(
                 menu: menu,
+                secondary: widget.nested || level > 0,
                 matches: _matches,
                 header: level == 0 && _query.isNotEmpty
                     ? IdeSpeedSearchField(
@@ -745,11 +759,13 @@ class _MenuPanel extends StatelessWidget {
     required this.menu,
     required this.onHover,
     required this.onTap,
+    this.secondary = false,
     this.matches = const {},
     this.header,
   });
 
   final _OpenMenu menu;
+  final bool secondary;
 
   /// The speed search's matches: the characters of their labels it found.
   final Map<IdeMenuAction, List<int>> matches;
@@ -760,67 +776,70 @@ class _MenuPanel extends StatelessWidget {
   final ValueChanged<int> onTap;
 
   @override
-  Widget build(BuildContext context) => OpticalDialogSurface.wrap(
-    constraints: const BoxConstraints(minWidth: 160),
-    borderRadius: BorderRadius.circular(8),
-    blurSigma: 18,
-    showTopHighlight: false,
-    showTopAura: false,
-    fallbackDecoration: BoxDecoration(
-      color: IdeMenuColors.background,
-      border: Border.all(color: IdeMenuColors.border),
+  Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    return OpticalDialogSurface.wrap(
+      constraints: const BoxConstraints(minWidth: 160),
       borderRadius: BorderRadius.circular(8),
-      boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
-    ),
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(7),
-      child: DefaultTextStyle(
-        style: TextStyle(
-          fontSize: 13,
-          color: IdeMenuColors.foreground,
-          decoration: TextDecoration.none,
-          fontWeight: FontWeight.w400,
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: IntrinsicWidth(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (header case final header?)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      4,
-                      0,
-                      4,
-                      menu.entries.isEmpty ? 0 : 4,
+      showTopHighlight: false,
+      showTopAura: false,
+      shadows: secondary ? style?.elev2Shadows : style?.menuShadows,
+      fallbackDecoration: BoxDecoration(
+        color: IdeMenuColors.background,
+        border: Border.all(color: IdeMenuColors.border),
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(7),
+        child: DefaultTextStyle(
+          style: TextStyle(
+            fontSize: 13,
+            color: IdeMenuColors.foreground,
+            decoration: TextDecoration.none,
+            fontWeight: FontWeight.w400,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: IntrinsicWidth(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (header case final header?)
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        4,
+                        0,
+                        4,
+                        menu.entries.isEmpty ? 0 : 4,
+                      ),
+                      child: header,
                     ),
-                    child: header,
-                  ),
-                for (final (index, entry) in menu.entries.indexed)
-                  switch (entry) {
-                    IdeMenuSeparator() => Container(
-                      height: 1,
-                      margin: const EdgeInsets.symmetric(vertical: 5),
-                      color: IdeMenuColors.separator,
-                    ),
-                    IdeMenuAction() => _MenuItem(
-                      key: menu.itemKeys.putIfAbsent(index, GlobalKey.new),
-                      action: entry,
-                      matched: matches[entry] ?? const [],
-                      focused: menu.focused == index,
-                      keyboard: menu.keyboard,
-                      onHover: () => onHover(index),
-                      onTap: () => onTap(index),
-                    ),
-                  },
-              ],
+                  for (final (index, entry) in menu.entries.indexed)
+                    switch (entry) {
+                      IdeMenuSeparator() => Container(
+                        height: 1,
+                        margin: const EdgeInsets.symmetric(vertical: 5),
+                        color: IdeMenuColors.separator,
+                      ),
+                      IdeMenuAction() => _MenuItem(
+                        key: menu.itemKeys.putIfAbsent(index, GlobalKey.new),
+                        action: entry,
+                        matched: matches[entry] ?? const [],
+                        focused: menu.focused == index,
+                        keyboard: menu.keyboard,
+                        onHover: () => onHover(index),
+                        onTap: () => onTap(index),
+                      ),
+                    },
+                ],
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// `.action-menu-item`: 24px high, `margin: 0 4px`, 6px corners; the label
@@ -915,6 +934,7 @@ class _MenuItem extends StatelessWidget {
             hovered: selected,
             selected: checked && enabled,
             enabled: enabled,
+            showSelectedOutline: true,
             height: 24,
             margin: const EdgeInsets.symmetric(horizontal: 4),
             fallbackDecoration: BoxDecoration(
@@ -975,7 +995,7 @@ class _MenuItem extends StatelessWidget {
                       softWrap: false,
                       style: TextStyle(
                         color: style != null && enabled && (selected || checked)
-                            ? const Color(0xFFF4F6FA)
+                            ? AppColors.textPrimary
                             : color,
                         fontWeight: style != null && checked
                             ? FontWeight.w500

@@ -438,18 +438,7 @@ class ExtensionCheckbox extends StatelessWidget {
               )
             : null,
       );
-      return Padding(
-        padding: const EdgeInsets.only(right: 8),
-        child: style != null
-            ? OpticalHoverRim(
-                scale: SpecularScale.micro,
-                borderRadius: radius,
-                enabled: enabled && !colors.highContrast,
-                semanticTint: checked ? AppColors.accent : null,
-                child: box,
-              )
-            : box,
-      );
+      return Padding(padding: const EdgeInsets.only(right: 8), child: box);
     }
 
     return Semantics(

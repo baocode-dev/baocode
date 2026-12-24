@@ -209,6 +209,9 @@ class _ThicknessBorderPainter extends BoxPainter {
 
   final ThicknessBorderDecoration decoration;
 
+  static final _fillPaint = Paint();
+  static final _strokePaint = Paint()..style = PaintingStyle.stroke;
+
   @override
   void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
     final size = configuration.size;
@@ -231,30 +234,37 @@ class _ThicknessBorderPainter extends BoxPainter {
       );
       final outerTopStop = (outerRadius / outerRect.height).clamp(0.0, 0.5);
       final outerTopHold = (outerTopStop * 0.18).clamp(0.0, outerTopStop);
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(outerRect, Radius.circular(outerRadius)),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1
-          ..shader = LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              outerTopColor,
-              outerTopColor,
-              Colors.transparent,
-              Colors.transparent,
-            ],
-            stops: [0.0, outerTopHold, outerTopStop, 1.0],
-          ).createShader(outerRect),
-      );
+      final outerShader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          outerTopColor,
+          outerTopColor,
+          Colors.transparent,
+          Colors.transparent,
+        ],
+        stops: [0.0, outerTopHold, outerTopStop, 1.0],
+      ).createShader(outerRect);
+      _strokePaint
+        ..strokeWidth = 1
+        ..shader = outerShader;
+      try {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(outerRect, Radius.circular(outerRadius)),
+          _strokePaint,
+        );
+      } finally {
+        _strokePaint.shader = null;
+        outerShader.dispose();
+      }
     }
 
     // 2. Surface fill.
     if (decoration.color.a > 0) {
+      _fillPaint.color = decoration.color;
       canvas.drawRRect(
         RRect.fromRectAndRadius(rect, Radius.circular(clampedRadius)),
-        Paint()..color = decoration.color,
+        _fillPaint,
       );
     }
 
@@ -271,23 +281,29 @@ class _ThicknessBorderPainter extends BoxPainter {
     final topHold = (topStop * 0.18).clamp(0.0, topStop);
     final bottomStop = (1.0 - topStop).clamp(0.5, 1.0);
 
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(strokeRect, Radius.circular(strokeRadius)),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = decoration.strokeWidth
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            decoration.topColor,
-            decoration.topColor,
-            decoration.sideColor,
-            decoration.sideColor,
-            decoration.bottomColor,
-          ],
-          stops: [0.0, topHold, topStop, bottomStop, 1.0],
-        ).createShader(strokeRect),
-    );
+    final strokeShader = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        decoration.topColor,
+        decoration.topColor,
+        decoration.sideColor,
+        decoration.sideColor,
+        decoration.bottomColor,
+      ],
+      stops: [0.0, topHold, topStop, bottomStop, 1.0],
+    ).createShader(strokeRect);
+    _strokePaint
+      ..strokeWidth = decoration.strokeWidth
+      ..shader = strokeShader;
+    try {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(strokeRect, Radius.circular(strokeRadius)),
+        _strokePaint,
+      );
+    } finally {
+      _strokePaint.shader = null;
+      strokeShader.dispose();
+    }
   }
 }

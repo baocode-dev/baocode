@@ -73,6 +73,7 @@ class UsageFilterChip extends StatelessWidget {
     borderRadius: const BorderRadius.all(Radius.circular(13)),
     hovered: hovered,
     selected: active,
+    softPillHover: true,
     height: 26,
     padding: const EdgeInsets.symmetric(horizontal: 9),
     fallbackDecoration: BoxDecoration(
@@ -308,26 +309,30 @@ class UsageSegmented<T> extends StatelessWidget {
   final bool dense;
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: dense ? 22 : 26,
-    padding: const EdgeInsets.all(2),
-    decoration: BoxDecoration(
-      color: AppColors.hover,
-      borderRadius: BorderRadius.circular(dense ? 11 : 13),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final segment in segments)
-          _Segment(
-            label: segment.label,
-            selected: segment.value == value,
-            dense: dense,
-            onTap: () => onChanged(segment.value),
-          ),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(dense ? 11 : 13);
+    return OpticalControlSurface.segmentedTrack(
+      borderRadius: radius,
+      height: dense ? 22 : 26,
+      padding: const EdgeInsets.all(2),
+      fallbackDecoration: BoxDecoration(
+        color: AppColors.hover,
+        borderRadius: radius,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final segment in segments)
+            _Segment(
+              label: segment.label,
+              selected: segment.value == value,
+              dense: dense,
+              onTap: () => onChanged(segment.value),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _Segment extends StatelessWidget {
@@ -344,43 +349,50 @@ class _Segment extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    selected: selected,
-    child: HoverBuilder(
-      cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          padding: EdgeInsets.symmetric(horizontal: dense ? 8 : 10),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: selected ? AppColors.surfaceRaised : Colors.transparent,
-            borderRadius: BorderRadius.circular(dense ? 9 : 11),
-            boxShadow: selected
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.18),
-                      blurRadius: 3,
-                      offset: const Offset(0, 1),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: selected || hovered ? AppColors.text : AppColors.textMuted,
-              fontSize: dense ? 11 : 11.5,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(dense ? 9 : 11);
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: OpticalControlSurface.segmentedItem(
+            selected: selected,
+            hovered: hovered,
+            borderRadius: radius,
+            padding: EdgeInsets.symmetric(horizontal: dense ? 8 : 10),
+            alignment: Alignment.center,
+            fallbackDecoration: BoxDecoration(
+              color: selected ? AppColors.surfaceRaised : Colors.transparent,
+              borderRadius: radius,
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.18),
+                        blurRadius: 3,
+                        offset: const Offset(0, 1),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected || hovered
+                    ? AppColors.text
+                    : AppColors.textMuted,
+                fontSize: dense ? 11 : 11.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// The filters, in one row above what they scope (wrapping where it is
@@ -431,11 +443,15 @@ class UsageIconButton extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onPressed,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.ghost,
+          hovered: hovered && onPressed != null,
+          enabled: onPressed != null,
           width: 26,
           height: 26,
           alignment: Alignment.center,
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(13),
+          fallbackDecoration: BoxDecoration(
             color: hovered && onPressed != null
                 ? AppColors.hover
                 : Colors.transparent,
@@ -500,6 +516,7 @@ class _Tab<T> extends StatelessWidget {
     borderRadius: const BorderRadius.all(Radius.circular(6)),
     hovered: hovered,
     selected: selected,
+    softPillHover: true,
     height: 24,
     padding: const EdgeInsets.symmetric(horizontal: 9),
     fallbackDecoration: BoxDecoration(

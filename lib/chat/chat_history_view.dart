@@ -4905,55 +4905,84 @@ class _JumpToBottomButton extends StatelessWidget {
               const {'listFocus': true, 'inputFocus': false},
             ),
             position: IdeHoverPosition.above,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onTap,
-                child: switch (ThemeSurfaceStyle.current) {
-                  final style? => OpticalHoverRim(
-                    scale: SpecularScale.micro,
-                    borderRadius: BorderRadius.circular(14),
-                    showStaticRim: true,
-                    showInnerTopHighlight: true,
-                    outsetShadows: style.elev2Shadows,
-                    child: OpticalFrostedSurface(
+            child: Semantics(
+              button: true,
+              label: context.l10n.cmdTerminalScrollToBottom,
+              child: switch (ThemeSurfaceStyle.current) {
+                final style? => HoverBuilder(
+                  cursor: SystemMouseCursors.click,
+                  builder: (context, hovered) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: OpticalHoverRim(
+                      scale: SpecularScale.micro,
                       borderRadius: BorderRadius.circular(14),
-                      blurSigma: 14,
-                      topColor: style.composerFrostedTop,
-                      bottomColor: style.composerFrostedBottom,
-                      child: SizedBox.square(
-                        dimension: 28,
-                        child: Icon(
-                          Icons.arrow_downward_rounded,
-                          size: 15,
-                          color: AppColors.text,
+                      enabled: !themeColors.highContrast,
+                      showStaticRim: true,
+                      staticRimTopColor: hovered ? style.hoverRimTop : null,
+                      staticRimBottomColor: hovered
+                          ? style.hoverRimBottom
+                          : null,
+                      showInnerTopHighlight: false,
+                      outsetShadows: themeColors.highContrast
+                          ? null
+                          : style.elev2Shadows,
+                      child: OpticalFrostedSurface(
+                        borderRadius: BorderRadius.circular(14),
+                        topColor: hovered
+                            ? Color.alphaBlend(
+                                style.hoverFillStart,
+                                style.composerFrostedTop,
+                              )
+                            : style.composerFrostedTop,
+                        bottomColor: hovered
+                            ? Color.alphaBlend(
+                                style.hoverFillEnd,
+                                style.composerFrostedBottom,
+                              )
+                            : style.composerFrostedBottom,
+                        child: SizedBox.square(
+                          dimension: 28,
+                          child: Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 15,
+                            color: hovered
+                                ? AppColors.textPrimary
+                                : AppColors.text,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                  null => Container(
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceRaised,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: AppColors.borderStrong),
-                      boxShadow: [
-                        BoxShadow(
-                          color: themeColors['widget.shadow'],
-                          blurRadius: 12,
-                        ),
-                      ],
-                    ),
-                    child: Icon(
-                      Icons.arrow_downward_rounded,
-                      size: 15,
-                      color: AppColors.text,
+                ),
+                null => MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceRaised,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.borderStrong),
+                        boxShadow: [
+                          BoxShadow(
+                            color: themeColors['widget.shadow'],
+                            blurRadius: 12,
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        Icons.arrow_downward_rounded,
+                        size: 15,
+                        color: AppColors.text,
+                      ),
                     ),
                   ),
-                },
-              ),
+                ),
+              },
             ),
           ),
         ),

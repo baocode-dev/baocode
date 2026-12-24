@@ -292,14 +292,6 @@ class _StatusItemState extends State<_StatusItem> {
         borderRadius: radius,
         child: child,
       );
-    } else if (style != null && tappable) {
-      child = OpticalHoverRim(
-        scale: SpecularScale.micro,
-        borderRadius: radius,
-        enabled: !colors.highContrast,
-        semanticTint: item.background,
-        child: child,
-      );
     }
     if (tappable || item.onContextMenu != null) {
       final anchor = item.onTapRect;

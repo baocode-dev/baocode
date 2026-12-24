@@ -270,6 +270,7 @@ class IdeListRow extends StatefulWidget {
     this.focused = false,
     this.keepSelectionActive = false,
     this.paintSelection = true,
+    this.enableHoverRim = true,
     this.height = IdeListColors.rowHeight,
     this.tooltip,
   });
@@ -294,6 +295,9 @@ class IdeListRow extends StatefulWidget {
   /// Whether this row paints its own selection fill and outline; false while
   /// a list's sliding selection highlight stands in for them.
   final bool paintSelection;
+
+  /// Whether this row tracks cursor specular refraction under optical themes.
+  final bool enableHoverRim;
   final double height;
   final String? tooltip;
 
@@ -377,52 +381,38 @@ class _IdeListRowState extends State<IdeListRow> {
     );
     // Paint the outline over the row so the keyboard focus stays visible
     // without changing its layout.
-    final outlineDecoration = outline == null
+    final focusBorder = outline == null
         ? null
-        : BoxDecoration(
-            borderRadius: radius,
-            border: Border.all(color: outline),
+        : ThemeSurfaceStyle.focusOutlineBorder(
+            context,
+            fallback: outline,
+            selected: selected && widget.paintSelection,
           );
+    final outlineDecoration = focusBorder == null
+        ? null
+        : BoxDecoration(borderRadius: radius, border: focusBorder);
     final Widget rowSurface;
     if (style != null) {
       final paintSel = selected && widget.paintSelection;
-      final activeSel =
-          paintSel && (widget.focused || widget.keepSelectionActive);
       final opticalRow = OpticalHoverRim(
         borderRadius: radius,
         selected: paintSel,
+        enabled: widget.enableHoverRim && !themeColors.highContrast,
+        showStaticRim: !paintSel && _hover,
+        staticRimTopColor: !paintSel && _hover ? style.hoverRimTop : null,
+        staticRimBottomColor: !paintSel && _hover ? style.hoverRimBottom : null,
         showLeftSelectionArc: paintSel,
         showLeftSelectionGlow: paintSel,
-        leftSelectionGlowAlphaScale: activeSel ? 1.0 : 0.72,
-        showInnerTopHighlight: !paintSel && _hover,
+        showInnerTopHighlight: false,
         backgroundDuration: const Duration(milliseconds: 150),
         backgroundGradient: paintSel
             ? LinearGradient(
-                colors: [
-                  activeSel
-                      ? style.selectedFillStart
-                      : style.selectedFillStart.withValues(alpha: 0.075),
-                  style.selectedFillEnd,
-                ],
+                colors: [style.selectedFillStart, style.selectedFillEnd],
               )
             : _hover
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [style.rowHoverTop, style.rowHoverBottom],
-              )
+            ? LinearGradient(colors: [style.hoverFillStart, style.hoverFillEnd])
             : null,
-        outsetShadows: paintSel
-            ? style.elev1Shadows
-            : _hover
-            ? const [
-                BoxShadow(
-                  color: Color(0x4D000000),
-                  blurRadius: 3,
-                  offset: Offset(0, 1),
-                ),
-              ]
-            : null,
+        outsetShadows: null,
         child: widget.builder(context, _hover),
       );
       rowSurface = SizedBox(

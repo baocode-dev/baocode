@@ -27,6 +27,9 @@ import 'package:baocode/stash/stash_view.dart';
 import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/theme_optical_widgets.dart';
+import 'package:baocode/theme/theme_surface_style.dart';
+import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -963,6 +966,114 @@ void main() {
       );
 
       await unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'floating batch bar and drag feedback use OpticalDialogSurface only under optical themes',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final previous = WorkbenchThemeService.instance;
+      final themes = WorkbenchThemeService()
+        ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+      WorkbenchThemeService.instance = themes;
+      addTearDown(() async {
+        debugDefaultTargetPlatformOverride = null;
+        WorkbenchThemeService.instance = previous;
+        themes.dispose();
+      });
+      await tester.runAsync(themes.initialize);
+
+      final ids = await tester.runAsync(
+        () async => [
+          for (final title in ['First', 'Second'])
+            (await store.create(body: '$title\n\nmore')).id,
+        ],
+      );
+      await tester.runAsync(() async {
+        for (final id in ids!) {
+          await store.update(
+            id,
+            (note) => note.status = StashStatus.requirement,
+          );
+        }
+      });
+
+      await pumpView(tester);
+
+      // Drag feedback uses OpticalDialogSurface with elev2Shadows and zero blur.
+      final dragStart = tester.getCenter(find.text('First').first);
+      final drag = await tester.startGesture(dragStart);
+      await drag.moveBy(const Offset(40, 40));
+      await tester.pump();
+      final dragLabelFinder = find.text('#${ids!.first} First');
+      expect(dragLabelFinder, findsOneWidget);
+      final dragSurfaceFinder = find.ancestor(
+        of: dragLabelFinder,
+        matching: find.byType(OpticalDialogSurface),
+      );
+      expect(dragSurfaceFinder, findsOneWidget);
+      final dragSurface = tester.widget<OpticalDialogSurface>(
+        dragSurfaceFinder,
+      );
+      expect(
+        dragSurface.shadows,
+        ThemeSurfaceStyle.obsidianIndigo.elev2Shadows,
+      );
+      expect(dragSurface.enableHoverRim, isFalse);
+      expect(find.byType(BackdropFilter), findsNothing);
+      await drag.up();
+      await tester.pump();
+
+      // Floating batch bar uses OpticalDialogSurface with elev2Shadows.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.tap(find.text('First'));
+      await tester.pump();
+      await tester.tap(find.text('Second'));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      final batchSurfaceFinder = find.ancestor(
+        of: find.text(englishLocalizations.stashPicked(2)),
+        matching: find.byType(OpticalDialogSurface),
+      );
+      expect(batchSurfaceFinder, findsOneWidget);
+      final batchSurface = tester.widget<OpticalDialogSurface>(
+        batchSurfaceFinder,
+      );
+      expect(
+        batchSurface.shadows,
+        ThemeSurfaceStyle.obsidianIndigo.elev2Shadows,
+      );
+      expect(find.byType(BackdropFilter), findsNothing);
+
+      // Switching back to Bao Dark short-circuits both to non-optical fallbacks.
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pump();
+      expect(
+        find.ancestor(
+          of: find.text(englishLocalizations.stashPicked(2)),
+          matching: find.byType(OpticalDialogSurface),
+        ),
+        findsNothing,
+      );
+      final fallbackDrag = await tester.startGesture(dragStart);
+      await fallbackDrag.moveBy(const Offset(40, 40));
+      await tester.pump();
+      expect(dragLabelFinder, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: dragLabelFinder,
+          matching: find.byType(OpticalDialogSurface),
+        ),
+        findsNothing,
+      );
+      await fallbackDrag.up();
+      await tester.pump();
+
+      await unmount(tester);
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 }

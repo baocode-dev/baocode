@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:bao_markdown/bao_markdown.dart';
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, TargetPlatform;
+    show defaultTargetPlatform, TargetPlatform, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -460,7 +461,6 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
         borderRadius: BorderRadius.circular(10),
         topColor: style?.composerFrostedTop,
         bottomColor: style?.composerFrostedBottom,
-        blurSigma: 18,
         showTopHighlight: false,
         showTopAura: false,
         shadows: style?.elev2Shadows,
@@ -612,13 +612,29 @@ class _RenderCollapsed extends RenderBox
   bool _collapsed = false;
 
   final _maskLayer = LayerHandle<ShaderMaskLayer>();
+  ui.Shader? _cachedShader;
+  Rect? _cachedFadeRect;
+
+  void _releaseShader() {
+    retireShader(_cachedShader);
+    _cachedShader = null;
+    _cachedFadeRect = null;
+  }
 
   @override
   bool get alwaysNeedsCompositing => _collapsed;
 
   @override
+  void detach() {
+    _maskLayer.layer = null;
+    _releaseShader();
+    super.detach();
+  }
+
+  @override
   void dispose() {
     _maskLayer.layer = null;
+    _releaseShader();
     super.dispose();
   }
 
@@ -664,9 +680,11 @@ class _RenderCollapsed extends RenderBox
   void paint(PaintingContext context, Offset offset) {
     if (!_collapsed) {
       _maskLayer.layer = null;
+      _releaseShader();
       context.paintChild(_content, offset);
       return;
     }
+    if (size.isEmpty || !size.width.isFinite || !size.height.isFinite) return;
     final overlayOffset = (_overlay.parentData! as _CollapsedParentData).offset;
     // Over the overlay, shifted up by [_fadeOffset]; below it the gradient
     // clamps to hidden, down through the overshoot.
@@ -676,17 +694,13 @@ class _RenderCollapsed extends RenderBox
       size.width,
       size.height - _fadeOffset,
     );
-    final samples = easedFade().toList().reversed;
+    if (_cachedShader == null || _cachedFadeRect != fade) {
+      _releaseShader();
+      _cachedFadeRect = fade;
+      _cachedShader = createBottomFadeShader(fade);
+    }
     _maskLayer.layer = (_maskLayer.layer ?? ShaderMaskLayer())
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          for (final (_, opacity) in samples)
-            Color.fromRGBO(255, 255, 255, opacity),
-        ],
-        stops: [for (final (t, _) in samples) 1 - t],
-      ).createShader(fade)
+      ..shader = _cachedShader
       ..maskRect = offset & Size(size.width, size.height + _overlayOvershoot)
       ..blendMode = BlendMode.dstIn;
     context.pushLayer(
@@ -935,76 +949,193 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
   final ThemeSurfaceStyle style;
   final bool fitted;
 
-  static Shader _vShader(Rect rect, Color top, Color bottom) => LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: [top, bottom],
-  ).createShader(rect);
+  static final _fillP = Paint();
+  static final _rimP = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0;
+  static final _lineP = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0;
+
+  static Path _outerPathFor(Rect rect) => _MessageShape._path(rect);
+
+  static Path _shadowPathFor(BoxShadow s, Rect rect) {
+    final shifted = rect.shift(s.offset).inflate(s.spreadRadius);
+    return shifted.width <= _MessageShape.tailWidth + 4 || shifted.height <= 4
+        ? Path()
+        : _MessageShape._path(shifted);
+  }
+
+  static const _tailedShadowShape = OpticalShadowShape(
+    tag: _MessageShape,
+    cornerInsets: EdgeInsets.fromLTRB(
+      _MessageShape.radius,
+      _MessageShape.radius,
+      _MessageShape.radius + _MessageShape.tailWidth,
+      16.0,
+    ),
+    edgeBandInsets: EdgeInsets.fromLTRB(
+      1.0,
+      1.0,
+      _MessageShape.tailWidth + 1.0,
+      1.0,
+    ),
+    extraPad: EdgeInsets.only(bottom: 1.0),
+    innerPath: _outerPathFor,
+    shadowPath: _shadowPathFor,
+  );
+
+  Size? _cachedSize;
+  double? _cachedRimStroke;
+  double? _shaderHeight;
+  Path? _outerPath;
+  Path? _rimPath;
+  Shader? _fillShader;
+  Shader? _rimShader;
+  Shader? _topGlowShader;
+  (double, double, int, int, double)? _topGlowKey;
+
+  static Shader _vShader(double height, Color top, Color bottom) =>
+      LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [top, bottom],
+      ).createShader(Rect.fromLTWH(0, 0, 1, height));
+
+  void _disposeShaders() {
+    _fillShader?.dispose();
+    _rimShader?.dispose();
+    _topGlowShader?.dispose();
+    _fillShader = _rimShader = _topGlowShader = null;
+    _shaderHeight = null;
+    _topGlowKey = null;
+  }
+
+  @override
+  void dispose() {
+    _disposeShaders();
+    super.dispose();
+  }
 
   @override
   void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
     final size = configuration.size;
-    if (size == null || size.isEmpty) return;
+    if (size == null ||
+        size.isEmpty ||
+        !size.width.isFinite ||
+        !size.height.isFinite) {
+      return;
+    }
     final rect = Offset.zero & size;
-    final fill = Paint()
-      ..shader = _vShader(
-        rect,
+    final dpr = configuration.devicePixelRatio;
+    final rimStroke = style.rimStrokeWidthFor(dpr ?? 2.0);
+    final rimHalf = rimStroke * 0.5;
+    if (_fillShader == null ||
+        _rimShader == null ||
+        _shaderHeight != size.height) {
+      _disposeShaders();
+      _shaderHeight = size.height;
+      _fillShader = _vShader(
+        size.height,
         style.bubbleSurfaceTop,
         style.bubbleSurfaceBottom,
       );
-    final rim = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0
-      ..shader = _vShader(rect, style.bubbleRimTop, style.bubbleRimBottom);
-    canvas
-      ..save()
-      ..translate(offset.dx, offset.dy);
-    final right = fitted ? size.width - _MessageShape.tailWidth : size.width;
-    final inset = fitted
-        ? _MessageShape.radius * 0.85
-        : math.max(UserMessageBubble.radius * 0.7, 3.0);
-    if (fitted) {
-      final outerPath = _MessageShape._path(rect);
-      paintOpticalOutsetPathShadows(
-        canvas,
-        outerPath,
-        rect,
-        style.elev2Shadows,
-        shadowPathBuilder: (s) {
-          final shifted = rect.shift(s.offset).inflate(s.spreadRadius);
-          return shifted.width <= _MessageShape.tailWidth + 4 ||
-                  shifted.height <= 4
-              ? Path()
-              : _MessageShape._path(shifted);
-        },
-      );
-      canvas
-        ..drawPath(outerPath, fill)
-        ..drawPath(_MessageShape._path(rect.deflate(0.5)), rim);
-    } else {
-      const r = BorderRadius.all(Radius.circular(UserMessageBubble.radius));
-      paintOpticalOutsetShadows(
-        canvas,
-        size,
-        borderRadius: r,
-        shadows: style.elev2Shadows,
-      );
-      canvas
-        ..drawRRect(r.toRRect(rect), fill)
-        ..drawRRect(r.toRRect(rect).deflate(0.5), rim);
-    }
-    if (right - inset * 2 > 4) {
-      canvas.drawLine(
-        Offset(inset, 1.25),
-        Offset(right - inset, 1.25),
-        Paint()
-          ..color = style.innerTopHighlightColor
-          ..strokeWidth = 1.0,
+      _rimShader = _vShader(
+        size.height,
+        style.bubbleRimTop,
+        style.bubbleRimBottom,
       );
     }
-    canvas.restore();
+    _fillP.shader = _fillShader;
+    _rimP
+      ..strokeWidth = rimStroke
+      ..shader = _rimShader;
+    try {
+      canvas
+        ..save()
+        ..translate(offset.dx, offset.dy);
+      final right = fitted ? size.width - _MessageShape.tailWidth : size.width;
+      final inset = fitted
+          ? _MessageShape.radius * 0.85
+          : math.max(UserMessageBubble.radius * 0.7, 3.0);
+      if (fitted) {
+        if (_cachedSize != size ||
+            _cachedRimStroke != rimStroke ||
+            _outerPath == null ||
+            _rimPath == null) {
+          _cachedSize = size;
+          _cachedRimStroke = rimStroke;
+          _outerPath = _MessageShape._path(rect);
+          _rimPath = _MessageShape._path(rect.deflate(rimHalf));
+        }
+        final outerPath = _outerPath!;
+        paintOpticalOutsetPathShadows(
+          canvas,
+          outerPath,
+          rect,
+          style.elev2Shadows,
+          sliceShape: _tailedShadowShape,
+          devicePixelRatio: dpr,
+        );
+        canvas
+          ..drawPath(outerPath, _fillP)
+          ..drawPath(_rimPath!, _rimP);
+      } else {
+        const r = BorderRadius.all(Radius.circular(UserMessageBubble.radius));
+        paintOpticalOutsetShadows(
+          canvas,
+          size,
+          borderRadius: r,
+          shadows: style.elev2Shadows,
+          devicePixelRatio: dpr,
+        );
+        final rr = r.toRRect(rect);
+        canvas
+          ..drawRRect(rr, _fillP)
+          ..drawRRect(rr.deflate(rimHalf), _rimP);
+      }
+      if (right - inset * 2 > 6 && style.innerTopHighlightColor.a > 0.001) {
+        final core = style.innerTopHighlightColor;
+        final flank = style.topHighlightFlankColor.a > 0.001
+            ? style.topHighlightFlankColor.withValues(
+                alpha: (style.topHighlightFlankColor.a * 0.85).clamp(0.0, 1.0),
+              )
+            : core.withValues(alpha: core.a * 0.55);
+        final clear = flank.withValues(alpha: 0);
+        final x1 = inset;
+        final x2 = right - inset;
+        final key = (x1, x2, core.toARGB32(), flank.toARGB32(), rimHalf);
+        if (_topGlowShader == null || _topGlowKey != key) {
+          _topGlowShader?.dispose();
+          _topGlowKey = key;
+          _topGlowShader = LinearGradient(
+            colors: [clear, flank, core, flank, clear],
+            stops: const [0.0, 0.24, 0.50, 0.76, 1.0],
+          ).createShader(Rect.fromLTRB(x1, 0, x2, 1));
+        }
+        _lineP
+          ..strokeWidth = rimStroke
+          ..shader = _topGlowShader;
+        try {
+          canvas.drawLine(Offset(x1, rimHalf), Offset(x2, rimHalf), _lineP);
+        } finally {
+          _lineP.shader = null;
+        }
+      }
+      canvas.restore();
+    } finally {
+      _fillP.shader = null;
+      _rimP.shader = null;
+    }
   }
 }
+
+@visibleForTesting
+OpticalShadowShape get debugTailedBubbleShadowShape =>
+    _OpticalBubbleBoxPainter._tailedShadowShape;
+
+@visibleForTesting
+Path debugTailedBubblePath(Rect rect) => _MessageShape._path(rect);
 
 /// A message opening for editing: its editor ([child]), in the outline of
 /// the bubble it opens from ([from], see [UserMessageBubble.frameIn]), which

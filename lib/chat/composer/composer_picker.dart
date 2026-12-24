@@ -1051,9 +1051,7 @@ class ComposerPickerState extends State<ComposerPicker> {
         ? AppColors.textPrimary
         : widget.foreground ?? AppColors.textMuted;
     return OpticalControlSurface(
-      tier: emphasized
-          ? OpticalControlTier.glass
-          : OpticalControlTier.menuTrigger,
+      tier: OpticalControlTier.menuTrigger,
       hovered: hovered || open,
       selected: open,
       height: 22,
@@ -1135,16 +1133,18 @@ class ComposerPickerState extends State<ComposerPicker> {
     double? width,
     double? height,
     EdgeInsetsGeometry? padding,
+    bool secondary = false,
     required Widget child,
   }) {
+    final style = ThemeSurfaceStyle.current;
     final panel = OpticalDialogSurface.wrap(
       width: width,
       height: height,
       padding: padding,
       borderRadius: const BorderRadius.all(Radius.circular(8)),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
+      shadows: secondary ? style?.elev2Shadows : style?.menuShadows,
       fallbackDecoration: _panel,
       child: child,
     );
@@ -1244,6 +1244,7 @@ class ComposerPickerState extends State<ComposerPicker> {
     );
     final panel = _wrapPanel(
       width: submenu ? widget.menuWidth : null,
+      secondary: true,
       child: Scrollbar(
         controller: _settingsScroll,
         child: ScrollConfiguration(
@@ -2257,6 +2258,7 @@ class _PickerRow extends StatelessWidget {
           index: index,
           highlight: highlight,
           height: height,
+          selected: selected,
           child: Row(
             children: [
               option.iconBuilder?.call(
@@ -2319,12 +2321,14 @@ class _Highlighted extends StatelessWidget {
     required this.index,
     required this.highlight,
     required this.height,
+    this.selected = false,
     required this.child,
   });
 
   final int index;
   final ValueListenable<int?> highlight;
   final double height;
+  final bool selected;
   final Widget child;
 
   @override
@@ -2337,6 +2341,7 @@ class _Highlighted extends StatelessWidget {
       final row = OpticalControlSurface(
         tier: OpticalControlTier.row,
         hovered: on,
+        selected: selected,
         height: height,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         fallbackDecoration: BoxDecoration(
@@ -2413,6 +2418,7 @@ class _SettingRow extends StatelessWidget {
             index: index,
             highlight: highlight,
             height: height,
+            selected: selected && !toggle,
             child: Row(
               children: [
                 if (full) ...[

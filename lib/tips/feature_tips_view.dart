@@ -458,10 +458,13 @@ class FeatureTipsEntry extends StatelessWidget {
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
             onTap: () => unawaited(controller.restore()),
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.row,
+              hovered: hovered,
               height: 26,
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(5),
+              fallbackDecoration: BoxDecoration(
                 color: hovered ? AppColors.hover : Colors.transparent,
                 borderRadius: BorderRadius.circular(5),
               ),

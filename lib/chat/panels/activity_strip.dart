@@ -138,6 +138,7 @@ class _ActivityStripState extends State<ActivityStrip> {
 
   bool _filesExpanded = false;
   bool _tasksExpanded = true;
+  final _pillHovered = ValueNotifier<bool>(false);
   Timer? _ticker;
 
   /// The files' tree's height as dragged; null for its own.
@@ -263,6 +264,7 @@ class _ActivityStripState extends State<ActivityStrip> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _pillHovered.dispose();
     super.dispose();
   }
 
@@ -296,6 +298,7 @@ class _ActivityStripState extends State<ActivityStrip> {
     final filesExpanded = changes.isNotEmpty && _filesExpanded;
     final singleRow = !filesExpanded && visibleRows == 1;
     final targetRadius = singleRow ? DockRadius.pill : DockRadius.card;
+    final style = ThemeSurfaceStyle.current;
     return Stack(
       children: [
         TweenAnimationBuilder<double>(
@@ -304,10 +307,13 @@ class _ActivityStripState extends State<ActivityStrip> {
           curve: Curves.easeOutCubic,
           builder: (context, radius, content) {
             final borderRadius = BorderRadius.circular(radius);
-            return OpticalHoverRim.card(
+            Widget buildCard(bool pillHovered) => OpticalHoverRim.card(
+              scale: singleRow ? SpecularScale.compact : SpecularScale.surface,
               borderRadius: borderRadius,
               margin: const EdgeInsets.symmetric(horizontal: 10),
               showInnerTopHighlight: true,
+              enabled: singleRow,
+              hovered: singleRow && pillHovered,
               clipBehavior: Clip.antiAlias,
               fallbackDecoration: BoxDecoration(
                 color: AppColors.bubbleFill,
@@ -316,11 +322,25 @@ class _ActivityStripState extends State<ActivityStrip> {
               ),
               child: content!,
             );
+            if (style == null || !singleRow) return buildCard(false);
+            return ValueListenableBuilder<bool>(
+              valueListenable: _pillHovered,
+              builder: (_, hovered, _) => buildCard(hovered),
+            );
           },
           child: _StripShape(
             pill: singleRow,
+            onPillHover: style != null && singleRow
+                ? (hovered) {
+                    if (mounted && _pillHovered.value != hovered) {
+                      _pillHovered.value = hovered;
+                    }
+                  }
+                : null,
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
+              padding: style != null
+                  ? EdgeInsets.only(bottom: singleRow || filesExpanded ? 0 : 2)
+                  : const EdgeInsets.symmetric(vertical: 2),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -351,6 +371,7 @@ class _ActivityStripState extends State<ActivityStrip> {
                       tasks: widget.tasks,
                       expanded: _tasksExpanded,
                       onToggle: () => setState(() {
+                        _pillHovered.value = false;
                         _tasksExpanded = !_tasksExpanded;
                         _saveMemory();
                       }),
@@ -392,6 +413,7 @@ class _ActivityStripState extends State<ActivityStrip> {
                       changes: changes,
                       expanded: _filesExpanded,
                       onToggle: () => setState(() {
+                        _pillHovered.value = false;
                         _filesExpanded = !_filesExpanded;
                         _saveMemory();
                       }),
@@ -399,9 +421,16 @@ class _ActivityStripState extends State<ActivityStrip> {
                       onKeep: widget.onKeep,
                       onKeepPermanently: widget.onKeepPermanently,
                     ),
-                    if (_filesExpanded)
+                    if (_filesExpanded) ...[
+                      if (style != null)
+                        ColoredBox(
+                          color: style.cardHeaderDividerColor,
+                          child: const SizedBox(height: 1),
+                        ),
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
+                        padding: style != null
+                            ? const EdgeInsets.symmetric(vertical: 3)
+                            : const EdgeInsets.only(bottom: 2),
                         child: ChangeTree(
                           root: widget.root,
                           paths: widget.paths,
@@ -414,6 +443,7 @@ class _ActivityStripState extends State<ActivityStrip> {
                           onUndo: widget.onUndoFiles,
                         ),
                       ),
+                    ],
                   ],
                 ],
               ),
@@ -429,18 +459,27 @@ class _ActivityStripState extends State<ActivityStrip> {
 }
 
 class _StripShape extends InheritedWidget {
-  const _StripShape({required this.pill, required super.child});
+  const _StripShape({
+    required this.pill,
+    this.onPillHover,
+    required super.child,
+  });
 
   final bool pill;
+  final ValueChanged<bool>? onPillHover;
 
-  static bool isPill(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_StripShape>()?.pill ?? false;
+  static _StripShape? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_StripShape>();
+
+  static bool isPill(BuildContext context) => of(context)?.pill ?? false;
 
   @override
-  bool updateShouldNotify(_StripShape oldWidget) => pill != oldWidget.pill;
+  bool updateShouldNotify(_StripShape oldWidget) =>
+      pill != oldWidget.pill ||
+      (onPillHover == null) != (oldWidget.onPillHover == null);
 }
 
-class _StripRow extends StatelessWidget {
+class _StripRow extends StatefulWidget {
   const _StripRow({
     required this.children,
     this.onTap,
@@ -458,40 +497,109 @@ class _StripRow extends StatelessWidget {
   final String? semanticLabel;
 
   @override
+  State<_StripRow> createState() => _StripRowState();
+}
+
+class _StripRowState extends State<_StripRow> {
+  bool _hovered = false;
+  ValueChanged<bool>? _onPillHover;
+
+  void _setHover(bool value) {
+    if (_hovered == value) return;
+    _hovered = value;
+    final pillHover = _onPillHover;
+    if (pillHover != null && widget.onTap != null) {
+      pillHover(value);
+    } else if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = _StripShape.of(context)?.onPillHover;
+    if (!identical(next, _onPillHover)) {
+      final prev = _onPillHover;
+      if (next == null) {
+        if (_hovered && prev != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => prev(false));
+        }
+        _hovered = false;
+      }
+      _onPillHover = next;
+    }
+  }
+
+  @override
+  void dispose() {
+    final pillHover = _onPillHover;
+    if (_hovered && pillHover != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => pillHover(false));
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final pill = _StripShape.isPill(context);
-    final row = HoverBuilder(
-      cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) {
-        final rowRadius = BorderRadius.circular(pill ? DockRadius.pill - 3 : 9);
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          onSecondaryTapUp: onContextMenu == null
-              ? null
-              : (details) => onContextMenu!(details.globalPosition),
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.row,
-            hovered: hovered && onTap != null,
-            enabled: onTap != null,
-            height: height,
-            margin: const EdgeInsets.symmetric(horizontal: 3),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            borderRadius: rowRadius,
-            fallbackDecoration: BoxDecoration(
-              color: hovered && onTap != null
-                  ? AppColors.bubbleHover
-                  : Colors.transparent,
-              borderRadius: rowRadius,
-            ),
-            child: Row(children: children),
-          ),
-        );
-      },
+    final shape = _StripShape.of(context);
+    final pill = shape?.pill ?? false;
+    final style = ThemeSurfaceStyle.current;
+    final clickable = widget.onTap != null;
+    final Widget body;
+    if (style != null && pill) {
+      // Single-row pill: outer capsule handles hover fill and light specular.
+      body = SizedBox(
+        height: DockBar.innerHeight,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          child: Row(children: widget.children),
+        ),
+      );
+    } else if (style != null) {
+      // Expanded card header/row: flush to outer card edges, clipped by card.
+      body = OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: _hovered && clickable,
+        enabled: clickable,
+        enableHoverRim: false,
+        showSelectedOutline: false,
+        height: _StripRow.height,
+        padding: const EdgeInsets.symmetric(horizontal: 13),
+        borderRadius: BorderRadius.zero,
+        child: Row(children: widget.children),
+      );
+    } else {
+      final rowRadius = BorderRadius.circular(pill ? DockRadius.pill - 3 : 9);
+      body = Container(
+        height: _StripRow.height,
+        margin: const EdgeInsets.symmetric(horizontal: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: _hovered && clickable
+              ? AppColors.bubbleHover
+              : Colors.transparent,
+          borderRadius: rowRadius,
+        ),
+        child: Row(children: widget.children),
+      );
+    }
+    final row = MouseRegion(
+      cursor: clickable ? SystemMouseCursors.click : MouseCursor.defer,
+      onEnter: (_) => _setHover(true),
+      onExit: (_) => _setHover(false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        onSecondaryTapUp: widget.onContextMenu == null
+            ? null
+            : (details) => widget.onContextMenu!(details.globalPosition),
+        child: body,
+      ),
     );
-    return semanticLabel == null
+    return widget.semanticLabel == null
         ? row
-        : Semantics(button: true, hint: semanticLabel, child: row);
+        : Semantics(button: true, hint: widget.semanticLabel, child: row);
   }
 }
 
@@ -722,6 +830,7 @@ class _IconAction extends StatelessWidget {
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) {
             final styled = ThemeSurfaceStyle.current != null;
+            final pill = styled && _StripShape.isPill(context);
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onTap,
@@ -729,7 +838,7 @@ class _IconAction extends StatelessWidget {
                 tier: OpticalControlTier.ghost,
                 hovered: hovered,
                 padding: styled ? const EdgeInsets.all(2) : null,
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(pill ? 9 : 4),
                 child: Icon(
                   icon,
                   size: 14,
