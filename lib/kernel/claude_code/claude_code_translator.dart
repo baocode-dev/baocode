@@ -1993,6 +1993,8 @@ class ClaudeTranslator {
       'SendMessage' => switch (_string(input['message'])?.trim()) {
         final message? when message.isNotEmpty => ToolCallItem(
           kind: ToolKind.message,
+          tool: name,
+          input: input,
           target: message.replaceAll(RegExp(r'\s+'), ' '),
           status: status,
           output: status == ToolStatus.failed ? output : message,
@@ -2000,6 +2002,8 @@ class ClaudeTranslator {
         // Not words (e.g. a request to shut down): what it is for.
         _ => ToolCallItem(
           kind: ToolKind.message,
+          tool: name,
+          input: input,
           target: _string(input['summary']) ?? _summary(input),
           status: status,
           output: output,

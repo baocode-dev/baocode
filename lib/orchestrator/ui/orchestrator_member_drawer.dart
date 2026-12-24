@@ -165,6 +165,8 @@ class OrchestratorMemberStreamView extends StatelessWidget {
               const SizedBox(height: 8),
               OrchestratorPeerMessageCard(
                 post: post,
+                isOutbound:
+                    post.fromMemberId == member.id || post.from == member.name,
                 onOpenFileDiff: onOpenFileDiff,
               ),
             ],

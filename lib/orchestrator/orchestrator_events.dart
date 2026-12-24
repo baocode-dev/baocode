@@ -9,6 +9,12 @@ import 'orchestrator_mode.dart';
 const String orchestratorInternalSessionTag =
     '__baocode_orchestrator_internal__';
 
+/// Marker embedded in the `<system-reminder>` of internal orchestrator worker,
+/// handover, and isolated Design Studio sessions so storage catalogs
+/// (`ClaudeSessions`) exclude them from the user's sidebar unconditionally.
+const String orchestratorInternalSessionMarker =
+    '<baocode-orchestrator-internal/>';
+
 /// Clickable file path reference with optional diff line stats (`+add -del`).
 @immutable
 class OrchestratorFileRef {

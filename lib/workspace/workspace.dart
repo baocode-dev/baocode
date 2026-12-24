@@ -20,6 +20,10 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
+import '../orchestrator/orchestrator_runtime.dart'
+    show OrchestratorRuntimeRegistry;
+import '../orchestrator/orchestrator_session_store.dart'
+    show OrchestratorSessionStore;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
 import '../remote/remote_location.dart';
 import '../remote/ssh_host.dart' show SshHostState, SshHosts;
@@ -909,7 +913,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     void Function(ChatSession session)? opened,
   }) {
     if (_removed.contains(session.id) ||
-        _orchestratorWorkerIds.contains(session.id)) {
+        _orchestratorWorkerIds.contains(session.id) ||
+        OrchestratorRuntimeRegistry.isWorkerSession(session.id)) {
       return;
     }
     // Listed already, or it is an agent of this run.
@@ -1674,10 +1679,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         // Detach any legacy sidebar aside link cleanly.
       }
       _pendingAsides.remove(thread);
-      _threads.remove(thread);
-      _listeners.remove(thread);
-      _snapshots.remove(thread);
+      if (!identical(thread, _selected) && !thread.isOpen) {
+        _drop(thread);
+      } else {
+        _threads.remove(thread);
+        _listeners.remove(thread);
+        _snapshots.remove(thread);
+      }
       removedThread = true;
+    }
+    if (added && _store != null) {
+      unawaited(OrchestratorSessionStore.instance.recordWorkerId(trimmed));
     }
     if (added || removedThread) _save();
     if (removedThread) notifyListeners();
@@ -3256,6 +3268,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     await _restoreDrafts();
     final store = _store;
     if (store == null) return;
+    _orchestratorWorkerIds.addAll(
+      await OrchestratorSessionStore.instance.loadWorkerIds(),
+    );
     final kept = await store.read();
     Map<String, String> strings(Object? raw) => {
       if (raw is Map)
@@ -4162,6 +4177,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     Project project, {
     KernelDescriptor? kernel,
     String? cwd,
+    SessionRecord? resume,
   }) {
     final workerCwd = (cwd != null && cwd.trim().isNotEmpty)
         ? cwd.trim()
@@ -4177,11 +4193,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       ..._preferredSettingsFor(project.path),
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
     });
+    if (resume != null && resume.id.trim().isNotEmpty) {
+      markOrchestratorWorkerSession(resume.id);
+    }
     final session = ChatSession(
       kernel: resolvedKernel,
       kernels: kernels,
       kernelContext: KernelContext(
         cwd: workerCwd,
+        resume: resume,
         settings: settings,
         workspace: () => _kernelWorkspace(workerCwd),
       ),

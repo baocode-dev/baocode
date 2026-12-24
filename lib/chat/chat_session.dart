@@ -676,7 +676,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         now: now,
         editor: editor,
         from: from,
-        notes: [?orchestrator.activeModeSystemNote()],
+        notes: [
+          '<system-reminder>$orchestratorInternalSessionMarker</system-reminder>',
+          ?orchestrator.activeModeSystemNote(),
+        ],
       );
     }
     if (orchestrator.host is! NoopOrchestratorHostDelegate && canSend) {
@@ -779,15 +782,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     final trimmed = message.text.trim();
     if (trimmed.isEmpty && message.images.isEmpty) return;
     final runtime = orchestrator;
-    final workerSession = runtime.memberSession(memberId);
+    final workerSession = runtime.ensureMemberSession(memberId);
     var deliveredDirectly = false;
     if (workerSession is ChatSession) {
-      workerSession.send(
+      final sentId = workerSession.send(
         message,
-        now: !workerSession.canSend,
+        now: true,
         from: UserPlace.computer,
       );
-      deliveredDirectly = true;
+      deliveredDirectly = sentId != null;
     }
     await runtime.recordHumanIntervention(
       memberIdOrName: memberId,
@@ -1520,7 +1523,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     if (item case ToolCallItem(:final tool, :final status)
         when tool != null &&
-            tool.startsWith('mcp__baocode__orchestrator_') &&
+            (tool.startsWith('mcp__baocode__orchestrator_') ||
+                tool.startsWith('orchestrator_')) &&
             status != ToolStatus.failed) {
       return true;
     }
@@ -2480,7 +2484,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return null;
   }
 
-  void stop() => _kernel.cancel();
+  void stop() {
+    _kernel.cancel();
+    _orchestrator?.stopAllMembers();
+  }
 
   void answer(InteractionAnswer answer) {
     if (pendingInteraction case final request?) {

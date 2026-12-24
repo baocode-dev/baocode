@@ -95,6 +95,8 @@ class _RecordingHost implements OrchestratorHostDelegate {
     return 'Merged ${member.worktreeBranch ?? member.id}';
   }
 
+  int stopAllCount = 0;
+
   @override
   Future<void> stopMember(
     OrchestratorMemberState member, {
@@ -104,7 +106,15 @@ class _RecordingHost implements OrchestratorHostDelegate {
   }
 
   @override
+  void stopAllMembers() {
+    stopAllCount++;
+  }
+
+  @override
   Object? sessionForMember(String memberId) => null;
+
+  @override
+  Object? ensureMemberSession(OrchestratorMemberState member) => null;
 }
 
 void main() {

@@ -15,6 +15,7 @@ import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../side_panel/file_open.dart';
 import '../todo_board.dart' show isTodoResolved;
+import 'agent_message_block.dart';
 import 'content_image.dart';
 import 'hover_builder.dart';
 import 'step_header.dart';
@@ -179,6 +180,9 @@ class ToolCallRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (kind == ToolKind.message && tool != 'SwarmBoard') {
+      return _buildOutboundMessageBlock(context);
+    }
     if (kind == ToolKind.todo) {
       if (_todos case final todos?) {
         if (historicalTodo) {
@@ -358,6 +362,53 @@ class ToolCallRow extends StatelessWidget {
         else if (expanded && fileImages.isNotEmpty)
           ToolFileImages(files: fileImages, showMissing: false),
       ],
+    );
+  }
+
+  /// Renders any outbound inter-agent message (`SendMessage`,
+  /// `orchestrator_post`, `send_message`, `post_message`) as BaoCode's unified
+  /// pure-content single-line IM bubble with top-left curved tail and session
+  /// kernel icon.
+  Widget _buildOutboundMessageBlock(BuildContext context) {
+    String? nonEmpty(Object? raw) {
+      if (raw is! String) return null;
+      final t = raw.trim();
+      return t.isEmpty ? null : t;
+    }
+
+    final rawBody =
+        nonEmpty(input['body']) ??
+        nonEmpty(input['message']) ??
+        (status == ToolStatus.failed ? null : _shown) ??
+        target;
+    final preview = extractMessagePreview(
+      rawBody.isNotEmpty ? rawBody : target,
+    );
+    final fullText = switch ((status == ToolStatus.failed, _shown, rawBody)) {
+      (true, final err?, _) => err,
+      (_, _, final body) when body.isNotEmpty => body,
+      (_, final out?, _) => out,
+      _ => null,
+    };
+
+    return AgentMessageBlock(
+      direction: AgentMessageDirection.outbound,
+      preview: preview.isNotEmpty ? preview : target,
+      running: _running,
+      expanded: onToggle != null ? expanded : null,
+      onToggle: onToggle,
+      bodyBuilder: fullText != null && fullText.isNotEmpty
+          ? (_) => Text(
+              fullText,
+              style: TextStyle(
+                color: status == ToolStatus.failed
+                    ? themeColors['errorForeground']
+                    : AppColors.text,
+                fontSize: 13,
+                height: 1.55,
+              ),
+            )
+          : null,
     );
   }
 

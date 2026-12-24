@@ -37,8 +37,42 @@ class OrchestratorSessionStore {
 
   static final OrchestratorSessionStore instance = OrchestratorSessionStore();
 
+  static const String _workerIdsKey = '_worker_ids';
+  static const int _maxWorkerIds = 2000;
+
   final OrchestratorSessionStorage _storage;
   final Map<String, Future<void>> _pendingWrites = {};
+  Set<String>? _cachedWorkerIds;
+
+  /// Loads internal orchestrator worker/design session ids stored in a
+  /// dedicated file independent of `state.json` so older BaoCode builds
+  /// writing `state.json` can never wipe the sidebar exclusion set.
+  Future<Set<String>> loadWorkerIds() async {
+    if (_cachedWorkerIds case final cached?) {
+      return Set<String>.of(cached);
+    }
+    final data = await load(_workerIdsKey);
+    final ids = <String>{
+      if (data?['ids'] is List)
+        for (final item in data!['ids'] as List)
+          if (item is String && item.trim().isNotEmpty) item.trim(),
+    };
+    _cachedWorkerIds = ids;
+    return Set<String>.of(ids);
+  }
+
+  /// Persists [sessionId] into the dedicated internal orchestrator worker id
+  /// registry so sidebar catalogs never list it across restarts.
+  Future<void> recordWorkerId(String sessionId) async {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return;
+    final ids = _cachedWorkerIds ??= await loadWorkerIds();
+    if (!ids.add(trimmed)) return;
+    while (ids.length > _maxWorkerIds) {
+      ids.remove(ids.first);
+    }
+    await save(_workerIdsKey, {'version': 1, 'ids': ids.toList()});
+  }
 
   Future<Map<String, Object?>?> load(String sessionId) async {
     final trimmed = sessionId.trim();

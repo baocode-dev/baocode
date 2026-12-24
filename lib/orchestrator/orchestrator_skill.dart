@@ -38,7 +38,12 @@ abstract final class OrchestratorSkill {
       'context, fetching full posts by `seqs` only when needed; '
       '(4) surface product ambiguities or tie-breakers via `orchestrator_decide` '
       'with concise quick options; '
-      '(5) merge verified branches via `orchestrator_control(action: "merge")` '
+      '(5) after spawning or posting to teammates, END your turn immediately — '
+      'NEVER run `sleep` or Bash polling loops (BaoCode automatically wakes you '
+      'immediately when a teammate posts back); if non-killed teammates already '
+      'exist in `orchestrator_status`, continue messaging them via '
+      '`orchestrator_post` instead of spawning duplicate teammates; '
+      '(6) merge verified branches via `orchestrator_control(action: "merge")` '
       'before killing members, and finish with `orchestrator_post(kind: "done")` '
       'summarizing merged changes and test results.';
 

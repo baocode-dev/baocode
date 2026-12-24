@@ -390,7 +390,6 @@ class _ChatScreenState extends State<ChatScreen>
   final TransformationController _orchestratorDesignCamera =
       TransformationController();
   double _orchestratorDockHeight = 220;
-  bool _orchestratorDockExpanded = false;
   bool _wasOrchestratorLive = false;
   bool _wasDesigningOrchestrator = false;
   String? _lastActiveOrchestratorModeId;
@@ -402,8 +401,7 @@ class _ChatScreenState extends State<ChatScreen>
       _session.isDesigningOrchestrator || _showOrchestratorTopDock;
 
   bool get _showOrchestratorBackdrop =>
-      _session.isDesigningOrchestrator ||
-      (_showOrchestratorTopDock && _orchestratorDockExpanded);
+      _session.isDesigningOrchestrator || _showOrchestratorTopDock;
 
   TransformationController get _activeOrchestratorCamera =>
       _session.isDesigningOrchestrator
@@ -421,9 +419,7 @@ class _ChatScreenState extends State<ChatScreen>
         ? 0.0
         : (topInset ??
               (_showOrchestratorTopDock
-                  ? (_orchestratorDockExpanded
-                        ? embeddedHeaderH + _orchestratorDockHeight + 12.0
-                        : embeddedHeaderH)
+                  ? embeddedHeaderH + _orchestratorDockHeight + 12.0
                   : 0.0));
     if (nextTop == _lastReportedRailTopInset &&
         nextSuppressed == _lastReportedRailSuppressed) {
@@ -448,7 +444,6 @@ class _ChatScreenState extends State<ChatScreen>
         setState(() {
           _focusedOrchestratorMemberId = null;
           _inspectingOrchestratorArchiveId = null;
-          _orchestratorDockExpanded = false;
         });
         _composerKey.currentState?.focus();
       }
@@ -465,7 +460,6 @@ class _ChatScreenState extends State<ChatScreen>
     setState(() {
       _focusedOrchestratorMemberId = null;
       _inspectingOrchestratorArchiveId = null;
-      _orchestratorDockExpanded = false;
     });
     _composerKey.currentState?.focus();
   }
@@ -548,11 +542,8 @@ class _ChatScreenState extends State<ChatScreen>
     if (activeModeId != _lastActiveOrchestratorModeId) {
       _lastActiveOrchestratorModeId = activeModeId;
       if (activeModeId == null) {
-        _orchestratorDockExpanded = false;
         _focusedOrchestratorMemberId = null;
       } else if (!isLive) {
-        // Standby starts collapsed as a single-row bar like background tasks.
-        _orchestratorDockExpanded = false;
         _inspectingOrchestratorArchiveId = null;
         _focusedOrchestratorMemberId = null;
       }
@@ -560,8 +551,6 @@ class _ChatScreenState extends State<ChatScreen>
     }
 
     if (isLive && !_wasOrchestratorLive) {
-      // Auto-expand when a live run kicks off.
-      _orchestratorDockExpanded = true;
       _inspectingOrchestratorArchiveId = null;
       dirty = true;
     } else if (!isLive && _wasOrchestratorLive) {
@@ -600,7 +589,6 @@ class _ChatScreenState extends State<ChatScreen>
     setState(() {
       _inspectingOrchestratorArchiveId = archive.id;
       _focusedOrchestratorMemberId = null;
-      _orchestratorDockExpanded = true;
     });
   }
 
@@ -635,6 +623,9 @@ class _ChatScreenState extends State<ChatScreen>
         if (mounted) _composerKey.currentState?.focus();
       });
       return;
+    }
+    if (_inspectingOrchestratorArchive == null) {
+      _session.orchestratorOrNull?.ensureMemberSession(member.id);
     }
     setState(() => _focusedOrchestratorMemberId = member.id);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -822,7 +813,6 @@ class _ChatScreenState extends State<ChatScreen>
     _wasOrchestratorLive = _isOrchestratorLive;
     _wasDesigningOrchestrator = _session.isDesigningOrchestrator;
     _lastActiveOrchestratorModeId = _session.activeOrchestratorMode?.id;
-    _orchestratorDockExpanded = _isOrchestratorLive;
     _session.addListener(_checkStarting);
     _session.addListener(_syncOrchestratorActions);
     _planShown = _session.plan?.seq;
@@ -868,7 +858,6 @@ class _ChatScreenState extends State<ChatScreen>
       _wasOrchestratorLive = _isOrchestratorLive;
       _wasDesigningOrchestrator = _session.isDesigningOrchestrator;
       _lastActiveOrchestratorModeId = _session.activeOrchestratorMode?.id;
-      _orchestratorDockExpanded = _isOrchestratorLive;
     }
     _wasStarting = _starting;
   }
@@ -1102,7 +1091,7 @@ class _ChatScreenState extends State<ChatScreen>
       runtime: runtime,
       designing: _session.isDesigningOrchestrator,
       isLive: _isOrchestratorLive,
-      expanded: _orchestratorDockExpanded,
+      expanded: true,
       replayArchive: replay,
       coordinatorStreaming: _session.isStreaming,
       coordinatorAgentId: coord.agentId,
@@ -1110,13 +1099,10 @@ class _ChatScreenState extends State<ChatScreen>
       focusedMember: _focusedOrchestratorMember,
       conversationTitle: widget.title,
       onRenameMode: _renameOrchestratorMode,
-      onToggleExpanded: () => setState(
-        () => _orchestratorDockExpanded = !_orchestratorDockExpanded,
-      ),
     );
-    // In Design Mode, show the editable capsule cleanly on its own.
-    // In Use Mode (Standby / Live / History Replay), keep the capsule right in
-    // front of the conversation's native title so users never lose context.
+    // In Design Mode, show the editable title cleanly on its own.
+    // In Use Mode (Standby / Live / History Replay), place the lightweight
+    // mode label inline in front of the conversation's native title.
     if (_session.isDesigningOrchestrator) {
       return Align(
         alignment: Alignment.centerLeft,
@@ -1131,7 +1117,13 @@ class _ChatScreenState extends State<ChatScreen>
             child: capsule,
           ),
         ),
-        const SizedBox(width: 8),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Text(
+            '·',
+            style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+          ),
+        ),
         Expanded(child: _buildTitle()),
       ],
     );
@@ -1145,14 +1137,11 @@ class _ChatScreenState extends State<ChatScreen>
       designing: _session.isDesigningOrchestrator,
       hasDraft: runtime.draft != null,
       isLive: _isOrchestratorLive,
-      expanded: _orchestratorDockExpanded,
+      expanded: true,
       isReplay: replay != null,
       focusedMember: _focusedOrchestratorMember,
       onCancelDesign: _cancelOrchestratorDesign,
       onSaveDraft: _saveOrchestratorDesignDraft,
-      onToggleExpanded: () => setState(
-        () => _orchestratorDockExpanded = !_orchestratorDockExpanded,
-      ),
       onEditMode: runtime.activeMode == null
           ? null
           : () => _session.startOrchestratorDesign(
@@ -2404,9 +2393,7 @@ class _ChatScreenState extends State<ChatScreen>
         final dockH = _orchestratorDockHeight.clamp(128.0, maxDockH);
         final embeddedHeaderH = _usesNativeOrchestratorHeader ? 0.0 : 34.0;
         _syncHostRail(
-          topInset: _orchestratorDockExpanded
-              ? embeddedHeaderH + dockH + 12.0
-              : embeddedHeaderH,
+          topInset: embeddedHeaderH + dockH + 12.0,
           suppressed: false,
         );
 
@@ -2415,7 +2402,7 @@ class _ChatScreenState extends State<ChatScreen>
           children: [
             OrchestratorTopDock(
               runtime: runtime,
-              expanded: _orchestratorDockExpanded,
+              expanded: true,
               expandedHeight: dockH,
               isLive: _isOrchestratorLive,
               showEmbeddedHeader: !_usesNativeOrchestratorHeader,
@@ -2433,9 +2420,6 @@ class _ChatScreenState extends State<ChatScreen>
               coordinatorEffortOptions: coord.effortOptions,
               onSelectCoordinatorModelAndEffort:
                   _session.selectCoordinatorModelAndEffort,
-              onToggleExpanded: () => setState(
-                () => _orchestratorDockExpanded = !_orchestratorDockExpanded,
-              ),
               onResizeDelta: (dy) => setState(() {
                 _orchestratorDockHeight = (_orchestratorDockHeight + dy).clamp(
                   128.0,

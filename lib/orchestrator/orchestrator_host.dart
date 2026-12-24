@@ -6,7 +6,8 @@ import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../ide/git/git_checkout.dart' show ideSanitizeBranchName;
 import '../ide/git/git_service.dart';
-import '../kernel/agent_kernel.dart' show KernelChoiceKind, KernelDescriptor;
+import '../kernel/agent_kernel.dart'
+    show KernelChoiceKind, KernelDescriptor, SessionRecord;
 import '../kernel/plugins/kernel_plugin_manager.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
@@ -269,7 +270,10 @@ class WorkspaceOrchestratorHost
   final Map<String, VoidCallback> _sessionListeners = {};
   final Map<String, int> _seenItemCounts = {};
   final Set<String> _handledRateLimits = {};
-  final Map<String, List<({String from, String message, bool isUserDirect})>>
+  final Map<
+    String,
+    List<({String from, String message, bool isUserDirect, String? extraNote})>
+  >
   _pendingMemberDispatches = {};
   final List<({String from, String message})> _pendingCoordinatorDispatches = [];
   AgentThread? _coordinatorBoundThread;
@@ -363,6 +367,7 @@ class WorkspaceOrchestratorHost
         return;
       }
       boundId = sid;
+      workspace.markOrchestratorWorkerSession(sid);
       OrchestratorRuntimeRegistry.bindWorkerSession(runtime, sid);
     }
 
@@ -383,6 +388,122 @@ class WorkspaceOrchestratorHost
 
   @override
   ChatSession? sessionForMember(String memberId) => _memberSessions[memberId];
+
+  @override
+  ChatSession? ensureMemberSession(OrchestratorMemberState member) =>
+      _ensureMemberSession(member, allowFreshFallback: false)?.session;
+
+  static bool _isResumableThreadId(String? threadId) {
+    final id = threadId?.trim() ?? '';
+    if (id.isEmpty) return false;
+    return !id.startsWith('orch-worker-') &&
+        !id.startsWith('detached-') &&
+        !id.startsWith('sim-');
+  }
+
+  ({ChatSession session, bool revivedFresh})? _ensureMemberSession(
+    OrchestratorMemberState member, {
+    required bool allowFreshFallback,
+  }) {
+    if (_memberSessions[member.id] case final existing?) {
+      if (_sessionListeners[member.id] == null) {
+        _bindMemberWatchdog(
+          member.id,
+          existing,
+          worktreePath: member.worktreePath,
+        );
+      }
+      return (session: existing, revivedFresh: false);
+    }
+    final project = _resolveProject();
+    if (project == null) return null;
+    final workerCwd =
+        (member.worktreePath != null && member.worktreePath!.trim().isNotEmpty)
+        ? member.worktreePath!.trim()
+        : project.path;
+    final caller = _coordinatorThread();
+
+    if (_isResumableThreadId(member.threadId)) {
+      final tid = member.threadId!.trim();
+      final session = workspace.openOrchestratorWorkerSession(
+        project,
+        kernel: _findKernel(member.agentId),
+        cwd: workerCwd,
+        resume: SessionRecord(
+          id: tid,
+          title: member.name,
+          updatedAt: DateTime.now(),
+          cwd: workerCwd,
+        ),
+      );
+      _selectModelIfPresent(session, member.model);
+      _selectEffortIfPresent(session, member.model, member.effort);
+      _selectPermissionForRole(session, member.permission, caller);
+      _bindMemberWatchdog(
+        member.id,
+        session,
+        worktreePath: member.worktreePath,
+      );
+      return (session: session, revivedFresh: false);
+    }
+
+    if (!allowFreshFallback) return null;
+
+    // Fallback for pre-fix legacy snapshots whose persisted threadId was a
+    // placeholder (e.g. `orch-worker-left`): open a fresh session under the
+    // exact same member id and seed it with its original brief + recent board.
+    final session = workspace.openOrchestratorWorkerSession(
+      project,
+      kernel: _findKernel(member.agentId),
+      cwd: workerCwd,
+    );
+    _selectModelIfPresent(session, member.model);
+    _selectEffortIfPresent(session, member.model, member.effort);
+    _selectPermissionForRole(session, member.permission, caller);
+    _bindMemberWatchdog(
+      member.id,
+      session,
+      worktreePath: member.worktreePath,
+    );
+    return (session: session, revivedFresh: true);
+  }
+
+  String _reviveMemberContextNote(OrchestratorMemberState member) {
+    final runtime = _runtime;
+    final recentPosts = runtime == null
+        ? const <OrchestratorBoardPost>[]
+        : runtime.board.reversed.take(8).toList().reversed.toList();
+    final buf = StringBuffer()
+      ..write(
+        '<system-reminder>$orchestratorInternalSessionMarker'
+        'You are "${member.name}" (${member.role}) in a '
+        'BaoCode cross-agent orchestration team, continuing after a session '
+        'restart. Permission: ${member.permission.id}. ',
+      );
+    if (member.filesOwned.isNotEmpty) {
+      buf.write(
+        'Owned files: ${member.filesOwned.join(', ')}. '
+        'Do NOT edit files outside your owned scope. ',
+      );
+    }
+    if (member.brief.trim().isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln('Original assignment:')
+        ..writeln(member.brief.trim());
+    }
+    if (recentPosts.isNotEmpty && runtime != null) {
+      buf
+        ..writeln()
+        ..writeln('Recent orchestration board posts:')
+        ..writeln(runtime.formatBoardPosts(recentPosts));
+    }
+    buf.write(
+      'Continue directly without repeating completed work and reply via '
+      'mcp__baocode__orchestrator_post.</system-reminder>',
+    );
+    return buf.toString();
+  }
 
   @override
   List<OrchestratorAgentOption> listAvailableAgents() =>
@@ -580,7 +701,8 @@ class WorkspaceOrchestratorHost
     session.send(
       ComposerMessage(text: prompt),
       notes: [
-        '<system-reminder>You are "${member.name}" (${member.role}) in a '
+        '<system-reminder>$orchestratorInternalSessionMarker'
+            'You are "${member.name}" (${member.role}) in a '
             'BaoCode cross-agent orchestration team. '
             'Permission: ${member.permission.id}. '
             '${member.filesOwned.isNotEmpty ? 'Owned files: ${member.filesOwned.join(', ')}. Do NOT edit files outside your owned scope. ' : ''}'
@@ -633,17 +755,25 @@ class WorkspaceOrchestratorHost
   }) {
     final sid = session.sessionId;
     if (sid == null || sid.isEmpty) return;
-    if (_boundWorkerSessionIds[memberId] == sid) return;
+    final runtime = _runtime;
+    if (_boundWorkerSessionIds[memberId] == sid) {
+      if (runtime != null &&
+          runtime.memberByIdOrName(memberId)?.threadId != sid) {
+        runtime.bindMemberThreadId(memberId, sid);
+      }
+      return;
+    }
     _boundWorkerSessionIds[memberId] = sid;
     workspace.markOrchestratorWorkerSession(sid);
-    final runtime = _runtime;
     if (runtime != null) {
       OrchestratorRuntimeRegistry.bindWorkerSession(
         runtime,
         sid,
+        memberId: memberId,
         worktreePath:
             worktreePath ?? runtime.memberByIdOrName(memberId)?.worktreePath,
       );
+      runtime.bindMemberThreadId(memberId, sid);
     }
   }
 
@@ -730,7 +860,8 @@ class WorkspaceOrchestratorHost
   void _sendToMemberSession(
     ChatSession session,
     String targetName,
-    ({String from, String message, bool isUserDirect}) payload,
+    ({String from, String message, bool isUserDirect, String? extraNote})
+    payload,
   ) {
     session.send(
       ComposerMessage(
@@ -738,7 +869,9 @@ class WorkspaceOrchestratorHost
             ? payload.message
             : _formatAgentMessage(payload.from, payload.message),
       ),
+      now: true,
       notes: [
+        if (payload.extraNote != null) payload.extraNote!,
         if (payload.isUserDirect)
           '<system-reminder>Direct message from the user to you '
               '("$targetName") inside the active orchestration team. '
@@ -800,6 +933,7 @@ class WorkspaceOrchestratorHost
       ComposerMessage(
         text: _formatCoordinatorWake(payload.from, payload.message),
       ),
+      now: true,
       notes: [
         '<system-reminder>Orchestrator board update routed from '
             '"${payload.from}". Inspect and coordinate next steps without '
@@ -830,12 +964,20 @@ class WorkspaceOrchestratorHost
     required String message,
     bool isUserDirect = false,
   }) async {
-    final session = _memberSessions[targetMember.id];
-    if (session == null) return;
-    if (_sessionListeners[targetMember.id] == null) {
-      _bindMemberWatchdog(targetMember.id, session);
-    }
-    final payload = (from: from, message: message, isUserDirect: isUserDirect);
+    final ensured = _ensureMemberSession(
+      targetMember,
+      allowFreshFallback: true,
+    );
+    if (ensured == null) return;
+    final session = ensured.session;
+    final payload = (
+      from: from,
+      message: message,
+      isUserDirect: isUserDirect,
+      extraNote: ensured.revivedFresh
+          ? _reviveMemberContextNote(targetMember)
+          : null,
+    );
     final pending = _pendingMemberDispatches[targetMember.id];
     if ((pending == null || pending.isEmpty) && _canDeliverNow(session)) {
       _sendToMemberSession(session, targetMember.name, payload);
@@ -897,7 +1039,8 @@ class WorkspaceOrchestratorHost
     session.send(
       ComposerMessage(text: handoverBrief),
       notes: [
-        '<system-reminder>Seamless auto-heal handover for role "${member.name}". '
+        '<system-reminder>$orchestratorInternalSessionMarker'
+            'Seamless auto-heal handover for role "${member.name}". '
             'Continue directly in the existing branch/worktree without '
             'redoing completed work, and post updates via '
             'mcp__baocode__orchestrator_post.</system-reminder>',
@@ -953,6 +1096,9 @@ class WorkspaceOrchestratorHost
     final listener = _sessionListeners.remove(member.id);
     if (session != null) {
       if (listener != null) session.removeListener(listener);
+      for (final (turnId, _) in List.of(session.queued)) {
+        unawaited(session.cancelQueued(turnId));
+      }
       if (session.isStreaming) session.stop();
       session.dispose();
     }
@@ -960,6 +1106,18 @@ class WorkspaceOrchestratorHost
     _seenItemCounts.remove(member.id);
     _handledRateLimits.remove(member.id);
     _pendingMemberDispatches.remove(member.id);
+  }
+
+  @override
+  void stopAllMembers() {
+    _pendingMemberDispatches.clear();
+    _pendingCoordinatorDispatches.clear();
+    for (final session in List.of(_memberSessions.values)) {
+      for (final (turnId, _) in List.of(session.queued)) {
+        unawaited(session.cancelQueued(turnId));
+      }
+      session.stop();
+    }
   }
 
   static String _formatAgentMessage(String from, String text) =>

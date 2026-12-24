@@ -183,6 +183,18 @@ class ClaudeSessions {
   static final _scanning = <String, Future<List<ClaudeProjectSummary>>>{};
   static final _scanNext = <String, Future<List<ClaudeProjectSummary>>>{};
 
+  /// Finds the `.jsonl` transcript file for session [id] under `<config>/projects`,
+  /// checking [cwd]'s hashed project folder first before falling back to a scan.
+  static Future<String?> findFile(
+    String id, {
+    String? cwd,
+    String? configDir,
+  }) async {
+    _checkId(id);
+    final config = configDir ?? await ClaudeEnvironment.configDir();
+    return Isolate.run(() => _findFile(id, config, cwd));
+  }
+
   /// The session's conversation along the branch it ended on.
   static Future<List<Map<String, Object?>>> read(String path) =>
       Isolate.run(() => _branch(path));
@@ -786,7 +798,7 @@ class _SummaryCache {
   _SummaryCache._(this._path, this._root, this._old);
 
   /// Raise it whenever [_Summary] makes something else of a file.
-  static const _version = 6;
+  static const _version = 7;
 
   factory _SummaryCache.load(String path, String root) {
     var old = const <String, Object?>{};
@@ -883,6 +895,7 @@ class _Summary {
     this.prompt,
     this.command,
     this.replied = false,
+    this.hidden = false,
     this.named,
     this.generated,
     this.said,
@@ -912,6 +925,7 @@ class _Summary {
         prompt: prompt,
         command: command,
         replied: replied,
+        hidden: json['hidden'] == true,
         named: named,
         generated: generated,
         said: said,
@@ -939,6 +953,10 @@ class _Summary {
   /// Whether a non-synthetic assistant message appeared in the file.
   final bool replied;
 
+  /// Whether this session is an internal BaoCode orchestrator worker/handover/
+  /// design session that must never appear in the user's conversation list.
+  final bool hidden;
+
   /// The last title the user gave it (`/rename`), and the last Claude Code
   /// generated: as written, blank too (then it is not titled so).
   final String? named;
@@ -964,6 +982,7 @@ class _Summary {
     prompt: prompt,
     command: command,
     replied: replied,
+    hidden: hidden,
     named: named,
     generated: generated,
     said: said,
@@ -982,14 +1001,17 @@ class _Summary {
     'prompt': prompt,
     'command': command,
     'replied': replied,
+    if (hidden) 'hidden': true,
     'named': named,
     'generated': generated,
     'said': said,
   };
 
   /// The session it is; null for one with no conversation (e.g. only a
-  /// failed start or an isolated local command).
+  /// failed start or an isolated local command) or an internal orchestrator
+  /// worker/design session.
   ClaudeSessionSummary? session(String path) {
+    if (hidden) return null;
     final cwd = this.cwd;
     if (cwd == null) return null;
     String? titled(String? title) =>
@@ -1052,16 +1074,19 @@ class _Summary {
     var prompt = kept.prompt;
     var command = kept.command;
     var replied = kept.replied;
+    var hidden = kept.hidden;
     // Where the lines that may tell the rest are, read once all are seen:
     // only the last that does counts.
     (int, int)? named;
     (int, int)? generated;
     final said = ListQueue<(int, int)>();
     void line(Uint8List bytes, int start, int end) {
-      if (prompt == null && _has(bytes, _userType)) {
+      if (prompt == null && !hidden && _has(bytes, _userType)) {
         if (SessionIndex.decodeBytes(bytes) case final entry?) {
           cwd ??= entry['cwd'] as String?;
-          if (entry['isSidechain'] != true && entry['isMeta'] != true) {
+          if (_isInternalOrchestratorEntry(entry)) {
+            hidden = true;
+          } else if (entry['isSidechain'] != true && entry['isMeta'] != true) {
             if (_promptText(entry) case final typed?) {
               final first = typed.trim().split('\n').first;
               prompt = first.length > 120
@@ -1155,6 +1180,7 @@ class _Summary {
       prompt: prompt,
       command: command,
       replied: replied,
+      hidden: hidden,
       named: title(named, 'customTitle') ?? kept.named,
       generated: title(generated, 'aiTitle') ?? kept.generated,
       said: lastSaid() ?? kept.said,
@@ -1186,6 +1212,53 @@ bool _has(Uint8List bytes, List<int> marker) {
     return true;
   }
   return false;
+}
+
+/// Whether [entry] is the opening user turn of an internal BaoCode
+/// orchestrator worker, handover, or isolated design-studio session that must
+/// never appear in the user's formal sidebar conversation list.
+bool _isInternalOrchestratorEntry(Map<String, Object?> entry) {
+  final message = entry['message'];
+  if (message is! Map) return false;
+  final content = message['content'];
+  bool matches(String text) =>
+      text.contains('<baocode-orchestrator-internal') ||
+      text.contains('in a BaoCode cross-agent orchestration team.') ||
+      text.contains('Seamless auto-heal handover for role "') ||
+      text.contains('BaoCode Orchestrator Mode Designer is active.');
+  if (content is String) return matches(content);
+  if (content is List<Object?>) {
+    for (final block in content) {
+      if (block is Map &&
+          block['type'] == 'text' &&
+          block['text'] is String &&
+          matches(block['text'] as String)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+String? _findFile(String id, String config, String? cwd) {
+  final projectsDir = Directory(p.join(config, 'projects'));
+  if (!projectsDir.existsSync()) return null;
+  if (cwd != null && cwd.isNotEmpty) {
+    final direct = File(
+      p.join(projectsDir.path, AgentPaths.projectDirName(cwd), '$id.jsonl'),
+    );
+    if (direct.existsSync()) return direct.path;
+  }
+  try {
+    for (final entity in projectsDir.listSync(followLinks: false)) {
+      if (entity is! Directory) continue;
+      final candidate = File(p.join(entity.path, '$id.jsonl'));
+      if (candidate.existsSync()) return candidate.path;
+    }
+  } on FileSystemException {
+    return null;
+  }
+  return null;
 }
 
 /// The text of a message the user typed: empty for images alone, null for

@@ -67,14 +67,14 @@ class OrchestratorHeaderTextButton extends StatelessWidget {
   }
 }
 
-/// Stacked overlapping circular agent icons matching BaoCode's `StepWebIcons`
-/// favicon stack style (outer cutout ring + inner subtle circle + crisp brand
-/// mark), showing the distinct agents participating in an orchestration mode.
+/// Compact row of bare colored agent/kernel icons (zero heavy circle frames or
+/// opaque rings) showing the distinct agents participating in an orchestration
+/// mode.
 class OrchestratorAgentIconStack extends StatelessWidget {
   const OrchestratorAgentIconStack({
     super.key,
     required this.agents,
-    required this.cutoutColor,
+    this.cutoutColor = Colors.transparent,
     this.maxVisible = 4,
   });
 
@@ -88,10 +88,7 @@ class OrchestratorAgentIconStack extends StatelessWidget {
   final Color cutoutColor;
   final int maxVisible;
 
-  static const double badgeSize = 16.0;
-  static const double innerSize = 14.0;
-  static const double iconSize = 9.0;
-  static const double step = 10.5;
+  static const double iconSize = 13.0;
 
   Widget _brandIcon(
     String agentId,
@@ -119,12 +116,10 @@ class OrchestratorAgentIconStack extends StatelessWidget {
     }
     return switch (canonical) {
       'codex' => BrandLogo('openai', size: iconSize, color: color),
-      'antigravity' || 'antigravity-acp' => Image(
-        image: const AssetImage('assets/provider_logos/antigravity.png'),
-        width: iconSize + 1,
-        height: iconSize + 1,
-        color: color,
-        colorBlendMode: BlendMode.srcIn,
+      'antigravity' || 'antigravity-acp' => const Image(
+        image: AssetImage('assets/provider_logos/antigravity.png'),
+        width: iconSize,
+        height: iconSize,
         filterQuality: FilterQuality.medium,
       ),
       _ => Icon(Codicons.typeHierarchySub, size: iconSize, color: color),
@@ -136,68 +131,23 @@ class OrchestratorAgentIconStack extends StatelessWidget {
     if (agents.isEmpty) {
       return Icon(
         Codicons.typeHierarchySub,
-        size: 12.5,
+        size: 13,
         color: AppColors.textMuted,
       );
     }
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final visible = agents.length > maxVisible
         ? agents.sublist(0, maxVisible)
         : agents;
     final rest = agents.length - visible.length;
-    final stackWidth = badgeSize + (visible.length - 1) * step;
-    final innerFill = Color.alphaBlend(
-      AppColors.text.withValues(alpha: isDark ? 0.11 : 0.07),
-      cutoutColor,
-    );
-    final outline = AppColors.text.withValues(alpha: isDark ? 0.16 : 0.12);
 
     return Row(
       key: const ValueKey('orchestrator-agent-icon-stack'),
       mainAxisSize: MainAxisSize.min,
       children: [
-        SizedBox(
-          width: stackWidth,
-          height: badgeSize,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              for (final (i, entry) in visible.indexed)
-                Positioned(
-                  left: i * step,
-                  top: 0,
-                  child: Container(
-                    width: badgeSize,
-                    height: badgeSize,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: cutoutColor,
-                    ),
-                    child: Container(
-                      width: innerSize,
-                      height: innerSize,
-                      alignment: Alignment.center,
-                      clipBehavior: Clip.antiAlias,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: innerFill,
-                      ),
-                      foregroundDecoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: outline, width: 0.9),
-                      ),
-                      child: _brandIcon(
-                        entry.agentId,
-                        entry.iconBuilder,
-                        AppColors.textPrimary,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
+        for (final (i, entry) in visible.indexed) ...[
+          if (i > 0) const SizedBox(width: 3),
+          _brandIcon(entry.agentId, entry.iconBuilder, AppColors.textPrimary),
+        ],
         if (rest > 0) ...[
           const SizedBox(width: 3),
           Text(
@@ -440,43 +390,40 @@ class _OrchestratorHeaderTitleState extends State<OrchestratorHeaderTitle> {
         widget.runtime.pendingDecision != null;
     final agents = _participatingAgents();
 
+    final clickable = widget.designing && _canRename;
+
     return HoverBuilder(
       cursor: _editingName
           ? SystemMouseCursors.text
-          : SystemMouseCursors.click,
+          : (clickable ? SystemMouseCursors.click : MouseCursor.defer),
       builder: (context, hovered) {
-        // Restrained flat subtle capsule (zero glossy bevel or heavy shadow).
-        final baseFill = Color.alphaBlend(
-          (isDark ? Colors.white : Colors.black).withValues(
-            alpha: isDark
-                ? (hovered ? 0.085 : 0.058)
-                : (hovered ? 0.06 : 0.04),
-          ),
-          AppColors.surface,
-        );
-        final borderColor = isWarn
-            ? p.warnBorder
-            : (hovered || _editingName ? p.borderStrong : p.border);
+        // Weightless frameless inline header label (zero thick pill fill or
+        // heavy border); shows only a faint input box while actively renaming.
+        final fill = _editingName
+            ? AppColors.text.withValues(alpha: isDark ? 0.06 : 0.04)
+            : (clickable && hovered
+                  ? AppColors.text.withValues(alpha: isDark ? 0.04 : 0.03)
+                  : Colors.transparent);
+        final border = _editingName
+            ? Border.all(color: p.borderStrong, width: 1)
+            : null;
 
-        // Height 22 (R=11) with 3px left/top/bottom padding around the 16px
-        // (R=8) stacked badges keeps inner & outer rounded corners concentric.
         final capsule = Container(
           height: 22,
-          padding: const EdgeInsets.fromLTRB(3, 0, 8, 0),
+          padding: EdgeInsets.symmetric(
+            horizontal: _editingName ? 6 : 2,
+          ),
           decoration: BoxDecoration(
-            color: baseFill,
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: borderColor, width: 1),
+            color: fill,
+            borderRadius: BorderRadius.circular(6),
+            border: border,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              OrchestratorAgentIconStack(
-                agents: agents,
-                cutoutColor: baseFill,
-              ),
-              const SizedBox(width: 5),
+              OrchestratorAgentIconStack(agents: agents),
+              const SizedBox(width: 6),
               if (_editingName)
                 ConstrainedBox(
                   constraints: const BoxConstraints(
@@ -534,12 +481,12 @@ class _OrchestratorHeaderTitleState extends State<OrchestratorHeaderTitle> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: p.textPrimary,
-                      fontSize: 12,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
                 ),
-              if (!_editingName && widget.designing && hovered && _canRename) ...[
+              if (!_editingName && clickable && hovered) ...[
                 const SizedBox(width: 4),
                 Icon(Codicons.edit, size: 10.5, color: p.textMuted),
               ],
@@ -572,22 +519,13 @@ class _OrchestratorHeaderTitleState extends State<OrchestratorHeaderTitle> {
         final interactive = GestureDetector(
           key: const ValueKey('orchestrator-header-capsule'),
           behavior: HitTestBehavior.opaque,
-          onTap: _editingName
-              ? null
-              : (widget.designing
-                    ? (_canRename ? _beginRename : null)
-                    : widget.onToggleExpanded),
+          onTap: (!_editingName && clickable) ? _beginRename : null,
           child: capsule,
         );
 
-        if (_editingName) return interactive;
-        final tooltip = widget.designing && _canRename
-            ? '点击修改编排名称'
-            : (widget.replayArchive != null
-                  ? '点击展开/收起历史拓扑'
-                  : '点击展开/收起拓扑');
+        if (_editingName || !clickable) return interactive;
         return Tooltip(
-          message: tooltip,
+          message: '点击修改编排名称',
           waitDuration: const Duration(milliseconds: 500),
           child: interactive,
         );
@@ -666,20 +604,6 @@ class OrchestratorHeaderActionsRow extends StatelessWidget {
             onTap: onReturnCoordinator,
           ),
           const SizedBox(width: 2),
-        ],
-        if (onToggleExpanded != null)
-          OrchestratorHeaderTextButton(
-            key: const ValueKey('orchestrator-dock-toggle-btn'),
-            label: expanded ? '收起' : '展开',
-            onTap: onToggleExpanded,
-          ),
-        if (!isReplay && !isLive && onEditMode != null) ...[
-          const SizedBox(width: 2),
-          OrchestratorHeaderTextButton(
-            key: const ValueKey('orchestrator-dock-edit-btn'),
-            label: '编辑',
-            onTap: onEditMode,
-          ),
         ],
         if (isReplay && onCloseReplay != null) ...[
           const SizedBox(width: 2),

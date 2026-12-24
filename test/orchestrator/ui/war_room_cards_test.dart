@@ -143,17 +143,20 @@ void main() {
       ),
     );
 
-    expect(find.text('审查验收'), findsOneWidget);
-    expect(find.text('后端开发'), findsOneWidget);
-    expect(find.text('打回修改'), findsOneWidget);
-    expect(find.text('15:22'), findsOneWidget);
     expect(find.textContaining('lib/auth/sms_service.dart:84'), findsOneWidget);
+    // Pure content single-line bubble: no redundant header/footer chrome or
+    // file pills until expanded.
+    expect(find.text('打回修改'), findsNothing);
+    expect(find.text('看对话'), findsNothing);
+    expect(find.text('回复'), findsNothing);
+    expect(find.textContaining('(+94 -12)'), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey('peer-reply-4')));
-    expect(replyTarget, '审查验收');
-
+    await tester.tap(find.byKey(const ValueKey('peer-header-4')));
+    await tester.pump();
+    expect(find.textContaining('(+94 -12)'), findsOneWidget);
     await tester.tap(find.textContaining('(+94 -12)'));
     expect(diffPath, 'lib/auth/sms_service.dart');
+    expect(replyTarget, isNull);
   });
 
   testWidgets('file pill falls back to FileOpenScope diff viewer when onOpenFileDiff is null', (
@@ -190,6 +193,8 @@ void main() {
       ),
     );
 
+    await tester.tap(find.byKey(const ValueKey('peer-header-5')));
+    await tester.pump();
     await tester.tap(find.textContaining('login_phone_view.dart'));
     expect(opened, isNotNull);
     expect(opened!.path, '/repo/lib/auth/login_phone_view.dart');
@@ -494,8 +499,10 @@ void main() {
     expect(find.text('错误码字段怎么定？'), findsOneWidget);
     expect(find.text('编写倒计时组件'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('peer-reply-1')));
-    expect(mentioned, '前端开发');
+    await tester.tap(find.byKey(const ValueKey('peer-header-1')));
+    await tester.pump();
+    expect(find.text('错误码字段怎么定？'), findsOneWidget);
+    expect(mentioned, isNull);
 
     // Expand member row via controlled actions and type into inline TextField
     // inside ChatHistoryView (verifies OwnSelection doesn't lose focus).
@@ -582,6 +589,6 @@ void main() {
     );
     await tester.pump();
     expect(tester.takeException(), isNull);
-    expect(find.text('验收放行'), findsOneWidget);
+    expect(find.text('全量 28/28 测试通过，可以合并。'), findsOneWidget);
   });
 }

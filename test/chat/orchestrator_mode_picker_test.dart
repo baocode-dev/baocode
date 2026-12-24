@@ -321,7 +321,13 @@ class _LiveHostDelegate implements OrchestratorHostDelegate {
   }) async {}
 
   @override
+  void stopAllMembers() {}
+
+  @override
   Object? sessionForMember(String memberId) => null;
+
+  @override
+  Object? ensureMemberSession(OrchestratorMemberState member) => null;
 }
 
 Future<
@@ -488,13 +494,13 @@ void main() {
       // Underlying kernel stayed/switched to executable Agent mode.
       expect(env.kernel.currentModeId, 'agent');
 
-      // Selecting a saved mode in standby attaches a single-row collapsed
-      // top dock (background-task style) so the main chat keeps full height.
+      // Selecting a saved mode opens the top topology dock immediately (always
+      // open while active, no collapse toggle).
       expect(
-        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
         findsOneWidget,
       );
-      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
 
       // Sending a normal message attaches strong activeModeSystemNote AND
       // auto-expands the top dock into Live Mode ("分析拆活中") before any
@@ -639,7 +645,7 @@ void main() {
         findsNothing,
       );
       expect(
-        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('canvas-save-btn')), findsNothing);
@@ -652,9 +658,10 @@ void main() {
         findsOneWidget,
       );
 
-      // Clicking `展开` opens the standby topology on demand.
-      await tester.tap(find.byKey(const ValueKey('orchestrator-dock-toggle-btn')));
-      await tester.pumpAndSettle();
+      // Standby topology stays open directly; redundant `收起`/`编辑` buttons
+      // are omitted from the right header bar.
+      expect(find.byKey(const ValueKey('orchestrator-dock-toggle-btn')), findsNothing);
+      expect(find.byKey(const ValueKey('orchestrator-dock-edit-btn')), findsNothing);
       expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
       expect(find.byKey(const ValueKey('canvas-node-leader')), findsOneWidget);
 
@@ -837,26 +844,17 @@ void main() {
       final afterHeight = tester.getSize(dockCanvas).height;
       expect(afterHeight, greaterThan(beforeHeight + 40));
 
-      // Clicking `收起` collapses the top dock down to a single-row live bar so
-      // ChatHistoryView expands to fill the pane; clicking `展开` restores height!
-      final toggleBtn = find.byKey(
-        const ValueKey('orchestrator-dock-toggle-btn'),
-      );
-      expect(toggleBtn, findsOneWidget);
-      final beforeHistoryH = tester.getSize(historyView).height;
-      await tester.tap(toggleBtn);
-      await tester.pump(const Duration(milliseconds: 220));
-      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      // Top dock stays always open (no collapse/edit buttons in header);
+      // clicking the mode title in live mode never collapses the canvas.
       expect(
-        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
-        findsOneWidget,
+        find.byKey(const ValueKey('orchestrator-dock-toggle-btn')),
+        findsNothing,
       );
       expect(
-        tester.getSize(historyView).height,
-        greaterThan(beforeHistoryH + 200),
+        find.byKey(const ValueKey('orchestrator-dock-edit-btn')),
+        findsNothing,
       );
-
-      await tester.tap(toggleBtn);
+      await tester.tap(find.byKey(const ValueKey('orchestrator-header-capsule')));
       await tester.pump(const Duration(milliseconds: 220));
       expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
       expect(tester.getSize(dockCanvas).height, closeTo(afterHeight, 2));
@@ -970,18 +968,11 @@ void main() {
       }
       await tester.pump(const Duration(milliseconds: 220));
 
-      // Expand the single-line peer bubble to reveal reply action & file diff pill.
+      // Expand the single-line pure-content peer bubble to reveal file diff pill.
       final peerHeader = find.byKey(const ValueKey('peer-header-1'));
       await tester.ensureVisible(peerHeader);
       await tester.tap(peerHeader);
       await tester.pump(const Duration(milliseconds: 220));
-
-      final replyBtn = find.text('回复');
-      await tester.ensureVisible(replyBtn.first);
-      await tester.tap(replyBtn.first);
-      await tester.pump();
-      expect(_composerController(tester).text, '@前端开发 ');
-      await _setComposerText(tester, '');
 
       final filePill = find.textContaining('lib/auth/login_phone_view.dart');
       await tester.ensureVisible(filePill.last);
@@ -1608,19 +1599,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Activate built-in standby mode ("自定义编排器"): starts collapsed as a
-      // single-row bar at top, click `展开` to inspect & edit nodes in place.
+      // Activate built-in standby mode ("自定义编排器"): opens directly with
+      // the topology canvas always visible.
       await _openModeMenu(tester);
       await tester.tap(find.text('自定义编排器'));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
         findsOneWidget,
       );
-      await tester.tap(
-        find.byKey(const ValueKey('orchestrator-dock-toggle-btn')),
-      );
-      await tester.pumpAndSettle();
 
       // 1) Nodes render with next-button OpticalControlSurface glass-pill (radius 13)
       // and prioritize live kernel icon + model + thinking strength!
@@ -1764,7 +1751,7 @@ void main() {
       env.session.selectOrchestratorMode(mode);
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
         findsOneWidget,
       );
 
@@ -1994,10 +1981,6 @@ void main() {
       final standbyMode = modeStore.byId(OrchestratorStore.codeAndTestId)!;
       session.selectOrchestratorMode(standbyMode);
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(const ValueKey('orchestrator-dock-toggle-btn')),
-      );
-      await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('canvas-member-node-legacy-m1')),
         findsNothing,
@@ -2093,16 +2076,10 @@ void main() {
       final baseY = tester.getTopLeft(railFinder).dy;
       expect(baseY, closeTo(50, 1));
 
-      // Standby collapsed top dock (34px) pushes rail down by 34px.
+      // Selecting a mode keeps the top dock always open, pushing the rail
+      // squarely into the message area below the canvas.
       session.selectOrchestratorMode(
         store.byId(OrchestratorStore.customDefaultId)!,
-      );
-      await tester.pumpAndSettle();
-      expect(tester.getTopLeft(railFinder).dy, closeTo(baseY + 34, 2));
-
-      // Expanding top dock pushes rail squarely into the message area below canvas.
-      await tester.tap(
-        find.byKey(const ValueKey('orchestrator-dock-toggle-btn')),
       );
       await tester.pumpAndSettle();
       final expandedCanvasBottom = tester
@@ -2256,13 +2233,19 @@ void main() {
       expect(session.orchestrator.draft?.mode.name, '蓝鲸全栈精锐队');
       expect(find.text('蓝鲸全栈精锐队'), findsOneWidget);
 
-      // Save & enable -> lands in collapsed standby: the stacked-icon capsule
-      // sits directly in FRONT of the native conversation title!
+      // Save & enable -> stays open directly with full-bleed dot-grid, and the
+      // lightweight bare-icon mode label sits cleanly in FRONT of the native
+      // conversation title!
       await tester.tap(saveBtn);
       await tester.pumpAndSettle();
       expect(session.isDesigningOrchestrator, isFalse);
       expect(session.activeOrchestratorMode?.name, '蓝鲸全栈精锐队');
-      expect(find.byType(OrchestratorDotGridBackdrop), findsNothing);
+      expect(find.byType(OrchestratorDotGridBackdrop), findsOneWidget);
+      final expandedBackdrop = tester.getRect(
+        find.byType(OrchestratorDotGridBackdrop),
+      );
+      expect(expandedBackdrop.top, closeTo(islandRect.top, 2));
+      expect(expandedBackdrop.bottom, closeTo(islandRect.bottom, 2));
       expect(capsule, findsOneWidget);
       expect(iconStack, findsOneWidget);
       expect(find.textContaining('角色'), findsNothing);
@@ -2272,23 +2255,21 @@ void main() {
         tester.getTopRight(capsule).dx,
         lessThan(tester.getTopLeft(convTitle).dx),
       );
-      final toggleBtn = find.byKey(
-        const ValueKey('orchestrator-dock-toggle-btn'),
+      expect(
+        find.byKey(const ValueKey('orchestrator-dock-toggle-btn')),
+        findsNothing,
       );
       expect(
-        tester.getCenter(toggleBtn).dy,
+        find.byKey(const ValueKey('orchestrator-dock-edit-btn')),
+        findsNothing,
+      );
+      final exitBtn = find.byKey(
+        const ValueKey('canvas-exit-orchestrator-btn'),
+      );
+      expect(
+        tester.getCenter(exitBtn).dy,
         closeTo(tester.getCenter(trailingIcons).dy, 2),
       );
-
-      // Clicking the capsule (or `展开`) expands standby with full-bleed dot-grid!
-      await tester.tap(capsule);
-      await tester.pumpAndSettle();
-      expect(find.byType(OrchestratorDotGridBackdrop), findsOneWidget);
-      final expandedBackdrop = tester.getRect(
-        find.byType(OrchestratorDotGridBackdrop),
-      );
-      expect(expandedBackdrop.top, closeTo(islandRect.top, 2));
-      expect(expandedBackdrop.bottom, closeTo(islandRect.bottom, 2));
     },
   );
 

@@ -145,9 +145,11 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
   }) => _sessions.fork(id, into, before: before, title: title);
 
   /// The session's conversation along the branch it ended on.
-  static Future<List<Map<String, Object?>>> read(SessionRecord session) {
-    final path = session.path;
-    if (path == null) return Future.value(const []);
+  static Future<List<Map<String, Object?>>> read(SessionRecord session) async {
+    final path =
+        session.path ??
+        await ClaudeSessions.findFile(session.id, cwd: session.cwd);
+    if (path == null) return const [];
     return ClaudeSessions.read(path);
   }
 
@@ -161,9 +163,11 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
     required int turns,
     String? before,
     String? until,
-  }) {
-    final path = session.path;
-    if (path == null) return Future.value(const ClaudeHistoryPage([]));
+  }) async {
+    final path =
+        session.path ??
+        await ClaudeSessions.findFile(session.id, cwd: session.cwd);
+    if (path == null) return const ClaudeHistoryPage([]);
     return ClaudeSessions.readPage(
       path,
       turns: turns,
@@ -180,9 +184,11 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
     String patternSource, {
     required bool caseSensitive,
     String? before,
-  }) {
-    final path = session.path;
-    if (path == null) return Future.value(const []);
+  }) async {
+    final path =
+        session.path ??
+        await ClaudeSessions.findFile(session.id, cwd: session.cwd);
+    if (path == null) return const [];
     return ClaudeSessions.searchEarlier(
       path,
       patternSource,

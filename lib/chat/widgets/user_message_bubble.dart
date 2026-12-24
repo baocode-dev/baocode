@@ -53,6 +53,20 @@ class UserMessageBubble extends StatefulWidget {
   /// Its corners; what answers it is inset this much at either side.
   static const radius = 8.0;
 
+  /// Rounded bubble decoration matching [UserMessageBubble]'s exact surface,
+  /// rim, and optical depth gradient, without the chat tail.
+  static Decoration plainDecoration({double radius = _MessageShape.radius}) {
+    final style = ThemeSurfaceStyle.current;
+    if (style != null) {
+      return _OpticalBubbleDecoration(style, fitted: false, radius: radius);
+    }
+    return BoxDecoration(
+      color: AppColors.bubbleFill,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: AppColors.bubbleBorder()),
+    );
+  }
+
   /// Lines a long message shows of itself until opened.
   static const collapsedLines = _collapsedLines;
 
@@ -865,10 +879,15 @@ class _MessageShape extends OutlinedBorder {
 /// vertical obsidian depth gradient, inner top bezel highlight, and 1px
 /// hairline rim.
 class _OpticalBubbleDecoration extends Decoration {
-  const _OpticalBubbleDecoration(this.style, {required this.fitted});
+  const _OpticalBubbleDecoration(
+    this.style, {
+    required this.fitted,
+    this.radius = UserMessageBubble.radius,
+  });
 
   final ThemeSurfaceStyle style;
   final bool fitted;
+  final double radius;
 
   @override
   EdgeInsetsGeometry get padding => fitted
@@ -877,23 +896,29 @@ class _OpticalBubbleDecoration extends Decoration {
 
   @override
   BoxPainter createBoxPainter([VoidCallback? onChanged]) =>
-      _OpticalBubbleBoxPainter(style, fitted: fitted);
+      _OpticalBubbleBoxPainter(style, fitted: fitted, radius: radius);
 
   @override
   bool operator ==(Object other) =>
       other is _OpticalBubbleDecoration &&
       other.style == style &&
-      other.fitted == fitted;
+      other.fitted == fitted &&
+      other.radius == radius;
 
   @override
-  int get hashCode => Object.hash(style, fitted);
+  int get hashCode => Object.hash(style, fitted, radius);
 }
 
 class _OpticalBubbleBoxPainter extends BoxPainter {
-  _OpticalBubbleBoxPainter(this.style, {required this.fitted});
+  _OpticalBubbleBoxPainter(
+    this.style, {
+    required this.fitted,
+    required this.radius,
+  });
 
   final ThemeSurfaceStyle style;
   final bool fitted;
+  final double radius;
 
   static final _fillP = Paint();
   static final _rimP = Paint()
@@ -1003,7 +1028,7 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
       final right = fitted ? size.width - _MessageShape.tailWidth : size.width;
       final inset = fitted
           ? _MessageShape.radius * 0.85
-          : math.max(UserMessageBubble.radius * 0.7, 3.0);
+          : math.max(radius * 0.7, 3.0);
       if (fitted) {
         if (_cachedSize != size ||
             _cachedRimStroke != rimStroke ||
@@ -1027,7 +1052,7 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
           ..drawPath(outerPath, _fillP)
           ..drawPath(_rimPath!, _rimP);
       } else {
-        const r = BorderRadius.all(Radius.circular(UserMessageBubble.radius));
+        final r = BorderRadius.all(Radius.circular(radius));
         paintOpticalOutsetShadows(
           canvas,
           size,

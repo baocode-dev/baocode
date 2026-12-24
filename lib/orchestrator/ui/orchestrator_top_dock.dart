@@ -20,7 +20,7 @@ class OrchestratorTopDock extends StatefulWidget {
   const OrchestratorTopDock({
     super.key,
     required this.runtime,
-    required this.expanded,
+    this.expanded = true,
     required this.expandedHeight,
     required this.isLive,
     this.showEmbeddedHeader = false,
@@ -37,7 +37,7 @@ class OrchestratorTopDock extends StatefulWidget {
     this.coordinatorModelOptions = const [],
     this.coordinatorEffortOptions = const [],
     this.onSelectCoordinatorModelAndEffort,
-    required this.onToggleExpanded,
+    this.onToggleExpanded,
     required this.onResizeDelta,
     this.onRenameMode,
     this.onSelectFocusNode,
@@ -73,7 +73,7 @@ class OrchestratorTopDock extends StatefulWidget {
   final void Function({String? modelId, String? effortId})?
   onSelectCoordinatorModelAndEffort;
 
-  final VoidCallback onToggleExpanded;
+  final VoidCallback? onToggleExpanded;
   final ValueChanged<double> onResizeDelta;
   final ValueChanged<String>? onRenameMode;
   final ValueChanged<String?>? onSelectFocusNode;
@@ -208,7 +208,6 @@ class _OrchestratorTopDockState extends State<OrchestratorTopDock> {
             child: GestureDetector(
               key: const ValueKey('orchestrator-dock-resize-handle'),
               behavior: HitTestBehavior.opaque,
-              onDoubleTap: widget.onToggleExpanded,
               onVerticalDragStart: (_) =>
                   setState(() => _dividerDragging = true),
               onVerticalDragEnd: (_) =>

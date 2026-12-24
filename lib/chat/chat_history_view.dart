@@ -50,6 +50,7 @@ import 'side_panel/file_open.dart';
 import 'steadiness.dart';
 import 'step_folds.dart';
 import 'user_message_style.dart';
+import 'widgets/agent_message_block.dart' show ChatKernelScope;
 import 'widgets/chat_item_view.dart';
 import 'widgets/chat_minimap.dart';
 import 'widgets/edge_fade_mask.dart';
@@ -4528,6 +4529,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// shown each frame.
   Widget? _built;
 
+  String? get _feedKernelId => switch (widget.feed) {
+    final ChatSession s => s.kernel.id,
+    final SubagentFeed f => f.session.kernel.id,
+    _ => null,
+  };
+
   @override
   Widget build(BuildContext context) {
     _built = null;
@@ -4540,34 +4547,37 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final inset = _inset = ChatColumnInset.of(context);
     final insetLeft = _insetLeft = ChatColumnInset.leftOf(context);
     // A picture shown whole goes on to the others: ← and →.
-    return ChatImages(
-      all: _images,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final gutter = chatGutter(constraints.maxWidth);
-          final right = math.max(0.0, inset - gutter);
-          final left = math.max(0.0, insetLeft - gutter);
-          final minimapFits =
-              widget.minimap &&
-              ChatMinimap.besides(
-                    _columnIn(constraints.maxWidth),
-                    width: constraints.maxWidth,
-                    side: ChatMinimap.side.value,
-                  ) !=
-                  null;
-          if (_built == null ||
-              gutter != _gutter ||
-              right != _columnRight ||
-              left != _columnLeft ||
-              minimapFits != _minimapFits) {
-            _gutter = gutter;
-            _columnRight = right;
-            _columnLeft = left;
-            _minimapFits = minimapFits;
-            _built = _buildHistory(context);
-          }
-          return _built!;
-        },
+    return ChatKernelScope(
+      kernelId: _feedKernelId,
+      child: ChatImages(
+        all: _images,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final gutter = chatGutter(constraints.maxWidth);
+            final right = math.max(0.0, inset - gutter);
+            final left = math.max(0.0, insetLeft - gutter);
+            final minimapFits =
+                widget.minimap &&
+                ChatMinimap.besides(
+                      _columnIn(constraints.maxWidth),
+                      width: constraints.maxWidth,
+                      side: ChatMinimap.side.value,
+                    ) !=
+                    null;
+            if (_built == null ||
+                gutter != _gutter ||
+                right != _columnRight ||
+                left != _columnLeft ||
+                minimapFits != _minimapFits) {
+              _gutter = gutter;
+              _columnRight = right;
+              _columnLeft = left;
+              _minimapFits = minimapFits;
+              _built = _buildHistory(context);
+            }
+            return _built!;
+          },
+        ),
       ),
     );
   }

@@ -389,12 +389,36 @@ abstract final class OrchestratorTools {
                 int.parse(raw.replaceFirst('#', '')),
           ];
 
-          // Identify sender either by explicit `from` or matching worker session.
+          // Identify sender either by explicit `from`, bound worker session id,
+          // member threadId, or isolated worker worktree cwd.
           String from = _nonEmpty(input['from']) ?? '';
           String? fromMemberId;
           if (from.isEmpty && call.sessionId != null) {
+            final boundMemberId =
+                OrchestratorRuntimeRegistry.resolveWorkerMemberId(
+                  call.sessionId,
+                );
+            if (boundMemberId != null) {
+              if (runtime.memberByIdOrName(boundMemberId) case final m?) {
+                from = m.name;
+                fromMemberId = m.id;
+              }
+            }
+            if (from.isEmpty) {
+              for (final m in runtime.members) {
+                if (m.threadId == call.sessionId) {
+                  from = m.name;
+                  fromMemberId = m.id;
+                  break;
+                }
+              }
+            }
+          }
+          if (from.isEmpty &&
+              call.cwd.isNotEmpty &&
+              call.cwd != runtime.cwd) {
             for (final m in runtime.members) {
-              if (m.threadId == call.sessionId) {
+              if (m.worktreePath == call.cwd) {
                 from = m.name;
                 fromMemberId = m.id;
                 break;

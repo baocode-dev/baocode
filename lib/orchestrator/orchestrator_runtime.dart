@@ -164,9 +164,18 @@ abstract interface class OrchestratorHostDelegate {
   /// Stops [member]'s running session (and cleans up its worktree when forced).
   Future<void> stopMember(OrchestratorMemberState member, {bool force = false});
 
+  /// Immediately stops every running worker session and clears pending
+  /// inter-agent dispatches without disposing the worker sessions, so the user
+  /// can still inspect and continue them later.
+  void stopAllMembers();
+
   /// Returns the live isolated session object (e.g. `ChatSession`) for
   /// [memberId] when running on a live workspace host, or `null` otherwise.
   Object? sessionForMember(String memberId);
+
+  /// Returns the live isolated session for [member], lazily resuming its
+  /// persisted session when available (e.g. after app restart).
+  Object? ensureMemberSession(OrchestratorMemberState member);
 }
 
 /// Optional host capability for opening an isolated, sidebar-invisible design
@@ -289,7 +298,13 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
   }) async {}
 
   @override
+  void stopAllMembers() {}
+
+  @override
   Object? sessionForMember(String memberId) => null;
+
+  @override
+  Object? ensureMemberSession(OrchestratorMemberState member) => null;
 }
 
 /// Process-wide registry mapping active coordinator/worker sessions and folders
@@ -298,6 +313,7 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
 abstract final class OrchestratorRuntimeRegistry {
   static final Map<String, OrchestratorRuntime> _bySession = {};
   static final Map<String, OrchestratorRuntime> _byWorkerSession = {};
+  static final Map<String, String> _workerMemberBySession = {};
   static final Map<String, OrchestratorRuntime> _byCwd = {};
   static final List<OrchestratorRuntime> _all = [];
 
@@ -341,20 +357,44 @@ abstract final class OrchestratorRuntimeRegistry {
   static void bindWorkerSession(
     OrchestratorRuntime runtime,
     String workerSessionId, {
+    String? memberId,
     String? worktreePath,
   }) {
     if (workerSessionId.isNotEmpty) {
       _byWorkerSession[workerSessionId] = runtime;
+      if (memberId != null && memberId.isNotEmpty) {
+        _workerMemberBySession[workerSessionId] = memberId;
+      }
     }
     if (worktreePath != null && worktreePath.isNotEmpty) {
       _byCwd[worktreePath] = runtime;
     }
   }
 
+  /// Returns the orchestrator member id bound to [workerSessionId], if known.
+  static String? resolveWorkerMemberId(String? workerSessionId) {
+    if (workerSessionId == null || workerSessionId.isEmpty) return null;
+    return _workerMemberBySession[workerSessionId];
+  }
+
+  /// Whether [sessionId] is registered as an internal orchestrator worker or
+  /// ephemeral design session (never to be listed in the formal sidebar).
+  static bool isWorkerSession(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return false;
+    return _byWorkerSession.containsKey(sessionId);
+  }
+
   static void unregister(OrchestratorRuntime runtime) {
     _all.remove(runtime);
     _bySession.removeWhere((_, r) => identical(r, runtime));
-    _byWorkerSession.removeWhere((_, r) => identical(r, runtime));
+    final removedWorkerIds = <String>[
+      for (final entry in _byWorkerSession.entries)
+        if (identical(entry.value, runtime)) entry.key,
+    ];
+    for (final sid in removedWorkerIds) {
+      _byWorkerSession.remove(sid);
+      _workerMemberBySession.remove(sid);
+    }
     _byCwd.removeWhere((_, r) => identical(r, runtime));
   }
 
@@ -389,6 +429,7 @@ abstract final class OrchestratorRuntimeRegistry {
   static void clear() {
     _bySession.clear();
     _byWorkerSession.clear();
+    _workerMemberBySession.clear();
     _byCwd.clear();
     _all.clear();
   }
@@ -487,6 +528,66 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Returns the live isolated session backing [memberId] (a `ChatSession`
   /// when hosted by `WorkspaceOrchestratorHost`), or `null` if unavailable.
   Object? memberSession(String memberId) => host.sessionForMember(memberId);
+
+  /// Returns the live isolated session backing [memberId], lazily resuming its
+  /// persisted conversation if it is not yet open (e.g. after app restart).
+  Object? ensureMemberSession(String memberId) {
+    final member = memberByIdOrName(memberId);
+    if (member == null || member.status == OrchestratorMemberStatus.killed) {
+      return null;
+    }
+    return host.ensureMemberSession(member);
+  }
+
+  /// Stops all running worker sessions immediately (e.g. when the user stops
+  /// the coordinator), clearing pending dispatches and transitioning active
+  /// members to `waiting` without disposing their conversations so they can be
+  /// inspected and continued cleanly.
+  void stopAllMembers() {
+    host.stopAllMembers();
+    final now = _clock();
+    var changed = false;
+    for (var i = 0; i < _members.length; i++) {
+      final member = _members[i];
+      if (member.status == OrchestratorMemberStatus.working ||
+          member.status == OrchestratorMemberStatus.rateLimited) {
+        _members[i] = _appendTrace(
+          member.copyWith(
+            status: OrchestratorMemberStatus.waiting,
+            currentActivity: '已停止，等待继续',
+            elapsed: _elapsedFor(member, now),
+          ),
+          OrchestratorTraceEntry(
+            kind: 'stop',
+            detail: '随指挥官停止',
+            timestamp: now,
+          ),
+        );
+        changed = true;
+      }
+    }
+    if (changed) _notify();
+  }
+
+  /// Binds the real underlying kernel [threadId] onto [memberId] once the
+  /// worker CLI reports its persisted session UUID, ensuring restarts can
+  /// resume the exact same conversation rather than starting over.
+  void bindMemberThreadId(String memberId, String threadId) {
+    final trimmed = threadId.trim();
+    if (trimmed.isEmpty) return;
+    final idx = _members.indexWhere((m) => m.id == memberId);
+    if (idx < 0) return;
+    final member = _members[idx];
+    if (member.threadId == trimmed) return;
+    _members[idx] = member.copyWith(threadId: trimmed);
+    OrchestratorRuntimeRegistry.bindWorkerSession(
+      this,
+      trimmed,
+      memberId: member.id,
+      worktreePath: member.worktreePath,
+    );
+    _notify();
+  }
   /// Whether this runtime holds any mode, draft, timeline card, or execution
   /// state worth persisting across conversation switches or app restarts.
   bool get hasPersistentState =>
@@ -1136,7 +1237,12 @@ class OrchestratorRuntime extends ChangeNotifier {
         'filler pleasantries, treat any [human_intervention] board event as '
         'authoritative user input entered directly inside a member '
         'conversation, and surface product ambiguities via '
-        'orchestrator_decide.</system-reminder>';
+        'orchestrator_decide. After spawning or posting to teammates, END your '
+        'turn immediately — NEVER run sleep or Bash polling loops (BaoCode '
+        'automatically wakes you immediately when a teammate posts back). If '
+        'non-killed teammates already exist in orchestrator_status, continue '
+        'communicating with them via orchestrator_post instead of spawning '
+        'duplicate teammates.</system-reminder>';
   }
 
   void updateDraftLeader({
@@ -1428,10 +1534,20 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (normalizedId.isEmpty) {
       throw ArgumentError('Member id must not be empty.');
     }
-    if (_members.any(
-      (m) => m.id == normalizedId && m.status != OrchestratorMemberStatus.killed,
-    )) {
-      throw StateError('Member "$normalizedId" is already active.');
+    final existing = _members
+        .where(
+          (m) =>
+              m.id == normalizedId &&
+              m.status != OrchestratorMemberStatus.killed,
+        )
+        .firstOrNull;
+    if (existing != null) {
+      throw StateError(
+        'Member "$normalizedId" (${existing.name}) is already active '
+        '(status: ${existing.status.id}). Continue its existing conversation '
+        'with orchestrator_post(to: "${existing.name}") instead of spawning a '
+        'duplicate.',
+      );
     }
 
     final normalizedFiles = [
@@ -1490,6 +1606,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       OrchestratorRuntimeRegistry.bindWorkerSession(
         this,
         spawned.threadId!,
+        memberId: spawned.id,
         worktreePath: spawned.worktreePath,
       );
     }
@@ -1963,6 +2080,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       OrchestratorRuntimeRegistry.bindWorkerSession(
         this,
         newThreadId,
+        memberId: healed.id,
         worktreePath: healed.worktreePath,
       );
     }
@@ -2182,6 +2300,7 @@ class OrchestratorRuntime extends ChangeNotifier {
           OrchestratorRuntimeRegistry.bindWorkerSession(
             this,
             newThreadId,
+            memberId: member.id,
             worktreePath: member.worktreePath,
           );
         }
@@ -2530,6 +2649,20 @@ class OrchestratorRuntime extends ChangeNotifier {
     _members
       ..clear()
       ..addAll(restoredMembers);
+    for (final member in _members) {
+      final tid = member.threadId?.trim() ?? '';
+      if (tid.isNotEmpty &&
+          !tid.startsWith('orch-worker-') &&
+          !tid.startsWith('detached-') &&
+          !tid.startsWith('sim-')) {
+        OrchestratorRuntimeRegistry.bindWorkerSession(
+          this,
+          tid,
+          memberId: member.id,
+          worktreePath: member.worktreePath,
+        );
+      }
+    }
     _autoHealEvents
       ..clear()
       ..addAll(restoredAutoHeal);
@@ -2645,20 +2778,41 @@ class OrchestratorRuntime extends ChangeNotifier {
   void _routePost(OrchestratorBoardPost post) {
     final formatted = formatBoardPosts([post]);
     final targetLower = post.to.toLowerCase();
+    final isClosingBroadcast =
+        targetLower == 'all' && post.kind == OrchestratorBoardPostKind.done;
+
+    void wakeAndDispatch(OrchestratorMemberState member) {
+      if (post.kind != OrchestratorBoardPostKind.done &&
+          member.status != OrchestratorMemberStatus.working &&
+          member.status != OrchestratorMemberStatus.killed) {
+        final idx = _members.indexWhere((m) => m.id == member.id);
+        if (idx >= 0) {
+          _members[idx] = _members[idx].copyWith(
+            status: OrchestratorMemberStatus.working,
+          );
+        }
+      }
+      unawaited(
+        host.dispatchToMember(
+          targetMember: member,
+          from: post.from,
+          message: formatted,
+        ),
+      );
+    }
+
     if (targetLower == 'all') {
-      for (final member in _members) {
+      for (final member in List.of(_members)) {
         if (member.id == post.fromMemberId ||
             member.name == post.from ||
-            member.status.isTerminal) {
+            member.status == OrchestratorMemberStatus.killed) {
           continue;
         }
-        unawaited(
-          host.dispatchToMember(
-            targetMember: member,
-            from: post.from,
-            message: formatted,
-          ),
-        );
+        if (isClosingBroadcast &&
+            member.status == OrchestratorMemberStatus.done) {
+          continue;
+        }
+        wakeAndDispatch(member);
       }
       return;
     }
@@ -2669,14 +2823,8 @@ class OrchestratorRuntime extends ChangeNotifier {
       return;
     }
     final target = memberByIdOrName(post.to);
-    if (target != null && !target.status.isTerminal) {
-      unawaited(
-        host.dispatchToMember(
-          targetMember: target,
-          from: post.from,
-          message: formatted,
-        ),
-      );
+    if (target != null && target.status != OrchestratorMemberStatus.killed) {
+      wakeAndDispatch(target);
     }
   }
 
