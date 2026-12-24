@@ -52,6 +52,16 @@ export interface AcpKernelOptions {
   skipBriefInjection?: boolean;
   skipMcpServers?: boolean;
   protocolMode?: "events" | "claude-stream";
+  /** Silence threshold (ms) before an active turn without running tools is treated as stalled. */
+  stallAfterMs?: number;
+  /** Silence threshold (ms) before an active turn with running tools/terminals is treated as stalled. */
+  toolStallAfterMs?: number;
+  /** Watchdog poll interval (ms) during an active turn. */
+  stallCheckEveryMs?: number;
+  /** Wall-clock jump tolerance (ms) used to ignore OS sleep/wake gaps. */
+  sleepToleranceMs?: number;
+  /** Grace window (ms) after `session/cancel` before force-closing a stuck ACP client. */
+  cancelGraceMs?: number;
 }
 
 export type AcpPermissionOptionKind =

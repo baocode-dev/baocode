@@ -229,9 +229,12 @@ export interface AgyTransportTimings {
   maxLiveProcesses?: number;
   stallAfterMs?: number;
   backgroundStallAfterMs?: number;
+  waitingStallAfterMs?: number;
   checkEveryMs?: number;
   sleepToleranceMs?: number;
   cancelGraceMs?: number;
+  mcpRequestTimeoutMs?: number;
+  mcpBodyTimeoutMs?: number;
   bgTaskPollIntervalMs?: number;
   bgBlockIdleFlushDelayMs?: number;
   subagentPollIntervalMs?: number;
@@ -251,9 +254,12 @@ export interface ResolvedAgyTransportTimings {
   maxLiveProcesses: number;
   stallAfterMs: number;
   backgroundStallAfterMs: number;
+  waitingStallAfterMs: number;
   checkEveryMs: number;
   sleepToleranceMs: number;
   cancelGraceMs: number;
+  mcpRequestTimeoutMs: number;
+  mcpBodyTimeoutMs: number;
   bgTaskPollIntervalMs: number;
   bgBlockIdleFlushDelayMs: number;
   subagentPollIntervalMs: number;
@@ -271,11 +277,14 @@ export const DEFAULT_AGY_TIMINGS: ResolvedAgyTransportTimings = {
   idleForMs: 10 * 60 * 1000,
   botIdleForMs: 3 * 60 * 1000,
   maxLiveProcesses: 4,
-  stallAfterMs: 15 * 60 * 1000,
-  backgroundStallAfterMs: 45 * 60 * 1000,
-  checkEveryMs: 60 * 1000,
+  stallAfterMs: 5 * 60 * 1000,
+  backgroundStallAfterMs: 15 * 60 * 1000,
+  waitingStallAfterMs: 15 * 60 * 1000,
+  checkEveryMs: 15 * 1000,
   sleepToleranceMs: 10 * 1000,
   cancelGraceMs: 15 * 1000,
+  mcpRequestTimeoutMs: 5 * 60 * 1000,
+  mcpBodyTimeoutMs: 30 * 1000,
   bgTaskPollIntervalMs: 600,
   bgBlockIdleFlushDelayMs: 1500,
   subagentPollIntervalMs: 1200,
@@ -1669,6 +1678,8 @@ export class AgyTransport implements KernelSession {
   private _subagentBytesReadCount = 0;
 
   private mcpOpen = 0;
+  private readonly mcpAborts = new Set<AbortController>();
+  private readonly hasExplicitMcpTimeout: boolean;
   private readonly pendingMcpResults: Array<{
     name: string;
     argsKey: string | null;
@@ -1703,6 +1714,8 @@ export class AgyTransport implements KernelSession {
     this.ctx = ctx;
     this.runtime = options.runtime;
     this.timings = { ...DEFAULT_AGY_TIMINGS, ...options.timings };
+    this.hasExplicitMcpTimeout =
+      options.timings?.mcpRequestTimeoutMs !== undefined;
     this.cwd = ctx.cwd ?? process.cwd();
     this.persist = ctx.persist ?? true;
     this.approvesAll = ctx.approvesAll ?? ctx.workspace?.approvesAll ?? false;
@@ -2761,15 +2774,18 @@ export class AgyTransport implements KernelSession {
         now - checkedAt >
         this.timings.checkEveryMs + this.timings.sleepToleranceMs;
       checkedAt = now;
-      if (slept || turn.cancelled || this.isWaiting(turn)) {
+      if (slept || turn.cancelled || this.asked.size > 0) {
         turn.heard = new Date(now);
         return;
       }
-      const limit = this.hasActiveBackgroundAgents
-        ? this.timings.backgroundStallAfterMs
-        : this.timings.stallAfterMs;
+      const limit = this.isWaiting(turn)
+        ? this.timings.waitingStallAfterMs
+        : this.hasActiveBackgroundAgents
+          ? this.timings.backgroundStallAfterMs
+          : this.timings.stallAfterMs;
       if (now - turn.heard.getTime() < limit) return;
       turn.stalled = true;
+      this.abortInFlightMcp();
       this.interrupt();
       this.dropConnection();
     }, this.timings.checkEveryMs);
@@ -3411,7 +3427,7 @@ export class AgyTransport implements KernelSession {
   // --- Watchdog & interrupt --------------------------------------------------
 
   private isWaiting(turn: ActiveTurn): boolean {
-    if (this.asked.size > 0 || this.mcpOpen > 0) return true;
+    if (this.mcpOpen > 0) return true;
     for (const bg of this.bgCommands.values()) {
       if (!bg.isDaemon) return true;
     }
@@ -3421,6 +3437,25 @@ export class AgyTransport implements KernelSession {
       if (!(this.bgCommands.get(call.claudeId)?.isDaemon ?? false)) return true;
     }
     return false;
+  }
+
+  private abortInFlightMcp(): void {
+    for (const controller of [...this.mcpAborts]) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors.
+      }
+    }
+    this.mcpAborts.clear();
+  }
+
+  private mcpTimeoutFor(server: string): number {
+    if (this.hasExplicitMcpTimeout) return this.timings.mcpRequestTimeoutMs;
+    if (server === "remote") {
+      return Math.max(this.timings.mcpRequestTimeoutMs, 11 * 60 * 1000);
+    }
+    return this.timings.mcpRequestTimeoutMs;
   }
 
   private get hasActiveBackgroundAgents(): boolean {
@@ -3447,6 +3482,7 @@ export class AgyTransport implements KernelSession {
       deferred.resolve(null);
     }
     this.asked.clear();
+    this.abortInFlightMcp();
     if (!this.open && this.starting !== null) {
       this.dropConnection();
     } else if (this.agySession !== null) {
@@ -4797,20 +4833,32 @@ export class AgyTransport implements KernelSession {
     try {
       const matchedCall = this.matchMcpCall(server, message, true);
       const forwarded = this.withToolUseMeta(message, matchedCall);
+      const mcpTimeoutMs = this.mcpTimeoutFor(server);
       let answer: Record<string, unknown> | null = null;
       if (typeof this.ctx.host.mcpCall === "function") {
         answer =
-          (await this.ctx.host.mcpCall(server, forwarded, this.ctx.instanceId)) ??
-          null;
+          (await this.raceMcpWithAbort(
+            server,
+            mcpTimeoutMs,
+            this.ctx.host.mcpCall(server, forwarded, this.ctx.instanceId),
+          )) ?? null;
       } else {
         const hostEntry = this.hostMcpServers.find((s) => s.name === server);
         if (hostEntry) {
-          answer = await this.forwardHostMcpHttp(hostEntry, forwarded);
+          answer = await this.forwardHostMcpHttp(
+            hostEntry,
+            forwarded,
+            mcpTimeoutMs,
+          );
         } else {
-          const response = await this.kernel.request(
-            "mcp_message",
-            { server_name: server, message: forwarded },
-            60 * 60 * 1000,
+          const response = await this.raceMcpWithAbort(
+            server,
+            mcpTimeoutMs,
+            this.kernel.request(
+              "mcp_message",
+              { server_name: server, message: forwarded },
+              mcpTimeoutMs,
+            ),
           );
           if (!("id" in message)) return null;
           answer = isRecord(response.mcp_response)
@@ -4823,29 +4871,126 @@ export class AgyTransport implements KernelSession {
       return answer;
     } finally {
       this.mcpOpen--;
+      if (this.turn) this.turn.heard = new Date();
+    }
+  }
+
+  private async raceMcpWithAbort<T>(
+    server: string,
+    timeoutMs: number,
+    work: Promise<T>,
+  ): Promise<T> {
+    const controller = new AbortController();
+    this.mcpAborts.add(controller);
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Prevent unhandled rejections if the underlying promise rejects after timeout/cancel.
+    work.catch(() => {});
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const onAbort = (): void => {
+          reject(
+            new Error(
+              timedOut
+                ? `MCP server "${server}" timed out after ${timeoutMs}ms`
+                : `MCP request to "${server}" was cancelled`,
+            ),
+          );
+        };
+        if (controller.signal.aborted) {
+          onAbort();
+          return;
+        }
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+        if (timeoutMs > 0) {
+          timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, timeoutMs);
+          timer.unref?.();
+        }
+        work.then(
+          (val) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            resolve(val);
+          },
+          (err) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.mcpAborts.delete(controller);
     }
   }
 
   private async forwardHostMcpHttp(
     server: McpHttpServerConfig,
     message: Record<string, unknown>,
+    timeoutMs: number,
   ): Promise<Record<string, unknown> | null> {
-    const response = await fetch(server.url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(server.headers ?? {}),
-      },
-      body: JSON.stringify(message),
-    });
-    if (response.status === 202 || response.status === 204) return null;
-    const text = await response.text();
-    if (!text.trim()) return null;
+    const controller = new AbortController();
+    this.mcpAborts.add(controller);
+    let timedOutPhase: "request" | "body" | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const armTimer = (ms: number, phase: "request" | "body"): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (ms > 0) {
+        timer = setTimeout(() => {
+          timedOutPhase = phase;
+          controller.abort();
+        }, ms);
+        timer.unref?.();
+      }
+    };
+    const bodyTimeoutMs =
+      timeoutMs > 0
+        ? Math.min(this.timings.mcpBodyTimeoutMs, timeoutMs)
+        : this.timings.mcpBodyTimeoutMs;
+    armTimer(timeoutMs, "request");
     try {
-      const parsed = JSON.parse(text) as unknown;
-      return isRecord(parsed) ? parsed : null;
-    } catch {
-      return null;
+      const response = await fetch(server.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(server.headers ?? {}),
+        },
+        body: JSON.stringify(message),
+        signal: controller.signal,
+      });
+      if (response.status === 202 || response.status === 204) {
+        void response.body?.cancel().catch(() => {});
+        return null;
+      }
+      armTimer(bodyTimeoutMs, "body");
+      const text = await response.text();
+      if (!text.trim()) return null;
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        return isRecord(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    } catch (error) {
+      if (timedOutPhase === "request") {
+        throw new Error(
+          `MCP server "${server.name}" timed out after ${timeoutMs}ms`,
+        );
+      }
+      if (timedOutPhase === "body") {
+        throw new Error(
+          `MCP server "${server.name}" response body timed out after ${bodyTimeoutMs}ms`,
+        );
+      }
+      if (controller.signal.aborted) {
+        throw new Error(`MCP request to "${server.name}" was cancelled`);
+      }
+      throw error;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.mcpAborts.delete(controller);
     }
   }
 
@@ -5034,6 +5179,7 @@ export class AgyTransport implements KernelSession {
   }
 
   private dropConnection(): void {
+    this.abortInFlightMcp();
     const connection = this.connection;
     this.connection = null;
     this.open = false;

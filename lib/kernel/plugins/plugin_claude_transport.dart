@@ -285,6 +285,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     Future<List<Map<String, Object?>>> Function()? mcpServersLoader,
     FutureOr<void> Function(Map<String, Object?> settings)?
     onFlagSettingsChanged,
+    this.cancelGrace = const Duration(seconds: 10),
     this._environment,
   }) : _mode = launch.permissionMode ?? 'default',
        _prePlanMode = (launch.permissionMode ?? 'default') == 'plan'
@@ -361,6 +362,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     Future<List<Map<String, Object?>>> Function()? mcpServersLoader,
     FutureOr<void> Function(Map<String, Object?> settings)?
     onFlagSettingsChanged,
+    Duration cancelGrace = const Duration(seconds: 10),
     Map<String, String>? environment,
     bool isRemote = false,
     RemoteWorkspaceConfig? remoteWorkspace,
@@ -407,6 +409,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       briefLoader: briefLoader,
       mcpServersLoader: mcpServersLoader,
       onFlagSettingsChanged: onFlagSettingsChanged,
+      cancelGrace: cancelGrace,
       environment: environment,
     );
   }
@@ -500,6 +503,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final Future<List<Map<String, Object?>>> Function()? _mcpServersLoader;
   final FutureOr<void> Function(Map<String, Object?> settings)?
   _onFlagSettingsChanged;
+  final Duration cancelGrace;
   final Map<String, String>? _environment;
 
   String? get _remoteServerName {
@@ -1114,7 +1118,18 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
   void _interrupt() {
     final turn = _turn;
-    if (turn != null) turn.cancelled = true;
+    if (turn != null) {
+      final wasCancelled = turn.cancelled;
+      turn.cancelled = true;
+      if (!wasCancelled && !turn.done.isCompleted) {
+        turn.cancelTimer?.cancel();
+        turn.cancelTimer = Timer(cancelGrace, () {
+          if (_closed || _turn != turn || turn.done.isCompleted) return;
+          _disposePlugin();
+          turn.done.complete(TurnEnded(0, turn.id, interrupted: true));
+        });
+      }
+    }
     _cancelRemoteWorkspace();
     _plugin?.cancel();
   }
@@ -1245,7 +1260,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ended = await turn.done.future;
       } on Object catch (error) {
         turn.error ??= _cleanError(error);
+      } finally {
+        turn.cancelTimer?.cancel();
+        turn.cancelTimer = null;
       }
+    } else {
+      turn.cancelTimer?.cancel();
+      turn.cancelTimer = null;
     }
 
     if (_closed) {
@@ -1975,6 +1996,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       case TurnEnded():
         final turn = _turn;
         if (turn != null && turn.id == event.turnId && !turn.done.isCompleted) {
+          turn.cancelTimer?.cancel();
+          turn.cancelTimer = null;
           turn.done.complete(event);
         }
       case SwarmReported(:final swarm):
@@ -5117,8 +5140,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       unawaited(mcpServer.close().catchError((Object _) {}));
     }
     final turn = _turn;
-    if (turn != null && !turn.done.isCompleted) {
-      turn.done.complete(null);
+    if (turn != null) {
+      turn.cancelTimer?.cancel();
+      turn.cancelTimer = null;
+      if (!turn.done.isCompleted) {
+        turn.done.complete(null);
+      }
     }
     _disposePlugin();
     final rw = _remoteWorkspace;
@@ -5156,6 +5183,7 @@ class _ActiveTurn {
   double startCostUsd;
   bool statsCostUpdated = false;
   bool cancelled = false;
+  Timer? cancelTimer;
   String? error;
 }
 

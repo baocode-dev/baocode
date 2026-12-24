@@ -410,6 +410,11 @@ import {
 var DEFAULT_VERSION_TIMEOUT_MS = 3000;
 var DEFAULT_INIT_TIMEOUT_MS = 60000;
 var DEFAULT_TERMINAL_OUTPUT_LIMIT = 256 * 1024;
+var DEFAULT_STALL_AFTER_MS = 5 * 60000;
+var DEFAULT_TOOL_STALL_AFTER_MS = 12 * 60000;
+var DEFAULT_STALL_CHECK_EVERY_MS = 15000;
+var DEFAULT_SLEEP_TOLERANCE_MS = 1e4;
+var DEFAULT_CANCEL_GRACE_MS = 1e4;
 var MAX_LCS_CELLS = 250000;
 var MAX_SYMLINK_DEPTH = 40;
 var ACP_PATH_FORBIDDEN = -32001;
@@ -1509,7 +1514,41 @@ function createAcpKernel(opts) {
     let intentionalClose = false;
     let activeTurnId = null;
     let cancelled = false;
+    let stalled = false;
+    let lastActivityAt = 0;
+    let stallTimer = null;
+    let cancelGraceTimer = null;
     let loadingHistory = false;
+    const stallAfterMs = opts.stallAfterMs ?? DEFAULT_STALL_AFTER_MS;
+    const toolStallAfterMs = opts.toolStallAfterMs ?? (opts.stallAfterMs !== undefined ? Math.max(opts.stallAfterMs * 2, opts.stallAfterMs) : DEFAULT_TOOL_STALL_AFTER_MS);
+    const stallCheckEveryMs = opts.stallCheckEveryMs ?? (stallAfterMs > 0 ? Math.min(DEFAULT_STALL_CHECK_EVERY_MS, Math.max(10, Math.floor(stallAfterMs / 4))) : DEFAULT_STALL_CHECK_EVERY_MS);
+    const sleepToleranceMs = opts.sleepToleranceMs ?? DEFAULT_SLEEP_TOLERANCE_MS;
+    const cancelGraceMs = opts.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
+    function touchActivity() {
+      lastActivityAt = Date.now();
+    }
+    function clearTurnTimers() {
+      if (stallTimer !== null) {
+        clearInterval(stallTimer);
+        stallTimer = null;
+      }
+      if (cancelGraceTimer !== null) {
+        clearTimeout(cancelGraceTimer);
+        cancelGraceTimer = null;
+      }
+    }
+    function hasActiveToolOrTerminal(turnStartedAt) {
+      for (const term of terminals.values()) {
+        if (term.exitStatus === null)
+          return true;
+      }
+      for (const call of toolCalls.values()) {
+        if (call.startedAt >= turnStartedAt && mapToolStatus(call.status) === "running") {
+          return true;
+        }
+      }
+      return false;
+    }
     let lastSessionCostUsd = null;
     let turnCostDeltaUsd = 0;
     let turnUpdateUsage = null;
@@ -1787,6 +1826,7 @@ function createAcpKernel(opts) {
       }
     }
     function handleNotification(method, params) {
+      touchActivity();
       if (method !== "session/update")
         return;
       const update = asRecord2(params.update ?? params);
@@ -1951,6 +1991,7 @@ function createAcpKernel(opts) {
       }
     }
     async function handleServerRequest(method, params) {
+      touchActivity();
       switch (method) {
         case "session/request_permission": {
           const rawOptions = Array.isArray(params.options) ? params.options : [];
@@ -2397,6 +2438,7 @@ function createAcpKernel(opts) {
       return startPromise;
     }
     async function stopClient() {
+      clearTurnTimers();
       startGen++;
       intentionalClose = true;
       startPromise = null;
@@ -2434,9 +2476,11 @@ function createAcpKernel(opts) {
         seenTurns.add(turn.id);
         activeTurnId = turn.id;
         cancelled = false;
+        stalled = false;
         turnCostDeltaUsd = 0;
         turnUpdateUsage = null;
         const startedAt = Date.now();
+        lastActivityAt = startedAt;
         emit.turnStarted(turn.id);
         emit.userMessage(turn.id, turn);
         activitySet = true;
@@ -2487,6 +2531,33 @@ function createAcpKernel(opts) {
               mimeType: image.mediaType
             });
           }
+          touchActivity();
+          if (stallAfterMs > 0) {
+            let lastCheckAt = Date.now();
+            stallTimer = setInterval(() => {
+              const now = Date.now();
+              const slept = now - lastCheckAt > stallCheckEveryMs + sleepToleranceMs;
+              lastCheckAt = now;
+              if (disposed || activeTurnId !== turn.id || cancelled)
+                return;
+              if (slept || pendingApprovals.size > 0) {
+                lastActivityAt = now;
+                return;
+              }
+              const limit = hasActiveToolOrTerminal(startedAt) ? toolStallAfterMs : stallAfterMs;
+              if (now - lastActivityAt < limit)
+                return;
+              stalled = true;
+              cancelled = true;
+              clearTurnTimers();
+              cancelAllApprovals();
+              if (client && !client.closed && acpSessionId) {
+                client.notify("session/cancel", { sessionId: acpSessionId });
+              }
+              stopClient();
+            }, stallCheckEveryMs);
+            stallTimer.unref?.();
+          }
           const result = await client.request("session/prompt", { sessionId: acpSessionId, prompt }, { timeoutMs: 0 });
           flushStreaming();
           clearActivity();
@@ -2527,7 +2598,9 @@ function createAcpKernel(opts) {
           clearActivity();
           cancelAllApprovals();
           const finishedAt = Date.now();
-          if (!cancelled && !disposed) {
+          if (stalled && !disposed) {
+            emit.notice(`${turn.id}:error`, "error", `${opts.id} stopped answering and was restarted.`);
+          } else if (!cancelled && !disposed) {
             const msg = err instanceof Error ? err.message : String(err);
             emit.notice(`${turn.id}:error`, "error", msg);
           }
@@ -2537,24 +2610,37 @@ function createAcpKernel(opts) {
             finishedAt
           });
         } finally {
+          clearTurnTimers();
           if (activeTurnId === turn.id) {
             activeTurnId = null;
+            stalled = false;
             turnCostDeltaUsd = 0;
             turnUpdateUsage = null;
           }
         }
       },
       async cancel() {
+        const targetTurnId = activeTurnId;
         cancelled = true;
         cancelAllApprovals();
-        if (client && !client.closed && acpSessionId && activeTurnId) {
+        if (client && !client.closed && acpSessionId && targetTurnId) {
           client.notify("session/cancel", { sessionId: acpSessionId });
+        }
+        if (targetTurnId && cancelGraceMs > 0 && cancelGraceTimer === null) {
+          cancelGraceTimer = setTimeout(() => {
+            cancelGraceTimer = null;
+            if (disposed || activeTurnId !== targetTurnId)
+              return;
+            stopClient();
+          }, cancelGraceMs);
+          cancelGraceTimer.unref?.();
         }
       },
       answer(requestId, answer) {
         const pending = pendingApprovals.get(requestId);
         if (!pending)
           return;
+        touchActivity();
         pendingApprovals.delete(requestId);
         emit.interactionResolved(requestId);
         if (answer.type === "approval") {

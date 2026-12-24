@@ -102,7 +102,7 @@ const RPC_REQUEST_CANCELLED = -32800;
 const HOST_REQUEST_TIMEOUT_MS = 30_000;
 const HOST_LOOPBACK_TIMEOUT_MS = 60_000;
 const HOST_LONG_REQUEST_TIMEOUT_MS = 15 * 60_000;
-const HOST_MCP_TIMEOUT_MS = 60 * 60_000;
+const HOST_MCP_TIMEOUT_MS = 11 * 60_000;
 
 class RpcMethodError extends Error {
   constructor(

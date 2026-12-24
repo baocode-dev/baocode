@@ -26,6 +26,36 @@ interface RelayRoute {
   targetUrl: string;
   headers: Record<string, string>;
   expectedAuth: string;
+  timeoutMs: number;
+}
+
+export interface CodexMcpRelayTimeouts {
+  /** Max time to read incoming loopback request body (ms). */
+  requestBodyTimeoutMs?: number;
+  /** Default upstream headers/response timeout for standard MCP servers (ms). */
+  headersTimeoutMs?: number;
+  /** Upstream headers/response timeout for the `remote` MCP server (ms). */
+  remoteHeadersTimeoutMs?: number;
+  /** Max silence between chunks while streaming an upstream response body (ms). */
+  streamIdleTimeoutMs?: number;
+}
+
+export const DEFAULT_CODEX_MCP_RELAY_TIMEOUTS: Required<CodexMcpRelayTimeouts> = Object.freeze({
+  requestBodyTimeoutMs: 30_000,
+  headersTimeoutMs: 5 * 60_000,
+  remoteHeadersTimeoutMs: 11 * 60_000,
+  streamIdleTimeoutMs: 120_000,
+});
+
+let activeRelayTimeouts: Required<CodexMcpRelayTimeouts> = {
+  ...DEFAULT_CODEX_MCP_RELAY_TIMEOUTS,
+};
+
+/** Test hook to override token-hiding MCP relay timeouts without sleeping. */
+export function setCodexMcpRelayTimeoutsForTest(overrides?: CodexMcpRelayTimeouts): void {
+  activeRelayTimeouts = overrides
+    ? { ...DEFAULT_CODEX_MCP_RELAY_TIMEOUTS, ...overrides }
+    : { ...DEFAULT_CODEX_MCP_RELAY_TIMEOUTS };
 }
 
 export interface CodexMcpConfig {
@@ -133,7 +163,126 @@ function urlEmbedsSecret(url: string, token: string): boolean {
   return encoded !== token && url.includes(encoded);
 }
 
-function startTokenHidingRelay(routes: Map<string, RelayRoute>): {
+class RelayTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RelayTimeoutError";
+  }
+}
+
+async function readRequestBodyWithTimeout(
+  req: Request,
+  timeoutMs: number,
+): Promise<ArrayBuffer> {
+  if (timeoutMs <= 0) return req.arrayBuffer();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      req.arrayBuffer(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new RelayTimeoutError("MCP relay request body timed out"));
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function watchRelayStream(
+  body: ReadableStream<Uint8Array>,
+  controller: AbortController,
+  idleTimeoutMs: number,
+  onDone: () => void,
+): ReadableStream<Uint8Array> {
+  if (idleTimeoutMs <= 0) {
+    // Wrap only to detach the client-abort listener when the body drains or cancels.
+    const reader = body.getReader();
+    return new ReadableStream<Uint8Array>({
+      async pull(streamController) {
+        try {
+          const result = await reader.read();
+          if (result.done) {
+            onDone();
+            streamController.close();
+          } else {
+            streamController.enqueue(result.value);
+          }
+        } catch (err) {
+          onDone();
+          streamController.error(err);
+        }
+      },
+      cancel(reason) {
+        onDone();
+        controller.abort();
+        return reader.cancel(reason).catch(() => {});
+      },
+    });
+  }
+  const reader = body.getReader();
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearIdle = (): void => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(streamController) {
+      let timedOut = false;
+      const readPromise = reader.read();
+      // Swallow late rejection if timeout wins the race.
+      readPromise.catch(() => {});
+      try {
+        const result = await Promise.race([
+          readPromise,
+          new Promise<never>((_, reject) => {
+            idleTimer = setTimeout(() => {
+              timedOut = true;
+              reject(new RelayTimeoutError("MCP relay upstream stream timed out"));
+              void reader.cancel().catch(() => {});
+              controller.abort();
+            }, idleTimeoutMs);
+            idleTimer.unref?.();
+          }),
+        ]);
+        clearIdle();
+        if (result.done) {
+          onDone();
+          streamController.close();
+        } else {
+          streamController.enqueue(result.value);
+        }
+      } catch (err) {
+        clearIdle();
+        onDone();
+        if (timedOut || controller.signal.aborted) {
+          try {
+            streamController.close();
+          } catch {
+            // Ignore already-closed stream.
+          }
+        } else {
+          streamController.error(err);
+        }
+      }
+    },
+    cancel(reason) {
+      clearIdle();
+      onDone();
+      controller.abort();
+      return reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
+function startTokenHidingRelay(
+  routes: Map<string, RelayRoute>,
+  timeouts: Required<CodexMcpRelayTimeouts>,
+): {
   port: number;
   close(): Promise<void>;
 } {
@@ -160,33 +309,75 @@ function startTokenHidingRelay(routes: Map<string, RelayRoute>): {
         headers.set(name, value);
       }
 
+      const controller = new AbortController();
+      const onClientAbort = (): void => controller.abort();
+      if (req.signal.aborted) {
+        controller.abort();
+      } else {
+        req.signal.addEventListener("abort", onClientAbort, { once: true });
+      }
+      let headersTimedOut = false;
+      let headersTimer: ReturnType<typeof setTimeout> | undefined;
+
       try {
         const hasBody = req.method !== "GET" && req.method !== "HEAD";
-        const bodyBytes = hasBody ? await req.arrayBuffer() : undefined;
+        const bodyBytes = hasBody
+          ? await readRequestBodyWithTimeout(req, timeouts.requestBodyTimeoutMs)
+          : undefined;
+        if (route.timeoutMs > 0) {
+          headersTimer = setTimeout(() => {
+            headersTimedOut = true;
+            controller.abort();
+          }, route.timeoutMs);
+          headersTimer.unref?.();
+        }
         const upstream = await fetch(route.targetUrl, {
           method: req.method,
           headers,
           body: bodyBytes && bodyBytes.byteLength > 0 ? bodyBytes : undefined,
-          signal: req.signal,
+          signal: controller.signal,
         });
+        if (headersTimer !== undefined) {
+          clearTimeout(headersTimer);
+          headersTimer = undefined;
+        }
         const responseHeaders = new Headers();
         for (const name of FORWARDED_RESPONSE_HEADERS) {
           const value = upstream.headers.get(name);
           if (value !== null) responseHeaders.set(name, value);
         }
-        return new Response(upstream.body, {
+        const detachAbort = (): void => {
+          req.signal.removeEventListener("abort", onClientAbort);
+        };
+        const wrappedBody = upstream.body
+          ? watchRelayStream(
+              upstream.body,
+              controller,
+              timeouts.streamIdleTimeoutMs,
+              detachAbort,
+            )
+          : (detachAbort(), null);
+        return new Response(wrappedBody, {
           status: upstream.status,
           headers: responseHeaders,
         });
-      } catch {
+      } catch (err) {
+        if (headersTimer !== undefined) clearTimeout(headersTimer);
+        req.signal.removeEventListener("abort", onClientAbort);
+        const timedOut = headersTimedOut || err instanceof RelayTimeoutError;
         // Omit raw fetch error / route.targetUrl so embedded path tokens never leak into logs.
         return Response.json(
           {
             jsonrpc: "2.0",
             id: null,
-            error: { code: -32603, message: "MCP relay error: upstream request failed" },
+            error: {
+              code: -32603,
+              message: timedOut
+                ? "MCP relay error: upstream request timed out"
+                : "MCP relay error: upstream request failed",
+            },
           },
-          { status: 502 },
+          { status: timedOut ? 504 : 502 },
         );
       }
     },
@@ -231,6 +422,8 @@ export interface PrepareCodexMcpOptions {
    * rejecting tool calls under `never` / read-only approval policies.
    */
   approveRemoteTools?: boolean;
+  /** Optional timeout overrides for the loopback token-hiding MCP relay. */
+  relayTimeouts?: CodexMcpRelayTimeouts;
 }
 
 export function prepareCodexMcpConfig(
@@ -253,6 +446,9 @@ export function prepareCodexMcpConfig(
     const usedEnvVars = new Set(Object.keys(env));
     const serverKeys = assignCodexServerKeys(resolved.servers.map((s) => s.name));
 
+    const relayTimeouts: Required<CodexMcpRelayTimeouts> = options?.relayTimeouts
+      ? { ...activeRelayTimeouts, ...options.relayTimeouts }
+      : activeRelayTimeouts;
     const relayRoutes = new Map<string, RelayRoute>();
     const relayPathByIndex = new Map<number, string>();
     for (let i = 0; i < bindings.length; i++) {
@@ -267,12 +463,16 @@ export function prepareCodexMcpConfig(
         targetUrl: server.url,
         headers: { ...(server.headers ?? {}) },
         expectedAuth: `Bearer ${token}`,
+        timeoutMs:
+          server.name === "remote"
+            ? relayTimeouts.remoteHeadersTimeoutMs
+            : relayTimeouts.headersTimeoutMs,
       });
       relayPathByIndex.set(i, path);
     }
 
     if (relayRoutes.size > 0) {
-      relay = startTokenHidingRelay(relayRoutes);
+      relay = startTokenHidingRelay(relayRoutes, relayTimeouts);
     }
 
     const args: string[] = [];
