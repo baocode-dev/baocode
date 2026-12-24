@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart' hide ColorScheme;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:bao_editor/monaco/vs/workbench/services/themes/common/color_theme_data.dart';
 import 'package:baocode/extensions/adapters/theme_extension_adapter.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/workbench_theme.dart';
@@ -385,6 +386,137 @@ void main() {
     expect(identical(themes.colorTheme, customizedTheme), isFalse);
     expect(identical(themes.colorTheme, baseTheme), isTrue);
     expect(themes.colors['editor.background'], baseBg);
+  });
+
+  test('missing focusBorder falls back to a saturated theme accent and '
+      'derives a matching translucent selection background', () {
+    final theme = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#fcfcfc',
+        'button.background': '#ff8a00',
+        'textLink.foreground': '#ffb45b',
+        'list.activeSelectionBackground': '#e7e5e4',
+        'list.activeSelectionForeground': '#292524',
+        'list.activeSelectionIconForeground': '#ffffff',
+        'list.hoverBackground': '#e8e8e8',
+      },
+    );
+    final colors = WorkbenchColors(theme);
+    expect(colors.theme.defines('focusBorder'), isFalse);
+    expect(colors['focusBorder'], const Color(0xFFFF8A00));
+    expect(colors['list.focusOutline'], const Color(0xFFFF8A00));
+    expect(colors['agentsChatInput.focusBorder'], const Color(0xFFFF8A00));
+    // Active selection background is a translucent tint of the orange outline.
+    final selBg = colors['list.activeSelectionBackground'];
+    expect(selBg.r, closeTo(1.0, 0.01));
+    expect(selBg.g, closeTo(0x8A / 255, 0.01));
+    expect(selBg.b, closeTo(0.0, 0.01));
+    expect(selBg.a, closeTo(0.14, 0.02));
+    // White icon on light selection surface is guarded to readable foreground.
+    expect(
+      colors['list.activeSelectionIconForeground'],
+      const Color(0xFF292524),
+    );
+  });
+
+  test('near-invisible hover and inactive selection surfaces are lifted and '
+      'low-contrast inactive foregrounds fall back to readable text', () {
+    final faintTheme = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#fcfcfc',
+        'foreground': '#292524',
+        'list.hoverBackground': '#00000005',
+        'list.inactiveSelectionBackground': '#f9f9f9',
+      },
+    );
+    final colors = WorkbenchColors(faintTheme);
+    expect(colors['list.hoverBackground'], isNot(const Color(0x05000000)));
+    expect(
+      colors['list.inactiveSelectionBackground'],
+      isNot(const Color(0xFFF9F9F9)),
+    );
+
+    final lowContrastInactiveFg = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#fbf1c7',
+        'foreground': '#3c3836',
+        'list.inactiveSelectionBackground': '#ebdbb280',
+        'list.inactiveSelectionForeground': '#eee8d5',
+      },
+    );
+    expect(
+      WorkbenchColors(
+        lowContrastInactiveFg,
+      )['list.inactiveSelectionForeground'],
+      const Color(0xFF3C3836),
+    );
+  });
+
+  test('selection background derives from the outline hue while preserving '
+      'hand-tuned translucent themes and readable text', () {
+    // Light Modern: keeps its #005FB8 outline and tints its grey fill to match.
+    final lightModern = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#f8f8f8',
+        'foreground': '#3b3b3b',
+        'focusBorder': '#005fb8',
+        'list.focusAndSelectionOutline': '#005fb8',
+        'list.activeSelectionBackground': '#e8e8e8',
+        'list.activeSelectionForeground': '#000000',
+        'list.hoverBackground': '#f2f2f2',
+      },
+    );
+    final lmColors = WorkbenchColors(lightModern);
+    expect(lmColors['list.focusAndSelectionOutline'], const Color(0xFF005FB8));
+    final lmBg = lmColors['list.activeSelectionBackground'];
+    expect(lmBg.r, closeTo(0x00 / 255, 0.01));
+    expect(lmBg.g, closeTo(0x5F / 255, 0.01));
+    expect(lmBg.b, closeTo(0xB8 / 255, 0.01));
+    expect(lmBg.a, closeTo(0.14, 0.02));
+    expect(
+      lmColors['list.activeSelectionForeground'],
+      const Color(0xFF000000),
+    );
+
+    // Hand-tuned translucent theme (Bao Light style) stays untouched.
+    final baoLight = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#f3f3f1',
+        'foreground': '#292927',
+        'focusBorder': '#c4975a',
+        'list.focusOutline': '#e2b373',
+        'list.activeSelectionBackground': '#e2b37338',
+        'list.activeSelectionForeground': '#292927',
+        'list.hoverBackground': '#25231e14',
+      },
+    );
+    expect(
+      WorkbenchColors(baoLight)['list.activeSelectionBackground'],
+      const Color(0x38E2B373),
+    );
+
+    // Light pastel theme with white selection text guards text to dark fg.
+    final oranji = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#fafafa',
+        'foreground': '#333333',
+        'focusBorder': '#ff9940cc',
+        'list.focusOutline': '#ff9940',
+        'list.activeSelectionBackground': '#ff994099',
+        'list.activeSelectionForeground': '#fffffd',
+        'list.hoverBackground': '#ff994033',
+      },
+    );
+    expect(
+      WorkbenchColors(oranji)['list.activeSelectionForeground'],
+      const Color(0xFF333333),
+    );
   });
 }
 

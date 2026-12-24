@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../chat/floating/floating_layer.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
+import '../ide/ide_menu.dart' show IdeMenuColors;
 import '../theme/app_theme.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
@@ -246,7 +247,7 @@ class _MenuRowState extends State<_MenuRow> {
       padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
         color: _hovered
-            ? themeColors['menu.selectionBackground']
+            ? IdeMenuColors.selectionBackground
             : Colors.transparent,
         borderRadius: BorderRadius.circular(5),
       ),
@@ -271,8 +272,12 @@ class _MenuRowState extends State<_MenuRow> {
         ? destructiveColor
         : style != null && (_hovered || item.checked)
         ? AppColors.textPrimary
-        : colors[_hovered ? 'menu.selectionForeground' : 'menu.foreground'];
-    final outline = _hovered ? colors.get('menu.selectionBorder') : null;
+        : _hovered
+        ? IdeMenuColors.selectionForeground
+        : IdeMenuColors.foreground;
+    final outline = _hovered && colors.highContrast
+        ? IdeMenuColors.selectionBorder
+        : null;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),

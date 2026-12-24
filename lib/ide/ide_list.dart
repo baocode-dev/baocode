@@ -223,8 +223,8 @@ class IdeListRow extends StatefulWidget {
   /// Whether the list has focus: its selection is the active one.
   final bool focused;
 
-  /// Keeps the active selection colors and outline when opening a row
-  /// moves keyboard focus to its content.
+  /// Keeps the active selection colors and outline when opening a row moves
+  /// keyboard focus to its content.
   final bool keepSelectionActive;
 
   /// Whether this row paints its own selection fill and outline; false while
@@ -281,9 +281,8 @@ class _IdeListRowState extends State<IdeListRow> {
   }
 
   /// The row's outline (`listWidget.ts` `DefaultStyleController`): the
-  /// focus outline on the focused selection, else high contrast themes'
-  /// `contrastActiveBorder` (dotted on the selection, dashed on hover
-  /// upstream).
+  /// focus outline on the focused selection (or [keepSelectionActive] rows),
+  /// else high contrast themes' `contrastActiveBorder`.
   Color? get _outline {
     final colors = themeColors;
     final contrast = colors.get('contrastActiveBorder');
