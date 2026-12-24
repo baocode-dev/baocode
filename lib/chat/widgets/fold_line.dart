@@ -29,6 +29,7 @@ class StepsFoldLine extends StatelessWidget {
     required this.expanded,
     required this.onToggle,
     this.images = const [],
+    this.imageFiles = const [],
     this.webIcons = const [],
   });
 
@@ -38,6 +39,9 @@ class StepsFoldLine extends StatelessWidget {
 
   /// The steps' pictures (see [foldImages]), small after the line.
   final List<ChatImage> images;
+
+  /// On-disk image paths for steps without inline image bytes.
+  final List<String> imageFiles;
 
   /// The steps' web icons (see [foldWebIcons]), stacked before [images].
   final List<FoldWebIcon> webIcons;
@@ -120,6 +124,7 @@ class StepsFoldLine extends StatelessWidget {
           context,
           webIcons: webIcons,
           images: images,
+          imageFiles: imageFiles,
           expanded: expanded,
         ),
         spans: [
@@ -163,6 +168,7 @@ class WorkFoldLine extends StatelessWidget {
     required this.onToggle,
     this.tally,
     this.images = const [],
+    this.imageFiles = const [],
     this.webIcons = const [],
     this.stopped = false,
   });
@@ -181,6 +187,9 @@ class WorkFoldLine extends StatelessWidget {
 
   /// The turn's pictures (see [foldImages]), small after the line.
   final List<ChatImage> images;
+
+  /// On-disk image paths for steps without inline image bytes.
+  final List<String> imageFiles;
 
   /// The turn's web and browser icons (see [foldWebIcons]), stacked before
   /// [images].
@@ -251,6 +260,7 @@ class WorkFoldLine extends StatelessWidget {
         context,
         webIcons: webIcons,
         images: images,
+        imageFiles: imageFiles,
         expanded: expanded,
       ),
       spans: [
@@ -298,6 +308,7 @@ class FoldSummary {
     required this.tally,
     required this.edits,
     required this.images,
+    this.imageFiles = const [],
     required this.webIcons,
   });
 
@@ -305,6 +316,7 @@ class FoldSummary {
     tally: StepTally(),
     edits: (files: 0, added: 0, removed: 0),
     images: const [],
+    imageFiles: const [],
     webIcons: const [],
   );
 
@@ -320,6 +332,7 @@ class FoldSummary {
     var added = 0;
     var removed = 0;
     final images = <ChatImage>[];
+    final imageFiles = <String>[];
     final webCollector = FoldWebIconCollector();
     for (var i = start; i < end; i++) {
       final item = itemAt(i);
@@ -331,6 +344,11 @@ class FoldSummary {
       } else if (item is ToolCallItem && !standsOutOfWork(item)) {
         if (item.images.isNotEmpty) {
           images.addAll(toolImages(item));
+        } else if (item.status != ToolStatus.failed) {
+          for (final file
+              in imageFilesOf(item.kind, item.path, item.imageFiles)) {
+            if (isToolImagePath(file)) imageFiles.add(file);
+          }
         }
         webCollector.add(item);
       }
@@ -339,6 +357,7 @@ class FoldSummary {
       tally: tally,
       edits: (files: files.length, added: added, removed: removed),
       images: images,
+      imageFiles: imageFiles,
       webIcons: webCollector.icons,
     );
   }
@@ -346,6 +365,7 @@ class FoldSummary {
   final StepTally tally;
   final TurnEdits edits;
   final List<ChatImage> images;
+  final List<String> imageFiles;
   final List<FoldWebIcon> webIcons;
 }
 
@@ -355,9 +375,15 @@ Widget? _foldTrailing(
   BuildContext context, {
   required List<FoldWebIcon> webIcons,
   required List<ChatImage> images,
+  List<String> imageFiles = const [],
   required bool expanded,
 }) {
-  final thumbs = _thumbnails(context, images, expanded: expanded);
+  final thumbs = _thumbnails(
+    context,
+    images,
+    imageFiles: imageFiles,
+    expanded: expanded,
+  );
   if (webIcons.isEmpty) return thumbs;
   final badges = StepWebIcons(icons: webIcons, shown: !expanded);
   if (thumbs == null) return badges;
@@ -369,15 +395,27 @@ Widget? _foldTrailing(
 Widget? _thumbnails(
   BuildContext context,
   List<ChatImage> images, {
+  List<String> imageFiles = const [],
   required bool expanded,
-}) => images.isEmpty
-    ? null
-    : StepThumbnails(
-        images: images,
-        shown: !expanded,
-        max: 4,
-        onOpen: (index) => showChatImages(context, images, index),
-      );
+}) {
+  if (images.isNotEmpty) {
+    return StepThumbnails(
+      images: images,
+      shown: !expanded,
+      max: 4,
+      onOpen: (index) => showChatImages(context, images, index),
+    );
+  }
+  if (imageFiles.isNotEmpty) {
+    return StepFileThumbnails(
+      files: imageFiles,
+      shown: !expanded,
+      max: 4,
+      allowOpen: true,
+    );
+  }
+  return null;
+}
 
 /// The pictures among [items] (a screenshot, an image file read), in
 /// order: what their fold shows, small, so they are not hidden in it.

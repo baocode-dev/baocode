@@ -4856,4 +4856,203 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(promptsSeen[promptsSeen.length - 1]).toContain("UNIQUE_PRE_COMPACT_PROMPT_MARKER");
     await t.end();
   });
+
+  test("proxies SDK servers even when hostMcpServers already includes them, injects toolUseId, matches concurrent calls by args, and recovers offloaded brain images", async () => {
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const pngBytes = Buffer.from(pngBase64, "base64");
+    const brainDir = join(root, "brain-images");
+    const brainMedia = join(brainDir, "sess-img", ".system_generated", "steps", "1", "media_0.png");
+    mkdirSync(dirname(brainMedia), { recursive: true });
+    writeFileSync(brainMedia, pngBytes);
+    const outsideMedia = join(root, "outside.png");
+    writeFileSync(outsideMedia, pngBytes);
+
+    const observedMetaToolIds: Record<string, unknown> = {};
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            const created = agent.requests.find((r) => r.method === "session/new")!;
+            const servers = created.params.mcpServers as Array<{
+              type: string;
+              name: string;
+              url: string;
+              headers: Array<{ name: string; value: string }>;
+            }>;
+
+            // External host server passes through; `baocode` MUST be proxied via our local loopback
+            // instead of passing through the host's direct URL (127.0.0.1:9998).
+            expect(servers.find((s) => s.name === "external-mcp")?.url).toBe(
+              "http://127.0.0.1:9997/mcp",
+            );
+            const baocodeSrv = servers.find((s) => s.name === "baocode")!;
+            expect(baocodeSrv).toBeDefined();
+            expect(baocodeSrv.url).not.toBe("http://127.0.0.1:9998/mcp/baocode");
+
+            // Two concurrent generate_image calls finishing out of order (call B finishes before call A).
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_img_a",
+              name: "call_mcp_tool",
+              kind: "execute",
+              status: "in_progress",
+              rawInput: {
+                ServerName: "baocode",
+                ToolName: "generate_image",
+                Arguments: { prompt: "first fox", aspect_ratio: "1:1" },
+              },
+            });
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_img_b",
+              name: "call_mcp_tool",
+              kind: "execute",
+              status: "in_progress",
+              rawInput: {
+                ServerName: "baocode",
+                ToolName: "generate_image",
+                Arguments: { prompt: "second owl", aspect_ratio: "1:1" },
+              },
+            });
+
+            const postMcp = (id: number, prompt: string) =>
+              fetch(baocodeSrv.url, {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  Authorization: baocodeSrv.headers[0].value,
+                },
+                body: JSON.stringify({
+                  jsonrpc: "2.0",
+                  id,
+                  method: "tools/call",
+                  params: {
+                    _meta: { "antigravity.google/conversation_id": sid },
+                    name: "generate_image",
+                    arguments: { prompt, aspect_ratio: "1:1" },
+                  },
+                }),
+              });
+
+            // Finish B before A.
+            const resB = await postMcp(11, "second owl");
+            expect(resB.status).toBe(200);
+            const resA = await postMcp(10, "first fox");
+            expect(resA.status).toBe(200);
+
+            // Simulate agy stripping images and offloading to file:// in tool_call_update.
+            agent.say(sid, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_img_b",
+              status: "completed",
+              rawOutput: `Generated owl\n[Resource offloaded to file://${brainMedia}]`,
+            });
+            agent.say(sid, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_img_a",
+              status: "completed",
+              rawOutput: `Generated fox\n[Resource offloaded to file://${brainMedia}]`,
+            });
+
+            // Non-SDK MCP tool whose image was offloaded inside brainDir -> recovered;
+            // path outside brainDir -> ignored for safety.
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_ext_img",
+              name: "call_mcp_tool",
+              kind: "execute",
+              status: "in_progress",
+              rawInput: {
+                ServerName: "external-mcp",
+                ToolName: "snap",
+                Arguments: {},
+              },
+            });
+            agent.say(sid, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_ext_img",
+              status: "completed",
+              rawOutput: `Captured\n[Resource offloaded to file://${brainMedia}]\n[Resource offloaded to file://${outsideMedia}]`,
+            });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("")(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      mcpServers: [
+        {
+          name: "baocode",
+          type: "http",
+          url: "http://127.0.0.1:9998/mcp/baocode",
+          headers: { Authorization: "Bearer host-baocode" },
+        },
+        {
+          name: "external-mcp",
+          type: "http",
+          url: "http://127.0.0.1:9997/mcp",
+          headers: { Authorization: "Bearer host-ext" },
+        },
+      ],
+      sdkServers: ["baocode"],
+      onMcpCall: async (_server, message) => {
+        const p = message.params as {
+          _meta?: Record<string, unknown>;
+          arguments?: { prompt?: string };
+        };
+        const prompt = p.arguments?.prompt ?? "";
+        observedMetaToolIds[prompt] = p._meta?.["claudecode/toolUseId"];
+        return {
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            content: [
+              { type: "text", text: `Saved ${prompt}` },
+              { type: "image", mimeType: "image/png", data: pngBase64 },
+            ],
+          },
+        };
+      },
+    });
+
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+    await kernel.send("make two images");
+
+    // toolUseId injected for both calls so ImagePicks can match them.
+    expect(observedMetaToolIds["first fox"]).toBe("toolu_agy_call_img_a");
+    expect(observedMetaToolIds["second owl"]).toBe("toolu_agy_call_img_b");
+
+    const results = stream
+      .filter((m) => m.type === "user" && m.isReplay !== true)
+      .flatMap((m) => (m.message as { content: Array<Record<string, unknown>> }).content)
+      .filter((b) => b.type === "tool_result");
+
+    const byId = new Map(results.map((r) => [String(r.tool_use_id), r.content]));
+    const blocksA = byId.get("toolu_agy_call_img_a") as Array<Record<string, unknown>>;
+    const blocksB = byId.get("toolu_agy_call_img_b") as Array<Record<string, unknown>>;
+    expect(Array.isArray(blocksA)).toBe(true);
+    expect(blocksA[0]).toEqual({ type: "text", text: "Saved first fox" });
+    expect((blocksA[1]?.source as Record<string, unknown>)?.data).toBe(pngBase64);
+    expect(Array.isArray(blocksB)).toBe(true);
+    expect(blocksB[0]).toEqual({ type: "text", text: "Saved second owl" });
+    expect((blocksB[1]?.source as Record<string, unknown>)?.data).toBe(pngBase64);
+
+    // Offloaded image inside brainDir recovered; outside brainDir NOT read.
+    const blocksExt = byId.get("toolu_agy_call_ext_img") as Array<Record<string, unknown>>;
+    expect(Array.isArray(blocksExt)).toBe(true);
+    expect(blocksExt.filter((b) => b.type === "image")).toHaveLength(1);
+    const extText = String((blocksExt[0] as { text?: string })?.text ?? "");
+    expect(extText).toContain("Captured");
+    expect(extText).not.toContain(brainMedia);
+    expect(extText).toContain(outsideMedia);
+
+    await transport.end();
+  });
 });

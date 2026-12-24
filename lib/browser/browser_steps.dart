@@ -230,7 +230,7 @@ String browserVerb(
 /// Whether [item] answered with something to read: a page's text, the
 /// console, a screenshot; not an action's "Clicked." (unless it failed).
 bool _readable(ToolCallItem item) {
-  if (item.images.isNotEmpty) return true;
+  if (item.images.isNotEmpty || item.imageFiles.isNotEmpty) return true;
   if (item.output?.trim().isEmpty ?? true) return false;
   if (item.status == ToolStatus.failed) return true;
   return switch (item.tool) {
@@ -281,9 +281,10 @@ class BrowserStep extends StatelessWidget {
     final l10n = context.l10n;
     final opens = _readable(item);
     final running = item.status == ToolStatus.running;
-    final shot = item.status == ToolStatus.failed
-        ? null
-        : item.images.firstOrNull;
+    final images = toolImages(item);
+    final fileImages = images.isEmpty && item.status != ToolStatus.failed
+        ? item.imageFiles
+        : const <String>[];
     final header = StepHeader(
       verb:
           item.label ??
@@ -299,9 +300,11 @@ class BrowserStep extends StatelessWidget {
         colorFilter: ColorFilter.mode(AppColors.textMuted, BlendMode.srcIn),
       ),
       trailingGap: 0,
-      trailing: shot == null
-          ? null
-          : StepThumbnails(images: toolImages(item), shown: !expanded),
+      trailing: images.isNotEmpty
+          ? StepThumbnails(images: images, shown: !expanded)
+          : fileImages.isNotEmpty
+          ? StepFileThumbnails(files: fileImages, shown: !expanded)
+          : null,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -318,14 +321,18 @@ class BrowserStep extends StatelessWidget {
   Widget _body(BuildContext context) {
     final output = item.output?.trimRight() ?? '';
     if (item.status != ToolStatus.failed) {
-      if (item.images.isNotEmpty) {
+      final images = toolImages(item);
+      if (images.isNotEmpty || item.imageFiles.isNotEmpty) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // A request's headers before its picture.
             if (output.isNotEmpty)
               StepBody(child: Text(output, style: stepMono)),
-            ToolImages(images: toolImages(item)),
+            if (images.isNotEmpty)
+              ToolImages(images: images)
+            else
+              ToolFileImages(files: item.imageFiles, showMissing: false),
           ],
         );
       }

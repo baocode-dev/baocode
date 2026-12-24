@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:baocode/browser/browser_steps.dart';
 import 'package:baocode/browser/browser_tools.dart';
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/side_panel/file_open.dart';
+import 'package:baocode/chat/widgets/content_image.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/transcript.dart';
@@ -463,4 +465,50 @@ void main() {
       expect(other.existsSync(), isTrue);
     });
   });
+
+  testWidgets(
+    'BrowserStep loads saved screenshot from disk when inline images are absent',
+    (tester) async {
+      ChatFileImageCache.clear();
+      const shotPath = '/tmp/baocode-screenshots/shot.png';
+      final bytes = base64Decode(_png);
+      final existence = FileExistence((_) async => true);
+      addTearDown(existence.dispose);
+      Widget step({required bool expanded}) => MaterialApp(
+        home: Scaffold(
+          body: FileOpenScope(
+            root: '/p',
+            onOpen: (_) {},
+            existence: existence,
+            shownRoots: const ['/tmp'],
+            readBytes: (_) async => bytes,
+            child: SingleChildScrollView(
+              child: BrowserStep(
+                item: const ToolCallItem(
+                  kind: ToolKind.browser,
+                  tool: 'browser_screenshot',
+                  target: 'capture',
+                  output: 'Saved: $shotPath',
+                  imageFiles: [shotPath],
+                ),
+                expanded: expanded,
+                onToggle: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(step(expanded: false));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(StepFileThumbnails), findsOneWidget);
+      expect(find.byType(ContentImage), findsNothing);
+
+      await tester.pumpWidget(step(expanded: true));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(ToolFileImages), findsOneWidget);
+      expect(find.byType(ContentImage), findsOneWidget);
+    },
+  );
 }

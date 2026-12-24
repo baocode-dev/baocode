@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/widgets/content_image.dart';
 import 'package:baocode/chat/widgets/copy_button.dart';
 import 'package:baocode/images/image_picks.dart';
@@ -94,6 +95,89 @@ void main() {
       expect(step.images.single.bytes, base64Decode(_png));
       expect(step.imageFiles, ['/p/fox.png']);
     });
+
+    test(
+      'keeps saved image path when tool_result is plain text with offloaded marker',
+      () {
+        translator.translate({
+          'type': 'assistant',
+          'message': {
+            'id': 'm2',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'g2',
+                'name': 'mcp__baocode__generate_image',
+                'input': {'prompt': 'A golden mascot'},
+              },
+            ],
+          },
+        });
+        translator.translate({
+          'type': 'user',
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'g2',
+                'content':
+                    'Generated an image with Model (@p/m), saved to:\n'
+                    '- /Users/me/Library/Application Support/baocode/images/2026-12-24/mascot.png (1024×1024)\n'
+                    'The user sees it in the conversation already.\n'
+                    '[Resource offloaded to file:///Users/me/brain/media_0.png]',
+              },
+            ],
+          },
+        });
+        final step = transcript.itemAt(0) as ToolCallItem;
+        expect(step.images, isEmpty);
+        expect(step.imageFiles, [
+          '/Users/me/Library/Application Support/baocode/images/2026-12-24/mascot.png',
+        ]);
+      },
+    );
+
+    test(
+      'extracts offloaded image file URI into imageFiles for other tools',
+      () {
+        translator.translate({
+          'type': 'assistant',
+          'message': {
+            'id': 'm3',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'm_snap',
+                'name': 'mcp__figma__render',
+                'input': {'node': '1:2'},
+              },
+            ],
+          },
+        });
+        translator.translate({
+          'type': 'user',
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'm_snap',
+                'content':
+                    'Rendered frame\n'
+                    '[Resource offloaded to file:///Users/me/Application%20Support/baocode/brain/media_0.png]',
+              },
+            ],
+          },
+        });
+        final step = transcript.itemAt(0) as ToolCallItem;
+        expect(step.imageFiles, [
+          '/Users/me/Application Support/baocode/brain/media_0.png',
+        ]);
+      },
+    );
   });
 
   group('the step', () {
@@ -149,6 +233,52 @@ void main() {
       // What it answered, only as it opens.
       expect(find.textContaining('saved to'), findsNothing);
     });
+
+    testWidgets(
+      'loads saved imageFiles from disk when inline images are absent',
+      (tester) async {
+        ChatFileImageCache.clear();
+        const imagesDir = '/Users/me/Library/Application Support/baocode/images';
+        const savedPath = '$imagesDir/2026-12-24/fox.png';
+        final bytes = base64Decode(_png);
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        final read = <String>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: FileOpenScope(
+                root: '/p',
+                onOpen: (_) {},
+                existence: existence,
+                shownRoots: const [imagesDir],
+                readBytes: (path) async {
+                  read.add(path);
+                  return bytes;
+                },
+                child: const SingleChildScrollView(
+                  child: ImageStep(
+                    item: ToolCallItem(
+                      kind: ToolKind.image,
+                      target: 'a fox',
+                      input: {'prompt': 'a fox'},
+                      output:
+                          'Generated an image with X, saved to:\n- $savedPath',
+                      imageFiles: [savedPath],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(read, [savedPath]);
+        expect(find.byType(ToolFileImages), findsOneWidget);
+        expect(find.byType(ContentImage), findsOneWidget);
+      },
+    );
 
     testWidgets('copies its prompt from a button shown while hovered', (
       tester,
