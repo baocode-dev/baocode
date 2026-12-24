@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:baocode/icons/brand_logos.dart';
 import 'package:baocode/models/model_brand.dart';
+import 'package:baocode/models/model_icons.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -64,6 +65,17 @@ void main() {
     expect(of('https://dashscope.aliyuncs.com/apps/anthropic'), 'qwen');
     expect(of('http://localhost:11434/v1'), 'ollama');
     expect(of('', ProviderProtocol.codex), 'openai');
+    expect(of('', ProviderProtocol.antigravity), isNull);
+    final antigravity = ModelProvider(
+      id: 'agy',
+      name: 'Antigravity',
+      protocol: ProviderProtocol.antigravity,
+    );
+    expect(providerIconOf(antigravity), isNull);
+    expect(
+      bundledSiteLogo(providerSite(antigravity)),
+      'assets/provider_logos/antigravity.png',
+    );
     // A relay's own name is none of theirs.
     expect(of('https://agentrouter.org'), isNull);
     expect(of('https://notanthropic.com'), isNull);
