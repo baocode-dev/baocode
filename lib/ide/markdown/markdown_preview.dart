@@ -604,7 +604,7 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
       headingRule: AppColors.partBorder,
       bold: const TextStyle(fontWeight: FontWeight.w600),
       code: AppFonts.uiCodeStyle(12.5).copyWith(color: AppColors.inlineCode),
-      codeBackground: Colors.transparent,
+      codeBackground: AppColors.inlineCodeBackground,
       codeBlock: AppFonts.uiCodeStyle(12.5)
           .copyWith(color: AppColors.text, height: 1.5),
       codeBlockBackground: themeColors['textCodeBlock.background'],

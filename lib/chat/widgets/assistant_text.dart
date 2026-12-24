@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import 'inline_code.dart';
 import 'markdown_view.dart';
 
-/// Splits [text] on backticks, rendering odd segments in inline-code style.
+/// Splits [text] on backticks, rendering odd segments as inline code (on
+/// their background in an [InlineCodeText]).
 TextSpan inlineCodeSpan(String text, TextStyle style) {
   final parts = text.split('`');
   return TextSpan(
@@ -11,7 +13,14 @@ TextSpan inlineCodeSpan(String text, TextStyle style) {
       for (var i = 0; i < parts.length; i++)
         if (parts[i].isNotEmpty)
           i.isOdd
-              ? TextSpan(text: parts[i], style: MarkdownView.codeStyle)
+              ? InlineCodeSpan(
+                  style: MarkdownView.codeStyle,
+                  children: [
+                    inlineCodePad,
+                    TextSpan(text: parts[i]),
+                    inlineCodePad,
+                  ],
+                )
               : TextSpan(text: parts[i]),
     ],
   );

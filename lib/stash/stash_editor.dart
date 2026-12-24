@@ -977,7 +977,7 @@ class StashEditorState extends State<StashEditor> implements FileDropDelegate {
       ],
       bold: const TextStyle(fontWeight: FontWeight.w600),
       code: AppFonts.uiCodeStyle(12.5).copyWith(color: AppColors.inlineCode),
-      codeBackground: Colors.transparent,
+      codeBackground: AppColors.inlineCodeBackground,
       // As the chat's code blocks are: typed in, in place.
       codeBlock: AppFonts.uiCodeStyle(12.5)
           .copyWith(color: AppColors.text, height: 1.5),

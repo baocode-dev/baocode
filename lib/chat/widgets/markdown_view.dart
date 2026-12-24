@@ -1214,23 +1214,34 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
               node.attributes.containsKey('id')),
     ),
     'code' => switch (options.code?.call(_unescape(node.textContent))) {
-      // A file's: in the link's color, with its file icon inline.
-      final recognizer? => TextSpan(
+      // A file's: in the link's color, its icon first in the chip.
+      final recognizer? => InlineCodeSpan(
         style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
         children: [
           if (options.codeIcon?.call(_unescape(node.textContent))
               case final icon?)
-            _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
+            _linkIcon(
+              icon,
+              recognizer,
+              const EdgeInsets.only(left: 3, right: 3),
+            )
+          else
+            inlineCodePad,
           TextSpan(
             text: _unescape(node.textContent),
             recognizer: recognizer,
             mouseCursor: SystemMouseCursors.click,
           ),
+          inlineCodePad,
         ],
       ),
-      null => TextSpan(
-        text: _unescape(node.textContent),
+      null => InlineCodeSpan(
         style: MarkdownView.codeStyle,
+        children: [
+          inlineCodePad,
+          TextSpan(text: _unescape(node.textContent)),
+          inlineCodePad,
+        ],
       ),
     },
     'a' => switch ((options.link ?? _linkRecognizer)(node.attributes['href'])) {

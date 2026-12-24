@@ -29,8 +29,8 @@ void main() {
   testWidgets('a selection shows over inline code, whatever its background', (
     tester,
   ) async {
-    // The default theme's is opaque, as Dark Modern's.
-    expect(AppColors.inlineCodeBackground.a, 1);
+    const opaqueBg = Color(0xFF3C3C3C);
+    expect(AppColors.inlineCodeBackground.a, inInclusiveRange(0.04, 0.15));
     expect(MarkdownView.codeStyle.backgroundColor, isNull);
     final key = GlobalKey();
     await tester.pumpWidget(
@@ -48,7 +48,7 @@ void main() {
                     style: TextStyle(color: _hidden, fontSize: 20),
                     children: [
                       TextSpan(text: 'ab'),
-                      InlineCodeSpan(text: ' code '),
+                      InlineCodeSpan(text: ' code ', background: opaqueBg),
                     ],
                   ),
                 ),
@@ -77,10 +77,7 @@ void main() {
       );
     }
 
-    expect(
-      (await inCode()).toARGB32(),
-      AppColors.inlineCodeBackground.toARGB32(),
-    );
+    expect((await inCode()).toARGB32(), opaqueBg.toARGB32());
     tester
         .state<SelectableRegionState>(find.byType(SelectableRegion))
         .selectAll();
@@ -201,7 +198,7 @@ void main() {
   });
 
   testWidgets(
-    'markdown inline code renders without background pills or extra spaces',
+    'markdown inline code renders inside InlineCodeSpan chips while copyText stays clean',
     (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
@@ -215,7 +212,11 @@ void main() {
         '合入 main（730bb7b3）',
       );
       final bubbleSpan = inlineCodeSpan('跑 `git status` 检查', const TextStyle());
-      expect(bubbleSpan.toPlainText(), '跑 git status 检查');
+      final bubbleCode = bubbleSpan.children!
+          .whereType<InlineCodeSpan>()
+          .single;
+      expect(bubbleCode.toPlainText().trim(), 'git status');
+
       final spans = <InlineSpan>[];
       void collect(InlineSpan span) {
         spans.add(span);
@@ -227,13 +228,14 @@ void main() {
       )) {
         collect(widget.span);
       }
-      // Plain inline code no longer wraps in InlineCodeSpan (no background pill);
-      // `<mark>` still keeps its explicit highlight backdrop.
-      final codeSpan = spans.whereType<TextSpan>().firstWhere(
-        (s) => s.text == 'main',
+      // Inline code wraps in InlineCodeSpan using compact side padding and
+      // default chip backdrop; `<mark>` keeps its explicit highlight backdrop.
+      final codeSpan = spans.whereType<InlineCodeSpan>().firstWhere(
+        (s) => s.background == null && s.toPlainText().trim() == 'main',
       );
-      expect(codeSpan, isNot(isA<InlineCodeSpan>()));
       expect(codeSpan.style?.color, AppColors.inlineCode);
+      expect(codeSpan.children?.first, inlineCodePad);
+      expect(codeSpan.children?.last, inlineCodePad);
       expect(
         spans.whereType<InlineCodeSpan>().where((s) => s.background != null),
         isNotEmpty,
@@ -241,13 +243,35 @@ void main() {
     },
   );
 
-  test('AppColors.inlineCode adapts hue to avoid olive-green and warm link clashes', () async {
+  test('AppColors.inlineCode adapts hue and subtle chip background with WCAG 4.5 contrast', () async {
     double contrast(Color a, Color b) {
       final la = a.computeLuminance();
       final lb = b.computeLuminance();
       final hi = la > lb ? la : lb;
       final lo = la > lb ? lb : la;
       return (hi + 0.05) / (lo + 0.05);
+    }
+
+    void expectChipReadable(String themeId) {
+      expect(
+        AppColors.inlineCodeBackground.a,
+        inInclusiveRange(0.05, 0.12),
+        reason: '$themeId chip background should stay subtle and translucent',
+      );
+      expect(
+        AppColors.inlineCodeBorder.a,
+        inInclusiveRange(0.07, 0.15),
+        reason: '$themeId chip border should stay a subtle hairline',
+      );
+      final chipSurface = Color.alphaBlend(
+        AppColors.inlineCodeBackground,
+        AppColors.code.withValues(alpha: 1),
+      );
+      expect(
+        contrast(AppColors.inlineCode, chipSurface),
+        greaterThanOrEqualTo(4.5),
+        reason: '$themeId inlineCode must keep >= 4.5 contrast over chip',
+      );
     }
 
     final previous = wt.WorkbenchThemeService.instance;
@@ -259,23 +283,19 @@ void main() {
     });
     await themes.initialize();
 
-    // Dark theme with blue links -> muted warm sand, readable contrast.
-    await themes.setColorTheme('Obsidian Indigo');
-    final obsidianHsl = HSLColor.fromColor(AppColors.inlineCode);
-    expect(obsidianHsl.hue, inInclusiveRange(15.0, 45.0));
-    expect(
-      contrast(AppColors.inlineCode, AppColors.code),
-      greaterThanOrEqualTo(4.5),
-    );
+    // Dark themes with blue links -> muted warm sand, readable contrast.
+    for (final id in const ['Dark Modern', 'Obsidian Indigo']) {
+      await themes.setColorTheme(id);
+      final hsl = HSLColor.fromColor(AppColors.inlineCode);
+      expect(hsl.hue, inInclusiveRange(15.0, 45.0));
+      expectChipReadable(id);
+    }
 
     // Light theme with blue links -> warm copper-brown, never olive-green (>40°).
     await themes.setColorTheme('Light Modern');
     final lightHsl = HSLColor.fromColor(AppColors.inlineCode);
     expect(lightHsl.hue, inInclusiveRange(15.0, 38.0));
-    expect(
-      contrast(AppColors.inlineCode, AppColors.code),
-      greaterThanOrEqualTo(4.5),
-    );
+    expectChipReadable('Light Modern');
 
     // Themes whose links are already warm shift inline code to muted slate-teal.
     for (final id in const ['Bao Dark', 'Bao Light', 'Solarized Light']) {
@@ -287,11 +307,7 @@ void main() {
         reason:
             '$id has warm links so inlineCode should shift to cool slate-teal',
       );
-      expect(
-        contrast(AppColors.inlineCode, AppColors.code),
-        greaterThanOrEqualTo(4.5),
-        reason: '$id inlineCode must keep >= 4.5 contrast',
-      );
+      expectChipReadable(id);
     }
   });
 }

@@ -28,8 +28,6 @@ final class _AppColorsCache {
       textMuted = colors['descriptionForeground'],
       textFaint = colors['disabledForeground'],
       accent = _resolveAccent(colors),
-      inlineCode = _resolveInlineCode(colors),
-      inlineCodeBackground = colors['textPreformat.background'],
       added = colors['gitDecoration.addedResourceForeground'],
       addedBackground = _firstColor(colors, const [
         'diffEditor.insertedLineBackground',
@@ -77,6 +75,10 @@ final class _AppColorsCache {
       colors['editor.selectionBackground'],
       code,
     );
+    final codePalette = _resolveInlineCodeColors(colors);
+    inlineCode = codePalette.foreground;
+    inlineCodeBackground = codePalette.background;
+    inlineCodeBorder = codePalette.border;
   }
 
   final WorkbenchColors colors;
@@ -92,8 +94,9 @@ final class _AppColorsCache {
   final Color textMuted;
   final Color textFaint;
   final Color accent;
-  final Color inlineCode;
-  final Color inlineCodeBackground;
+  late final Color inlineCode;
+  late final Color inlineCodeBackground;
+  late final Color inlineCodeBorder;
   final Color added;
   final Color addedBackground;
   final Color removed;
@@ -123,12 +126,16 @@ final class _AppColorsCache {
     return colors['textLink.foreground'];
   }
 
-  /// Inline-code foreground color: defaults to a restrained warm sand (dark)
-  /// or warm copper-brown (light) tint derived from the theme's prose color,
-  /// clamped away from olive/lime yellow-green hues. When the theme's own link
-  /// accent is already warm (e.g. Bao Dark/Light, Solarized Light), shifts to
-  /// a restrained slate-teal so inline code never blends with clickable links.
-  static Color _resolveInlineCode(WorkbenchColors colors) {
+  /// Inline-code foreground, subtle translucent chip fill, and hairline border:
+  /// defaults to a restrained warm sand (dark) or warm copper-brown (light)
+  /// tint derived from the theme's prose color, clamped away from olive/lime
+  /// yellow-green hues. When the theme's own link accent is already warm (e.g.
+  /// Bao Dark/Light, Solarized Light), shifts to a restrained slate-teal so
+  /// inline code never blends with clickable links. Both fill and border stay
+  /// low-contrast and theme-harmonized, and foreground contrast is guarded
+  /// against the blended chip surface (>= 4.5:1).
+  static ({Color foreground, Color background, Color border})
+  _resolveInlineCodeColors(WorkbenchColors colors) {
     final text = colors['foreground'];
     final bg = colors['editor.background'];
     final isLight = bg.computeLuminance() > 0.35;
@@ -174,9 +181,16 @@ final class _AppColorsCache {
             ).toColor();
     }
     final contrastedAnchor = terminalContrast(anchor, bg, ratio: 4.5);
-    final blended =
+    final blendedFg =
         Color.lerp(text, contrastedAnchor, isLight ? 0.68 : 0.50) ?? text;
-    return terminalContrast(blended, bg, ratio: 4.5);
+    final chipTint = (Color.lerp(text, blendedFg, 0.28) ?? text).withValues(
+      alpha: 1,
+    );
+    final background = chipTint.withValues(alpha: isLight ? 0.068 : 0.095);
+    final border = chipTint.withValues(alpha: isLight ? 0.095 : 0.115);
+    final surface = Color.alphaBlend(background, bg.withValues(alpha: 1));
+    final foreground = terminalContrast(blendedFg, surface, ratio: 4.5);
+    return (foreground: foreground, background: background, border: border);
   }
 
   static bool _stands(Color line, Color background) {
@@ -342,13 +356,15 @@ abstract final class AppColors {
   static const claude = Color(0xFFD97857);
 
   /// Inline-code foreground: a theme-adapted muted warm sand / copper-brown
-  /// that separates inline code from prose and links without a background pill.
+  /// (or slate-teal on warm-link themes) guaranteed >= 4.5:1 over its chip.
   static Color get inlineCode => _snap.inlineCode;
 
-  /// `textPreformat.background`. See-through in the default themes: a
-  /// selection is painted under the text, and shows through it as on the
-  /// web.
+  /// Subtle translucent chip background for inline code, harmonized with the
+  /// active theme instead of raw opaque `textPreformat.background`.
   static Color get inlineCodeBackground => _snap.inlineCodeBackground;
+
+  /// Ultra-subtle hairline border framing inline-code chips.
+  static Color get inlineCodeBorder => _snap.inlineCodeBorder;
 
   /// Selected text's background: `editor.selectionBackground`, see-through
   /// (see [seeThroughSelection]), for editors that may paint it over the

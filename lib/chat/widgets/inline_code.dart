@@ -5,8 +5,13 @@ import '../../theme/app_theme.dart';
 import '../../theme/theme_surface_style.dart';
 import '../chat_find.dart' show ChatFindMarks;
 
+/// Compact horizontal breathing space inside an [InlineCodeSpan] pill (~3.5px)
+/// so the rounded chip never overlaps adjacent CJK/Latin glyphs while avoiding
+/// oversized full-width monospace gaps.
+const inlineCodePad = TextSpan(text: ' ', style: TextStyle(fontSize: 6.5));
+
 /// Inline code (or another inline highlight such as `<mark>`): its text, on
-/// `textPreformat.background` (or [background]) painted by the
+/// [AppColors.inlineCodeBackground] (or [background]) painted by the
 /// [InlineCodeText] it is in.
 class InlineCodeSpan extends TextSpan {
   const InlineCodeSpan({
@@ -47,7 +52,7 @@ class InlineCodeText extends StatelessWidget {
     final style = ThemeSurfaceStyle.current;
     return _InlineCodeBackdrop(
       color: style?.inlineCodeFillColor ?? AppColors.inlineCodeBackground,
-      borderColor: style?.inlineCodeBorderColor,
+      borderColor: style?.inlineCodeBorderColor ?? AppColors.inlineCodeBorder,
       radius: style != null
           ? const Radius.circular(4.5)
           : RenderInlineCodeBackdrop.radius,
@@ -103,7 +108,7 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
     this._cornerRadius = radius,
   });
 
-  static const radius = Radius.circular(3);
+  static const radius = Radius.circular(4);
 
   Color get color => _color;
   Color _color;
