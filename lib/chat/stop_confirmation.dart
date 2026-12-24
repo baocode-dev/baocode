@@ -4,11 +4,11 @@ import '../ide/ide_dialog.dart';
 import '../l10n/l10n.dart';
 import 'chat_session.dart';
 
-/// Stops [session]'s turn, once asked when tasks run in the background:
-/// Claude Code's interrupt ends those too.
+/// Stops [session]'s turn, asking first when tasks run in the background and
+/// interrupting ends them too (e.g. Claude Code CLI, Antigravity).
 Future<void> stopTurn(BuildContext context, ChatSession session) async {
   final background = session.tasks?.length ?? 0;
-  if (background > 0) {
+  if (background > 0 && session.stopEndsBackgroundTasks) {
     final l10n = context.l10n;
     final choice = await showIdeDialog(
       context,

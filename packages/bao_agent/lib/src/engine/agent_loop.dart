@@ -1402,7 +1402,7 @@ class AgentLoop {
           'requires_user_interaction': userOnly,
           'blocked_path': ?ask.blockedPath,
           if (!isMain) 'agent_id': run.agentId,
-        }),
+        }, cancel: context.cancel),
       );
     } on Cancelled {
       rethrow;

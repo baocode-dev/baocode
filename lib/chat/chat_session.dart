@@ -916,6 +916,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (_kernel case final RunsBackgroundTasks kernel) kernel.stopTask(task.id);
   }
 
+  /// Whether stopping the running turn also stops running background tasks.
+  bool get stopEndsBackgroundTasks => switch (_kernel) {
+    final RunsBackgroundTasks kernel => kernel.interruptStopsBackgroundTasks,
+    _ => false,
+  };
+
   /// Takes [tasks] that have ended (done, failed, stopped) off
   /// [terminalTasks]: those running stay.
   void clearTasks(Iterable<KernelTask> tasks) {

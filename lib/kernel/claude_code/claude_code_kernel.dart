@@ -754,6 +754,11 @@ class ClaudeCodeKernel
   /// says (`interrupt_send_now_v1`).
   bool _sendsNow = false;
 
+  /// Whether a plain `interrupt` stops only the running turn and leaves
+  /// background tasks running, as its init says
+  /// (`interrupt_spares_background_v1`).
+  bool _interruptSparesBackground = false;
+
   /// When the usage limit the last turn hit resets (see
   /// [ReportsUsageLimit]): the account's own plan's, or every ChatGPT
   /// account of a provider out of quota; another provider's limits are
@@ -1246,6 +1251,8 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _sendsNow = false;
+    _interruptSparesBackground = false;
     _cliWorking = false;
     _releaseWanted = false;
   }
@@ -1667,13 +1674,19 @@ class ClaudeCodeKernel
         model: usage.model,
       );
     }
-    for (final MapEntry(key: id, value: permission) in _permissions.entries) {
+    for (final MapEntry(key: id, value: permission) in [
+      ..._permissions.entries,
+    ]) {
+      if (_interruptSparesBackground &&
+          permission.request?['agent_id'] != null) {
+        continue;
+      }
+      _permissions.remove(id);
       emit(InteractionResolved(nextSeq, id));
       if (permission.sdk case final sdk? when !sdk.isCompleted) {
         sdk.complete(null);
       }
     }
-    _permissions.clear();
     // Stopped too: its work folds all the same (the session file tells it
     // was stopped). Unprompted turns have no prompt uuid in the session file,
     // so key them by the final assistant message's uuid instead — unless they
@@ -2052,6 +2065,9 @@ class ClaudeCodeKernel
   @override
   void moveToBackground(String toolUseId) =>
       _tell('background_tasks', {'tool_use_id': toolUseId});
+
+  @override
+  bool get interruptStopsBackgroundTasks => !_interruptSparesBackground;
 
   // --- MCP servers ------------------------------------------------------------------
 
@@ -2519,9 +2535,12 @@ class ClaudeCodeKernel
         _reportedModel = message['model'] as String?;
         // Started again on the model picked, not on the one in its place.
         if (_reportedModel != _fallback) _fallback = null;
-        _sendsNow = (message['capabilities'] as List? ?? const []).contains(
-          'interrupt_send_now_v1',
-        );
+        if (message['capabilities'] case final List<Object?> capabilities) {
+          _sendsNow = capabilities.contains('interrupt_send_now_v1');
+          _interruptSparesBackground = capabilities.contains(
+            'interrupt_spares_background_v1',
+          );
+        }
         if (message.containsKey('effort')) {
           _appliedEffort = message['effort'] as String?;
         }
@@ -4206,6 +4225,12 @@ class ClaudeCodeKernel
   // --- Options ------------------------------------------------------------------------
 
   void _applyInitialize(Map<String, Object?> response) {
+    if (response['capabilities'] case final List<Object?> capabilities) {
+      _sendsNow = capabilities.contains('interrupt_send_now_v1');
+      _interruptSparesBackground = capabilities.contains(
+        'interrupt_spares_background_v1',
+      );
+    }
     // Claude Code's own models are those it lists set up as the user has
     // it: one on a provider lists what the provider's names stand in for.
     final own = _launchedProvider.isEmpty;

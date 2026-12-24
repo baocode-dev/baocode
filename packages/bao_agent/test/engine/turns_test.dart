@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -331,6 +332,7 @@ void main() {
     );
     final init = await h.request('initialize');
     expect(init['capabilities'], contains('interrupt_send_now_v1'));
+    expect(init['capabilities'], contains('interrupt_spares_background_v1'));
     final idle = h.nextIdle();
     h.send('go');
     await h.messages.firstWhere(
@@ -399,6 +401,145 @@ void main() {
     await h.request('interrupt');
     await idle;
     expect(h.lastResult['subtype'], 'error_during_execution');
+  });
+
+  test('a plain interrupt stops the turn while leaving background shells '
+      'running', () async {
+    h = await Harness.start(
+      script: [
+        Reply.tool('Bash', {
+          'command': 'sleep 30',
+          'description': 'Serve as daemon',
+          'run_in_background': true,
+        }),
+        Reply.text('daemon started'),
+      ],
+    );
+    await h.turn('start daemon');
+    final init = h.of('system', 'init').last;
+    expect(init['capabilities'], contains('interrupt_spares_background_v1'));
+    expect(h.of('system', 'task_started'), hasLength(1));
+
+    // A later turn is interrupted while running a foreground command:
+    // the daemon started earlier must keep running.
+    h.model.script.addAll([
+      Reply.tool('Bash', {'command': 'sleep 30', 'description': 'Long'}),
+      Reply.text('never'),
+    ]);
+    final idle = h.nextIdle();
+    h.send('do something else');
+    await h.messages.firstWhere(
+      (m) => m['type'] == 'assistant' && jsonEncode(m).contains('"Long"'),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await h.request('interrupt');
+    await idle.timeout(const Duration(seconds: 10));
+    expect(h.lastResult['subtype'], 'error_during_execution');
+    expect(h.of('system', 'task_notification'), isEmpty);
+    expect(h.engine.session.tasks.running, hasLength(1));
+  });
+
+  test('a plain interrupt cancels the main turn\'s permission request without '
+      'cancelling a background subagent\'s pending permission', () async {
+    final subagentGate = Completer<Map<String, Object?>>();
+    final subagentAsked = Completer<String>();
+    final mainAsked = Completer<String>();
+
+    h = await Harness.start();
+    var subagentRanBash = false;
+    bool isSub(ModelRequest request) =>
+        jsonEncode((request.body['messages'] as List).first).contains('SUB:');
+    h.model.route = (request) {
+      final text = requestText(request);
+      if (text.contains('<task-notification>')) return Reply.text('got it');
+      if (!isSub(request)) return null;
+      if (!subagentRanBash) {
+        subagentRanBash = true;
+        return Reply.tool('Bash', {
+          'command': 'touch sub.txt',
+          'description': 'Touch sub',
+        });
+      }
+      return Reply.text('subagent done');
+    };
+    h.model.script.addAll([
+      Reply.tool('Agent', {
+        'description': 'Background worker',
+        'prompt': 'SUB: touch sub.txt',
+        'subagent_type': 'general-purpose',
+        'run_in_background': true,
+      }),
+      Reply.text('launched'),
+    ]);
+    h.onPermission = (request) {
+      if (request['agent_id'] != null) {
+        if (!subagentAsked.isCompleted) {
+          subagentAsked.complete(request['tool_use_id'] as String);
+        }
+        return subagentGate.future;
+      }
+      if (!mainAsked.isCompleted) {
+        mainAsked.complete(request['tool_use_id'] as String);
+      }
+      return Completer<Map<String, Object?>>().future;
+    };
+
+    await h.turn('launch subagent');
+    await subagentAsked.future.timeout(const Duration(seconds: 5));
+
+    // Start a second main turn that also waits on a host permission request.
+    h.model.script.addAll([
+      Reply.tool('Bash', {'command': 'touch main.txt', 'description': 'Touch'}),
+      Reply.text('never'),
+    ]);
+    final secondIdle = h.nextIdle();
+    h.send('touch main');
+    await mainAsked.future.timeout(const Duration(seconds: 5));
+
+    // Find the control_request ids for both pending permissions.
+    final reqs = h.sent
+        .where(
+          (m) =>
+              m['type'] == 'control_request' &&
+              (m['request'] as Map)['subtype'] == 'can_use_tool',
+        )
+        .toList();
+    final subagentReqId = reqs
+        .firstWhere((m) => (m['request'] as Map)['agent_id'] != null)[
+            'request_id']
+        as String;
+    final mainReqId = reqs
+        .firstWhere((m) => (m['request'] as Map)['agent_id'] == null)[
+            'request_id']
+        as String;
+
+    // Interrupt the main turn.
+    await h.request('interrupt');
+    await secondIdle.timeout(const Duration(seconds: 10));
+
+    final cancelledIds = [
+      for (final m in h.sent)
+        if (m['type'] == 'control_cancel_request') m['request_id'],
+    ];
+    expect(cancelledIds, contains(mainReqId));
+    expect(cancelledIds, isNot(contains(subagentReqId)));
+    expect(h.of('system', 'task_notification'), isEmpty);
+
+    // Approving the background subagent's permission lets it complete cleanly.
+    final subagentDone = h.messages.firstWhere(
+      (m) => m['type'] == 'system' && m['subtype'] == 'task_notification',
+    );
+    subagentGate.complete({
+      'behavior': 'allow',
+      'updatedInput': {
+        'command': 'touch sub.txt',
+        'description': 'Touch sub',
+      },
+    });
+    final notice = await subagentDone.timeout(const Duration(seconds: 10));
+    expect(notice['status'], 'completed');
+    expect(File(p.join(h.cwd, 'sub.txt')).existsSync(), isTrue);
+    expect(File(p.join(h.cwd, 'main.txt')).existsSync(), isFalse);
   });
 
   test('a session resumed goes on with its conversation', () async {

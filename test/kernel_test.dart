@@ -4301,6 +4301,77 @@ void main() {
       kernel.dispose();
     });
 
+    test('interruptStopsBackgroundTasks follows interrupt_spares_background_v1 '
+        'from initialize/init and preserves background subagent permissions '
+        'when the main turn is cancelled', () async {
+      final cli = FakeCli(
+        answers: {
+          'initialize': {
+            ...FakeCli._initialize,
+            'capabilities': [
+              'interrupt_send_now_v1',
+              'interrupt_spares_background_v1',
+            ],
+          },
+        },
+      );
+      final (:kernel, :transcript, :events) = claude(cli);
+      // Before starting, conservative default assumes interrupt stops them.
+      expect(kernel.interruptStopsBackgroundTasks, isTrue);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'go'));
+      await pumpEventQueue();
+      expect(kernel.interruptStopsBackgroundTasks, isFalse);
+
+      // Push a background subagent permission and a main-turn permission.
+      cli
+        ..push({
+          'type': 'control_request',
+          'request_id': 'perm-sub',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'Edit',
+            'tool_use_id': 't-sub',
+            'agent_id': 'a1',
+            'input': {'file_path': 'a.txt'},
+          },
+        })
+        ..push({
+          'type': 'control_request',
+          'request_id': 'perm-main',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'Bash',
+            'tool_use_id': 't-main',
+            'input': {'command': 'ls'},
+          },
+        });
+      await pumpEventQueue();
+
+      kernel.cancel();
+      await pumpEventQueue();
+
+      final resolvedIds = [
+        for (final event in events)
+          if (event is InteractionResolved) event.requestId,
+      ];
+      expect(resolvedIds, contains('perm-main'));
+      expect(resolvedIds, isNot(contains('perm-sub')));
+
+      // The preserved background subagent permission can still be answered.
+      kernel.answer('perm-sub', const ApprovalAnswer(ApprovalDecision.allowOnce));
+      await pumpEventQueue();
+      expect(
+        cli.written.any(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response'] as Map)['request_id'] == 'perm-sub',
+        ),
+        isTrue,
+      );
+      kernel.dispose();
+    });
+
     test('a turn stopped as soon as sent stays stopped; the CLI\'s notes of '
         'the interruption do not show', () async {
       final cli = FakeCli();

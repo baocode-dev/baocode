@@ -248,8 +248,9 @@ class AgentSession {
   /// Sends a control request to the host and waits for its answer.
   final Future<Map<String, Object?>> Function(
     String subtype,
-    Map<String, Object?> fields,
-  )
+    Map<String, Object?> fields, {
+    CancelToken? cancel,
+  })
   hostRequest;
 
   late final PermissionEngine permissions;
