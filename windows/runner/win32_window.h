@@ -87,6 +87,15 @@ class Win32Window {
   // Where the window goes back to out of full screen (only then).
   const WINDOWPLACEMENT& FullScreenRestore() const { return restore_; }
 
+  // Marks the hosted content for SwapChain resync and schedules ResyncContent()
+  // if the window is currently visible and not minimized (otherwise it runs as
+  // soon as the window is shown or activated).
+  void RequestResync(const char* reason);
+
+  // Requests a SwapChain resync on every visible, non-minimized Win32Window
+  // owned by the calling thread.
+  static void RequestResyncAllVisible(const char* reason);
+
   // Retrieves a class instance pointer for |window|, of a window it made (a
   // subclass handling a child window's messages this way finds the window
   // those messages are about).
@@ -233,6 +242,9 @@ class Win32Window {
   // Whether the user is moving or sizing the window: a resync waits for the
   // end.
   bool sizing_ = false;
+
+  // Whether WTSRegisterSessionNotification succeeded on window_handle_.
+  bool wts_registered_ = false;
 
   // See SetFullScreen: whether it is, and how it was before.
   bool full_screen_ = false;

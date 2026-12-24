@@ -13,6 +13,11 @@ import 'package:flutter/widgets.dart';
 class QuietView extends StatefulWidget {
   const QuietView({super.key, required this.view, required this.child});
 
+  /// Called whenever a [QuietView] submits a composited scene to the engine.
+  /// Used by `FrameWatch` to tell real scene submissions from idle ticks that
+  /// skipped compositing.
+  static void Function(int viewId)? onCompositeFrame;
+
   final FlutterView view;
   final Widget child;
 
@@ -81,5 +86,6 @@ class _QuietRenderView extends RenderView {
     if (!changed) return;
     changed = false;
     super.compositeFrame();
+    QuietView.onCompositeFrame?.call(flutterView.viewId);
   }
 }

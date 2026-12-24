@@ -59,12 +59,23 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
   }
 
   void _close() {
+    FloatingRegistry.closePopover(this);
     if (_open == null && !_listOpen) return;
+    if (!mounted) {
+      _open = null;
+      _listOpen = false;
+      return;
+    }
     setState(() {
       _open = null;
       _listOpen = false;
     });
+  }
+
+  @override
+  void dispose() {
     FloatingRegistry.closePopover(this);
+    super.dispose();
   }
 
   @override

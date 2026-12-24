@@ -2,15 +2,21 @@
 
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cwchar>
 #include <string>
 
 #include "log_folder.h"
 #include "resource.h"
+
+#ifndef WM_DWMCOMPOSITIONCHANGED
+#define WM_DWMCOMPOSITIONCHANGED 0x031E
+#endif
 
 namespace {
 
@@ -398,6 +404,9 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
   AskForSystemFrame(window);
+  wts_registered_ =
+      ::WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) !=
+      FALSE;
 
   return OnCreate();
 }
@@ -433,6 +442,11 @@ Win32Window::MessageHandler(HWND hwnd,
                             LPARAM const lparam) noexcept {
   switch (message) {
     case WM_DESTROY:
+      if (wts_registered_) {
+        ::WTSUnRegisterSessionNotification(hwnd);
+        wts_registered_ = false;
+      }
+      ::KillTimer(hwnd, kResyncTimer);
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -473,12 +487,29 @@ Win32Window::MessageHandler(HWND hwnd,
       break;
 
     case WM_DISPLAYCHANGE:
-      // Monitors changed or woke up: a resync that gave up while asleep tries
-      // again even if the window stayed in front.
-      if (resync_pending_) {
-        resync_attempts_ = 0;
-        ScheduleResync(kResyncDelayMilliseconds);
+      // Monitors changed or woke up: even without a WM_SIZE, a display
+      // transition can leave the ANGLE/D3D11 SwapChain stale.
+      RequestResync("display change");
+      break;
+
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+        RequestResync("power resume");
       }
+      break;
+
+    case WM_WTSSESSION_CHANGE:
+      if (wparam == WTS_SESSION_UNLOCK) {
+        RequestResync("session unlock");
+      } else if (wparam == WTS_CONSOLE_CONNECT) {
+        RequestResync("console connect");
+      } else if (wparam == WTS_REMOTE_CONNECT) {
+        RequestResync("remote connect");
+      }
+      break;
+
+    case WM_DWMCOMPOSITIONCHANGED:
+      RequestResync("dwm composition changed");
       break;
 
     case WM_ENTERSIZEMOVE:
@@ -664,6 +695,44 @@ Win32Window::MoveResult Win32Window::MoveContent(const RECT& rect) {
   --content_move_depth_;
   const bool reentered = nested || content_move_gen_ != gen;
   return {waited, reentered};
+}
+
+void Win32Window::RequestResync(const char* reason) {
+  if (child_content_ == nullptr || window_handle_ == nullptr) {
+    return;
+  }
+  if (!resync_pending_) {
+    const RECT client = GetClientArea();
+    LogContent("%p: content %ldx%ld resync requested (%s)", window_handle_,
+               WidthOf(client), HeightOf(client),
+               reason != nullptr ? reason : "unknown");
+    resync_pending_ = true;
+  }
+  resync_attempts_ = 0;
+  if (!sizing_ && ::IsWindowVisible(window_handle_) &&
+      !::IsIconic(window_handle_)) {
+    ScheduleResync(kResyncDelayMilliseconds);
+  }
+}
+
+void Win32Window::RequestResyncAllVisible(const char* reason) {
+  ::EnumThreadWindows(
+      ::GetCurrentThreadId(),
+      [](HWND hwnd, LPARAM lparam) -> BOOL {
+        if (!::IsWindowVisible(hwnd) || ::IsIconic(hwnd)) {
+          return TRUE;
+        }
+        wchar_t class_name[64] = {};
+        if (::GetClassNameW(hwnd, class_name, ARRAYSIZE(class_name)) == 0 ||
+            std::wcscmp(class_name, kWindowClassName) != 0) {
+          return TRUE;
+        }
+        if (Win32Window* window = GetThisFromHandle(hwnd)) {
+          window->RequestResync(reinterpret_cast<const char*>(lparam));
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(reason));
 }
 
 void Win32Window::ScheduleResync(UINT milliseconds) {
