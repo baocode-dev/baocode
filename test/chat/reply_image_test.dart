@@ -19,7 +19,6 @@ import 'package:baocode/settings/pages/appearance_page.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/workbench_theme.dart' show themeColors;
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -509,10 +508,9 @@ flowchart LR
     });
   });
 
-  group('Copy reply button context menu', () {
+  group('TurnFooter copy-as-image button', () {
     testWidgets(
-      'right-clicking copy reply in ChatHistoryView opens Copy as Image menu '
-      'and copies PNG',
+      'clicking CopyImageButton in ChatHistoryView copies PNG and shows copied state',
       (tester) async {
         tester.view
           ..physicalSize = const Size(900, 700)
@@ -520,7 +518,9 @@ flowchart LR
         addTearDown(tester.view.reset);
 
         final written = Completer<ImageAttachment>();
+        var writes = 0;
         debugWriteReplyImage = (image) async {
+          writes++;
           if (!written.isCompleted) written.complete(image);
           return true;
         };
@@ -537,22 +537,18 @@ flowchart LR
         await _pump(tester, ChatHistoryView(feed: feed));
         await tester.pump();
 
-        final copyButton = find.byType(CopyButton);
-        expect(copyButton, findsOneWidget);
+        expect(find.byType(CopyButton), findsOneWidget);
+        final imageButton = find.byType(CopyImageButton);
+        expect(imageButton, findsOneWidget);
 
-        await tester.tap(
-          copyButton,
-          buttons: kSecondaryMouseButton,
-          kind: PointerDeviceKind.mouse,
+        final initialHover = tester.widget<IdeHover>(
+          find.descendant(of: imageButton, matching: find.byType(IdeHover)),
         );
-        await tester.pumpAndSettle();
+        expect(initialHover.message, 'Copy as Image');
 
-        expect(find.text('Copy as Image'), findsOneWidget);
-        // Replaces the chat selection menu instead of showing Select All.
-        expect(find.text('Select All'), findsNothing);
-
-        await tester.tap(find.text('Copy as Image'));
-        await tester.pumpAndSettle();
+        // Rapid double-tap only triggers one render/write while in flight.
+        await tester.tap(imageButton);
+        await tester.tap(imageButton);
         await tester.pump();
 
         final deadline = DateTime.now().add(const Duration(seconds: 5));
@@ -563,6 +559,7 @@ flowchart LR
           await tester.pump();
         }
         expect(written.isCompleted, isTrue);
+        expect(writes, 1);
         final copied = await written.future;
 
         expect(copied.mediaType, 'image/png');
@@ -570,7 +567,7 @@ flowchart LR
 
         await tester.pump();
         final hover = tester.widget<IdeHover>(
-          find.descendant(of: copyButton, matching: find.byType(IdeHover)),
+          find.descendant(of: imageButton, matching: find.byType(IdeHover)),
         );
         expect(hover.message, 'Copied');
         // Let the 1500ms copied-state timer finish cleanly.
@@ -580,8 +577,7 @@ flowchart LR
     );
 
     testWidgets(
-      'right-clicking copy reply in standalone TurnFooter opens localized '
-      'Chinese menu',
+      'standalone TurnFooter shows localized Chinese tooltip on CopyImageButton',
       (tester) async {
         final written = Completer<ImageAttachment>();
         debugWriteReplyImage = (image) async {
@@ -596,20 +592,16 @@ flowchart LR
         );
         await tester.pump();
 
-        final copyButton = find.byType(CopyButton);
-        expect(copyButton, findsOneWidget);
+        expect(find.byType(CopyButton), findsOneWidget);
+        final imageButton = find.byType(CopyImageButton);
+        expect(imageButton, findsOneWidget);
 
-        await tester.tap(
-          copyButton,
-          buttons: kSecondaryMouseButton,
-          kind: PointerDeviceKind.mouse,
+        final hover = tester.widget<IdeHover>(
+          find.descendant(of: imageButton, matching: find.byType(IdeHover)),
         );
-        await tester.pumpAndSettle();
+        expect(hover.message, '复制为图片');
 
-        expect(find.text('复制为图片'), findsOneWidget);
-
-        await tester.tap(find.text('复制为图片'));
-        await tester.pumpAndSettle();
+        await tester.tap(imageButton);
         await tester.pump();
 
         final deadline = DateTime.now().add(const Duration(seconds: 5));

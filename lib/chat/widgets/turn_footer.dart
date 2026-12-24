@@ -122,13 +122,14 @@ class TurnFooter extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               spacing: 2,
               children: [
-                if (answer case final answer?)
-                  CopyButton(
-                    text: answer,
-                    tooltip: l10n.turnCopy,
-                    onCopyAsImage: (buttonContext) =>
+                if (answer case final answer?) ...[
+                  CopyButton(text: answer, tooltip: l10n.turnCopy),
+                  CopyImageButton(
+                    tooltip: l10n.turnCopyAsImage,
+                    onCopy: (buttonContext) =>
                         copyMarkdownReplyAsImage(buttonContext, answer),
                   ),
+                ],
                 if (onRetry != null) _RetryButton(onTap: onRetry),
                 if (onFork != null) _ForkButton(onTap: onFork),
               ],

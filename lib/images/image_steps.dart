@@ -93,6 +93,9 @@ class _ImageStepState extends State<ImageStep> {
         picks.answered(item.callId) && picks.picked(item.callId) == null;
     final output = item.output?.trimRight() ?? '';
     final images = toolImages(item);
+    final fileImages = images.isEmpty && item.status != ToolStatus.failed
+        ? item.imageFiles
+        : const <String>[];
     final used = imageModelUsed(item);
     final Widget? action;
     if (used == null ||
@@ -160,7 +163,9 @@ class _ImageStepState extends State<ImageStep> {
         else if (running && known && !declined)
           _Making(count: imageCount(item.input), aspectRatio: _aspectRatio())
         else if (images.isNotEmpty)
-          ToolImages(images: images),
+          ToolImages(images: images)
+        else if (fileImages.isNotEmpty)
+          ToolFileImages(files: fileImages, aspectRatio: _aspectRatio()),
       ],
     );
   }

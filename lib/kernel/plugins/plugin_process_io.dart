@@ -3,7 +3,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show ClaudeEnvironment, machinePlatform;
+import 'package:bao_remote/local.dart'
+    show ClaudeEnvironment, machinePlatform, runCommandOnProcessIsolate;
 import 'package:bao_remote/protocol.dart' show RpcCancelled, RpcPeer;
 import 'package:path/path.dart' as p;
 
@@ -362,7 +363,7 @@ class PluginProcess {
 
       if (_generation != gen) {
         process.stdin.done.ignore();
-        _killProcessTree(process.pid);
+        unawaited(_killProcessTree(process.pid));
         throw StateError('Plugin "$pluginId" was stopped while starting.');
       }
       final platform = _safePlatform();
@@ -1335,17 +1336,22 @@ class PluginProcess {
     }
   }
 
-  static void _killProcessTree(
+  static Future<void> _killProcessTree(
     int childPid, [
     ProcessSignal signal = ProcessSignal.sigterm,
-  ]) {
+  ]) async {
     if (!Platform.isWindows) {
       Process.killPid(childPid, signal);
       return;
     }
     try {
-      Process.runSync('taskkill', ['/T', '/F', '/PID', '$childPid']);
-    } on ProcessException {
+      await runCommandOnProcessIsolate('taskkill', [
+        '/T',
+        '/F',
+        '/PID',
+        '$childPid',
+      ], timeout: const Duration(seconds: 5));
+    } on Object {
       Process.killPid(childPid);
     }
   }
@@ -1404,11 +1410,14 @@ class _LocalProcessChannel implements PluginTransportChannel {
       exited = false;
     }
     if (!exited) {
-      PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigterm);
+      await PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigterm);
       try {
         await _process.exitCode.timeout(const Duration(seconds: 1));
       } on TimeoutException {
-        PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigkill);
+        await PluginProcess._killProcessTree(
+          _process.pid,
+          ProcessSignal.sigkill,
+        );
       }
     }
     await _registry.remove(_process.pid);

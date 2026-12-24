@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -75,8 +76,13 @@ class _IoLspProcess implements LspProcess {
   /// (npm's) would go on running node under the `cmd.exe` killed.
   Future<void> _killTree() async {
     try {
-      await Process.run('taskkill', ['/pid', '${_process.pid}', '/T', '/F']);
-    } on ProcessException {
+      await runCommandOnProcessIsolate('taskkill', [
+        '/pid',
+        '${_process.pid}',
+        '/T',
+        '/F',
+      ], timeout: const Duration(seconds: 5));
+    } on Object {
       _process.kill();
     }
   }

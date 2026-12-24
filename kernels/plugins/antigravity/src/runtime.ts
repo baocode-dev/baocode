@@ -62,6 +62,7 @@ import {
   applyRemoteLocalCredentials,
   buildProcessEnvironment,
   clearSignedOut,
+  ensurePrimaryFileToken,
   exportLocalCredentials,
   hasSignedOutMarker,
   isKeychainSignedOutBlocked,
@@ -1757,6 +1758,10 @@ export class AgyRuntimeManager {
     const geminiDir = opts?.geminiDir ?? this.home;
     await mkdir(geminiDir, { recursive: true });
     await this.syncProviderSettings(geminiDir);
+    const processEnv = opts?.processEnvironment ?? resolvedEnv;
+    if (!this.isApiKeyMode && usesFileTokenStorage(processEnv, this.isWindows)) {
+      ensurePrimaryFileToken(geminiDir, this.isWindows);
+    }
     let proc: ReturnType<typeof Bun.spawn>;
     try {
       proc = Bun.spawn(
@@ -1767,7 +1772,7 @@ export class AgyRuntimeManager {
         ],
         {
           cwd,
-          env: opts?.processEnvironment ?? resolvedEnv,
+          env: processEnv,
           stdin: "pipe",
           stdout: "pipe",
           stderr: "pipe",

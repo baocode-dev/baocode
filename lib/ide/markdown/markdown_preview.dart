@@ -663,9 +663,9 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
             onKey: !widget.showFormatBar
                 ? null
                 : (event) => _controller.selection.isCollapsed
-                ? KeyEventResult.ignored
-                : _formatBar.currentState?.handleKey(event) ??
-                      KeyEventResult.ignored,
+                      ? KeyEventResult.ignored
+                      : _formatBar.currentState?.handleKey(event) ??
+                            KeyEventResult.ignored,
             onPaste: _paste,
             onClick: _click,
             // A link clicked shows as it did, its bubble over it.

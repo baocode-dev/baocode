@@ -514,6 +514,46 @@ void main() {
       expect(size.width, contentImageMaxWidth);
       expect(size.height, contentImageMaxWidth / 4, reason: 'its proportions');
     });
+
+    testWidgets(
+      'loads Read image file from disk when inline images are absent',
+      (tester) async {
+        ChatFileImageCache.clear();
+        final bytes = (await tester.runAsync(() => _png(120, 60)))!;
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        Widget row({required bool expanded}) => MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: FileOpenScope(
+              root: '/p',
+              onOpen: (_) {},
+              existence: existence,
+              readBytes: (_) async => bytes,
+              child: ToolCallRow(
+                kind: ToolKind.read,
+                target: 'hero.webp',
+                path: '/p/hero.webp',
+                expanded: expanded,
+                onToggle: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpWidget(row(expanded: false));
+        await _decode(tester);
+        await _decode(tester);
+        expect(find.byType(StepFileThumbnails), findsOneWidget);
+        expect(find.byType(ContentImage), findsNothing);
+
+        await tester.pumpWidget(row(expanded: true));
+        await _decode(tester);
+        await _decode(tester);
+        await tester.pumpAndSettle();
+        expect(find.byType(ToolFileImages), findsOneWidget);
+        expect(find.byType(ContentImage), findsOneWidget);
+      },
+    );
   });
 
   group('an image in a message', () {
@@ -647,6 +687,25 @@ void main() {
         await pump(tester, message, shownRoots: const [brainDir]);
         expect(read, [dark, light]);
         expect(find.byType(ContentImage), findsNWidgets(2));
+      },
+    );
+
+    testWidgets(
+      'unclosed angle-bracket spaced links and images under shownRoots still render',
+      (tester) async {
+        const brainDir =
+            '/Users/leokun/Library/Application Support/baocode/antigravity/home/antigravity-cli/brain';
+        const hero =
+            '$brainDir/25f96d45-05bd-4255-a8a7-d80a3b3d213d/scratch/baocode-brand-kit/baocode-hero.webp';
+        const peek =
+            '$brainDir/25f96d45-05bd-4255-a8a7-d80a3b3d213d/scratch/baocode-brand-kit/baocode-peek.webp';
+        const message =
+            '- **主视觉坐姿**：[baocode-hero.webp](<$hero)\n\n'
+            '![趴边预览](<$peek)';
+        await pump(tester, message, shownRoots: const [brainDir]);
+        expect(read, [hero, peek]);
+        expect(find.byType(FileImageChip), findsOneWidget);
+        expect(find.byType(ContentImage), findsOneWidget);
       },
     );
 

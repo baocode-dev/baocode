@@ -50,6 +50,70 @@ abstract final class IdeListColors {
   static Color get badgeForeground => themeColors['badge.foreground'];
   static Color get errorForeground => themeColors['list.errorForeground'];
 
+  /// Outline for a selected row. When [focused] is false (a resting
+  /// `keepSelectionActive` selection while keyboard focus is elsewhere), dark
+  /// high-contrast ink outlines on light themes are softened to a crisp
+  /// hairline (~1.8:1 over the sidebar) matching hand-tuned light themes like
+  /// Bao Light instead of a permanent dark focus cage.
+  static Color? selectionOutline({required bool focused}) {
+    final colors = themeColors;
+    final contrast = colors.get('contrastActiveBorder');
+    final raw =
+        colors.get('list.focusAndSelectionOutline') ??
+        contrast ??
+        colors.get('list.focusOutline');
+    if (raw == null || focused || colors.highContrast || contrast != null) {
+      return raw;
+    }
+    if (colors.dark) return raw;
+    return _softenLightRestingOutline(raw, colors['sideBar.background']);
+  }
+
+  static Color _softenLightRestingOutline(Color outline, Color sideBarBg) {
+    final bg = sideBarBg.withValues(alpha: 1);
+    final effective = Color.alphaBlend(outline, bg);
+    if (_contrastRatio(effective, bg) <= 2.15) return outline;
+
+    final hsv = HSVColor.fromColor(outline);
+    final Color base;
+    if (hsv.saturation >= 0.65 && hsv.value < 0.88) {
+      // Lift dark saturated ink (e.g. #005FB8) slightly so the hairline reads
+      // as crisp sky blue rather than dusty navy.
+      base = HSVColor.fromAHSV(
+        1,
+        hsv.hue,
+        math.min(hsv.saturation, 0.90),
+        0.88,
+      ).toColor();
+    } else {
+      base = outline.withValues(alpha: 1);
+    }
+
+    var lo = 0.18;
+    var hi = outline.a;
+    for (var i = 0; i < 12; i++) {
+      final mid = (lo + hi) * 0.5;
+      final ratio = _contrastRatio(
+        Color.alphaBlend(base.withValues(alpha: mid), bg),
+        bg,
+      );
+      if (ratio > 1.80) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return base.withValues(alpha: (lo + hi) * 0.5);
+  }
+
+  static double _contrastRatio(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    final hi = la > lb ? la : lb;
+    final lo = la > lb ? lb : la;
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
   /// `workbench.tree.indent`.
   static const indent = 8.0;
   static const rowHeight = 22.0;
@@ -295,9 +359,7 @@ class _IdeListRowState extends State<IdeListRow> {
         (widget.selected && widget.keepSelectionActive)) {
       if (!widget.paintSelection && widget.selected) return null;
       return widget.selected
-          ? colors.get('list.focusAndSelectionOutline') ??
-                contrast ??
-                colors.get('list.focusOutline')
+          ? IdeListColors.selectionOutline(focused: widget.focused)
           : colors.get('list.focusOutline');
     }
     if (widget.selected) {

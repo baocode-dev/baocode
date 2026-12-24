@@ -2129,11 +2129,9 @@ class _SidebarState extends State<Sidebar>
     final radius = BorderRadius.circular(
       Islands.on(context) ? Islands.rowRadius : 4,
     );
-    final colors = themeColors;
-    final outline =
-        colors.get('list.focusAndSelectionOutline') ??
-        colors.get('contrastActiveBorder') ??
-        colors.get('list.focusOutline');
+    final outline = IdeListColors.selectionOutline(
+      focused: _listFocus.hasFocus,
+    );
     final focusBorder = foreground && outline != null
         ? ThemeSurfaceStyle.focusOutlineBorder(
             context,

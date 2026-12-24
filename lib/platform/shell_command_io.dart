@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:path/path.dart' as p;
 
 import '../kernel/claude_code/claude_environment.dart';
@@ -27,14 +28,13 @@ Future<ProcessResult> _runProcess(
   String executable,
   List<String> arguments, {
   Map<String, String>? environment,
-}) => Process.run(
+}) => runCommandOnProcessIsolate(
   executable,
   arguments,
   environment: environment,
   // Leniently: not every command says it in UTF-8 (PowerShell's errors,
   // in the system's code page on a Chinese Windows).
-  stdoutEncoding: const Utf8Codec(allowMalformed: true),
-  stderrEncoding: const Utf8Codec(allowMalformed: true),
+  allowMalformedUtf8: true,
 );
 
 /// The line a script of ours carries, by which it is told from another

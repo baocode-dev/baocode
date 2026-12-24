@@ -412,8 +412,14 @@ bool _isDivider(ChatItem item) => switch (item) {
 /// answered, and what they said.
 bool standsOutOfWork(ChatItem item) => switch (item) {
   KernelSwitchItem() || NoticeItem(kind: NoticeKind.compaction) => true,
-  ToolCallItem(kind: ToolKind.image, :final status, :final images) =>
-    status == ToolStatus.succeeded && images.isNotEmpty,
+  ToolCallItem(
+    kind: ToolKind.image,
+    :final status,
+    :final images,
+    :final imageFiles,
+  ) =>
+    status == ToolStatus.succeeded &&
+        (images.isNotEmpty || imageFiles.isNotEmpty),
   ToolCallItem(kind: ToolKind.question, :final status) =>
     status == ToolStatus.succeeded,
   _ => false,

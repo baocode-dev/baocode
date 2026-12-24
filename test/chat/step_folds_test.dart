@@ -580,6 +580,29 @@ void main() {
     });
   });
 
+  test('standsOutOfWork keeps succeeded image steps with saved imageFiles', () {
+    const fileOnly = ToolCallItem(
+      kind: ToolKind.image,
+      target: 'mascot',
+      status: ToolStatus.succeeded,
+      imageFiles: ['/Users/me/images/mascot.png'],
+    );
+    const failed = ToolCallItem(
+      kind: ToolKind.image,
+      target: 'mascot',
+      status: ToolStatus.failed,
+      imageFiles: ['/Users/me/images/mascot.png'],
+    );
+    const empty = ToolCallItem(
+      kind: ToolKind.image,
+      target: 'mascot',
+      status: ToolStatus.succeeded,
+    );
+    expect(standsOutOfWork(fileOnly), isTrue);
+    expect(standsOutOfWork(failed), isFalse);
+    expect(standsOutOfWork(empty), isFalse);
+  });
+
   test("a turn's tokens are what it read and wrote", () {
     expect(
       const TurnUsage(inputTokens: 1200, outputTokens: 300).totalTokens,

@@ -379,17 +379,40 @@ final class _EffectiveColorTheme implements IColorTheme {
 
     // Derive a translucent fill directly from the outline's hue so the border
     // and background read as one cohesive selection surface.
-    final double alpha;
     if (isDark(type)) {
-      alpha = 0.22;
-    } else {
-      // Lighter/pastel outlines on light backgrounds need a slightly higher
-      // alpha so the tinted fill stays distinct from the sidebar canvas.
-      alpha = outline.hsva.v > 0.85 && outline.hsva.s < 0.65 ? 0.20 : 0.14;
+      return vs.Color(
+        vs.RGBA(outline.rgba.r, outline.rgba.g, outline.rgba.b, 0.22),
+      );
     }
-    return vs.Color(
-      vs.RGBA(outline.rgba.r, outline.rgba.g, outline.rgba.b, alpha),
+    final hsv = outline.hsva;
+    if (hsv.s < 0.15) {
+      return vs.Color(
+        vs.RGBA(outline.rgba.r, outline.rgba.g, outline.rgba.b, 0.10),
+      );
+    }
+    // On light canvases, dark ink outlines (e.g. #005FB8) blended straight over
+    // white drag the dominant channel down into muddy grey. Lift dark accents
+    // toward a luminous pastel of the same hue (scaled by saturation so muted
+    // earth tones stay authentic instead of turning neon).
+    final targetV = math.min(
+      1.0,
+      math.max(hsv.v, 0.72 + 0.28 * math.min(1.0, hsv.s / 0.85)),
     );
+    final tint = vs.Color.fromHSVA(
+      vs.HSVA(hsv.h, math.min(hsv.s, 0.90), targetV, 1),
+    );
+    var alpha = hsv.s >= 0.65
+        ? 0.105
+        : hsv.s >= 0.45
+        ? 0.14
+        : 0.17;
+    final candidate = vs.Color(
+      vs.RGBA(tint.rgba.r, tint.rgba.g, tint.rgba.b, alpha),
+    );
+    if (_rgbDistance(candidate.makeOpaque(sideBarBg), sideBarBg) < 0.045) {
+      alpha = math.min(0.24, alpha + 0.05);
+    }
+    return vs.Color(vs.RGBA(tint.rgba.r, tint.rgba.g, tint.rgba.b, alpha));
   }
 
   static bool _isHarmoniousHue(vs.Color a, vs.Color b) {

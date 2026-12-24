@@ -115,7 +115,7 @@ class MarkdownView extends StatefulWidget {
           write(_unescape(node.textContent).replaceAll(RegExp(r'\n+$'), ''));
           end();
         case md.Element(tag: 'code'):
-          write(' ${_unescape(node.textContent)} ');
+          write(_unescape(node.textContent));
         case md.Element(tag: 'math' || 'img' || 'input' || 'hr'):
           break;
         case md.Element(tag: TagBlockSyntax.tag, :final children):
@@ -1214,7 +1214,7 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
               node.attributes.containsKey('id')),
     ),
     'code' => switch (options.code?.call(_unescape(node.textContent))) {
-      // A file's: in the link's color, its icon first in the background.
+      // A file's: in the link's color, its icon first in the chip.
       final recognizer? => InlineCodeSpan(
         style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
         children: [
@@ -1223,20 +1223,25 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
             _linkIcon(
               icon,
               recognizer,
-              const EdgeInsets.only(left: 4, right: 3),
+              const EdgeInsets.only(left: 3, right: 3),
             )
           else
-            const TextSpan(text: ' '),
+            inlineCodePad,
           TextSpan(
-            text: '${_unescape(node.textContent)} ',
+            text: _unescape(node.textContent),
             recognizer: recognizer,
             mouseCursor: SystemMouseCursors.click,
           ),
+          inlineCodePad,
         ],
       ),
       null => InlineCodeSpan(
-        text: ' ${_unescape(node.textContent)} ',
         style: MarkdownView.codeStyle,
+        children: [
+          inlineCodePad,
+          TextSpan(text: _unescape(node.textContent)),
+          inlineCodePad,
+        ],
       ),
     },
     'a' => switch ((options.link ?? _linkRecognizer)(node.attributes['href'])) {
@@ -1427,13 +1432,16 @@ String _unescape(String text) => text
     .replaceAll('&quot;', '"')
     .replaceAll('&#39;', "'");
 
-/// Parses local image syntax whose unbracketed path contains spaces, such as
-/// `![shot](/Users/me/Application Support/shot.png)` or `![shot](C:/My Dir/a.png)`:
-/// CommonMark rejects spaces in bare link destinations, leaving the raw text.
+/// Parses local image syntax whose path contains spaces without valid
+/// angle-bracket delimiters, such as
+/// `![shot](/Users/me/Application Support/shot.png)` or an unclosed
+/// `![shot](</Users/me/Application Support/shot.png)`: CommonMark rejects
+/// unbracketed spaces and unmatched `<`, leaving raw text.
 class _SpacedLocalImageSyntax extends md.InlineSyntax {
   _SpacedLocalImageSyntax()
     : super(
-        r'!\[([^\]]*)\]\(((?:/(?!/)|[A-Za-z]:[/\\]|~[/\\]|file://)[^()<>"\n]* [^\n()<>"]*\.(?:png|jpe?g|gif|webp|bmp|svg))\)',
+        r'!\[([^\]]*)\]\(<?((?:/(?!/)|[A-Za-z]:[/\\]|~[/\\]|file://)[^()<>"\n]* [^\n()<>"]*\.(?:png|jpe?g|gif|webp|bmp|svg))>?\)'
+        ,
         startCharacter: 0x21, // !
         caseSensitive: false,
       );
@@ -1461,14 +1469,15 @@ class _SpacedLocalImageSyntax extends md.InlineSyntax {
   bool onMatch(md.InlineParser parser, Match match) => false;
 }
 
-/// Parses markdown links whose unbracketed local/file path contains spaces,
-/// such as `[plan.json](/Users/me/Application Support/.../plan.json)` or
-/// `[notes](My Folder/notes.md#L10-L20)`: CommonMark rejects unescaped spaces
-/// in bare link destinations unless wrapped in `<...>`.
+/// Parses markdown links whose local/file path contains spaces without valid
+/// angle-bracket delimiters, such as
+/// `[plan.json](/Users/me/Application Support/.../plan.json)` or an unclosed
+/// `[hero.webp](</Users/me/Application Support/.../hero.webp)`: CommonMark
+/// rejects unescaped spaces in bare destinations and unmatched `<`.
 class _SpacedLocalLinkSyntax extends md.InlineSyntax {
   _SpacedLocalLinkSyntax()
     : super(
-        r'\[([^\[\]\n]+)\]\(([^()<>"\n]+ [^()<>"\n]+)\)',
+        r'\[([^\[\]\n]+)\]\(<?([^()<>"\n]+ [^()<>"\n]+)>?\)',
         startCharacter: 0x5B, // [
       );
 

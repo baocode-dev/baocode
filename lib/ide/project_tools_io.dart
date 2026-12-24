@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:path/path.dart' as p;
 
 import 'project_tools.dart';
@@ -231,7 +232,7 @@ class LocalIdeProjectTools implements IdeProjectTools {
       // variable, not `--no-optional-locks`, which Gits before 2.15 do not
       // know). Disable a configured fsmonitor hook, which need not itself be
       // read-only.
-      return await Process.run(
+      return await runCommandOnProcessIsolate(
         'git',
         ['-c', 'core.fsmonitor=false', ...arguments],
         workingDirectory: root,
@@ -239,9 +240,9 @@ class LocalIdeProjectTools implements IdeProjectTools {
           'GIT_TERMINAL_PROMPT': '0',
           'GIT_OPTIONAL_LOCKS': '0',
         },
-        stdoutEncoding: utf8,
-        stderrEncoding: utf8,
-      ).timeout(const Duration(seconds: 15));
+        timeout: const Duration(seconds: 15),
+        allowMalformedUtf8: false,
+      );
     } on ProcessException catch (error) {
       throw IdeProjectToolsException(
         'Git is not installed or could not be started: ${error.message}',

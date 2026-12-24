@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:bao_remote/client.dart';
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -833,9 +834,10 @@ class SshHosts extends ChangeNotifier {
         : 'path';
     String version = 'unknown';
     try {
-      final result = await Process.run(ssh, const ['-V']).timeout(
-        const Duration(seconds: 3),
-        onTimeout: () => ProcessResult(0, 1, '', ''),
+      final result = await runCommandOnProcessIsolate(
+        ssh,
+        const ['-V'],
+        timeout: const Duration(seconds: 3),
       );
       final raw = '${result.stderr}${result.stdout}'.trim();
       if (raw.isNotEmpty) {

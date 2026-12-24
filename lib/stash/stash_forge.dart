@@ -51,6 +51,11 @@ class StashForge extends ChangeNotifier {
   /// How often what is linked is asked again while the app runs.
   static const refreshEvery = Duration(minutes: 5);
 
+  /// How long a folder's Git remotes are kept before reading `.git/config`
+  /// again: longer than [refreshEvery] so the periodic tick does not miss
+  /// the cache on every cycle.
+  static const remotesFresh = Duration(minutes: 30);
+
   /// How long an answer is taken as current.
   static const fresh = Duration(seconds: 60);
 
@@ -61,7 +66,7 @@ class StashForge extends ChangeNotifier {
     accounts.addListener(_accountsChanged);
     _timer = Timer.periodic(refreshEvery, (_) {
       unawaited(refresh());
-      unawaited(sync());
+      if (accounts.accounts.isNotEmpty) unawaited(sync());
     });
     _storeChanged();
     unawaited(store.load().then((_) => sync()));
@@ -110,6 +115,7 @@ class StashForge extends ChangeNotifier {
   void _accountsChanged() {
     _failures.clear();
     _asked.clear();
+    _remotesOf.clear();
     _syncedAt.clear();
     _syncFailures.clear();
     notifyListeners();
@@ -735,13 +741,13 @@ class StashForge extends ChangeNotifier {
       project,
   ];
 
-  /// The repositories [folder]'s Git remotes are (on hosts known): asked
-  /// of Git once in [refreshEvery].
+  /// The repositories [folder]'s Git remotes are (on hosts known): read
+  /// once in [remotesFresh].
   Future<List<ForgeRepo>> _reposIn(String folder) async {
     if (RemoteLocation.isRemote(folder)) return const [];
     final now = _clock();
     final known = _remotesOf[folder];
-    if (known != null && now.difference(known.at) < refreshEvery) {
+    if (known != null && now.difference(known.at) < remotesFresh) {
       return known.repos;
     }
     final repos = <ForgeRepo>{};
@@ -775,7 +781,7 @@ class StashForge extends ChangeNotifier {
     final known = [
       for (final folder in folders)
         if (_remotesOf[folder] case final found?
-            when now.difference(found.at) < refreshEvery)
+            when now.difference(found.at) < remotesFresh)
           found.repos,
     ];
     if (known.length == folders.length) {
@@ -857,7 +863,10 @@ class StashForge extends ChangeNotifier {
   /// stashes are kept in step (see [_keep]). Every open one asked the
   /// first time, then those changed since; all again when [full].
   Future<void> sync({bool full = false}) {
-    if (full) _syncedAt.clear();
+    if (full) {
+      _remotesOf.clear();
+      _syncedAt.clear();
+    }
     return _syncing ??= _sync().whenComplete(() {
       _syncing = null;
       _progress = null;

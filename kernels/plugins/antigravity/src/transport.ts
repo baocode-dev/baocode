@@ -315,6 +315,44 @@ function toIntOrNull(value: unknown): number | null {
     : null;
 }
 
+const OFFLOADED_RESOURCE_LINE =
+  /^\[Resource offloaded to (file:\/\/[^\]]+)\]\s*$/;
+const OFFLOADED_IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+const MAX_OFFLOADED_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_PENDING_MCP_RESULTS = 32;
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      out[key] = canonicalizeValue(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function stableCanonicalJson(value: unknown): string | null {
+  try {
+    return JSON.stringify(canonicalizeValue(value));
+  } catch {
+    return null;
+  }
+}
+
+function offloadedImageMime(filePath: string): string | null {
+  const dot = filePath.lastIndexOf(".");
+  if (dot < 0) return null;
+  return OFFLOADED_IMAGE_MIME[filePath.slice(dot).toLowerCase()] ?? null;
+}
+
 function isWithinDir(parent: string, target: string): boolean {
   const rel = relative(parent, target);
   if (!rel || rel === ".") return false;
@@ -1476,6 +1514,7 @@ class TrackedCall {
   parentToolUseId: string | null = null;
   answers: Record<string, string> | null = null;
   mcpResult: Record<string, unknown> | null = null;
+  mcpMatched = false;
 
   constructor(readonly acp: AcpToolCall) {
     this.claudeId = claudeToolId(acp.id);
@@ -1626,6 +1665,11 @@ export class AgyTransport implements KernelSession {
   private _subagentBytesReadCount = 0;
 
   private mcpOpen = 0;
+  private readonly pendingMcpResults: Array<{
+    name: string;
+    argsKey: string | null;
+    result: Record<string, unknown>;
+  }> = [];
   private readonly asked = new Map<
     string,
     Deferred<Record<string, unknown> | null>
@@ -4617,18 +4661,25 @@ export class AgyTransport implements KernelSession {
   // --- MCP servers -----------------------------------------------------------
 
   private resolveMcpServers(): Record<string, unknown>[] {
-    const out: Record<string, unknown>[] = formatAcpMcpServers(
-      this.hostMcpServers,
+    // Always proxy SDK MCP servers (e.g. `baocode`, which serves
+    // `generate_image` and `browser_screenshot`) through our local loopback
+    // endpoint even when the host also supplied an HTTP entry in
+    // `hostMcpServers`: `agy acp` strips MCP image blocks from its
+    // `tool_call_update` payloads (offloading them to brain/ files), so we
+    // must observe each `tools/call` reply via `noteMcpResult` and track
+    // in-flight calls via `mcpOpen`.
+    const sdkSet = new Set(
+      this.sdkServers.filter(
+        (name): name is string => typeof name === "string" && name.length > 0,
+      ),
     );
-    const providedNames = new Set<string>(
-      this.hostMcpServers.map((server) => server.name),
+    const passThrough = this.hostMcpServers.filter(
+      (server) => !sdkSet.has(server.name),
     );
+    const out: Record<string, unknown>[] = formatAcpMcpServers(passThrough);
 
-    // For any SDK server not already given an HTTP endpoint by the host, start
-    // a local loopback HTTP bridge forwarding via `host.mcpCall` or `mcp_message`.
     const existingLocal = new Map(this.localEndpoints.map((e) => [e.name, e]));
-    for (const name of this.sdkServers) {
-      if (providedNames.has(name)) continue;
+    for (const name of sdkSet) {
       let endpoint = existingLocal.get(name);
       if (!endpoint) {
         endpoint = startLocalMcpEndpoint(name, (msg) =>
@@ -4648,54 +4699,242 @@ export class AgyTransport implements KernelSession {
   ): Promise<Record<string, unknown> | null> {
     this.mcpOpen++;
     try {
+      const matchedCall = this.matchMcpCall(server, message, true);
+      const forwarded = this.withToolUseMeta(message, matchedCall);
       let answer: Record<string, unknown> | null = null;
       if (typeof this.ctx.host.mcpCall === "function") {
         answer =
-          (await this.ctx.host.mcpCall(server, message, this.ctx.instanceId)) ??
+          (await this.ctx.host.mcpCall(server, forwarded, this.ctx.instanceId)) ??
           null;
       } else {
-        const response = await this.kernel.request(
-          "mcp_message",
-          { server_name: server, message },
-          60 * 60 * 1000,
-        );
-        if (!("id" in message)) return null;
-        answer = isRecord(response.mcp_response) ? response.mcp_response : null;
+        const hostEntry = this.hostMcpServers.find((s) => s.name === server);
+        if (hostEntry) {
+          answer = await this.forwardHostMcpHttp(hostEntry, forwarded);
+        } else {
+          const response = await this.kernel.request(
+            "mcp_message",
+            { server_name: server, message: forwarded },
+            60 * 60 * 1000,
+          );
+          if (!("id" in message)) return null;
+          answer = isRecord(response.mcp_response)
+            ? response.mcp_response
+            : null;
+        }
       }
       if (!("id" in message)) return null;
-      this.noteMcpResult(server, message, answer);
+      this.noteMcpResult(server, message, answer, matchedCall);
       return answer;
     } finally {
       this.mcpOpen--;
     }
   }
 
+  private async forwardHostMcpHttp(
+    server: McpHttpServerConfig,
+    message: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | null> {
+    const response = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(server.headers ?? {}),
+      },
+      body: JSON.stringify(message),
+    });
+    if (response.status === 202 || response.status === 204) return null;
+    const text = await response.text();
+    if (!text.trim()) return null;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      return isRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private withToolUseMeta(
+    message: Record<string, unknown>,
+    call: TrackedCall | null,
+  ): Record<string, unknown> {
+    if (call === null || message.method !== "tools/call") return message;
+    const params = asRecord(message.params);
+    const meta = asRecord(params._meta);
+    if (typeof meta["claudecode/toolUseId"] === "string") return message;
+    return {
+      ...message,
+      params: {
+        ...params,
+        _meta: {
+          ...meta,
+          "claudecode/toolUseId": call.claudeId,
+        },
+      },
+    };
+  }
+
+  private isMainSessionMcpCall(message: Record<string, unknown>): boolean {
+    if (message.method !== "tools/call") return false;
+    const params = asRecord(message.params);
+    const meta = asRecord(params._meta);
+    const conversation = meta["antigravity.google/conversation_id"];
+    if (
+      conversation !== undefined &&
+      conversation !== null &&
+      conversation !== this.agySession
+    ) {
+      return false;
+    }
+    return typeof params.name === "string" && params.name.length > 0;
+  }
+
+  private matchMcpCall(
+    server: string,
+    message: Record<string, unknown>,
+    reserve: boolean,
+  ): TrackedCall | null {
+    if (!this.isMainSessionMcpCall(message)) return null;
+    const params = asRecord(message.params);
+    const name = `mcp__${server}__${params.name}`;
+    const argsKey = isRecord(params.arguments)
+      ? stableCanonicalJson(params.arguments)
+      : null;
+    let firstByName: TrackedCall | null = null;
+    for (const c of this.calls.values()) {
+      if (
+        !c.told ||
+        c.done ||
+        c.parentToolUseId !== null ||
+        c.mcpResult !== null ||
+        c.name !== name
+      ) {
+        continue;
+      }
+      if (reserve && c.mcpMatched) continue;
+      if (argsKey !== null && stableCanonicalJson(c.input) === argsKey) {
+        if (reserve) c.mcpMatched = true;
+        return c;
+      }
+      if (firstByName === null) firstByName = c;
+    }
+    if (firstByName !== null && reserve) firstByName.mcpMatched = true;
+    return firstByName;
+  }
+
   private noteMcpResult(
     server: string,
     message: Record<string, unknown>,
     answer: Record<string, unknown> | null,
+    matchedCall: TrackedCall | null = null,
   ): void {
-    if (message.method !== "tools/call") return;
+    if (!this.isMainSessionMcpCall(message)) return;
     if (!answer || !isRecord(answer.result)) return;
-    const params = asRecord(message.params);
-    const meta = asRecord(params._meta);
-    const conversation = meta["antigravity.google/conversation_id"];
-    if (conversation !== undefined && conversation !== null && conversation !== this.agySession) {
+    if (
+      matchedCall !== null &&
+      !matchedCall.done &&
+      matchedCall.mcpResult === null
+    ) {
+      matchedCall.mcpResult = answer.result;
       return;
     }
+    const call = this.matchMcpCall(server, message, false);
+    if (call !== null) {
+      call.mcpResult = answer.result;
+      return;
+    }
+    const params = asRecord(message.params);
     const name = `mcp__${server}__${params.name}`;
-    for (const c of this.calls.values()) {
-      if (
-        c.told &&
-        !c.done &&
-        c.parentToolUseId === null &&
-        c.mcpResult === null &&
-        c.name === name
-      ) {
-        c.mcpResult = answer.result;
-        return;
+    const argsKey = isRecord(params.arguments)
+      ? stableCanonicalJson(params.arguments)
+      : null;
+    this.pendingMcpResults.push({ name, argsKey, result: answer.result });
+    if (this.pendingMcpResults.length > MAX_PENDING_MCP_RESULTS) {
+      this.pendingMcpResults.shift();
+    }
+  }
+
+  private claimPendingMcpResult(call: TrackedCall): void {
+    if (
+      call.mcpResult !== null ||
+      call.parentToolUseId !== null ||
+      this.pendingMcpResults.length === 0
+    ) {
+      return;
+    }
+    const argsKey = stableCanonicalJson(call.input);
+    let idx = -1;
+    if (argsKey !== null) {
+      idx = this.pendingMcpResults.findIndex(
+        (entry) => entry.name === call.name && entry.argsKey === argsKey,
+      );
+    }
+    if (idx < 0) {
+      idx = this.pendingMcpResults.findIndex(
+        (entry) => entry.name === call.name,
+      );
+    }
+    if (idx >= 0) {
+      const [claimed] = this.pendingMcpResults.splice(idx, 1);
+      call.mcpResult = claimed!.result;
+    }
+  }
+
+  private async recoverOffloadedImagesAsync(
+    output: string,
+  ): Promise<Record<string, unknown> | null> {
+    if (!this.brainDir || !output.includes("[Resource offloaded to file://")) {
+      return null;
+    }
+    let realBrainRoot: string;
+    try {
+      realBrainRoot = realpathSync(resolve(this.brainDir));
+    } catch {
+      return null;
+    }
+    const keptLines: string[] = [];
+    const imageBlocks: Array<Record<string, unknown>> = [];
+    for (const line of splitLines(output)) {
+      const match = OFFLOADED_RESOURCE_LINE.exec(line.trim());
+      if (!match) {
+        keptLines.push(line);
+        continue;
+      }
+      const decoded = decodeFileUri(match[1]!);
+      const mimeType = decoded ? offloadedImageMime(decoded) : null;
+      if (!decoded || !mimeType) {
+        keptLines.push(line);
+        continue;
+      }
+      try {
+        const realTarget = realpathSync(decoded);
+        if (!isWithinDir(realBrainRoot, realTarget)) {
+          keptLines.push(line);
+          continue;
+        }
+        const info = await stat(realTarget);
+        if (!info.isFile() || info.size <= 0 || info.size > MAX_OFFLOADED_IMAGE_BYTES) {
+          keptLines.push(line);
+          continue;
+        }
+        const bytes = await readFile(realTarget);
+        imageBlocks.push({
+          type: "image",
+          mimeType,
+          data: bytes.toString("base64"),
+        });
+      } catch {
+        keptLines.push(line);
       }
     }
+    if (imageBlocks.length === 0) return null;
+    const text = keptLines.join("\n").trimEnd();
+    return {
+      content: [
+        ...(text.length > 0 ? [{ type: "text", text }] : []),
+        ...imageBlocks,
+      ],
+      isError: false,
+    };
   }
 
   private dropConnection(): void {
@@ -4705,6 +4944,7 @@ export class AgyTransport implements KernelSession {
     this.currentAcpMode = null;
     this.pendingAcpMode = null;
     this.pendingNotifications.length = 0;
+    this.pendingMcpResults.length = 0;
     if (this.bgPollTimer !== null) {
       clearInterval(this.bgPollTimer);
       this.bgPollTimer = null;
@@ -5722,6 +5962,7 @@ export class AgyTransport implements KernelSession {
     connection: AgyTransportConnection,
   ): Promise<void> | null {
     call.done = true;
+    this.claimPendingMcpResult(call);
     const targetPath = this.targetPathOf(call);
     const isBrainArtifact = this.isBrainArtifactPath(targetPath);
     const isPlanArtifact = this.isPlanArtifactPath(targetPath);
@@ -5754,8 +5995,13 @@ export class AgyTransport implements KernelSession {
       cachedEntry.stepIndex >= 0;
     const needsAsyncFallback =
       needsFallback && (cachedEntry === null || needsStepOutput);
+    const needsOffloadedImages =
+      call.mcpResult === null &&
+      !call.acp.failed &&
+      this.brainDir !== null &&
+      (call.acp.output ?? "").includes("[Resource offloaded to file://");
 
-    if (readPath === null && !needsAsyncFallback) {
+    if (readPath === null && !needsAsyncFallback && !needsOffloadedImages) {
       this.completeFinish(call, {
         targetPath,
         isBrainArtifact,
@@ -5771,6 +6017,7 @@ export class AgyTransport implements KernelSession {
       isPlanArtifact,
       readPath,
       needsFallback,
+      needsOffloadedImages,
       preClaimed: cachedEntry,
     });
   }
@@ -5784,6 +6031,7 @@ export class AgyTransport implements KernelSession {
       isPlanArtifact: boolean;
       readPath: string | null;
       needsFallback: boolean;
+      needsOffloadedImages: boolean;
       preClaimed: MainTranscriptEntry | null;
     },
   ): Promise<void> {
@@ -5800,6 +6048,15 @@ export class AgyTransport implements KernelSession {
         params.preClaimed,
       );
       if (this.closed || this.connection !== params.connection) return;
+    }
+    if (params.needsOffloadedImages && call.mcpResult === null) {
+      const recovered = await this.recoverOffloadedImagesAsync(
+        call.acp.output ?? "",
+      );
+      if (this.closed || this.connection !== params.connection) return;
+      if (recovered !== null) {
+        call.mcpResult = recovered;
+      }
     }
     this.completeFinish(call, {
       targetPath: params.targetPath,
