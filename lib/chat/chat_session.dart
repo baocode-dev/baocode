@@ -214,6 +214,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _subscription = _kernel.events.listen(_apply);
   }
 
+  bool _replayNotifyDeferred = false;
+
   void _apply(KernelEvent event) {
     if (event case SessionRenamed(:final title, :final automatic)) {
       if (!automatic || _renamed == null || _renamed!.automatic) {
@@ -230,8 +232,22 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _cache.clear();
       _timeQuiet();
       _reviewEvent(event);
+      if (event is! KernelInfoChanged && loadingHistory) {
+        if (!_replayNotifyDeferred) {
+          _replayNotifyDeferred = true;
+          scheduleMicrotask(_flushReplayNotify);
+        }
+        return;
+      }
+      _replayNotifyDeferred = false;
       notifyListeners();
     }
+  }
+
+  void _flushReplayNotify() {
+    if (!_replayNotifyDeferred || _disposed) return;
+    _replayNotifyDeferred = false;
+    notifyListeners();
   }
 
   // --- The review of its changes ----------------------------------------------

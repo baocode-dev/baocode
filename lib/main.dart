@@ -1021,7 +1021,11 @@ class _BaoCodeAppState extends State<BaoCodeApp>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final Workspace _workspace =
       widget.workspace ??
-      (Workspace(preferences: PreferenceStore.file())..load());
+      (Workspace(
+        preferences: kIsWeb
+            ? PreferenceStore.file()
+            : PreferenceStore.file(null, true),
+      )..load());
 
   late final AppLocale _locale = widget.appLocale ?? AppLocale();
 

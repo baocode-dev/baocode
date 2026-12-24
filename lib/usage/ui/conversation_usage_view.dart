@@ -88,6 +88,8 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
       _filter = const UsageFilter();
       _sessionId = _idOf(widget);
       _calls = const [];
+      _all = null;
+      _summary = null;
       _loading = true;
       unawaited(_load());
     }

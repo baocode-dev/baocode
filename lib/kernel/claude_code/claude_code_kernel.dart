@@ -3972,7 +3972,8 @@ class ClaudeCodeKernel
         ..keptTurns = kept
         ..prepareReplayKernels(page.entries);
       var counted = false;
-      var whole = page.earlier == null;
+      final indexedResults = page.toolResultTokens;
+      var whole = page.earlier == null || indexedResults != null;
       final agentToolUseIds = <String>{};
       final subagentConvIds = <String, String>{};
       _replayedEarliestUtc = _translator.replayEntriesWithSwarm(
@@ -3988,7 +3989,9 @@ class ClaudeCodeKernel
           } else if (line['type'] == 'user') {
             _collectSubagentConvIds(line, agentToolUseIds, subagentConvIds);
           }
-          _results.add(line);
+          if (indexedResults == null) {
+            _results.add(line);
+          }
           // What the model told before it is no longer what it holds.
           if (line case {'type': 'system', 'subtype': 'compact_boundary'}) {
             _toldContext = null;
@@ -3996,6 +3999,9 @@ class ClaudeCodeKernel
           }
         },
       );
+      if (indexedResults != null) {
+        _results.seed(indexedResults);
+      }
       if (restoredSwarm != null) {
         emit(SwarmReported(nextSeq, restoredSwarm));
       }

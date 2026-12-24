@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:bao_agent/bao_agent.dart' show SessionStore;
+import 'package:bao_agent/bao_agent.dart' show AgentPaths, SessionStore;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/widgets/kernel_switch_block.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
@@ -3911,5 +3911,142 @@ void main() {
         '[main.tex](/Users/a/main.tex#L2)',
       ]);
     });
+
+    test(
+      'lazy store open resolves sync markers without eager full parse and '
+      'hydrates cleanly on first user turn and rewind',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('pct-lazy-store-');
+        addTearDown(() => temp.delete(recursive: true));
+        final configDir = p.join(temp.path, 'claude-config');
+        final projectDir = p.join(temp.path, 'proj');
+        Directory(projectDir).createSync(recursive: true);
+
+        const sid = 'sess-lazy-1';
+        final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
+        final sessionFile = paths.sessionFile(projectDir, sid);
+        final seeded = SessionStore(
+          sessionId: sid,
+          cwd: projectDir,
+          file: sessionFile,
+        );
+        final u1 = seeded.append({
+          'type': 'user',
+          'uuid': 'u-1',
+          'message': {'role': 'user', 'content': 'Original prompt'},
+        });
+        final a1 = seeded.append({
+          'type': 'assistant',
+          'uuid': 'a-1',
+          'parentUuid': u1['uuid'],
+          'message': {
+            'id': 'm-1',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Original answer'},
+            ],
+          },
+        });
+        seeded.note({
+          'type': 'kernel-session',
+          'kernelId': 'antigravity',
+          'remoteSessionId': 'remote-agy-42',
+          'syncedUuid': a1['uuid'],
+        });
+
+        String? resumedRemoteId;
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(
+            cwd: projectDir,
+            resume: sid,
+            pluginId: 'antigravity',
+            model: 'gemini-4-neon',
+          ),
+          pluginId: 'antigravity',
+          label: 'Antigravity',
+          environment: {'CLAUDE_CONFIG_DIR': configDir},
+          createKernel: (ctx) {
+            resumedRemoteId = ctx.resume?.id;
+            return _FakePluginKernel(
+              ctx,
+              onSend: (k, turn) {
+                k.push(
+                  ItemUpserted(
+                    k.nextSeq,
+                    'm-2',
+                    const AssistantTextItem('Second answer'),
+                  ),
+                );
+                k.push(TurnEnded(k.nextSeq, turn.id));
+              },
+            );
+          },
+        );
+        addTearDown(() async {
+          transport.close();
+          await transport.exited;
+        });
+
+        final controlResponses = <Map<String, Object?>>[];
+        final sub = transport.messages.listen((m) {
+          if (m['type'] == 'control_response') controlResponses.add(m);
+        });
+        addTearDown(sub.cancel);
+
+        // Initialize succeeds using only the fast sync marker lookup.
+        transport.write({
+          'type': 'control_request',
+          'request_id': 'req-init',
+          'request': {'subtype': 'initialize'},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(resumedRemoteId, 'remote-agy-42');
+
+        // Sending a user turn lazily hydrates the store chain and appends with
+        // the right parentUuid ('a-1').
+        final resultDone = transport.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
+        transport.write({
+          'type': 'user',
+          'uuid': 'u-2',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': 'Follow up'},
+            ],
+          },
+        });
+        await resultDone;
+
+        // Verify persisted JSONL links u-2 -> a-1 (proving store hydrated prior chain).
+        final afterTurn = SessionStore.resume(
+          sessionId: sid,
+          cwd: projectDir,
+          file: sessionFile,
+          persist: false,
+        );
+        final u2Entry = afterTurn.chain.firstWhere((e) => e['uuid'] == 'u-2');
+        expect(u2Entry['parentUuid'], 'a-1');
+
+        // Rewind to u-2 works against the hydrated chain.
+        transport.write({
+          'type': 'control_request',
+          'request_id': 'req-rewind',
+          'request': {
+            'subtype': 'rewind_conversation',
+            'target_message_uuid': 'u-2',
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final rewindResp = controlResponses.firstWhere(
+          (m) => (m['response'] as Map?)?['request_id'] == 'req-rewind',
+        );
+        expect(
+          ((rewindResp['response']! as Map)['response']! as Map)['rewound'],
+          isTrue,
+        );
+      },
+    );
   });
 }

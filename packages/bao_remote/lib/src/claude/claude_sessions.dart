@@ -209,11 +209,15 @@ class ClaudeSessions {
     int maxSingleTurnBytes = maxTurnBytes,
     String? indexDir,
   }) async {
-    final kept = _indexKept[path];
+    final kept = _indexKept[path]?.withoutTexts();
     final dir = indexDir ?? indexCacheDir;
     final (index, page) = await Isolate.run(() {
       final store = SessionIndexStore(cacheDir: dir);
-      final index = store.openSync(path, inMemory: kept);
+      final index = store.openSync(
+        path,
+        inMemory: kept,
+        includeTexts: false,
+      );
       final file = File(path).openSync();
       try {
         final branch = _Branch(file, index);
@@ -226,6 +230,9 @@ class ClaudeSessions {
             until: until,
             bytes: bytes,
             maxSingleTurnBytes: maxSingleTurnBytes,
+            toolResultTokens: before == null
+                ? index.toolResultTokens(activeBranch: branch._rows)
+                : null,
           ),
         );
       } finally {
@@ -250,7 +257,7 @@ class ClaudeSessions {
     final dir = indexDir ?? indexCacheDir;
     final (index, hits) = await Isolate.run(() {
       final store = SessionIndexStore(cacheDir: dir);
-      final index = store.openSync(path, inMemory: kept);
+      final index = store.openSync(path, inMemory: kept, includeTexts: true);
       final pattern = RegExp(patternSource, caseSensitive: caseSensitive);
       return (index, index.searchTurns(pattern, beforeId: before));
     });
@@ -259,20 +266,32 @@ class ClaudeSessions {
   }
 
   static void _rememberIndex(String path, SessionIndex index) {
+    final existing = _indexKept[path];
+    // Preserve an already-hydrated in-memory index when an unchanged paging
+    // read returns a text-less view for the same file stamp.
+    final toKeep =
+        existing != null &&
+            existing.textsLoaded &&
+            !index.textsLoaded &&
+            existing.size == index.size &&
+            existing.modified == index.modified &&
+            existing.scanned == index.scanned
+        ? existing
+        : index;
     _indexKept
       ..remove(path)
-      ..[path] = index;
+      ..[path] = toKeep;
     if (_indexKept.length > 16) _indexKept.remove(_indexKept.keys.first);
   }
 
-  /// Optional directory for persisted per-session `.idx.gz` sidecar files.
+  /// Optional directory for persisted per-session binary turn index files.
   static String? indexCacheDir;
 
   /// The indexes of the sessions whose pages were read or searched last.
   static final _indexKept = <String, SessionIndex>{};
 
   /// How much a page of [readPage] comes to, about.
-  static const pageBytes = 512 * 1024;
+  static const pageBytes = 1024 * 1024;
 
   /// Safety cap for a single slimmed turn before forcing a mid-turn cut.
   static const maxTurnBytes = 4 * 1024 * 1024;
@@ -1356,6 +1375,7 @@ ClaudeHistoryPage _page(
   int maxSingleTurnBytes = ClaudeSessions.maxTurnBytes,
   String? before,
   String? until,
+  Map<String, int>? toolResultTokens,
 }) {
   var end = branch.length;
   if (before != null) {
@@ -1379,8 +1399,9 @@ ClaudeHistoryPage _page(
       start = lastTurnBoundary!;
       break;
     }
-    final entry = branch[i] = _slim(branch[i]);
-    size += jsonEncode(entry).length;
+    final (entry, dropped) = _slimWithSavedBytes(branch[i]);
+    branch[i] = entry;
+    size += math.max(64, branch.rawBytesAt(i) - dropped);
     for (final block in _blocks(entry)) {
       switch (block) {
         case {'type': 'tool_result', 'tool_use_id': final String id}:
@@ -1410,14 +1431,18 @@ ClaudeHistoryPage _page(
       break;
     }
   }
-  return ClaudeHistoryPage([
-    if (before == null) ...branch.syncMarkerEntries(),
-    if (before == null)
-      for (var i = 0; i < start; i++)
-        if (branch.isGoalAt(i)) branch[i],
-    for (var i = start; i < end; i++)
-      if (before == null || !branch.isGoalAt(i)) branch[i],
-  ], earlier: start > 0 ? branch.idAt(start) : null);
+  return ClaudeHistoryPage(
+    [
+      if (before == null) ...branch.syncMarkerEntries(),
+      if (before == null)
+        for (var i = 0; i < start; i++)
+          if (branch.isGoalAt(i)) branch[i],
+      for (var i = start; i < end; i++)
+        if (before == null || !branch.isGoalAt(i)) branch[i],
+    ],
+    earlier: start > 0 ? branch.idAt(start) : null,
+    toolResultTokens: toolResultTokens,
+  );
 }
 
 /// The conversation along the branch [SessionIndex.branch] gives, each line
@@ -1453,6 +1478,12 @@ class _Branch extends ListBase<Map<String, Object?>> {
 
   String? idAt(int index) => _index.ids[_rows[index]];
 
+  /// Raw UTF-8 byte length of line [index] in the `.jsonl` file.
+  int rawBytesAt(int index) {
+    final row = _rows[index];
+    return _index.ends[row] - _index.starts[row];
+  }
+
   /// Whether line [index] is how the goal stood (see [_kept]).
   bool isGoalAt(int index) =>
       _index.kinds[_rows[index]] & SessionIndex.flagGoal != 0;
@@ -1473,10 +1504,16 @@ class _Branch extends ListBase<Map<String, Object?>> {
 /// file read whole (kept twice, in the call's result for the model and in
 /// the CLI's), the CLI's copy of the pictures a call gave the model (they
 /// are shown from the call's result), a file as it was before an edit.
-Map<String, Object?> _slim(Map<String, Object?> entry) {
+/// Returns the slimmed entry along with an approximate count of dropped bytes
+/// so [_page] can budget page sizes without re-encoding every entry to JSON.
+(Map<String, Object?>, int) _slimWithSavedBytes(Map<String, Object?> entry) {
   final result = entry['toolUseResult'];
   final read = result is Map && result['file'] is Map;
-  final edit = result is Map && result.containsKey('originalFile');
+  final edit =
+      result is Map &&
+      (result.containsKey('originalFile') ||
+          result.containsKey('oldString') ||
+          result.containsKey('newString'));
   // An MCP tool's result, as the call's: its pictures twice.
   final pictures =
       result is List &&
@@ -1486,27 +1523,48 @@ Map<String, Object?> _slim(Map<String, Object?> entry) {
       message is Map &&
       message['content'] is List &&
       _blocks(entry).any((block) => block['type'] == 'tool_result');
-  if (!read && !edit && !pictures && !results) return entry;
+  if (!read && !edit && !pictures && !results) return (entry, 0);
+  var dropped = 0;
   final slim = {...entry};
   if (read) {
-    final file = {...result['file'] as Map}
+    final rawFile = result['file'] as Map;
+    if (rawFile['content'] case final String s) dropped += s.length;
+    if (rawFile['base64'] case final String s) dropped += s.length;
+    final file = {...rawFile}
       ..remove('content')
       ..remove('base64');
     slim['toolUseResult'] = {...result, 'file': file};
   } else if (edit) {
-    slim['toolUseResult'] = {...result}..remove('originalFile');
+    if (result['originalFile'] case final String s) dropped += s.length;
+    if (result['oldString'] case final String s) dropped += s.length;
+    if (result['newString'] case final String s) dropped += s.length;
+    slim['toolUseResult'] = {...result}
+      ..remove('originalFile')
+      ..remove('oldString')
+      ..remove('newString');
   } else if (pictures) {
-    slim['toolUseResult'] = [
-      for (final block in result)
-        if (block is! Map || block['type'] != 'image') block,
-    ];
+    final keptBlocks = <Object?>[];
+    for (final block in result) {
+      if (block is Map && block['type'] == 'image') {
+        final data = switch (block['source']) {
+          {'data': final String s} => s.length,
+          _ => 0,
+        };
+        dropped += data + 64;
+      } else {
+        keptBlocks.add(block);
+      }
+    }
+    slim['toolUseResult'] = keptBlocks;
   }
   if (results) {
     // A file read is shown by its start (a failed call by its end: left
     // whole).
     Object? cut(Object? content, bool shorten) => switch (content) {
-      final String text when shorten && text.length > _readShown =>
-        '${text.substring(0, _readShown)}…',
+      final String text when shorten && text.length > _readShown => () {
+        dropped += text.length - _readShown;
+        return '${text.substring(0, _readShown)}…';
+      }(),
       final List<Object?> blocks => [
         for (final block in blocks) cut(block, shorten),
       ],
@@ -1533,7 +1591,7 @@ Map<String, Object?> _slim(Map<String, Object?> entry) {
       ],
     };
   }
-  return slim;
+  return (slim, dropped);
 }
 
 /// How much of a file read is shown, at most.

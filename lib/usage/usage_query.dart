@@ -469,7 +469,18 @@ List<UsageCost?> turnCostsOf(
   // recording sentAt and the proxy timestamping the first request.
   const firstJitter = Duration(milliseconds: 500);
   final earliest = starts.first.$2.subtract(firstJitter);
-  final sorted = List.of(calls)..sort((a, b) => a.at.compareTo(b.at));
+  var alreadySorted = true;
+  for (var i = 1; i < calls.length; i++) {
+    if (calls[i].at.isBefore(calls[i - 1].at)) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  final sorted = alreadySorted
+      ? calls
+      : (List.of(calls)..sort((a, b) => a.at.compareTo(b.at)));
+  final priceCache = <(String, String), ModelPrice?>{};
+  final timeVariant = <(String, String)>{};
   var cursor = 0;
   for (final call in sorted) {
     if (call.at.isBefore(earliest)) continue;
@@ -478,7 +489,18 @@ List<UsageCost?> turnCostsOf(
       cursor++;
     }
     final turnIndex = starts[cursor].$1;
-    final price = priced.priceOf(call);
+    final key = (call.provider, call.model);
+    final ModelPrice? price;
+    if (timeVariant.contains(key)) {
+      price = priced.priceOf(call);
+    } else if (priceCache.containsKey(key)) {
+      price = priceCache[key];
+    } else if (priced.isTimeInvariant(call.provider, call.model)) {
+      price = priceCache[key] = priced.priceOf(call);
+    } else {
+      timeVariant.add(key);
+      price = priced.priceOf(call);
+    }
     if ((call.costUsd ?? 0) > 0 || price != null || call.total > 0) {
       (result[turnIndex] ??= UsageCost()).addMeasured(call, price);
     }

@@ -82,6 +82,7 @@ enum ChatMinimapSide {
 class ChatMinimap extends StatefulWidget {
   const ChatMinimap({
     super.key,
+    this.cacheKey,
     required this.rowCount,
     required this.rowAt,
     required this.span,
@@ -98,6 +99,11 @@ class ChatMinimap extends StatefulWidget {
     this.onPointerPanZoomUpdate,
     this.onPointerPanZoomEnd,
   });
+
+  /// Optional identity key (typically the conversation's [ChatFeed]) used
+  /// to retain sampled row layouts across widget recreation when switching
+  /// between conversations.
+  final Object? cacheKey;
 
   /// The side of the column it is on: the one the column keeps its room
   /// on.
@@ -307,6 +313,13 @@ class _ChatMinimapState extends State<ChatMinimap>
     with TickerProviderStateMixin {
   // --- Samples ---------------------------------------------------------------
 
+  /// Retained sampled rows per conversation key so switching back skips
+  /// re-sampling unchanged items.
+  static final Expando<
+    ({double width, UserMessageStyle style, Map<ChatItem, _Sample> samples})
+  >
+  _sampleCache = Expando('chat minimap samples');
+
   /// Each item's, as last sampled: a changed item is a new one.
   Map<ChatItem, _Sample> _samples = Map.identity();
   List<_Sample> _rows = const [];
@@ -332,7 +345,12 @@ class _ChatMinimapState extends State<ChatMinimap>
     final width = math.max(160.0, (columnWidth / 16).round() * 16.0);
     final style = UserMessageStyle.current.value;
     if (width != _columnWidth || style != _style) {
-      _samples = Map.identity();
+      final key = widget.cacheKey;
+      final cached = key == null ? null : _sampleCache[key];
+      _samples =
+          cached != null && cached.width == width && cached.style == style
+          ? cached.samples
+          : Map.identity();
       _columnWidth = width;
       _style = style;
       _stale = true;
@@ -373,6 +391,9 @@ class _ChatMinimapState extends State<ChatMinimap>
     }
     if (same < common || count != _rows.length) _dropTilesFrom(tops[same]);
     _samples = samples;
+    if (widget.cacheKey case final key?) {
+      _sampleCache[key] = (width: width, style: style, samples: samples);
+    }
     _rows = rows;
     _tops = tops;
   }

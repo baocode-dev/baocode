@@ -394,7 +394,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Future<void> _loadUsageCalls(String id) async {
     final ledger = UsageLedger.current;
     final version = ledger.sessionVersion(id);
-    final calls = await ledger.ofSession(id);
+    final calls = await ledger.ofSessionCosts(id);
     if (!mounted || id != _usageSessionId) return;
     _usageSessionVersion = version;
     _usageCalls = calls;
@@ -4775,6 +4775,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       // Another conversation's: its glass not sprung over
                       // from where the last one's was.
                       key: ObjectKey(_feed),
+                      cacheKey: _feed,
                       rowCount: _feed.itemCount,
                       rowAt: _minimapRow,
                       span: _spanInView,
