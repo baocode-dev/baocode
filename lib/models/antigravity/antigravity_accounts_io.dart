@@ -6,6 +6,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../../network/http_timeout.dart';
 import '../../network/tls.dart';
 import '../codex/codex_balancer.dart';
 import '../codex/codex_oauth.dart';
@@ -34,6 +35,7 @@ class AntigravityAccounts extends CodexService {
     this._openBrowser,
     DateTime Function()? now,
     this.loginTimeout = const Duration(minutes: 10),
+    this.requestTimeout = const Duration(seconds: 30),
   }) : _now = now ?? DateTime.now;
 
   final ModelProviders Function() _providers;
@@ -42,6 +44,7 @@ class AntigravityAccounts extends CodexService {
   final Future<bool> Function(String url)? _openBrowser;
   final DateTime Function() _now;
   final Duration loginTimeout;
+  final Duration requestTimeout;
 
   final CodexBalancer _balancer = CodexBalancer();
   final Map<String, ({String access, DateTime expiresAt})> _tokens = {};
@@ -66,9 +69,15 @@ class AntigravityAccounts extends CodexService {
       '$providerId/$accountId';
 
   HttpClient get _http => _client ??= HttpClient()
-    ..connectionTimeout = const Duration(seconds: 30)
+    ..connectionTimeout = requestTimeout
     ..idleTimeout = const Duration(seconds: 30)
     ..findProxy = _findProxy ?? (_) => 'DIRECT';
+
+  void resetConnections() {
+    final old = _client;
+    _client = null;
+    old?.close();
+  }
 
   void close() {
     _client?.close(force: true);
@@ -95,14 +104,18 @@ class AntigravityAccounts extends CodexService {
     if (at != null && _now().difference(at) < const Duration(hours: 6)) return;
     _versionAt = _now();
     try {
-      final request = await _http.getUrl(Uri.parse(endpoints.versionFeed));
-      request.headers.set(HttpHeaders.userAgentHeader, 'electron-builder');
-      final response = await request.close().timeout(
-        const Duration(seconds: 5),
+      final result = await fetchHttpText(
+        _http,
+        'GET',
+        Uri.parse(endpoints.versionFeed),
+        timeout: requestTimeout < const Duration(seconds: 5)
+            ? requestTimeout
+            : const Duration(seconds: 5),
+        prepare: (request) =>
+            request.headers.set(HttpHeaders.userAgentHeader, 'electron-builder'),
       );
-      final text = await utf8.decodeStream(response);
-      if (response.statusCode == 200) {
-        _version = parseAntigravityVersion(text) ?? _version;
+      if (result.statusCode == 200) {
+        _version = parseAntigravityVersion(result.body) ?? _version;
       }
     } on Object catch (error) {
       debugPrint('Antigravity version not asked: $error');
@@ -584,19 +597,23 @@ class AntigravityAccounts extends CodexService {
   /// The address of the Google account [access] is of.
   Future<String> _whoIs(String access) async {
     try {
-      final request = await _http.getUrl(Uri.parse(endpoints.userInfo));
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $access');
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
+      final result = await fetchHttpText(
+        _http,
+        'GET',
+        Uri.parse(endpoints.userInfo),
+        timeout: requestTimeout,
+        prepare: (request) => request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer $access',
+        ),
       );
-      final text = await utf8.decodeStream(response);
-      if (response.statusCode >= 400) {
+      if (result.statusCode >= 400) {
         throw CodexException(
           'Who signed in is not known: '
-          '${upstreamErrorMessage(response.statusCode, text)}',
+          '${upstreamErrorMessage(result.statusCode, result.body)}',
         );
       }
-      return switch (_decode(text)) {
+      return switch (_decode(result.body)) {
         {'email': final String email} when email.isNotEmpty => email,
         _ => throw const CodexException('Google did not say who signed in.'),
       };
@@ -879,16 +896,22 @@ class AntigravityAccounts extends CodexService {
             account,
             rejected: rejected,
           );
-          final request = await _http.postUrl(endpoints.stream);
-          headers(token).forEach(request.headers.set);
-          custom.forEach(request.headers.set);
-          request.headers
-            ..contentType = ContentType.json
-            ..set(HttpHeaders.acceptHeader, 'text/event-stream');
-          request.add(payload);
-          final response = await request.close().timeout(timeout);
-          final text = await utf8.decodeStream(response).timeout(timeout);
-          final status = response.statusCode;
+          final result = await fetchHttpText(
+            _http,
+            'POST',
+            endpoints.stream,
+            timeout: timeout,
+            body: payload,
+            prepare: (request) {
+              headers(token).forEach(request.headers.set);
+              custom.forEach(request.headers.set);
+              request.headers
+                ..contentType = ContentType.json
+                ..set(HttpHeaders.acceptHeader, 'text/event-stream');
+            },
+          );
+          final status = result.statusCode;
+          final text = result.body;
           if (status == 401 && rejected == null) {
             rejected = token;
             continue;
@@ -968,15 +991,19 @@ class AntigravityAccounts extends CodexService {
     Map<String, String> headers = const {},
   }) async {
     try {
-      final request = await _http.postUrl(url);
-      this.headers(token).forEach(request.headers.set);
-      headers.forEach(request.headers.set);
-      request.headers.contentType = ContentType.json;
-      request.add(utf8.encode(jsonEncode(body)));
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
+      final result = await fetchHttpText(
+        _http,
+        'POST',
+        url,
+        timeout: requestTimeout,
+        body: utf8.encode(jsonEncode(body)),
+        prepare: (request) {
+          this.headers(token).forEach(request.headers.set);
+          headers.forEach(request.headers.set);
+          request.headers.contentType = ContentType.json;
+        },
       );
-      return (response.statusCode, await utf8.decodeStream(response));
+      return (result.statusCode, result.body);
     } on SocketException catch (error) {
       throw CodexException('Could not reach ${url.host}: ${error.message}');
     } on TimeoutException {
@@ -988,19 +1015,23 @@ class AntigravityAccounts extends CodexService {
 
   Future<(int, String)> _postForm(Uri url, Map<String, String> form) async {
     try {
-      final request = await _http.postUrl(url);
-      request.headers
-        ..contentType = ContentType(
-          'application',
-          'x-www-form-urlencoded',
-          charset: 'utf-8',
-        )
-        ..set(HttpHeaders.acceptHeader, 'application/json');
-      request.write(Uri(queryParameters: form).query);
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
+      final result = await fetchHttpText(
+        _http,
+        'POST',
+        url,
+        timeout: requestTimeout,
+        body: utf8.encode(Uri(queryParameters: form).query),
+        prepare: (request) {
+          request.headers
+            ..contentType = ContentType(
+              'application',
+              'x-www-form-urlencoded',
+              charset: 'utf-8',
+            )
+            ..set(HttpHeaders.acceptHeader, 'application/json');
+        },
       );
-      return (response.statusCode, await utf8.decodeStream(response));
+      return (result.statusCode, result.body);
     } on SocketException catch (error) {
       throw CodexException('Could not reach ${url.host}: ${error.message}');
     } on TimeoutException {

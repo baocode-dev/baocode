@@ -140,10 +140,50 @@ class McpUnauthorized implements Exception {
   String toString() => 'Authentication required for $url';
 }
 
-HttpClient _httpClient(Map<String, String> environment) => HttpClient()
-  ..connectionTimeout = const Duration(seconds: 30)
+HttpClient _httpClient(
+  Map<String, String> environment, {
+  Duration connectionTimeout = const Duration(seconds: 30),
+}) => HttpClient()
+  ..connectionTimeout = connectionTimeout
   ..findProxy = (url) =>
       HttpClient.findProxyFromEnvironment(url, environment: environment);
+
+Future<void> _drainBounded(
+  HttpClientResponse response, {
+  Duration timeout = const Duration(seconds: 5),
+}) => response.drain<void>().timeout(timeout, onTimeout: () {});
+
+Future<String> _readTextBounded(
+  HttpClientResponse response, {
+  required Duration timeout,
+  required String label,
+}) {
+  final completer = Completer<String>();
+  final buffer = StringBuffer();
+  StreamSubscription<String>? sub;
+  Timer? timer;
+
+  void finish() {
+    timer?.cancel();
+    if (!completer.isCompleted) completer.complete(buffer.toString());
+  }
+
+  void fail(Object error, [StackTrace? stack]) {
+    timer?.cancel();
+    final active = sub;
+    sub = null;
+    if (active != null) unawaited(active.cancel().catchError((_) {}));
+    if (!completer.isCompleted) completer.completeError(error, stack);
+  }
+
+  timer = Timer(timeout, () {
+    fail(JsonRpcError('$label timed out after ${timeout.inSeconds}s'));
+  });
+  sub = response
+      .transform(const Utf8Decoder(allowMalformed: true))
+      .listen(buffer.write, onError: fail, onDone: finish, cancelOnError: true);
+  return completer.future;
+}
 
 Uri? _resourceMetadata(HttpClientResponse response) {
   final header = response.headers.value(HttpHeaders.wwwAuthenticateHeader);
@@ -160,18 +200,29 @@ class StreamableHttpTransport extends McpTransport {
     this.headers = const {},
     this.auth,
     this.environment = const {},
+    this.requestTimeout = const Duration(seconds: 60),
+    this.streamIdleTimeout = const Duration(seconds: 120),
   });
 
   final Uri url;
   final Map<String, String> headers;
   final HeaderSource? auth;
   final Map<String, String> environment;
+  final Duration requestTimeout;
+  final Duration streamIdleTimeout;
 
-  late final HttpClient _client = _httpClient(environment);
+  late final HttpClient _client = _httpClient(
+    environment,
+    connectionTimeout: requestTimeout < const Duration(seconds: 30)
+        ? requestTimeout
+        : const Duration(seconds: 30),
+  );
   String? _sessionId;
   String? _protocolVersion;
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
+  final Set<Timer> _activeTimers = {};
+  final Set<StreamSubscription<SseEvent>> _activeStreams = {};
 
   @override
   Stream<Map<String, Object?>> get messages => _messages.stream;
@@ -183,7 +234,20 @@ class StreamableHttpTransport extends McpTransport {
 
   @override
   Future<void> send(Map<String, Object?> message) async {
-    final request = await _client.postUrl(url);
+    final watch = Stopwatch()..start();
+    Duration remaining() {
+      final left = requestTimeout - watch.elapsed;
+      return left > Duration.zero ? left : const Duration(milliseconds: 1);
+    }
+
+    final HttpClientRequest request;
+    try {
+      request = await _client.postUrl(url).timeout(remaining());
+    } on TimeoutException {
+      throw JsonRpcError(
+        'MCP HTTP request to ${url.host} timed out after ${requestTimeout.inSeconds}s',
+      );
+    }
     request.headers
       ..set(HttpHeaders.contentTypeHeader, 'application/json')
       ..set(HttpHeaders.acceptHeader, 'application/json, text/event-stream');
@@ -191,7 +255,8 @@ class StreamableHttpTransport extends McpTransport {
       request.headers.set(key, value);
     }
     if (auth case final auth?) {
-      for (final MapEntry(:key, :value) in (await auth()).entries) {
+      for (final MapEntry(:key, :value)
+          in (await auth().timeout(remaining())).entries) {
         request.headers.set(key, value);
       }
     }
@@ -204,20 +269,37 @@ class StreamableHttpTransport extends McpTransport {
     final bytes = utf8.encode(jsonEncode(message));
     request.contentLength = bytes.length;
     request.add(bytes);
-    final response = await request.close();
+    final HttpClientResponse response;
+    try {
+      response = await request.close().timeout(
+        remaining(),
+        onTimeout: () {
+          request.abort(TimeoutException('MCP HTTP request timed out'));
+          throw TimeoutException('MCP HTTP request timed out', requestTimeout);
+        },
+      );
+    } on TimeoutException {
+      throw JsonRpcError(
+        'MCP HTTP response from ${url.host} timed out after ${requestTimeout.inSeconds}s',
+      );
+    }
     if (response.headers.value('mcp-session-id') case final id?) {
       _sessionId = id;
     }
     if (response.statusCode == 401) {
-      await response.drain<void>();
+      await _drainBounded(response);
       throw McpUnauthorized(url, resourceMetadata: _resourceMetadata(response));
     }
     if (response.statusCode == 202 || response.statusCode == 204) {
-      await response.drain<void>();
+      await _drainBounded(response);
       return;
     }
     if (response.statusCode >= 400) {
-      final body = await response.transform(utf8.decoder).join();
+      final body = await _readTextBounded(
+        response,
+        timeout: remaining(),
+        label: 'MCP HTTP error response',
+      );
       // The session expired: a new one is started by the next initialize.
       if (response.statusCode == 404 && _sessionId != null) _sessionId = null;
       throw JsonRpcError(
@@ -227,19 +309,14 @@ class StreamableHttpTransport extends McpTransport {
     }
     final type = response.headers.contentType?.mimeType ?? '';
     if (type == 'text/event-stream') {
-      // Read on its own: a long call's answer comes when it comes.
-      unawaited(
-        response
-            .transform(const Utf8Decoder(allowMalformed: true))
-            .transform(const SseDecoder())
-            .forEach((event) {
-              if (event.json case final data?) _messages.add(data);
-            })
-            .catchError((Object error) {}),
-      );
+      _pumpSseResponse(response, requestId: message['id']);
       return;
     }
-    final body = await response.transform(utf8.decoder).join();
+    final body = await _readTextBounded(
+      response,
+      timeout: remaining(),
+      label: 'MCP HTTP response body',
+    );
     if (body.trim().isEmpty) return;
     final decoded = jsonDecode(body);
     if (decoded is Map) {
@@ -251,16 +328,114 @@ class StreamableHttpTransport extends McpTransport {
     }
   }
 
+  /// Reads a Streamable HTTP SSE response with [streamIdleTimeout]. If the
+  /// stream stalls, errors, or closes before delivering a reply for
+  /// [requestId], emits a synthetic JSON-RPC error so [JsonRpcPeer] fails
+  /// immediately instead of hanging until `MCP_TOOL_TIMEOUT`.
+  void _pumpSseResponse(HttpClientResponse response, {Object? requestId}) {
+    var answered = false;
+    StreamSubscription<SseEvent>? sub;
+    Timer? idle;
+
+    void clearTimer() {
+      if (idle != null) {
+        idle!.cancel();
+        _activeTimers.remove(idle);
+        idle = null;
+      }
+    }
+
+    void detachSub() {
+      final active = sub;
+      sub = null;
+      if (active != null) {
+        _activeStreams.remove(active);
+        unawaited(active.cancel().catchError((_) {}));
+      }
+    }
+
+    void emitFailure(String reason) {
+      if (answered || requestId == null || _messages.isClosed) return;
+      answered = true;
+      _messages.add({
+        'jsonrpc': '2.0',
+        'id': requestId,
+        'error': {'code': -32000, 'message': reason},
+      });
+    }
+
+    void arm() {
+      clearTimer();
+      final timer = Timer(streamIdleTimeout, () {
+        clearTimer();
+        detachSub();
+        emitFailure(
+          'MCP event stream stalled after ${streamIdleTimeout.inSeconds}s',
+        );
+      });
+      idle = timer;
+      _activeTimers.add(timer);
+    }
+
+    arm();
+    final subscription = response
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const SseDecoder())
+        .listen(
+          (event) {
+            arm();
+            if (event.json case final data?) {
+              if (requestId != null &&
+                  data['id'] != null &&
+                  '${data['id']}' == '$requestId' &&
+                  data['method'] == null) {
+                answered = true;
+              }
+              if (!_messages.isClosed) _messages.add(data);
+            }
+          },
+          onError: (Object error) {
+            clearTimer();
+            if (sub != null) _activeStreams.remove(sub);
+            sub = null;
+            emitFailure('MCP event stream failed: $error');
+          },
+          onDone: () {
+            clearTimer();
+            if (sub != null) _activeStreams.remove(sub);
+            sub = null;
+            emitFailure('MCP event stream closed before response');
+          },
+          cancelOnError: true,
+        );
+    sub = subscription;
+    _activeStreams.add(subscription);
+  }
+
   @override
   Future<void> close() async {
+    for (final timer in [..._activeTimers]) {
+      timer.cancel();
+    }
+    _activeTimers.clear();
+    for (final sub in [..._activeStreams]) {
+      unawaited(sub.cancel().catchError((_) {}));
+    }
+    _activeStreams.clear();
     if (_sessionId case final id?) {
       try {
-        final request = await _client.deleteUrl(url);
+        final request = await _client
+            .deleteUrl(url)
+            .timeout(const Duration(seconds: 3));
         request.headers.set('mcp-session-id', id);
         final response = await request.close().timeout(
           const Duration(seconds: 3),
+          onTimeout: () {
+            request.abort();
+            throw TimeoutException('MCP close timed out');
+          },
         );
-        await response.drain<void>();
+        await _drainBounded(response, timeout: const Duration(seconds: 2));
       } on Object {
         // Gone with it.
       }
@@ -278,41 +453,76 @@ class SseTransport extends McpTransport {
     this.headers = const {},
     this.auth,
     this.environment = const {},
+    this.requestTimeout = const Duration(seconds: 30),
   });
 
   final Uri url;
   final Map<String, String> headers;
   final HeaderSource? auth;
   final Map<String, String> environment;
+  final Duration requestTimeout;
 
-  late final HttpClient _client = _httpClient(environment);
+  late final HttpClient _client = _httpClient(
+    environment,
+    connectionTimeout: requestTimeout,
+  );
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
   Uri? _endpoint;
   StreamSubscription<SseEvent>? _subscription;
+  String? _lastError;
 
   @override
   Stream<Map<String, Object?>> get messages => _messages.stream;
 
+  @override
+  String? get detail => _lastError;
+
   Future<Map<String, String>> _headers() async => {
     ...headers,
-    if (auth != null) ...await auth!(),
+    if (auth != null) ...await auth!().timeout(requestTimeout),
   };
 
   @override
   Future<void> start() async {
-    final request = await _client.getUrl(url);
+    final watch = Stopwatch()..start();
+    Duration remaining() {
+      final left = requestTimeout - watch.elapsed;
+      return left > Duration.zero ? left : const Duration(milliseconds: 1);
+    }
+
+    final HttpClientRequest request;
+    try {
+      request = await _client.getUrl(url).timeout(remaining());
+    } on TimeoutException {
+      throw JsonRpcError(
+        'MCP SSE connect to ${url.host} timed out after ${requestTimeout.inSeconds}s',
+      );
+    }
     request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
     for (final MapEntry(:key, :value) in (await _headers()).entries) {
       request.headers.set(key, value);
     }
-    final response = await request.close();
+    final HttpClientResponse response;
+    try {
+      response = await request.close().timeout(
+        remaining(),
+        onTimeout: () {
+          request.abort(TimeoutException('MCP SSE open timed out'));
+          throw TimeoutException('MCP SSE open timed out', requestTimeout);
+        },
+      );
+    } on TimeoutException {
+      throw JsonRpcError(
+        'MCP SSE response from ${url.host} timed out after ${requestTimeout.inSeconds}s',
+      );
+    }
     if (response.statusCode == 401) {
-      await response.drain<void>();
+      await _drainBounded(response);
       throw McpUnauthorized(url, resourceMetadata: _resourceMetadata(response));
     }
     if (response.statusCode >= 400) {
-      await response.drain<void>();
+      await _drainBounded(response);
       throw JsonRpcError(
         'HTTP ${response.statusCode}',
         code: response.statusCode,
@@ -330,30 +540,73 @@ class SseTransport extends McpTransport {
               }
               return;
             }
-            if (event.json case final data?) _messages.add(data);
+            if (event.json case final data?) {
+              if (!_messages.isClosed) _messages.add(data);
+            }
           },
           onError: (Object error) {
+            _lastError = '$error';
             if (!endpoint.isCompleted) endpoint.completeError(error);
-          },
-          onDone: () {
             if (!_messages.isClosed) _messages.close();
           },
+          onDone: () {
+            if (!endpoint.isCompleted) {
+              endpoint.completeError(
+                const JsonRpcError('SSE stream closed before endpoint event'),
+              );
+            }
+            if (!_messages.isClosed) _messages.close();
+          },
+          cancelOnError: true,
         );
-    _endpoint = await endpoint.future.timeout(const Duration(seconds: 30));
+    try {
+      _endpoint = await endpoint.future.timeout(remaining());
+    } on TimeoutException {
+      await _subscription?.cancel();
+      throw JsonRpcError(
+        'MCP SSE endpoint announcement timed out after ${requestTimeout.inSeconds}s',
+      );
+    }
   }
 
   @override
   Future<void> send(Map<String, Object?> message) async {
     final endpoint = _endpoint;
     if (endpoint == null) throw const JsonRpcError('Not connected');
-    final request = await _client.postUrl(endpoint);
+    final watch = Stopwatch()..start();
+    Duration remaining() {
+      final left = requestTimeout - watch.elapsed;
+      return left > Duration.zero ? left : const Duration(milliseconds: 1);
+    }
+
+    final HttpClientRequest request;
+    try {
+      request = await _client.postUrl(endpoint).timeout(remaining());
+    } on TimeoutException {
+      throw JsonRpcError(
+        'MCP SSE POST to ${endpoint.host} timed out after ${requestTimeout.inSeconds}s',
+      );
+    }
     request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
     for (final MapEntry(:key, :value) in (await _headers()).entries) {
       request.headers.set(key, value);
     }
     request.add(utf8.encode(jsonEncode(message)));
-    final response = await request.close();
-    await response.drain<void>();
+    final HttpClientResponse response;
+    try {
+      response = await request.close().timeout(
+        remaining(),
+        onTimeout: () {
+          request.abort(TimeoutException('MCP SSE POST timed out'));
+          throw TimeoutException('MCP SSE POST timed out', requestTimeout);
+        },
+      );
+    } on TimeoutException {
+      throw JsonRpcError(
+        'MCP SSE POST response from ${endpoint.host} timed out after ${requestTimeout.inSeconds}s',
+      );
+    }
+    await _drainBounded(response);
     if (response.statusCode == 401) {
       throw McpUnauthorized(url, resourceMetadata: _resourceMetadata(response));
     }

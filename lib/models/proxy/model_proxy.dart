@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:bao_websearch/bao_websearch.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../network/http_timeout.dart';
 import '../../network/tls.dart';
 import '../../usage/usage_capture.dart';
 import '../../usage/usage_ledger.dart';
@@ -24,6 +25,7 @@ import 'prompt_cache_key.dart';
 import 'translate/antigravity_request.dart';
 import 'translate/antigravity_response.dart';
 import 'translate/antigravity_signature.dart';
+import 'translate/common.dart' show sseEvent;
 import 'translate/gemini_request.dart';
 import 'translate/openai_chat_request.dart';
 import 'translate/openai_chat_response.dart';
@@ -77,6 +79,10 @@ class ModelProxy {
     this._usage,
     WebSearch? webSearch,
     NativeSearchSupport? searchSupport,
+    this.connectionTimeout = const Duration(seconds: 30),
+    this.requestTimeout = const Duration(seconds: 120),
+    this.streamIdleTimeout = const Duration(seconds: 120),
+    this.errorBodyTimeout = const Duration(seconds: 15),
     @visibleForTesting String? token,
   }) : token = token ?? _newToken(),
        _searchSupport = searchSupport ?? NativeSearchSupport() {
@@ -88,6 +94,19 @@ class ModelProxy {
                 ..findProxy = _findProxy ?? (_) => 'DIRECT',
         );
   }
+
+  /// TCP connect timeout to upstream (or HTTP proxy).
+  final Duration connectionTimeout;
+
+  /// Max wait for upstream connection + response headers (TTFB).
+  final Duration requestTimeout;
+
+  /// Max quiet interval between upstream stream chunks (also bounds non-stream
+  /// response reads).
+  final Duration streamIdleTimeout;
+
+  /// Max wait for reading upstream error bodies (>= 400) or client request body.
+  final Duration errorBodyTimeout;
 
   final ModelProvider? Function(String id) _provider;
 
@@ -155,9 +174,18 @@ class ModelProxy {
   Future<HttpClient> _upstream() async {
     if (_client case final client?) return client;
     return _client = HttpClient(context: await upstreamSecurityContext())
-      ..connectionTimeout = const Duration(seconds: 30)
+      ..connectionTimeout = connectionTimeout
       ..idleTimeout = const Duration(seconds: 30)
       ..findProxy = _findProxy ?? (_) => 'DIRECT';
+  }
+
+  /// Drops idle pooled connections so subsequent requests open fresh sockets
+  /// (e.g. after switching network or system proxy). In-flight streams finish
+  /// undisturbed.
+  void resetConnections() {
+    final old = _client;
+    _client = null;
+    old?.close();
   }
 
   Future<void> close() async {
@@ -206,7 +234,7 @@ class ModelProxy {
   );
 
   /// [upstream] given up on when Claude Code is (its connection to
-  /// [response] closed) before it is answered: after, see [_whileClient].
+  /// [response] closed) before it is answered: after, see [_watchUpstream].
   static void _dropWithClient(
     HttpResponse response,
     HttpClientRequest upstream,
@@ -216,36 +244,92 @@ class ModelProxy {
     unawaited(_slot?.gone?.then(drop));
   }
 
-  /// An upstream's [answer], ended in error when Claude Code gives up on
-  /// the request: let go of then, its connection closed (an answer under
-  /// way is not ended by aborting its request).
-  static Stream<List<int>> _whileClient(Stream<List<int>> answer) {
-    final gone = _slot?.gone;
-    if (gone == null) return answer;
-    StreamSubscription<List<int>>? reading;
-    late final StreamController<List<int>> out;
-    out = StreamController(
-      onListen: () {
-        reading = answer.listen(
-          out.add,
-          onError: out.addError,
-          onDone: out.close,
-        );
-        unawaited(
-          gone.then((_) {
-            if (out.isClosed) return;
-            unawaited(reading?.cancel());
-            out
-              ..addError(const _ClientGone())
-              ..close();
-          }),
-        );
+  /// Resolves [future] or throws [_ClientGone] immediately if the client
+  /// disconnects while waiting (e.g. during OAuth token/project lookup).
+  static Future<T> _awaitWhileClient<T>(Future<T> future) {
+    final slot = _slot;
+    final gone = slot?.gone;
+    if (slot == null || gone == null) return future;
+    if (slot.left) return Future.error(const _ClientGone());
+    final completer = Completer<T>();
+    future.then(
+      (value) {
+        if (!completer.isCompleted) completer.complete(value);
       },
-      onPause: () => reading?.pause(),
-      onResume: () => reading?.resume(),
-      onCancel: () => reading?.cancel(),
+      onError: (Object error, StackTrace stack) {
+        if (!completer.isCompleted) completer.completeError(error, stack);
+      },
     );
-    return out.stream;
+    unawaited(
+      gone.then((_) {
+        if (!completer.isCompleted) completer.completeError(const _ClientGone());
+      }),
+    );
+    return completer.future;
+  }
+
+  /// Waits [delay], aborting immediately if the client disconnects.
+  static Future<void> _delayWhileClient(Duration delay) =>
+      _awaitWhileClient(Future<void>.delayed(delay));
+
+  /// Sends a POST request upstream with [requestTimeout] covering opening the
+  /// request and waiting for response headers, aborted immediately if the
+  /// client disconnects or the timeout expires.
+  Future<HttpClientResponse> _sendUpstream(
+    HttpClient client,
+    Uri url,
+    HttpResponse response, {
+    required void Function(HttpClientRequest request) prepare,
+    required List<int> body,
+  }) => sendHttpRequest(
+    client,
+    'POST',
+    url,
+    timeout: requestTimeout,
+    prepare: prepare,
+    body: body,
+    cancel: _slot?.gone,
+    cancelError: () => const _ClientGone(),
+    onRequest: (request) => _dropWithClient(response, request),
+  );
+
+  /// Watches an upstream [answer] stream with per-chunk [streamIdleTimeout]
+  /// (and optional [totalTimeout]) plus immediate cancellation when the client
+  /// disconnects.
+  Stream<List<int>> _watchUpstream(
+    Stream<List<int>> answer, {
+    required String upstreamName,
+    Duration? idleTimeout,
+    Duration? totalTimeout,
+  }) => watchHttpResponseStream(
+    answer,
+    idleTimeout: idleTimeout ?? streamIdleTimeout,
+    totalTimeout: totalTimeout,
+    cancel: _slot?.gone,
+    cancelError: () => const _ClientGone(),
+    label: upstreamName,
+  );
+
+  /// Reads an upstream error response body (>= 400) within [errorBodyTimeout],
+  /// aborting if the client disconnects. On read timeout, returns empty string
+  /// so the upstream HTTP status is still returned promptly instead of hanging.
+  Future<String> _readErrorBody(
+    HttpClientResponse answer, {
+    required String upstreamName,
+  }) async {
+    try {
+      return await readHttpResponseText(
+        answer,
+        timeout: errorBodyTimeout,
+        cancel: _slot?.gone,
+        cancelError: () => const _ClientGone(),
+        label: '$upstreamName error body',
+      );
+    } on _ClientGone {
+      rethrow;
+    } on TimeoutException {
+      return '';
+    }
   }
 
   Future<void> _answer(HttpRequest request) async {
@@ -270,7 +354,7 @@ class ModelProxy {
         );
       }
       final providerId = segments[1];
-      final (text, body) = await _readJson(request);
+      final (text, body) = await _readJson(request, timeout: errorBodyTimeout);
       if (body is! Map<String, Object?>) {
         return await _fail(response, 400, 'The request is not a JSON object');
       }
@@ -378,7 +462,7 @@ class ModelProxy {
       meter?.fail('The request is not JSON: ${error.message}');
       await _fail(response, 400, 'The request is not JSON: ${error.message}');
     } on Object catch (error) {
-      if (slot.left) {
+      if (slot.left || error is _ClientGone) {
         // Given up on by Claude Code, its upstream request with it; closed
         // for the server to let its connection go.
         meter?.cancel();
@@ -386,7 +470,14 @@ class ModelProxy {
       } else {
         debugPrint('Model proxy: $error');
         meter?.fail('$error');
-        await _fail(response, 502, '$error');
+        if (slot.eventsStarted) {
+          await _failStream(response, error);
+        } else if (slot.headersSent) {
+          await _abortResponse(response);
+        } else {
+          final status = error is TimeoutException ? 504 : 502;
+          await _fail(response, status, '$error');
+        }
       }
     } finally {
       final trace = meter?.trace;
@@ -543,41 +634,47 @@ class ModelProxy {
         return _fail(response, 400, '${provider.name} has no valid base URL');
       }
       final client = await _upstream();
-      final upstreamRequest = await client.postUrl(url);
-      final key = await _key(provider.id);
-      upstreamHeaders(provider, key).forEach(upstreamRequest.headers.set);
-      // The user's own headers after them: a name that may not be set is
-      // left out, so none of the above is overwritten.
-      customUpstreamHeaders(
-        provider,
-        session: session,
-        model: modelId,
-      ).forEach(upstreamRequest.headers.set);
-      upstreamRequest.headers
-        ..contentType = ContentType.json
-        ..set(
-          HttpHeaders.acceptHeader,
-          stream || provider.protocol == ProviderProtocol.openaiResponses
-              ? 'text/event-stream'
-              : 'application/json',
-        );
+      final key = await _awaitWhileClient(_key(provider.id));
       final (payload, encoded) = await _encodeJson(outgoing);
-      meter?.trace?.sending(
-        method: 'POST',
-        url: url,
-        headers: UsageTraceMessage.headersOf(upstreamRequest.headers.forEach),
-        body: payload,
+      final answer = upstream = await _sendUpstream(
+        client,
+        url,
+        response,
+        body: encoded,
+        prepare: (upstreamRequest) {
+          upstreamHeaders(provider, key).forEach(upstreamRequest.headers.set);
+          // The user's own headers after them: a name that may not be set is
+          // left out, so none of the above is overwritten.
+          customUpstreamHeaders(
+            provider,
+            session: session,
+            model: modelId,
+          ).forEach(upstreamRequest.headers.set);
+          upstreamRequest.headers
+            ..contentType = ContentType.json
+            ..set(
+              HttpHeaders.acceptHeader,
+              stream || provider.protocol == ProviderProtocol.openaiResponses
+                  ? 'text/event-stream'
+                  : 'application/json',
+            );
+          meter?.trace?.sending(
+            method: 'POST',
+            url: url,
+            headers: UsageTraceMessage.headersOf(
+              upstreamRequest.headers.forEach,
+            ),
+            body: payload,
+          );
+        },
       );
-      upstreamRequest.add(encoded);
-      _dropWithClient(response, upstreamRequest);
-      final answer = upstream = await upstreamRequest.close();
       meter?.answered();
       meter?.trace?.answered(
         answer.statusCode,
         UsageTraceMessage.headersOf(answer.headers.forEach),
       );
       if (answer.statusCode >= 400) {
-        final text = await utf8.decodeStream(answer);
+        final text = await _readErrorBody(answer, upstreamName: provider.name);
         meter?.trace?.upstreamText(text);
         if (search != null) {
           return _searchRefused(provider, probe, answer.statusCode, text, () {
@@ -594,7 +691,7 @@ class ModelProxy {
         );
       }
       _onError?.call(provider.id, null);
-      lines = _whileClient(answer)
+      lines = _watchUpstream(answer, upstreamName: provider.name)
           .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter());
     }
@@ -609,7 +706,9 @@ class ModelProxy {
 
     if (provider.protocol == ProviderProtocol.openaiChat) {
       if (!stream) {
-        final text = await utf8.decodeStream(_whileClient(upstream!));
+        final text = await utf8.decodeStream(
+          _watchUpstream(upstream!, upstreamName: provider.name),
+        );
         trace?.upstreamText(text);
         meter?.upstreamLine(text);
         final message = convertOpenAIResponseToClaudeNonStream(body, text);
@@ -627,6 +726,9 @@ class ModelProxy {
           meter?.events(frame);
         }
         await response.flush();
+      }
+      if (!done && !translator.messageStarted) {
+        throw HttpException('${provider.name} ended without a reply');
       }
       if (!done) {
         for (final frame in translator.convert('data: [DONE]')) {
@@ -829,50 +931,54 @@ class ModelProxy {
     ].where((query) => query.isNotEmpty).join('&');
     final url = query.isEmpty ? path : path.replace(query: query);
     final client = await _upstream();
-    final upstreamRequest = await client.postUrl(url);
-    final key = await _key(provider.id);
-    upstreamHeaders(provider, key).forEach(upstreamRequest.headers.set);
-    // OpenCode, told a session, sends it to a backend that refuses the
-    // cache's marks (`cache_control`); the one it is sent to untold refuses
-    // an empty list of tools (Claude Code's side requests).
+    final key = await _awaitWhileClient(_key(provider.id));
     final opencode = isOpenCode(provider);
-    request.headers.forEach((name, values) {
-      if (!_notPassed.contains(name) &&
-          !UsageHeaders.hintsOnly.contains(name) &&
-          !(opencode && openCodeUntold.contains(name))) {
-        upstreamRequest.headers.set(name, values);
-      }
-    });
     final tools = body['tools'];
     final outgoing = opencode && tools is List && tools.isEmpty
         ? ({...body}..remove('tools'))
         : body;
-    customUpstreamHeaders(
-      provider,
-      session: sessionId(
-        body,
-        header: request.headers.value(sessionHeaderName),
-      ),
-      model: '${body['model'] ?? ''}',
-    ).forEach(upstreamRequest.headers.set);
-    upstreamRequest.headers.contentType = ContentType.json;
     final (payload, encoded) = await _encodeJson(outgoing);
-    meter?.trace?.sending(
-      method: 'POST',
-      url: url,
-      headers: UsageTraceMessage.headersOf(upstreamRequest.headers.forEach),
-      body: payload,
+    final answer = await _sendUpstream(
+      client,
+      url,
+      response,
+      body: encoded,
+      prepare: (upstreamRequest) {
+        upstreamHeaders(provider, key).forEach(upstreamRequest.headers.set);
+        // OpenCode, told a session, sends it to a backend that refuses the
+        // cache's marks (`cache_control`); the one it is sent to untold refuses
+        // an empty list of tools (Claude Code's side requests).
+        request.headers.forEach((name, values) {
+          if (!_notPassed.contains(name) &&
+              !UsageHeaders.hintsOnly.contains(name) &&
+              !(opencode && openCodeUntold.contains(name))) {
+            upstreamRequest.headers.set(name, values);
+          }
+        });
+        customUpstreamHeaders(
+          provider,
+          session: sessionId(
+            body,
+            header: request.headers.value(sessionHeaderName),
+          ),
+          model: '${body['model'] ?? ''}',
+        ).forEach(upstreamRequest.headers.set);
+        upstreamRequest.headers.contentType = ContentType.json;
+        meter?.trace?.sending(
+          method: 'POST',
+          url: url,
+          headers: UsageTraceMessage.headersOf(upstreamRequest.headers.forEach),
+          body: payload,
+        );
+      },
     );
-    upstreamRequest.add(encoded);
-    _dropWithClient(response, upstreamRequest);
-    final answer = await upstreamRequest.close();
     meter?.answered();
     meter?.trace?.answered(
       answer.statusCode,
       UsageTraceMessage.headersOf(answer.headers.forEach),
     );
     if (answer.statusCode >= 400) {
-      final text = await utf8.decodeStream(answer);
+      final text = await _readErrorBody(answer, upstreamName: provider.name);
       meter?.trace
         ?..upstreamText(text)
         ..passedOn = true;
@@ -895,7 +1001,10 @@ class ModelProxy {
     if (probe != null) {
       // Whether it searched is seen once it has answered: held till then.
       final held = BytesBuilder(copy: false);
-      await for (final chunk in _whileClient(answer)) {
+      await for (final chunk in _watchUpstream(
+        answer,
+        upstreamName: provider.name,
+      )) {
         held.add(chunk);
         meter?.bytes(chunk);
       }
@@ -912,8 +1021,17 @@ class ModelProxy {
       return response.close();
     }
     _answerAs(response, answer);
+    final isSse =
+        answer.headers.contentType?.mimeType.toLowerCase() ==
+        'text/event-stream';
+    _slot
+      ?..headersSent = true
+      ..eventsStarted = isSse;
     response.bufferOutput = false;
-    await for (final chunk in _whileClient(answer)) {
+    await for (final chunk in _watchUpstream(
+      answer,
+      upstreamName: provider.name,
+    )) {
       response.add(chunk);
       meter?.bytes(chunk);
       await response.flush();
@@ -979,7 +1097,9 @@ class ModelProxy {
       // user is on the phone.
       if (account == null && !askedQuota && codex.backAt(provider) != null) {
         askedQuota = true;
-        await codex.refreshUsage(provider, force: false).catchError((_) {});
+        await _awaitWhileClient(
+          codex.refreshUsage(provider, force: false).catchError((_) {}),
+        );
         continue;
       }
       if (account == null) {
@@ -1006,10 +1126,8 @@ class ModelProxy {
       for (var attempt = 0; attempt < 3; attempt++) {
         final String token;
         try {
-          token = await codex.accessToken(
-            provider,
-            account,
-            rejected: rejected,
+          token = await _awaitWhileClient(
+            codex.accessToken(provider, account, rejected: rejected),
           );
         } on CodexException catch (error) {
           lastError = '${account.displayName}: ${error.message}';
@@ -1017,25 +1135,29 @@ class ModelProxy {
           tried.add(account.id);
           break;
         }
-        final request = await client.postUrl(codex.endpoints.responses);
-        codexHeaders(
-          token,
-          accountId: account.accountId,
-          session: '${outgoing['prompt_cache_key'] ?? cacheKey ?? ''}',
-          events: true,
-        ).forEach(request.headers.set);
-        custom.forEach(request.headers.set);
-        request.headers.contentType = ContentType.json;
         final (payload, encoded) = await _encodeJson(outgoing);
-        meter?.trace?.sending(
-          method: 'POST',
-          url: codex.endpoints.responses,
-          headers: UsageTraceMessage.headersOf(request.headers.forEach),
-          body: payload,
+        final upstream = await _sendUpstream(
+          client,
+          codex.endpoints.responses,
+          response,
+          body: encoded,
+          prepare: (request) {
+            codexHeaders(
+              token,
+              accountId: account.accountId,
+              session: '${outgoing['prompt_cache_key'] ?? cacheKey ?? ''}',
+              events: true,
+            ).forEach(request.headers.set);
+            custom.forEach(request.headers.set);
+            request.headers.contentType = ContentType.json;
+            meter?.trace?.sending(
+              method: 'POST',
+              url: codex.endpoints.responses,
+              headers: UsageTraceMessage.headersOf(request.headers.forEach),
+              body: payload,
+            );
+          },
         );
-        request.add(encoded);
-        _dropWithClient(response, request);
-        final upstream = await request.close();
         codex.record(provider, account, upstream.headers.value);
         final status = upstream.statusCode;
         meter?.trace?.answered(
@@ -1043,7 +1165,10 @@ class ModelProxy {
           UsageTraceMessage.headersOf(upstream.headers.forEach),
         );
         if (status >= 400) {
-          final text = await utf8.decodeStream(upstream);
+          final text = await _readErrorBody(
+            upstream,
+            upstreamName: provider.name,
+          );
           meter?.trace?.upstreamText(text);
           if (status == 401 && rejected == null) {
             rejected = token;
@@ -1074,28 +1199,36 @@ class ModelProxy {
         }
         // A limit reached may come as the stream's first event.
         final iterator = StreamIterator(
-          _whileClient(upstream)
+          _watchUpstream(upstream, upstreamName: provider.name)
               .transform(const Utf8Decoder(allowMalformed: true))
               .transform(const LineSplitter()),
         );
         final head = <String>[];
         DateTime? limited;
         String? limitMessage;
-        while (await iterator.moveNext()) {
-          final line = iterator.current;
-          head.add(line);
-          if (!line.startsWith('data:')) continue;
-          Object? event;
-          try {
-            event = jsonDecode(line.substring(5).trim());
-          } on FormatException {
-            event = null;
+        try {
+          while (await iterator.moveNext()) {
+            final line = iterator.current;
+            head.add(line);
+            if (!line.startsWith('data:')) continue;
+            Object? event;
+            try {
+              event = jsonDecode(line.substring(5).trim());
+            } on FormatException {
+              event = null;
+            }
+            limited = codexLimitResetOf(event, DateTime.now());
+            if (limited != null) {
+              limitMessage = upstreamErrorMessage(
+                429,
+                line.substring(5).trim(),
+              );
+            }
+            break;
           }
-          limited = codexLimitResetOf(event, DateTime.now());
-          if (limited != null) {
-            limitMessage = upstreamErrorMessage(429, line.substring(5).trim());
-          }
-          break;
+        } on Object {
+          await iterator.cancel();
+          rethrow;
         }
         if (limited != null) {
           await iterator.cancel();
@@ -1149,7 +1282,7 @@ class ModelProxy {
       session: session,
       model: modelId,
     );
-    await accounts.loadVersion();
+    await _awaitWhileClient(accounts.loadVersion());
     final client = await _upstream();
     final tried = <String>{};
     String? lastError;
@@ -1168,7 +1301,9 @@ class ModelProxy {
           !askedQuota &&
           accounts.backAtFor(provider, model: modelId) != null) {
         askedQuota = true;
-        await accounts.refreshUsage(provider, force: false).catchError((_) {});
+        await _awaitWhileClient(
+          accounts.refreshUsage(provider, force: false).catchError((_) {}),
+        );
         continue;
       }
       if (account == null) {
@@ -1191,8 +1326,8 @@ class ModelProxy {
       final String project;
       final List<String> ids;
       try {
-        project = await accounts.project(provider, account);
-        ids = await accounts.modelIds(provider, account);
+        project = await _awaitWhileClient(accounts.project(provider, account));
+        ids = await _awaitWhileClient(accounts.modelIds(provider, account));
       } on CodexException catch (error) {
         lastError = '${account.displayName}: ${error.message}';
         lastStatus = 401;
@@ -1223,45 +1358,52 @@ class ModelProxy {
       for (var attempt = 0; attempt < 3; attempt++) {
         final String token;
         try {
-          token = await accounts.accessToken(
-            provider,
-            account,
-            rejected: rejected,
+          token = await _awaitWhileClient(
+            accounts.accessToken(provider, account, rejected: rejected),
           );
         } on CodexException catch (error) {
           lastError = '${account.displayName}: ${error.message}';
           lastStatus = 401;
           break;
         }
-        final upstreamRequest = await client.postUrl(accounts.endpoints.stream);
-        accounts.headers(token).forEach(upstreamRequest.headers.set);
-        custom.forEach(upstreamRequest.headers.set);
-        upstreamRequest.headers
-          ..contentType = ContentType.json
-          ..set(HttpHeaders.acceptHeader, 'text/event-stream');
-        if (gzipped) {
-          upstreamRequest.headers.set(
-            HttpHeaders.contentEncodingHeader,
-            'gzip',
-          );
-        }
-        upstreamRequest.contentLength = encoded.length;
-        meter?.trace?.sending(
-          method: 'POST',
-          url: accounts.endpoints.stream,
-          headers: UsageTraceMessage.headersOf(upstreamRequest.headers.forEach),
-          body: payload,
+        final upstream = await _sendUpstream(
+          client,
+          accounts.endpoints.stream,
+          response,
+          body: encoded,
+          prepare: (upstreamRequest) {
+            accounts.headers(token).forEach(upstreamRequest.headers.set);
+            custom.forEach(upstreamRequest.headers.set);
+            upstreamRequest.headers
+              ..contentType = ContentType.json
+              ..set(HttpHeaders.acceptHeader, 'text/event-stream');
+            if (gzipped) {
+              upstreamRequest.headers.set(
+                HttpHeaders.contentEncodingHeader,
+                'gzip',
+              );
+            }
+            upstreamRequest.contentLength = encoded.length;
+            meter?.trace?.sending(
+              method: 'POST',
+              url: accounts.endpoints.stream,
+              headers: UsageTraceMessage.headersOf(
+                upstreamRequest.headers.forEach,
+              ),
+              body: payload,
+            );
+          },
         );
-        upstreamRequest.add(encoded);
-        _dropWithClient(response, upstreamRequest);
-        final upstream = await upstreamRequest.close();
         final status = upstream.statusCode;
         meter?.trace?.answered(
           status,
           UsageTraceMessage.headersOf(upstream.headers.forEach),
         );
         if (status >= 400) {
-          final text = await utf8.decodeStream(upstream);
+          final text = await _readErrorBody(
+            upstream,
+            upstreamName: provider.name,
+          );
           meter?.trace?.upstreamText(text);
           if (status == 401 && rejected == null) {
             rejected = token;
@@ -1276,7 +1418,7 @@ class ModelProxy {
                 when !waited) {
               // A moment's rate limit: the same account, once more.
               waited = true;
-              await Future<void>.delayed(delay);
+              await _delayWhileClient(delay);
               continue;
             }
           }
@@ -1296,7 +1438,7 @@ class ModelProxy {
           ?..answered()
           ..account = account.displayName;
         final trace = meter?.trace;
-        final lines = _whileClient(upstream)
+        final lines = _watchUpstream(upstream, upstreamName: provider.name)
             .transform(const Utf8Decoder(allowMalformed: true))
             .transform(const LineSplitter());
         final translator = AntigravityResponseTranslator(
@@ -1373,40 +1515,44 @@ class ModelProxy {
       store: _signatures,
     );
     final client = await _upstream();
-    final upstreamRequest = await client.postUrl(url);
-    final key = await _key(provider.id);
-    upstreamHeaders(provider, key).forEach(upstreamRequest.headers.set);
-    customUpstreamHeaders(
-      provider,
-      session: session,
-      model: modelId,
-    ).forEach(upstreamRequest.headers.set);
+    final key = await _awaitWhileClient(_key(provider.id));
     final expectsSse =
         url.path.endsWith(':streamGenerateContent') &&
         url.queryParameters['alt'] == 'sse';
-    upstreamRequest.headers
-      ..contentType = ContentType.json
-      ..set(
-        HttpHeaders.acceptHeader,
-        expectsSse ? 'text/event-stream' : 'application/json',
-      );
     final (payload, encoded) = await _encodeJson(outgoing);
-    meter?.trace?.sending(
-      method: 'POST',
-      url: url,
-      headers: UsageTraceMessage.headersOf(upstreamRequest.headers.forEach),
-      body: payload,
+    final answer = await _sendUpstream(
+      client,
+      url,
+      response,
+      body: encoded,
+      prepare: (upstreamRequest) {
+        upstreamHeaders(provider, key).forEach(upstreamRequest.headers.set);
+        customUpstreamHeaders(
+          provider,
+          session: session,
+          model: modelId,
+        ).forEach(upstreamRequest.headers.set);
+        upstreamRequest.headers
+          ..contentType = ContentType.json
+          ..set(
+            HttpHeaders.acceptHeader,
+            expectsSse ? 'text/event-stream' : 'application/json',
+          );
+        meter?.trace?.sending(
+          method: 'POST',
+          url: url,
+          headers: UsageTraceMessage.headersOf(upstreamRequest.headers.forEach),
+          body: payload,
+        );
+      },
     );
-    upstreamRequest.add(encoded);
-    _dropWithClient(response, upstreamRequest);
-    final answer = await upstreamRequest.close();
     meter?.answered();
     meter?.trace?.answered(
       answer.statusCode,
       UsageTraceMessage.headersOf(answer.headers.forEach),
     );
     if (answer.statusCode >= 400) {
-      final text = await utf8.decodeStream(answer);
+      final text = await _readErrorBody(answer, upstreamName: provider.name);
       meter?.trace?.upstreamText(text);
       if (search != null) {
         return _searchRefused(provider, probe, answer.statusCode, text, () {
@@ -1436,7 +1582,9 @@ class ModelProxy {
         (!expectsSse && contentType != 'text/event-stream');
 
     if (isJsonBody) {
-      final text = await utf8.decodeStream(_whileClient(answer));
+      final text = await utf8.decodeStream(
+        _watchUpstream(answer, upstreamName: provider.name),
+      );
       trace?.upstreamText(text);
       meter?.upstreamLine(text);
       Object? decoded;
@@ -1474,7 +1622,7 @@ class ModelProxy {
       return response.close();
     }
 
-    final lines = _whileClient(answer)
+    final lines = _watchUpstream(answer, upstreamName: provider.name)
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter());
     var sawData = false;
@@ -1588,13 +1736,20 @@ class ModelProxy {
     List<String> head,
     StreamIterator<String> rest,
   ) async* {
-    yield* Stream.fromIterable(head);
-    while (await rest.moveNext()) {
-      yield rest.current;
+    try {
+      yield* Stream.fromIterable(head);
+      while (await rest.moveNext()) {
+        yield rest.current;
+      }
+    } finally {
+      await rest.cancel();
     }
   }
 
   static void _startEvents(HttpResponse response) {
+    _slot
+      ?..headersSent = true
+      ..eventsStarted = true;
     response
       ..statusCode = 200
       ..bufferOutput = false
@@ -1612,9 +1767,19 @@ class ModelProxy {
   static const _offThread = 256 * 1024;
 
   /// [request]'s body, as text and decoded.
-  static Future<(String, Object?)> _readJson(HttpRequest request) async {
+  static Future<(String, Object?)> _readJson(
+    HttpRequest request, {
+    required Duration timeout,
+  }) async {
     final bytes = BytesBuilder(copy: false);
-    await request.forEach(bytes.add);
+    final watched = watchHttpResponseStream(
+      request,
+      idleTimeout: timeout,
+      cancel: _slot?.gone,
+      cancelError: () => const _ClientGone(),
+      label: 'Client request body',
+    );
+    await watched.forEach(bytes.add);
     final read = bytes.takeBytes();
     (String, Object?) decode() {
       final text = utf8.decode(read);
@@ -1712,6 +1877,42 @@ class ModelProxy {
       await response.close().catchError((_) {});
     }
   }
+
+  /// Emits a retryable Anthropic SSE `error` event when an upstream stalls or
+  /// drops after a 200 `text/event-stream` response has already begun.
+  static Future<void> _failStream(HttpResponse response, Object error) async {
+    try {
+      final type = error is TimeoutException ? 'timeout_error' : 'api_error';
+      final frame = sseEvent('error', {
+        'type': 'error',
+        'error': {'type': type, 'message': '$error'},
+      });
+      _trace?.answerText(frame);
+      response.write(frame);
+      await response.flush().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+      await response.close().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+    } on Object {
+      await _abortResponse(response);
+    }
+  }
+
+  /// Tears down a response whose headers were already sent without an SSE
+  /// framing layer so the client sees a truncated connection instead of a
+  /// silent clean EOF.
+  static Future<void> _abortResponse(HttpResponse response) async {
+    try {
+      final socket = await response.detachSocket(writeHeaders: false);
+      socket.destroy();
+    } on Object {
+      await response.close().catchError((_) {});
+    }
+  }
 }
 
 /// A web search tool's request whose model is not known to run the tool
@@ -1729,6 +1930,12 @@ class _Slot {
 
   /// Its body is large: its JSON is handled off the UI isolate.
   bool large = false;
+
+  /// Response headers have already been written to the client.
+  bool headersSent = false;
+
+  /// A 200 `text/event-stream` response has started streaming to the client.
+  bool eventsStarted = false;
 
   /// When Claude Code's connection is closed: it gave up on the request.
   final Future<void>? gone;

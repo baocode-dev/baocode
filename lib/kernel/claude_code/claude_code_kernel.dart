@@ -164,6 +164,7 @@ class ClaudeCodeKernel
     this._codex,
     ProviderEnvironment? providerEnvironment,
     Future<bool> Function(String url)? openLink,
+    this.interruptTimeout = const Duration(seconds: 8),
   }) : _openLink = openLink ?? openExternal,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
@@ -310,6 +311,8 @@ class ClaudeCodeKernel
   /// The ChatGPT providers' accounts: the app's when null.
   final CodexService? _codex;
   final ProviderEnvironment _providerEnvironment;
+  final Duration interruptTimeout;
+  Timer? _cancelWatchdog;
 
   static Future<String?> _usageOn() async => null;
 
@@ -1235,7 +1238,13 @@ class ClaudeCodeKernel
     );
   }
 
+  void _clearCancelWatchdog() {
+    _cancelWatchdog?.cancel();
+    _cancelWatchdog = null;
+  }
+
   void _teardown() {
+    _clearCancelWatchdog();
     _usage?.close();
     _usage = null;
     unawaited(_subscription?.cancel());
@@ -1736,8 +1745,72 @@ class ClaudeCodeKernel
     final turn = _turn;
     if (turn == null) return;
     _stoppedTurns.add(turn);
-    _tell('interrupt');
     _endTurn(interrupted: true);
+    _interruptAndRecover();
+  }
+
+  /// Sends `interrupt` with a bounded timeout and tears down the underlying
+  /// process if it fails to acknowledge or remains stuck in `running` state
+  /// past [_interruptTimeout], re-dispatching any follow-up turn onto a fresh
+  /// process.
+  void _interruptAndRecover() {
+    final transport = _transport;
+    final control = _control;
+    if (!_running || transport == null || control == null) return;
+    _clearCancelWatchdog();
+    unawaited(
+      control
+          .request('interrupt', const {}, interruptTimeout)
+          .then(
+            (_) {
+              if (_disposed ||
+                  !identical(_transport, transport) ||
+                  !_cliWorking) {
+                return;
+              }
+              _clearCancelWatchdog();
+              _cancelWatchdog = Timer(interruptTimeout, () {
+                if (_disposed ||
+                    !identical(_transport, transport) ||
+                    !_cliWorking) {
+                  return;
+                }
+                _recoverFromStuckInterrupt(transport);
+              });
+            },
+            onError: (Object _) {
+              if (_disposed || !identical(_transport, transport)) return;
+              _recoverFromStuckInterrupt(transport);
+            },
+          ),
+    );
+  }
+
+  void _recoverFromStuckInterrupt(ClaudeCodeTransport stuck) {
+    if (_disposed || !identical(_transport, stuck)) return;
+    final activeTurn = _turn;
+    final inFlightQueued = [
+      for (final id in _queued)
+        if (!_held.containsKey(id)) id,
+    ];
+    _teardown();
+    _translator.endTasks();
+    _setHealth(KernelHealth.idle);
+    if (inFlightQueued.isNotEmpty) {
+      final restoredHeld = <String, bool>{
+        for (final id in inFlightQueued) id: _inAsk,
+        ..._held,
+      };
+      _held
+        ..clear()
+        ..addAll(restoredHeld);
+    }
+    if (activeTurn != null) {
+      if (_sent[activeTurn] case final turn?) {
+        _write(turn, ask: _inAsk);
+      }
+    }
+    _release();
   }
 
   /// Completes as the turn's calls of the app's own tools are given up
@@ -2594,6 +2667,7 @@ class ClaudeCodeKernel
         _translator.translate(message);
       case 'system' when message['subtype'] == 'session_state_changed':
         _cliWorking = message['state'] != 'idle';
+        if (!_cliWorking) _clearCancelWatchdog();
         // A turn's checks of the goal are all kept by now.
         if (!_cliWorking) _syncGoal();
         if (!_cliWorking && _releaseWanted) release();
@@ -2906,6 +2980,7 @@ class ClaudeCodeKernel
     if (id == null) return;
     switch (message['state']) {
       case 'started':
+        _clearCancelWatchdog();
         if (_queued.remove(id)) {
           emit(
             ItemUpserted(nextSeq, id, switch (_sent[id]) {
@@ -2927,6 +3002,7 @@ class ClaudeCodeKernel
   }
 
   void _result(Map<String, Object?> message) {
+    _clearCancelWatchdog();
     // The session's cost so far: the turn's is what it grew by (all of it
     // when it fell, the CLI having started over).
     double? turnCost;

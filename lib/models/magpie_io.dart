@@ -6,6 +6,7 @@ import 'package:bao_remote/local.dart' show AppPaths;
 import 'package:path/path.dart' as p;
 
 import '../kernel/claude_code/claude_environment.dart';
+import '../network/http_timeout.dart';
 import 'magpie.dart';
 
 /// What there is of magpie here: its settings (where its gateway listens),
@@ -41,18 +42,19 @@ Future<String?> _version(int port, {required bool installed}) async {
     // This machine's: never through the user's proxy.
     ..findProxy = (_) => 'DIRECT';
   Future<(int, Object?)> get(String path) async {
-    final request = await client.getUrl(
+    final result = await fetchHttpText(
+      client,
+      'GET',
       Uri.parse('${Magpie.baseUrl(port)}$path'),
+      timeout: const Duration(seconds: 3),
     );
-    final response = await request.close().timeout(const Duration(seconds: 3));
-    final text = await utf8.decodeStream(response);
     Object? json;
     try {
-      json = jsonDecode(text);
+      json = jsonDecode(result.body);
     } on FormatException {
       json = null;
     }
-    return (response.statusCode, json);
+    return (result.statusCode, json);
   }
 
   try {

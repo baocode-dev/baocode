@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../network/http_timeout.dart';
 import '../network/network_proxy_io.dart';
 import '../network/tls.dart';
 import 'antigravity/antigravity_accounts_io.dart';
@@ -305,27 +306,30 @@ class ImageGenerator {
     List<int> body,
     ContentType type,
   ) async {
-    final request = await client.postUrl(url);
-    upstreamHeaders(
-      provider,
-      await key(provider.id),
-    ).forEach(request.headers.set);
-    customUpstreamHeaders(
-      provider,
-      model: model.id,
-    ).forEach(request.headers.set);
-    request.headers
-      ..contentType = type
-      ..set(HttpHeaders.acceptHeader, 'application/json');
-    request.add(body);
-    final response = await request.close().timeout(timeout);
-    final text = await utf8.decodeStream(response).timeout(timeout);
-    if (response.statusCode >= 400) {
+    final apiKey = await key(provider.id);
+    final result = await fetchHttpText(
+      client,
+      'POST',
+      url,
+      timeout: timeout,
+      body: body,
+      prepare: (request) {
+        upstreamHeaders(provider, apiKey).forEach(request.headers.set);
+        customUpstreamHeaders(
+          provider,
+          model: model.id,
+        ).forEach(request.headers.set);
+        request.headers
+          ..contentType = type
+          ..set(HttpHeaders.acceptHeader, 'application/json');
+      },
+    );
+    if (result.statusCode >= 400) {
       throw UpstreamException(
-        '${upstreamErrorMessage(response.statusCode, text)} (POST $url)',
+        '${upstreamErrorMessage(result.statusCode, result.body)} (POST $url)',
       );
     }
-    return text;
+    return result.body;
   }
 
   /// [image] with its bytes: fetched, where it is a link.
@@ -335,17 +339,21 @@ class ImageGenerator {
   ) async {
     final url = image.url;
     if (image.bytes != null || url == null) return image;
-    final request = await client.getUrl(url);
-    final response = await request.close().timeout(timeout);
+    final response = await sendHttpRequest(client, 'GET', url, timeout: timeout);
     if (response.statusCode >= 400) {
-      await response.drain<void>();
+      await drainHttpResponse(response);
       throw UpstreamException(
         'The picture could not be fetched: HTTP ${response.statusCode} '
         '(GET ${url.replace(query: '')})',
       );
     }
     final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response.timeout(timeout)) {
+    await for (final chunk in watchHttpResponseStream(
+      response,
+      idleTimeout: timeout,
+      totalTimeout: timeout,
+      label: 'Image download ${url.host}',
+    )) {
       bytes.add(chunk);
       if (bytes.length > _maxBytes) {
         throw const UpstreamException('The picture is too large to fetch.');
