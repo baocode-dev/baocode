@@ -2291,4 +2291,64 @@ void main() {
       expect(expandedBackdrop.bottom, closeTo(islandRect.bottom, 2));
     },
   );
+
+  test(
+    'pickSmartOrchestratorPorts avoids tangled edges across all 4 cardinal relative positions',
+    () {
+      const origin = Rect.fromLTWH(100, 100, 240, 54);
+
+      // Classic L -> R horizontal layout
+      const rightTarget = Rect.fromLTWH(420, 100, 240, 54);
+      expect(
+        pickSmartOrchestratorPorts(origin, rightTarget),
+        (
+          fromSide: OrchestratorPortSide.right,
+          toSide: OrchestratorPortSide.left,
+        ),
+      );
+
+      // Dragged below origin (Image #18): exits bottom -> enters top!
+      const belowTarget = Rect.fromLTWH(180, 220, 240, 54);
+      expect(
+        pickSmartOrchestratorPorts(origin, belowTarget),
+        (
+          fromSide: OrchestratorPortSide.bottom,
+          toSide: OrchestratorPortSide.top,
+        ),
+      );
+
+      // Dragged above origin: exits top -> enters bottom!
+      const aboveTarget = Rect.fromLTWH(140, 10, 240, 54);
+      expect(
+        pickSmartOrchestratorPorts(origin, aboveTarget),
+        (
+          fromSide: OrchestratorPortSide.top,
+          toSide: OrchestratorPortSide.bottom,
+        ),
+      );
+
+      // Dragged to the left of origin: exits left -> enters right!
+      const leftTarget = Rect.fromLTWH(-200, 100, 240, 54);
+      expect(
+        pickSmartOrchestratorPorts(origin, leftTarget),
+        (
+          fromSide: OrchestratorPortSide.left,
+          toSide: OrchestratorPortSide.right,
+        ),
+      );
+
+      // Review-reject returning left on same row arcs cleanly overhead (`top -> top`).
+      expect(
+        pickSmartOrchestratorPorts(
+          rightTarget,
+          origin,
+          preferOverheadArch: true,
+        ),
+        (
+          fromSide: OrchestratorPortSide.top,
+          toSide: OrchestratorPortSide.top,
+        ),
+      );
+    },
+  );
 }

@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../../chat/floating/floating_layer.dart';
 import '../../chat/floating/floating_placement.dart';
@@ -230,7 +231,15 @@ class _OrchestratorInfiniteCanvasState
   final FocusNode _roleDutyFocus = FocusNode();
 
   final Map<String, Offset> _dragOffsets = {};
+  final Map<String, double> _measuredNodeHeights = {};
   final Object _floatTapGroup = Object();
+
+  void _recordNodeHeight(String nodeId, double height) {
+    final prev = _measuredNodeHeights[nodeId];
+    if (prev != null && (prev - height).abs() <= 0.25) return;
+    if (!mounted) return;
+    setState(() => _measuredNodeHeights[nodeId] = height);
+  }
 
   String? _editingNodeId;
   int _openSubmenuCount = 0;
@@ -768,14 +777,19 @@ class _OrchestratorInfiniteCanvasState
 
   // --- Graph Layout Calculation ---------------------------------------------
 
-  ({List<_CanvasNodeLayout> nodes, List<_CanvasEdge> edges}) _computeGraph() {
+  ({
+    List<_CanvasNodeLayout> nodes,
+    List<_CanvasEdge> edges,
+    Map<String, Set<OrchestratorPortSide>> ports,
+  })
+  _computeGraph() {
     final mode = _activeMode;
     final liveMembers = _effectiveMembers;
     final designing = _isDesigning;
     final liveMode = _isLiveCanvas;
 
     if (designing && mode == null) {
-      return (nodes: const [], edges: const []);
+      return (nodes: const [], edges: const [], ports: const {});
     }
 
     final buildItems =
@@ -866,24 +880,71 @@ class _OrchestratorInfiniteCanvasState
     final layouts = <_CanvasNodeLayout>[];
     final byId = <String, _CanvasNodeLayout>{};
 
+    final decisionAnchor = _decisionAnchorNodeId();
     for (var colIdx = 0; colIdx < columns.length; colIdx++) {
       final col = columns[colIdx];
-      final colH = col.length * nodeH + math.max(0, col.length - 1) * nodeGap;
-      final startY = _origin.dy - colH / 2;
+      final pillHeights = [
+        for (final spec in col) _measuredNodeHeights[spec.id] ?? nodeH,
+      ];
+      final slotHeights = [
+        for (var i = 0; i < col.length; i++)
+          math.max(pillHeights[i], nodeH) +
+              (col[i].id == decisionAnchor ? 48.0 : 0.0),
+      ];
+      final colH =
+          slotHeights.fold<double>(0, (sum, h) => sum + h) +
+          math.max(0, col.length - 1) * nodeGap;
+      var y = _origin.dy - colH / 2;
       final x = startX + colIdx * (nodeW + stageGap);
 
       for (var rowIdx = 0; rowIdx < col.length; rowIdx++) {
         final spec = col[rowIdx];
-        final y = startY + rowIdx * (nodeH + nodeGap);
+        final h = pillHeights[rowIdx];
         final drag = _dragOffsets[spec.id] ?? Offset.zero;
-        final rect = Rect.fromLTWH(x + drag.dx, y + drag.dy, nodeW, nodeH);
+        final rect = Rect.fromLTWH(x + drag.dx, y + drag.dy, nodeW, h);
         final layout = _CanvasNodeLayout(spec: spec, rect: rect);
         layouts.add(layout);
         byId[spec.id] = layout;
+        y += slotHeights[rowIdx] + nodeGap;
       }
     }
 
     final edges = <_CanvasEdge>[];
+    final portsByNode = <String, Set<OrchestratorPortSide>>{};
+
+    void recordEdge({
+      required String fromId,
+      required String toId,
+      required Rect fromRect,
+      required Rect toRect,
+      required _CanvasEdgeKind kind,
+      String? label,
+      Map<String, _CanvasEdge>? dedupMap,
+      String? dedupKey,
+    }) {
+      final (:fromSide, :toSide) = pickSmartOrchestratorPorts(
+        fromRect,
+        toRect,
+        preferOverheadArch: kind == _CanvasEdgeKind.reject,
+        preferLateralPeer: kind == _CanvasEdgeKind.peer,
+        referenceNodeHeight: nodeH,
+      );
+      final edge = _CanvasEdge(
+        fromId: fromId,
+        toId: toId,
+        from: fromSide.pointOn(fromRect),
+        to: toSide.pointOn(toRect),
+        fromSide: fromSide,
+        toSide: toSide,
+        kind: kind,
+        label: label,
+      );
+      if (dedupMap != null && dedupKey != null) {
+        dedupMap[dedupKey] = edge;
+      } else {
+        edges.add(edge);
+      }
+    }
 
     // 1) Blueprint stage guide edges (solid normal in design/standby, soft
     // background guide in live mode so real event flows stand out cleanly).
@@ -894,13 +955,12 @@ class _OrchestratorInfiniteCanvasState
         final fromLayout = byId[fromSpec.id]!;
         for (final toSpec in rightCol) {
           final toLayout = byId[toSpec.id]!;
-          edges.add(
-            _CanvasEdge(
-              from: Offset(fromLayout.rect.right, fromLayout.rect.center.dy),
-              to: Offset(toLayout.rect.left, toLayout.rect.center.dy),
-              kind: liveMode ? _CanvasEdgeKind.guide : _CanvasEdgeKind.blueprint,
-              route: _CanvasEdgeRoute.forward,
-            ),
+          recordEdge(
+            fromId: fromSpec.id,
+            toId: toSpec.id,
+            fromRect: fromLayout.rect,
+            toRect: toLayout.rect,
+            kind: liveMode ? _CanvasEdgeKind.guide : _CanvasEdgeKind.blueprint,
           );
         }
       }
@@ -944,10 +1004,6 @@ class _OrchestratorInfiniteCanvasState
         final toLayout = byId[toId];
         if (fromLayout == null || toLayout == null) continue;
 
-        final sameCol =
-            (fromLayout.rect.center.dx - toLayout.rect.center.dx).abs() < 40;
-        final backward = fromLayout.rect.center.dx > toLayout.rect.center.dx + 40;
-
         final (edgeKind, label) = switch (post.kind) {
           OrchestratorBoardPostKind.handoff => (_CanvasEdgeKind.active, '交接'),
           OrchestratorBoardPostKind.done => (_CanvasEdgeKind.done, '完成'),
@@ -968,34 +1024,16 @@ class _OrchestratorInfiniteCanvasState
           ),
         };
 
-        final route = sameCol
-            ? _CanvasEdgeRoute.sameColumn
-            : backward
-            ? _CanvasEdgeRoute.backward
-            : _CanvasEdgeRoute.forward;
-
-        final (startPt, endPt) = switch (route) {
-          _CanvasEdgeRoute.forward => (
-            Offset(fromLayout.rect.right, fromLayout.rect.center.dy),
-            Offset(toLayout.rect.left, toLayout.rect.center.dy),
-          ),
-          _CanvasEdgeRoute.backward => (
-            Offset(fromLayout.rect.center.dx, fromLayout.rect.top),
-            Offset(toLayout.rect.center.dx, toLayout.rect.top),
-          ),
-          _CanvasEdgeRoute.sameColumn => (
-            Offset(fromLayout.rect.right, fromLayout.rect.center.dy),
-            Offset(toLayout.rect.right, toLayout.rect.center.dy),
-          ),
-        };
-
         final dedupKey = '$fromId->$toId:${edgeKind.name}';
-        eventEdges[dedupKey] = _CanvasEdge(
-          from: startPt,
-          to: endPt,
+        recordEdge(
+          fromId: fromId,
+          toId: toId,
+          fromRect: fromLayout.rect,
+          toRect: toLayout.rect,
           kind: edgeKind,
-          route: route,
           label: label,
+          dedupMap: eventEdges,
+          dedupKey: dedupKey,
         );
       }
 
@@ -1012,21 +1050,14 @@ class _OrchestratorInfiniteCanvasState
           if (hasLeaderEdge) continue;
           if (m.stage == OrchestratorRoleStage.build ||
               m.status == OrchestratorMemberStatus.working) {
-            edges.add(
-              _CanvasEdge(
-                from: Offset(
-                  leaderLayout.rect.right,
-                  leaderLayout.rect.center.dy,
-                ),
-                to: Offset(
-                  targetLayout.rect.left,
-                  targetLayout.rect.center.dy,
-                ),
-                kind: m.status == OrchestratorMemberStatus.done
-                    ? _CanvasEdgeKind.done
-                    : _CanvasEdgeKind.active,
-                route: _CanvasEdgeRoute.forward,
-              ),
+            recordEdge(
+              fromId: 'leader',
+              toId: m.id,
+              fromRect: leaderLayout.rect,
+              toRect: targetLayout.rect,
+              kind: m.status == OrchestratorMemberStatus.done
+                  ? _CanvasEdgeKind.done
+                  : _CanvasEdgeKind.active,
             );
           }
         }
@@ -1035,7 +1066,14 @@ class _OrchestratorInfiniteCanvasState
       edges.addAll(eventEdges.values);
     }
 
-    return (nodes: layouts, edges: edges);
+    for (final edge in edges) {
+      (portsByNode[edge.fromId] ??= <OrchestratorPortSide>{}).add(
+        edge.fromSide,
+      );
+      (portsByNode[edge.toId] ??= <OrchestratorPortSide>{}).add(edge.toSide);
+    }
+
+    return (nodes: layouts, edges: edges, ports: portsByNode);
   }
 
   // --- Build ----------------------------------------------------------------
@@ -1191,7 +1229,12 @@ class _OrchestratorInfiniteCanvasState
   Widget _buildInteractiveGraph(
     BuildContext context,
     OrchestratorPalette p,
-    ({List<_CanvasNodeLayout> nodes, List<_CanvasEdge> edges}) graph,
+    ({
+      List<_CanvasNodeLayout> nodes,
+      List<_CanvasEdge> edges,
+      Map<String, Set<OrchestratorPortSide>> ports,
+    })
+    graph,
   ) {
     return Listener(
       onPointerSignal: (event) {
@@ -1256,7 +1299,12 @@ class _OrchestratorInfiniteCanvasState
                     left: layout.rect.left,
                     top: layout.rect.top,
                     width: layout.rect.width,
-                    child: _buildCanvasNode(context, p, layout.spec),
+                    child: _buildCanvasNode(
+                      context,
+                      p,
+                      layout.spec,
+                      ports: graph.ports[layout.spec.id] ?? const {},
+                    ),
                   ),
               ],
             ),
@@ -1284,8 +1332,9 @@ class _OrchestratorInfiniteCanvasState
   Widget _buildCanvasNode(
     BuildContext context,
     OrchestratorPalette p,
-    _CanvasNodeSpec spec,
-  ) {
+    _CanvasNodeSpec spec, {
+    required Set<OrchestratorPortSide> ports,
+  }) {
     final designing = _isDesigning;
     final liveMode = _isLiveCanvas;
     final isEditing = !_isReplay && _editingNodeId == spec.id;
@@ -1302,15 +1351,25 @@ class _OrchestratorInfiniteCanvasState
               context,
               p,
               selected: isFocusedTarget || isEditing,
+              ports: ports,
+              onHeight: (h) => _recordNodeHeight(spec.id, h),
               pendingDecision: pendingDecision,
             )
-          : _buildLeaderNodeContent(context, p, selected: isEditing);
+          : _buildLeaderNodeContent(
+              context,
+              p,
+              selected: isEditing,
+              ports: ports,
+              onHeight: (h) => _recordNodeHeight(spec.id, h),
+            );
     } else if (liveMode && spec.member != null) {
       tile = _buildLiveMemberNodeContent(
         context,
         p,
         spec.member!,
         selected: isFocusedTarget || isEditing,
+        ports: ports,
+        onHeight: (h) => _recordNodeHeight(spec.id, h),
         pendingDecision: pendingDecision,
       );
     } else {
@@ -1320,6 +1379,8 @@ class _OrchestratorInfiniteCanvasState
         spec.role!,
         selected: isEditing,
         dimmed: liveMode,
+        ports: ports,
+        onHeight: (h) => _recordNodeHeight(spec.id, h),
       );
     }
 
@@ -1376,6 +1437,8 @@ class _OrchestratorInfiniteCanvasState
     BuildContext context,
     OrchestratorPalette p, {
     required bool selected,
+    required Set<OrchestratorPortSide> ports,
+    required ValueChanged<double> onHeight,
     OrchestratorDecisionRequest? pendingDecision,
   }) {
     final leader = _activeMode?.leader ?? const OrchestratorLeader();
@@ -1445,8 +1508,8 @@ class _OrchestratorInfiniteCanvasState
           accentActive:
               coordinatorActive || (!_isReplay && _runtime.isRunning),
           borderOverride: pendingDecision != null ? p.warnBorder : null,
-          showLeftPort: false,
-          showRightPort: true,
+          ports: ports,
+          onHeight: onHeight,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           builder: (context, hovered, primaryFg, secondaryFg, faintFg) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1528,6 +1591,8 @@ class _OrchestratorInfiniteCanvasState
     BuildContext context,
     OrchestratorPalette p, {
     required bool selected,
+    required Set<OrchestratorPortSide> ports,
+    required ValueChanged<double> onHeight,
   }) {
     final leader = _activeMode?.leader ?? const OrchestratorLeader();
     final inherit = leader.strategy == OrchestratorLeaderStrategy.inherit;
@@ -1561,8 +1626,8 @@ class _OrchestratorInfiniteCanvasState
       nodeKey: const ValueKey('canvas-node-leader'),
       selected: selected,
       accentActive: _runtime.isRunning,
-      showLeftPort: false,
-      showRightPort: true,
+      ports: ports,
+      onHeight: onHeight,
       builder: (context, hovered, primaryFg, secondaryFg, faintFg) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -1609,6 +1674,8 @@ class _OrchestratorInfiniteCanvasState
     OrchestratorRole role, {
     required bool selected,
     required bool dimmed,
+    required Set<OrchestratorPortSide> ports,
+    required ValueChanged<double> onHeight,
   }) {
     final modelText = _modelDisplayLabel(
       role.agentId,
@@ -1624,8 +1691,8 @@ class _OrchestratorInfiniteCanvasState
         nodeKey: ValueKey('canvas-node-${role.id}'),
         selected: selected,
         highlighted: _runtime.draft?.highlightedNodeId == role.id,
-        showLeftPort: true,
-        showRightPort: role.stage == OrchestratorRoleStage.build,
+        ports: ports,
+        onHeight: onHeight,
         builder: (context, hovered, primaryFg, secondaryFg, faintFg) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -1671,6 +1738,8 @@ class _OrchestratorInfiniteCanvasState
     OrchestratorPalette p,
     OrchestratorMemberState member, {
     required bool selected,
+    required Set<OrchestratorPortSide> ports,
+    required ValueChanged<double> onHeight,
     OrchestratorDecisionRequest? pendingDecision,
   }) {
     final (statusLabel, statusFg, borderOverride) = switch (member.status) {
@@ -1716,8 +1785,8 @@ class _OrchestratorInfiniteCanvasState
           selected: selected,
           borderOverride:
               pendingDecision != null ? p.warnBorder : borderOverride,
-          showLeftPort: true,
-          showRightPort: member.stage == OrchestratorRoleStage.build,
+          ports: ports,
+          onHeight: onHeight,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           builder: (context, hovered, primaryFg, secondaryFg, faintFg) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -2496,34 +2565,156 @@ enum _CanvasEdgeKind {
   reject,
 }
 
-enum _CanvasEdgeRoute { forward, backward, sameColumn }
+/// Cardinal attachment port on an orchestrator canvas node.
+enum OrchestratorPortSide {
+  top,
+  right,
+  bottom,
+  left;
+
+  /// Exact sub-pixel anchor point on [rect]'s perimeter matching the center of
+  /// `_NodePortDot`.
+  Offset pointOn(Rect rect) => switch (this) {
+    top => Offset(rect.center.dx, rect.top),
+    right => Offset(rect.right, rect.center.dy),
+    bottom => Offset(rect.center.dx, rect.bottom),
+    left => Offset(rect.left, rect.center.dy),
+  };
+
+  /// Outward unit normal vector pointing away from the node pill.
+  Offset get normal => switch (this) {
+    top => const Offset(0, -1),
+    right => const Offset(1, 0),
+    bottom => const Offset(0, 1),
+    left => const Offset(-1, 0),
+  };
+}
+
+/// Chooses non-tangling cardinal `(fromSide, toSide)` ports based on the live
+/// relative geometry of [fromRect] and [toRect].
+@visibleForTesting
+({OrchestratorPortSide fromSide, OrchestratorPortSide toSide})
+pickSmartOrchestratorPorts(
+  Rect fromRect,
+  Rect toRect, {
+  bool preferOverheadArch = false,
+  bool preferLateralPeer = false,
+  double referenceNodeHeight = 60,
+}) {
+  final gapRight = toRect.left - fromRect.right;
+  final gapLeft = fromRect.left - toRect.right;
+  final gapBottom = toRect.top - fromRect.bottom;
+  final gapTop = fromRect.top - toRect.bottom;
+
+  // Review-reject loop returning left on roughly the same row arcs cleanly
+  // overhead (`top -> top`) so it never collides with forward `交接` edges.
+  if (preferOverheadArch &&
+      gapLeft >= 16 &&
+      (fromRect.center.dy - toRect.center.dy).abs() < 120) {
+    return (
+      fromSide: OrchestratorPortSide.top,
+      toSide: OrchestratorPortSide.top,
+    );
+  }
+
+  // Same-column peer alignment jumping over a sibling bows cleanly on the
+  // outside (`right -> right`) rather than crossing through the middle node.
+  if (preferLateralPeer &&
+      gapRight < 16 &&
+      gapLeft < 16 &&
+      (gapBottom > referenceNodeHeight + 30 ||
+          gapTop > referenceNodeHeight + 30)) {
+    return (
+      fromSide: OrchestratorPortSide.right,
+      toSide: OrchestratorPortSide.right,
+    );
+  }
+
+  if (gapRight >= 16) {
+    return (
+      fromSide: OrchestratorPortSide.right,
+      toSide: OrchestratorPortSide.left,
+    );
+  }
+  if (gapLeft >= 16) {
+    return (
+      fromSide: OrchestratorPortSide.left,
+      toSide: OrchestratorPortSide.right,
+    );
+  }
+  if (gapBottom >= 10) {
+    return (
+      fromSide: OrchestratorPortSide.bottom,
+      toSide: OrchestratorPortSide.top,
+    );
+  }
+  if (gapTop >= 10) {
+    return (
+      fromSide: OrchestratorPortSide.top,
+      toSide: OrchestratorPortSide.bottom,
+    );
+  }
+
+  final dx = toRect.center.dx - fromRect.center.dx;
+  final dy = toRect.center.dy - fromRect.center.dy;
+  if (dx.abs() >= dy.abs()) {
+    return dx >= 0
+        ? (
+            fromSide: OrchestratorPortSide.right,
+            toSide: OrchestratorPortSide.left,
+          )
+        : (
+            fromSide: OrchestratorPortSide.left,
+            toSide: OrchestratorPortSide.right,
+          );
+  }
+  return dy >= 0
+      ? (
+          fromSide: OrchestratorPortSide.bottom,
+          toSide: OrchestratorPortSide.top,
+        )
+      : (
+          fromSide: OrchestratorPortSide.top,
+          toSide: OrchestratorPortSide.bottom,
+        );
+}
 
 class _CanvasEdge {
   const _CanvasEdge({
+    required this.fromId,
+    required this.toId,
     required this.from,
     required this.to,
+    required this.fromSide,
+    required this.toSide,
     required this.kind,
-    required this.route,
     this.label,
   });
 
+  final String fromId;
+  final String toId;
   final Offset from;
   final Offset to;
+  final OrchestratorPortSide fromSide;
+  final OrchestratorPortSide toSide;
   final _CanvasEdgeKind kind;
-  final _CanvasEdgeRoute route;
   final String? label;
 
   @override
   bool operator ==(Object other) =>
       other is _CanvasEdge &&
+      other.fromId == fromId &&
+      other.toId == toId &&
       other.from == from &&
       other.to == to &&
+      other.fromSide == fromSide &&
+      other.toSide == toSide &&
       other.kind == kind &&
-      other.route == route &&
       other.label == label;
 
   @override
-  int get hashCode => Object.hash(from, to, kind, route, label);
+  int get hashCode =>
+      Object.hash(fromId, toId, from, to, fromSide, toSide, kind, label);
 }
 
 class _LiveStatusIndicator extends StatelessWidget {
@@ -2720,8 +2911,8 @@ class _CanvasNodeChrome extends StatelessWidget {
     this.highlighted = false,
     this.accentActive = false,
     this.borderOverride,
-    required this.showLeftPort,
-    required this.showRightPort,
+    this.ports = const {},
+    this.onHeight,
     this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
     required this.builder,
   });
@@ -2731,8 +2922,8 @@ class _CanvasNodeChrome extends StatelessWidget {
   final bool highlighted;
   final bool accentActive;
   final Color? borderOverride;
-  final bool showLeftPort;
-  final bool showRightPort;
+  final Set<OrchestratorPortSide> ports;
+  final ValueChanged<double>? onHeight;
   final EdgeInsetsGeometry padding;
   final Widget Function(
     BuildContext context,
@@ -2774,9 +2965,10 @@ class _CanvasNodeChrome extends StatelessWidget {
             : p.textFaint;
         final tint = active ? colors['focusBorder'] : borderOverride;
         final portBorder =
-            tint ?? (accentActive ? p.accent : (hovered ? p.borderStrong : p.border));
+            tint ??
+            (accentActive ? p.accent : (hovered ? p.borderStrong : p.border));
 
-        final pill = OpticalControlSurface(
+        Widget pill = OpticalControlSurface(
           tier: active ? OpticalControlTier.chip : OpticalControlTier.glass,
           hovered: hovered,
           selected: active,
@@ -2793,6 +2985,9 @@ class _CanvasNodeChrome extends StatelessWidget {
           ),
           child: builder(context, hovered, primaryFg, secondaryFg, faintFg),
         );
+        if (onHeight case final report?) {
+          pill = _MeasureNodeHeight(onHeight: report, child: pill);
+        }
 
         return Stack(
           key: nodeKey,
@@ -2800,7 +2995,7 @@ class _CanvasNodeChrome extends StatelessWidget {
           alignment: Alignment.center,
           children: [
             pill,
-            if (showLeftPort)
+            if (ports.contains(OrchestratorPortSide.left))
               Positioned(
                 left: -3.5,
                 child: _NodePortDot(
@@ -2808,9 +3003,25 @@ class _CanvasNodeChrome extends StatelessWidget {
                   fill: AppColors.bubbleFill,
                 ),
               ),
-            if (showRightPort)
+            if (ports.contains(OrchestratorPortSide.right))
               Positioned(
                 right: -3.5,
+                child: _NodePortDot(
+                  color: portBorder,
+                  fill: AppColors.bubbleFill,
+                ),
+              ),
+            if (ports.contains(OrchestratorPortSide.top))
+              Positioned(
+                top: -3.5,
+                child: _NodePortDot(
+                  color: portBorder,
+                  fill: AppColors.bubbleFill,
+                ),
+              ),
+            if (ports.contains(OrchestratorPortSide.bottom))
+              Positioned(
+                bottom: -3.5,
                 child: _NodePortDot(
                   color: portBorder,
                   fill: AppColors.bubbleFill,
@@ -2820,6 +3031,43 @@ class _CanvasNodeChrome extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+class _MeasureNodeHeight extends SingleChildRenderObjectWidget {
+  const _MeasureNodeHeight({required this.onHeight, required super.child});
+
+  final ValueChanged<double> onHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderMeasureNodeHeight(onHeight);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderMeasureNodeHeight renderObject,
+  ) {
+    renderObject.onHeight = onHeight;
+  }
+}
+
+class _RenderMeasureNodeHeight extends RenderProxyBox {
+  _RenderMeasureNodeHeight(this.onHeight);
+
+  ValueChanged<double> onHeight;
+  double? _lastHeight;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final h = size.height;
+    if (h > 0 && (_lastHeight == null || (_lastHeight! - h).abs() > 0.25)) {
+      _lastHeight = h;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (attached) onHeight(h);
+      });
+    }
   }
 }
 
@@ -2924,40 +3172,34 @@ class _OrchestratorEdgesPainter extends CustomPainter {
         _CanvasEdgeKind.reject => (rejectColor, 1.75, true),
       };
 
-      final (c1, c2) = switch (edge.route) {
-        _CanvasEdgeRoute.forward => () {
-          final dx = (edge.to.dx - edge.from.dx).abs() * 0.48;
-          return (
-            Offset(edge.from.dx + dx, edge.from.dy),
-            Offset(edge.to.dx - dx, edge.to.dy),
-          );
-        }(),
-        _CanvasEdgeRoute.backward => () {
-          final lift = math.max(
-            42.0,
-            (edge.from.dx - edge.to.dx).abs() * 0.16,
-          );
-          final topY = math.min(edge.from.dy, edge.to.dy) - lift;
-          return (
-            Offset(edge.from.dx, topY),
-            Offset(edge.to.dx, topY),
-          );
-        }(),
-        _CanvasEdgeRoute.sameColumn => () {
-          final bow = math.max(
-            40.0,
-            (edge.to.dy - edge.from.dy).abs() * 0.28,
-          );
-          return (
-            Offset(edge.from.dx + bow, edge.from.dy),
-            Offset(edge.to.dx + bow, edge.to.dy),
-          );
-        }(),
-      };
+      // Exit cleanly from the source port dot's outer rim and land squarely on
+      // the destination port dot's outer rim along its exact normal vector.
+      const sourceRimOffset = 3.5;
+      const targetRimOffset = 4.0;
+      final start = edge.from + edge.fromSide.normal * sourceRimOffset;
+      final tip = edge.to + edge.toSide.normal * targetRimOffset;
+      final sameSideArch = edge.fromSide == edge.toSide;
+
+      final (c1, c2) = sameSideArch
+          ? () {
+              final arch = math.max(42.0, (tip - start).distance * 0.22);
+              return (
+                start + edge.fromSide.normal * arch,
+                tip + edge.toSide.normal * arch,
+              );
+            }()
+          : () {
+              final dist = (tip - start).distance;
+              final handle = (dist * 0.44).clamp(26.0, 110.0);
+              return (
+                start + edge.fromSide.normal * handle,
+                tip + edge.toSide.normal * handle,
+              );
+            }();
 
       final path = Path()
-        ..moveTo(edge.from.dx, edge.from.dy)
-        ..cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, edge.to.dx, edge.to.dy);
+        ..moveTo(start.dx, start.dy)
+        ..cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, tip.dx, tip.dy);
 
       final paint = Paint()
         ..color = color
@@ -2972,15 +3214,14 @@ class _OrchestratorEdgesPainter extends CustomPainter {
         canvas.drawPath(path, paint);
       }
 
-      // Draw oriented arrowhead using tangent at t=1 (to - c2).
+      // Draw symmetrical arrowhead aligned dead-center with arrival tangent.
       if (edge.kind != _CanvasEdgeKind.guide) {
-        final tangent = edge.to - c2;
-        final angle = tangent.distance > 0.001
-            ? math.atan2(tangent.dy, tangent.dx)
-            : 0.0;
-        const headLen = 6.0;
-        const spread = 0.55;
-        final tip = edge.to;
+        final tangent = tip - c2;
+        final fallback = -edge.toSide.normal;
+        final dir = tangent.distance > 0.001 ? tangent : fallback;
+        final angle = math.atan2(dir.dy, dir.dx);
+        const headLen = 5.8;
+        const spread = 0.52;
         final p1 = Offset(
           tip.dx - headLen * math.cos(angle - spread),
           tip.dy - headLen * math.sin(angle - spread),
@@ -2998,7 +3239,7 @@ class _OrchestratorEdgesPainter extends CustomPainter {
 
       // Draw crisp pill label at cubic bezier midpoint B(0.5).
       if (edge.label case final label? when label.isNotEmpty) {
-        final mid = _cubicPoint(edge.from, c1, c2, edge.to, 0.5);
+        final mid = _cubicPoint(start, c1, c2, tip, 0.5);
         _drawEdgeLabel(canvas, mid, label, color);
       }
     }
