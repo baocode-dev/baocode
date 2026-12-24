@@ -2924,6 +2924,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get chatQuoteAside => 'Nhân tiện';
 
   @override
+  String get chatOpenLink => 'Mở';
+
+  @override
   String pastedTextGone(String path) {
     return 'Dán này không còn ở $path nữa.';
   }

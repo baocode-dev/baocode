@@ -841,6 +841,7 @@
   "quoteChip": "Trích dẫn #{number}",
   "chatQuote": "Trích dẫn",
   "chatQuoteAside": "Nhân tiện",
+  "chatOpenLink": "Mở",
   "pastedTextGone": "Dán này không còn ở {path} nữa.",
   "pastedTextLines": "{count, plural, =1{+1 dòng} other{+{count} dòng}}",
   "imageCopy": "Sao chép hình ảnh",

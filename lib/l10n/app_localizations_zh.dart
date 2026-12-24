@@ -2814,6 +2814,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatQuoteAside => '顺带一提';
 
   @override
+  String get chatOpenLink => '打开';
+
+  @override
   String pastedTextGone(String path) {
     return '这段粘贴的内容已不在 $path。';
   }

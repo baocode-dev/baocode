@@ -2889,6 +2889,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatQuoteAside => 'By the Way';
 
   @override
+  String get chatOpenLink => 'Open';
+
+  @override
   String pastedTextGone(String path) {
     return 'This paste is no longer at $path.';
   }
