@@ -18,7 +18,7 @@ mod frame;
 mod log;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     panic::AssertUnwindSafe,
     sync::{
@@ -33,8 +33,8 @@ use iroh::{
     Endpoint, EndpointAddr, PublicKey, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
     TransportAddr, Watcher,
     endpoint::{
-        BindOpts, Connection, IdleTimeout, NetReportConfig, PortmapperConfig, QuicTransportConfig,
-        ReadExactError, RecvStream, SendStream, VarInt, presets,
+        BindOpts, Connection, ConnectionError, IdleTimeout, NetReportConfig, PortmapperConfig,
+        QuicTransportConfig, ReadExactError, RecvStream, SendStream, VarInt, presets,
     },
 };
 use serde::Deserialize;
@@ -358,7 +358,7 @@ pub unsafe extern "C" fn bi_endpoint_bind(
         };
         let (sender, receiver) = mpsc::unbounded_channel();
         if config.accept {
-            runtime().spawn(accept_loop(endpoint.clone(), sender));
+            runtime().spawn(accept_loop(endpoint.clone(), config.alpn.clone(), sender));
         }
         if !config.relays.is_empty() {
             runtime().spawn(relay_watchdog(endpoint.clone()));
@@ -429,17 +429,92 @@ async fn bind(secret: &[u8; 32], config: &BindConfig, port: u16) -> Result<Endpo
     builder.bind().await.map_err(err)
 }
 
-async fn accept_loop(endpoint: Endpoint, sender: mpsc::UnboundedSender<Connection>) {
+async fn accept_loop(endpoint: Endpoint, alpn: String, sender: mpsc::UnboundedSender<Connection>) {
+    let connected = Connected::default();
     while let Some(incoming) = endpoint.accept().await {
         let sender = sender.clone();
+        let (endpoint, alpn, connected) = (endpoint.clone(), alpn.clone(), connected.clone());
         runtime().spawn(async move {
             // One that never finishes its handshake holds up no other.
             if let Ok(Ok(connection)) =
                 tokio::time::timeout(Duration::from_secs(20), incoming).await
             {
+                runtime().spawn(hold_open(endpoint, alpn, connected, &connection));
                 let _ = sender.send(connection);
             }
         });
+    }
+}
+
+/// Who is connected now, by each connection's stable id.
+type Connected = Arc<Mutex<HashSet<(PublicKey, usize)>>>;
+
+/// How often a packet goes to one that went quiet: NATs forget a way through
+/// after 30 s without any (measured, 2026-12-24).
+const HOLD_EVERY: Duration = Duration::from_secs(15);
+const HOLD_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// Once [connection] is lost to silence (the phone's system froze the app),
+/// keeps the NAT on this side open to the address it was last at, so that,
+/// thawed, it gets through at once on the socket it had. The packets are the
+/// first of a dial, from this endpoint's own socket: a frozen phone answers
+/// none, and one that takes no connections neither.
+fn hold_open(
+    endpoint: Endpoint,
+    alpn: String,
+    connected: Connected,
+    connection: &Connection,
+) -> impl Future<Output = ()> + Send + use<> {
+    let remote = connection.remote_id();
+    let key = (remote, connection.stable_id());
+    let mut events = connection.path_events();
+    let direct = |connection: &Connection| {
+        let paths = connection.paths();
+        let path = paths.iter().find(|path| path.is_selected())?;
+        match path.remote_addr() {
+            TransportAddr::Ip(addr) => Some(*addr),
+            _ => None,
+        }
+    };
+    let mut last = direct(connection);
+    // Weak: let go of by Dart, it closes.
+    let weak = connection.weak_handle();
+    connected.lock().unwrap().insert(key);
+    async move {
+        let closed = weak.closed();
+        tokio::pin!(closed);
+        let closed = loop {
+            tokio::select! {
+                closed = &mut closed => break closed,
+                Some(_) = events.next() => {
+                    if let Some(connection) = weak.upgrade() {
+                        last = direct(&connection).or(last);
+                    }
+                }
+            }
+        };
+        connected.lock().unwrap().remove(&key);
+        let lost = closed.is_some_and(|closed| matches!(closed.reason, ConnectionError::TimedOut));
+        let Some(addr) = last.filter(|_| lost) else {
+            return;
+        };
+        let until = tokio::time::Instant::now() + HOLD_FOR;
+        while tokio::time::Instant::now() < until
+            && !endpoint.is_closed()
+            && !connected
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, _)| *id == remote)
+        {
+            let to = EndpointAddr::from_parts(remote, [TransportAddr::Ip(addr)]);
+            let _ = tokio::time::timeout(
+                Duration::from_millis(300),
+                endpoint.connect(to, alpn.as_bytes()),
+            )
+            .await;
+            tokio::time::sleep(HOLD_EVERY).await;
+        }
     }
 }
 
