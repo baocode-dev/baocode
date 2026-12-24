@@ -36,6 +36,7 @@ import 'ide_quick_input.dart';
 import 'ide_status_bar.dart';
 import 'ide_welcome.dart';
 import 'ide_workspace.dart';
+import 'lsp/language_features.dart';
 import 'lsp/lsp_protocol.dart';
 import 'lsp_ui/lsp_convert.dart';
 import 'lsp_ui/workspace_edit.dart';
@@ -615,14 +616,21 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
     widget.settings?.addListener(_settingsChanged);
     _restoreView();
     _binding.attach(widget.workspace);
+    _syncLanguageLifecycle(visible: widget.visible);
     _lifecycle = AppLifecycleListener(
-      onResume: () => unawaited(_git?.refresh()),
+      onResume: () {
+        unawaited(_git?.refresh());
+        _syncLanguageForeground(true);
+      },
       // The window left: `onFocusChange` and `onWindowChange` save.
       onInactive: () {
         unawaited(_autoSave.saveNow(const {'onFocusChange', 'onWindowChange'}));
         // Where the editors are, should the app be quit from elsewhere.
         _storage.keep();
+        _syncLanguageForeground(false);
       },
+      onHide: () => _syncLanguageForeground(false),
+      onPause: () => _syncLanguageForeground(false),
     );
     IdeLanguageNames.ensureLoaded(() {
       if (mounted) setState(() {});
@@ -663,10 +671,14 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
       _debugView.givenChanged();
     }
     if (oldWidget.workspace != widget.workspace) {
+      _lifecycleOf(oldWidget.workspace)?.setVisible(false);
       _binding
         ..detach()
         ..attach(widget.workspace);
+      _syncLanguageLifecycle(visible: widget.visible);
       _scmService.readBranch();
+    } else if (widget.visible != oldWidget.visible) {
+      _syncLanguageLifecycle(visible: widget.visible);
     }
     if (widget.visible && !oldWidget.visible) {
       _scmService.readBranch();
@@ -674,8 +686,27 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
     }
   }
 
+  LanguageLifecycle? _lifecycleOf(IdeWorkspace workspace) =>
+      switch (workspace.languages) {
+        final LanguageLifecycle lifecycle => lifecycle,
+        _ => null,
+      };
+
+  void _syncLanguageLifecycle({required bool visible}) {
+    final lifecycle = _lifecycleOf(widget.workspace);
+    if (lifecycle == null) return;
+    lifecycle
+      ..setVisible(visible)
+      ..setActiveDocument(widget.workspace.activePath);
+  }
+
+  void _syncLanguageForeground(bool foreground) {
+    _lifecycleOf(widget.workspace)?.setAppForeground(foreground);
+  }
+
   @override
   void dispose() {
+    _lifecycleOf(widget.workspace)?.setVisible(false);
     if (widget.agentEdits?.open == _openAgentChange) {
       widget.agentEdits?.open = null;
     }

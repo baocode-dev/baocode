@@ -9,10 +9,10 @@ import 'json_rpc.dart';
 import 'jdt_language_tools.dart';
 import 'language_features.dart';
 import 'lsp_client.dart';
-import 'lsp_glob.dart';
 import 'lsp_process.dart';
 import 'lsp_protocol.dart';
 import 'lsp_server_definition.dart';
+import 'lsp_workspace_resolver.dart';
 import 'vue_language_tools.dart';
 
 class _Document {
@@ -93,6 +93,66 @@ class _Server {
   final List<DateTime> crashes = [];
   Timer? idleTimer;
   Timer? retryTimer;
+
+  bool get isLive =>
+      client != null ||
+      starting != null ||
+      state == LanguageServerState.running ||
+      state == LanguageServerState.starting ||
+      state == LanguageServerState.restarting;
+}
+
+/// Coordinates memory across multiple open [LspManager] workspaces (projects /
+/// windows) by capping how many hidden workspaces keep hot language servers
+/// running at once. Active visible workspaces are never evicted.
+class LspLifecycleCoordinator {
+  LspLifecycleCoordinator._();
+
+  static final LspLifecycleCoordinator instance = LspLifecycleCoordinator._();
+
+  final Set<LspManager> _managers = {};
+
+  /// Maximum number of hidden (non-visible) workspaces permitted to keep warm
+  /// language servers alive during their grace window. Keeping 1 allows instant
+  /// A <-> B switching while bounding memory when hopping across many projects.
+  int maxWarmHiddenWorkspaces = 1;
+
+  void _register(LspManager manager) => _managers.add(manager);
+
+  void _unregister(LspManager manager) => _managers.remove(manager);
+
+  /// Enforces the hidden-workspace budget whenever a workspace becomes active
+  /// or starts a server, immediately hibernating the oldest hidden workspaces
+  /// past [maxWarmHiddenWorkspaces].
+  void _enforceBudget({LspManager? exclude}) {
+    final warmHidden = [
+      for (final manager in _managers)
+        if (!identical(manager, exclude) &&
+            !manager.isShutDown &&
+            !manager.isVisible &&
+            manager.hasLiveServers)
+          manager,
+    ];
+    if (warmHidden.length <= maxWarmHiddenWorkspaces) return;
+    warmHidden.sort((a, b) => a._lastVisibleAt.compareTo(b._lastVisibleAt));
+    final excess = warmHidden.length - maxWarmHiddenWorkspaces;
+    for (var i = 0; i < excess; i++) {
+      unawaited(warmHidden[i].hibernate());
+    }
+  }
+
+  /// Broadcasts an OS foreground/background transition to all live managers.
+  void setAppForeground(bool foreground) {
+    for (final manager in [..._managers]) {
+      manager.setAppForeground(foreground);
+    }
+  }
+
+  @visibleForTesting
+  void resetForTesting({int maxWarmHidden = 1}) {
+    _managers.clear();
+    maxWarmHiddenWorkspaces = maxWarmHidden;
+  }
 }
 
 /// The language servers of one project: starts the servers a document's
@@ -100,11 +160,11 @@ class _Server {
 /// folder), keeps them in sync with the editor, merges their answers, and
 /// restarts them when they crash.
 ///
-/// Workspace folders are the nearest ancestor of a document holding one of
-/// the server's (else the language's) root markers, searched up to [root];
-/// the outermost within [root] when the markers are a JVM build's
-/// ([_moduleBuildMarkers]); [root] itself when there is none, unless the
-/// server requires one.
+/// Workspace folders consolidate monorepo/workspace members (Cargo workspaces,
+/// Go `go.work`, JS/TS monorepos, Dart pub workspaces, C# `.sln`, Python
+/// `uv`/`poetry`, JVM multi-module builds, Elixir umbrellas, PHP, CMake) onto
+/// a single server, and never spawn new servers inside third-party dependency
+/// caches or toolchains.
 ///
 /// Hand it to the workspace, which then drives it and shuts it down:
 /// `IdeWorkspace(root, languages: LspManager(root, catalog, provider))`.
@@ -112,7 +172,8 @@ class LspManager extends ChangeNotifier
     implements
         LanguageFeatures,
         LanguageDocumentSync,
-        LanguageVirtualDocuments {
+        LanguageVirtualDocuments,
+        LanguageLifecycle {
   LspManager(
     String root,
     this.catalog,
@@ -121,9 +182,14 @@ class LspManager extends ChangeNotifier
     LspDirectoryWatcher? watchDirectory,
     FutureOr<bool> Function(String path)? pathExists,
     FutureOr<List<String>> Function(String directory)? listDirectory,
+    LspFileReader? readFile,
+    Iterable<String> workspaceRoots = const [],
     p.Context? paths,
     this._processId,
-    this.idleTimeout = const Duration(minutes: 5),
+    this.idleTimeout = const Duration(minutes: 3),
+    this.hiddenHibernateTimeout = const Duration(seconds: 90),
+    this.backgroundHibernateTimeout = const Duration(minutes: 5),
+    this.diagnosticsDebounce = const Duration(milliseconds: 32),
     DateTime Function()? clock,
     this.requestTimeout = const Duration(seconds: 30),
     this.initializeTimeout = const Duration(seconds: 60),
@@ -133,6 +199,7 @@ class LspManager extends ChangeNotifier
     this.maxCrashes = 5,
     this.crashWindow = const Duration(minutes: 3),
     this.watchDebounce = const Duration(milliseconds: 200),
+    this.registerInCoordinator = true,
   }) : root = (paths ?? p.context).normalize(
          (paths ?? p.context).absolute(root),
        ),
@@ -141,7 +208,16 @@ class LspManager extends ChangeNotifier
        _watchDirectory = watchDirectory ?? watchLspDirectory,
        _pathExists = pathExists ?? lspPathExists,
        _listDirectory = listDirectory ?? lspListDirectory,
-       _clock = clock ?? DateTime.now;
+       // When callers supply a custom [pathExists] mock without [readFile],
+       // avoid accidentally reading the real filesystem for mocked paths.
+       _readFile = readFile ?? (pathExists == null ? lspReadFile : null),
+       _clock = clock ?? DateTime.now {
+    _lastVisibleAt = _clock();
+    setWorkspaceRoots(workspaceRoots);
+    if (registerInCoordinator) {
+      LspLifecycleCoordinator.instance._register(this);
+    }
+  }
 
   /// The project folder.
   final String root;
@@ -150,6 +226,17 @@ class LspManager extends ChangeNotifier
 
   /// How long a server with no open document keeps running.
   final Duration idleTimeout;
+
+  /// How long servers keep running after the workspace's IDE view is hidden
+  /// (e.g. switched to Chat or another project) before hibernating.
+  final Duration hiddenHibernateTimeout;
+
+  /// How long servers keep running after the app moves to the OS background
+  /// before hibernating.
+  final Duration backgroundHibernateTimeout;
+
+  /// Coalescing window for bursty `textDocument/publishDiagnostics` updates.
+  final Duration diagnosticsDebounce;
   final Duration requestTimeout;
   final Duration initializeTimeout;
   final Duration shutdownTimeout;
@@ -165,14 +252,19 @@ class LspManager extends ChangeNotifier
   /// How long file changes on disk are gathered before servers hear of them.
   final Duration watchDebounce;
 
+  /// Whether this manager participates in [LspLifecycleCoordinator]'s
+  /// cross-workspace warm-server budget.
+  final bool registerInCoordinator;
+
   final LspProcessStarter _startProcess;
   final LspDirectoryWatcher _watchDirectory;
 
-  /// Whether a path is there, and the names in a folder: for the
-  /// workspace folders' root markers. On another machine they answer
+  /// Whether a path is there, the names in a folder, and small manifest text:
+  /// for the workspace folders' root markers. On another machine they answer
   /// later, and documents are matched to servers once they have.
   final FutureOr<bool> Function(String path) _pathExists;
   final FutureOr<List<String>> Function(String directory) _listDirectory;
+  final LspFileReader? _readFile;
 
   /// How the servers' machine spells paths: POSIX on a remote host.
   final p.Context _paths;
@@ -184,12 +276,31 @@ class LspManager extends ChangeNotifier
   bool get _windowsPaths => _paths.style == p.Style.windows;
   final DateTime Function() _clock;
 
+  final List<String> _workspaceRoots = [];
   final _documents = <String, _Document>{};
   final _servers = <String, _Server>{};
   static int _nextSourceNamespace = 0;
   final _sourceNamespace = ++_nextSourceNamespace;
   final _virtualSources = <String, _VirtualSource>{};
   final _sourceChanges = StreamController<String>.broadcast();
+
+  /// Paths navigated to via Go-to-Definition / References, mapped to the
+  /// owning server that returned them so opening a dependency or path-dep
+  /// target reuses that server instead of spawning a new one.
+  final _navigatedServers = <String, _Server>{};
+  static const _maxNavigatedPaths = 500;
+
+  /// Short-lived caches for workspace root marker/manifest lookups (huge win
+  /// over SSH where each `stat` is a network round-trip). Cleared on catalog
+  /// reloads, root changes, or watched manifest changes.
+  final _existsCache = <String, FutureOr<bool>>{};
+  final _listCache = <String, FutureOr<List<String>>>{};
+  final _readCache = <String, FutureOr<String?>>{};
+
+  /// Active cancel tokens for high-frequency cancellable requests, keyed by
+  /// `(normalizedPath, requestKind)` so superseded requests send
+  /// `$/cancelRequest` immediately.
+  final _inFlightTokens = <(String, LanguageRequest), JsonRpcCancelToken>{};
 
   /// Diagnostics by document path, then by server.
   final _diagnostics = <String, Map<_Server, List<LspDiagnostic>>>{};
@@ -200,11 +311,271 @@ class LspManager extends ChangeNotifier
   StreamSubscription<LspFileEvent>? _watch;
   final _fileEvents = <String, LspFileChangeType>{};
   Timer? _fileEventTimer;
+  Timer? _hibernateTimer;
+  Timer? _diagnosticsNotifyTimer;
+  bool _diagnosticsNotifyPending = false;
+  bool _visible = true;
+  bool _appForeground = true;
+  bool _transportSuspended = false;
+  String? _activeDocument;
+  late DateTime _lastVisibleAt;
   bool _shutDown = false;
   bool _disposed = false;
 
   /// Whether it was shut down: it runs no servers again.
   bool get isShutDown => _shutDown;
+
+  /// Whether this workspace's IDE view is currently visible.
+  bool get isVisible => _visible;
+
+  /// Whether the host app is currently in the foreground.
+  bool get isAppForeground => _appForeground;
+
+  /// Whether this workspace is actively foregrounded and allowed to run
+  /// file watchers and auto-start servers.
+  bool get _isForegroundActive => _visible && _appForeground && !_shutDown;
+
+  /// Whether any server in this manager is currently running or starting.
+  bool get hasLiveServers => _servers.values.any((s) => s.isLive);
+
+  /// The number of server instances currently tracked (live or stopped).
+  @visibleForTesting
+  int get serverCount => _servers.length;
+
+  /// The number of server instances currently running or starting.
+  @visibleForTesting
+  int get liveServerCount => _servers.values.where((s) => s.isLive).length;
+
+  /// Whether the recursive directory watcher is currently attached.
+  @visibleForTesting
+  bool get isWatching => _watch != null;
+
+  void _invalidateWorkspaceCache() {
+    _existsCache.clear();
+    _listCache.clear();
+    _readCache.clear();
+  }
+
+  FutureOr<bool> _cachedPathExists(String path) {
+    final key = _normalize(path);
+    if (_existsCache.containsKey(key)) return _existsCache[key]!;
+    final result = _pathExists(path);
+    _existsCache[key] = result;
+    if (result is Future<bool>) {
+      return result.then(
+        (value) {
+          if (identical(_existsCache[key], result)) _existsCache[key] = value;
+          return value;
+        },
+        onError: (Object _) {
+          if (identical(_existsCache[key], result)) _existsCache.remove(key);
+          return false;
+        },
+      );
+    }
+    return result;
+  }
+
+  FutureOr<List<String>> _cachedListDirectory(String directory) {
+    final key = _normalize(directory);
+    if (_listCache.containsKey(key)) return _listCache[key]!;
+    final result = _listDirectory(directory);
+    _listCache[key] = result;
+    if (result is Future<List<String>>) {
+      return result.then(
+        (value) {
+          if (identical(_listCache[key], result)) _listCache[key] = value;
+          return value;
+        },
+        onError: (Object _) {
+          if (identical(_listCache[key], result)) _listCache.remove(key);
+          return const <String>[];
+        },
+      );
+    }
+    return result;
+  }
+
+  FutureOr<String?> _cachedReadFile(String path) {
+    final reader = _readFile;
+    if (reader == null) return null;
+    final key = _normalize(path);
+    if (_readCache.containsKey(key)) return _readCache[key]!;
+    final result = reader(path);
+    _readCache[key] = result;
+    if (result is Future<String?>) {
+      return result.then(
+        (value) {
+          if (identical(_readCache[key], result)) _readCache[key] = value;
+          return value;
+        },
+        onError: (Object _) {
+          if (identical(_readCache[key], result)) _readCache.remove(key);
+          return null;
+        },
+      );
+    }
+    return result;
+  }
+
+  @override
+  void setWorkspaceRoots(Iterable<String> roots) {
+    final normalized = [
+      for (final folder in roots)
+        _normalize(_paths.normalize(_paths.absolute(folder))),
+    ];
+    if (listEquals(normalized, _workspaceRoots)) return;
+    _workspaceRoots
+      ..clear()
+      ..addAll(normalized);
+    _invalidateWorkspaceCache();
+  }
+
+  /// Pauses file watching while a remote SSH transport is disconnected, and
+  /// wakes foreground servers that hibernated remotely once reconnected.
+  @protected
+  void setTransportSuspended(bool suspended) {
+    if (_transportSuspended == suspended) return;
+    _transportSuspended = suspended;
+    _updateWatching();
+    if (!suspended && _isForegroundActive) {
+      _wakeForegroundServers();
+    }
+  }
+
+  @override
+  void setVisible(bool visible) {
+    if (_shutDown || _visible == visible) return;
+    _visible = visible;
+    if (visible) {
+      _lastVisibleAt = _clock();
+    }
+    _onActivityStateChanged();
+  }
+
+  @override
+  void setAppForeground(bool foreground) {
+    if (_shutDown || _appForeground == foreground) return;
+    _appForeground = foreground;
+    if (foreground && _visible) {
+      _lastVisibleAt = _clock();
+    }
+    _onActivityStateChanged();
+  }
+
+  @override
+  void setActiveDocument(String? path) {
+    final normalized = path == null ? null : _normalize(path);
+    if (_activeDocument == normalized) return;
+    _activeDocument = normalized;
+    if (_isForegroundActive && normalized != null) {
+      _wakeDocument(normalized);
+    }
+  }
+
+  void _onActivityStateChanged() {
+    if (_shutDown) return;
+    if (_isForegroundActive) {
+      _hibernateTimer?.cancel();
+      _hibernateTimer = null;
+      if (registerInCoordinator) {
+        LspLifecycleCoordinator.instance._enforceBudget(exclude: this);
+      }
+      _updateWatching();
+      _wakeForegroundServers();
+    } else {
+      _cancelAllInFlight();
+      _updateWatching();
+      _scheduleHibernate();
+    }
+  }
+
+  void _scheduleHibernate() {
+    _hibernateTimer?.cancel();
+    _hibernateTimer = null;
+    if (_isForegroundActive || _shutDown || !hasLiveServers) return;
+    final delay = !_visible
+        ? hiddenHibernateTimeout
+        : backgroundHibernateTimeout;
+    _hibernateTimer = Timer(delay, () {
+      _hibernateTimer = null;
+      if (!_isForegroundActive && !_shutDown) {
+        unawaited(hibernate());
+      }
+    });
+  }
+
+  void _wakeDocument(String normalizedPath) {
+    if (_transportSuspended) return;
+    final doc = _documents[normalizedPath];
+    if (doc == null) return;
+    for (final server in doc.servers) {
+      if (server.state == LanguageServerState.stopped ||
+          server.state == LanguageServerState.idle) {
+        unawaited(_ensure(server));
+      }
+    }
+  }
+
+  void _wakeForegroundServers() {
+    if (_transportSuspended) return;
+    final active = _activeDocument;
+    if (active != null && _documents.containsKey(active)) {
+      _wakeDocument(active);
+      return;
+    }
+    for (final server in _servers.values) {
+      if (server.documents.isNotEmpty &&
+          (server.state == LanguageServerState.stopped ||
+              server.state == LanguageServerState.idle)) {
+        unawaited(_ensure(server));
+      }
+    }
+  }
+
+  @override
+  Future<void> hibernate() async {
+    if (_shutDown) return;
+    _hibernateTimer?.cancel();
+    _hibernateTimer = null;
+    _cancelAllInFlight();
+    final stopping = <Future<void>>[];
+    var changed = false;
+    for (final server in _servers.values) {
+      server
+        ..idleTimer?.cancel()
+        ..retryTimer?.cancel()
+        ..retryTimer = null
+        ..retryAt = null;
+      final client = server.client;
+      final wasLive = server.isLive;
+      if (!wasLive) continue;
+      changed = true;
+      server
+        ..generation += 1
+        ..starting = null
+        ..client = null
+        ..statusProgress = null
+        ..runtimeError = null
+        ..runtimeSeverity = null
+        ..projectErrors.clear()
+        ..notified.clear();
+      if (server.state != LanguageServerState.installing &&
+          server.state != LanguageServerState.missing) {
+        server.state = LanguageServerState.stopped;
+      }
+      _clearDiagnostics(server);
+      if (client != null) {
+        server.lastLog = client.log;
+        stopping.add(client.shutdown(timeout: shutdownTimeout));
+      }
+    }
+    _updateWatching();
+    if (changed) _notify();
+    if (stopping.isNotEmpty) {
+      await Future.wait(stopping);
+    }
+  }
 
   /// [path] as the documents are kept by: on Windows its drive in capitals
   /// (see [capitalDrive]).
@@ -229,7 +600,76 @@ class LspManager extends ChangeNotifier
   }
 
   void _notify() {
+    _diagnosticsNotifyTimer?.cancel();
+    _diagnosticsNotifyTimer = null;
+    _diagnosticsNotifyPending = false;
     if (!_disposed) notifyListeners();
+  }
+
+  /// Leading+trailing throttle for `textDocument/publishDiagnostics`: the first
+  /// update notifies immediately (zero latency), while bursts of hundreds of
+  /// diagnostics arriving within [diagnosticsDebounce] coalesce into a single
+  /// trailing notification.
+  void _scheduleDiagnosticsNotify() {
+    if (_disposed) return;
+    if (diagnosticsDebounce <= Duration.zero) {
+      _notify();
+      return;
+    }
+    if (_diagnosticsNotifyTimer == null) {
+      notifyListeners();
+      _diagnosticsNotifyTimer = Timer(diagnosticsDebounce, _flushDiagnosticsNotify);
+    } else {
+      _diagnosticsNotifyPending = true;
+    }
+  }
+
+  void _flushDiagnosticsNotify() {
+    _diagnosticsNotifyTimer = null;
+    if (_disposed || !_diagnosticsNotifyPending) return;
+    _diagnosticsNotifyPending = false;
+    notifyListeners();
+    _diagnosticsNotifyTimer = Timer(diagnosticsDebounce, _flushDiagnosticsNotify);
+  }
+
+  void _recordNavigatedPath(String path, _Server server) {
+    _navigatedServers.remove(path);
+    _navigatedServers[path] = server;
+    if (_navigatedServers.length > _maxNavigatedPaths) {
+      _navigatedServers.remove(_navigatedServers.keys.first);
+    }
+  }
+
+  /// Picks an existing workspace server for [id] to reuse when an external or
+  /// third-party dependency file is opened, preferring running/starting ones.
+  _Server? _existingServerFor(String id) {
+    _Server? fallback;
+    for (final server in _servers.values) {
+      if (server.id != id) continue;
+      if (server.state == LanguageServerState.running ||
+          server.state == LanguageServerState.starting) {
+        return server;
+      }
+      fallback ??= server;
+    }
+    return fallback;
+  }
+
+  /// Attaches [doc] directly to an already-existing [server] (e.g. when a
+  /// third-party dependency or Go-to-Definition target is opened) without
+  /// spawning a new server rooted at the dependency directory.
+  void _attachExisting(_Document doc, String id, _Server server) {
+    doc.entries.add((id, server));
+    server.documents.add(doc);
+    server.idleTimer?.cancel();
+    final client = server.client;
+    if (server.state == LanguageServerState.running && client != null) {
+      client.didOpen(doc.uri, doc.languageId, doc.version, doc.text);
+    } else if (_isForegroundActive &&
+        (server.state == LanguageServerState.idle ||
+            server.state == LanguageServerState.stopped)) {
+      unawaited(_ensure(server));
+    }
   }
 
   // Java library source documents. Their editor identities never enter the
@@ -425,6 +865,37 @@ class LspManager extends ChangeNotifier
         doc.entries.add((id, null));
         continue;
       }
+      final inside =
+          containingWorkspaceRoot(
+            path,
+            root: root,
+            workspaceRoots: _workspaceRoots,
+            paths: _paths,
+          ) !=
+          null;
+      final thirdParty = isThirdPartyOrDependencyPath(
+        path,
+        root: root,
+        workspaceRoots: _workspaceRoots,
+        paths: _paths,
+      );
+      if (thirdParty || !inside) {
+        final navigated = _navigatedServers[path];
+        if (navigated != null &&
+            navigated.id == id &&
+            _servers.values.contains(navigated)) {
+          _attachExisting(doc, id, navigated);
+          continue;
+        }
+        if (thirdParty) {
+          // Never spawn a language server inside third-party dependencies,
+          // registries, toolchains, or build outputs; reuse the workspace
+          // server if one already exists so hover/navigation keep working.
+          final existing = _existingServerFor(id);
+          if (existing != null) _attachExisting(doc, id, existing);
+          continue;
+        }
+      }
       final folder = _workspaceFolder(path, definition, language!);
       if (folder is Future<String?>) {
         // Its markers looked for on another machine: matched once found.
@@ -461,7 +932,7 @@ class LspManager extends ChangeNotifier
     final client = server.client;
     if (server.state == LanguageServerState.running && client != null) {
       client.didOpen(doc.uri, doc.languageId, doc.version, doc.text);
-    } else {
+    } else if (_isForegroundActive && !_transportSuspended) {
       unawaited(_ensure(server));
     }
   }
@@ -498,7 +969,9 @@ class LspManager extends ChangeNotifier
 
   @override
   void closeDocument(String path) {
-    final doc = _documents.remove(_normalize(path));
+    final normalized = _normalize(path);
+    _cancelInFlightForPath(normalized);
+    final doc = _documents.remove(normalized);
     if (doc == null) return;
     for (final server in doc.servers) {
       server.documents.remove(doc);
@@ -512,6 +985,7 @@ class LspManager extends ChangeNotifier
   /// (it finished loading, or the user's settings were edited).
   void reloadCatalog() {
     if (_shutDown) return;
+    _invalidateWorkspaceCache();
     for (final doc in [..._documents.values]) {
       if (doc.virtualSource != null) continue;
       closeDocument(doc.path);
@@ -521,127 +995,21 @@ class LspManager extends ChangeNotifier
 
   /// The workspace folder of [path] for [definition]; later where the
   /// markers are looked for on another machine.
-  ///
-  /// The nearest ancestor with a root marker, but for a JVM build's markers
-  /// inside [root]: the outermost there, so a Maven or Gradle build's modules
-  /// share the one server that imports the whole build (a module's own
-  /// pom.xml would start one per module, each importing it alone). Other
-  /// languages keep the nearest: a crate or Go module in a subfolder of
-  /// another, not a member of it, is a project of its own.
   FutureOr<String?> _workspaceFolder(
     String path,
     LspServerDefinition definition,
     LspLanguage language,
-  ) {
-    final markers = definition.rootMarkers.isNotEmpty
-        ? definition.rootMarkers
-        : language.rootMarkers;
-    final inside = _paths.isWithin(root, path);
-    if (markers.isNotEmpty) {
-      final outermost = inside && markers.any(_moduleBuildMarkers.contains);
-      final dirs = _ancestorDirs(path, inside: inside, outermost: outermost);
-      for (var i = 0; i < dirs.length; i++) {
-        final dir = dirs[i];
-        for (var j = 0; j < markers.length; j++) {
-          final found = _hasMarker(dir, markers[j]);
-          if (found is Future<bool>) {
-            return _workspaceFolderLater(
-              path,
-              definition,
-              dirs,
-              markers,
-              inside: inside,
-              dirIndex: i,
-              markerIndex: j,
-              pending: found,
-            );
-          }
-          if (found) return dir;
-        }
-      }
-    }
-    return _noMarker(path, definition, inside: inside);
-  }
-
-  /// Build files whose modules are imported by the build at the top: Maven's
-  /// and Gradle's, sbt's and Mill's.
-  static const _moduleBuildMarkers = {
-    'pom.xml',
-    'settings.gradle',
-    'settings.gradle.kts',
-    'build.gradle',
-    'build.gradle.kts',
-    'build.sbt',
-    'build.sc',
-  };
-
-  /// Ancestor directories of [path] to search for root markers, up to [root]
-  /// when [inside]: nearest first, or from [root] down when [outermost].
-  List<String> _ancestorDirs(
-    String path, {
-    required bool inside,
-    required bool outermost,
-  }) {
-    final paths = _paths;
-    final dirs = <String>[];
-    var dir = paths.dirname(path);
-    while (true) {
-      dirs.add(dir);
-      if (inside && paths.equals(dir, root)) break;
-      final parent = paths.dirname(dir);
-      if (parent == dir) break;
-      dir = parent;
-    }
-    return outermost ? dirs.reversed.toList() : dirs;
-  }
-
-  /// [_workspaceFolder], waiting for each marker's answer.
-  Future<String?> _workspaceFolderLater(
-    String path,
-    LspServerDefinition definition,
-    List<String> dirs,
-    List<String> markers, {
-    required bool inside,
-    required int dirIndex,
-    required int markerIndex,
-    required Future<bool> pending,
-  }) async {
-    if (await pending) return dirs[dirIndex];
-    for (var j = markerIndex + 1; j < markers.length; j++) {
-      if (await _hasMarker(dirs[dirIndex], markers[j])) return dirs[dirIndex];
-    }
-    for (var i = dirIndex + 1; i < dirs.length; i++) {
-      final dir = dirs[i];
-      for (final marker in markers) {
-        if (await _hasMarker(dir, marker)) return dir;
-      }
-    }
-    return _noMarker(path, definition, inside: inside);
-  }
-
-  String? _noMarker(
-    String path,
-    LspServerDefinition definition, {
-    required bool inside,
-  }) {
-    if (definition.requiredRoot) return null;
-    final paths = _paths;
-    return inside || paths.equals(paths.dirname(path), root)
-        ? root
-        : paths.dirname(path);
-  }
-
-  FutureOr<bool> _hasMarker(String dir, String marker) {
-    if (!marker.contains(RegExp(r'[*?\[{]'))) {
-      return _pathExists(_paths.join(dir, marker));
-    }
-    final glob = LspGlob(marker);
-    final names = _listDirectory(dir);
-    if (names is Future<List<String>>) {
-      return names.then((names) => names.any(glob.matches));
-    }
-    return names.any(glob.matches);
-  }
+  ) => resolveLspWorkspaceFolder(
+    path: path,
+    root: root,
+    workspaceRoots: _workspaceRoots,
+    definition: definition,
+    language: language,
+    paths: _paths,
+    pathExists: _cachedPathExists,
+    listDirectory: _cachedListDirectory,
+    readFile: _readFile == null ? null : _cachedReadFile,
+  );
 
   // Server lifecycle.
 
@@ -663,6 +1031,9 @@ class LspManager extends ChangeNotifier
   }
 
   Future<LspClient?> _start(_Server server) async {
+    if (registerInCoordinator) {
+      LspLifecycleCoordinator.instance._enforceBudget(exclude: this);
+    }
     final generation = ++server.generation;
     bool stale() => generation != server.generation || _shutDown;
     server
@@ -705,7 +1076,7 @@ class LspManager extends ChangeNotifier
         ),
       );
       if (stale()) {
-        process.kill();
+        process.kill(force: true);
         return null;
       }
       late final LspClient started;
@@ -740,7 +1111,10 @@ class LspManager extends ChangeNotifier
       );
       server.client = started;
       await started.initialize(timeout: initializeTimeout);
-      if (stale() || !identical(server.client, started)) return null;
+      if (stale() || !identical(server.client, started)) {
+        if (started.isRunning) started.kill();
+        return null;
+      }
       server
         ..state = LanguageServerState.running
         ..runningAt = _clock()
@@ -753,21 +1127,28 @@ class LspManager extends ChangeNotifier
       _invalidateSources(server);
       _updateWatching();
       _notify();
-      if (server.documents.isEmpty) _scheduleIdle(server);
+      if (server.documents.isEmpty) {
+        _scheduleIdle(server);
+      } else if (!_isForegroundActive) {
+        _scheduleHibernate();
+      }
       return started;
     } on JsonRpcClosed {
       // It exited while starting: its exit says whether it crashed.
+      if (client != null && client.isRunning) client.kill();
       return null;
     } on Object catch (error) {
+      if (client != null) {
+        if (identical(server.client, client)) {
+          server.lastLog = client.log;
+          server.client = null;
+        }
+        if (client.isRunning) client.kill();
+      }
       if (stale()) return null;
       server
         ..state = LanguageServerState.failed
         ..message = _describe(error, client);
-      if (client != null) {
-        server.lastLog = client.log;
-        server.client = null;
-        client.kill();
-      }
       _notify();
       return null;
     } finally {
@@ -932,9 +1313,24 @@ class LspManager extends ChangeNotifier
     _updateWatching();
     if (_shutDown) return;
     if (!crashed) {
-      if (server.state == LanguageServerState.running ||
-          server.state == LanguageServerState.starting) {
+      final wasActiveState =
+          server.state == LanguageServerState.running ||
+          server.state == LanguageServerState.starting;
+      if (wasActiveState) {
         server.state = LanguageServerState.stopped;
+      }
+      final hibernatedRemotely = switch (client.process) {
+        final HibernatableLspProcess p => p.hibernatedRemotely,
+        _ => false,
+      };
+      if (hibernatedRemotely &&
+          wasActiveState &&
+          _isForegroundActive &&
+          !_transportSuspended &&
+          server.documents.isNotEmpty &&
+          (_activeDocument == null ||
+              server.documents.any((d) => d.path == _activeDocument))) {
+        unawaited(_ensure(server));
       }
       _notify();
       return;
@@ -942,6 +1338,14 @@ class LspManager extends ChangeNotifier
     server
       ..generation += 1
       ..starting = null;
+    // Never burn crash-retry budget or respawn servers while hidden,
+    // backgrounded, or disconnected over SSH: leave stopped so returning to
+    // foreground/reconnect starts cleanly.
+    if (!_isForegroundActive || _transportSuspended) {
+      server.state = LanguageServerState.stopped;
+      _notify();
+      return;
+    }
     final now = _clock();
     server.crashes
       ..add(now)
@@ -1115,9 +1519,16 @@ class LspManager extends ChangeNotifier
 
   /// Starts the servers again, their processes lost with the connection
   /// to their host: each is given its documents again, as they are now
-  /// (unsaved changes and all).
+  /// (unsaved changes and all). When hidden/backgrounded, servers stay stopped
+  /// until the workspace returns to the foreground; when foregrounded with an
+  /// active document, only that document's servers wake immediately.
   void restartServers() {
     if (_shutDown) return;
+    _cancelAllInFlight();
+    _invalidateWorkspaceCache();
+    final activeDoc = _activeDocument == null
+        ? null
+        : _documents[_activeDocument];
     for (final server in _servers.values) {
       final client = server.client;
       server
@@ -1132,10 +1543,16 @@ class LspManager extends ChangeNotifier
       client?.kill();
       _clearDiagnostics(server);
       if (server.state == LanguageServerState.installing) continue;
-      server.state = server.documents.isEmpty
-          ? LanguageServerState.stopped
-          : LanguageServerState.idle;
-      if (server.documents.isNotEmpty) unawaited(_ensure(server));
+      if (server.documents.isEmpty || !_isForegroundActive) {
+        server.state = LanguageServerState.stopped;
+        continue;
+      }
+      final shouldStartNow =
+          activeDoc == null || activeDoc.servers.contains(server);
+      server.state = shouldStartNow
+          ? LanguageServerState.idle
+          : LanguageServerState.stopped;
+      if (shouldStartNow) unawaited(_ensure(server));
     }
     _updateWatching();
     _notify();
@@ -1148,6 +1565,14 @@ class LspManager extends ChangeNotifier
 
   Future<void> _stopAll() async {
     _shutDown = true;
+    if (registerInCoordinator) {
+      LspLifecycleCoordinator.instance._unregister(this);
+    }
+    _hibernateTimer?.cancel();
+    _hibernateTimer = null;
+    _diagnosticsNotifyTimer?.cancel();
+    _diagnosticsNotifyTimer = null;
+    _cancelAllInFlight();
     _fileEventTimer?.cancel();
     unawaited(_watch?.cancel());
     _watch = null;
@@ -1159,11 +1584,14 @@ class LspManager extends ChangeNotifier
         ..generation += 1
         ..state = LanguageServerState.stopped;
       if (server.client case final client?) {
+        server.client = null;
         stopping.add(client.shutdown(timeout: shutdownTimeout));
       }
     }
     _documents.clear();
     _diagnostics.clear();
+    _navigatedServers.clear();
+    _invalidateWorkspaceCache();
     _notify();
     await Future.wait(stopping);
   }
@@ -1172,6 +1600,10 @@ class LspManager extends ChangeNotifier
   void dispose() {
     unawaited(shutdown());
     _disposed = true;
+    _diagnosticsNotifyTimer?.cancel();
+    _diagnosticsNotifyTimer = null;
+    _hibernateTimer?.cancel();
+    _hibernateTimer = null;
     unawaited(_edits.close());
     unawaited(_serverMessages.close());
     unawaited(_sourceChanges.close());
@@ -1276,6 +1708,19 @@ class LspManager extends ChangeNotifier
       return;
     }
     final path = server.sources[uri]?.document.path ?? _pathOf(uri) ?? uri;
+    // Drop diagnostics for unopened third-party dependency files so Problems
+    // panel and memory aren't flooded by external crates/node_modules.
+    if (diagnostics.isNotEmpty &&
+        !_documents.containsKey(path) &&
+        !_virtualSources.containsKey(path) &&
+        isThirdPartyOrDependencyPath(
+          path,
+          root: root,
+          workspaceRoots: _workspaceRoots,
+          paths: _paths,
+        )) {
+      return;
+    }
     if (diagnostics.isEmpty) {
       final byServer = _diagnostics[path];
       if (byServer == null || byServer.remove(server) == null) return;
@@ -1284,7 +1729,11 @@ class LspManager extends ChangeNotifier
       (_diagnostics[path] ??= {})[server] = diagnostics;
     }
     _publishProjectError(server, client, path, diagnostics);
-    _notify();
+    if (_documents.containsKey(path) || _virtualSources.containsKey(path)) {
+      _notify();
+    } else {
+      _scheduleDiagnosticsNotify();
+    }
   }
 
   /// A failed Maven/Gradle model is often a build-file diagnostic rather
@@ -1350,7 +1799,8 @@ class LspManager extends ChangeNotifier
 
   void _updateWatching() {
     final needed =
-        !_shutDown &&
+        _isForegroundActive &&
+        !_transportSuspended &&
         _servers.values.any((s) => s.client?.fileWatchers.isNotEmpty ?? false);
     if (needed && _watch == null) {
       _watch = _watchDirectory(root).listen(_fileChanged, onError: (_) {});
@@ -1358,6 +1808,7 @@ class LspManager extends ChangeNotifier
       unawaited(_watch!.cancel());
       _watch = null;
       _fileEventTimer?.cancel();
+      _fileEventTimer = null;
       _fileEvents.clear();
     }
   }
@@ -1370,27 +1821,54 @@ class LspManager extends ChangeNotifier
   static const maxBufferedFileEvents = 30000;
   static const fileEventChunk = 500;
 
-  /// Whether a change at [path] is in a folder VS Code does not watch
-  /// (`files.watcherExclude`'s defaults): Git's objects and subtree cache,
-  /// the files of a package in `node_modules`, Mercurial's store.
-  bool _watchExcluded(String path) {
-    final separator = _paths.separator;
-    bool under(String folder, {bool deeper = false}) {
-      final marker = '$separator$folder$separator';
-      final at = path.indexOf(marker);
-      if (at < 0) return false;
-      return !deeper || path.indexOf(separator, at + marker.length) >= 0;
-    }
+  /// Manifest filenames whose changes invalidate cached workspace-folder
+  /// lookups.
+  static const _workspaceManifestNames = {
+    'Cargo.toml',
+    'Cargo.lock',
+    'rust-project.json',
+    'go.work',
+    'go.mod',
+    'package.json',
+    'tsconfig.json',
+    'jsconfig.json',
+    'pnpm-workspace.yaml',
+    'pnpm-workspace.yml',
+    'turbo.json',
+    'nx.json',
+    'lerna.json',
+    'rush.json',
+    'pubspec.yaml',
+    'pubspec.lock',
+    'melos.yaml',
+    'pyproject.toml',
+    'uv.lock',
+    'poetry.lock',
+    'pyrightconfig.json',
+    'pom.xml',
+    'settings.gradle',
+    'settings.gradle.kts',
+    'build.gradle',
+    'build.gradle.kts',
+    'mix.exs',
+    'mix.lock',
+    'composer.json',
+    'CMakeLists.txt',
+    'compile_commands.json',
+  };
 
-    return under('node_modules', deeper: true) ||
-        under('.git${separator}objects') ||
-        under('.git${separator}subtree-cache') ||
-        under('.hg${separator}store');
-  }
+  bool _watchExcluded(String path) => isLspWatchExcluded(path, paths: _paths);
 
   void _fileChanged(LspFileEvent event) {
     if (_watchExcluded(event.path)) return;
     final path = _normalize(event.path);
+    final base = _paths.basename(path);
+    if (_workspaceManifestNames.contains(base) ||
+        base.endsWith('.sln') ||
+        base.endsWith('.slnx') ||
+        base.endsWith('.csproj')) {
+      _invalidateWorkspaceCache();
+    }
     final previous = _fileEvents[path];
     if (previous == null && _fileEvents.length >= maxBufferedFileEvents) {
       return;
@@ -1570,16 +2048,71 @@ class LspManager extends ChangeNotifier
     return (doc, _runningFor(doc, request).toList());
   }
 
+  static const _cancellableRequests = {
+    LanguageRequest.hover,
+    LanguageRequest.completion,
+    LanguageRequest.signatureHelp,
+    LanguageRequest.semanticTokens,
+    LanguageRequest.codeActions,
+    LanguageRequest.documentSymbols,
+  };
+
+  /// Issues a fresh cancel token for [request] on [normalizedPath], canceling
+  /// any previous in-flight request of the same kind on that document so the
+  /// language server aborts obsolete work via `$/cancelRequest`.
+  JsonRpcCancelToken? _nextCancelToken(
+    String normalizedPath,
+    LanguageRequest request,
+  ) {
+    if (!_cancellableRequests.contains(request)) return null;
+    final key = (normalizedPath, request);
+    _inFlightTokens.remove(key)?.cancel();
+    return _inFlightTokens[key] = JsonRpcCancelToken();
+  }
+
+  void _releaseCancelToken(
+    String normalizedPath,
+    LanguageRequest request,
+    JsonRpcCancelToken? token,
+  ) {
+    if (token == null) return;
+    final key = (normalizedPath, request);
+    if (identical(_inFlightTokens[key], token)) _inFlightTokens.remove(key);
+  }
+
+  void _cancelInFlightForPath(String normalizedPath) {
+    final keys = [
+      for (final key in _inFlightTokens.keys)
+        if (key.$1 == normalizedPath) key,
+    ];
+    for (final key in keys) {
+      _inFlightTokens.remove(key)?.cancel();
+    }
+  }
+
+  void _cancelAllInFlight() {
+    for (final token in [..._inFlightTokens.values]) {
+      token.cancel();
+    }
+    _inFlightTokens.clear();
+  }
+
   Future<Object?> _ask(
     LspClient client,
     String method,
     Object? params, {
     Duration? timeout,
+    JsonRpcCancelToken? cancel,
   }) async {
     try {
-      return await client.request(method, params, timeout: timeout);
+      return await client.request(
+        method,
+        params,
+        timeout: timeout,
+        cancel: cancel,
+      );
     } on Object {
-      // An error, a timeout or a crash: no answer from this server.
+      // An error, a cancellation, a timeout or a crash: no answer from this server.
       return null;
     }
   }
@@ -1592,17 +2125,24 @@ class LspManager extends ChangeNotifier
     Object? Function(_Document doc) params, {
     bool waitForRegistration = false,
   }) async {
-    final found = await _clients(
-      path,
-      request,
-      waitForRegistration: waitForRegistration,
-    );
-    if (found == null) return const [];
-    final (doc, clients) = found;
-    final answers = await Future.wait([
-      for (final client in clients) _ask(client, method, params(doc)),
-    ]);
-    return [for (var i = 0; i < clients.length; i++) (clients[i], answers[i])];
+    final normalized = _normalize(path);
+    final cancel = _nextCancelToken(normalized, request);
+    try {
+      final found = await _clients(
+        path,
+        request,
+        waitForRegistration: waitForRegistration,
+      );
+      if (found == null || (cancel?.isCancelled ?? false)) return const [];
+      final (doc, clients) = found;
+      final answers = await Future.wait([
+        for (final client in clients)
+          _ask(client, method, params(doc), cancel: cancel),
+      ]);
+      return [for (var i = 0; i < clients.length; i++) (clients[i], answers[i])];
+    } finally {
+      _releaseCancelToken(normalized, request, cancel);
+    }
   }
 
   /// Asks the first client able to answer [request]; with [answered], the
@@ -1615,13 +2155,25 @@ class LspManager extends ChangeNotifier
     Object? Function(_Document doc) params, {
     bool Function(Object? answer)? answered,
   }) async {
-    final found = await _clients(path, request);
-    if (found == null) return null;
-    for (final client in found.$2) {
-      final answer = await _ask(client, method, params(found.$1));
-      if (answered == null || answered(answer)) return (client, answer);
+    final normalized = _normalize(path);
+    final cancel = _nextCancelToken(normalized, request);
+    try {
+      final found = await _clients(path, request);
+      if (found == null || (cancel?.isCancelled ?? false)) return null;
+      for (final client in found.$2) {
+        if (cancel?.isCancelled ?? false) return null;
+        final answer = await _ask(
+          client,
+          method,
+          params(found.$1),
+          cancel: cancel,
+        );
+        if (answered == null || answered(answer)) return (client, answer);
+      }
+      return null;
+    } finally {
+      _releaseCancelToken(normalized, request, cancel);
     }
-    return null;
   }
 
   static JsonMap _position(_Document doc, LspPosition position) => {
@@ -1714,12 +2266,19 @@ class LspManager extends ChangeNotifier
     final seen = <String>{};
     final locations = <LspLocation>[];
     for (final (client, answer) in answers) {
-      if (!_servers.values.any((s) => identical(s.client, client))) continue;
+      final owner = _servers.values
+          .where((s) => identical(s.client, client))
+          .firstOrNull;
+      if (owner == null) continue;
       for (final raw in LspLocation.listFromJson(answer)) {
         final location = _sourceLocation(client, raw);
+        final filePath = location.virtualDocument == null
+            ? _pathOf(location.uri)
+            : null;
+        if (filePath != null) _recordNavigatedPath(filePath, owner);
         final key =
             location.virtualDocument?.path ??
-            _pathOf(location.uri) ??
+            filePath ??
             location.uri;
         if (seen.add('$key|${location.revealRange}')) locations.add(location);
       }
@@ -1776,34 +2335,47 @@ class LspManager extends ChangeNotifier
     String? triggerCharacter,
     bool retrigger = false,
   }) async {
-    final found = await _clients(path, LanguageRequest.completion);
-    if (found == null) return LspCompletionList.empty;
-    final (doc, clients) = found;
-    final lists = await Future.wait([
-      for (final client in clients)
-        _ask(client, 'textDocument/completion', {
-          ..._position(doc, position),
-          'context':
-              triggerCharacter != null &&
-                  client
-                      .characters(
-                        LanguageRequest.completion,
-                        'triggerCharacters',
-                        path: doc.path,
-                        languageId: doc.languageId,
-                        uri: doc.uri,
-                      )
-                      .contains(triggerCharacter)
-              ? {'triggerKind': 2, 'triggerCharacter': triggerCharacter}
-              : {'triggerKind': retrigger ? 3 : 1},
-        }).then(
-          (answer) =>
-              LspCompletionList.fromJson(answer, serverId: client.serverId),
-        ),
-    ]);
-    return LspCompletionList([
-      for (final list in lists) ...list.items,
-    ], isIncomplete: lists.any((list) => list.isIncomplete));
+    final normalized = _normalize(path);
+    final cancel = _nextCancelToken(normalized, LanguageRequest.completion);
+    try {
+      final found = await _clients(path, LanguageRequest.completion);
+      if (found == null || (cancel?.isCancelled ?? false)) {
+        return LspCompletionList.empty;
+      }
+      final (doc, clients) = found;
+      final lists = await Future.wait([
+        for (final client in clients)
+          _ask(
+            client,
+            'textDocument/completion',
+            {
+              ..._position(doc, position),
+              'context':
+                  triggerCharacter != null &&
+                      client
+                          .characters(
+                            LanguageRequest.completion,
+                            'triggerCharacters',
+                            path: doc.path,
+                            languageId: doc.languageId,
+                            uri: doc.uri,
+                          )
+                          .contains(triggerCharacter)
+                  ? {'triggerKind': 2, 'triggerCharacter': triggerCharacter}
+                  : {'triggerKind': retrigger ? 3 : 1},
+            },
+            cancel: cancel,
+          ).then(
+            (answer) =>
+                LspCompletionList.fromJson(answer, serverId: client.serverId),
+          ),
+      ]);
+      return LspCompletionList([
+        for (final list in lists) ...list.items,
+      ], isIncomplete: lists.any((list) => list.isIncomplete));
+    } finally {
+      _releaseCancelToken(normalized, LanguageRequest.completion, cancel);
+    }
   }
 
   LspClient? _clientOf(_Document doc, String? serverId) {
@@ -2068,26 +2640,38 @@ class LspManager extends ChangeNotifier
 
   @override
   Future<List<LspSemanticToken>?> semanticTokens(String path) async {
-    final found = await _clients(path, LanguageRequest.semanticTokens);
-    if (found == null) return null;
-    final (doc, clients) = found;
-    for (final client in clients) {
-      final legend = client.semanticTokensLegend(
-        path: doc.path,
-        languageId: doc.languageId,
-        uri: doc.uri,
-      );
-      if (legend == null) continue;
-      final answer = await _ask(client, 'textDocument/semanticTokens/full', {
-        'textDocument': {'uri': doc.uri},
-      });
-      if (answer is! Map || answer['data'] is! List) return null;
-      return legend.decode([
-        for (final n in answer['data']! as List)
-          if (n is num) n.toInt(),
-      ]);
+    final normalized = _normalize(path);
+    final cancel = _nextCancelToken(normalized, LanguageRequest.semanticTokens);
+    try {
+      final found = await _clients(path, LanguageRequest.semanticTokens);
+      if (found == null || (cancel?.isCancelled ?? false)) return null;
+      final (doc, clients) = found;
+      for (final client in clients) {
+        if (cancel?.isCancelled ?? false) return null;
+        final legend = client.semanticTokensLegend(
+          path: doc.path,
+          languageId: doc.languageId,
+          uri: doc.uri,
+        );
+        if (legend == null) continue;
+        final answer = await _ask(
+          client,
+          'textDocument/semanticTokens/full',
+          {
+            'textDocument': {'uri': doc.uri},
+          },
+          cancel: cancel,
+        );
+        if (answer is! Map || answer['data'] is! List) return null;
+        return legend.decode([
+          for (final n in answer['data']! as List)
+            if (n is num) n.toInt(),
+        ]);
+      }
+      return null;
+    } finally {
+      _releaseCancelToken(normalized, LanguageRequest.semanticTokens, cancel);
     }
-    return null;
   }
 
   @override

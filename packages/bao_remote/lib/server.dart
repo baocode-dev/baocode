@@ -4,6 +4,7 @@ library;
 export 'protocol.dart';
 export 'src/claude/claude_settings_file.dart';
 export 'src/server/bash_exe.dart' show ServerBashExe, verifyAndUnpackBashGz;
+export 'src/server/remote_lsp_registry.dart';
 export 'src/server/remote_server.dart';
 export 'src/server/server_builds.dart';
 export 'src/server/server_claude.dart' show ServerClaude;

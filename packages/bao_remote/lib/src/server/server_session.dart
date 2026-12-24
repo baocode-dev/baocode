@@ -601,6 +601,11 @@ class ServerSession {
     say('the session ended (${end.name})');
     await sigterm?.cancel();
     waiting?.cancel();
+    // Stop accepting new bridges before tearing down child processes so an
+    // immediate `--resume` never connects to a dying daemon and misses
+    // BAOCODE-GONE / BAOCODE-REBORN.
+    await listener.close();
+    await _deleteSocket(tcp ? portPath : _bound);
     await server.shutdown();
     // The last answers (shutdown's) on their way.
     await current
@@ -609,8 +614,6 @@ class ServerSession {
         .catchError((Object _) {});
     channel.close();
     current?.destroy();
-    await listener.close();
-    await _deleteSocket(tcp ? portPath : _bound);
     return end == ChannelEnd.closed && !graceExpired && !terminated;
   }
 

@@ -295,13 +295,14 @@ class RemoteClient {
       final args = _map(params);
       final id = args['id'] as int;
       final code = args['code'] as int? ?? 0;
+      final reason = args['reason'] as String?;
       final process = _processes.remove(id);
       if (process == null) {
         (_early[('process', id)] ??= []).add(
-          () => _processes.remove(id)?.exit(code),
+          () => _processes.remove(id)?.exit(code, reason: reason),
         );
       } else {
-        process.exit(code);
+        process.exit(code, reason: reason);
       }
     };
     handlers[RemoteProtocol.ptyOutput] = (params) {
@@ -801,13 +802,17 @@ class RemoteClient {
   }
 
   /// Starts [executable] there, in the login shell's environment (under
-  /// [environment]) when [login].
+  /// [environment]) when [login]. Optional [role] (e.g. `'lsp'`) and
+  /// [serverId] enable server-side lifecycle management on newer servers
+  /// while remaining ignored by older ones.
   Future<RemoteProcess> start(
     String executable,
     List<String> arguments, {
     String? cwd,
     Map<String, String>? environment,
     bool login = true,
+    String? role,
+    String? serverId,
   }) async => _process(
     _map(
       await peer.request(RemoteProtocol.processStart, {
@@ -816,6 +821,8 @@ class RemoteClient {
         'cwd': ?cwd,
         'environment': ?environment,
         'login': login,
+        'role': ?role,
+        'serverId': ?serverId,
       }),
     ),
   );
