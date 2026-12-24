@@ -52,6 +52,7 @@ final class _AppColorsCache {
     unfocusedConversationMaterialSurface = background.withValues(
       alpha: background.a * conversationTint,
     );
+    mark = _markColor(accent, code);
 
     final editorFg = colors['editor.foreground'];
     final line = _firstColor(colors, const [
@@ -99,6 +100,7 @@ final class _AppColorsCache {
   final Color removed;
   final Color removedBackground;
   final Color caution;
+  late final Color mark;
   late final Color sidebarMaterialSurface;
   late final Color conversationMaterialSurface;
   late final Color unfocusedConversationMaterialSurface;
@@ -121,6 +123,31 @@ final class _AppColorsCache {
       if (colors.theme.defines(id)) return colors[id];
     }
     return colors['textLink.foreground'];
+  }
+
+  /// The opposite hue of the theme's [accent], vivid enough and kept at
+  /// least 3:1 against [background]: the color a message marked for review
+  /// shows in, distinct from the accent the other messages' marks use, in
+  /// every theme.
+  static Color _markColor(Color accent, Color background) {
+    final base = HSLColor.fromColor(accent);
+    final saturated = base.saturation < 0.65 ? base.withSaturation(0.65) : base;
+    var color = saturated.withHue((base.hue + 180) % 360).toColor();
+    final dark = background.computeLuminance() < 0.5;
+    for (var i = 0; i < 24 && _contrast(color, background) < 3.0; i++) {
+      final hsl = HSLColor.fromColor(color);
+      final lightness = dark ? hsl.lightness + 0.04 : hsl.lightness - 0.04;
+      if (lightness < 0 || lightness > 1) break;
+      color = hsl.withLightness(lightness).toColor();
+    }
+    return color;
+  }
+
+  static double _contrast(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    final (light, dark) = la > lb ? (la, lb) : (lb, la);
+    return (light + 0.05) / (dark + 0.05);
   }
 
   static bool _stands(Color line, Color background) {
@@ -313,6 +340,11 @@ abstract final class AppColors {
   /// `editorWarning.foreground`: a risky choice, e.g. running with no
   /// permission checks.
   static Color get caution => _snap.caution;
+
+  /// A message marked for review on the conversation minimap: the opposite
+  /// hue of [accent], clear on the conversation's background in every
+  /// theme (see [_AppColorsCache._markColor]).
+  static Color get mark => _snap.mark;
 
   // Shell commands, in the terminal's colors: the program run, quoted
   // strings, options. As the terminal resolves them ([terminalColorTheme]):

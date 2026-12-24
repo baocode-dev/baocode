@@ -35,6 +35,7 @@ import 'chat_feed.dart';
 import 'selection/chat_selection.dart';
 import 'chat_find.dart';
 import 'chat_keys.dart';
+import 'chat_message_marks.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
 import 'chat_word_wrap.dart';
@@ -4782,6 +4783,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       ]),
                       columnIn: _columnIn,
                       at: ChatMinimap.side.value,
+                      sessionId: _session?.sessionId,
+                      marked: (message) => ChatMessageMarks.isMarked(
+                        _session?.sessionId,
+                        message,
+                      ),
+                      onToggleMark: (message) {
+                        if (_session?.sessionId case final id?) {
+                          ChatMessageMarks.toggle(id, message);
+                        }
+                      },
+                      marks: ChatMessageMarks.current,
                       long: _long,
                       scrolling: () =>
                           _scrollController.hasClients && _userScrolling,

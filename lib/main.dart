@@ -23,6 +23,7 @@ import 'browser/browser_tools.dart' show BrowserHistory;
 import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
 import 'chat/composer/session_model_picker.dart'
     show ModelPickerRailOrderSetting;
+import 'chat/chat_message_marks.dart';
 import 'chat/chat_width.dart';
 import 'chat/chat_word_wrap.dart';
 import 'chat/reply_scroll.dart';
@@ -761,6 +762,11 @@ void followSettingsFiles(SettingsFiles files) {
   // Settings → Appearance: whether the conversation has a minimap, how
   // opaque its glass is and how much it stretches.
   ChatMinimap.follow(files.settings, (key) => files.settings[key]);
+  // The messages marked for review, shown on the minimap.
+  ChatMessageMarks.follow(
+    files.settings,
+    () => files.settings[ChatMessageMarks.settingKey],
+  );
   // Settings → Appearance: what an agent and a subagent show running.
   PixelLoaderRole.follow(files.settings, (key) => files.settings[key]);
   // Settings → Appearance: whether the windows are blurred underneath.
