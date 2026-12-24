@@ -103,7 +103,18 @@ class EditorPart extends StatelessWidget {
                 documents: workspace.documents,
                 active: pageShown ? null : active,
                 root: workspace.root,
-                onSelect: (doc) => unawaited(editors.select(doc)),
+                // A click on a tab brings its editor to the front, with the
+                // keyboard (upstream focuses the editor on tab click, so the
+                // editor's shortcuts such as Ctrl+/ work without clicking
+                // into the text first).
+                onSelect: (doc) => unawaited(
+                  editors.select(doc).then((_) {
+                    if (editors.host.context == null) return;
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (editors.host.context != null) editors.focus();
+                    });
+                  }),
+                ),
                 onClose: (doc) => unawaited(editors.close(doc)),
                 onAction: editors.tabAction,
                 onMove: workspace.moveDocument,
