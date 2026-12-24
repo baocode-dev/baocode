@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_quick_input.dart' show IdeKeycap;
+import '../../ide/host_paths.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
@@ -1214,27 +1215,33 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
               node.attributes.containsKey('id')),
     ),
     'code' => switch (options.code?.call(_unescape(node.textContent))) {
-      // A file's: in the link's color, its icon first in the chip.
-      final recognizer? => InlineCodeSpan(
-        style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
-        children: [
-          if (options.codeIcon?.call(_unescape(node.textContent))
-              case final icon?)
-            _linkIcon(
-              icon,
-              recognizer,
-              const EdgeInsets.only(left: 3, right: 3),
-            )
-          else
+      // A file's: as a tag naming it, its icon first.
+      final recognizer? => () {
+        final icon = options.codeIcon?.call(_unescape(node.textContent));
+        final link = FileLink.parseText(_unescape(node.textContent));
+        if (link != null && icon != null) {
+          return _fileTagSpan(link: link, icon: icon, recognizer: recognizer);
+        }
+        return InlineCodeSpan(
+          style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
+          children: [
+            if (icon != null)
+              _linkIcon(
+                icon,
+                recognizer,
+                const EdgeInsets.only(left: 3, right: 3),
+              )
+            else
+              inlineCodePad,
+            TextSpan(
+              text: _unescape(node.textContent),
+              recognizer: recognizer,
+              mouseCursor: SystemMouseCursors.click,
+            ),
             inlineCodePad,
-          TextSpan(
-            text: _unescape(node.textContent),
-            recognizer: recognizer,
-            mouseCursor: SystemMouseCursors.click,
-          ),
-          inlineCodePad,
-        ],
-      ),
+          ],
+        );
+      }(),
       null => InlineCodeSpan(
         style: MarkdownView.codeStyle,
         children: [
@@ -1245,15 +1252,23 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
       ),
     },
     'a' => switch ((options.link ?? _linkRecognizer)(node.attributes['href'])) {
-      final recognizer? => TextSpan(
-        style: TextStyle(color: AppColors.accent),
-        children: [
-          if (options.linkIcon?.call(node.attributes['href']) case final icon?)
-            _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
-          for (final span in inner(style.copyWith(color: AppColors.accent)))
-            _linked(span, recognizer),
-        ],
-      ),
+      final recognizer? => () {
+        final href = node.attributes['href'];
+        final icon = options.linkIcon?.call(href);
+        final link = FileLink.parseHref(href);
+        if (link != null && icon != null) {
+          return _fileTagSpan(link: link, icon: icon, recognizer: recognizer);
+        }
+        return TextSpan(
+          style: TextStyle(color: AppColors.accent),
+          children: [
+            if (icon != null)
+              _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
+            for (final span in inner(style.copyWith(color: AppColors.accent)))
+              _linked(span, recognizer),
+          ],
+        );
+      }(),
       null => TextSpan(
         style: TextStyle(color: AppColors.accent),
         children: inner(style.copyWith(color: AppColors.accent)),
@@ -1375,6 +1390,41 @@ WidgetSpan _linkIcon(
     );
   }
   return WidgetSpan(alignment: PlaceholderAlignment.middle, child: icon);
+}
+
+/// [link] as a tag: the file's name only (not its folders), with the lines
+/// it names after it (`app_theme.dart:129`), in the same chip as inline code.
+InlineSpan _fileTagSpan({
+  required FileLink link,
+  required Widget icon,
+  required GestureRecognizer recognizer,
+}) {
+  final range = link.range;
+  final lines = range == null
+      ? null
+      : range.start == range.end
+      ? ' L${range.start}'
+      : ' L${range.start}-${range.end}';
+  final color = AppColors.inlineCode;
+  return InlineCodeSpan(
+    style: MarkdownView.codeStyle.copyWith(color: color),
+    children: [
+      _linkIcon(icon, recognizer, const EdgeInsets.only(left: 4, right: 3)),
+      TextSpan(
+        text: hostBasename(link.path),
+        recognizer: recognizer,
+        mouseCursor: SystemMouseCursors.click,
+      ),
+      if (lines != null)
+        TextSpan(
+          text: lines,
+          style: TextStyle(color: color.withValues(alpha: color.a * 0.72)),
+          recognizer: recognizer,
+          mouseCursor: SystemMouseCursors.click,
+        ),
+      inlineCodePad,
+    ],
+  );
 }
 
 /// [span] with every piece of its text tappable: a tap lands on the
