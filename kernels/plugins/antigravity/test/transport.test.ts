@@ -2675,6 +2675,234 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(kernel.results).toHaveLength(1);
   });
 
+  test("priority: later waits during active reply with background command, ignores mid-stream pause, and steers once planner completes", async () => {
+    const sid = "agy-bg-later";
+    const logFile = join(root, "bg-later.log");
+    const mainLog = join(brainDir, sid, ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(dirname(mainLog), { recursive: true });
+    writeFileSync(
+      mainLog,
+      `${JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: "node --test" } }],
+      })}\n`,
+      "utf8",
+    );
+
+    const prompt1 = deferred<Record<string, unknown>>();
+    const prompt2 = deferred<Record<string, unknown>>();
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const text = (params.prompt as Array<{ text: string }>).at(-1)!.text;
+            if (text === "first") {
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "bash_bg_1",
+                name: "run_command",
+                kind: "execute",
+                status: "in_progress",
+                rawInput: { CommandLine: "node --test" },
+              });
+              appendFileSync(
+                mainLog,
+                `${JSON.stringify({
+                  step_index: 2,
+                  type: "GENERIC",
+                  status: "RUNNING",
+                  content: `background task with task id: ${sid}/task-1\nTask logs are available at: ${pathToFileURL(logFile).href}\n`,
+                })}\n`,
+                "utf8",
+              );
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Part 1 " },
+              });
+              return prompt1.promise;
+            }
+            if (text === "follow-up-1") {
+              prompt1.resolve({ stopReason: "end_turn" });
+              appendFileSync(
+                mainLog,
+                `${JSON.stringify({
+                  step_index: 4,
+                  type: "USER_INPUT",
+                  status: "DONE",
+                  content: "follow-up-1",
+                })}\n`,
+                "utf8",
+              );
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Answer 1" },
+              });
+              appendFileSync(
+                mainLog,
+                `${JSON.stringify({
+                  step_index: 5,
+                  type: "PLANNER_RESPONSE",
+                  status: "DONE",
+                  content: "Answer 1",
+                })}\n`,
+                "utf8",
+              );
+              return prompt2.promise;
+            }
+            if (text === "follow-up-2") {
+              prompt2.resolve({ stopReason: "end_turn" });
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Answer 2" },
+              });
+              agent.say(sid, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "bash_bg_1",
+                status: "completed",
+                content: [{ type: "content", content: { text: "bg done" } }],
+              });
+              return { stopReason: "end_turn" };
+            }
+          }
+          return defaultAgent("", { sessionId: sid })(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const turn = kernel.send("first", { uuid: "u1" });
+    await waitFor(() =>
+      stream.some(
+        (m) => m.type === "system" && m.subtype === "task_started" && m.task_type === "local_bash",
+      ),
+    );
+    // Wait for bgBlockIdleFlush to flush "Part 1 " mid-reply while PLANNER_RESPONSE is NOT DONE yet.
+    await waitFor(() =>
+      stream.some(
+        (m) =>
+          m.type === "assistant" &&
+          ((m.message as { content: Array<{ text?: string }> }).content[0]?.text === "Part 1 "),
+      ),
+    );
+
+    // Queue a priority: "later" message during the mid-stream pause: must NOT steer early.
+    transport.write({
+      type: "user",
+      uuid: "u-later-1",
+      priority: "later",
+      message: { role: "user", content: [{ type: "text", text: "follow-up-1" }] },
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(runtime.started[0].requests.filter((r) => r.method === "session/prompt")).toHaveLength(1);
+
+    // Finish the first reply in ACP + main transcript -> u-later-1 steers automatically.
+    runtime.started[0].say(sid, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Part 2" },
+    });
+    appendFileSync(
+      mainLog,
+      `${JSON.stringify({
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Part 1 Part 2",
+      })}\n`,
+      "utf8",
+    );
+
+    await waitFor(() =>
+      runtime.started[0].requests.filter((r) => r.method === "session/prompt").length === 2,
+    );
+    await waitFor(() =>
+      stream.some(
+        (m) =>
+          m.type === "assistant" &&
+          ((m.message as { content: Array<{ text?: string }> }).content[0]?.text === "Answer 1"),
+      ),
+    );
+
+    // Sending another priority: "later" message once parked after reply steers immediately.
+    transport.write({
+      type: "user",
+      uuid: "u-later-2",
+      priority: "later",
+      message: { role: "user", content: [{ type: "text", text: "follow-up-2" }] },
+    });
+
+    await turn;
+    expect(runtime.started[0].requests.filter((r) => r.method === "session/prompt")).toHaveLength(3);
+    expect(
+      stream.filter(
+        (m) => m.type === "command_lifecycle" && m.state === "started" && (m.command_uuid === "u-later-1" || m.command_uuid === "u-later-2"),
+      ),
+    ).toHaveLength(2);
+    expect(kernel.results).toHaveLength(1);
+  });
+
+  test("priority: later steers after bgBlockIdleFlush fallback when no main transcript exists", async () => {
+    const sid = "agy-nobrain-later";
+    const prompt1 = deferred<Record<string, unknown>>();
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const text = (params.prompt as Array<{ text: string }>).at(-1)!.text;
+            if (text === "first") {
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "bash_bg_nb",
+                name: "run_command",
+                kind: "execute",
+                status: "in_progress",
+                rawInput: { CommandLine: "node --test" },
+                content: [{ type: "content", content: { text: `background task with task id: ${sid}/task-1` } }],
+              });
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Done waiting on bg" },
+              });
+              return prompt1.promise;
+            }
+            prompt1.resolve({ stopReason: "end_turn" });
+            agent.say(sid, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "bash_bg_nb",
+              status: "completed",
+              content: [{ type: "content", content: { text: "bg done" } }],
+            });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("", { sessionId: sid })(agent, method, params);
+        }),
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const turn = kernel.send("first", { uuid: "u1" });
+    await waitFor(() =>
+      stream.some(
+        (m) => m.type === "system" && m.subtype === "task_started" && m.task_type === "local_bash",
+      ),
+    );
+    transport.write({
+      type: "user",
+      uuid: "u-later-nb",
+      priority: "later",
+      message: { role: "user", content: [{ type: "text", text: "second" }] },
+    });
+
+    await turn;
+    expect(runtime.started[0].requests.filter((r) => r.method === "session/prompt")).toHaveLength(2);
+    expect(kernel.results).toHaveLength(1);
+  });
+
   test("session_info_update names untitled session once, rename_session locks title, Auth error drops connection, session/set_model fallback", async () => {
     let starts = 0;
     const runtime = new FakeRuntime(() => {
