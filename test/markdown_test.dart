@@ -880,4 +880,70 @@ void main() {
       );
     });
   });
+
+  group('reference link performance & isolation', () {
+    test('handles oversized bracketed labels without stalling and preserves '
+        'long inline links', () {
+      final bigTwoByte = 'A中' * 318692; // 637,384 UTF-16 code units (~1.27 MB)
+      final largeLabel = 'A中' * 32000;
+      final sw = Stopwatch()..start();
+
+      // Oversized shortcut, full reference, and image labels stay plain text.
+      for (final input in [
+        '[$bigTwoByte]',
+        '[click][$largeLabel]',
+        '![$largeLabel]',
+      ]) {
+        final html = md.renderToHtml(
+          MarkdownView.document(tags: true).parse(input),
+        );
+        expect(html, isNot(contains('<a ')));
+        expect(html, isNot(contains('<img ')));
+      }
+
+      // Normal long inline links are not restricted by the 999-char label cap.
+      final longLabel = 'A中' * 2000;
+      final inlineHtml = md.renderToHtml(
+        MarkdownView.document(tags: true).parse(
+          '[$longLabel](https://example.com)',
+        ),
+      );
+      expect(
+        inlineHtml,
+        contains('<a href="https://example.com">$longLabel</a>'),
+      );
+
+      // Dense 999-char uppercase bracketed spans and unclosed spaced parens
+      // stay linear without quadratic normalizeLinkLabel or regex backtracking.
+      final dense999 = '[${'A' * 999}] ' * 200;
+      MarkdownView.document(tags: true).parse(dense999);
+      MarkdownView.document(tags: true).parse('[a](${'word ' * 10000}end');
+
+      sw.stop();
+      expect(sw.elapsedMilliseconds, lessThan(10000));
+    });
+
+    test('keeps valid reference links and footnotes working without leaking '
+        'definitions across parses', () {
+      final withRefs = md.renderToHtml(
+        MarkdownView.document(tags: true).parse(
+          '[FOO] and [bar][FOO] and ![alt][IMG] and note[^1].\n\n'
+          '[foo]: https://example.com\n'
+          '[img]: https://example.com/a.png\n'
+          '[^1]: footnote body\n',
+        ),
+      );
+      expect(withRefs, contains('<a href="https://example.com">FOO</a>'));
+      expect(withRefs, contains('<a href="https://example.com">bar</a>'));
+      expect(withRefs, contains('<img src="https://example.com/a.png" alt="alt" />'));
+      expect(withRefs, contains('footnote body'));
+
+      // Parsing a message with a link definition must not pollute later parses.
+      expect(MarkdownView.copyText('[leak]\n\n[leak]: https://leak.test'), 'leak');
+      final laterHtml = md.renderToHtml(
+        MarkdownView.document(tags: true).parse('[leak]'),
+      );
+      expect(laterHtml, '<p>[leak]</p>');
+    });
+  });
 }

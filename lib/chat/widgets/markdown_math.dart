@@ -57,6 +57,15 @@ class InlineMathSyntax extends md.InlineSyntax {
       );
 
   @override
+  bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
+    final pos = startMatchPos ?? parser.pos;
+    if (pos >= parser.source.length) return false;
+    final code = parser.source.codeUnitAt(pos);
+    if (code != 0x24 /* $ */ && code != 0x5C /* \ */) return false;
+    return super.tryMatch(parser, startMatchPos);
+  }
+
+  @override
   bool onMatch(md.InlineParser parser, Match match) {
     final display = match[1] != null;
     parser.addNode(
