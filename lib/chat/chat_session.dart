@@ -10,6 +10,10 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/prompt_suggestions.dart';
 import '../kernel/transcript.dart';
+import '../orchestrator/orchestrator_events.dart';
+import '../orchestrator/orchestrator_mode.dart';
+import '../orchestrator/orchestrator_runtime.dart';
+import '../orchestrator/orchestrator_store.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
 import '../swarm/swarm_model.dart';
@@ -146,9 +150,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     ContextUsage? usage,
     this.quietAfterText = const Duration(seconds: 5),
     ChangeReviewOpener? openReview,
+    OrchestratorStore? orchestratorStore,
+    OrchestratorHostDelegate? orchestratorHost,
+    OrchestratorRuntime? orchestratorRuntime,
   }) : kernels = kernels ?? KernelRegistry.all,
        _openReview =
-           openReview ?? (reviewSupported ? ChangeReview.open : null) {
+           openReview ?? (reviewSupported ? ChangeReview.open : null),
+       _orchestratorStore = orchestratorStore ?? OrchestratorStore.instance,
+       _customOrchestratorHost = orchestratorHost,
+       _orchestrator = orchestratorRuntime,
+       _ownsOrchestrator = orchestratorRuntime == null {
     _transcript = Transcript(
       historyCount: historyCount,
       history: historyCount > 0 ? MockConversation.itemAt : null,
@@ -161,8 +172,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     draft.addListener(_draftChanged);
     AutoKeepChangesSetting.changes?.addListener(_autoKeepChanged);
+    _orchestratorStore.addListener(_orchestratorStoreChanged);
+    _orchestrator?.addListener(_orchestratorChanged);
     _connect(kernel ?? this.kernels.first);
   }
+
+  final OrchestratorStore _orchestratorStore;
+  final OrchestratorHostDelegate? _customOrchestratorHost;
+  OrchestratorRuntime? _orchestrator;
+  final bool _ownsOrchestrator;
+  String? _boundOrchestratorSessionId;
+  final List<({DateTime timestamp, UserMessageItem item})>
+  _orchestratorDirectMessages = [];
+  int? _designStartTranscriptLength;
 
   /// Whether its messages sent while the agent works show where they
   /// were sent ([KernelWorkspace.queuedInPlace]).
@@ -217,6 +239,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool _replayNotifyDeferred = false;
 
   void _apply(KernelEvent event) {
+    _syncOrchestratorBinding();
     if (event case SessionRenamed(:final title, :final automatic)) {
       if (!automatic || _renamed == null || _renamed!.automatic) {
         _renamed = (title: title, automatic: automatic);
@@ -229,6 +252,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         _keptSeq = _transcript.lastSeq;
         _keptPaths.clear();
       }
+      if (isDesigningOrchestrator) _orchestratorFeedCache = null;
       _cache.clear();
       _timeQuiet();
       _reviewEvent(event);
@@ -497,9 +521,197 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   KernelChoice? get modes => switch (_kernel) {
-    final SelectsMode kernel => _choice(kernel.mode),
+    final SelectsMode kernel => _modeChoice(kernel.mode),
     _ => null,
   };
+
+  KernelChoice? _modeChoice(KernelChoiceSource source) {
+    final options = source.options;
+    if (options.isEmpty) return null;
+    return KernelChoice(
+      options: options,
+      selected: options.firstWhere(
+        (option) => option.id == source.selected,
+        orElse: () => options.first,
+      ),
+      onSelected: (option) {
+        if (_orchestrator != null && _orchestrator!.isActive) {
+          _orchestrator!.clearMode();
+        }
+        source.select(option.id);
+      },
+    );
+  }
+
+  // --- Reusable Cross-Agent Orchestrator Mode --------------------------------
+
+  /// Store backing the saved reusable orchestrator modes in this session's
+  /// mode dropdown.
+  OrchestratorStore get orchestratorStore => _orchestratorStore;
+
+  /// All saved reusable orchestrator modes available in the mode picker.
+  List<OrchestratorMode> get orchestratorModes => _orchestratorStore.modes;
+
+  /// Lazily initialized per-session [OrchestratorRuntime].
+  OrchestratorRuntime get orchestrator {
+    final existing = _orchestrator;
+    if (existing != null) return existing;
+    final runtime = OrchestratorRuntime(
+      store: _orchestratorStore,
+      host: _customOrchestratorHost,
+      sessionId: sessionId,
+      cwd: kernelContext.cwd,
+    );
+    _boundOrchestratorSessionId = sessionId;
+    runtime.addListener(_orchestratorChanged);
+    return _orchestrator = runtime;
+  }
+
+  /// The session's [OrchestratorRuntime] if it has been created, or null.
+  OrchestratorRuntime? get orchestratorOrNull => _orchestrator;
+
+  /// The currently selected saved [OrchestratorMode], or null when using a
+  /// built-in kernel mode (`Agent`, `Ask`, `Plan`).
+  OrchestratorMode? get activeOrchestratorMode => _orchestrator?.activeMode;
+
+  /// Whether conversational mode design (with live blueprint card) is active.
+  bool get isDesigningOrchestrator => _orchestrator?.isDesigning ?? false;
+
+  /// Whether an orchestration swarm is actively running or has active members
+  /// in this conversation (shows the top Team Bar and `@member` quick strip).
+  bool get isOrchestratorSwarmActive =>
+      !isDesigningOrchestrator &&
+      _orchestrator != null &&
+      (_orchestrator!.isRunning || _orchestrator!.members.isNotEmpty);
+
+  /// Direct user messages routed to a specific orchestrator member without
+  /// blocking on the coordinator.
+  List<({DateTime timestamp, UserMessageItem item})>
+  get orchestratorDirectMessages =>
+      List.unmodifiable(_orchestratorDirectMessages);
+
+  /// Selects a saved [OrchestratorMode] (keeping the underlying kernel in
+  /// executable `Agent` mode), or clears it when [mode] is null.
+  void selectOrchestratorMode(OrchestratorMode? mode) {
+    if (mode == null) {
+      _orchestrator?.clearMode();
+      return;
+    }
+    _ensureAgentKernelMode();
+    orchestrator.selectMode(mode);
+  }
+
+  /// Starts conversational orchestrator mode design inside this chat stream
+  /// (either creating a new mode or loading [existingModeId] into the live
+  /// interactive blueprint card).
+  void startOrchestratorDesign({String? existingModeId, String? initialPrompt}) {
+    _ensureAgentKernelMode();
+    _designStartTranscriptLength = _transcript.length;
+    orchestrator.startDesign(
+      existingModeId: existingModeId,
+      initialPrompt: initialPrompt,
+    );
+  }
+
+  /// Exits conversational mode design without saving.
+  void cancelOrchestratorDesign() => _orchestrator?.cancelDesign();
+
+  /// Saves the active conversational design draft into [orchestratorStore] and
+  /// selects it as the active mode.
+  Future<OrchestratorMode?> saveOrchestratorDraft() => orchestrator.saveDraft();
+
+  /// Exits design mode and activates the saved orchestrator mode immediately.
+  void startWithSavedOrchestratorMode() {
+    _ensureAgentKernelMode();
+    orchestrator.startWithSavedMode();
+  }
+
+  /// Routes a direct user message straight to an active team member without
+  /// blocking on the coordinator.
+  Future<void> sendDirectToOrchestratorMember(
+    String memberIdOrName,
+    String text,
+  ) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final runtime = orchestrator;
+    final resolvedName =
+        runtime.memberByIdOrName(memberIdOrName)?.name ?? memberIdOrName.trim();
+    final now = DateTime.now();
+    _orchestratorDirectMessages.add((
+      timestamp: now,
+      item: UserMessageItem(text: '@$resolvedName $trimmed', sentAt: now),
+    ));
+    _orchestratorFeedCache = null;
+    _cache.clear();
+    if (!_disposed) notifyListeners();
+    await runtime.sendDirectToMember(memberIdOrName, trimmed);
+  }
+
+  /// Records a human decision on [decisionId] and resumes waiting team members.
+  Future<void> resolveOrchestratorDecision(
+    String decisionId, {
+    String? optionId,
+    required String answer,
+  }) async {
+    await orchestrator.resolveDecision(
+      decisionId,
+      optionId: optionId,
+      answer: answer,
+    );
+  }
+
+  void _ensureAgentKernelMode() {
+    if (_kernel case final SelectsMode kernel) {
+      final agent = kernel.mode.options
+          .where((option) => option.id == 'agent')
+          .firstOrNull;
+      if (agent != null && kernel.mode.selected != agent.id) {
+        kernel.mode.select(agent.id);
+      }
+    }
+  }
+
+  void _syncOrchestratorBinding() {
+    final runtime = _orchestrator;
+    final currentId = sessionId;
+    if (runtime == null ||
+        currentId == null ||
+        currentId == _boundOrchestratorSessionId) {
+      return;
+    }
+    _boundOrchestratorSessionId = currentId;
+    runtime.bindSession(sessionId: currentId, cwd: kernelContext.cwd);
+  }
+
+  void _orchestratorChanged() {
+    if (_disposed) return;
+    if (isDesigningOrchestrator) {
+      _designStartTranscriptLength ??= _transcript.length;
+    } else {
+      _designStartTranscriptLength = null;
+    }
+    _orchestratorFeedCache = null;
+    _cache.clear();
+    notifyListeners();
+  }
+
+  void _orchestratorStoreChanged() {
+    if (_disposed) return;
+    final active = _orchestrator?.activeMode;
+    if (active != null) {
+      final latest = _orchestratorStore.byId(active.id);
+      if (latest == null) {
+        _orchestrator!.clearMode();
+        return;
+      }
+      if (latest != active) {
+        _orchestrator!.selectMode(latest);
+        return;
+      }
+    }
+    notifyListeners();
+  }
 
   KernelChoice? get permissions => switch (_kernel) {
     final SelectsPermission kernel => _choice(kernel.permission),
@@ -857,15 +1069,108 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// e.g. about a background subagent's report.
   bool get lastTurnUnprompted => _transcript.lastTurnUnprompted;
 
-  /// The history, and a status row at its end while a turn runs: the agent
-  /// is live. Hidden (but there, to come and go smoothly) where something
-  /// else says so, or it would only flash.
+  /// Projected in-chat orchestrator cards (design blueprint / war-room
+  /// timeline + live member activity stack + direct user messages), cached
+  /// until the transcript or runtime notifies.
+  List<ChatItem> get _orchestratorFeedItems {
+    final runtime = _orchestrator;
+    if (runtime == null) return const [];
+    final cached = _orchestratorFeedCache;
+    if (cached != null) return cached;
+
+    final items = <ChatItem>[];
+    if (runtime.isDesigning) {
+      final transcriptAdvanced =
+          _designStartTranscriptLength != null &&
+          _transcript.length > _designStartTranscriptLength!;
+      final designEntries = [
+        for (final entry in runtime.timeline)
+          if (entry is OrchestratorDesignGreetingItem ||
+              entry is OrchestratorDesignUserItem ||
+              entry is OrchestratorBlueprintItem)
+            entry,
+      ];
+      var lastBlueprint = -1;
+      for (var i = designEntries.length - 1; i >= 0; i--) {
+        if (designEntries[i] is OrchestratorBlueprintItem) {
+          lastBlueprint = i;
+          break;
+        }
+      }
+      for (var i = 0; i < designEntries.length; i++) {
+        final entry = designEntries[i];
+        if (transcriptAdvanced && entry is OrchestratorDesignGreetingItem) {
+          continue;
+        }
+        if (entry is OrchestratorBlueprintItem && i != lastBlueprint) {
+          final commentary = entry.commentary?.trim();
+          if (commentary != null && commentary.isNotEmpty) {
+            items.add(AssistantTextItem(commentary, at: entry.timestamp));
+          }
+          continue;
+        }
+        items.add(OrchestratorTimelineChatItem(entry));
+      }
+    } else {
+      final events = <({DateTime timestamp, int order, ChatItem item})>[];
+      var order = 0;
+      for (final entry in runtime.timeline) {
+        if (entry is OrchestratorDesignGreetingItem ||
+            entry is OrchestratorDesignUserItem ||
+            entry is OrchestratorBlueprintItem) {
+          continue;
+        }
+        events.add((
+          timestamp: entry.timestamp,
+          order: order++,
+          item: OrchestratorTimelineChatItem(entry),
+        ));
+      }
+      for (final direct in _orchestratorDirectMessages) {
+        events.add((
+          timestamp: direct.timestamp,
+          order: order++,
+          item: direct.item,
+        ));
+      }
+      events.sort((a, b) {
+        final cmp = a.timestamp.compareTo(b.timestamp);
+        return cmp != 0 ? cmp : a.order.compareTo(b.order);
+      });
+      for (final event in events) {
+        items.add(event.item);
+      }
+      if (runtime.members.isNotEmpty &&
+          runtime.phase != OrchestratorPhase.completed) {
+        final visibleMembers = [
+          for (final member in runtime.members)
+            if (member.status != OrchestratorMemberStatus.killed) member,
+        ];
+        if (visibleMembers.isNotEmpty) {
+          items.add(OrchestratorMemberActivityStackChatItem(visibleMembers));
+        }
+      }
+    }
+    return _orchestratorFeedCache = List.unmodifiable(items);
+  }
+
+  List<ChatItem>? _orchestratorFeedCache;
+
+  /// The history, projected orchestrator items (if any), and a status row at
+  /// the end while a turn runs: the agent is live. Hidden (but there, to come
+  /// and go smoothly) where something else says so, or it would only flash.
   @override
-  int get itemCount => _transcript.length + (isStreaming ? 1 : 0);
+  int get itemCount =>
+      _transcript.length +
+      _orchestratorFeedItems.length +
+      (isStreaming ? 1 : 0);
 
   @override
   ChatItem itemAt(int index) {
     if (index < _transcript.length) return _transcript.itemAt(index);
+    final orchItems = _orchestratorFeedItems;
+    final orchIndex = index - _transcript.length;
+    if (orchIndex < orchItems.length) return orchItems[orchIndex];
     // Waiting on its model unless its kernel says otherwise.
     final output = _transcript.output;
     return switch (_transcript.activity?.kind) {
@@ -1340,7 +1645,47 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     UserPlace? from,
     List<String> notes = const [],
   }) {
-    if (message.isEmpty || !canSend) return null;
+    if (message.isEmpty) return null;
+    final trimmed = message.text.trim();
+    if (isDesigningOrchestrator && !trimmed.startsWith('/')) {
+      if (orchestrator.host is! NoopOrchestratorHostDelegate && canSend) {
+        return _sendToKernel(
+          message,
+          now: now,
+          editor: editor,
+          from: from,
+          notes: [...notes, ?orchestrator.activeModeSystemNote()],
+        );
+      }
+      orchestrator.refineDraftFromPrompt(trimmed);
+      return newTurnId();
+    }
+    if (isOrchestratorSwarmActive && !trimmed.startsWith('/')) {
+      final mention = _orchestrator!.parseUserMention(trimmed);
+      if (mention != null && mention.target != '指挥官') {
+        unawaited(
+          sendDirectToOrchestratorMember(mention.target, mention.body),
+        );
+        return newTurnId();
+      }
+    }
+    if (!canSend) return null;
+    return _sendToKernel(
+      message,
+      now: now,
+      editor: editor,
+      from: from,
+      notes: [...notes, ?_orchestrator?.activeModeSystemNote()],
+    );
+  }
+
+  String? _sendToKernel(
+    ComposerMessage message, {
+    bool now = false,
+    OpenEditor? Function()? editor,
+    UserPlace? from,
+    List<String> notes = const [],
+  }) {
     int? targetIndex;
     final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
     if (!isAgentMessage && _editBeforeIds != null) {
@@ -1487,7 +1832,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     bool revertFiles = false,
   }) {
     if (_kernel case final RewindsConversation kernel
-        when !message.isEmpty && itemAt(index) is UserMessageItem) {
+        when index < _transcript.length &&
+            !message.isEmpty &&
+            itemAt(index) is UserMessageItem) {
       stop();
       var turns = 0;
       String? lastSeen;
@@ -1590,6 +1937,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _disposed = true;
     draft.removeListener(_draftChanged);
     AutoKeepChangesSetting.changes?.removeListener(_autoKeepChanged);
+    _orchestratorStore.removeListener(_orchestratorStoreChanged);
+    final runtime = _orchestrator;
+    if (runtime != null) {
+      runtime.removeListener(_orchestratorChanged);
+      if (_ownsOrchestrator) runtime.dispose();
+    }
     _quietTimer?.cancel();
     _review
       ?..removeListener(_reviewChanged)

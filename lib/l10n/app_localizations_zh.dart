@@ -15049,4 +15049,55 @@ class AppLocalizationsZh extends AppLocalizations {
   String stashListHint(String modifier) {
     return '$modifier 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用';
   }
+
+  @override
+  String get orchestratorSavedModesHeading => '已保存的编排模式';
+
+  @override
+  String orchestratorSavedModesCount(int count) {
+    return '$count 个';
+  }
+
+  @override
+  String get orchestratorEditModeAction => '对话改';
+
+  @override
+  String get orchestratorEditModeTooltip => '在对话中调整此编排模式';
+
+  @override
+  String get orchestratorCreateModeAction => '+ 新建编排模式…';
+
+  @override
+  String get orchestratorCreateModeHint => 'AI 对话生成';
+
+  @override
+  String get orchestratorDesigningMode => '设计编排模式';
+
+  @override
+  String get orchestratorDesignPlaceholderEmpty => '描述你想怎么分工，或直接点上方快捷意图…';
+
+  @override
+  String get orchestratorDesignPlaceholderRefine =>
+      '用大白话继续改（如「加个测试角色」、「把审查换成 Opus」）…';
+
+  @override
+  String get orchestratorWarRoomPlaceholder => '直接发消息给指挥官，或使用 @角色 向团队成员插话…';
+
+  @override
+  String get orchestratorTeamMembersLabel => '当前群成员：';
+
+  @override
+  String get orchestratorTeamBarHint => '点成员即可 @ 发言';
+
+  @override
+  String get orchestratorChimeInLabel => '插话给：';
+
+  @override
+  String get orchestratorCoordinatorName => '指挥官';
+
+  @override
+  String get orchestratorFallbackActive => '已替补接力';
+
+  @override
+  String get orchestratorExitDesignAction => '退出设计';
 }

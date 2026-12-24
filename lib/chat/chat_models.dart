@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import '../orchestrator/orchestrator_events.dart';
 import 'reply_suggestions.dart';
 
 /// UI-only view models for the conversation history.
@@ -601,6 +602,81 @@ class NoticeItem extends ChatItem {
   /// What a compaction divider tells, to be said in the app's language.
   final CompactionNote? compaction;
 }
+
+/// Structured in-chat card for BaoCode's Orchestrator Mode (conversational
+/// blueprint designer + war-room collaboration stream).
+///
+/// Extends [NoticeItem] so unrelated exhaustive switches on [ChatItem]
+/// (minimap, remote codec, plugin transport) retain a readable plain-text
+/// summary without modification.
+sealed class OrchestratorChatItem extends NoticeItem {
+  const OrchestratorChatItem({required String summary})
+    : super(NoticeKind.info, summary);
+}
+
+/// Wraps any [OrchestratorTimelineItem] emitted by `OrchestratorRuntime`.
+class OrchestratorTimelineChatItem extends OrchestratorChatItem {
+  OrchestratorTimelineChatItem(this.entry)
+    : super(summary: orchestratorTimelineSummary(entry));
+
+  final OrchestratorTimelineItem entry;
+}
+
+/// Single collapsible live activity row for an active orchestration member.
+class OrchestratorMemberActivityChatItem extends OrchestratorChatItem {
+  OrchestratorMemberActivityChatItem(this.member)
+    : super(summary: _memberSummary(member));
+
+  final OrchestratorMemberState member;
+
+  static String _memberSummary(OrchestratorMemberState m) => [
+    m.name,
+    if (m.model.isEmpty) m.agentLabel else '${m.agentLabel} · ${m.model}',
+    if (m.currentActivity.isNotEmpty) m.currentActivity,
+  ].join(' · ');
+}
+
+/// Compact vertical stack of live activity rows for active orchestration
+/// members.
+class OrchestratorMemberActivityStackChatItem extends OrchestratorChatItem {
+  OrchestratorMemberActivityStackChatItem(this.members)
+    : super(
+        summary: members
+            .map(OrchestratorMemberActivityChatItem._memberSummary)
+            .join('\n'),
+      );
+
+  final List<OrchestratorMemberState> members;
+}
+
+/// Plain-text summary of [entry] for copy-text, minimap, and fallback codecs.
+String orchestratorTimelineSummary(OrchestratorTimelineItem entry) =>
+    switch (entry) {
+      OrchestratorDesignGreetingItem(:final message) => message,
+      OrchestratorDesignUserItem(:final text) => text,
+      OrchestratorBlueprintItem(:final draft, :final commentary) => [
+        if (commentary != null && commentary.isNotEmpty) commentary,
+        '${draft.mode.name}: ${draft.mode.description}',
+      ].join('\n'),
+      OrchestratorContractItem(:final contract) => [
+        contract.title,
+        for (final row in contract.entries)
+          '${row.roleName} (${row.agentLabel} · ${row.model}): ${row.scopeSummary}',
+      ].join('\n'),
+      OrchestratorPeerMessageItem(:final post) =>
+        '${post.from} → ${post.to}: ${post.body}',
+      OrchestratorAutoHealItem(:final event) =>
+        '自动替补已接力 · ${event.memberName}: ${event.fromModel} → ${event.toAgent}/${event.toModel}',
+      OrchestratorDecisionItem(:final request) => [
+        request.title,
+        request.question,
+        if (request.isResolved) '已拍板：${request.resolvedAnswer}',
+      ].join('\n'),
+      OrchestratorDeliveryItem(:final summary) => [
+        summary.headline,
+        for (final h in summary.highlights) '• $h',
+      ].join('\n'),
+    };
 
 /// Shown between turns when the conversation hands off context from one
 /// kernel runtime to another (e.g. Claude Code ↔ Antigravity ACP), or switches

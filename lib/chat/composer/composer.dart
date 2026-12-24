@@ -15,6 +15,9 @@ import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
+import '../../orchestrator/orchestrator_mode.dart';
+import '../../orchestrator/ui/orchestrator_card_primitives.dart'
+    show OrchestratorPalette;
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
@@ -464,6 +467,29 @@ class ChatComposerState extends State<ChatComposer>
 
   void focus() => _focusNode.requestFocus();
 
+  /// Inserts `@<name> ` at the start of the composer (without duplicating if
+  /// already present) and focuses the editor.
+  void insertMention(String name) {
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+    final prefix = '@$clean ';
+    final current = _controller.text;
+    if (current.startsWith(prefix)) {
+      _controller.selection = TextSelection.collapsed(offset: current.length);
+    } else {
+      _controller
+        ..breakUndo()
+        ..replace(
+          0,
+          0,
+          prefix,
+          selection: TextSelection.collapsed(offset: prefix.length),
+        )
+        ..breakUndo();
+    }
+    _focusNode.requestFocus();
+  }
+
   // --- Images --------------------------------------------------------------
 
   /// At most this many per message: the API takes 100 a request on its
@@ -702,6 +728,9 @@ class ChatComposerState extends State<ChatComposer>
 
   /// The color theme's colors [_editor] was built with.
   WorkbenchColors? _editorColors;
+
+  /// The placeholder [_editor] was built with.
+  String? _editorPlaceholder;
 
   @override
   void didChangeDependencies() {
@@ -1675,12 +1704,30 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
+  /// Whether the composer currently addresses a specific active orchestrator
+  /// member (`@member message`), which routes directly without waiting for the
+  /// coordinator's running turn.
+  bool get _isDirectOrchestratorMention {
+    final session = widget.session;
+    if (!session.isOrchestratorSwarmActive) return false;
+    final runtime = session.orchestratorOrNull;
+    if (runtime == null) return false;
+    final mention = runtime.parseUserMention(
+      composerPlainText(_controller.text),
+    );
+    return mention != null && mention.target != '指挥官';
+  }
+
   /// The dock's composer shows a stop button while a turn runs; an editing
-  /// composer can always submit (resending stops the running turn).
+  /// composer can always submit (resending stops the running turn). Direct
+  /// `@member` war-room messages and local orchestrator design messages also
+  /// bypass coordinator blocking.
   bool get _showsStop =>
       widget.onSubmit == null &&
       widget.session.isStreaming &&
-      !(widget.session.canQueue && _canSend);
+      !widget.session.isDesigningOrchestrator &&
+      !(widget.session.canQueue && _canSend) &&
+      !(_canSend && _isDirectOrchestratorMention);
 
   /// Emptied: what was in it sent from elsewhere (a suggested reply put
   /// in at a click, sent at a second).
@@ -1740,8 +1787,10 @@ class ChatComposerState extends State<ChatComposer>
         ? widget.session.replySuggestions.firstOrNull
         : null;
     final colors = themeColors;
-    if (!identical(colors, _editorColors)) {
+    final placeholder = _resolvePlaceholder(context);
+    if (!identical(colors, _editorColors) || placeholder != _editorPlaceholder) {
       _editorColors = colors;
+      _editorPlaceholder = placeholder;
       _editor = null;
     }
     // Before what is built is told by it (see [_buildInputs]).
@@ -1850,6 +1899,11 @@ class ChatComposerState extends State<ChatComposer>
         model,
       ]) ...[choice?.options, choice?.selected],
       session.fallbackModel,
+      session.activeOrchestratorMode,
+      session.isDesigningOrchestrator,
+      session.isOrchestratorSwarmActive,
+      session.orchestratorOrNull?.draft != null,
+      Object.hashAll(session.orchestratorModes),
       // What the model's label says of its settings (see
       // SessionModelPicker): their lists are made anew each time.
       if (model != null)
@@ -2158,6 +2212,21 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
+  String _resolvePlaceholder(BuildContext context) {
+    final l10n = context.l10n;
+    if (widget.onSubmit == null) {
+      if (widget.session.isDesigningOrchestrator) {
+        return widget.session.orchestratorOrNull?.draft == null
+            ? l10n.orchestratorDesignPlaceholderEmpty
+            : l10n.orchestratorDesignPlaceholderRefine;
+      }
+      if (widget.session.isOrchestratorSwarmActive) {
+        return l10n.orchestratorWarRoomPlaceholder;
+      }
+    }
+    return l10n.composerPlaceholder;
+  }
+
   Widget _buildMarkdownEditor(BuildContext context) {
     final colors = themeColors;
     final base = DefaultTextStyle.of(context).style.merge(_textStyle);
@@ -2173,7 +2242,7 @@ class ChatComposerState extends State<ChatComposer>
         scrollController: _scrollController,
         shrinkWrap: true,
         embeds: const ComposerChips(),
-        placeholder: context.l10n.composerPlaceholder,
+        placeholder: _resolvePlaceholder(context),
         onKey: _handleKey,
         onPaste: _paste,
         onCopy: _encodeCopy,
@@ -2250,16 +2319,7 @@ class ChatComposerState extends State<ChatComposer>
                           const SizedBox(width: 2),
                         ],
                         if (mode != null) ...[
-                          ComposerPicker(
-                            key: _modePickerKey,
-                            options: mode.options,
-                            selected: mode.selected,
-                            emphasized: true,
-                            tooltip: _hovers.mode,
-                            tapRegionGroupId: widget.tapRegionGroupId,
-                            focusNode: _focusNode,
-                            onSelected: mode.onSelected,
-                          ),
+                          _buildModePicker(session, mode, l10n),
                           const SizedBox(width: 2),
                         ],
                         if (permission != null) ...[
@@ -2344,6 +2404,158 @@ class ChatComposerState extends State<ChatComposer>
       ),
     );
   }
+
+  Widget _buildModePicker(
+    ChatSession session,
+    KernelChoice mode,
+    AppLocalizations l10n,
+  ) {
+    final dock = widget.onSubmit == null;
+    if (!dock) {
+      return ComposerPicker(
+        key: _modePickerKey,
+        options: mode.options,
+        selected: mode.selected,
+        emphasized: true,
+        tooltip: _hovers.mode,
+        tapRegionGroupId: widget.tapRegionGroupId,
+        focusNode: _focusNode,
+        onSelected: mode.onSelected,
+      );
+    }
+    final palette = OrchestratorPalette.of(context);
+    final savedModes = session.orchestratorModes;
+    final activeOrch = session.activeOrchestratorMode;
+    final designing = session.isDesigningOrchestrator;
+    final showOrchPill = designing || activeOrch != null;
+
+    final KernelOption selectedOption;
+    if (designing) {
+      selectedOption = KernelOption(
+        '__orchestrator_design__',
+        l10n.orchestratorDesigningMode,
+        Icons.hub_outlined,
+        '',
+        iconBuilder: (size, color) =>
+            _OrchestratorEmblem(size: size, color: color),
+      );
+    } else if (activeOrch != null) {
+      selectedOption = KernelOption(
+        '__orchestrator__:${activeOrch.id}',
+        activeOrch.name,
+        Icons.hub_outlined,
+        activeOrch.description,
+        iconBuilder: (size, color) =>
+            _OrchestratorEmblem(size: size, color: color),
+      );
+    } else {
+      selectedOption = mode.selected;
+    }
+
+    return ComposerPicker(
+      key: _modePickerKey,
+      options: mode.options,
+      selected: selectedOption,
+      emphasized: true,
+      pillAccent: showOrchPill ? palette.violet : null,
+      menuWidth: 312,
+      tooltip: _hovers.mode,
+      tapRegionGroupId: widget.tapRegionGroupId,
+      focusNode: _focusNode,
+      onSelected: mode.onSelected,
+      extraSections: [
+        if (savedModes.isNotEmpty)
+          ComposerPickerSection(
+            title: l10n.orchestratorSavedModesHeading,
+            trailing: l10n.orchestratorSavedModesCount(savedModes.length),
+            items: [
+              for (final OrchestratorMode saved in savedModes)
+                ComposerPickerSectionItem(
+                  option: KernelOption(
+                    'orchestrator:${saved.id}',
+                    saved.name,
+                    Icons.hub_outlined,
+                    saved.description,
+                    iconBuilder: (size, _) =>
+                        _OrchestratorEmblem(size: size, color: palette.violet),
+                  ),
+                  selected: !designing && activeOrch?.id == saved.id,
+                  onSelected: () => session.selectOrchestratorMode(saved),
+                  action: (
+                    label: l10n.orchestratorEditModeAction,
+                    tooltip: l10n.orchestratorEditModeTooltip,
+                    onTap: () =>
+                        session.startOrchestratorDesign(existingModeId: saved.id),
+                  ),
+                ),
+            ],
+          ),
+      ],
+      showFooterDivider: true,
+      actionFooters: [
+        ComposerPickerActionFooter(
+          label: l10n.orchestratorCreateModeAction,
+          icon: Icons.add_rounded,
+          hint: l10n.orchestratorCreateModeHint,
+          accent: true,
+          accentColor: palette.violet,
+          onTap: () => session.startOrchestratorDesign(),
+        ),
+      ],
+    );
+  }
+}
+
+/// Crisp geometric 4-diamond emblem (`❖`) used for Orchestrator Modes in the
+/// mode pill and dropdown so it renders identically across platforms.
+class _OrchestratorEmblem extends StatelessWidget {
+  const _OrchestratorEmblem({required this.size, required this.color});
+
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+    size: Size.square(size),
+    painter: _OrchestratorEmblemPainter(color),
+  );
+}
+
+class _OrchestratorEmblemPainter extends CustomPainter {
+  const _OrchestratorEmblemPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    final cx = size.width / 2;
+    final cy = size.height / 2;
+    final d = size.width * 0.27;
+    final r = size.width * 0.2;
+
+    void diamond(double x, double y) {
+      final path = Path()
+        ..moveTo(x, y - r)
+        ..lineTo(x + r, y)
+        ..lineTo(x, y + r)
+        ..lineTo(x - r, y)
+        ..close();
+      canvas.drawPath(path, paint);
+    }
+
+    diamond(cx, cy - d);
+    diamond(cx + d, cy);
+    diamond(cx, cy + d);
+    diamond(cx - d, cy);
+  }
+
+  @override
+  bool shouldRepaint(_OrchestratorEmblemPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 /// Polish, Enhance prompt as it says (see [ChatComposerState._polish]): a

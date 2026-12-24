@@ -9979,5 +9979,28 @@
         "type": "String"
       }
     }
-  }
+  },
+  "orchestratorSavedModesHeading": "Saved orchestrator modes",
+  "orchestratorSavedModesCount": "{count}",
+  "@orchestratorSavedModesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "orchestratorEditModeAction": "Edit",
+  "orchestratorEditModeTooltip": "Adjust this orchestrator mode in chat",
+  "orchestratorCreateModeAction": "+ New orchestrator mode…",
+  "orchestratorCreateModeHint": "AI chat",
+  "orchestratorDesigningMode": "Design Mode",
+  "orchestratorDesignPlaceholderEmpty": "Describe how you want the team split, or pick a quick intent above…",
+  "orchestratorDesignPlaceholderRefine": "Refine in plain language (e.g. add a test role, switch reviewer to Opus)…",
+  "orchestratorWarRoomPlaceholder": "Message the coordinator, or use @member to speak directly to a teammate…",
+  "orchestratorTeamMembersLabel": "Team:",
+  "orchestratorTeamBarHint": "Click a member to @mention",
+  "orchestratorChimeInLabel": "Direct to:",
+  "orchestratorCoordinatorName": "Coordinator",
+  "orchestratorFallbackActive": "fallback",
+  "orchestratorExitDesignAction": "Exit design"
 }

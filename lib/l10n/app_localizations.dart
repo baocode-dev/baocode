@@ -25916,6 +25916,102 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{modifier}-click to select multiple · Click status to mark done · Drag to reference'**
   String stashListHint(String modifier);
+
+  /// No description provided for @orchestratorSavedModesHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved orchestrator modes'**
+  String get orchestratorSavedModesHeading;
+
+  /// No description provided for @orchestratorSavedModesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count}'**
+  String orchestratorSavedModesCount(int count);
+
+  /// No description provided for @orchestratorEditModeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get orchestratorEditModeAction;
+
+  /// No description provided for @orchestratorEditModeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Adjust this orchestrator mode in chat'**
+  String get orchestratorEditModeTooltip;
+
+  /// No description provided for @orchestratorCreateModeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'+ New orchestrator mode…'**
+  String get orchestratorCreateModeAction;
+
+  /// No description provided for @orchestratorCreateModeHint.
+  ///
+  /// In en, this message translates to:
+  /// **'AI chat'**
+  String get orchestratorCreateModeHint;
+
+  /// No description provided for @orchestratorDesigningMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Design Mode'**
+  String get orchestratorDesigningMode;
+
+  /// No description provided for @orchestratorDesignPlaceholderEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Describe how you want the team split, or pick a quick intent above…'**
+  String get orchestratorDesignPlaceholderEmpty;
+
+  /// No description provided for @orchestratorDesignPlaceholderRefine.
+  ///
+  /// In en, this message translates to:
+  /// **'Refine in plain language (e.g. add a test role, switch reviewer to Opus)…'**
+  String get orchestratorDesignPlaceholderRefine;
+
+  /// No description provided for @orchestratorWarRoomPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Message the coordinator, or use @member to speak directly to a teammate…'**
+  String get orchestratorWarRoomPlaceholder;
+
+  /// No description provided for @orchestratorTeamMembersLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Team:'**
+  String get orchestratorTeamMembersLabel;
+
+  /// No description provided for @orchestratorTeamBarHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Click a member to @mention'**
+  String get orchestratorTeamBarHint;
+
+  /// No description provided for @orchestratorChimeInLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct to:'**
+  String get orchestratorChimeInLabel;
+
+  /// No description provided for @orchestratorCoordinatorName.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator'**
+  String get orchestratorCoordinatorName;
+
+  /// No description provided for @orchestratorFallbackActive.
+  ///
+  /// In en, this message translates to:
+  /// **'fallback'**
+  String get orchestratorFallbackActive;
+
+  /// No description provided for @orchestratorExitDesignAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit design'**
+  String get orchestratorExitDesignAction;
 }
 
 class _AppLocalizationsDelegate

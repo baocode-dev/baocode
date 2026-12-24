@@ -15931,4 +15931,58 @@ class AppLocalizationsEn extends AppLocalizations {
   String stashListHint(String modifier) {
     return '$modifier-click to select multiple · Click status to mark done · Drag to reference';
   }
+
+  @override
+  String get orchestratorSavedModesHeading => 'Saved orchestrator modes';
+
+  @override
+  String orchestratorSavedModesCount(int count) {
+    return '$count';
+  }
+
+  @override
+  String get orchestratorEditModeAction => 'Edit';
+
+  @override
+  String get orchestratorEditModeTooltip =>
+      'Adjust this orchestrator mode in chat';
+
+  @override
+  String get orchestratorCreateModeAction => '+ New orchestrator mode…';
+
+  @override
+  String get orchestratorCreateModeHint => 'AI chat';
+
+  @override
+  String get orchestratorDesigningMode => 'Design Mode';
+
+  @override
+  String get orchestratorDesignPlaceholderEmpty =>
+      'Describe how you want the team split, or pick a quick intent above…';
+
+  @override
+  String get orchestratorDesignPlaceholderRefine =>
+      'Refine in plain language (e.g. add a test role, switch reviewer to Opus)…';
+
+  @override
+  String get orchestratorWarRoomPlaceholder =>
+      'Message the coordinator, or use @member to speak directly to a teammate…';
+
+  @override
+  String get orchestratorTeamMembersLabel => 'Team:';
+
+  @override
+  String get orchestratorTeamBarHint => 'Click a member to @mention';
+
+  @override
+  String get orchestratorChimeInLabel => 'Direct to:';
+
+  @override
+  String get orchestratorCoordinatorName => 'Coordinator';
+
+  @override
+  String get orchestratorFallbackActive => 'fallback';
+
+  @override
+  String get orchestratorExitDesignAction => 'Exit design';
 }

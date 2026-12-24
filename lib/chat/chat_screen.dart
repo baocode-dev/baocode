@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:bao_editor/textmate/textmate_syntax.dart' show TextMateSyntax;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -19,6 +19,10 @@ import '../kernel/kernel_types.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
+import '../orchestrator/orchestrator_events.dart';
+import '../orchestrator/orchestrator_mode.dart' show OrchestratorAgentOption;
+import '../orchestrator/ui/orchestrator_card_primitives.dart'
+    show OrchestratorPalette;
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../remote/remote_location.dart';
@@ -72,6 +76,7 @@ import 'todo_board.dart';
 import 'widgets/agent_step.dart';
 import 'widgets/chat_minimap.dart';
 import 'widgets/code_citation.dart';
+import 'widgets/hover_builder.dart';
 import 'widgets/hover_scroll_text.dart';
 import 'widgets/context_meter.dart';
 import 'widgets/inline_rename_field.dart';
@@ -357,6 +362,11 @@ class _ChatScreenState extends State<ChatScreen>
   void _widthChanged() => setState(() {});
 
   late final ChatSession _session = widget.session ?? ChatSession();
+  late List<OrchestratorAgentOption> _cachedOrchestratorAgents =
+      _session.orchestratorOrNull?.availableAgents ?? const [];
+  late OrchestratorChatActions _orchestratorActions = _buildOrchestratorActions(
+    _cachedOrchestratorAgents,
+  );
   final GlobalKey<ChatComposerState> _composerKey = GlobalKey();
 
   /// The suggested replies put in the composer, as put in, each on a line:
@@ -376,6 +386,19 @@ class _ChatScreenState extends State<ChatScreen>
   /// (the rest of the session's changes are the builders' below).
   void _checkStarting() {
     if (_starting != _wasStarting) setState(() => _wasStarting = _starting);
+  }
+
+  /// Refreshes [_orchestratorActions] whenever the session's discovered
+  /// agent/model catalog changes (leaving streaming frames zero-rebuild).
+  void _syncOrchestratorActions() {
+    final agents = _session.orchestratorOrNull?.availableAgents ?? const [];
+    if (listEquals(agents, _cachedOrchestratorAgents)) return;
+    setState(() {
+      _cachedOrchestratorAgents = List.unmodifiable(agents);
+      _orchestratorActions = _buildOrchestratorActions(
+        _cachedOrchestratorAgents,
+      );
+    });
   }
 
   /// Around the chat: has the focus while anything in it does, and sees
@@ -530,6 +553,7 @@ class _ChatScreenState extends State<ChatScreen>
     super.initState();
     _session.attach();
     _session.addListener(_checkStarting);
+    _session.addListener(_syncOrchestratorActions);
     _planShown = _session.plan?.seq;
     _session.addListener(_followPlan);
     _restoreAgents();
@@ -558,6 +582,7 @@ class _ChatScreenState extends State<ChatScreen>
   void dispose() {
     _backMinimapRoom.dispose();
     _session.removeListener(_checkStarting);
+    _session.removeListener(_syncOrchestratorActions);
     _session.removeListener(_followPlan);
     ChatWidth.current.removeListener(_widthChanged);
     ChatMinimap.enabled.removeListener(_widthChanged);
@@ -1293,21 +1318,144 @@ class _ChatScreenState extends State<ChatScreen>
     return (query) async => [...(await kernel(query)).map(fileSuggestion)];
   }
 
-  /// `@` suggestions for members of the current Antigravity native swarm.
+  String _coordinatorMentionName(BuildContext context) {
+    final locale = Localizations.maybeLocaleOf(context)?.languageCode;
+    return locale == 'zh' ? '指挥官' : 'coordinator';
+  }
+
+  /// `@` suggestions for members of an active Antigravity native swarm or
+  /// BaoCode Orchestrator team.
   List<Suggestion> _swarmMemberSuggestions() {
-    final swarm = _session.swarm;
-    if (swarm == null) return const [];
-    final group = swarm.title;
-    return [
-      for (final m in swarm.members)
-        if (m.role != SwarmMemberRole.coordinator && !m.isKilled)
+    final suggestions = <Suggestion>[];
+    final l10n = context.l10n;
+    if (_session.isOrchestratorSwarmActive) {
+      final runtime = _session.orchestratorOrNull!;
+      final group =
+          _session.activeOrchestratorMode?.name ??
+          l10n.orchestratorSavedModesHeading;
+      suggestions.add(
+        Suggestion.member(
+          name: _coordinatorMentionName(context),
+          detail: l10n.orchestratorCoordinatorName,
+          group: group,
+        ),
+      );
+      for (final member in runtime.members) {
+        if (member.status == OrchestratorMemberStatus.killed) continue;
+        suggestions.add(
           Suggestion.member(
-            name: m.name,
-            detail: m.model == null ? '' : AgentStep.modelName(m.model!).label,
+            name: member.name,
+            detail: member.failedOverFrom != null
+                ? '${l10n.orchestratorFallbackActive} · ${member.model}'
+                : member.model,
             group: group,
           ),
-      Suggestion.member(name: 'all', group: group),
-    ];
+        );
+      }
+    }
+    final swarm = _session.swarm;
+    if (swarm != null) {
+      final group = swarm.title;
+      suggestions.addAll([
+        for (final m in swarm.members)
+          if (m.role != SwarmMemberRole.coordinator && !m.isKilled)
+            Suggestion.member(
+              name: m.name,
+              detail: m.model == null ? '' : AgentStep.modelName(m.model!).label,
+              group: group,
+            ),
+        Suggestion.member(name: 'all', group: group),
+      ]);
+    }
+    return suggestions;
+  }
+
+  /// Inserts `@<memberName> ` into the chat composer and focuses it.
+  void _insertOrchestratorMention(String memberName) {
+    if (_agentShown != null) _back(0);
+    _composerKey.currentState?.insertMention(memberName);
+  }
+
+  /// Routes clickable file pills inside orchestrator war-room cards to
+  /// BaoCode's existing file/diff viewer callback (leaving the right-hand IDE
+  /// pane untouched).
+  void _openOrchestratorFileDiff(String rawPath) {
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) return;
+    final paths = widget.fileLinks?.paths ?? _session.paths;
+    final normalized = nativePath(trimmed, paths);
+    final root = _session.root;
+    final resolved =
+        root != null && !paths.isAbsolute(normalized)
+            ? paths.normalize(paths.join(root, normalized))
+            : paths.normalize(normalized);
+    if (widget.fileLinks != null) {
+      _openFile(FileOpenRequest(resolved, diff: true));
+      return;
+    }
+    if (widget.onOpenChange case final openChange?) {
+      FileChange? match;
+      for (final change in _session.fileChanges) {
+        if (change.path == resolved || change.path == trimmed) {
+          match = change;
+          break;
+        }
+      }
+      final target =
+          match ?? FileChange(path: resolved, added: 0, removed: 0);
+      openChange(target, _session.originalOf(target));
+      return;
+    }
+    widget.onOpenCode?.call(resolved, 1, 1);
+  }
+
+  /// Builds the callback bundle wired from [ChatScreen] -> [ChatHistoryView]
+  /// -> [ChatItemView] -> in-chat orchestrator cards.
+  OrchestratorChatActions _buildOrchestratorActions(
+    List<OrchestratorAgentOption> availableAgents,
+  ) {
+    return OrchestratorChatActions(
+      onPickDesignIntent: (prompt) {
+        _session.send(
+          ComposerMessage(text: prompt),
+          editor: widget.openEditor,
+          from: UserPlace.computer,
+        );
+        _composerKey.currentState?.focus();
+      },
+      onUpdateDraft: (mode) => _session.orchestrator.updateDraftMode(mode),
+      onRefineDraft: (prompt) {
+        _session.send(
+          ComposerMessage(text: prompt),
+          editor: widget.openEditor,
+          from: UserPlace.computer,
+        );
+        _composerKey.currentState?.focus();
+      },
+      onSaveDraft: () => unawaited(_session.saveOrchestratorDraft()),
+      onUseSavedMode: (modeId) {
+        final saved = _session.orchestratorStore.byId(modeId);
+        if (saved != null) _session.selectOrchestratorMode(saved);
+        _session.startWithSavedOrchestratorMode();
+        _composerKey.currentState?.focus();
+      },
+      onMentionMember: _insertOrchestratorMention,
+      onDirectMessageMember: (memberId, text) =>
+          unawaited(_session.sendDirectToOrchestratorMember(memberId, text)),
+      onSelectDecision: (decisionId, option) => unawaited(
+        _session.resolveOrchestratorDecision(
+          decisionId,
+          optionId: option.id,
+          answer: option.label,
+        ),
+      ),
+      onOpenFileDiff: _openOrchestratorFileDiff,
+      isMemberExpanded: (memberId) =>
+          _session.orchestratorOrNull?.isMemberExpanded(memberId) ?? false,
+      onToggleMemberExpanded: (memberId) =>
+          _session.orchestratorOrNull?.toggleMemberExpanded(memberId),
+      availableAgents: availableAgents,
+    );
   }
 
   /// Routes a direct message composed in a swarm worker's subagent view to the
@@ -1344,7 +1492,10 @@ class _ChatScreenState extends State<ChatScreen>
           child: ComposerVocabulary(
             commands: _commandSuggestions(),
             suggestFiles: _suggestFiles(root),
-            members: _session.swarm == null ? null : _swarmMemberSuggestions,
+            members:
+                (_session.swarm != null || _session.isOrchestratorSwarmActive)
+                ? _swarmMemberSuggestions
+                : null,
             sessions: widget.sessions,
             // The stashes, after the files (see docs/stash.md).
             stashes: switch (StashStore.current) {
@@ -1558,9 +1709,49 @@ class _ChatScreenState extends State<ChatScreen>
       ? Islands.belowHeight
       : IslandSurface.footerOf(context);
 
+  /// Compact single-line 32px war-room team member bar pinned at the top of
+  /// the chat pane while an orchestration swarm is active.
+  Widget _buildOrchestratorTeamBar() {
+    return ListenableBuilder(
+      listenable: _session,
+      builder: (context, _) {
+        if (!_session.isOrchestratorSwarmActive || _agentShown != null) {
+          return const SizedBox.shrink();
+        }
+        final runtime = _session.orchestratorOrNull!;
+        final visibleMembers = [
+          for (final member in runtime.members)
+            if (member.status != OrchestratorMemberStatus.killed) member,
+        ];
+        return _OrchestratorTeamBar(
+          coordinatorMention: _coordinatorMentionName(context),
+          members: visibleMembers,
+          onMentionMember: _insertOrchestratorMention,
+        );
+      },
+    );
+  }
+
+  /// Subtle single-line `@member` quick-mention strip rendered above the
+  /// composer while an orchestration swarm is active.
+  Widget? _buildOrchestratorMentionStrip() {
+    if (!_session.isOrchestratorSwarmActive) return null;
+    final runtime = _session.orchestratorOrNull!;
+    final visibleMembers = [
+      for (final member in runtime.members)
+        if (member.status != OrchestratorMemberStatus.killed) member,
+    ];
+    return _OrchestratorMentionStrip(
+      coordinatorMention: _coordinatorMentionName(context),
+      members: visibleMembers,
+      onMentionMember: _insertOrchestratorMention,
+    );
+  }
+
   /// The history over the panels and the input, as a column's children.
   List<Widget> _buildConversation() {
     return [
+      _buildOrchestratorTeamBar(),
       // Esc goes back from a subagent: a keybinding of the chat's
       // (closeSubagent).
       Expanded(
@@ -1609,6 +1800,7 @@ class _ChatScreenState extends State<ChatScreen>
                       },
                       onQuote: _quote,
                       onQuoteAside: _quoteAside,
+                      orchestratorActions: _orchestratorActions,
                     ),
                   ),
                   // The start hint, before the first message.
@@ -1971,6 +2163,8 @@ class _ChatScreenState extends State<ChatScreen>
           },
         ),
         _activityStrip(),
+        if (_buildOrchestratorMentionStrip() case final strip?)
+          Padding(padding: const EdgeInsets.only(bottom: 6), child: strip),
         ChatComposer(
           key: _composerKey,
           session: _session,
@@ -2690,6 +2884,236 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact single-line (32px) team member bar pinned at the top of the chat
+/// pane while an orchestration swarm is active. Clicking any member chip
+/// inserts `@<member> ` into the composer.
+class _OrchestratorTeamBar extends StatelessWidget {
+  const _OrchestratorTeamBar({
+    required this.coordinatorMention,
+    required this.members,
+    required this.onMentionMember,
+  });
+
+  static const double height = 32;
+
+  final String coordinatorMention;
+  final List<OrchestratorMemberState> members;
+  final ValueChanged<String> onMentionMember;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = OrchestratorPalette.of(context);
+    final l10n = context.l10n;
+    return Container(
+      key: const ValueKey('orchestrator-team-bar'),
+      height: height,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: palette.cardBg,
+        border: Border(bottom: BorderSide(color: palette.border)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final showHint = constraints.maxWidth >= 520;
+          return Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        l10n.orchestratorTeamMembersLabel,
+                        style: TextStyle(
+                          color: palette.textFaint,
+                          fontSize: 11,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      _TeamMemberChip(
+                        name: l10n.orchestratorCoordinatorName,
+                        onTap: () => onMentionMember(coordinatorMention),
+                      ),
+                      for (final member in members) ...[
+                        const SizedBox(width: 6),
+                        _TeamMemberChip(
+                          name: member.name,
+                          meta: member.failedOverFrom != null
+                              ? l10n.orchestratorFallbackActive
+                              : member.model,
+                          fallbackActive: member.failedOverFrom != null,
+                          onTap: () => onMentionMember(member.name),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              if (showHint) ...[
+                const SizedBox(width: 10),
+                Text(
+                  l10n.orchestratorTeamBarHint,
+                  style: TextStyle(color: palette.textFaint, fontSize: 11),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _TeamMemberChip extends StatelessWidget {
+  const _TeamMemberChip({
+    required this.name,
+    this.meta,
+    this.fallbackActive = false,
+    required this.onTap,
+  });
+
+  final String name;
+  final String? meta;
+  final bool fallbackActive;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = OrchestratorPalette.of(context);
+    return HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          height: 22,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: hovered ? palette.hoverBg : palette.nestedBg,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: hovered ? palette.borderStrong : palette.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                name,
+                style: TextStyle(
+                  color: palette.textPrimary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              if (meta case final detail? when detail.isNotEmpty) ...[
+                const SizedBox(width: 5),
+                Text(
+                  detail,
+                  style: AppFonts.uiCodeStyle(10).copyWith(
+                    color: fallbackActive
+                        ? palette.warnText
+                        : palette.textFaint,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Subtle single-line `@member` quick-mention strip rendered above the composer
+/// while an orchestration swarm is active.
+class _OrchestratorMentionStrip extends StatelessWidget {
+  const _OrchestratorMentionStrip({
+    required this.coordinatorMention,
+    required this.members,
+    required this.onMentionMember,
+  });
+
+  final String coordinatorMention;
+  final List<OrchestratorMemberState> members;
+  final ValueChanged<String> onMentionMember;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = OrchestratorPalette.of(context);
+    final l10n = context.l10n;
+    return SizedBox(
+      key: const ValueKey('orchestrator-mention-strip'),
+      height: 24,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              l10n.orchestratorChimeInLabel,
+              style: TextStyle(color: palette.textFaint, fontSize: 11.5),
+            ),
+            const SizedBox(width: 6),
+            _QuickMentionChip(
+              label: '@$coordinatorMention',
+              onTap: () => onMentionMember(coordinatorMention),
+            ),
+            for (final member in members) ...[
+              const SizedBox(width: 5),
+              _QuickMentionChip(
+                label: '@${member.name}',
+                onTap: () => onMentionMember(member.name),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickMentionChip extends StatelessWidget {
+  const _QuickMentionChip({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = OrchestratorPalette.of(context);
+    return HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          height: 22,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: hovered ? palette.violetSoft : palette.cardBg,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: hovered ? palette.violetBorder : palette.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: hovered ? palette.violetText : palette.textMuted,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
         ),
       ),
     );

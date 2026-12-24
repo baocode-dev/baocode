@@ -20,6 +20,7 @@ import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
 import '../ide/selection_bubble.dart';
 import '../l10n/l10n.dart';
+import '../orchestrator/ui/orchestrator_chat_actions.dart';
 import '../theme/app_theme.dart';
 import '../theme/pixel_snapped_text_scaler.dart';
 import '../theme/svg_icons.dart';
@@ -60,6 +61,9 @@ import 'widgets/message_time.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
+export '../orchestrator/ui/orchestrator_chat_actions.dart'
+    show OrchestratorChatActions;
+
 /// Virtualized, selectable conversation history followed by the live turn.
 /// Sticks to the bottom while the user is there.
 class ChatHistoryView extends StatefulWidget {
@@ -71,6 +75,7 @@ class ChatHistoryView extends StatefulWidget {
     this.minimapRoom,
     this.onOpenAgent,
     this.onSetGoal,
+    this.orchestratorActions,
     this.onFindClosed,
     this.after,
     this.forkAfter,
@@ -98,6 +103,9 @@ class ChatHistoryView extends StatefulWidget {
 
   /// Sets a goal the agent proposed as the session's, from its card.
   final ValueChanged<String>? onSetGoal;
+
+  /// Interactive callbacks for in-chat Orchestrator Mode cards.
+  final OrchestratorChatActions? orchestratorActions;
 
   /// Where the focus goes once its find bar closes (see [find]).
   final VoidCallback? onFindClosed;
@@ -315,6 +323,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   StepRow _rowAt(int index) {
     final item = _shownAt(index);
     final row = _folds.rowAt(index, item, _isFoldOpen);
+    if (item is OrchestratorChatItem) {
+      return (work: row.work, steps: row.steps, item: true);
+    }
     if (!_isLive(index) || !isQuickStep(item) || row.work != null) return row;
     final steps = _folds.stepsAt(index);
     if (steps != null && _foldOpen.containsKey(steps.key)) return row;
@@ -4249,6 +4260,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           _ => null,
         },
         onSetGoal: widget.onSetGoal,
+        orchestratorActions: widget.orchestratorActions,
       );
       shown = switch (item) {
         // Meanwhile over the item it gave way to.
@@ -4461,6 +4473,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     if (item is KernelSwitchItem) return 22;
     if (previous is UserMessageItem) return 14;
+    if (previous is OrchestratorMemberActivityChatItem &&
+        item is OrchestratorMemberActivityChatItem) {
+      return 5;
+    }
     // Steps follow one another as a list.
     if (isStep(item) && isStep(previous)) return 0;
     return 10;

@@ -15996,4 +15996,58 @@ class AppLocalizationsVi extends AppLocalizations {
   String stashListHint(String modifier) {
     return 'Nhấn $modifier để chọn nhiều · Nhấn trạng thái để hoàn thành · Kéo để tham chiếu';
   }
+
+  @override
+  String get orchestratorSavedModesHeading => 'Chế độ điều phối đã lưu';
+
+  @override
+  String orchestratorSavedModesCount(int count) {
+    return '$count';
+  }
+
+  @override
+  String get orchestratorEditModeAction => 'Sửa';
+
+  @override
+  String get orchestratorEditModeTooltip =>
+      'Chỉnh sửa chế độ điều phối này trong cuộc trò chuyện';
+
+  @override
+  String get orchestratorCreateModeAction => '+ Tạo chế độ điều phối…';
+
+  @override
+  String get orchestratorCreateModeHint => 'Tạo bằng AI';
+
+  @override
+  String get orchestratorDesigningMode => 'Thiết kế chế độ';
+
+  @override
+  String get orchestratorDesignPlaceholderEmpty =>
+      'Mô tả cách chia nhóm bạn muốn hoặc chọn gợi ý phía trên…';
+
+  @override
+  String get orchestratorDesignPlaceholderRefine =>
+      'Chỉnh sửa tự nhiên (vd: thêm vai trò test, đổi reviewer sang Opus)…';
+
+  @override
+  String get orchestratorWarRoomPlaceholder =>
+      'Nhắn cho điều phối viên hoặc dùng @thành_viên để trao đổi trực tiếp…';
+
+  @override
+  String get orchestratorTeamMembersLabel => 'Nhóm:';
+
+  @override
+  String get orchestratorTeamBarHint => 'Nhấn thành viên để @nhắc';
+
+  @override
+  String get orchestratorChimeInLabel => 'Nhắn tới:';
+
+  @override
+  String get orchestratorCoordinatorName => 'Điều phối';
+
+  @override
+  String get orchestratorFallbackActive => 'dự phòng';
+
+  @override
+  String get orchestratorExitDesignAction => 'Thoát thiết kế';
 }

@@ -17,6 +17,8 @@ import 'browser/browser_tools.dart';
 import 'browser/browser_welcome.dart';
 import 'images/image_tools.dart';
 import 'kernel/plugins/plugin_tools.dart';
+import 'orchestrator/orchestrator_store.dart';
+import 'orchestrator/orchestrator_tools.dart';
 import 'usage/usage_tools.dart';
 import 'channel/channel_setup.dart';
 import 'channel/channel_gate.dart';
@@ -743,6 +745,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       UsageTools.start();
       // Agent plugins: skill and management tools, for agents.
       PluginTools.start();
+      // Cross-agent orchestrator modes: store, skill, and MCP tools.
+      unawaited(OrchestratorStore.instance.load());
+      OrchestratorTools.start(workspace: _workspace);
       // Agents on SSH hosts acting on this machine, and the ports
       // forwarded for them.
       LocalTools.start(l10n: () => context.l10n);

@@ -4309,5 +4309,21 @@
   "mcpConnectionHeading": "连接状态",
   "mcpToolsHeading": "工具",
   "stashResetFilters": "重置",
-  "stashListHint": "{modifier} 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用"
+  "stashListHint": "{modifier} 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用",
+  "orchestratorSavedModesHeading": "已保存的编排模式",
+  "orchestratorSavedModesCount": "{count} 个",
+  "orchestratorEditModeAction": "对话改",
+  "orchestratorEditModeTooltip": "在对话中调整此编排模式",
+  "orchestratorCreateModeAction": "+ 新建编排模式…",
+  "orchestratorCreateModeHint": "AI 对话生成",
+  "orchestratorDesigningMode": "设计编排模式",
+  "orchestratorDesignPlaceholderEmpty": "描述你想怎么分工，或直接点上方快捷意图…",
+  "orchestratorDesignPlaceholderRefine": "用大白话继续改（如「加个测试角色」、「把审查换成 Opus」）…",
+  "orchestratorWarRoomPlaceholder": "直接发消息给指挥官，或使用 @角色 向团队成员插话…",
+  "orchestratorTeamMembersLabel": "当前群成员：",
+  "orchestratorTeamBarHint": "点成员即可 @ 发言",
+  "orchestratorChimeInLabel": "插话给：",
+  "orchestratorCoordinatorName": "指挥官",
+  "orchestratorFallbackActive": "已替补接力",
+  "orchestratorExitDesignAction": "退出设计"
 }
