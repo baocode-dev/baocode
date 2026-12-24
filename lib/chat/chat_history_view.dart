@@ -180,7 +180,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   );
 
   /// Steps the user opened (true) or closed (false). Others follow
-  /// [defaultExpanded]: open while they stream or run, closed once done.
+  /// [defaultExpanded] (closed by default).
   final Map<int, bool> _expanded = {};
 
   // --- Folds ---------------------------------------------------------------
@@ -278,9 +278,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   int? _liveStart;
 
   /// What shows of the turn under way only while it lasts, steadied: a
-  /// closed run's step under way, a thought open as it streams. What is
-  /// done in a blink never shows, rather than flash; what showed stays a
-  /// moment before it folds away.
+  /// closed run's step under way. What is done in a blink never shows,
+  /// rather than flash; what showed stays a moment before it folds away.
   late final Steadiness _steady = Steadiness(
     onChange: () {
       if (mounted) setState(() {});
@@ -1393,15 +1392,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     super.dispose();
   }
 
-  /// Open as the user left it; else items follow [defaultExpanded] (steadied
-  /// for streaming thoughts).
-  bool _isExpanded(int index) {
-    if (_expanded[index] case final open?) return open;
-    final item = _shownAt(index);
-    final open = defaultExpanded(item);
-    if (!_isLive(index) || item is! ThinkingItem) return open;
-    return _steady.shows((#open, index), wanted: open);
-  }
+  /// Open as the user left it; else items follow [defaultExpanded].
+  bool _isExpanded(int index) =>
+      _expanded[index] ?? defaultExpanded(_shownAt(index));
 
   /// What row [index] shows: a run of thoughts as one (see [StepFolds]).
   ChatItem _shownAt(int index) => _folds.shownAt(index, _feed.itemAt(index));
