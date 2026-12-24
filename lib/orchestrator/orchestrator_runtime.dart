@@ -163,6 +163,22 @@ abstract interface class OrchestratorHostDelegate {
 
   /// Stops [member]'s running session (and cleans up its worktree when forced).
   Future<void> stopMember(OrchestratorMemberState member, {bool force = false});
+
+  /// Returns the live isolated session object (e.g. `ChatSession`) for
+  /// [memberId] when running on a live workspace host, or `null` otherwise.
+  Object? sessionForMember(String memberId);
+}
+
+/// Optional host capability for opening an isolated, sidebar-invisible design
+/// assistant session so conversational mode design never pollutes the user's
+/// business conversation.
+abstract interface class OrchestratorDesignSessionHost {
+  /// Creates an ephemeral design session bound to the owning runtime.
+  Object? createDesignSession({String? cwd});
+
+  /// Stops and disposes a design session previously created by
+  /// [createDesignSession].
+  void disposeDesignSession(Object session);
 }
 
 /// Default no-op host delegate used when no live workspace is attached (e.g.
@@ -271,6 +287,9 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
     OrchestratorMemberState member, {
     bool force = false,
   }) async {}
+
+  @override
+  Object? sessionForMember(String memberId) => null;
 }
 
 /// Process-wide registry mapping active coordinator/worker sessions and folders
@@ -282,6 +301,9 @@ abstract final class OrchestratorRuntimeRegistry {
   static final Map<String, OrchestratorRuntime> _byCwd = {};
   static final List<OrchestratorRuntime> _all = [];
 
+  static bool _isBusy(OrchestratorRuntime runtime) =>
+      runtime.isActive || runtime.isDesigning || runtime.isRunning;
+
   static void register(
     OrchestratorRuntime runtime, {
     String? sessionId,
@@ -292,7 +314,27 @@ abstract final class OrchestratorRuntimeRegistry {
       _bySession[sessionId] = runtime;
     }
     if (cwd != null && cwd.isNotEmpty) {
-      _byCwd[cwd] = runtime;
+      final existing = _byCwd[cwd];
+      if (existing == null ||
+          identical(existing, runtime) ||
+          _isBusy(runtime) ||
+          !_isBusy(existing)) {
+        _byCwd[cwd] = runtime;
+      }
+    }
+  }
+
+  /// Promotes [runtime] as the active owner for its [cwd] and session when it
+  /// enters design or execution so idle sibling conversations never steal MCP
+  /// tool calls.
+  static void promote(OrchestratorRuntime runtime) {
+    _all.remove(runtime);
+    _all.add(runtime);
+    if (runtime.sessionId case final sid? when sid.isNotEmpty) {
+      _bySession[sid] = runtime;
+    }
+    if (runtime.cwd case final dir? when dir.isNotEmpty) {
+      _byCwd[dir] = runtime;
     }
   }
 
@@ -316,13 +358,29 @@ abstract final class OrchestratorRuntimeRegistry {
     _byCwd.removeWhere((_, r) => identical(r, runtime));
   }
 
-  static OrchestratorRuntime? resolve({String? sessionId, String? cwd}) {
-    if (sessionId != null && sessionId.isNotEmpty) {
-      if (_bySession[sessionId] case final rt?) return rt;
-      if (_byWorkerSession[sessionId] case final rt?) return rt;
+  static OrchestratorRuntime? resolveBySession(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return null;
+    if (_bySession[sessionId] case final rt?) return rt;
+    if (_byWorkerSession[sessionId] case final rt?) return rt;
+    return null;
+  }
+
+  static OrchestratorRuntime? resolveByCwd(String? cwd) {
+    if (cwd == null || cwd.isEmpty) return null;
+    final mapped = _byCwd[cwd];
+    if (mapped != null && _isBusy(mapped)) return mapped;
+    for (var i = _all.length - 1; i >= 0; i--) {
+      final candidate = _all[i];
+      if (candidate.cwd == cwd && _isBusy(candidate)) return candidate;
     }
-    if (cwd != null && cwd.isNotEmpty) {
-      if (_byCwd[cwd] case final rt?) return rt;
+    return mapped;
+  }
+
+  static OrchestratorRuntime? resolve({String? sessionId, String? cwd}) {
+    if (resolveBySession(sessionId) case final rt?) return rt;
+    if (resolveByCwd(cwd) case final rt?) return rt;
+    for (var i = _all.length - 1; i >= 0; i--) {
+      if (_isBusy(_all[i])) return _all[i];
     }
     return _all.isEmpty ? null : _all.last;
   }
@@ -357,7 +415,9 @@ class OrchestratorRuntime extends ChangeNotifier {
            host ??
            defaultHostBuilder?.call(sessionId: sessionId, cwd: cwd) ??
            const NoopOrchestratorHostDelegate(),
-       _clock = clock ?? DateTime.now {
+       _clock = clock ?? DateTime.now,
+       _sessionId = sessionId,
+       _cwd = cwd {
     this.host.attachRuntime(this);
     _availableAgents = this.host.listAvailableAgents();
     OrchestratorRuntimeRegistry.register(
@@ -382,6 +442,9 @@ class OrchestratorRuntime extends ChangeNotifier {
 
   static const int _maxTracesPerMember = 40;
 
+  String? _sessionId;
+  String? _cwd;
+  String? _activeDesignBlueprintId;
   OrchestratorPhase _phase = OrchestratorPhase.idle;
   OrchestratorMode? _activeMode;
   OrchestratorDraft? _draft;
@@ -393,7 +456,11 @@ class OrchestratorRuntime extends ChangeNotifier {
   final List<OrchestratorAutoHealEvent> _autoHealEvents = [];
   final List<OrchestratorDecisionRequest> _decisions = [];
   OrchestratorDeliverySummary? _delivery;
+  String _lastDispatchPrompt = '';
+  bool _pendingExitNote = false;
   final List<OrchestratorTimelineItem> _timeline = [];
+  final Map<String, OrchestratorRunArchive> _archivedRuns = {};
+  final List<OrchestratorDesignMessage> _designMessages = [];
   final Set<String> _expandedMemberIds = {};
   final Set<String> _reviewOverrideMembers = {};
 
@@ -401,14 +468,57 @@ class OrchestratorRuntime extends ChangeNotifier {
   int _itemCounter = 0;
   bool _disposed = false;
 
+  String? get sessionId => _sessionId;
+  String? get cwd => _cwd;
+
+  /// Whether the unified Orchestrator Workspace Panel should be shown at the
+  /// top of the conversation (design draft, active saved mode, or run history).
+  bool get hasPanelContent =>
+      isDesigning ||
+      _activeMode != null ||
+      _draft != null ||
+      _members.isNotEmpty ||
+      _contract != null ||
+      _delivery != null ||
+      _archivedRuns.isNotEmpty ||
+      _timeline.isNotEmpty;
+
+  /// Returns the live isolated session backing [memberId] (a `ChatSession`
+  /// when hosted by `WorkspaceOrchestratorHost`), or `null` if unavailable.
+  Object? memberSession(String memberId) => host.sessionForMember(memberId);
+  /// Whether this runtime holds any mode, draft, timeline card, or execution
+  /// state worth persisting across conversation switches or app restarts.
+  bool get hasPersistentState =>
+      _activeMode != null ||
+      _draft != null ||
+      _timeline.isNotEmpty ||
+      _archivedRuns.isNotEmpty ||
+      _members.isNotEmpty ||
+      _contract != null ||
+      _board.isNotEmpty ||
+      _decisions.isNotEmpty ||
+      _delivery != null ||
+      isDesigning;
+
   /// Re-binds this runtime to a live [sessionId] and/or [cwd] once known.
   void bindSession({String? sessionId, String? cwd}) {
-    OrchestratorRuntimeRegistry.register(this, sessionId: sessionId, cwd: cwd);
+    if (sessionId != null && sessionId.isNotEmpty) {
+      _sessionId = sessionId;
+    }
+    if (cwd != null && cwd.isNotEmpty) {
+      _cwd = cwd;
+    }
+    OrchestratorRuntimeRegistry.register(
+      this,
+      sessionId: _sessionId,
+      cwd: _cwd,
+    );
   }
 
   // --- Public Read-Only State ------------------------------------------------
 
   OrchestratorPhase get phase => _phase;
+  String get coordinatorActivitySummary => _lastDispatchPrompt;
   OrchestratorMode? get activeMode => _activeMode;
   OrchestratorDraft? get draft => _draft;
   List<OrchestratorAgentOption> get availableAgents =>
@@ -436,7 +546,18 @@ class OrchestratorRuntime extends ChangeNotifier {
 
   OrchestratorDeliverySummary? get delivery => _delivery;
   List<OrchestratorTimelineItem> get timeline => List.unmodifiable(_timeline);
+  Map<String, OrchestratorRunArchive> get archivedRuns =>
+      Map.unmodifiable(_archivedRuns);
+  OrchestratorRunArchive? archivedRunById(String id) => _archivedRuns[id];
+  List<OrchestratorDesignMessage> get designMessages =>
+      List.unmodifiable(_designMessages);
   Set<String> get expandedMemberIds => Set.unmodifiable(_expandedMemberIds);
+
+  void clearDesignMessages() {
+    if (_designMessages.isEmpty) return;
+    _designMessages.clear();
+    _notify();
+  }
 
   /// Names available for `@member` quick-mention pills and autocomplete.
   List<String> get mentionableNames => [
@@ -492,47 +613,149 @@ class OrchestratorRuntime extends ChangeNotifier {
 
   // --- Mode Selection --------------------------------------------------------
 
+  void _resetInactiveLiveSlot({bool archiveIfNeeded = true}) {
+    if (_members.any((m) => m.status == OrchestratorMemberStatus.working)) {
+      return;
+    }
+    if (archiveIfNeeded) {
+      if (_delivery case final prev?
+          when !_archivedRuns.containsKey(prev.id)) {
+        _archivedRuns[prev.id] = OrchestratorRunArchive(
+          id: prev.id,
+          modeName: _activeMode?.name ?? _contract?.modeName ?? '编排模式',
+          mode: _activeMode,
+          headline: prev.headline,
+          contract: _contract,
+          members: List.unmodifiable([
+            for (final m in _members)
+              m.status.isTerminal
+                  ? m
+                  : m.copyWith(status: OrchestratorMemberStatus.done),
+          ]),
+          board: List.unmodifiable(_board),
+          completedAt: prev.timestamp,
+        );
+      }
+    }
+    _members.clear();
+    _board.clear();
+    _contract = null;
+    _decisions.clear();
+    _autoHealEvents.clear();
+    _delivery = null;
+    _lastDispatchPrompt = '';
+  }
+
   /// Selects a saved [OrchestratorMode] (or clears it when `null`).
   void selectMode(OrchestratorMode? mode) {
-    _activeMode = mode;
+    final wasActive = _activeMode != null || _phase != OrchestratorPhase.idle;
+    final switchingMode = mode != null && _activeMode?.id != mode.id;
     if (mode == null) {
-      if (_phase == OrchestratorPhase.designing) {
-        _draft = null;
+      _resetInactiveLiveSlot();
+      _activeMode = null;
+      if (wasActive) _pendingExitNote = true;
+      _draft = null;
+      _activeDesignBlueprintId = null;
+      _phase = OrchestratorPhase.idle;
+    } else {
+      if (switchingMode || _phase == OrchestratorPhase.completed) {
+        _resetInactiveLiveSlot();
+      }
+      _activeMode = mode;
+      _pendingExitNote = false;
+      if (_phase == OrchestratorPhase.designing ||
+          _phase == OrchestratorPhase.completed) {
         _phase = OrchestratorPhase.idle;
       }
-    } else if (_phase == OrchestratorPhase.designing) {
-      _phase = OrchestratorPhase.idle;
+      OrchestratorRuntimeRegistry.promote(this);
     }
     _notify();
   }
 
   /// Exits orchestrator mode and returns to normal single-agent conversation.
   void clearMode() {
+    final wasActive = _activeMode != null || _phase != OrchestratorPhase.idle;
+    _resetInactiveLiveSlot();
     _activeMode = null;
     _draft = null;
+    _activeDesignBlueprintId = null;
+    _lastDispatchPrompt = '';
     _phase = OrchestratorPhase.idle;
+    if (wasActive) _pendingExitNote = true;
+    _notify();
+  }
+
+  /// Returns a one-shot reminder telling the kernel that orchestrator mode
+  /// was exited so subsequent regular `Agent` turns do not keep posting to the
+  /// orchestrator board. Consumed once on the next normal turn.
+  String? takeExitNote() {
+    if (!_pendingExitNote || _activeMode != null || isDesigning) return null;
+    _pendingExitNote = false;
+    return '<system-reminder>The user exited BaoCode Orchestrator Mode and '
+        'returned to regular single-agent mode. Answer directly without '
+        'calling mcp__baocode__orchestrator_* tools unless the user selects '
+        'an orchestrator mode again.</system-reminder>';
+  }
+
+  /// Marks the active orchestrator mode as live immediately when the user
+  /// submits a task turn to the coordinator (before the first worker spawns).
+  void beginCoordinatorTurn({String? prompt}) {
+    if (isDesigning || _activeMode == null) return;
+    final clean = (prompt ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isNotEmpty) {
+      _lastDispatchPrompt = clean.length > 48
+          ? '${clean.substring(0, 48)}…'
+          : clean;
+    }
+    if (_phase == OrchestratorPhase.completed) {
+      // Preserve prior delivery archive and timeline history, while starting
+      // the live top-dock canvas fresh for this new round.
+      if (_delivery case final prev?
+          when !_archivedRuns.containsKey(prev.id)) {
+        _archivedRuns[prev.id] = OrchestratorRunArchive(
+          id: prev.id,
+          modeName: _activeMode?.name ?? _contract?.modeName ?? '编排模式',
+          mode: _activeMode,
+          headline: prev.headline,
+          contract: _contract,
+          members: List.unmodifiable(_members),
+          board: List.unmodifiable(_board),
+          completedAt: prev.timestamp,
+        );
+      }
+      _members.clear();
+      _board.clear();
+      _contract = null;
+      _decisions.clear();
+      _autoHealEvents.clear();
+      _delivery = null;
+      _phase = OrchestratorPhase.running;
+    } else if (_phase == OrchestratorPhase.idle) {
+      _phase = OrchestratorPhase.running;
+    }
+    OrchestratorRuntimeRegistry.promote(this);
     _notify();
   }
 
   // --- Conversational Mode Designer ------------------------------------------
 
-  static const List<String> defaultDesignQuickIntents = [
-    '写 Flutter 和后端接口，Claude 写 UI、Codex 写后端，最后 Gemini 严审并跑测试',
-    '极限省钱重构：便宜模型并行改文件，好模型统一兜底审查',
-    '双模型对抗：一个写实现，一个专攻挑刺和边界单测',
-  ];
+  /// Quick-intent templates are intentionally empty: mode recommendations come
+  /// dynamically from the real AI agent inspecting local agents and the current
+  /// project, never from hardcoded canned prompts.
+  static const List<String> defaultDesignQuickIntents = [];
 
   /// Starts conversational mode design inside the chat stream (either blank or
   /// loading an existing saved mode by [existingModeId]).
+  ///
+  /// Preserves all prior cards in [_timeline] so earlier blueprints and
+  /// war-room runs never vanish.
   void startDesign({String? existingModeId, String? initialPrompt}) {
     _availableAgents = List.unmodifiable(host.listAvailableAgents());
+    _pendingExitNote = false;
     _phase = OrchestratorPhase.designing;
-    _timeline.removeWhere(
-      (item) =>
-          item is OrchestratorDesignGreetingItem ||
-          item is OrchestratorDesignUserItem ||
-          item is OrchestratorBlueprintItem,
-    );
+    _activeDesignBlueprintId = null;
+    _designMessages.clear();
+    OrchestratorRuntimeRegistry.promote(this);
 
     if (existingModeId != null) {
       final existing = store.byId(existingModeId);
@@ -544,13 +767,23 @@ class OrchestratorRuntime extends ChangeNotifier {
           availableAgents: _availableAgents,
           validationWarnings: _validateMode(existing),
         );
+        final itemId = _nextItemId('bp');
+        _activeDesignBlueprintId = itemId;
+        final openingNote =
+            '已载入「${existing.name}」，点上方节点悬浮改模型或直接发话重排：';
+        _designMessages.add(
+          OrchestratorDesignMessage(
+            isUser: false,
+            text: openingNote,
+            timestamp: _clock(),
+          ),
+        );
         _timeline.add(
           OrchestratorBlueprintItem(
-            id: _nextItemId('bp'),
+            id: itemId,
             timestamp: _clock(),
             draft: _draft!,
-            commentary:
-                '已载入「${existing.name}」。点卡片里任意角色可直接改模型，或发一句话让我帮你重排：',
+            commentary: openingNote,
           ),
         );
         _notify();
@@ -559,23 +792,6 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
 
     _draft = null;
-    final agentSummary = _availableAgents
-        .map((a) {
-          final preview = a.models.take(2).map((m) => m.label).join(' / ');
-          return preview.isEmpty ? a.label : '${a.label}（$preview）';
-        })
-        .join('、');
-    _timeline.add(
-      OrchestratorDesignGreetingItem(
-        id: _nextItemId('greet'),
-        timestamp: _clock(),
-        message: agentSummary.isEmpty
-            ? '告诉我你平时怎么分工，我直接出方案卡片：'
-            : '已识别本机可用的 Agent：$agentSummary。告诉我你平时怎么分工，我直接出方案卡片：',
-        availableAgents: _availableAgents,
-        quickIntents: defaultDesignQuickIntents,
-      ),
-    );
     _notify();
 
     if (initialPrompt != null && initialPrompt.trim().isNotEmpty) {
@@ -587,9 +803,13 @@ class OrchestratorRuntime extends ChangeNotifier {
   void cancelDesign() {
     if (_phase != OrchestratorPhase.designing) return;
     _draft = null;
-    _phase = _members.isNotEmpty
+    _activeDesignBlueprintId = null;
+    _designMessages.clear();
+    _phase = _members.any((m) => !m.status.isTerminal)
         ? OrchestratorPhase.running
-        : OrchestratorPhase.idle;
+        : (_delivery != null
+              ? OrchestratorPhase.completed
+              : OrchestratorPhase.idle);
     _notify();
   }
 
@@ -602,6 +822,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   }) {
     _availableAgents = List.unmodifiable(host.listAvailableAgents());
     _phase = OrchestratorPhase.designing;
+    OrchestratorRuntimeRegistry.promote(this);
     final nextDraft = OrchestratorDraft(
       mode: mode,
       isSaved: false,
@@ -612,9 +833,36 @@ class OrchestratorRuntime extends ChangeNotifier {
       validationWarnings: _validateMode(mode),
     );
     _draft = nextDraft;
+
+    // Replace only an unsaved intermediate draft from the SAME design session
+    // so iterative refinement keeps one live card without ever deleting saved
+    // blueprints or earlier design sessions from history.
+    if (_activeDesignBlueprintId case final activeId?) {
+      final existingIdx = _timeline.indexWhere(
+        (item) =>
+            item is OrchestratorBlueprintItem &&
+            item.id == activeId &&
+            !item.draft.isSaved,
+      );
+      if (existingIdx >= 0) {
+        _timeline.removeAt(existingIdx);
+      }
+    }
+
+    final itemId = _nextItemId('bp');
+    _activeDesignBlueprintId = itemId;
+    if (commentary != null && commentary.trim().isNotEmpty) {
+      _designMessages.add(
+        OrchestratorDesignMessage(
+          isUser: false,
+          text: commentary.trim(),
+          timestamp: _clock(),
+        ),
+      );
+    }
     _timeline.add(
       OrchestratorBlueprintItem(
-        id: _nextItemId('bp'),
+        id: itemId,
         timestamp: _clock(),
         draft: nextDraft,
         commentary: commentary,
@@ -629,11 +877,11 @@ class OrchestratorRuntime extends ChangeNotifier {
   OrchestratorDraft refineDraftFromPrompt(String rawPrompt) {
     final prompt = rawPrompt.trim();
     if (prompt.isNotEmpty) {
-      _timeline.add(
-        OrchestratorDesignUserItem(
-          id: _nextItemId('duser'),
-          timestamp: _clock(),
+      _designMessages.add(
+        OrchestratorDesignMessage(
+          isUser: true,
           text: prompt,
+          timestamp: _clock(),
         ),
       );
     }
@@ -781,6 +1029,30 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// blueprint card edit) and marks it unsaved.
   void updateDraftMode(OrchestratorMode mode, {String? highlightedNodeId}) {
     final current = _draft;
+    if (current != null && current.mode.id == mode.id) {
+      _updateDraftMode(mode, highlightedNodeId: highlightedNodeId);
+      return;
+    }
+    // Editing a historical blueprint card inline updates that card in place
+    // without creating a duplicate card.
+    for (var i = _timeline.length - 1; i >= 0; i--) {
+      if (_timeline[i] case final OrchestratorBlueprintItem existing
+          when existing.draft.mode.id == mode.id) {
+        _activeDesignBlueprintId = existing.id;
+        _phase = OrchestratorPhase.designing;
+        OrchestratorRuntimeRegistry.promote(this);
+        _draft = existing.draft.copyWith(
+          mode: mode,
+          isSaved: false,
+          highlightedNodeId: highlightedNodeId,
+          clearHighlightedNode: highlightedNodeId == null,
+          validationWarnings: _validateMode(mode),
+        );
+        _syncLatestBlueprintItem();
+        _notify();
+        return;
+      }
+    }
     if (current == null) {
       applyDraft(mode, highlightedNodeId: highlightedNodeId);
       return;
@@ -796,10 +1068,18 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (isDesigning) {
       return '<system-reminder>BaoCode Orchestrator Mode Designer is active. '
           'Help the user design or refine a reusable cross-agent orchestration '
-          'mode through conversation. Call mcp__baocode__orchestrator_list_agents '
-          'if needed, publish/update the live interactive blueprint card with '
-          'mcp__baocode__orchestrator_draft, and save only when the user asks '
-          'via mcp__baocode__orchestrator_save_mode.</system-reminder>';
+          'mode through natural conversation. First call '
+          'mcp__baocode__orchestrator_list_agents to discover the actual '
+          'available agents and models on this machine, and tailor roles to '
+          'the user\'s real goal and current repository rather than canned '
+          'templates or fixed stacks. When ready to propose or update a team '
+          'setup, publish the live interactive Blueprint Panel with '
+          'mcp__baocode__orchestrator_draft, and save only when the user '
+          'confirms via mcp__baocode__orchestrator_save_mode. '
+          'Do NOT repeat a Markdown table or role-by-role list after calling '
+          'orchestrator_draft: the pinned topology panel already renders every '
+          'role, model, permission, and rule. Reply with 1-2 crisp sentences '
+          'summarizing the rationale or change.</system-reminder>';
     }
     final mode = _activeMode;
     if (mode == null) return null;
@@ -808,6 +1088,7 @@ class OrchestratorRuntime extends ChangeNotifier {
           (r) =>
               '- ${r.name} [${r.stage.id}, ${r.permission.id}, ${r.countPolicy.id}]: '
               '${r.agentLabel}/${r.model}'
+              '${r.effort.isNotEmpty ? ' (effort: ${r.effort})' : ''}'
               '${r.fallback != null ? ' (fallback: ${r.fallback!.displayLabel})' : ''}'
               ' — ${r.duty}',
         )
@@ -820,10 +1101,19 @@ class OrchestratorRuntime extends ChangeNotifier {
         'isolateBranch=${mode.rules.isolateBranch}, '
         'autoFallback=${mode.rules.autoFallback}, '
         'maxRejects=${mode.rules.maxRejects}.\n'
-        'Coordinate the team using mcp__baocode__orchestrator_* tools: '
-        'assign disjoint files_owned scopes before spawning parallel writers, '
-        'keep board posts structured and concise without filler pleasantries, '
-        'and surface product ambiguities via orchestrator_decide.</system-reminder>';
+        'You are the Coordinator of this active team. For any task matching '
+        'your configured roles (analysis, coding, writing docs, testing, or '
+        'review), DO NOT execute the whole job solo in the main thread: '
+        'immediately split the work, assign disjoint files_owned scopes for '
+        'parallel writers, and spawn the needed teammates via '
+        'mcp__baocode__orchestrator_spawn using the exact agent, model, and '
+        'effort listed above. Only answer directly without spawning if the '
+        'user is purely asking a quick question with no delegable work. '
+        'Keep board posts structured and concise via orchestrator_post without '
+        'filler pleasantries, treat any [human_intervention] board event as '
+        'authoritative user input entered directly inside a member '
+        'conversation, and surface product ambiguities via '
+        'orchestrator_decide.</system-reminder>';
   }
 
   void updateDraftLeader({
@@ -991,7 +1281,12 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_activeMode == null && _draft != null) {
       _activeMode = _draft!.mode;
     }
+    _activeDesignBlueprintId = null;
+    _designMessages.clear();
     _phase = OrchestratorPhase.idle;
+    if (_activeMode != null) {
+      OrchestratorRuntimeRegistry.promote(this);
+    }
     _notify();
   }
 
@@ -1004,6 +1299,7 @@ class OrchestratorRuntime extends ChangeNotifier {
         _phase == OrchestratorPhase.designing) {
       _phase = OrchestratorPhase.running;
     }
+    OrchestratorRuntimeRegistry.promote(this);
     final existingIdx = _timeline.indexWhere(
       (item) => item is OrchestratorContractItem,
     );
@@ -1068,6 +1364,23 @@ class OrchestratorRuntime extends ChangeNotifier {
     );
   }
 
+  /// Updates the currently selected [activeMode] in place (e.g. tweaking a
+  /// standby node's model or thinking strength on the canvas) without entering
+  /// draft design mode.
+  Future<OrchestratorMode> updateActiveMode(OrchestratorMode mode) async {
+    final normalized = mode.copyWith(description: mode.autoDescription);
+    _activeMode = normalized;
+    OrchestratorRuntimeRegistry.promote(this);
+    _notify();
+    if (store.byId(normalized.id) != null) {
+      final saved = await store.save(normalized);
+      _activeMode = saved;
+      _notify();
+      return saved;
+    }
+    return normalized;
+  }
+
   /// Spawns a new team member after enforcing the `files_owned` overlap guard.
   ///
   /// Throws [OrchestratorOwnershipConflictException] if [filesOwned] overlaps
@@ -1079,6 +1392,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     required String agentId,
     String? agentLabel,
     required String model,
+    String effort = '',
     required String brief,
     List<String> filesOwned = const [],
     OrchestratorRolePermission permission = OrchestratorRolePermission.write,
@@ -1123,6 +1437,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       agentId: canonicalAgent,
       agentLabel: label,
       model: model.trim(),
+      effort: effort.trim(),
       status: OrchestratorMemberStatus.working,
       currentActivity: brief.trim().split('\n').first,
       filesOwned: normalizedFiles,
@@ -1159,6 +1474,7 @@ class OrchestratorRuntime extends ChangeNotifier {
         _phase == OrchestratorPhase.designing) {
       _phase = OrchestratorPhase.running;
     }
+    OrchestratorRuntimeRegistry.promote(this);
     _notify();
     return spawned;
   }
@@ -1223,6 +1539,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_phase == OrchestratorPhase.idle) {
       _phase = OrchestratorPhase.running;
     }
+    OrchestratorRuntimeRegistry.promote(this);
 
     // Update sender status & trace on terminal/handoff posts.
     if (sender != null) {
@@ -1425,6 +1742,78 @@ class OrchestratorRuntime extends ChangeNotifier {
       return (target: member.name, body: body);
     }
     return null;
+  }
+
+  /// Objectively records a direct human intervention made inside a member's
+  /// independent conversation onto the shared board, updates the member's
+  /// activity trace, and notifies the coordinator (and target member if not
+  /// already delivered directly to its live `ChatSession`) so the whole team
+  /// stays aligned on the latest human decision.
+  Future<OrchestratorBoardPost> recordHumanIntervention({
+    required String memberIdOrName,
+    required String message,
+    bool deliveredDirectly = true,
+  }) async {
+    final trimmed = message.trim();
+    final target = memberByIdOrName(memberIdOrName);
+    final targetName = target?.name ?? memberIdOrName.trim();
+    final now = _clock();
+
+    final post = OrchestratorBoardPost(
+      seq: ++_seqCounter,
+      from: '你',
+      fromAgent: '人工介入',
+      fromModel: '',
+      to: targetName,
+      kind: OrchestratorBoardPostKind.humanIntervention,
+      body: trimmed,
+      timestamp: now,
+    );
+    _board.add(post);
+    _timeline.add(
+      OrchestratorPeerMessageItem(
+        id: _nextItemId('post_${post.seq}'),
+        timestamp: now,
+        post: post,
+      ),
+    );
+    OrchestratorRuntimeRegistry.promote(this);
+
+    if (target != null) {
+      final idx = _members.indexWhere((m) => m.id == target.id);
+      if (idx >= 0) {
+        _members[idx] = _appendTrace(
+          _members[idx].copyWith(
+            status: target.status == OrchestratorMemberStatus.killed
+                ? target.status
+                : OrchestratorMemberStatus.working,
+            currentActivity: '处理用户介入：$trimmed',
+          ),
+          OrchestratorTraceEntry(
+            kind: 'human',
+            detail: trimmed,
+            timestamp: now,
+          ),
+        );
+      }
+    }
+    _notify();
+
+    if (!deliveredDirectly && target != null) {
+      await host.dispatchToMember(
+        targetMember: target,
+        from: 'user',
+        message: trimmed,
+        isUserDirect: true,
+      );
+    }
+
+    final notice =
+        '[人工介入 · #${post.seq}] 用户已在「$targetName」独立对话中直接发送消息：$trimmed\n'
+        '这是客观介入记录，请同步感知并在后续调度/验收中以该最新要求为准。';
+    await host.dispatchToCoordinator(from: '人工介入', message: notice);
+
+    return post;
   }
 
   /// Sends a direct user instruction straight to [memberNameOrId] without
@@ -1848,6 +2237,19 @@ class OrchestratorRuntime extends ChangeNotifier {
     bool branchesCleaned = true,
   }) {
     final now = _clock();
+    // Finalize any non-terminal members so completed runs and their archived
+    // topologies never leave stale "working"/"idle" members blocking auto-retire.
+    for (var i = 0; i < _members.length; i++) {
+      final member = _members[i];
+      if (!member.status.isTerminal) {
+        _members[i] = member.copyWith(
+          status: OrchestratorMemberStatus.done,
+          elapsed: member.elapsed > Duration.zero
+              ? member.elapsed
+              : _elapsedFor(member, now),
+        );
+      }
+    }
     final ledger = [
       for (final member in _members)
         OrchestratorRoleLedgerEntry(
@@ -1873,6 +2275,16 @@ class OrchestratorRuntime extends ChangeNotifier {
     );
     _delivery = summary;
     _phase = OrchestratorPhase.completed;
+    _archivedRuns[summary.id] = OrchestratorRunArchive(
+      id: summary.id,
+      modeName: _activeMode?.name ?? _contract?.modeName ?? '编排模式',
+      mode: _activeMode,
+      headline: summary.headline,
+      contract: _contract,
+      members: List.unmodifiable(_members),
+      board: List.unmodifiable(_board),
+      completedAt: now,
+    );
     _timeline.add(
       OrchestratorDeliveryItem(
         id: summary.id,
@@ -1897,6 +2309,247 @@ class OrchestratorRuntime extends ChangeNotifier {
       'autoHealCount': _autoHealEvents.length,
     if (_delivery != null) 'delivery': _delivery!.toJson(),
   };
+
+  /// Serializes all durable UI and runtime state so design blueprints and
+  /// war-room cards survive conversation switches, reloads, and app restarts.
+  Map<String, Object?> toSnapshotJson() => {
+    'version': 1,
+    'phase': _phase.name,
+    if (_activeMode != null) 'activeMode': _activeMode!.toJson(),
+    if (_draft != null) 'draft': _draft!.toJson(),
+    if (_activeDesignBlueprintId != null)
+      'activeDesignBlueprintId': _activeDesignBlueprintId,
+    if (_contract != null) 'contract': _contract!.toJson(),
+    if (_board.isNotEmpty)
+      'board': [for (final post in _board) post.toJson()],
+    if (_members.isNotEmpty)
+      'members': [for (final member in _members) member.toJson()],
+    if (_autoHealEvents.isNotEmpty)
+      'autoHealEvents': [for (final event in _autoHealEvents) event.toJson()],
+    if (_decisions.isNotEmpty)
+      'decisions': [for (final decision in _decisions) decision.toJson()],
+    if (_delivery != null) 'delivery': _delivery!.toJson(),
+    if (_archivedRuns.isNotEmpty)
+      'archivedRuns': [
+        for (final archive in _archivedRuns.values) archive.toJson(),
+      ],
+    if (_timeline.isNotEmpty)
+      'timeline': [for (final item in _timeline) item.toJson()],
+    'seqCounter': _seqCounter,
+    'itemCounter': _itemCounter,
+  };
+
+  /// Restores state previously produced by [toSnapshotJson].
+  ///
+  /// Any members that were `working` before restart are normalized to `idle`
+  /// because their old background processes are no longer live.
+  bool restoreSnapshotJson(Map<Object?, Object?> json) {
+    final restoredTimeline = <OrchestratorTimelineItem>[];
+    if (json['timeline'] is List) {
+      for (final raw in json['timeline'] as List) {
+        if (raw is Map) {
+          final parsed = OrchestratorTimelineItem.fromJson(raw);
+          if (parsed != null) restoredTimeline.add(parsed);
+        }
+      }
+    }
+
+    OrchestratorMode? restoredActiveMode;
+    if (json['activeMode'] is Map) {
+      final parsed = OrchestratorMode.fromJson(json['activeMode'] as Map);
+      restoredActiveMode = store.byId(parsed.id) ?? parsed;
+    }
+
+    OrchestratorDraft? restoredDraft;
+    if (json['draft'] is Map) {
+      final parsed = OrchestratorDraft.fromJson(json['draft'] as Map);
+      restoredDraft = parsed.availableAgents.isEmpty
+          ? parsed.copyWith(availableAgents: _availableAgents)
+          : parsed;
+    }
+
+    final restoredContract = json['contract'] is Map
+        ? OrchestratorContract.fromJson(json['contract'] as Map)
+        : null;
+
+    final restoredBoard = <OrchestratorBoardPost>[];
+    if (json['board'] is List) {
+      for (final raw in json['board'] as List) {
+        if (raw is Map) {
+          restoredBoard.add(OrchestratorBoardPost.fromJson(raw));
+        }
+      }
+    }
+
+    final restoredMembers = <OrchestratorMemberState>[];
+    if (json['members'] is List) {
+      for (final raw in json['members'] as List) {
+        if (raw is Map) {
+          final member = OrchestratorMemberState.fromJson(raw);
+          restoredMembers.add(
+            member.status == OrchestratorMemberStatus.working
+                ? member.copyWith(status: OrchestratorMemberStatus.idle)
+                : member,
+          );
+        }
+      }
+    }
+
+    final restoredAutoHeal = <OrchestratorAutoHealEvent>[];
+    if (json['autoHealEvents'] is List) {
+      for (final raw in json['autoHealEvents'] as List) {
+        if (raw is Map) {
+          restoredAutoHeal.add(OrchestratorAutoHealEvent.fromJson(raw));
+        }
+      }
+    }
+
+    final restoredDecisions = <OrchestratorDecisionRequest>[];
+    if (json['decisions'] is List) {
+      for (final raw in json['decisions'] as List) {
+        if (raw is Map) {
+          restoredDecisions.add(OrchestratorDecisionRequest.fromJson(raw));
+        }
+      }
+    }
+
+    final restoredDelivery = json['delivery'] is Map
+        ? OrchestratorDeliverySummary.fromJson(json['delivery'] as Map)
+        : null;
+
+    final restoredArchives = <String, OrchestratorRunArchive>{};
+    if (json['archivedRuns'] is List) {
+      for (final raw in json['archivedRuns'] as List) {
+        if (raw is Map) {
+          final parsed = OrchestratorRunArchive.fromJson(raw);
+          if (parsed.id.isNotEmpty) {
+            final normalizedMembers = [
+              for (final m in parsed.members)
+                m.status.isTerminal
+                    ? m
+                    : m.copyWith(status: OrchestratorMemberStatus.done),
+            ];
+            restoredArchives[parsed.id] = OrchestratorRunArchive(
+              id: parsed.id,
+              modeName: parsed.modeName,
+              mode: parsed.mode,
+              headline: parsed.headline,
+              contract: parsed.contract,
+              members: List.unmodifiable(normalizedMembers),
+              board: parsed.board,
+              completedAt: parsed.completedAt,
+            );
+          }
+        }
+      }
+    }
+    if (restoredDelivery != null &&
+        !restoredArchives.containsKey(restoredDelivery.id) &&
+        (restoredMembers.isNotEmpty ||
+            restoredActiveMode != null ||
+            restoredContract != null ||
+            restoredBoard.isNotEmpty)) {
+      restoredArchives[restoredDelivery.id] = OrchestratorRunArchive(
+        id: restoredDelivery.id,
+        modeName:
+            restoredActiveMode?.name ?? restoredContract?.modeName ?? '编排模式',
+        mode: restoredActiveMode,
+        headline: restoredDelivery.headline,
+        contract: restoredContract,
+        members: List.unmodifiable([
+          for (final m in restoredMembers)
+            m.status.isTerminal
+                ? m
+                : m.copyWith(status: OrchestratorMemberStatus.done),
+        ]),
+        board: List.unmodifiable(restoredBoard),
+        completedAt: restoredDelivery.timestamp,
+      );
+    }
+
+    var restoredPhase = OrchestratorPhase.idle;
+    final rawPhase = json['phase'] as String?;
+    for (final candidate in OrchestratorPhase.values) {
+      if (candidate.name == rawPhase) {
+        restoredPhase = candidate;
+        break;
+      }
+    }
+    // Never resume a dead running loop or ambush a reopened business thread
+    // with an abandoned Design Studio overlay after app restart.
+    if (restoredPhase == OrchestratorPhase.running ||
+        restoredPhase == OrchestratorPhase.designing) {
+      restoredPhase = OrchestratorPhase.idle;
+    }
+
+    final hasAnything =
+        restoredActiveMode != null ||
+        restoredDraft != null ||
+        restoredTimeline.isNotEmpty ||
+        restoredArchives.isNotEmpty ||
+        restoredMembers.isNotEmpty ||
+        restoredContract != null ||
+        restoredBoard.isNotEmpty ||
+        restoredDecisions.isNotEmpty ||
+        restoredDelivery != null ||
+        restoredPhase == OrchestratorPhase.designing;
+    if (!hasAnything) return false;
+
+    _phase = restoredPhase;
+    _activeMode = restoredActiveMode;
+    _draft = restoredDraft;
+    _activeDesignBlueprintId = json['activeDesignBlueprintId'] as String?;
+    _contract = restoredContract;
+    _board
+      ..clear()
+      ..addAll(restoredBoard);
+    _members
+      ..clear()
+      ..addAll(restoredMembers);
+    _autoHealEvents
+      ..clear()
+      ..addAll(restoredAutoHeal);
+    _decisions
+      ..clear()
+      ..addAll(restoredDecisions);
+    _delivery = restoredDelivery;
+    _archivedRuns
+      ..clear()
+      ..addAll(restoredArchives);
+    _timeline
+      ..clear()
+      ..addAll(restoredTimeline);
+
+    var maxSeq = (json['seqCounter'] as num?)?.toInt() ?? 0;
+    for (final post in _board) {
+      if (post.seq > maxSeq) maxSeq = post.seq;
+    }
+    _seqCounter = maxSeq;
+
+    var maxItem = (json['itemCounter'] as num?)?.toInt() ?? 0;
+    if (_timeline.length > maxItem) maxItem = _timeline.length;
+    final suffixPattern = RegExp(r'-(\d+)$');
+    void bumpFromId(String id) {
+      final match = suffixPattern.firstMatch(id);
+      if (match == null) return;
+      final n = int.tryParse(match.group(1)!) ?? 0;
+      if (n > maxItem) maxItem = n;
+    }
+
+    for (final item in _timeline) {
+      bumpFromId(item.id);
+    }
+    for (final archiveId in _archivedRuns.keys) {
+      bumpFromId(archiveId);
+    }
+    _itemCounter = maxItem;
+
+    if (isActive || isDesigning) {
+      OrchestratorRuntimeRegistry.promote(this);
+    }
+    _notify();
+    return true;
+  }
 
   @override
   void dispose() {
@@ -2146,6 +2799,20 @@ class OrchestratorRuntime extends ChangeNotifier {
   void _syncLatestBlueprintItem() {
     final current = _draft;
     if (current == null) return;
+    if (_activeDesignBlueprintId case final targetId?) {
+      for (var i = _timeline.length - 1; i >= 0; i--) {
+        if (_timeline[i] case final OrchestratorBlueprintItem existing
+            when existing.id == targetId) {
+          _timeline[i] = OrchestratorBlueprintItem(
+            id: existing.id,
+            timestamp: existing.timestamp,
+            draft: current,
+            commentary: existing.commentary,
+          );
+          return;
+        }
+      }
+    }
     for (var i = _timeline.length - 1; i >= 0; i--) {
       if (_timeline[i] case final OrchestratorBlueprintItem existing) {
         _timeline[i] = OrchestratorBlueprintItem(

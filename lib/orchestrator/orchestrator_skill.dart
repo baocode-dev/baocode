@@ -64,9 +64,9 @@ BaoCode lets users design reusable multi-agent team modes directly in conversati
 When the user wants to create or tweak an orchestrator mode:
 
 1. Call `mcp__baocode__orchestrator_list_agents` to discover real available agents/plugins and their configured models on this machine. Never invent unavailable agent IDs.
-2. Call `mcp__baocode__orchestrator_draft` with a clean pipeline (`leader`, `roles` split across `build` and `verify` stages with `agent`, `model`, `count`, `permission`, `fallback`, and `rules`: `review_gate`, `isolate_branch`, `auto_fallback`, `max_rejects`).
-   - This updates BaoCode's live interactive Blueprint Card directly in chat; the user can click any node to tweak it or send follow-up natural language to iterate.
-   - Keep prose concise (1–2 sentences); never dump raw JSON into the reply.
+2. Tailor roles to the user's actual request and current repository instead of assuming fixed tech stacks or canned templates. Call `mcp__baocode__orchestrator_draft` with a clean pipeline (`leader`, `roles` split across `build` and `verify` stages with `agent`, `model`, `count`, `permission`, `fallback`, and `rules`: `review_gate`, `isolate_branch`, `auto_fallback`, `max_rejects`).
+   - This updates BaoCode's pinned live Orchestrator Topology Panel directly at the top of chat; the user can click any node to tweak it or send follow-up natural language to iterate.
+   - Keep prose to 1–2 crisp sentences explaining the rationale or change; NEVER dump raw JSON or repeat a redundant Markdown role table below the panel.
 3. Call `mcp__baocode__orchestrator_save_mode` only when the user confirms they want to save it into the bottom-left Mode dropdown.
 
 ## 2. Low-Noise War-Room Execution Rules

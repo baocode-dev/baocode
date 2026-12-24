@@ -1,3 +1,4 @@
+import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_events.dart';
 import 'package:baocode/orchestrator/orchestrator_mode.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_cards.dart';
@@ -96,6 +97,8 @@ OrchestratorMode _sampleMode() => const OrchestratorMode(
 Widget _wrap(Widget child, {Brightness brightness = Brightness.dark}) =>
     MaterialApp(
       theme: ThemeData(brightness: brightness),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
@@ -235,7 +238,7 @@ void main() {
     expect(find.text('至少保留一个队员角色'), findsOneWidget);
   });
 
-  testWidgets('blueprint card toggles rule pills, quick refines, and transitions save CTA', (
+  testWidgets('blueprint card toggles rule pills, adds role inline without canned chips, and transitions save CTA', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1100, 900);
@@ -246,7 +249,6 @@ void main() {
       mode: _sampleMode(),
       availableAgents: _testAgents,
     );
-    final refinedPrompts = <String>[];
     String? startedModeId;
 
     await tester.pumpWidget(
@@ -257,7 +259,6 @@ void main() {
             onUpdateDraft: (updated) {
               setState(() => draft = draft.copyWith(mode: updated));
             },
-            onRefineDraft: refinedPrompts.add,
             onSaveDraft: () {
               setState(() => draft = draft.copyWith(isSaved: true));
             },
@@ -266,6 +267,11 @@ void main() {
         ),
       ),
     );
+
+    // No hardcoded canned refinement chips.
+    expect(find.text('+ 加测试角色'), findsNothing);
+    expect(find.text('审查换 Opus'), findsNothing);
+    expect(find.text('换省钱模型'), findsNothing);
 
     // Toggle all rule pills
     await tester.tap(find.byKey(const ValueKey('rule-pill-reviewGate')));
@@ -291,9 +297,30 @@ void main() {
     await tester.pump();
     expect(draft.mode.rules.maxRejects, 1);
 
-    // Quick conversational refinement chip
-    await tester.tap(find.text('审查换 Opus'));
-    expect(refinedPrompts, ['把审查换成 Opus']);
+    // Deterministic "+ 添加角色" adds a role and opens its inline tweak bar.
+    expect(draft.mode.roles.length, 3);
+    await tester.tap(find.byKey(const ValueKey('blueprint-add-role-btn')));
+    await tester.pumpAndSettle();
+    expect(draft.mode.roles.length, 4);
+    final addedRole = draft.mode.roles.last;
+    expect(addedRole.agentId, 'claude-code');
+    expect(
+      find.byKey(ValueKey('blueprint-tweak-${addedRole.id}')),
+      findsOneWidget,
+    );
+
+    // Inline role rename & stage switch (执行 -> 审查).
+    await tester.enterText(
+      find.byKey(ValueKey('tweak-role-name-${addedRole.id}')),
+      '安全审计',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(ValueKey('tweak-role-stage-${addedRole.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('审查').last);
+    await tester.pumpAndSettle();
+    expect(draft.mode.roles.last.name, '安全审计');
+    expect(draft.mode.roles.last.stage, OrchestratorRoleStage.verify);
 
     // Save button -> becomes "立即用此模式开工 →"
     expect(find.text('草稿'), findsOneWidget);
@@ -398,28 +425,27 @@ void main() {
       ),
     );
 
-    // Open leader tweak with empty models list -> no DropdownButton assertion
+    // Open leader tweak with empty models list -> native IdeMenu trigger, disabled safely
+    expect(find.byType(DropdownButton<String>), findsNothing);
     await tester.tap(find.byKey(const ValueKey('blueprint-node-leader')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('blueprint-tweak-leader')), findsOneWidget);
-    final leaderModelDropdown = tester.widget<DropdownButton<String>>(
+    final leaderModelTrigger = tester.widget<GestureDetector>(
       find.byKey(const ValueKey('tweak-leader-model')),
     );
-    expect(leaderModelDropdown.value, isNull);
-    expect(leaderModelDropdown.onChanged, isNull);
+    expect(leaderModelTrigger.onTap, isNull);
 
     // Open role tweak with empty models list -> disabled safely, no crash
     await tester.tap(find.byKey(const ValueKey('blueprint-node-r1')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('blueprint-tweak-r1')), findsOneWidget);
-    final roleModelDropdown = tester.widget<DropdownButton<String>>(
+    final roleModelTrigger = tester.widget<GestureDetector>(
       find.byKey(const ValueKey('tweak-role-model-r1')),
     );
-    expect(roleModelDropdown.value, isNull);
-    expect(roleModelDropdown.onChanged, isNull);
+    expect(roleModelTrigger.onTap, isNull);
     expect(find.text('默认模型'), findsOneWidget);
 
-    // Switch role to Claude Code (with duplicate model ids) -> populates & enables model dropdown
+    // Switch role to Claude Code (with duplicate model ids) -> populates & enables native IdeMenu
     await tester.tap(find.byKey(const ValueKey('tweak-role-agent-r1')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Claude Code').last);
@@ -427,11 +453,18 @@ void main() {
     expect(draft.mode.roles.single.agentId, 'claude-code');
     expect(draft.mode.roles.single.model, 'claude-opus-4-6');
 
-    final enabledModelDropdown = tester.widget<DropdownButton<String>>(
+    final enabledModelTrigger = tester.widget<GestureDetector>(
       find.byKey(const ValueKey('tweak-role-model-r1')),
     );
-    expect(enabledModelDropdown.value, 'claude-opus-4-6');
-    expect(enabledModelDropdown.items?.length, 2);
+    expect(enabledModelTrigger.onTap, isNotNull);
+
+    // Open native IdeMenu for model selection and verify deduplicated models.
+    await tester.tap(find.byKey(const ValueKey('tweak-role-model-r1')));
+    await tester.pumpAndSettle();
+    expect(find.text('claude-sonnet-4-6'), findsOneWidget);
+    await tester.tap(find.text('claude-sonnet-4-6'));
+    await tester.pumpAndSettle();
+    expect(draft.mode.roles.single.model, 'claude-sonnet-4-6');
 
     // Switch back to Local ACP (empty models) -> clears stale model safely
     await tester.tap(find.byKey(const ValueKey('tweak-role-agent-r1')));

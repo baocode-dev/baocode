@@ -16035,11 +16035,11 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get orchestratorDesignPlaceholderEmpty =>
-      'Mô tả cách chia nhóm bạn muốn hoặc chọn gợi ý phía trên…';
+      'Mô tả cách chia nhóm bạn muốn hoặc nhờ AI đề xuất theo dự án này…';
 
   @override
   String get orchestratorDesignPlaceholderRefine =>
-      'Chỉnh sửa tự nhiên (vd: thêm vai trò test, đổi reviewer sang Opus)…';
+      'Nhắn AI điều chỉnh vai trò, mô hình hoặc quy tắc…';
 
   @override
   String get orchestratorWarRoomPlaceholder =>

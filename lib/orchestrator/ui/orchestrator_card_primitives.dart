@@ -6,12 +6,13 @@ import '../../chat/widgets/inline_code.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
+import '../../theme/workbench_theme.dart' show themeColors;
 
-/// Theme-aware palette for in-chat Orchestrator Mode cards.
+/// Theme-aware palette for Orchestrator workspace panels and in-chat cards.
 ///
-/// Derives base surfaces and semantic colors from BaoCode's [AppColors] and
-/// [Theme.of(context).brightness] so every card adapts cleanly to both dark
-/// and light workbench themes without flashy indicators.
+/// Derives every color from BaoCode's active [AppColors] and [themeColors] so
+/// warm, cool, high-contrast, and light workbench themes stay visually cohesive
+/// with zero hardcoded purple or clashing accents.
 @immutable
 class OrchestratorPalette {
   const OrchestratorPalette({
@@ -29,6 +30,10 @@ class OrchestratorPalette {
     required this.accent,
     required this.accentSoft,
     required this.accentBorder,
+    required this.accentText,
+    required this.buttonBg,
+    required this.buttonFg,
+    required this.codeFg,
     required this.violet,
     required this.violetSoft,
     required this.violetBorder,
@@ -47,6 +52,7 @@ class OrchestratorPalette {
 
   factory OrchestratorPalette.of(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = themeColors;
     Color pick(Color primary, Color darkFallback, Color lightFallback) =>
         primary.a > 0 ? primary : (isDark ? darkFallback : lightFallback);
 
@@ -55,7 +61,19 @@ class OrchestratorPalette {
       const Color(0xFF7AA2F7),
       const Color(0xFF2563EB),
     );
-    final violet = isDark ? const Color(0xFFB38BFA) : const Color(0xFF6D42C7);
+    final rawButtonBg = colors['button.background'];
+    final buttonBg = rawButtonBg.a > 0 ? rawButtonBg : accent;
+    final rawButtonFg = colors['button.foreground'];
+    final buttonFg = rawButtonFg.a > 0
+        ? rawButtonFg
+        : (buttonBg.computeLuminance() > 0.45
+              ? const Color(0xFF141414)
+              : Colors.white);
+    final codeFg = AppColors.inlineCode.a > 0 ? AppColors.inlineCode : accent;
+    final accentText =
+        Color.lerp(AppColors.textPrimary, accent, isDark ? 0.55 : 0.78) ??
+        accent;
+
     final pass = pick(
       AppColors.added,
       const Color(0xFF58C98A),
@@ -87,6 +105,9 @@ class OrchestratorPalette {
       nestedBg,
     );
 
+    final accentSoft = accent.withValues(alpha: isDark ? 0.13 : 0.10);
+    final accentBorder = accent.withValues(alpha: isDark ? 0.34 : 0.30);
+
     return OrchestratorPalette(
       isDark: isDark,
       cardBg: cardBg,
@@ -102,12 +123,17 @@ class OrchestratorPalette {
       textMuted: AppColors.textMuted,
       textFaint: AppColors.textFaint,
       accent: accent,
-      accentSoft: accent.withValues(alpha: isDark ? 0.13 : 0.10),
-      accentBorder: accent.withValues(alpha: isDark ? 0.34 : 0.30),
-      violet: violet,
-      violetSoft: violet.withValues(alpha: isDark ? 0.14 : 0.10),
-      violetBorder: violet.withValues(alpha: isDark ? 0.38 : 0.34),
-      violetText: isDark ? const Color(0xFFE4D6FF) : const Color(0xFF4F2B9E),
+      accentSoft: accentSoft,
+      accentBorder: accentBorder,
+      accentText: accentText,
+      buttonBg: buttonBg,
+      buttonFg: buttonFg,
+      codeFg: codeFg,
+      // Legacy aliases mapped directly to the active theme's accent tokens.
+      violet: accent,
+      violetSoft: accentSoft,
+      violetBorder: accentBorder,
+      violetText: accentText,
       pass: pass,
       passSoft: pass.withValues(alpha: isDark ? 0.11 : 0.09),
       passBorder: pass.withValues(alpha: isDark ? 0.34 : 0.32),
@@ -117,7 +143,8 @@ class OrchestratorPalette {
       warn: warn,
       warnSoft: warn.withValues(alpha: isDark ? 0.10 : 0.09),
       warnBorder: warn.withValues(alpha: isDark ? 0.28 : 0.30),
-      warnText: isDark ? const Color(0xFFEDD2A8) : const Color(0xFF7A4506),
+      warnText:
+          Color.lerp(AppColors.textPrimary, warn, isDark ? 0.62 : 0.85) ?? warn,
     );
   }
 
@@ -135,6 +162,10 @@ class OrchestratorPalette {
   final Color accent;
   final Color accentSoft;
   final Color accentBorder;
+  final Color accentText;
+  final Color buttonBg;
+  final Color buttonFg;
+  final Color codeFg;
   final Color violet;
   final Color violetSoft;
   final Color violetBorder;
@@ -357,13 +388,13 @@ class OrchestratorCompactButton extends StatelessWidget {
         builder: (context, hovered) {
           final (bg, fg, borderColor) = switch (tone) {
             OrchestratorButtonTone.primary => (
-              p.textPrimary.withValues(alpha: hovered ? 0.90 : 1.0),
-              p.isDark ? const Color(0xFF121318) : Colors.white,
+              p.buttonBg.withValues(alpha: hovered ? 0.90 : 1.0),
+              p.buttonFg,
               Colors.transparent,
             ),
             OrchestratorButtonTone.violet => (
-              p.violet.withValues(alpha: hovered ? 0.90 : 1.0),
-              p.isDark ? const Color(0xFF12101A) : Colors.white,
+              p.buttonBg.withValues(alpha: hovered ? 0.90 : 1.0),
+              p.buttonFg,
               Colors.transparent,
             ),
             OrchestratorButtonTone.dangerGhost => (

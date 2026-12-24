@@ -18,9 +18,12 @@ class OrchestratorChatActions {
     this.onSaveDraft,
     this.onUseSavedMode,
     this.onMentionMember,
+    this.onOpenMember,
     this.onDirectMessageMember,
     this.onSelectDecision,
     this.onOpenFileDiff,
+    this.onInspectRunTopology,
+    this.hasArchivedRun,
     this.isMemberExpanded,
     this.onToggleMemberExpanded,
     this.availableAgents = const [],
@@ -49,6 +52,9 @@ class OrchestratorChatActions {
   /// "调整分工", peer message "回复", and decision "我自己打字补充…").
   final ValueChanged<String>? onMentionMember;
 
+  /// Drills into the specified member's independent conversation drawer.
+  final ValueChanged<String>? onOpenMember;
+
   /// Sends a direct message from an expanded member activity row straight to
   /// [memberId] without routing through the coordinator.
   final void Function(String memberId, String text)? onDirectMessageMember;
@@ -61,6 +67,14 @@ class OrchestratorChatActions {
   /// Opens [path] in BaoCode's existing right-pane diff viewer. When null,
   /// file pills fall back to `FileOpenScope.find(context)`.
   final ValueChanged<String>? onOpenFileDiff;
+
+  /// Reopens an archived historical run's topology in the top dock (`历史回看`)
+  /// when the user clicks `查看拓扑` on a completed delivery card.
+  final ValueChanged<String>? onInspectRunTopology;
+
+  /// Returns true when a completed delivery card has an archived topology
+  /// snapshot available for replay.
+  final bool Function(String deliveryId)? hasArchivedRun;
 
   /// Optional external expansion lookup for member activity rows so expanded
   /// state survives list rebuilds.

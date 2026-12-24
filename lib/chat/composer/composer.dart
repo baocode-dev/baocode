@@ -109,6 +109,8 @@ class ChatComposer extends StatefulWidget {
     this.draft,
     this.openEditor,
     this.hostFiles,
+    this.placeholderOverride,
+    this.bypassCoordinatorStreaming = false,
   });
 
   final ChatSession session;
@@ -138,6 +140,15 @@ class ChatComposer extends StatefulWidget {
 
   /// The file open in the editor beside the chat (see [ChatSession.send]).
   final OpenEditor? Function()? openEditor;
+
+  /// Optional override for the input placeholder (e.g. when talking directly
+  /// to a focused orchestrator member selected on the live canvas).
+  final String? placeholderOverride;
+
+  /// Allows submitting immediately even while the main coordinator [session]
+  /// is streaming (e.g. when the user clicked a live worker node to message
+  /// that worker directly).
+  final bool bypassCoordinatorStreaming;
 
   /// A remote project's host's files, where files of this machine's put
   /// in (let go from another app, pasted, picked) are copied first, for its
@@ -1720,10 +1731,11 @@ class ChatComposerState extends State<ChatComposer>
 
   /// The dock's composer shows a stop button while a turn runs; an editing
   /// composer can always submit (resending stops the running turn). Direct
-  /// `@member` war-room messages and local orchestrator design messages also
-  /// bypass coordinator blocking.
+  /// `@member` war-room messages, focused member conversations, and local
+  /// orchestrator design messages also bypass coordinator blocking.
   bool get _showsStop =>
       widget.onSubmit == null &&
+      !widget.bypassCoordinatorStreaming &&
       widget.session.isStreaming &&
       !widget.session.isDesigningOrchestrator &&
       !(widget.session.canQueue && _canSend) &&
@@ -1743,7 +1755,10 @@ class ChatComposerState extends State<ChatComposer>
   void _submit() {
     // Empty while a turn runs, messages queued behind it: the first of them
     // taken up now, as its Send Now.
-    if (widget.onSubmit == null && widget.session.isStreaming && !_canSend) {
+    if (widget.onSubmit == null &&
+        !widget.bypassCoordinatorStreaming &&
+        widget.session.isStreaming &&
+        !_canSend) {
       if (widget.session.queued.firstOrNull case (final id, _)) {
         widget.session.sendQueuedNow(id);
       }
@@ -2215,6 +2230,10 @@ class ChatComposerState extends State<ChatComposer>
   String _resolvePlaceholder(BuildContext context) {
     final l10n = context.l10n;
     if (widget.onSubmit == null) {
+      if (widget.placeholderOverride case final override?
+          when override.isNotEmpty) {
+        return override;
+      }
       if (widget.session.isDesigningOrchestrator) {
         return widget.session.orchestratorOrNull?.draft == null
             ? l10n.orchestratorDesignPlaceholderEmpty
@@ -2222,6 +2241,9 @@ class ChatComposerState extends State<ChatComposer>
       }
       if (widget.session.isOrchestratorSwarmActive) {
         return l10n.orchestratorWarRoomPlaceholder;
+      }
+      if (widget.session.activeOrchestratorMode case final mode?) {
+        return '给「${mode.name}」派发任务，回车即拉起团队开工…';
       }
     }
     return l10n.composerPlaceholder;
@@ -2434,19 +2456,15 @@ class ChatComposerState extends State<ChatComposer>
       selectedOption = KernelOption(
         '__orchestrator_design__',
         l10n.orchestratorDesigningMode,
-        Icons.hub_outlined,
+        Codicons.typeHierarchySub,
         '',
-        iconBuilder: (size, color) =>
-            _OrchestratorEmblem(size: size, color: color),
       );
     } else if (activeOrch != null) {
       selectedOption = KernelOption(
         '__orchestrator__:${activeOrch.id}',
         activeOrch.name,
-        Icons.hub_outlined,
+        Codicons.typeHierarchySub,
         activeOrch.description,
-        iconBuilder: (size, color) =>
-            _OrchestratorEmblem(size: size, color: color),
       );
     } else {
       selectedOption = mode.selected;
@@ -2457,7 +2475,7 @@ class ChatComposerState extends State<ChatComposer>
       options: mode.options,
       selected: selectedOption,
       emphasized: true,
-      pillAccent: showOrchPill ? palette.violet : null,
+      pillAccent: showOrchPill ? palette.accent : null,
       menuWidth: 312,
       tooltip: _hovers.mode,
       tapRegionGroupId: widget.tapRegionGroupId,
@@ -2474,18 +2492,18 @@ class ChatComposerState extends State<ChatComposer>
                   option: KernelOption(
                     'orchestrator:${saved.id}',
                     saved.name,
-                    Icons.hub_outlined,
+                    Codicons.typeHierarchySub,
                     saved.description,
-                    iconBuilder: (size, _) =>
-                        _OrchestratorEmblem(size: size, color: palette.violet),
                   ),
                   selected: !designing && activeOrch?.id == saved.id,
                   onSelected: () => session.selectOrchestratorMode(saved),
                   action: (
                     label: l10n.orchestratorEditModeAction,
                     tooltip: l10n.orchestratorEditModeTooltip,
-                    onTap: () =>
-                        session.startOrchestratorDesign(existingModeId: saved.id),
+                    onTap: () {
+                      session.startOrchestratorDesign(existingModeId: saved.id);
+                      _focusNode.requestFocus();
+                    },
                   ),
                 ),
             ],
@@ -2498,64 +2516,15 @@ class ChatComposerState extends State<ChatComposer>
           icon: Icons.add_rounded,
           hint: l10n.orchestratorCreateModeHint,
           accent: true,
-          accentColor: palette.violet,
-          onTap: () => session.startOrchestratorDesign(),
+          accentColor: palette.accent,
+          onTap: () {
+            session.startOrchestratorDesign();
+            _focusNode.requestFocus();
+          },
         ),
       ],
     );
   }
-}
-
-/// Crisp geometric 4-diamond emblem (`❖`) used for Orchestrator Modes in the
-/// mode pill and dropdown so it renders identically across platforms.
-class _OrchestratorEmblem extends StatelessWidget {
-  const _OrchestratorEmblem({required this.size, required this.color});
-
-  final double size;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) => CustomPaint(
-    size: Size.square(size),
-    painter: _OrchestratorEmblemPainter(color),
-  );
-}
-
-class _OrchestratorEmblemPainter extends CustomPainter {
-  const _OrchestratorEmblemPainter(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-    final cx = size.width / 2;
-    final cy = size.height / 2;
-    final d = size.width * 0.27;
-    final r = size.width * 0.2;
-
-    void diamond(double x, double y) {
-      final path = Path()
-        ..moveTo(x, y - r)
-        ..lineTo(x + r, y)
-        ..lineTo(x, y + r)
-        ..lineTo(x - r, y)
-        ..close();
-      canvas.drawPath(path, paint);
-    }
-
-    diamond(cx, cy - d);
-    diamond(cx + d, cy);
-    diamond(cx, cy + d);
-    diamond(cx - d, cy);
-  }
-
-  @override
-  bool shouldRepaint(_OrchestratorEmblemPainter oldDelegate) =>
-      oldDelegate.color != color;
 }
 
 /// Polish, Enhance prompt as it says (see [ChatComposerState._polish]): a

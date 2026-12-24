@@ -1,8 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/own_selection.dart';
+import '../../ide/ide_menu.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
+import '../../theme/workbench_theme.dart' show themeColors;
 import '../orchestrator_mode.dart';
 import 'orchestrator_card_primitives.dart';
 
@@ -13,10 +20,11 @@ import 'orchestrator_card_primitives.dart';
 /// - Inline mode renaming
 /// - Horizontal pipeline (`Coordinator -> Build Roles -> Verify Roles`)
 /// - Click-to-expand inline tweak bar on ANY node (leader or role) for
-///   zero-latency Agent / Model / Count / Permission changes or role removal
+///   zero-latency Role Name / Stage / Agent / Model / Count / Permission
+///   changes or role removal
 /// - Toggleable rule pills (`reviewGate`, `isolateBranch`, `autoFallback`,
 ///   `maxRejects`)
-/// - Footer quick conversational refinement chips + Save / Start CTA
+/// - Footer `+ 添加角色` action + Save / Start CTA
 class OrchestratorBlueprintCard extends StatefulWidget {
   const OrchestratorBlueprintCard({
     super.key,
@@ -27,6 +35,9 @@ class OrchestratorBlueprintCard extends StatefulWidget {
     this.onRefineDraft,
     this.onSaveDraft,
     this.onUseSavedMode,
+    this.onExitDesign,
+    this.onDeleteMode,
+    this.onCollapse,
   });
 
   final OrchestratorDraft draft;
@@ -38,12 +49,9 @@ class OrchestratorBlueprintCard extends StatefulWidget {
   final ValueChanged<String>? onRefineDraft;
   final VoidCallback? onSaveDraft;
   final ValueChanged<String>? onUseSavedMode;
-
-  static const quickRefinements = <({String label, String prompt})>[
-    (label: '+ 加测试角色', prompt: '加个专门补边界单测的测试角色'),
-    (label: '审查换 Opus', prompt: '把审查换成 Opus'),
-    (label: '换省钱模型', prompt: '执行角色全部换成省钱模型'),
-  ];
+  final VoidCallback? onExitDesign;
+  final VoidCallback? onDeleteMode;
+  final VoidCallback? onCollapse;
 
   @override
   State<OrchestratorBlueprintCard> createState() =>
@@ -53,6 +61,8 @@ class OrchestratorBlueprintCard extends StatefulWidget {
 class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
   late final TextEditingController _nameController;
   final FocusNode _nameFocusNode = FocusNode();
+  final TextEditingController _roleNameController = TextEditingController();
+  final FocusNode _roleNameFocusNode = FocusNode();
   String? _editingNodeId;
   String? _inlineNotice;
 
@@ -111,6 +121,7 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
     super.initState();
     _nameController = TextEditingController(text: _mode.name);
     _editingNodeId = widget.draft.editingNodeId;
+    _syncRoleNameController();
   }
 
   @override
@@ -132,13 +143,26 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
         widget.draft.editingNodeId != null) {
       _editingNodeId = widget.draft.editingNodeId;
     }
+    _syncRoleNameController();
   }
 
   @override
   void dispose() {
     _nameController.dispose();
     _nameFocusNode.dispose();
+    _roleNameController.dispose();
+    _roleNameFocusNode.dispose();
     super.dispose();
+  }
+
+  void _syncRoleNameController() {
+    if (_roleNameFocusNode.hasFocus) return;
+    final editingId = _editingNodeId;
+    if (editingId == null || editingId == 'leader') return;
+    final role = _mode.roles.where((r) => r.id == editingId).firstOrNull;
+    if (role != null && _roleNameController.text != role.name) {
+      _roleNameController.text = role.name;
+    }
   }
 
   void _emitMode(OrchestratorMode updated) {
@@ -150,6 +174,12 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
     setState(() {
       _inlineNotice = null;
       _editingNodeId = _editingNodeId == nodeId ? null : nodeId;
+      if (_editingNodeId != null && _editingNodeId != 'leader') {
+        final role = _mode.roles
+            .where((r) => r.id == _editingNodeId)
+            .firstOrNull;
+        if (role != null) _roleNameController.text = role.name;
+      }
     });
   }
 
@@ -236,6 +266,8 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
 
   void _updateRole(
     String roleId, {
+    String? name,
+    OrchestratorRoleStage? stage,
     String? agentId,
     String? model,
     OrchestratorCountPolicy? countPolicy,
@@ -255,6 +287,8 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
             ? (agentOpt?.models.firstOrNull?.id ?? '')
             : existing.model);
     roles[index] = existing.copyWith(
+      name: name,
+      stage: stage,
       agentId: nextAgentId,
       agentLabel: nextAgentLabel,
       model: nextModel,
@@ -262,6 +296,30 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
       permission: permission,
     );
     _emitMode(_mode.copyWith(roles: roles));
+  }
+
+  void _addRole() {
+    final agent = _agents.first;
+    final model = agent.models.firstOrNull?.id ?? '';
+    final id = 'r${DateTime.now().microsecondsSinceEpoch}';
+    final role = OrchestratorRole(
+      id: id,
+      stage: OrchestratorRoleStage.build,
+      name: '角色 ${_mode.roles.length + 1}',
+      duty: '',
+      agentId: agent.id,
+      agentLabel: agent.label,
+      model: model,
+      countPolicy: OrchestratorCountPolicy.fixedOne,
+      permission: OrchestratorRolePermission.write,
+    );
+    final nextRoles = [..._mode.roles, role];
+    setState(() {
+      _inlineNotice = null;
+      _editingNodeId = id;
+      _roleNameController.text = role.name;
+    });
+    _emitMode(_mode.copyWith(roles: nextRoles));
   }
 
   void _removeRole(String roleId) {
@@ -306,8 +364,8 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
     final commentary = widget.commentary?.trim();
 
     final card = OrchestratorCardFrame(
-      borderRadius: 12,
-      borderColor: draft.isSaved ? p.passBorder : p.violetBorder,
+      borderRadius: 11,
+      borderColor: draft.isSaved ? p.passBorder : p.border,
       padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -381,13 +439,10 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
   ) {
     return Row(
       children: [
-        Text(
-          '❖',
-          style: TextStyle(color: p.violet, fontSize: 14, height: 1),
-        ),
+        Icon(Codicons.typeHierarchySub, size: 15, color: p.accent),
         const SizedBox(width: 6),
         SizedBox(
-          width: 156,
+          width: 172,
           child: OwnSelection(
             child: TextField(
               key: const ValueKey('blueprint-name-field'),
@@ -420,7 +475,7 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(6),
-                  borderSide: BorderSide(color: p.violet),
+                  borderSide: BorderSide(color: p.accent),
                 ),
               ),
             ),
@@ -429,7 +484,7 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            '点节点直接改模型，或在下方发话让 AI 重排',
+            '点节点直接改配置，或在下方继续对话调整',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(color: p.textFaint, fontSize: 11.5),
@@ -438,11 +493,46 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
         const SizedBox(width: 8),
         OrchestratorTag(
           label: draft.isSaved ? '已保存进菜单' : '草稿',
-          backgroundColor: draft.isSaved ? p.passSoft : p.violetSoft,
-          borderColor: draft.isSaved ? p.passBorder : p.violetBorder,
-          foregroundColor: draft.isSaved ? p.pass : p.violetText,
+          backgroundColor: draft.isSaved ? p.passSoft : p.accentSoft,
+          borderColor: draft.isSaved ? p.passBorder : p.accentBorder,
+          foregroundColor: draft.isSaved ? p.pass : p.accentText,
           fontSize: 11,
         ),
+        if (widget.onDeleteMode != null &&
+            draft.isEditingExisting &&
+            !draft.mode.builtIn) ...[
+          const SizedBox(width: 4),
+          OrchestratorCompactButton(
+            key: const ValueKey('blueprint-delete-btn'),
+            label: '删除',
+            tone: OrchestratorButtonTone.dangerGhost,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            fontSize: 11,
+            onTap: widget.onDeleteMode,
+          ),
+        ],
+        if (widget.onExitDesign != null) ...[
+          const SizedBox(width: 4),
+          OrchestratorCompactButton(
+            key: const ValueKey('blueprint-exit-design-btn'),
+            label: '退出设计',
+            tone: OrchestratorButtonTone.ghost,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            fontSize: 11,
+            onTap: widget.onExitDesign,
+          ),
+        ],
+        if (widget.onCollapse != null) ...[
+          const SizedBox(width: 2),
+          OrchestratorCompactButton(
+            key: const ValueKey('blueprint-collapse-btn'),
+            label: '收起',
+            tone: OrchestratorButtonTone.ghost,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            fontSize: 11,
+            onTap: widget.onCollapse,
+          ),
+        ],
       ],
     );
   }
@@ -505,7 +595,7 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
                         key: ValueKey('blueprint-node-${buildRoles[i].id}'),
                         name: buildRoles[i].name,
                         tag:
-                            '${buildRoles[i].countPolicy.defaultLabel} · ${buildRoles[i].permission.defaultLabel}',
+                            '${buildRoles[i].countPolicy.compactLabel} · ${buildRoles[i].permission.defaultLabel}',
                         agentLine: buildRoles[i].model.isEmpty
                             ? buildRoles[i].agentLabel
                             : '${buildRoles[i].agentLabel} · ${buildRoles[i].model}',
@@ -532,7 +622,7 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
                         key: ValueKey('blueprint-node-${verifyRoles[i].id}'),
                         name: verifyRoles[i].name,
                         tag:
-                            '${verifyRoles[i].countPolicy.defaultLabel} · ${verifyRoles[i].permission.defaultLabel}',
+                            '${verifyRoles[i].countPolicy.compactLabel} · ${verifyRoles[i].permission.defaultLabel}',
                         agentLine: verifyRoles[i].model.isEmpty
                             ? verifyRoles[i].agentLabel
                             : '${verifyRoles[i].agentLabel} · ${verifyRoles[i].model}',
@@ -626,14 +716,14 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
                   label: '策略',
                   width: 170,
                   value: leader.strategy,
-                  items: const [
-                    DropdownMenuItem(
+                  options: const [
+                    _InlineOption(
                       value: OrchestratorLeaderStrategy.inherit,
-                      child: Text('沿用当前会话'),
+                      label: '沿用当前会话',
                     ),
-                    DropdownMenuItem(
+                    _InlineOption(
                       value: OrchestratorLeaderStrategy.fixed,
-                      child: Text('固定 Agent 与模型'),
+                      label: '固定 Agent 与模型',
                     ),
                   ],
                   onChanged: (value) {
@@ -646,9 +736,9 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
                   width: 148,
                   enabled: !inherit,
                   value: selectedAgentId,
-                  items: [
+                  options: [
                     for (final a in agentChoices)
-                      DropdownMenuItem(value: a.id, child: Text(a.label)),
+                      _InlineOption(value: a.id, label: a.label),
                   ],
                   onChanged: inherit
                       ? null
@@ -659,13 +749,13 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
                 _InlineField<String>(
                   fieldKey: const ValueKey('tweak-leader-model'),
                   label: '模型',
-                  width: 186,
+                  width: 196,
                   enabled: !inherit,
                   value: selectedModel,
                   emptyHint: '默认模型',
-                  items: [
+                  options: [
                     for (final m in modelChoices)
-                      DropdownMenuItem(value: m.id, child: Text(m.label)),
+                      _InlineOption(value: m.id, label: m.label),
                   ],
                   onChanged: inherit
                       ? null
@@ -753,14 +843,82 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
             spacing: 8,
             runSpacing: 8,
             children: [
+              SizedBox(
+                width: 118,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '角色名',
+                      style: TextStyle(color: p.textFaint, fontSize: 10.5),
+                    ),
+                    const SizedBox(height: 3),
+                    SizedBox(
+                      height: 28,
+                      child: TextField(
+                        key: ValueKey('tweak-role-name-${role.id}'),
+                        controller: _roleNameController,
+                        focusNode: _roleNameFocusNode,
+                        onChanged: (value) {
+                          if (value.trim().isNotEmpty) {
+                            _updateRole(role.id, name: value);
+                          }
+                        },
+                        style: TextStyle(color: p.text, fontSize: 11.5),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 6,
+                          ),
+                          filled: true,
+                          fillColor: p.cardBg,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(6),
+                            borderSide: BorderSide(color: p.border),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(6),
+                            borderSide: BorderSide(color: p.border),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(6),
+                            borderSide: BorderSide(color: p.violet),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _InlineField<OrchestratorRoleStage>(
+                fieldKey: ValueKey('tweak-role-stage-${role.id}'),
+                label: '阶段',
+                width: 96,
+                value: role.stage,
+                options: const [
+                  _InlineOption(
+                    value: OrchestratorRoleStage.build,
+                    label: '执行',
+                  ),
+                  _InlineOption(
+                    value: OrchestratorRoleStage.verify,
+                    label: '审查',
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value != null) _updateRole(role.id, stage: value);
+                },
+              ),
               _InlineField<String>(
                 fieldKey: ValueKey('tweak-role-agent-${role.id}'),
                 label: 'Agent',
                 width: 136,
                 value: selectedAgentId,
-                items: [
+                options: [
                   for (final a in agentChoices)
-                    DropdownMenuItem(value: a.id, child: Text(a.label)),
+                    _InlineOption(value: a.id, label: a.label),
                 ],
                 onChanged: (value) {
                   if (value != null) _updateRole(role.id, agentId: value);
@@ -769,12 +927,12 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
               _InlineField<String>(
                 fieldKey: ValueKey('tweak-role-model-${role.id}'),
                 label: '模型',
-                width: 168,
+                width: 180,
                 value: selectedModel,
                 emptyHint: '默认模型',
-                items: [
+                options: [
                   for (final m in modelChoices)
-                    DropdownMenuItem(value: m.id, child: Text(m.label)),
+                    _InlineOption(value: m.id, label: m.label),
                 ],
                 onChanged: (value) {
                   if (value != null) _updateRole(role.id, model: value);
@@ -785,12 +943,9 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
                 label: '人数',
                 width: 128,
                 value: role.countPolicy,
-                items: [
+                options: [
                   for (final policy in OrchestratorCountPolicy.values)
-                    DropdownMenuItem(
-                      value: policy,
-                      child: Text(policy.defaultLabel),
-                    ),
+                    _InlineOption(value: policy, label: policy.defaultLabel),
                 ],
                 onChanged: (value) {
                   if (value != null) _updateRole(role.id, countPolicy: value);
@@ -801,12 +956,9 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
                 label: '权限',
                 width: 112,
                 value: role.permission,
-                items: [
+                options: [
                   for (final perm in OrchestratorRolePermission.values)
-                    DropdownMenuItem(
-                      value: perm,
-                      child: Text(perm.defaultLabel),
-                    ),
+                    _InlineOption(value: perm, label: perm.defaultLabel),
                 ],
                 onChanged: (value) {
                   if (value != null) _updateRole(role.id, permission: value);
@@ -874,19 +1026,17 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
       spacing: 8,
       runSpacing: 8,
       children: [
-        Wrap(
-          spacing: 5,
-          runSpacing: 5,
-          children: [
-            for (final chip in OrchestratorBlueprintCard.quickRefinements)
-              _RefineChip(
-                label: chip.label,
-                onTap: widget.onRefineDraft == null
-                    ? null
-                    : () => widget.onRefineDraft!(chip.prompt),
-              ),
-          ],
-        ),
+        if (widget.onUpdateDraft != null)
+          OrchestratorCompactButton(
+            key: const ValueKey('blueprint-add-role-btn'),
+            label: '+ 添加角色',
+            tone: OrchestratorButtonTone.ghost,
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+            fontSize: 11.5,
+            onTap: _addRole,
+          )
+        else
+          const SizedBox.shrink(),
         if (draft.isSaved)
           OrchestratorCompactButton(
             key: const ValueKey('blueprint-use-saved-btn'),
@@ -1016,19 +1166,19 @@ class _RoleNodeTile extends StatelessWidget {
                     agentLine,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AppFonts.uiCodeStyle(11).copyWith(
-                      color: p.isDark
-                          ? const Color(0xFFC9D5F4)
-                          : p.accent,
-                    ),
+                    style: AppFonts.uiCodeStyle(11).copyWith(color: p.codeFg),
                   ),
                   if (duty.isNotEmpty) ...[
                     const SizedBox(height: 2),
                     Text(
                       duty,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: p.textMuted, fontSize: 11),
+                      style: TextStyle(
+                        color: p.textMuted,
+                        fontSize: 11,
+                        height: 1.35,
+                      ),
                     ),
                   ],
                 ],
@@ -1041,13 +1191,23 @@ class _RoleNodeTile extends StatelessWidget {
   }
 }
 
-class _InlineField<T> extends StatelessWidget {
+class _InlineOption<T> {
+  const _InlineOption({required this.value, required this.label});
+
+  final T value;
+  final String label;
+}
+
+/// Native BaoCode dropdown trigger backed by [OpticalControlSurface] and
+/// [showIdeMenu] (matching [SettingsDropdown]), with built-in type-to-filter
+/// speed search for long model lists and zero stock Material menu chrome.
+class _InlineField<T> extends StatefulWidget {
   const _InlineField({
     this.fieldKey,
     required this.label,
     required this.width,
     required this.value,
-    required this.items,
+    required this.options,
     required this.onChanged,
     this.enabled = true,
     this.emptyHint,
@@ -1057,57 +1217,152 @@ class _InlineField<T> extends StatelessWidget {
   final String label;
   final double width;
   final T? value;
-  final List<DropdownMenuItem<T>> items;
+  final List<_InlineOption<T>> options;
   final ValueChanged<T?>? onChanged;
   final bool enabled;
   final String? emptyHint;
 
   @override
+  State<_InlineField<T>> createState() => _InlineFieldState<T>();
+}
+
+class _InlineFieldState<T> extends State<_InlineField<T>> {
+  final GlobalKey _triggerKey = GlobalKey();
+  bool _hover = false;
+  bool _openMenu = false;
+
+  bool get _effectiveEnabled =>
+      widget.enabled && widget.options.isNotEmpty && widget.onChanged != null;
+
+  @override
+  void deactivate() {
+    _hover = false;
+    _openMenu = false;
+    super.deactivate();
+  }
+
+  void _open() {
+    if (!_effectiveEnabled) return;
+    final box =
+        _triggerKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached) return;
+    setState(() => _openMenu = true);
+    unawaited(
+      showIdeMenu(
+        context,
+        anchor: box.localToGlobal(Offset.zero) & box.size,
+        secondary: true,
+        speedSearch: widget.options.length > 6,
+        entries: [
+          for (final opt in widget.options)
+            IdeMenuAction(
+              opt.label,
+              checked: opt.value == widget.value,
+              onSelected: () => widget.onChanged?.call(opt.value),
+            ),
+        ],
+      ).whenComplete(() {
+        if (mounted) setState(() => _openMenu = false);
+      }),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final p = OrchestratorPalette.of(context);
-    final effectiveEnabled = enabled && items.isNotEmpty;
-    final safeValue = items.any((item) => item.value == value) ? value : null;
-    final placeholder = emptyHint == null
-        ? null
-        : Text(
-            emptyHint!,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: p.textFaint, fontSize: 11.5),
-          );
+    final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    final effectiveEnabled = _effectiveEnabled;
+    final currentOpt = widget.options
+        .where((opt) => opt.value == widget.value)
+        .firstOrNull;
+    final displayText = currentOpt?.label ?? widget.emptyHint ?? '';
+    final lit = effectiveEnabled && (_hover || _openMenu);
+    final fg = !effectiveEnabled
+        ? p.textFaint
+        : (style != null && lit
+              ? p.textPrimary
+              : (colors['dropdown.foreground'].a > 0
+                    ? colors['dropdown.foreground']
+                    : p.text));
+    final chevronColor = !effectiveEnabled
+        ? p.textFaint
+        : _openMenu
+        ? p.accent
+        : _hover
+        ? p.textPrimary
+        : p.textMuted;
+    final radius = BorderRadius.circular(6);
+
     return SizedBox(
-      width: width,
+      width: widget.width,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: TextStyle(color: p.textFaint, fontSize: 10.5)),
+          Text(widget.label, style: TextStyle(color: p.textFaint, fontSize: 10.5)),
           const SizedBox(height: 3),
-          Container(
-            height: 28,
-            padding: const EdgeInsets.symmetric(horizontal: 7),
-            decoration: BoxDecoration(
-              color: p.cardBg,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: p.border),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<T>(
-                key: fieldKey,
-                value: safeValue,
-                hint: placeholder,
-                disabledHint: placeholder,
-                items: items,
-                onChanged: effectiveEnabled ? onChanged : null,
-                isDense: true,
-                isExpanded: true,
-                dropdownColor: AppColors.surfaceRaised,
-                iconSize: 15,
-                iconEnabledColor: p.textMuted,
-                iconDisabledColor: p.textFaint,
-                style: TextStyle(
-                  color: effectiveEnabled ? p.text : p.textFaint,
-                  fontSize: 11.5,
+          Semantics(
+            button: true,
+            enabled: effectiveEnabled,
+            label: '${widget.label}: $displayText',
+            excludeSemantics: true,
+            onTap: effectiveEnabled ? _open : null,
+            child: MouseRegion(
+              cursor: effectiveEnabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.basic,
+              onEnter: (_) {
+                if (!_hover) setState(() => _hover = true);
+              },
+              onExit: (_) {
+                if (_hover) setState(() => _hover = false);
+              },
+              child: GestureDetector(
+                key: widget.fieldKey,
+                behavior: HitTestBehavior.opaque,
+                onTap: effectiveEnabled ? _open : null,
+                child: OpticalControlSurface(
+                  key: _triggerKey,
+                  tier: OpticalControlTier.row,
+                  borderRadius: radius,
+                  hovered: effectiveEnabled && _hover,
+                  selected: _openMenu,
+                  width: widget.width,
+                  height: 26,
+                  padding: const EdgeInsets.only(left: 8, right: 6),
+                  fallbackDecoration: BoxDecoration(
+                    color: lit ? p.hoverBg : p.cardBg,
+                    borderRadius: radius,
+                    border: Border.all(
+                      color: _openMenu
+                          ? p.accent
+                          : lit
+                          ? p.borderStrong
+                          : p.border,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          displayText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: currentOpt == null ? p.textFaint : fg,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Codicons.chevronDown,
+                        size: 12,
+                        color: chevronColor,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1163,44 +1418,6 @@ class _RulePill extends StatelessWidget {
                     : (hovered ? p.text : p.textFaint),
                 fontSize: 11,
                 fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _RefineChip extends StatelessWidget {
-  const _RefineChip({required this.label, this.onTap});
-
-  final String label;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = OrchestratorPalette.of(context);
-    return Semantics(
-      button: true,
-      label: label,
-      child: HoverBuilder(
-        cursor: onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-            decoration: BoxDecoration(
-              color: hovered ? p.violetSoft : p.nestedBg,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: hovered ? p.violetBorder : p.border),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: hovered ? p.violetText : p.textMuted,
-                fontSize: 11,
               ),
             ),
           ),

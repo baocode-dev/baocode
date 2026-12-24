@@ -259,6 +259,14 @@ class RenderChatColumn extends RenderShiftedBox {
 /// is zoomed, and at the frame both were laid out in.
 class ChatRail extends ChangeNotifier {
   RenderBox? _box;
+  bool _disposed = false;
+
+  /// Vertical offset (e.g. height of an active top Orchestrator dock) and
+  /// suppression flag (e.g. while an isolated Design Studio overlay is open)
+  /// reported by the hosted [ChatScreen] so the floating side-panel rail moves
+  /// cleanly into the message content area below top docks.
+  final ValueNotifier<({double topInset, bool suppressed})> layout =
+      ValueNotifier((topInset: 0.0, suppressed: false));
 
   /// The rail's, while laid out.
   RenderBox? get box => switch (_box) {
@@ -266,11 +274,26 @@ class ChatRail extends ChangeNotifier {
     _ => null,
   };
 
+  void setLayout({double topInset = 0.0, bool suppressed = false}) {
+    if (_disposed) return;
+    final next = (topInset: topInset, suppressed: suppressed);
+    if (layout.value == next) return;
+    layout.value = next;
+  }
+
   void _setBox(RenderBox box) => _box = box;
 
   void _tell(RenderBox box) {
+    if (_disposed) return;
     _box = box;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    layout.dispose();
+    super.dispose();
   }
 }
 

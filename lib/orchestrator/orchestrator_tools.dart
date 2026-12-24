@@ -6,6 +6,7 @@ import '../chat/chat_models.dart' show ToolKind;
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/plugins/kernel_plugin_manager.dart';
 import '../models/model_providers.dart';
+import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'orchestrator_events.dart';
 import 'orchestrator_host.dart';
@@ -116,6 +117,34 @@ abstract final class OrchestratorTools {
 
     OrchestratorRuntime resolveRuntime(ClaudeSdkCall call) {
       if (runtimeResolver?.call(call) case final rt?) return rt;
+      if (OrchestratorRuntimeRegistry.resolveBySession(call.sessionId)
+          case final existing?) {
+        return existing;
+      }
+      if (workspace != null &&
+          call.sessionId != null &&
+          call.sessionId!.isNotEmpty) {
+        final thread = SessionTools.threadOf(workspace, call.sessionId!);
+        if (thread != null && thread.isOpen) {
+          final rt = thread.session.orchestrator;
+          rt.bindSession(sessionId: call.sessionId, cwd: call.cwd);
+          return rt;
+        }
+      }
+      if (OrchestratorRuntimeRegistry.resolveByCwd(call.cwd)
+          case final existing?) {
+        return existing;
+      }
+      if (workspace != null && call.cwd.isNotEmpty) {
+        final current = workspace.current;
+        if (current != null &&
+            current.isOpen &&
+            current.project.path == call.cwd) {
+          final rt = current.session.orchestrator;
+          rt.bindSession(sessionId: call.sessionId, cwd: call.cwd);
+          return rt;
+        }
+      }
       if (OrchestratorRuntimeRegistry.resolve(
             sessionId: call.sessionId,
             cwd: call.cwd,
@@ -294,6 +323,7 @@ abstract final class OrchestratorTools {
             agentId: agent,
             agentLabel: _nonEmpty(input['agent_label']),
             model: model,
+            effort: _nonEmpty(input['effort']) ?? '',
             brief: brief,
             filesOwned: filesOwned,
             permission: permission,
@@ -608,6 +638,7 @@ abstract final class OrchestratorTools {
           },
           'agent': {'type': 'string'},
           'model': {'type': 'string'},
+          'effort': {'type': 'string'},
         },
       },
       'roles': {
@@ -624,6 +655,10 @@ abstract final class OrchestratorTools {
             'duty': {'type': 'string'},
             'agent': {'type': 'string'},
             'model': {'type': 'string'},
+            'effort': {
+              'type': 'string',
+              'description': 'Thinking / reasoning effort (e.g. low, medium, high, xhigh).',
+            },
             'count': {
               'type': 'string',
               'enum': ['fixed_1', 'up_to_2', 'up_to_3', 'up_to_4'],
@@ -678,6 +713,7 @@ abstract final class OrchestratorTools {
       'agent': {'type': 'string', 'description': 'Kernel/plugin id or label.'},
       'agent_label': {'type': 'string'},
       'model': {'type': 'string'},
+      'effort': {'type': 'string'},
       'brief': {'type': 'string', 'description': 'Complete self-contained assignment.'},
       'scope_summary': {'type': 'string', 'description': '1-line contract summary.'},
       'contract_title': {'type': 'string'},

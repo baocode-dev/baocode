@@ -2,6 +2,13 @@ import 'package:flutter/foundation.dart';
 
 import 'orchestrator_mode.dart';
 
+/// Session tag placed on `<agent-message>` wakes sent from
+/// [WorkspaceOrchestratorHost] to the coordinator so the coordinator kernel
+/// processes the update while the main chat hides the duplicate raw wrapper
+/// bubble (the structured war-room cards already render it cleanly).
+const String orchestratorInternalSessionTag =
+    '__baocode_orchestrator_internal__';
+
 /// Clickable file path reference with optional diff line stats (`+add -del`).
 @immutable
 class OrchestratorFileRef {
@@ -155,6 +162,24 @@ class OrchestratorContract {
     'createdAt': createdAt.toIso8601String(),
   };
 
+  factory OrchestratorContract.fromJson(Map<Object?, Object?> json) {
+    final rawEntries = json['entries'];
+    return OrchestratorContract(
+      id: (json['id'] as String?) ?? 'contract',
+      modeName: (json['modeName'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      coordinatorLabel: (json['coordinatorLabel'] as String?) ?? '',
+      entries: rawEntries is List
+          ? [
+              for (final item in rawEntries)
+                if (item is Map) OrchestratorContractEntry.fromJson(item),
+            ]
+          : const [],
+      createdAt:
+          DateTime.tryParse('${json['createdAt'] ?? ''}') ?? DateTime.now(),
+    );
+  }
+
   @override
   bool operator ==(Object other) =>
       other is OrchestratorContract &&
@@ -185,6 +210,7 @@ enum OrchestratorBoardPostKind {
   reviewPass('review_pass'),
   blocker('blocker'),
   decision('decision'),
+  humanIntervention('human_intervention'),
   done('done');
 
   const OrchestratorBoardPostKind(this.id);
@@ -252,6 +278,30 @@ class OrchestratorBoardPost {
     if (fromMemberId != null) 'fromMemberId': fromMemberId,
     if (fallbackNote != null) 'fallbackNote': fallbackNote,
   };
+
+  factory OrchestratorBoardPost.fromJson(Map<Object?, Object?> json) {
+    final rawFiles = json['files'];
+    final rawRefs = json['refs'];
+    return OrchestratorBoardPost(
+      seq: (json['seq'] as num?)?.toInt() ?? 0,
+      from: (json['from'] as String?) ?? '',
+      fromAgent: (json['fromAgent'] as String?) ?? '',
+      fromModel: (json['fromModel'] as String?) ?? '',
+      to: (json['to'] as String?) ?? '',
+      kind: OrchestratorBoardPostKind.parse(json['kind']),
+      body: (json['body'] as String?) ?? '',
+      files: rawFiles is List
+          ? [for (final f in rawFiles) OrchestratorFileRef.fromJson(f)]
+          : const [],
+      refs: rawRefs is List
+          ? [for (final r in rawRefs) if (r is num) r.toInt()]
+          : const [],
+      timestamp:
+          DateTime.tryParse('${json['timestamp'] ?? ''}') ?? DateTime.now(),
+      fromMemberId: json['fromMemberId'] as String?,
+      fallbackNote: json['fallbackNote'] as String?,
+    );
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -334,6 +384,14 @@ class OrchestratorTraceEntry {
     'timestamp': timestamp.toIso8601String(),
   };
 
+  factory OrchestratorTraceEntry.fromJson(Map<Object?, Object?> json) =>
+      OrchestratorTraceEntry(
+        kind: (json['kind'] as String?) ?? 'tool',
+        detail: (json['detail'] as String?) ?? '',
+        timestamp:
+            DateTime.tryParse('${json['timestamp'] ?? ''}') ?? DateTime.now(),
+      );
+
   @override
   bool operator ==(Object other) =>
       other is OrchestratorTraceEntry &&
@@ -355,6 +413,7 @@ class OrchestratorMemberState {
     required this.agentId,
     required this.agentLabel,
     required this.model,
+    this.effort = '',
     this.status = OrchestratorMemberStatus.idle,
     this.currentActivity = '',
     this.editedFilesCount = 0,
@@ -380,6 +439,7 @@ class OrchestratorMemberState {
   final String agentId;
   final String agentLabel;
   final String model;
+  final String effort;
   final OrchestratorMemberStatus status;
   final String currentActivity;
   final int editedFilesCount;
@@ -416,6 +476,7 @@ class OrchestratorMemberState {
     String? agentId,
     String? agentLabel,
     String? model,
+    String? effort,
     OrchestratorMemberStatus? status,
     String? currentActivity,
     int? editedFilesCount,
@@ -440,6 +501,7 @@ class OrchestratorMemberState {
     agentId: agentId ?? this.agentId,
     agentLabel: agentLabel ?? this.agentLabel,
     model: model ?? this.model,
+    effort: effort ?? this.effort,
     status: status ?? this.status,
     currentActivity: currentActivity ?? this.currentActivity,
     editedFilesCount: editedFilesCount ?? this.editedFilesCount,
@@ -466,6 +528,7 @@ class OrchestratorMemberState {
     'agentId': agentId,
     'agent': agentLabel,
     'model': model,
+    if (effort.isNotEmpty) 'effort': effort,
     'status': status.id,
     'currentActivity': currentActivity,
     'editedFilesCount': editedFilesCount,
@@ -480,8 +543,48 @@ class OrchestratorMemberState {
     if (failedOverFrom != null) 'failedOverFrom': failedOverFrom,
     if (rejectCount > 0) 'rejectCount': rejectCount,
     if (threadId != null) 'threadId': threadId,
+    if (brief.isNotEmpty) 'brief': brief,
+    if (startedAt != null) 'startedAt': startedAt!.toIso8601String(),
     'traces': [for (final t in traces) t.toJson()],
   };
+
+  factory OrchestratorMemberState.fromJson(Map<Object?, Object?> json) {
+    final rawFiles = json['filesOwned'];
+    final rawTraces = json['traces'];
+    return OrchestratorMemberState(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      role: (json['role'] as String?) ?? '',
+      agentId: (json['agentId'] as String?) ?? '',
+      agentLabel: (json['agent'] as String?) ?? '',
+      model: (json['model'] as String?) ?? '',
+      effort: (json['effort'] as String?) ?? '',
+      status: OrchestratorMemberStatus.parse(json['status']),
+      currentActivity: (json['currentActivity'] as String?) ?? '',
+      editedFilesCount: (json['editedFilesCount'] as num?)?.toInt() ?? 0,
+      elapsed: Duration(
+        seconds: (json['elapsedSeconds'] as num?)?.toInt() ?? 0,
+      ),
+      traces: rawTraces is List
+          ? [
+              for (final t in rawTraces)
+                if (t is Map) OrchestratorTraceEntry.fromJson(t),
+            ]
+          : const [],
+      filesOwned: rawFiles is List ? [for (final f in rawFiles) '$f'] : const [],
+      permission: OrchestratorRolePermission.parse(json['permission']),
+      stage: OrchestratorRoleStage.parse(json['stage']),
+      worktreePath: json['worktreePath'] as String?,
+      worktreeBranch: json['worktreeBranch'] as String?,
+      hasUnmergedCommits: json['hasUnmergedCommits'] == true,
+      fallback: OrchestratorFallback.parse(json['fallback']),
+      failedOverFrom: json['failedOverFrom'] as String?,
+      rejectCount: (json['rejectCount'] as num?)?.toInt() ?? 0,
+      threadId: json['threadId'] as String?,
+      brief: (json['brief'] as String?) ?? '',
+      startedAt: DateTime.tryParse('${json['startedAt'] ?? ''}'),
+    );
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -492,6 +595,7 @@ class OrchestratorMemberState {
       other.agentId == agentId &&
       other.agentLabel == agentLabel &&
       other.model == model &&
+      other.effort == effort &&
       other.status == status &&
       other.currentActivity == currentActivity &&
       other.editedFilesCount == editedFilesCount &&
@@ -518,6 +622,7 @@ class OrchestratorMemberState {
     agentId,
     agentLabel,
     model,
+    effort,
     status,
     currentActivity,
     editedFilesCount,
@@ -581,6 +686,26 @@ class OrchestratorAutoHealEvent {
     if (worktreeBranch != null) 'worktreeBranch': worktreeBranch,
     if (contextRefs.isNotEmpty) 'contextRefs': contextRefs,
   };
+
+  factory OrchestratorAutoHealEvent.fromJson(Map<Object?, Object?> json) {
+    final rawRefs = json['contextRefs'];
+    return OrchestratorAutoHealEvent(
+      id: (json['id'] as String?) ?? '',
+      memberId: (json['memberId'] as String?) ?? '',
+      memberName: (json['memberName'] as String?) ?? '',
+      fromAgent: (json['fromAgent'] as String?) ?? '',
+      fromModel: (json['fromModel'] as String?) ?? '',
+      toAgent: (json['toAgent'] as String?) ?? '',
+      toModel: (json['toModel'] as String?) ?? '',
+      reason: (json['reason'] as String?) ?? '',
+      timestamp:
+          DateTime.tryParse('${json['timestamp'] ?? ''}') ?? DateTime.now(),
+      worktreeBranch: json['worktreeBranch'] as String?,
+      contextRefs: rawRefs is List
+          ? [for (final r in rawRefs) if (r is num) r.toInt()]
+          : const [],
+    );
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -744,6 +869,33 @@ class OrchestratorDecisionRequest {
     if (customMentionTarget != null) 'customMentionTarget': customMentionTarget,
   };
 
+  factory OrchestratorDecisionRequest.fromJson(Map<Object?, Object?> json) {
+    final rawOptions = json['options'];
+    final rawWaiting = json['waitingMembers'];
+    return OrchestratorDecisionRequest(
+      id: (json['id'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      topic: (json['topic'] as String?) ?? '',
+      question: (json['question'] as String?) ?? '',
+      options: rawOptions is List
+          ? [
+              for (final o in rawOptions)
+                if (o is Map) OrchestratorDecisionOption.fromJson(o),
+            ]
+          : const [],
+      requestedBy: (json['requestedBy'] as String?) ?? '',
+      timestamp:
+          DateTime.tryParse('${json['timestamp'] ?? ''}') ?? DateTime.now(),
+      waitingMembers: rawWaiting is List
+          ? [for (final w in rawWaiting) '$w']
+          : const [],
+      resolvedOptionId: json['resolvedOptionId'] as String?,
+      resolvedAnswer: json['resolvedAnswer'] as String?,
+      resolvedAt: DateTime.tryParse('${json['resolvedAt'] ?? ''}'),
+      customMentionTarget: json['customMentionTarget'] as String?,
+    );
+  }
+
   @override
   bool operator ==(Object other) =>
       other is OrchestratorDecisionRequest &&
@@ -796,6 +948,15 @@ class OrchestratorRoleLedgerEntry {
     'durationSeconds': duration.inSeconds,
   };
 
+  factory OrchestratorRoleLedgerEntry.fromJson(Map<Object?, Object?> json) =>
+      OrchestratorRoleLedgerEntry(
+        memberName: (json['memberName'] as String?) ?? '',
+        modelSummary: (json['modelSummary'] as String?) ?? '',
+        duration: Duration(
+          seconds: (json['durationSeconds'] as num?)?.toInt() ?? 0,
+        ),
+      );
+
   @override
   bool operator ==(Object other) =>
       other is OrchestratorRoleLedgerEntry &&
@@ -844,6 +1005,33 @@ class OrchestratorDeliverySummary {
     'branchesCleaned': branchesCleaned,
   };
 
+  factory OrchestratorDeliverySummary.fromJson(Map<Object?, Object?> json) {
+    final rawHighlights = json['highlights'];
+    final rawFiles = json['files'];
+    final rawLedger = json['ledger'];
+    return OrchestratorDeliverySummary(
+      id: (json['id'] as String?) ?? '',
+      headline: (json['headline'] as String?) ?? '',
+      highlights: rawHighlights is List
+          ? [for (final h in rawHighlights) '$h']
+          : const [],
+      files: rawFiles is List
+          ? [for (final f in rawFiles) OrchestratorFileRef.fromJson(f)]
+          : const [],
+      ledger: rawLedger is List
+          ? [
+              for (final l in rawLedger)
+                if (l is Map) OrchestratorRoleLedgerEntry.fromJson(l),
+            ]
+          : const [],
+      timestamp:
+          DateTime.tryParse('${json['timestamp'] ?? ''}') ?? DateTime.now(),
+      testsPassed: (json['testsPassed'] as num?)?.toInt(),
+      testsTotal: (json['testsTotal'] as num?)?.toInt(),
+      branchesCleaned: json['branchesCleaned'] != false,
+    );
+  }
+
   @override
   bool operator ==(Object other) =>
       other is OrchestratorDeliverySummary &&
@@ -877,6 +1065,125 @@ sealed class OrchestratorTimelineItem {
 
   final String id;
   final DateTime timestamp;
+
+  Map<String, Object?> toJson() => switch (this) {
+    OrchestratorDesignGreetingItem(
+      :final message,
+      :final availableAgents,
+      :final quickIntents,
+    ) =>
+      {
+        'type': 'greeting',
+        'id': id,
+        'timestamp': timestamp.toIso8601String(),
+        'message': message,
+        'availableAgents': [for (final a in availableAgents) a.toJson()],
+        'quickIntents': quickIntents,
+      },
+    OrchestratorDesignUserItem(:final text) => {
+      'type': 'design_user',
+      'id': id,
+      'timestamp': timestamp.toIso8601String(),
+      'text': text,
+    },
+    OrchestratorBlueprintItem(:final draft, :final commentary) => {
+      'type': 'blueprint',
+      'id': id,
+      'timestamp': timestamp.toIso8601String(),
+      'draft': draft.toJson(),
+      'commentary': ?commentary,
+    },
+    OrchestratorContractItem(:final contract) => {
+      'type': 'contract',
+      'id': id,
+      'timestamp': timestamp.toIso8601String(),
+      'contract': contract.toJson(),
+    },
+    OrchestratorPeerMessageItem(:final post) => {
+      'type': 'peer_message',
+      'id': id,
+      'timestamp': timestamp.toIso8601String(),
+      'post': post.toJson(),
+    },
+    OrchestratorAutoHealItem(:final event) => {
+      'type': 'auto_heal',
+      'id': id,
+      'timestamp': timestamp.toIso8601String(),
+      'event': event.toJson(),
+    },
+    OrchestratorDecisionItem(:final request) => {
+      'type': 'decision',
+      'id': id,
+      'timestamp': timestamp.toIso8601String(),
+      'request': request.toJson(),
+    },
+    OrchestratorDeliveryItem(:final summary) => {
+      'type': 'delivery',
+      'id': id,
+      'timestamp': timestamp.toIso8601String(),
+      'summary': summary.toJson(),
+    },
+  };
+
+  static OrchestratorTimelineItem? fromJson(Map<Object?, Object?> json) {
+    final type = json['type'] as String?;
+    final id = (json['id'] as String?) ?? '';
+    final timestamp =
+        DateTime.tryParse('${json['timestamp'] ?? ''}') ?? DateTime.now();
+    return switch (type) {
+      'greeting' => OrchestratorDesignGreetingItem(
+        id: id,
+        timestamp: timestamp,
+        message: (json['message'] as String?) ?? '',
+        availableAgents: json['availableAgents'] is List
+            ? [
+                for (final a in json['availableAgents'] as List)
+                  if (a is Map) OrchestratorAgentOption.fromJson(a),
+              ]
+            : const [],
+        quickIntents: json['quickIntents'] is List
+            ? [for (final q in json['quickIntents'] as List) '$q']
+            : const [],
+      ),
+      'design_user' => OrchestratorDesignUserItem(
+        id: id,
+        timestamp: timestamp,
+        text: (json['text'] as String?) ?? '',
+      ),
+      'blueprint' when json['draft'] is Map => OrchestratorBlueprintItem(
+        id: id,
+        timestamp: timestamp,
+        draft: OrchestratorDraft.fromJson(json['draft'] as Map),
+        commentary: json['commentary'] as String?,
+      ),
+      'contract' when json['contract'] is Map => OrchestratorContractItem(
+        id: id,
+        timestamp: timestamp,
+        contract: OrchestratorContract.fromJson(json['contract'] as Map),
+      ),
+      'peer_message' when json['post'] is Map => OrchestratorPeerMessageItem(
+        id: id,
+        timestamp: timestamp,
+        post: OrchestratorBoardPost.fromJson(json['post'] as Map),
+      ),
+      'auto_heal' when json['event'] is Map => OrchestratorAutoHealItem(
+        id: id,
+        timestamp: timestamp,
+        event: OrchestratorAutoHealEvent.fromJson(json['event'] as Map),
+      ),
+      'decision' when json['request'] is Map => OrchestratorDecisionItem(
+        id: id,
+        timestamp: timestamp,
+        request: OrchestratorDecisionRequest.fromJson(json['request'] as Map),
+      ),
+      'delivery' when json['summary'] is Map => OrchestratorDeliveryItem(
+        id: id,
+        timestamp: timestamp,
+        summary: OrchestratorDeliverySummary.fromJson(json['summary'] as Map),
+      ),
+      _ => null,
+    };
+  }
 }
 
 /// Onboarding greeting with available agents and quick-intent chips.
@@ -971,4 +1278,104 @@ class OrchestratorDeliveryItem extends OrchestratorTimelineItem {
   });
 
   final OrchestratorDeliverySummary summary;
+}
+
+/// Durable read-only snapshot of a completed orchestration run keyed by its
+/// [OrchestratorDeliverySummary.id] so the user can reopen any historical
+/// topology from the delivery record inside the chat stream.
+@immutable
+class OrchestratorRunArchive {
+  const OrchestratorRunArchive({
+    required this.id,
+    required this.modeName,
+    this.mode,
+    required this.headline,
+    this.contract,
+    this.members = const [],
+    this.board = const [],
+    required this.completedAt,
+  });
+
+  final String id;
+  final String modeName;
+  final OrchestratorMode? mode;
+  final String headline;
+  final OrchestratorContract? contract;
+  final List<OrchestratorMemberState> members;
+  final List<OrchestratorBoardPost> board;
+  final DateTime completedAt;
+
+  OrchestratorMemberState? memberByIdOrName(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return null;
+    for (final m in members) {
+      if (m.id == trimmed || m.name == trimmed) return m;
+    }
+    final lower = trimmed.toLowerCase();
+    for (final m in members) {
+      if (m.id.toLowerCase() == lower ||
+          m.name.toLowerCase() == lower ||
+          m.role.toLowerCase() == lower) {
+        return m;
+      }
+    }
+    return null;
+  }
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'modeName': modeName,
+    if (mode != null) 'mode': mode!.toJson(),
+    'headline': headline,
+    if (contract != null) 'contract': contract!.toJson(),
+    if (members.isNotEmpty)
+      'members': [for (final m in members) m.toJson()],
+    if (board.isNotEmpty) 'board': [for (final p in board) p.toJson()],
+    'completedAt': completedAt.toIso8601String(),
+  };
+
+  factory OrchestratorRunArchive.fromJson(Map<Object?, Object?> json) {
+    final rawMembers = json['members'];
+    final rawBoard = json['board'];
+    return OrchestratorRunArchive(
+      id: (json['id'] as String?) ?? '',
+      modeName: (json['modeName'] as String?) ?? '',
+      mode: json['mode'] is Map
+          ? OrchestratorMode.fromJson(json['mode'] as Map)
+          : null,
+      headline: (json['headline'] as String?) ?? '',
+      contract: json['contract'] is Map
+          ? OrchestratorContract.fromJson(json['contract'] as Map)
+          : null,
+      members: rawMembers is List
+          ? [
+              for (final item in rawMembers)
+                if (item is Map) OrchestratorMemberState.fromJson(item),
+            ]
+          : const [],
+      board: rawBoard is List
+          ? [
+              for (final item in rawBoard)
+                if (item is Map) OrchestratorBoardPost.fromJson(item),
+            ]
+          : const [],
+      completedAt:
+          DateTime.tryParse('${json['completedAt'] ?? ''}') ?? DateTime.now(),
+    );
+  }
+}
+
+/// Ephemeral message shown strictly inside the isolated Design Studio overlay
+/// (never persisted into the business conversation transcript).
+@immutable
+class OrchestratorDesignMessage {
+  const OrchestratorDesignMessage({
+    required this.isUser,
+    required this.text,
+    required this.timestamp,
+  });
+
+  final bool isUser;
+  final String text;
+  final DateTime timestamp;
 }

@@ -9,6 +9,8 @@ import 'package:baocode/chat/composer/composer.dart';
 import 'package:baocode/chat/composer/composer_controller.dart';
 import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:baocode/chat/side_panel/file_open.dart';
+import 'package:baocode/chat/side_panel/side_panel_controller.dart';
+import 'package:baocode/chat/side_panel/side_panel_view.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -16,13 +18,87 @@ import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_events.dart';
 import 'package:baocode/orchestrator/orchestrator_mode.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
+import 'package:baocode/orchestrator/orchestrator_session_store.dart';
 import 'package:baocode/orchestrator/orchestrator_store.dart';
-import 'package:baocode/orchestrator/ui/blueprint_card.dart';
 import 'package:baocode/orchestrator/ui/design_greeting_card.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_canvas.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_member_drawer.dart'
+    show OrchestratorMemberStreamView;
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _ModelChoiceSource implements KernelChoiceSource {
+  _ModelChoiceSource(this._kernel);
+
+  final _FakeModelEffortKernel _kernel;
+
+  @override
+  List<KernelOption> get options => _FakeModelEffortKernel._modelOptions;
+
+  @override
+  String? get selected => _kernel._selectedModel;
+
+  @override
+  void select(String id) {
+    _kernel._selectedModel = id;
+    _kernel._events.add(KernelInfoChanged(++_kernel._seq));
+  }
+}
+
+class _EffortSetting implements ModelSetting {
+  _EffortSetting(this._kernel);
+
+  final _FakeModelEffortKernel _kernel;
+
+  @override
+  List<KernelOption> optionsFor(String model) =>
+      _FakeModelEffortKernel._effortOptions;
+
+  @override
+  String? get selected => _kernel._selectedEffort;
+
+  @override
+  String? selectedFor(String model) => _kernel._selectedEffort;
+
+  @override
+  void select(String model, String id) {
+    _kernel._selectedModel = model;
+    _kernel._selectedEffort = id;
+    _kernel._events.add(KernelInfoChanged(++_kernel._seq));
+  }
+
+  @override
+  bool get toggle => false;
+}
+
+class _FakeModelEffortKernel extends _FakeModeKernel
+    implements SelectsModel, SelectsEffort {
+  _FakeModelEffortKernel(super.descriptor);
+
+  static const _modelOptions = [
+    KernelOption('gemini-4-neon', 'Gemini Neon', Icons.auto_awesome, ''),
+    KernelOption('claude-opus-4-6', 'Claude Opus 4.6', Icons.auto_awesome, ''),
+  ];
+
+  static const _effortOptions = [
+    KernelOption('low', 'Low', Icons.tune, ''),
+    KernelOption('medium', 'Medium', Icons.tune, ''),
+    KernelOption('high', 'High', Icons.tune, ''),
+    KernelOption('xhigh', 'XHigh', Icons.tune, ''),
+  ];
+
+  String _selectedModel = 'gemini-4-neon';
+  String _selectedEffort = 'xhigh';
+
+  @override
+  late final KernelChoiceSource model = _ModelChoiceSource(this);
+
+  @override
+  late final ModelSetting effort = _EffortSetting(this);
+}
 
 class _ModeChoiceSource implements KernelChoiceSource {
   _ModeChoiceSource(this._kernel);
@@ -132,6 +208,7 @@ class _FakeModeKernel implements AgentKernel, SelectsMode {
 class _RecordingHostDelegate extends NoopOrchestratorHostDelegate {
   final List<({String memberId, String from, String message, bool isUserDirect})>
   dispatched = [];
+  final List<({String from, String message})> coordinatorDispatches = [];
 
   @override
   Future<void> dispatchToMember({
@@ -146,6 +223,14 @@ class _RecordingHostDelegate extends NoopOrchestratorHostDelegate {
       message: message,
       isUserDirect: isUserDirect,
     ));
+  }
+
+  @override
+  Future<void> dispatchToCoordinator({
+    required String from,
+    required String message,
+  }) async {
+    coordinatorDispatches.add((from: from, message: message));
   }
 }
 
@@ -232,6 +317,9 @@ class _LiveHostDelegate implements OrchestratorHostDelegate {
     OrchestratorMemberState member, {
     bool force = false,
   }) async {}
+
+  @override
+  Object? sessionForMember(String memberId) => null;
 }
 
 Future<
@@ -248,6 +336,7 @@ _pumpOrchestratorChat(
   Locale locale = const Locale('zh'),
   bool useNoopHost = true,
   OrchestratorHostDelegate? customHost,
+  OrchestratorSessionStore? sessionStore,
   Widget? start,
 }) async {
   tester.view.physicalSize = const Size(1100, 820);
@@ -273,6 +362,9 @@ _pumpOrchestratorChat(
     kernelContext: const KernelContext(cwd: '/workspace/baocode'),
     historyCount: 0,
     orchestratorStore: store,
+    orchestratorSessionStore:
+        sessionStore ??
+        OrchestratorSessionStore(storage: MemoryOrchestratorSessionStorage()),
     orchestratorHost:
         customHost ??
         (useNoopHost ? const NoopOrchestratorHostDelegate() : host),
@@ -394,7 +486,17 @@ void main() {
       // Underlying kernel stayed/switched to executable Agent mode.
       expect(env.kernel.currentModeId, 'agent');
 
-      // Sending a normal message attaches activeModeSystemNote to KernelTurn.
+      // Selecting a saved mode in standby attaches a single-row collapsed
+      // top dock (background-task style) so the main chat keeps full height.
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        findsOneWidget,
+      );
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+
+      // Sending a normal message attaches strong activeModeSystemNote AND
+      // auto-expands the top dock into Live Mode ("分析拆活中") before any
+      // worker spawns!
       await _setComposerText(tester, '给登录页加上手机号登录');
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
@@ -403,13 +505,29 @@ void main() {
         env.kernel.sentTurns.single.notes.join('\n'),
         contains('Active BaoCode Orchestrator Mode: "自定义编排器"'),
       );
+      expect(
+        env.kernel.sentTurns.single.notes.join('\n'),
+        contains('mcp__baocode__orchestrator_spawn'),
+      );
+      expect(env.session.orchestrator.phase, OrchestratorPhase.running);
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('分析拆活：给登录页加上手机号登录'), findsWidgets);
 
-      // Switching back to Ask clears the orchestrator mode cleanly.
+      // Switching back to Ask clears the orchestrator mode AND genuinely exits
+      // the top dock back to regular chat!
       await _openModeMenu(tester);
       await tester.tap(find.text('Ask'));
       await tester.pumpAndSettle();
       expect(env.session.activeOrchestratorMode, isNull);
       expect(env.kernel.currentModeId, 'ask');
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        findsNothing,
+      );
       expect(
         find.descendant(of: modePill, matching: find.text('Ask')),
         findsOneWidget,
@@ -435,50 +553,117 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       expect(env.session.isDesigningOrchestrator, isTrue);
 
-      // Mode pill displays "设计编排模式" and greeting + quick intents appear in chat.
+      // Isolated Design Studio overlay covers the pane with zero modal dialogs
+      // and never pollutes the underlying business conversation.
+      expect(
+        find.byKey(const ValueKey('orchestrator-design-overlay')),
+        findsOneWidget,
+      );
       final modePill = find.byType(ComposerPicker).first;
       expect(
         find.descendant(of: modePill, matching: find.text('设计编排模式')),
         findsOneWidget,
       );
-      expect(find.byType(OrchestratorDesignGreetingCard), findsOneWidget);
+      expect(find.byType(OrchestratorDesignGreetingCard), findsNothing);
+      expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
+      expect(find.byType(OrchestratorDotGridBackdrop), findsOneWidget);
+      // Zero cluttered status/operation/zoom toolbars on the canvas.
+      expect(find.byKey(const ValueKey('canvas-rules-btn')), findsNothing);
+      expect(find.byKey(const ValueKey('canvas-zoom-in')), findsNothing);
+      expect(find.byKey(const ValueKey('canvas-stream-toggle-btn')), findsNothing);
 
-      // Click a quick-intent chip to generate the live interactive blueprint card.
-      await tester.tap(
-        find.text(OrchestratorRuntime.defaultDesignQuickIntents.first),
+      // User describes their own workflow directly inside the isolated Design Studio.
+      await _setComposerText(
+        tester,
+        '写 Flutter 和后端接口，Claude 写 UI、Codex 写后端，最后 Gemini 严审并跑测试',
       );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(find.byType(OrchestratorBlueprintCard), findsOneWidget);
+
+      // Zero design messages leaked into the business conversation!
+      expect(env.session.itemCount, 0);
+      expect(find.byKey(const ValueKey('canvas-node-leader')), findsOneWidget);
       expect(find.text('前端界面'), findsOneWidget);
       expect(find.text('后端接口'), findsOneWidget);
 
-      // Refine conversationally via the composer: live blueprint updates in place.
+      // Clicking a node on the canvas opens its FloatDOM popover (zero inline box expansion).
+      final firstRoleId = env.session.orchestrator.draft!.mode.roles.first.id;
+      await tester.tap(find.byKey(ValueKey('canvas-node-$firstRoleId')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey('float-editor-$firstRoleId')), findsOneWidget);
+      expect(find.byType(DropdownButton<String>), findsNothing);
+
+      // Edit role name inside FloatDOM popover.
+      await tester.enterText(
+        find.byKey(ValueKey('float-role-name-$firstRoleId')),
+        '前端 UI',
+      );
+      await tester.pump();
+      expect(env.session.orchestrator.draft!.mode.roles.first.name, '前端 UI');
+
+      // Refine conversationally via the design composer: canvas nodes update live.
+      await tester.tap(_composerEditor());
+      await tester.pump();
       await _setComposerText(tester, '把审查换成 Opus');
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
 
-      expect(find.byType(OrchestratorBlueprintCard), findsOneWidget);
       expect(
         env.session.orchestrator.draft?.mode.verifyRoles.first.model,
         contains('opus'),
       );
+      expect(env.session.itemCount, 0);
 
-      // Save draft to store and verify it appears in the mode dropdown immediately.
-      await tester.ensureVisible(find.text('保存为模式'));
-      await tester.tap(find.text('保存为模式'));
+      // Editing mode exposes minimal `取消` + `保存并启用` actions.
+      expect(
+        find.byKey(const ValueKey('canvas-cancel-design-btn')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('canvas-exit-orchestrator-btn')),
+        findsNothing,
+      );
+
+      // One-click "保存并启用" saves to store, closes the isolated Design Studio
+      // cleanly, and docks the saved mode collapsed at the top in standby!
+      await tester.tap(find.byKey(const ValueKey('canvas-save-btn')));
       await tester.pumpAndSettle();
       expect(env.store.modes.length, 3);
-      expect(find.text('立即用此模式开工 →'), findsOneWidget);
-
-      // Switch to saved mode immediately.
-      await tester.ensureVisible(find.text('立即用此模式开工 →'));
-      await tester.tap(find.text('立即用此模式开工 →'));
-      await tester.pumpAndSettle();
       expect(env.session.isDesigningOrchestrator, isFalse);
       expect(env.session.activeOrchestratorMode?.name, '全栈稳健队');
+      expect(env.session.itemCount, 0);
+      expect(
+        find.byKey(const ValueKey('orchestrator-design-overlay')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('canvas-save-btn')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('canvas-exit-orchestrator-btn')),
+        findsOneWidget,
+      );
       expect(
         find.descendant(of: modePill, matching: find.text('全栈稳健队')),
         findsOneWidget,
+      );
+
+      // Clicking `展开` opens the standby topology on demand.
+      await tester.tap(find.byKey(const ValueKey('orchestrator-dock-toggle-btn')));
+      await tester.pumpAndSettle();
+      expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas-node-leader')), findsOneWidget);
+
+      // Clicking `×` genuinely exits the top dock back to normal chat!
+      await tester.tap(find.byKey(const ValueKey('canvas-exit-orchestrator-btn')));
+      await tester.pumpAndSettle();
+      expect(env.session.activeOrchestratorMode, isNull);
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        findsNothing,
       );
 
       // Re-open mode dropdown and confirm saved count updated to 3 + inline edit works.
@@ -491,13 +676,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(Dialog), findsNothing);
       expect(env.session.isDesigningOrchestrator, isTrue);
+      expect(
+        find.byKey(const ValueKey('orchestrator-design-overlay')),
+        findsOneWidget,
+      );
       expect(env.session.orchestrator.draft?.mode.id, 'custom-default');
-      expect(find.byType(OrchestratorBlueprintCard), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas-node-leader')), findsOneWidget);
+
+      // Clicking `取消` exits design overlay cleanly without saving.
+      await tester.tap(find.byKey(const ValueKey('canvas-cancel-design-btn')));
+      await tester.pumpAndSettle();
+      expect(env.session.isDesigningOrchestrator, isFalse);
+      expect(
+        find.byKey(const ValueKey('orchestrator-design-overlay')),
+        findsNothing,
+      );
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
     },
   );
 
   testWidgets(
-    'war-room shows 32px team bar, @member quick strip, non-blocking @member direct routing, decision & file diff callbacks',
+    'chrome-free infinite canvas pairs full-bleed dot grid with fixed resizable dialogue stream, FloatDOM actions & member drawer takeover',
     (tester) async {
       final env = await _pumpOrchestratorChat(tester, useNoopHost: false);
       final runtime = env.session.orchestrator;
@@ -557,6 +756,10 @@ void main() {
         ),
       );
 
+      runtime.updateMemberActivity(
+        'be',
+        currentActivity: '编辑 lib/auth/sms_service.dart',
+      );
       runtime.postMessage(
         from: '前端开发',
         to: '后端开发',
@@ -589,54 +792,83 @@ void main() {
           ),
         ],
       );
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 220));
 
-      // 1) Compact single-line 32px Team Bar at top of chat pane.
-      final teamBar = find.byKey(const ValueKey('orchestrator-team-bar'));
-      expect(teamBar, findsOneWidget);
-      expect(tester.getSize(teamBar).height, 32.0);
+      // 1) Top collapsible dock auto-expands for live war-room while main
+      // ChatHistoryView remains the primary Expanded hero below!
       expect(
-        find.descendant(of: teamBar, matching: find.text('前端开发')),
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
         findsOneWidget,
       );
+      expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
+      expect(find.byType(OrchestratorDotGridBackdrop), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas-node-leader')), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas-member-node-fe')), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas-member-node-be')), findsOneWidget);
+      expect(find.text('编辑 lib/auth/sms_service.dart'), findsOneWidget);
       expect(
-        find.descendant(of: teamBar, matching: find.text('后端开发')),
-        findsOneWidget,
-      );
-
-      // 2) Subtle @member quick-mention strip above composer.
-      final mentionStrip = find.byKey(
-        const ValueKey('orchestrator-mention-strip'),
-      );
-      expect(mentionStrip, findsOneWidget);
-      expect(
-        find.descendant(of: mentionStrip, matching: find.text('@后端开发')),
+        find.byKey(ValueKey('canvas-inline-decision-${decision.id}')),
         findsOneWidget,
       );
 
-      // Clicking a quick-mention chip inserts "@后端开发 " without duplicating.
-      await tester.tap(
-        find.descendant(of: mentionStrip, matching: find.text('@后端开发')),
+      final dockCanvas = find.byKey(
+        const ValueKey('orchestrator-top-dock-canvas'),
       );
-      await tester.pump();
-      expect(_composerController(tester).text, '@后端开发 ');
-
-      await tester.tap(
-        find.descendant(of: teamBar, matching: find.text('后端开发')),
+      final resizeHandle = find.byKey(
+        const ValueKey('orchestrator-dock-resize-handle'),
       );
-      await tester.pump();
-      expect(_composerController(tester).text, '@后端开发 ');
+      final historyView = find.byType(ChatHistoryView);
+      expect(dockCanvas, findsOneWidget);
+      expect(resizeHandle, findsOneWidget);
+      expect(historyView, findsOneWidget);
 
-      // 3) Direct @member reply works EVEN while coordinator is streaming!
+      // Primary conversation stream holds the larger vertical share below the top dock.
+      expect(
+        tester.getSize(historyView).height,
+        greaterThan(tester.getSize(dockCanvas).height),
+      );
+
+      // Dragging the top dock's bottom divider downward increases the top canvas height!
+      final beforeHeight = tester.getSize(dockCanvas).height;
+      await tester.drag(resizeHandle, const Offset(0, 72));
+      await tester.pump(const Duration(milliseconds: 220));
+      final afterHeight = tester.getSize(dockCanvas).height;
+      expect(afterHeight, greaterThan(beforeHeight + 40));
+
+      // Clicking `收起` collapses the top dock down to a single-row live bar so
+      // ChatHistoryView expands to fill the pane; clicking `展开` restores height!
+      final toggleBtn = find.byKey(
+        const ValueKey('orchestrator-dock-toggle-btn'),
+      );
+      expect(toggleBtn, findsOneWidget);
+      final beforeHistoryH = tester.getSize(historyView).height;
+      await tester.tap(toggleBtn);
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        findsOneWidget,
+      );
+      expect(
+        tester.getSize(historyView).height,
+        greaterThan(beforeHistoryH + 200),
+      );
+
+      await tester.tap(toggleBtn);
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
+      expect(tester.getSize(dockCanvas).height, closeTo(afterHeight, 2));
+
+      // 2) Direct @member reply works EVEN while coordinator is streaming and
+      // records an objective human_intervention event!
       env.kernel.startStreamingTurn('coord-turn-1');
       await tester.pump();
       expect(env.session.isStreaming, isTrue);
 
       await _setComposerText(tester, '@后端开发 顺便补一下并发单测');
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 220));
 
-      // Routed straight to member 'be' without hitting coordinator kernel!
       expect(env.kernel.sentTurns, isEmpty);
       expect(
         env.host.dispatched.any(
@@ -647,10 +879,95 @@ void main() {
         ),
         isTrue,
       );
-      env.kernel.endStreamingTurn('coord-turn-1');
-      await tester.pumpAndSettle();
+      expect(
+        runtime.board.any(
+          (p) =>
+              p.kind == OrchestratorBoardPostKind.humanIntervention &&
+              p.body == '顺便补一下并发单测',
+        ),
+        isTrue,
+      );
 
-      // 4) Clicking "回复" on a peer message inserts @前端开发 into the composer.
+      // 3) Clicking member node '后端开发' keeps the live top dock visible AND
+      // switches the Expanded bottom stream & composer straight to '后端开发'!
+      await tester.tap(find.byKey(const ValueKey('canvas-member-node-be')));
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
+      expect(find.byType(OrchestratorMemberStreamView), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('orchestrator-return-coordinator-btn')),
+        findsOneWidget,
+      );
+
+      // Typing & pressing Enter in the SAME bottom composer (even while coordinator
+      // is STILL streaming!) talks directly to '后端开发' and broadcasts objectively!
+      await _setComposerText(tester, '加上限流日志');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(
+        env.host.dispatched.any(
+          (d) =>
+              d.memberId == 'be' &&
+              d.isUserDirect &&
+              d.message == '加上限流日志',
+        ),
+        isTrue,
+      );
+      expect(
+        env.host.coordinatorDispatches.any(
+          (d) => d.message.contains('人工介入') && d.message.contains('加上限流日志'),
+        ),
+        isTrue,
+      );
+
+      env.kernel.endStreamingTurn('coord-turn-1');
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Clicking the '指挥官' node switches the Expanded bottom stream & composer
+      // smoothly back to the main coordinator conversation!
+      await tester.tap(find.byKey(const ValueKey('canvas-node-leader')));
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.byType(OrchestratorMemberStreamView), findsNothing);
+      expect(
+        find.byKey(const ValueKey('orchestrator-return-coordinator-btn')),
+        findsNothing,
+      );
+      expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
+
+      // 4) Opening FloatDOM action menu on node 'be' -> switch to fallback model.
+      await tester.tap(find.byKey(const ValueKey('canvas-member-menu-be')));
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.byKey(const ValueKey('float-member-actions-be')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('float-fallback-be')));
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(runtime.memberByIdOrName('be')!.failedOverFrom, 'gpt-5.4-codex');
+      expect(find.textContaining('(替补)'), findsOneWidget);
+
+      // 5) Resolving pending decision directly from the live canvas node works cleanly!
+      await tester.tap(
+        find.byKey(const ValueKey('canvas-decision-opt-phone_and_ip')),
+      );
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(runtime.decisions.single.id, decision.id);
+      expect(runtime.decisions.single.isResolved, isTrue);
+      expect(runtime.decisions.single.resolvedOptionId, 'phone_and_ip');
+
+      // 6) Fixed dialogue stream directly renders peer messages & file diff pills.
+      final historyScroll = find.descendant(
+        of: find.byType(ChatHistoryView),
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is Scrollable &&
+              (w.axisDirection == AxisDirection.down ||
+                  w.axisDirection == AxisDirection.up),
+        ),
+      );
+      for (final el in historyScroll.evaluate()) {
+        final pos = (el as StatefulElement).state as ScrollableState;
+        pos.position.jumpTo(pos.position.minScrollExtent);
+      }
+      await tester.pump(const Duration(milliseconds: 220));
+
       final replyBtn = find.text('回复');
       await tester.ensureVisible(replyBtn.first);
       await tester.tap(replyBtn.first);
@@ -658,7 +975,6 @@ void main() {
       expect(_composerController(tester).text, '@前端开发 ');
       await _setComposerText(tester, '');
 
-      // 5) Clicking a file path pill routes to ChatScreen's existing diff callback.
       final filePill = find.textContaining('lib/auth/login_phone_view.dart');
       await tester.ensureVisible(filePill.last);
       await tester.tap(filePill.last);
@@ -670,85 +986,90 @@ void main() {
         endsWith('lib/auth/login_phone_view.dart'),
       );
 
-      // 6) Clicking a decision option resolves it and resumes waiting member.
-      final optionFinder = find.textContaining('手机号 60s + 同 IP 每分钟 10 次');
-      await tester.ensureVisible(optionFinder.first);
-      await tester.tap(optionFinder.first);
-      await tester.pumpAndSettle();
-      expect(runtime.decisions.single.id, decision.id);
-      expect(runtime.decisions.single.isResolved, isTrue);
-      expect(runtime.decisions.single.resolvedOptionId, 'phone_and_ip');
+      // 7) Stop member via FloatDOM menu.
+      await tester.tap(find.byKey(const ValueKey('canvas-member-menu-be')));
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.tap(find.byKey(const ValueKey('float-stop-be')));
+      await tester.pump(const Duration(milliseconds: 220));
       expect(
-        env.host.dispatched.any(
-          (d) =>
-              d.memberId == 'be' &&
-              d.message.contains('手机号 60s + 同 IP 每分钟 10 次'),
-        ),
-        isTrue,
+        runtime.memberByIdOrName('be')!.status,
+        OrchestratorMemberStatus.killed,
       );
 
-      // 7) Expand a member activity row and send a direct message inline.
-      final memberRow = find.byKey(const ValueKey('member-row-header-be'));
-      final scrollables = find.descendant(
-        of: find.byType(ChatHistoryView),
-        matching: find.byType(Scrollable),
-      );
-      final verticalScrollable = find.byWidgetPredicate(
-        (w) =>
-            w is Scrollable &&
-            (w.axisDirection == AxisDirection.down ||
-                w.axisDirection == AxisDirection.up),
-      );
-      // Scroll to bottom of chat history so the live activity stack is built.
-      for (final el in verticalScrollable.evaluate()) {
-        final pos = (el as StatefulElement).state as ScrollableState;
-        if (pos.position.maxScrollExtent > 0) {
-          pos.position.jumpTo(pos.position.maxScrollExtent);
-        }
-      }
-      await tester.pumpAndSettle();
-      expect(scrollables, findsWidgets);
-      expect(memberRow, findsOneWidget);
-      expect(find.text('处理用户补充：顺便补一下并发单测'), findsOneWidget);
-      await tester.tap(memberRow);
-      await tester.pumpAndSettle();
-      final directInput = find.byKey(const ValueKey('member-direct-input-be'));
-      await tester.ensureVisible(directInput);
-      await tester.enterText(directInput, '加上限流日志');
-      await tester.pump();
-      final sendDirectBtn = find.byKey(const ValueKey('member-direct-send-be'));
-      await tester.ensureVisible(sendDirectBtn);
-      await tester.tap(sendDirectBtn);
-      await tester.pumpAndSettle();
-      expect(
-        env.host.dispatched.any(
-          (d) =>
-              d.memberId == 'be' &&
-              d.isUserDirect &&
-              d.message == '加上限流日志',
-        ),
-        isTrue,
-      );
-
-      // 8) Auto-heal failover updates Team Bar chip with fallback label.
-      await runtime.handleMemberRateLimit('be', reason: 'HTTP 429 rate limit');
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(of: teamBar, matching: find.text('已替补接力')),
-        findsOneWidget,
-      );
-
-      // 9) Typing "@" opens member completion menu with orchestrator members.
+      // 8) Typing "@" opens member completion menu with orchestrator members.
       await tester.tap(_composerEditor());
       await tester.pump();
       await _setComposerText(tester, '@');
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 220));
       expect(find.text('@前端开发'), findsWidgets);
+      await _setComposerText(tester, '');
+
+      // 9) Completing the run automatically retires the top dock cleanly (like
+      // background tasks finishing) and lets the user reopen that archived
+      // topology on demand from the delivery card (`历史回看 · 关闭`)!
+      await runtime.controlMember(
+        memberId: 'fe',
+        action: OrchestratorControlAction.kill,
+        force: true,
+      );
+      final delivery = runtime.completeRun(
+        headline: '手机号登录已完成交付',
+        highlights: const ['短信防刷与单测全绿'],
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        findsNothing,
+      );
+
+      final inspectBtn = find.byKey(
+        ValueKey('delivery-inspect-topology-${delivery.id}'),
+      );
+      await tester.ensureVisible(inspectBtn);
+      await tester.tap(inspectBtn);
+      await tester.pumpAndSettle();
+      expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
+      expect(find.textContaining('历史回看'), findsOneWidget);
+
+      // Clicking an archived member node shows its archived stream read-only.
+      await tester.tap(find.byKey(const ValueKey('canvas-member-node-fe')));
+      await tester.pumpAndSettle();
+      expect(find.byType(OrchestratorMemberStreamView), findsOneWidget);
+
+      // Closing replay retires the top dock cleanly back to normal history.
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-replay-close-btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      expect(find.byType(OrchestratorMemberStreamView), findsNothing);
+
+      // 10) Exiting orchestrator mode via mode dropdown clears all orchestrator
+      // state and informs the kernel on the next normal turn.
+      await _openModeMenu(tester);
+      await tester.tap(find.text('Agent'));
+      await tester.pumpAndSettle();
+      expect(env.session.activeOrchestratorMode, isNull);
+      expect(env.session.isOrchestratorSwarmActive, isFalse);
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      expect(find.byKey(const ValueKey('orchestrator-mention-strip')), findsNothing);
+      expect(find.textContaining('插话给'), findsNothing);
+      expect(find.textContaining('直接发消息给指挥官'), findsNothing);
+
+      await _setComposerText(tester, '总结一下吧');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(env.kernel.sentTurns, hasLength(1));
+      expect(
+        env.kernel.sentTurns.single.notes.join('\n'),
+        contains('exited BaoCode Orchestrator Mode'),
+      );
     },
   );
 
   testWidgets(
-    'live host design routes intent chips & prompts to kernel without local heuristic duplication, hides stale greeting, and keeps availableAgents synced',
+    'live host design routes prompts to real AI on infinite canvas without canned greetings and opens FloatDOM node editor cleanly',
     (tester) async {
       final liveHost = _LiveHostDelegate();
       final env = await _pumpOrchestratorChat(tester, customHost: liveHost);
@@ -758,34 +1079,25 @@ void main() {
       await tester.tap(find.text('+ 新建编排模式…'));
       await tester.pumpAndSettle();
 
-      // Onboarding greeting appears initially and ChatHistoryView's actions
-      // received the live host's discovered agents (not frozen to const []).
-      expect(find.byType(OrchestratorDesignGreetingCard), findsOneWidget);
-      final historyView = tester.widget<ChatHistoryView>(
-        find.byType(ChatHistoryView),
-      );
-      expect(
-        historyView.orchestratorActions?.availableAgents.map((a) => a.id),
-        contains('custom-acp'),
-      );
+      // Zero fake greeting bubble; infinite canvas shows live discovered agents.
+      expect(find.byType(OrchestratorDesignGreetingCard), findsNothing);
+      expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
+      expect(find.textContaining('Live ACP'), findsOneWidget);
 
-      // Clicking a quick-intent chip routes through ChatSession.send -> kernel
-      // with activeModeSystemNote(), WITHOUT injecting a local heuristic draft.
-      final intent = OrchestratorRuntime.defaultDesignQuickIntents.first;
-      await tester.tap(find.text(intent));
+      // User types directly into the composer -> routes through ChatSession.send
+      // to the live kernel with activeModeSystemNote(), WITHOUT local heuristics.
+      const prompt = '结合当前仓库，用我本机的 Live ACP 和 Claude 搭一个开发加审查模式';
+      await _setComposerText(tester, prompt);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
 
       expect(env.kernel.sentTurns, hasLength(1));
-      expect(env.kernel.sentTurns.single.text, intent);
+      expect(env.kernel.sentTurns.single.text, prompt);
       expect(
         env.kernel.sentTurns.single.notes.join('\n'),
         contains('BaoCode Orchestrator Mode Designer is active'),
       );
       expect(env.session.orchestrator.draft, isNull);
-      expect(find.byType(OrchestratorBlueprintCard), findsNothing);
-      // Greeting is omitted once _transcript advances so it never floats below
-      // the user's message and AI reply.
-      expect(find.byType(OrchestratorDesignGreetingCard), findsNothing);
 
       // AI agent publishes a live blueprint draft via applyDraft (as
       // mcp__baocode__orchestrator_draft does).
@@ -809,20 +1121,1004 @@ void main() {
         commentary: '已按本机 Live ACP 搭好方案：',
       );
       await tester.pumpAndSettle();
-      expect(find.byType(OrchestratorBlueprintCard), findsOneWidget);
-      expect(find.text('已按本机 Live ACP 搭好方案：'), findsOneWidget);
-      expect(find.byType(OrchestratorDesignGreetingCard), findsNothing);
+      expect(find.byKey(const ValueKey('canvas-node-r1')), findsOneWidget);
 
-      // Clicking a footer quick-refine chip also routes to the live kernel.
-      await tester.ensureVisible(find.text('审查换 Opus'));
-      await tester.tap(find.text('审查换 Opus'));
+      // Clicking the published node opens its FloatDOM editor cleanly.
+      await tester.tap(find.byKey(const ValueKey('canvas-node-r1')));
       await tester.pumpAndSettle();
-      expect(env.kernel.sentTurns, hasLength(2));
-      expect(env.kernel.sentTurns.last.text, '把审查换成 Opus');
-      expect(
-        env.kernel.sentTurns.last.notes.join('\n'),
-        contains('BaoCode Orchestrator Mode Designer is active'),
+      expect(find.byKey(const ValueKey('float-editor-r1')), findsOneWidget);
+      expect(env.kernel.sentTurns, hasLength(1));
+    },
+  );
+
+  test(
+    'interleaves orchestrator cards chronologically with transcript turns and hides internal plumbing',
+    () async {
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      late _FakeModeKernel kernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'fake-interleave',
+        label: 'Fake',
+        icon: Icons.smart_toy,
+        description: 'Fake kernel',
+        create: (_) => kernel = _FakeModeKernel(descriptor),
       );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+        orchestratorStore: store,
+      );
+      addTearDown(session.dispose);
+
+      session.selectOrchestratorMode(store.modes.first);
+
+      // Turn 1: User request + successful orchestrator MCP tool call (should be
+      // hidden) + failed orchestrator MCP tool call (should stay visible).
+      session.send(const ComposerMessage(text: 'Turn 1 user prompt'));
+      await Future<void>.delayed(Duration.zero);
+      kernel._events.add(
+        ItemUpserted(
+          ++kernel._seq,
+          'tool-ok',
+          const ToolCallItem(
+            kind: ToolKind.other,
+            target: 'spawn',
+            tool: 'mcp__baocode__orchestrator_spawn',
+            status: ToolStatus.succeeded,
+          ),
+        ),
+      );
+      kernel._events.add(
+        ItemUpserted(
+          ++kernel._seq,
+          'tool-fail',
+          const ToolCallItem(
+            kind: ToolKind.other,
+            target: 'spawn-conflict',
+            tool: 'mcp__baocode__orchestrator_spawn',
+            status: ToolStatus.failed,
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      // Emit opening contract + peer message after Turn 1.
+      session.orchestrator.publishContract(
+        OrchestratorContract(
+          id: 'c-1',
+          modeName: '自定义编排器',
+          title: '分工契约',
+          coordinatorLabel: 'Opus',
+          createdAt: DateTime.now(),
+          entries: const [
+            OrchestratorContractEntry(
+              memberId: 'be',
+              roleName: '后端开发',
+              scopeSummary: '短信接口',
+              filesOwned: ['lib/sms.dart'],
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+            ),
+          ],
+        ),
+      );
+      session.orchestrator.postMessage(
+        from: '后端开发',
+        to: '审查',
+        kind: OrchestratorBoardPostKind.handoff,
+        body: '接口写完了',
+      );
+
+      // Internal coordinator wake bubble injected into _transcript must be hidden.
+      kernel._events.add(
+        ItemUpserted(
+          ++kernel._seq,
+          'internal-wake',
+          const UserMessageItem(
+            text: '[handoff] 接口写完了',
+            fromAgent: '后端开发',
+            fromSession: orchestratorInternalSessionTag,
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      // Turn 2: User follow-up arrives AFTER Turn 1's orchestrator cards.
+      session.send(const ComposerMessage(text: 'Turn 2 user follow-up'));
+      await Future<void>.delayed(Duration.zero);
+
+      // Delivery arrives AFTER Turn 2.
+      session.orchestrator.completeRun(
+        headline: '已完成交付',
+        highlights: const ['测试全绿'],
+      );
+
+      final items = [for (var i = 0; i < session.itemCount; i++) session.itemAt(i)];
+
+      // Internal successful MCP call and internal coordinator wake are hidden.
+      expect(
+        items.whereType<ToolCallItem>().map((t) => t.target),
+        equals(['spawn-conflict']),
+      );
+      expect(
+        items.whereType<UserMessageItem>().where(
+          (u) => u.fromSession == orchestratorInternalSessionTag,
+        ),
+        isEmpty,
+      );
+
+      // Strict chronological order:
+      // Turn 1 user -> failed tool -> Contract -> PeerMsg -> Turn 2 user -> Delivery.
+      final idxTurn1 = items.indexWhere(
+        (i) => i is UserMessageItem && i.text == 'Turn 1 user prompt',
+      );
+      final idxContract = items.indexWhere(
+        (i) =>
+            i is OrchestratorTimelineChatItem &&
+            i.entry is OrchestratorContractItem,
+      );
+      final idxPeer = items.indexWhere(
+        (i) =>
+            i is OrchestratorTimelineChatItem &&
+            i.entry is OrchestratorPeerMessageItem,
+      );
+      final idxTurn2 = items.indexWhere(
+        (i) => i is UserMessageItem && i.text == 'Turn 2 user follow-up',
+      );
+      final idxDelivery = items.indexWhere(
+        (i) =>
+            i is OrchestratorTimelineChatItem &&
+            i.entry is OrchestratorDeliveryItem,
+      );
+
+      expect(idxTurn1, greaterThanOrEqualTo(0));
+      expect(idxContract, greaterThan(idxTurn1));
+      expect(idxPeer, greaterThan(idxContract));
+      expect(idxTurn2, greaterThan(idxPeer));
+      expect(idxDelivery, greaterThan(idxTurn2));
+    },
+  );
+
+  test(
+    'orchestrator design and war-room cards persist across mode switches, clearMode, and session reopen',
+    () async {
+      final modeStore = OrchestratorStore(
+        storage: MemoryOrchestratorModeStorage(),
+      );
+      final sessionStore = OrchestratorSessionStore(
+        storage: MemoryOrchestratorSessionStorage(),
+      );
+
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'fake-persist',
+        label: 'Fake',
+        icon: Icons.smart_toy,
+        description: 'Fake kernel',
+        create: (_) => _FakeModeKernel(descriptor),
+      );
+
+      // Session 1: design blueprint -> save -> start -> war-room contract + peer -> clearMode -> re-enter design.
+      final session1 = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/workspace/persist'),
+        historyCount: 0,
+        orchestratorStore: modeStore,
+        orchestratorSessionStore: sessionStore,
+      );
+
+      session1.startOrchestratorDesign(
+        existingModeId: OrchestratorStore.customDefaultId,
+      );
+      await session1.saveOrchestratorDraft();
+      session1.startWithSavedOrchestratorMode();
+
+      session1.send(const ComposerMessage(text: 'Run task 1'));
+      await Future<void>.delayed(Duration.zero);
+
+      session1.orchestrator.publishContract(
+        OrchestratorContract(
+          id: 'c-persist-1',
+          modeName: '自定义编排器',
+          title: '分工契约',
+          coordinatorLabel: 'Opus',
+          createdAt: DateTime(2026, 12, 24, 16, 10),
+          entries: const [],
+        ),
+      );
+      session1.orchestrator.postMessage(
+        from: '开发',
+        to: '审查',
+        kind: OrchestratorBoardPostKind.handoff,
+        body: '完成开发',
+      );
+
+      // Switching back to plain Agent/Ask (clearMode) keeps panel & stream cards intact.
+      session1.selectOrchestratorMode(null);
+      expect(session1.orchestrator.hasPanelContent, isTrue);
+      var entries = [
+        for (var i = 0; i < session1.itemCount; i++)
+          if (session1.itemAt(i) case OrchestratorTimelineChatItem(:final entry))
+            entry,
+      ];
+      expect(entries.whereType<OrchestratorContractItem>(), hasLength(1));
+      expect(entries.whereType<OrchestratorPeerMessageItem>(), hasLength(1));
+
+      // Entering design mode again keeps all war-room cards visible too.
+      session1.startOrchestratorDesign(
+        existingModeId: OrchestratorStore.codeAndTestId,
+      );
+      entries = [
+        for (var i = 0; i < session1.itemCount; i++)
+          if (session1.itemAt(i) case OrchestratorTimelineChatItem(:final entry))
+            entry,
+      ];
+      expect(
+        session1.orchestrator.timeline.whereType<OrchestratorBlueprintItem>(),
+        hasLength(2),
+      );
+      expect(entries.whereType<OrchestratorContractItem>(), hasLength(1));
+      expect(entries.whereType<OrchestratorPeerMessageItem>(), hasLength(1));
+
+      // Dispose flushes the snapshot to OrchestratorSessionStore.
+      session1.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Session 2 reopens the same sessionId and restores EVERY card & panel state!
+      final session2 = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: '/workspace/persist',
+          resume: SessionRecord(
+            id: 'fake-orch-session',
+            title: 'Persisted',
+            cwd: '/workspace/persist',
+            updatedAt: DateTime(2026, 12, 24, 16, 12),
+          ),
+        ),
+        historyCount: 0,
+        orchestratorStore: modeStore,
+        orchestratorSessionStore: sessionStore,
+      );
+      addTearDown(session2.dispose);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(session2.orchestrator.hasPanelContent, isTrue);
+      expect(
+        session2.orchestrator.timeline.whereType<OrchestratorBlueprintItem>(),
+        hasLength(2),
+      );
+      final restoredEntries = [
+        for (var i = 0; i < session2.itemCount; i++)
+          if (session2.itemAt(i) case OrchestratorTimelineChatItem(:final entry))
+            entry,
+      ];
+      expect(restoredEntries.whereType<OrchestratorContractItem>(), hasLength(1));
+      expect(restoredEntries.whereType<OrchestratorPeerMessageItem>(), hasLength(1));
+    },
+  );
+
+  test(
+    'restored stale oversized orchestrator anchors never drift below later user turns',
+    () async {
+      final modeStore = OrchestratorStore(
+        storage: MemoryOrchestratorModeStorage(),
+      );
+      final sessionStore = OrchestratorSessionStore(
+        storage: MemoryOrchestratorSessionStorage(),
+      );
+
+      // Seed a pre-restart snapshot whose saved integer anchors (99) exceed the
+      // resumed transcript length, with 18:20 timestamps (exact Image #9 bug).
+      await sessionStore.save('fake-orch-session', {
+        'version': 1,
+        'entryAnchors': {'p-1820': 99, 'del-1820': 99},
+        'runtime': {
+          'phase': 'completed',
+          'seqCounter': 1,
+          'itemCounter': 2,
+          'timeline': [
+            {
+              'type': 'peer_message',
+              'id': 'p-1820',
+              'timestamp': '2026-12-24T18:20:00.000',
+              'post': {
+                'seq': 1,
+                'from': '指挥官',
+                'fromAgent': 'claude-code',
+                'fromModel': 'inherit',
+                'to': 'all',
+                'kind': 'done',
+                'body': '只读对抗审查结束',
+                'timestamp': '2026-12-24T18:20:00.000',
+              },
+            },
+            {
+              'type': 'delivery',
+              'id': 'del-1820',
+              'timestamp': '2026-12-24T18:20:05.000',
+              'summary': {
+                'id': 'd-1',
+                'headline': '只读对抗审查结论',
+                'highlights': ['P0-1 问题'],
+                'timestamp': '2026-12-24T18:20:05.000',
+              },
+            },
+          ],
+        },
+      });
+
+      late _FakeModeKernel kernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'fake-order',
+        label: 'Fake',
+        icon: Icons.smart_toy,
+        description: '',
+        create: (_) => kernel = _FakeModeKernel(descriptor),
+      );
+
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: '/workspace/order',
+          resume: SessionRecord(
+            id: 'fake-orch-session',
+            title: 'Order test',
+            cwd: '/workspace/order',
+            updatedAt: DateTime(2026, 12, 24, 18, 20),
+          ),
+        ),
+        historyCount: 0,
+        orchestratorStore: modeStore,
+        orchestratorSessionStore: sessionStore,
+      );
+      addTearDown(session.dispose);
+
+      // Resumed history has Turn 1 (18:10 -> 18:20).
+      kernel._events.add(
+        ItemUpserted(
+          ++kernel._seq,
+          'u1',
+          UserMessageItem(
+            text: '评审最近代码改动并给结论',
+            sentAt: DateTime(2026, 12, 24, 18, 10),
+          ),
+        ),
+      );
+      kernel._events.add(
+        ItemUpserted(
+          ++kernel._seq,
+          'a1',
+          AssistantTextItem(
+            '第一轮评审结果',
+            at: DateTime(2026, 12, 24, 18, 20),
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Later at 19:12, user sends a brand-new turn "总结一下吧" + assistant reply.
+      kernel._events.add(
+        ItemUpserted(
+          ++kernel._seq,
+          'u2',
+          UserMessageItem(
+            text: '总结一下吧',
+            sentAt: DateTime(2026, 12, 24, 19, 12),
+          ),
+        ),
+      );
+      kernel._events.add(
+        ItemUpserted(
+          ++kernel._seq,
+          'a2',
+          AssistantTextItem(
+            '一句话总结',
+            at: DateTime(2026, 12, 24, 19, 12, 18),
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final items = [for (var i = 0; i < session.itemCount; i++) session.itemAt(i)];
+      final idxA1 = items.indexWhere(
+        (i) => i is AssistantTextItem && i.text == '第一轮评审结果',
+      );
+      final idxPeer = items.indexWhere(
+        (i) =>
+            i is OrchestratorTimelineChatItem &&
+            i.entry is OrchestratorPeerMessageItem,
+      );
+      final idxDelivery = items.indexWhere(
+        (i) =>
+            i is OrchestratorTimelineChatItem &&
+            i.entry is OrchestratorDeliveryItem,
+      );
+      final idxU2 = items.indexWhere(
+        (i) => i is UserMessageItem && i.text == '总结一下吧',
+      );
+      final idxA2 = items.indexWhere(
+        (i) => i is AssistantTextItem && i.text == '一句话总结',
+      );
+
+      // Strict natural chronological order:
+      // Turn 1 reply (18:20) -> 18:20 peer -> 18:20 delivery -> Turn 2 user (19:12) -> Turn 2 reply (19:12)!
+      expect(idxA1, greaterThanOrEqualTo(0));
+      expect(idxPeer, greaterThan(idxA1));
+      expect(idxDelivery, greaterThan(idxPeer));
+      expect(idxU2, greaterThan(idxDelivery));
+      expect(idxA2, greaterThan(idxU2));
+    },
+  );
+
+  testWidgets(
+    'canvas nodes use next-button glass-pill style showing kernel icon, model & effort and allow editing both role and leader in standby',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      late _FakeModelEffortKernel kernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'antigravity',
+        label: 'Antigravity',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (_) => kernel = _FakeModelEffortKernel(descriptor),
+      );
+
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      addTearDown(store.dispose);
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/workspace/baocode'),
+        historyCount: 0,
+        orchestratorStore: store,
+        orchestratorSessionStore: OrchestratorSessionStore(
+          storage: MemoryOrchestratorSessionStorage(),
+        ),
+        orchestratorHost: const NoopOrchestratorHostDelegate(),
+      );
+      addTearDown(session.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ChatScreen(session: session, embedded: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Activate built-in standby mode ("自定义编排器"): starts collapsed as a
+      // single-row bar at top, click `展开` to inspect & edit nodes in place.
+      await _openModeMenu(tester);
+      await tester.tap(find.text('自定义编排器'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-dock-toggle-btn')),
+      );
+      await tester.pumpAndSettle();
+
+      // 1) Nodes render with next-button OpticalControlSurface glass-pill (radius 13)
+      // and prioritize live kernel icon + model + thinking strength!
+      final leaderNode = find.byKey(const ValueKey('canvas-node-leader'));
+      final roleNode = find.byKey(const ValueKey('canvas-node-r1'));
+      expect(leaderNode, findsOneWidget);
+      expect(roleNode, findsOneWidget);
+
+      final pillSurface = tester.widget<OpticalControlSurface>(
+        find
+            .descendant(
+              of: roleNode,
+              matching: find.byType(OpticalControlSurface),
+            )
+            .first,
+      );
+      expect(pillSurface.borderRadius, BorderRadius.circular(13));
+      expect(
+        find.descendant(of: leaderNode, matching: find.text('Gemini Neon')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: leaderNode, matching: find.text('· XHigh')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: roleNode, matching: find.text('gpt-5.4-codex')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: roleNode, matching: find.text('· High')),
+        findsOneWidget,
+      );
+
+      // 2) Clicking a role pill in Standby edits model & effort directly in place
+      // without bouncing into Design mode!
+      await tester.tap(roleNode);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('float-editor-r1')), findsOneWidget);
+
+      // Change role model to gpt-5.4-mini via native IdeMenu.
+      await tester.tap(find.byKey(const ValueKey('float-role-model-r1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('gpt-5.4-mini').last);
+      await tester.pumpAndSettle();
+
+      // Change role thinking strength to Low via native IdeMenu.
+      await tester.tap(find.byKey(const ValueKey('float-role-effort-r1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Low').last);
+      await tester.pumpAndSettle();
+
+      expect(session.isDesigningOrchestrator, isFalse);
+      expect(session.activeOrchestratorMode?.roles.first.model, 'gpt-5.4-mini');
+      expect(session.activeOrchestratorMode?.roles.first.effort, 'low');
+      expect(
+        store.byId(OrchestratorStore.customDefaultId)?.roles.first.model,
+        'gpt-5.4-mini',
+      );
+      expect(
+        store.byId(OrchestratorStore.customDefaultId)?.roles.first.effort,
+        'low',
+      );
+      expect(
+        find.descendant(of: roleNode, matching: find.text('gpt-5.4-mini')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: roleNode, matching: find.text('· Low')),
+        findsOneWidget,
+      );
+
+      // 3) Clicking the Leader ("指挥官") pill in Standby opens FloatDOM and lets
+      // the user directly switch the live coordinator's model & thinking strength!
+      await tester.tap(leaderNode);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('float-editor-leader')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('float-leader-model')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Claude Opus 4.6').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('float-leader-effort')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Medium').last);
+      await tester.pumpAndSettle();
+
+      expect(kernel.model.selected, 'claude-opus-4-6');
+      expect(kernel.effort.selected, 'medium');
+      expect(
+        find.descendant(of: leaderNode, matching: find.text('Claude Opus 4.6')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: leaderNode, matching: find.text('· Medium')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'non-empty business chat opens isolated Design Studio with zero pollution and supports multi-run archive replay',
+    (tester) async {
+      final env = await _pumpOrchestratorChat(tester);
+      final mode = env.store.byId(OrchestratorStore.customDefaultId)!;
+
+      // Existing business turn in the main conversation.
+      await _setComposerText(tester, '先排查线上接口超时');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      final baselineItemCount = env.session.itemCount;
+      expect(baselineItemCount, greaterThan(0));
+
+      // Open Design Studio from a NON-EMPTY conversation via mode picker.
+      await _openModeMenu(tester);
+      await tester.tap(find.text('+ 新建编排模式…'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-design-overlay')),
+        findsOneWidget,
+      );
+
+      // Iterate inside Design Studio -> zero pollution in business chat.
+      await _setComposerText(tester, '写 Flutter 和后端，最后 Gemini 审查');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(env.session.itemCount, baselineItemCount);
+      expect(find.byKey(const ValueKey('canvas-save-btn')), findsOneWidget);
+
+      // Cancel returns directly to untouched business conversation.
+      await tester.tap(find.byKey(const ValueKey('canvas-cancel-design-btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-design-overlay')),
+        findsNothing,
+      );
+      expect(env.session.itemCount, baselineItemCount);
+
+      // Run 1: select mode -> send task -> spawn -> complete (auto-retires dock).
+      env.session.selectOrchestratorMode(mode);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        findsOneWidget,
+      );
+
+      await _setComposerText(tester, '第一轮：修登录接口');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
+        findsOneWidget,
+      );
+      await env.session.orchestrator.spawnMember(
+        id: 'm1',
+        name: '一轮后端',
+        role: '后端',
+        agentId: 'codex',
+        model: 'gpt-5.4-codex',
+        brief: '修登录',
+      );
+      await env.session.orchestrator.controlMember(
+        memberId: 'm1',
+        action: OrchestratorControlAction.kill,
+        force: true,
+      );
+      final delivery1 = env.session.orchestrator.completeRun(
+        headline: '第一轮登录修复交付',
+        highlights: const ['一轮完成'],
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+
+      // Run 2 starts fresh without stale Run 1 member nodes on live canvas.
+      await _setComposerText(tester, '第二轮：补限流单测');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('canvas-member-node-m1')), findsNothing);
+      await env.session.orchestrator.spawnMember(
+        id: 'm2',
+        name: '二轮测试',
+        role: '测试',
+        agentId: 'antigravity',
+        model: 'gemini-4-neon-high',
+        brief: '补单测',
+      );
+      await env.session.orchestrator.controlMember(
+        memberId: 'm2',
+        action: OrchestratorControlAction.kill,
+        force: true,
+      );
+      final delivery2 = env.session.orchestrator.completeRun(
+        headline: '第二轮单测交付',
+        highlights: const ['二轮完成'],
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+
+      // Both archived runs survive snapshot serialization/deserialization.
+      final snap = env.session.orchestrator.toSnapshotJson();
+      final restored = OrchestratorRuntime(store: env.store);
+      addTearDown(restored.dispose);
+      expect(restored.restoreSnapshotJson(snap), isTrue);
+      expect(restored.archivedRunById(delivery1.id)?.headline, '第一轮登录修复交付');
+      expect(restored.archivedRunById(delivery2.id)?.headline, '第二轮单测交付');
+
+      // Reopen Run 1's historical topology directly from its delivery card!
+      final replayBtn1 = find.byKey(
+        ValueKey('delivery-inspect-topology-${delivery1.id}'),
+      );
+      await tester.ensureVisible(replayBtn1);
+      await tester.tap(replayBtn1);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('历史回看'), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas-member-node-m1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas-member-node-m2')), findsNothing);
+
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-replay-close-btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'restart restore finalizes working members on completeRun, prevents stale standby mix, preserves legacy archive replay & avoids ID collisions',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final modeStore = OrchestratorStore(
+        storage: MemoryOrchestratorModeStorage(),
+      );
+      addTearDown(modeStore.dispose);
+      final sessionStore = OrchestratorSessionStore(
+        storage: MemoryOrchestratorSessionStorage(),
+      );
+
+      // Seed a pre-fix legacy snapshot (no `archivedRuns` key, `itemCounter: 1`,
+      // delivery id `delivery-7`, and an earlier `working` member with empty brief).
+      await sessionStore.save('fake-orch-session', {
+        'version': 1,
+        'runtime': {
+          'phase': 'completed',
+          'seqCounter': 1,
+          'itemCounter': 1,
+          'members': [
+            {
+              'id': 'legacy-m1',
+              'name': '挑刺单测',
+              'role': '审查',
+              'agentId': 'antigravity',
+              'agentLabel': 'Antigravity',
+              'model': 'gemini-4-neon-high',
+              'status': 'working',
+              'stage': 'verify',
+              'brief': '',
+              'filesOwned': [],
+            },
+          ],
+          'delivery': {
+            'id': 'delivery-7',
+            'headline': '重启前旧交付结论',
+            'highlights': ['旧交付摘要'],
+            'timestamp': '2026-12-24T18:20:00.000',
+          },
+          'timeline': [
+            {
+              'type': 'delivery',
+              'id': 'delivery-7',
+              'timestamp': '2026-12-24T18:20:00.000',
+              'summary': {
+                'id': 'delivery-7',
+                'headline': '重启前旧交付结论',
+                'highlights': ['旧交付摘要'],
+                'timestamp': '2026-12-24T18:20:00.000',
+              },
+            },
+          ],
+        },
+      });
+
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'fake-restore',
+        label: 'Fake',
+        icon: Icons.smart_toy,
+        description: '',
+        create: (_) => _FakeModeKernel(descriptor),
+      );
+
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: '/workspace/restore',
+          resume: SessionRecord(
+            id: 'fake-orch-session',
+            title: 'Restored',
+            cwd: '/workspace/restore',
+            updatedAt: DateTime(2026, 12, 24, 18, 20),
+          ),
+        ),
+        historyCount: 0,
+        orchestratorStore: modeStore,
+        orchestratorSessionStore: sessionStore,
+      );
+      addTearDown(session.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ChatScreen(session: session, embedded: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1) Completed restored session starts clean with zero top dock chrome.
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
+        findsNothing,
+      );
+
+      // 2) Legacy delivery card automatically synthesized an archive with
+      // normalized `done` member status and opens cleanly in `历史回看`.
+      final replayBtn = find.byKey(
+        const ValueKey('delivery-inspect-topology-delivery-7'),
+      );
+      expect(replayBtn, findsOneWidget);
+      await tester.tap(replayBtn);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('历史回看'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('canvas-member-node-legacy-m1')),
+        findsOneWidget,
+      );
+      expect(
+        session.orchestrator
+            .archivedRunById('delivery-7')!
+            .members
+            .single
+            .status,
+        OrchestratorMemberStatus.done,
+      );
+
+      // Clicking archived member with empty brief/board shows graceful fallback.
+      await tester.tap(
+        find.byKey(const ValueKey('canvas-member-node-legacy-m1')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('暂无该成员的独立对话记录'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-replay-close-btn')),
+      );
+      await tester.pumpAndSettle();
+
+      // 3) Selecting a different mode in Standby never mixes stale `legacy-m1`
+      // into the new Standby blueprint!
+      final standbyMode = modeStore.byId(OrchestratorStore.codeAndTestId)!;
+      session.selectOrchestratorMode(standbyMode);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-dock-toggle-btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('canvas-member-node-legacy-m1')),
+        findsNothing,
+      );
+
+      // 4) Running a new round and calling `completeRun` directly (WITHOUT
+      // manually killing the working member) auto-finalizes members to `done`,
+      // auto-retires the top dock, and allocates a non-colliding ID > 7!
+      session.send(const ComposerMessage(text: '重启后新一轮任务'));
+      await tester.pumpAndSettle();
+      await session.orchestrator.spawnMember(
+        id: 'fresh-1',
+        name: '新轮开发',
+        role: '开发',
+        agentId: 'codex',
+        model: 'gpt-5.4-codex',
+        brief: '新任务',
+      );
+      final nextDelivery = session.orchestrator.completeRun(
+        headline: '新轮交付',
+        highlights: const ['通过'],
+      );
+      await tester.pumpAndSettle();
+      expect(nextDelivery.id, isNot('delivery-7'));
+      expect(
+        session.orchestrator.archivedRunById('delivery-7')?.headline,
+        '重启前旧交付结论',
+      );
+      expect(
+        session.orchestrator.archivedRunById(nextDelivery.id)?.headline,
+        '新轮交付',
+      );
+      expect(find.byType(OrchestratorInfiniteCanvas), findsNothing);
+      expect(session.isOrchestratorSwarmActive, isFalse);
+    },
+  );
+
+  testWidgets(
+    'floating side-panel rail moves below OrchestratorTopDock into the message area and hides during Design Studio',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'fake-rail',
+        label: 'Fake',
+        icon: Icons.smart_toy,
+        description: '',
+        create: (_) => _FakeModeKernel(descriptor),
+      );
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      addTearDown(store.dispose);
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/workspace/rail'),
+        historyCount: 0,
+        orchestratorStore: store,
+        orchestratorSessionStore: OrchestratorSessionStore(
+          storage: MemoryOrchestratorSessionStorage(),
+        ),
+      );
+      addTearDown(session.dispose);
+
+      final panel = AgentSidePanel();
+      addTearDown(panel.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: AgentSidePanelArea(
+            panel: panel,
+            railTop: 50,
+            rail: const SizedBox(
+              key: ValueKey('test-side-rail'),
+              width: 32,
+              height: 96,
+            ),
+            builder: (_) => const SizedBox.shrink(),
+            child: ChatScreen(session: session, embedded: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final railFinder = find.byKey(const ValueKey('test-side-rail'));
+      expect(railFinder, findsOneWidget);
+      final baseY = tester.getTopLeft(railFinder).dy;
+      expect(baseY, closeTo(50, 1));
+
+      // Standby collapsed top dock (34px) pushes rail down by 34px.
+      session.selectOrchestratorMode(
+        store.byId(OrchestratorStore.customDefaultId)!,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(railFinder).dy, closeTo(baseY + 34, 2));
+
+      // Expanding top dock pushes rail squarely into the message area below canvas.
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-dock-toggle-btn')),
+      );
+      await tester.pumpAndSettle();
+      final expandedCanvasBottom = tester
+          .getBottomLeft(
+            find.byKey(const ValueKey('orchestrator-dock-resize-handle')),
+          )
+          .dy;
+      expect(
+        tester.getTopLeft(railFinder).dy,
+        greaterThan(expandedCanvasBottom),
+      );
+
+      // Opening Design Studio hides the floating rail completely so it never
+      // obscures `保存并启用`.
+      session.startOrchestratorDesign();
+      await tester.pumpAndSettle();
+      expect(railFinder, findsNothing);
+
+      // Cancelling Design Studio + exiting orchestrator restores rail to baseY.
+      session.cancelOrchestratorDesign();
+      session.selectOrchestratorMode(null);
+      await tester.pumpAndSettle();
+      expect(railFinder, findsOneWidget);
+      expect(tester.getTopLeft(railFinder).dy, closeTo(baseY, 1));
     },
   );
 }

@@ -245,6 +245,7 @@ class ChatItemView extends StatelessWidget {
             child: OrchestratorPeerMessageCard(
               post: peerItem.post,
               onReply: actions?.onMentionMember,
+              onOpenMember: actions?.onOpenMember,
               onOpenFileDiff: actions?.onOpenFileDiff,
             ),
           ),
@@ -270,6 +271,13 @@ class ChatItemView extends StatelessWidget {
             child: OrchestratorDeliveryCard(
               summary: deliveryItem.summary,
               onOpenFileDiff: actions?.onOpenFileDiff,
+              onInspectTopology:
+                  actions?.onInspectRunTopology != null &&
+                      (actions?.hasArchivedRun?.call(deliveryItem.summary.id) ??
+                          true)
+                  ? () =>
+                        actions!.onInspectRunTopology!(deliveryItem.summary.id)
+                  : null,
             ),
           ),
         };

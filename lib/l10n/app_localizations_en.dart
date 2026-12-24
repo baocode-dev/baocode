@@ -15970,11 +15970,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get orchestratorDesignPlaceholderEmpty =>
-      'Describe how you want the team split, or pick a quick intent above…';
+      'Describe how you want the team split, or ask AI to propose one for this repo…';
 
   @override
   String get orchestratorDesignPlaceholderRefine =>
-      'Refine in plain language (e.g. add a test role, switch reviewer to Opus)…';
+      'Tell AI how to adjust roles, models, or rules…';
 
   @override
   String get orchestratorWarRoomPlaceholder =>

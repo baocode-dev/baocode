@@ -62,25 +62,37 @@ abstract final class OrchestratorAgentCatalog {
         source: isBuiltin ? 'builtin' : 'plugin',
       );
       if (isBuiltin) {
-        final currentModels = workspace?.current?.session.models?.options;
+        final currentSession = workspace?.current?.session;
+        final currentModels = currentSession?.models?.options;
         if (currentModels != null) {
           for (final opt in currentModels) {
+            final effortSetting = currentSession
+                ?.modelSettings(opt.id)
+                .where((s) => s.kind == KernelChoiceKind.effort)
+                .firstOrNull;
             bucket.addModel(
               OrchestratorModelOption(
                 id: opt.id,
                 label: opt.label,
                 description: opt.description,
+                efforts: [
+                  for (final e in effortSetting?.options ?? const []) e.id,
+                ],
               ),
             );
           }
         }
       } else if (manager != null) {
+        final effortsMap = manager.cachedEffortsOf(kernel.id);
+        final wildcardEfforts = effortsMap['*'] ?? const [];
         for (final opt in manager.cachedModelsOf(kernel.id)) {
+          final modelEfforts = effortsMap[opt.id] ?? wildcardEfforts;
           bucket.addModel(
             OrchestratorModelOption(
               id: opt.id,
               label: opt.label,
               description: opt.description,
+              efforts: [for (final e in modelEfforts) e.id],
             ),
           );
         }
@@ -98,12 +110,16 @@ abstract final class OrchestratorAgentCatalog {
           source: 'plugin',
           available: probe?.available ?? true,
         );
+        final effortsMap = manager.cachedEffortsOf(record.id);
+        final wildcardEfforts = effortsMap['*'] ?? const [];
         for (final opt in manager.cachedModelsOf(record.id)) {
+          final modelEfforts = effortsMap[opt.id] ?? wildcardEfforts;
           bucket.addModel(
             OrchestratorModelOption(
               id: opt.id,
               label: opt.label,
               description: opt.description,
+              efforts: [for (final e in modelEfforts) e.id],
             ),
           );
         }
@@ -231,7 +247,8 @@ class _AgentBucket {
 /// Live BaoCode [OrchestratorHostDelegate] connecting [OrchestratorRuntime] to
 /// real [Workspace] child sessions, kernel switching, Git worktrees, and the
 /// 0-token session activity & rate-limit watchdog.
-class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
+class WorkspaceOrchestratorHost
+    implements OrchestratorHostDelegate, OrchestratorDesignSessionHost {
   WorkspaceOrchestratorHost({
     required this.workspace,
     this.coordinatorSessionId,
@@ -247,7 +264,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   final ModelProviders? modelProviders;
 
   OrchestratorRuntime? _runtime;
-  final Map<String, AgentThread> _memberThreads = {};
+  final Map<String, ChatSession> _memberSessions = {};
+  final Map<String, String> _boundWorkerSessionIds = {};
   final Map<String, VoidCallback> _sessionListeners = {};
   final Map<String, int> _seenItemCounts = {};
   final Set<String> _handledRateLimits = {};
@@ -256,6 +274,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   final List<({String from, String message})> _pendingCoordinatorDispatches = [];
   AgentThread? _coordinatorBoundThread;
   VoidCallback? _coordinatorSessionListener;
+  final Map<ChatSession, VoidCallback> _designSessionListeners = {};
 
   /// Pattern matching rate-limit / quota / capacity error notices emitted by
   /// Claude Code, Codex, Antigravity, or custom providers.
@@ -278,28 +297,92 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   @override
   void detachRuntime() {
-    for (final MapEntry(key: memberId, value: listener)
-        in _sessionListeners.entries) {
-      final thread = _memberThreads[memberId];
-      if (thread != null && thread.isOpen) {
-        thread.session.removeListener(listener);
-      }
+    for (final MapEntry(key: memberId, value: session)
+        in _memberSessions.entries) {
+      final listener = _sessionListeners.remove(memberId);
+      if (listener != null) session.removeListener(listener);
+      if (session.isStreaming) session.stop();
+      session.dispose();
     }
     if (_coordinatorBoundThread case final coord? when coord.isOpen) {
       if (_coordinatorSessionListener case final listener?) {
         coord.session.removeListener(listener);
       }
     }
+    for (final MapEntry(key: designSession, value: listener)
+        in _designSessionListeners.entries) {
+      designSession.removeListener(listener);
+      if (designSession.isStreaming) designSession.stop();
+      designSession.dispose();
+    }
+    _designSessionListeners.clear();
     _coordinatorBoundThread = null;
     _coordinatorSessionListener = null;
     _sessionListeners.clear();
-    _memberThreads.clear();
+    _memberSessions.clear();
+    _boundWorkerSessionIds.clear();
     _seenItemCounts.clear();
     _handledRateLimits.clear();
     _pendingMemberDispatches.clear();
     _pendingCoordinatorDispatches.clear();
     _runtime = null;
   }
+
+  @override
+  ChatSession? createDesignSession({String? cwd}) {
+    final project = _resolveProject();
+    if (project == null) return null;
+    final caller = _coordinatorThread();
+    final callerSession = caller?.isOpen == true ? caller!.session : null;
+    final session = workspace.openOrchestratorWorkerSession(
+      project,
+      kernel: callerSession?.kernel,
+      cwd: (cwd != null && cwd.trim().isNotEmpty) ? cwd : project.path,
+    );
+    if (callerSession != null) {
+      final modelId = callerSession.models?.selected.id ?? '';
+      if (modelId.isNotEmpty) _selectModelIfPresent(session, modelId);
+      final effortId = callerSession.selected(KernelChoiceKind.effort) ?? '';
+      if (effortId.isNotEmpty) {
+        _selectEffortIfPresent(session, modelId, effortId);
+      }
+      final permChoice = session.permissions;
+      final callerPerm = callerSession.selected(KernelChoiceKind.permission);
+      if (permChoice != null && callerPerm != null) {
+        final match = permChoice.options
+            .where((o) => o.id == callerPerm)
+            .firstOrNull;
+        if (match != null) permChoice.onSelected(match);
+      }
+    }
+    String? boundId;
+    void bindDesignId() {
+      final sid = session.sessionId;
+      final runtime = _runtime;
+      if (runtime == null || sid == null || sid.isEmpty || sid == boundId) {
+        return;
+      }
+      boundId = sid;
+      OrchestratorRuntimeRegistry.bindWorkerSession(runtime, sid);
+    }
+
+    session.addListener(bindDesignId);
+    _designSessionListeners[session] = bindDesignId;
+    bindDesignId();
+    return session;
+  }
+
+  @override
+  void disposeDesignSession(Object session) {
+    if (session is! ChatSession) return;
+    final listener = _designSessionListeners.remove(session);
+    if (listener != null) session.removeListener(listener);
+    if (session.isStreaming) session.stop();
+    session.dispose();
+  }
+
+  @override
+  ChatSession? sessionForMember(String memberId) => _memberSessions[memberId];
 
   @override
   List<OrchestratorAgentOption> listAvailableAgents() =>
@@ -319,13 +402,20 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   }
 
   AgentThread? _coordinatorThread() {
-    if (coordinatorSessionId != null && coordinatorSessionId!.isNotEmpty) {
-      if (SessionTools.threadOf(workspace, coordinatorSessionId!)
-          case final thread?) {
+    final liveSessionId = _runtime?.sessionId;
+    final targetId = (liveSessionId != null && liveSessionId.isNotEmpty)
+        ? liveSessionId
+        : coordinatorSessionId;
+    if (targetId != null && targetId.isNotEmpty) {
+      if (SessionTools.threadOf(workspace, targetId) case final thread?) {
         return thread;
       }
     }
     if (cwd != null && cwd!.trim().isNotEmpty) {
+      final current = workspace.current;
+      if (current != null && current.project.path == cwd && !current.archived) {
+        return current;
+      }
       for (final thread in workspace.threads) {
         if (thread.project.path == cwd && !thread.archived) return thread;
       }
@@ -372,6 +462,28 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             .firstOrNull;
     if (match != null && choice.selected.id != match.id) {
       choice.onSelected(match);
+    }
+  }
+
+  void _selectEffortIfPresent(ChatSession session, String model, String effort) {
+    final wanted = effort.trim().toLowerCase();
+    if (wanted.isEmpty) return;
+    final modelId = session.models?.selected.id ?? model.trim();
+    if (modelId.isEmpty) return;
+    final setting = session
+        .modelSettings(modelId)
+        .where((s) => s.kind == KernelChoiceKind.effort)
+        .firstOrNull;
+    if (setting == null) return;
+    final match =
+        setting.options
+            .where((o) => o.id.toLowerCase() == wanted)
+            .firstOrNull ??
+        setting.options
+            .where((o) => o.label.toLowerCase() == wanted)
+            .firstOrNull;
+    if (match != null && setting.selected?.id != match.id) {
+      setting.onSelected(match);
     }
   }
 
@@ -447,20 +559,17 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     final caller = _coordinatorThread();
-    final thread = workspace.startAgent(project);
-    final session = thread.session;
+    final session = workspace.openOrchestratorWorkerSession(
+      project,
+      kernel: _findKernel(member.agentId),
+      cwd: worktreePath ?? project.path,
+    );
 
-    if (_findKernel(member.agentId) case final descriptor?) {
-      session.setKernel(descriptor);
-    }
     _selectModelIfPresent(session, member.model);
+    _selectEffortIfPresent(session, member.model, member.effort);
     _selectPermissionForRole(session, member.permission, caller);
-    if (caller != null && !workspace.isAppFolder(caller.project.path)) {
-      workspace.attachChild(thread, caller);
-    }
-    workspace.rename(thread, '${member.name} · ${member.role}');
 
-    _bindMemberWatchdog(member.id, thread);
+    _bindMemberWatchdog(member.id, session, worktreePath: worktreePath);
 
     final prompt = _composeWorkerPrompt(
       member: member,
@@ -481,8 +590,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       ],
     );
 
+    final resolvedId = session.sessionId ?? 'orch-worker-${member.id}';
+    if (session.sessionId case final sid? when sid.isNotEmpty) {
+      workspace.markOrchestratorWorkerSession(sid);
+    }
+
     return OrchestratorSpawnResult(
-      threadId: SessionTools.idOf(thread),
+      threadId: resolvedId,
       worktreePath: worktreePath,
       worktreeBranch: worktreeBranch,
     );
@@ -512,25 +626,55 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     return buf.toString();
   }
 
-  void _bindMemberWatchdog(String memberId, AgentThread thread) {
-    final oldThread = _memberThreads[memberId];
-    final oldListener = _sessionListeners.remove(memberId);
-    if (oldThread != null && oldListener != null && oldThread.isOpen) {
-      oldThread.session.removeListener(oldListener);
+  void _syncWorkerSessionBinding(
+    String memberId,
+    ChatSession session, {
+    String? worktreePath,
+  }) {
+    final sid = session.sessionId;
+    if (sid == null || sid.isEmpty) return;
+    if (_boundWorkerSessionIds[memberId] == sid) return;
+    _boundWorkerSessionIds[memberId] = sid;
+    workspace.markOrchestratorWorkerSession(sid);
+    final runtime = _runtime;
+    if (runtime != null) {
+      OrchestratorRuntimeRegistry.bindWorkerSession(
+        runtime,
+        sid,
+        worktreePath:
+            worktreePath ?? runtime.memberByIdOrName(memberId)?.worktreePath,
+      );
     }
-    _memberThreads[memberId] = thread;
-    _seenItemCounts[memberId] = thread.session.itemCount;
-    _handledRateLimits.remove(memberId);
-
-    void listener() => _inspectMemberSession(memberId, thread);
-    _sessionListeners[memberId] = listener;
-    thread.session.addListener(listener);
   }
 
-  void _inspectMemberSession(String memberId, AgentThread thread) {
+  void _bindMemberWatchdog(
+    String memberId,
+    ChatSession session, {
+    String? worktreePath,
+  }) {
+    final oldSession = _memberSessions[memberId];
+    final oldListener = _sessionListeners.remove(memberId);
+    if (oldSession != null && !identical(oldSession, session)) {
+      if (oldListener != null) oldSession.removeListener(oldListener);
+      if (oldSession.isStreaming) oldSession.stop();
+      oldSession.dispose();
+    } else if (oldSession != null && oldListener != null) {
+      oldSession.removeListener(oldListener);
+    }
+    _memberSessions[memberId] = session;
+    _seenItemCounts[memberId] = session.itemCount;
+    _handledRateLimits.remove(memberId);
+    _syncWorkerSessionBinding(memberId, session, worktreePath: worktreePath);
+
+    void listener() => _inspectMemberSession(memberId, session);
+    _sessionListeners[memberId] = listener;
+    session.addListener(listener);
+  }
+
+  void _inspectMemberSession(String memberId, ChatSession session) {
     final runtime = _runtime;
-    if (runtime == null || !thread.isOpen) return;
-    final session = thread.session;
+    if (runtime == null) return;
+    _syncWorkerSessionBinding(memberId, session);
     final seen = _seenItemCounts[memberId] ?? 0;
     final count = session.itemCount;
     final editedCount = session.fileChanges.length;
@@ -579,7 +723,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
     _seenItemCounts[memberId] = count;
     if (_pendingMemberDispatches[memberId]?.isNotEmpty ?? false) {
-      scheduleMicrotask(() => _flushMemberQueue(memberId, thread));
+      scheduleMicrotask(() => _flushMemberQueue(memberId, session));
     }
   }
 
@@ -609,14 +753,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     );
   }
 
-  void _flushMemberQueue(String memberId, AgentThread thread) {
+  void _flushMemberQueue(String memberId, ChatSession session) {
     final queue = _pendingMemberDispatches[memberId];
     if (queue == null || queue.isEmpty) return;
-    if (thread.archived || !thread.isOpen) {
+    if (!identical(_memberSessions[memberId], session)) {
       _pendingMemberDispatches.remove(memberId);
       return;
     }
-    final session = thread.session;
     final targetName =
         _runtime?.memberByIdOrName(memberId)?.name ?? memberId;
     while (queue.isNotEmpty && _canDeliverNow(session)) {
@@ -655,7 +798,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   ) {
     session.send(
       ComposerMessage(
-        text: _formatAgentMessage(payload.from, payload.message),
+        text: _formatCoordinatorWake(payload.from, payload.message),
       ),
       notes: [
         '<system-reminder>Orchestrator board update routed from '
@@ -687,24 +830,20 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     required String message,
     bool isUserDirect = false,
   }) async {
-    final thread =
-        _memberThreads[targetMember.id] ??
-        (targetMember.threadId != null
-            ? SessionTools.threadOf(workspace, targetMember.threadId!)
-            : null);
-    if (thread == null || thread.archived) return;
+    final session = _memberSessions[targetMember.id];
+    if (session == null) return;
     if (_sessionListeners[targetMember.id] == null) {
-      _bindMemberWatchdog(targetMember.id, thread);
+      _bindMemberWatchdog(targetMember.id, session);
     }
     final payload = (from: from, message: message, isUserDirect: isUserDirect);
     final pending = _pendingMemberDispatches[targetMember.id];
-    if ((pending == null || pending.isEmpty) && _canDeliverNow(thread.session)) {
-      _sendToMemberSession(thread.session, targetMember.name, payload);
+    if ((pending == null || pending.isEmpty) && _canDeliverNow(session)) {
+      _sendToMemberSession(session, targetMember.name, payload);
       return;
     }
     (_pendingMemberDispatches[targetMember.id] ??= []).add(payload);
-    if (_canDeliverNow(thread.session)) {
-      scheduleMicrotask(() => _flushMemberQueue(targetMember.id, thread));
+    if (_canDeliverNow(session)) {
+      scheduleMicrotask(() => _flushMemberQueue(targetMember.id, session));
     }
   }
 
@@ -737,26 +876,23 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     required String handoverBrief,
   }) async {
     _pendingMemberDispatches.remove(member.id);
-    final oldThread = _memberThreads[member.id];
-    if (oldThread != null && oldThread.isOpen && oldThread.session.isStreaming) {
-      oldThread.session.stop();
-    }
+    _boundWorkerSessionIds.remove(member.id);
     final project = _resolveProject();
     if (project == null) return 'detached-${member.id}-$newModel';
 
     final caller = _coordinatorThread();
-    final thread = workspace.startAgent(project);
-    final session = thread.session;
-    if (_findKernel(newAgentId) case final descriptor?) {
-      session.setKernel(descriptor);
-    }
+    final session = workspace.openOrchestratorWorkerSession(
+      project,
+      kernel: _findKernel(newAgentId),
+      cwd: member.worktreePath ?? project.path,
+    );
     _selectModelIfPresent(session, newModel);
     _selectPermissionForRole(session, member.permission, caller);
-    if (caller != null && !workspace.isAppFolder(caller.project.path)) {
-      workspace.attachChild(thread, caller);
-    }
-    workspace.rename(thread, '${member.name} · 替补 ($newModel)');
-    _bindMemberWatchdog(member.id, thread);
+    _bindMemberWatchdog(
+      member.id,
+      session,
+      worktreePath: member.worktreePath,
+    );
 
     session.send(
       ComposerMessage(text: handoverBrief),
@@ -767,7 +903,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             'mcp__baocode__orchestrator_post.</system-reminder>',
       ],
     );
-    return SessionTools.idOf(thread);
+    return session.sessionId ?? 'orch-worker-${member.id}-$newModel';
   }
 
   @override
@@ -813,12 +949,14 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     OrchestratorMemberState member, {
     bool force = false,
   }) async {
-    final thread = _memberThreads.remove(member.id);
+    final session = _memberSessions.remove(member.id);
     final listener = _sessionListeners.remove(member.id);
-    if (thread != null && thread.isOpen) {
-      if (listener != null) thread.session.removeListener(listener);
-      if (thread.session.isStreaming) thread.session.stop();
+    if (session != null) {
+      if (listener != null) session.removeListener(listener);
+      if (session.isStreaming) session.stop();
+      session.dispose();
     }
+    _boundWorkerSessionIds.remove(member.id);
     _seenItemCounts.remove(member.id);
     _handledRateLimits.remove(member.id);
     _pendingMemberDispatches.remove(member.id);
@@ -826,4 +964,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   static String _formatAgentMessage(String from, String text) =>
       '<agent-message from="${from.replaceAll('"', "'")}">$text</agent-message>';
+
+  static String _formatCoordinatorWake(String from, String text) =>
+      '<agent-message from="${from.replaceAll('"', "'")}" '
+      'session="$orchestratorInternalSessionTag">$text</agent-message>';
 }

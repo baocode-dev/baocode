@@ -55,6 +55,7 @@ class OrchestratorContractCard extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         OrchestratorCardFrame(
+          borderRadius: 8,
           padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,

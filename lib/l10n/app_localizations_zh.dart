@@ -15086,11 +15086,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get orchestratorDesigningMode => '设计编排模式';
 
   @override
-  String get orchestratorDesignPlaceholderEmpty => '描述你想怎么分工，或直接点上方快捷意图…';
+  String get orchestratorDesignPlaceholderEmpty =>
+      '描述你想要的协作分工，或让 AI 结合当前项目给出方案…';
 
   @override
-  String get orchestratorDesignPlaceholderRefine =>
-      '用大白话继续改（如「加个测试角色」、「把审查换成 Opus」）…';
+  String get orchestratorDesignPlaceholderRefine => '继续告诉 AI 怎么调整角色、模型或规则…';
 
   @override
   String get orchestratorWarRoomPlaceholder => '直接发消息给指挥官，或使用 @角色 向团队成员插话…';

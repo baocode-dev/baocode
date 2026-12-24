@@ -43,7 +43,7 @@ class _NonQueuingFakeKernel implements AgentKernel {
   }
 
   void finishLastTurn() {
-    if (receivedTurns.isEmpty) return;
+    if (_events.isClosed || receivedTurns.isEmpty) return;
     _events.add(TurnEnded(++_seq, receivedTurns.last.id));
   }
 
@@ -253,9 +253,98 @@ void main() {
         isUserDirect: true,
       );
       await host.stopMember(member, force: true);
+      await workerKernel.stopped;
       workerKernel.finishLastTurn();
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(workerKernel.receivedTurns.length, 2);
     });
+
+    test(
+      'keeps spawned and handed-over worker sessions completely out of formal workspace threads and sidebar',
+      () async {
+        final createdKernels = <_NonQueuingFakeKernel>[];
+        late final KernelDescriptor fakeDescriptor;
+        fakeDescriptor = KernelDescriptor(
+          id: 'fake-isolated',
+          label: 'Fake',
+          icon: Icons.smart_toy,
+          description: 'Fake isolated kernel',
+          create: (_) {
+            final kernel = _NonQueuingFakeKernel(
+              fakeDescriptor,
+              sessionId: 'iso-sess-${createdKernels.length + 1}',
+            );
+            createdKernels.add(kernel);
+            return kernel;
+          },
+        );
+
+        const project = Project('demo', '/tmp/demo-orch-isolated');
+        final workspace = Workspace(
+          projects: const [project],
+          kernels: [fakeDescriptor],
+        );
+        addTearDown(workspace.dispose);
+
+        // One formal user conversation + one untouched blank user conversation.
+        final coordThread = workspace.create(project: project);
+        final blankUserThread = workspace.startAgent(project);
+        expect(workspace.threads, hasLength(2));
+
+        final host = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coordThread.id,
+          cwd: project.path,
+        );
+        final runtime = OrchestratorRuntime(
+          store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
+          host: host,
+          sessionId: coordThread.id,
+          cwd: project.path,
+        );
+        addTearDown(() {
+          runtime.dispose();
+          OrchestratorRuntimeRegistry.clear();
+        });
+
+        final member = await runtime.spawnMember(
+          id: 'be',
+          name: '后端开发',
+          role: '开发',
+          agentId: 'fake-isolated',
+          model: 'fake-model',
+          brief: 'Implement API',
+          filesOwned: ['lib/api.dart'],
+          isolateBranch: false,
+        );
+
+        // Formal workspace list must be completely untouched: no new thread,
+        // no sidebar aside attachment, and the blank user thread is NOT hijacked.
+        expect(workspace.threads, hasLength(2));
+        expect(workspace.asidesByParent, isEmpty);
+        expect(blankUserThread.session.itemCount, 0);
+        expect(member.threadId, isNotNull);
+        expect(
+          workspace.isOrchestratorWorkerSessionId(member.threadId!),
+          isTrue,
+        );
+
+        // Handover to fallback also stays completely out of formal threads.
+        final replacementId = await host.handoverMember(
+          member: member,
+          newAgentId: 'fake-isolated',
+          newAgentLabel: 'Fake',
+          newModel: 'fallback-model',
+          handoverBrief: 'Continue API work',
+        );
+        expect(workspace.threads, hasLength(2));
+        expect(workspace.asidesByParent, isEmpty);
+        expect(replacementId, isNotNull);
+        expect(
+          workspace.isOrchestratorWorkerSessionId(replacementId!),
+          isTrue,
+        );
+      },
+    );
   });
 }

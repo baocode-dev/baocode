@@ -91,6 +91,7 @@ class OrchestratorStore extends ChangeNotifier {
         agentId: 'claude-code',
         agentLabel: 'Claude Code',
         model: 'claude-opus-4-6',
+        effort: 'high',
       ),
       roles: [
         OrchestratorRole(
@@ -101,6 +102,7 @@ class OrchestratorStore extends ChangeNotifier {
           agentId: 'codex',
           agentLabel: 'Codex',
           model: 'gpt-5.4-codex',
+          effort: 'high',
           countPolicy: OrchestratorCountPolicy.upToThree,
           permission: OrchestratorRolePermission.write,
           fallback: OrchestratorFallback(
@@ -117,6 +119,7 @@ class OrchestratorStore extends ChangeNotifier {
           agentId: 'antigravity',
           agentLabel: 'Antigravity',
           model: 'gemini-4-neon-high',
+          effort: 'high',
           countPolicy: OrchestratorCountPolicy.fixedOne,
           permission: OrchestratorRolePermission.readOnly,
           fallback: OrchestratorFallback(
@@ -143,6 +146,7 @@ class OrchestratorStore extends ChangeNotifier {
         agentId: 'claude-code',
         agentLabel: 'Claude Code',
         model: 'claude-opus-4-6',
+        effort: 'high',
       ),
       roles: [
         OrchestratorRole(
@@ -153,6 +157,7 @@ class OrchestratorStore extends ChangeNotifier {
           agentId: 'claude-code',
           agentLabel: 'Claude Code',
           model: 'claude-sonnet-4-6',
+          effort: 'high',
           countPolicy: OrchestratorCountPolicy.fixedOne,
           permission: OrchestratorRolePermission.write,
           fallback: OrchestratorFallback(
@@ -169,6 +174,7 @@ class OrchestratorStore extends ChangeNotifier {
           agentId: 'codex',
           agentLabel: 'Codex',
           model: 'gpt-5.4-codex',
+          effort: 'high',
           countPolicy: OrchestratorCountPolicy.fixedOne,
           permission: OrchestratorRolePermission.testOnly,
           fallback: OrchestratorFallback(

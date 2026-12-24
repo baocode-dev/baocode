@@ -90,6 +90,14 @@ enum OrchestratorCountPolicy {
   final bool isDynamic;
   final String defaultLabel;
 
+  /// Compact badge label for role cards so tags never clip on narrow columns.
+  String get compactLabel => switch (this) {
+    fixedOne => '1人',
+    upToTwo => '≤2人',
+    upToThree => '≤3人',
+    upToFour => '≤4人',
+  };
+
   static OrchestratorCountPolicy parse(Object? raw) {
     if (raw is int) {
       return switch (raw) {
@@ -135,6 +143,31 @@ String defaultOrchestratorAgentLabel(String agentId) {
   };
 }
 
+/// Default effort/thinking levels offered when a kernel or plugin has not
+/// reported model-specific effort options yet.
+const List<String> defaultOrchestratorEffortOptions = [
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+];
+
+/// Compact display label for an effort / thinking strength ID.
+String formatOrchestratorEffortLabel(String raw) {
+  final value = raw.trim().toLowerCase();
+  return switch (value) {
+    '' => '默认',
+    'none' || 'off' => 'Off',
+    'minimal' => 'Minimal',
+    'low' => 'Low',
+    'medium' || 'med' => 'Medium',
+    'high' => 'High',
+    'xhigh' || 'very_high' || 'very-high' => 'XHigh',
+    'max' => 'Max',
+    _ => raw.trim(),
+  };
+}
+
 /// A selectable model belonging to an [OrchestratorAgentOption].
 @immutable
 class OrchestratorModelOption {
@@ -142,25 +175,37 @@ class OrchestratorModelOption {
     required this.id,
     required this.label,
     this.description = '',
+    this.efforts = const [],
   });
 
   final String id;
   final String label;
   final String description;
 
+  /// Supported thinking/reasoning effort IDs for this model (empty = default).
+  final List<String> efforts;
+
   Map<String, Object?> toJson() => {
     'id': id,
     'label': label,
     if (description.isNotEmpty) 'description': description,
+    if (efforts.isNotEmpty) 'efforts': efforts,
   };
 
   factory OrchestratorModelOption.fromJson(Map<Object?, Object?> json) {
     final id = '${json['id'] ?? ''}'.trim();
     final label = '${json['label'] ?? ''}'.trim();
+    final rawEfforts = json['efforts'];
     return OrchestratorModelOption(
       id: id,
       label: label.isEmpty ? id : label,
       description: '${json['description'] ?? ''}'.trim(),
+      efforts: rawEfforts is List
+          ? [
+              for (final e in rawEfforts)
+                if (e is String && e.trim().isNotEmpty) e.trim(),
+            ]
+          : const [],
     );
   }
 
@@ -169,10 +214,12 @@ class OrchestratorModelOption {
       other is OrchestratorModelOption &&
       other.id == id &&
       other.label == label &&
-      other.description == description;
+      other.description == description &&
+      listEquals(other.efforts, efforts);
 
   @override
-  int get hashCode => Object.hash(id, label, description);
+  int get hashCode =>
+      Object.hash(id, label, description, Object.hashAll(efforts));
 }
 
 /// An available agent/kernel and its discovered models for orchestration.
@@ -329,6 +376,7 @@ class OrchestratorLeader {
     this.agentId = 'claude-code',
     this.agentLabel = 'Claude Code',
     this.model = 'claude-opus-4-6',
+    this.effort = '',
   });
 
   final OrchestratorLeaderStrategy strategy;
@@ -336,16 +384,21 @@ class OrchestratorLeader {
   final String agentLabel;
   final String model;
 
+  /// Optional reasoning/thinking strength (e.g. `'low'`, `'medium'`, `'high'`, `'xhigh'`).
+  final String effort;
+
   OrchestratorLeader copyWith({
     OrchestratorLeaderStrategy? strategy,
     String? agentId,
     String? agentLabel,
     String? model,
+    String? effort,
   }) => OrchestratorLeader(
     strategy: strategy ?? this.strategy,
     agentId: agentId ?? this.agentId,
     agentLabel: agentLabel ?? this.agentLabel,
     model: model ?? this.model,
+    effort: effort ?? this.effort,
   );
 
   Map<String, Object?> toJson() => {
@@ -353,6 +406,7 @@ class OrchestratorLeader {
     'agentId': agentId,
     'agentLabel': agentLabel,
     'model': model,
+    if (effort.isNotEmpty) 'effort': effort,
   };
 
   factory OrchestratorLeader.fromJson(Map<Object?, Object?> json) {
@@ -368,11 +422,13 @@ class OrchestratorLeader {
         ? rawLabel
         : defaultOrchestratorAgentLabel(agentId);
     final model = '${json['model'] ?? 'claude-opus-4-6'}'.trim();
+    final effort = '${json['effort'] ?? json['thinking'] ?? ''}'.trim();
     return OrchestratorLeader(
       strategy: strategy,
       agentId: agentId,
       agentLabel: agentLabel,
       model: model.isEmpty ? 'claude-opus-4-6' : model,
+      effort: effort,
     );
   }
 
@@ -382,10 +438,12 @@ class OrchestratorLeader {
       other.strategy == strategy &&
       other.agentId == agentId &&
       other.agentLabel == agentLabel &&
-      other.model == model;
+      other.model == model &&
+      other.effort == effort;
 
   @override
-  int get hashCode => Object.hash(strategy, agentId, agentLabel, model);
+  int get hashCode =>
+      Object.hash(strategy, agentId, agentLabel, model, effort);
 }
 
 /// One role in a reusable [OrchestratorMode] pipeline.
@@ -399,6 +457,7 @@ class OrchestratorRole {
     required this.agentId,
     required this.agentLabel,
     required this.model,
+    this.effort = '',
     this.countPolicy = OrchestratorCountPolicy.fixedOne,
     this.permission = OrchestratorRolePermission.write,
     this.fallback,
@@ -411,6 +470,9 @@ class OrchestratorRole {
   final String agentId;
   final String agentLabel;
   final String model;
+
+  /// Optional reasoning/thinking strength (e.g. `'low'`, `'medium'`, `'high'`, `'xhigh'`).
+  final String effort;
   final OrchestratorCountPolicy countPolicy;
   final OrchestratorRolePermission permission;
   final OrchestratorFallback? fallback;
@@ -423,6 +485,7 @@ class OrchestratorRole {
     String? agentId,
     String? agentLabel,
     String? model,
+    String? effort,
     OrchestratorCountPolicy? countPolicy,
     OrchestratorRolePermission? permission,
     OrchestratorFallback? fallback,
@@ -435,6 +498,7 @@ class OrchestratorRole {
     agentId: agentId ?? this.agentId,
     agentLabel: agentLabel ?? this.agentLabel,
     model: model ?? this.model,
+    effort: effort ?? this.effort,
     countPolicy: countPolicy ?? this.countPolicy,
     permission: permission ?? this.permission,
     fallback: clearFallback ? null : (fallback ?? this.fallback),
@@ -448,6 +512,7 @@ class OrchestratorRole {
     'agentId': agentId,
     'agentLabel': agentLabel,
     'model': model,
+    if (effort.isNotEmpty) 'effort': effort,
     'countPolicy': countPolicy.id,
     'permission': permission.id,
     if (fallback != null) 'fallback': fallback!.toJson(),
@@ -468,6 +533,7 @@ class OrchestratorRole {
         : defaultOrchestratorAgentLabel(agentId);
     final name = '${json['name'] ?? ''}'.trim();
     final model = '${json['model'] ?? ''}'.trim();
+    final effort = '${json['effort'] ?? json['thinking'] ?? ''}'.trim();
     return OrchestratorRole(
       id: rawId.isEmpty ? 'r${fallbackIndex + 1}' : rawId,
       stage: OrchestratorRoleStage.parse(json['stage']),
@@ -476,6 +542,7 @@ class OrchestratorRole {
       agentId: agentId,
       agentLabel: agentLabel,
       model: model,
+      effort: effort,
       countPolicy: OrchestratorCountPolicy.parse(
         json['countPolicy'] ?? json['count_policy'] ?? json['count'],
       ),
@@ -496,6 +563,7 @@ class OrchestratorRole {
       other.agentId == agentId &&
       other.agentLabel == agentLabel &&
       other.model == model &&
+      other.effort == effort &&
       other.countPolicy == countPolicy &&
       other.permission == permission &&
       other.fallback == fallback;
@@ -509,6 +577,7 @@ class OrchestratorRole {
     agentId,
     agentLabel,
     model,
+    effort,
     countPolicy,
     permission,
     fallback,
@@ -749,6 +818,46 @@ class OrchestratorDraft {
 
   /// Non-blocking validation warnings (e.g. missing model or single role).
   final List<String> validationWarnings;
+
+  Map<String, Object?> toJson() => {
+    'mode': mode.toJson(),
+    'isSaved': isSaved,
+    'isEditingExisting': isEditingExisting,
+    if (availableAgents.isNotEmpty)
+      'availableAgents': [for (final a in availableAgents) a.toJson()],
+    if (validationWarnings.isNotEmpty)
+      'validationWarnings': validationWarnings,
+  };
+
+  factory OrchestratorDraft.fromJson(Map<Object?, Object?> json) {
+    final rawMode = json['mode'];
+    final mode = rawMode is Map
+        ? OrchestratorMode.fromJson(rawMode)
+        : const OrchestratorMode(
+            id: 'mode-restored',
+            name: '未命名编排模式',
+            description: '',
+            roles: [],
+          );
+    final rawAgents = json['availableAgents'];
+    final agents = rawAgents is List
+        ? [
+            for (final item in rawAgents)
+              if (item is Map) OrchestratorAgentOption.fromJson(item),
+          ]
+        : const <OrchestratorAgentOption>[];
+    final rawWarnings = json['validationWarnings'];
+    final warnings = rawWarnings is List
+        ? [for (final w in rawWarnings) '$w']
+        : const <String>[];
+    return OrchestratorDraft(
+      mode: mode,
+      isSaved: json['isSaved'] == true,
+      isEditingExisting: json['isEditingExisting'] == true,
+      availableAgents: agents,
+      validationWarnings: warnings,
+    );
+  }
 
   OrchestratorDraft copyWith({
     OrchestratorMode? mode,

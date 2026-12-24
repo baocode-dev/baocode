@@ -102,6 +102,9 @@ class _RecordingHost implements OrchestratorHostDelegate {
   }) async {
     stops.add((memberId: member.id, force: force));
   }
+
+  @override
+  Object? sessionForMember(String memberId) => null;
 }
 
 void main() {
@@ -118,8 +121,8 @@ void main() {
       runtime.startDesign();
       expect(runtime.isDesigning, isTrue);
       expect(runtime.draft, isNull);
-      expect(runtime.timeline.length, 1);
-      expect(runtime.timeline.first, isA<OrchestratorDesignGreetingItem>());
+      expect(OrchestratorRuntime.defaultDesignQuickIntents, isEmpty);
+      expect(runtime.timeline, isEmpty);
 
       // Natural language prompt creates live blueprint card.
       final draft = runtime.refineDraftFromPrompt(
@@ -843,6 +846,260 @@ void main() {
       );
       expect(host.handovers, isEmpty);
       expect(host.coordinatorDispatches.length, 1);
+    });
+  });
+
+  group('Persistence, Non-Destructive Timeline & Registry Isolation', () {
+    test('startDesign preserves earlier saved blueprints and war-room cards', () async {
+      final host = _RecordingHost();
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      final runtime = OrchestratorRuntime(store: store, host: host);
+      addTearDown(runtime.dispose);
+
+      // Design & save first mode.
+      runtime.startDesign(existingModeId: OrchestratorStore.customDefaultId);
+      await runtime.saveDraft();
+      runtime.startWithSavedMode();
+
+      // Emit a war-room contract & peer message.
+      runtime.publishContract(
+        OrchestratorContract(
+          id: 'c-persist',
+          modeName: '自定义编排器',
+          title: '开局分工',
+          coordinatorLabel: 'Opus',
+          createdAt: DateTime(2026, 12, 24, 15, 30),
+          entries: const [],
+        ),
+      );
+      runtime.postMessage(
+        from: '开发',
+        to: '审查',
+        kind: OrchestratorBoardPostKind.handoff,
+        body: '已完成提交',
+      );
+      expect(runtime.timeline.length, 3);
+
+      // Starting another design session must NOT erase any previous cards.
+      runtime.startDesign(existingModeId: OrchestratorStore.codeAndTestId);
+      expect(runtime.timeline.length, 4);
+      expect(runtime.timeline.whereType<OrchestratorBlueprintItem>().length, 2);
+      expect(runtime.timeline.whereType<OrchestratorContractItem>().length, 1);
+      expect(runtime.timeline.whereType<OrchestratorPeerMessageItem>().length, 1);
+    });
+
+    test('toSnapshotJson / restoreSnapshotJson round-trips all cards and normalizes working members', () async {
+      final host = _RecordingHost();
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      final runtime = OrchestratorRuntime(store: store, host: host);
+      addTearDown(runtime.dispose);
+
+      runtime.startDesign(existingModeId: OrchestratorStore.customDefaultId);
+      await runtime.saveDraft();
+      runtime.startWithSavedMode();
+
+      runtime.publishContract(
+        OrchestratorContract(
+          id: 'c-snap',
+          modeName: '自定义编排器',
+          title: '分工契约',
+          coordinatorLabel: 'Opus',
+          createdAt: DateTime(2026, 12, 24, 16, 0),
+          entries: const [
+            OrchestratorContractEntry(
+              memberId: 'be',
+              roleName: '后端开发',
+              scopeSummary: '短信接口',
+              filesOwned: ['lib/sms.dart'],
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+            ),
+          ],
+        ),
+      );
+      await runtime.spawnMember(
+        id: 'fe',
+        name: '前端开发',
+        role: '开发',
+        agentId: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Implement UI',
+        filesOwned: ['lib/ui.dart'],
+      );
+      await runtime.spawnMember(
+        id: 'be',
+        name: '后端开发',
+        role: '开发',
+        agentId: 'codex',
+        model: 'gpt-5.4-codex',
+        brief: 'Implement sms',
+        filesOwned: ['lib/sms.dart'],
+      );
+      runtime.postMessage(
+        from: '后端开发',
+        to: '指挥官',
+        kind: OrchestratorBoardPostKind.handoff,
+        body: '接口就绪',
+      );
+
+      final snap = runtime.toSnapshotJson();
+
+      final restored = OrchestratorRuntime(store: store, host: _RecordingHost());
+      addTearDown(restored.dispose);
+      expect(restored.restoreSnapshotJson(snap), isTrue);
+
+      expect(restored.activeMode?.id, OrchestratorStore.customDefaultId);
+      expect(restored.timeline.length, 3);
+      expect(restored.timeline[0], isA<OrchestratorBlueprintItem>());
+      expect(restored.timeline[1], isA<OrchestratorContractItem>());
+      expect(restored.timeline[2], isA<OrchestratorPeerMessageItem>());
+      expect(restored.memberByIdOrName('fe')!.status, OrchestratorMemberStatus.idle);
+      expect(restored.memberByIdOrName('be')!.status, OrchestratorMemberStatus.waiting);
+      expect(restored.phase, OrchestratorPhase.idle);
+
+      // Next post continues monotonically above restored seq.
+      final next = restored.postMessage(
+        from: '指挥官',
+        to: '后端开发',
+        kind: OrchestratorBoardPostKind.reply,
+        body: '继续',
+      );
+      expect(next.seq, 2);
+    });
+
+    test('idle sibling runtime in same cwd never steals registry resolution from active runtime', () {
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      final active = OrchestratorRuntime(
+        store: store,
+        sessionId: 'sess-a',
+        cwd: '/repo/same',
+      );
+      addTearDown(active.dispose);
+      active.startDesign();
+
+      final idleSibling = OrchestratorRuntime(
+        store: store,
+        sessionId: 'sess-b',
+        cwd: '/repo/same',
+      );
+      addTearDown(idleSibling.dispose);
+
+      expect(
+        OrchestratorRuntimeRegistry.resolve(cwd: '/repo/same'),
+        same(active),
+      );
+      expect(
+        OrchestratorRuntimeRegistry.resolve(sessionId: 'sess-b'),
+        same(idleSibling),
+      );
+      expect(
+        OrchestratorRuntimeRegistry.resolve(),
+        same(active),
+      );
+    });
+
+    test('recordHumanIntervention logs objective board post and notifies coordinator without double-dispatch', () async {
+      final host = _RecordingHost();
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      final runtime = OrchestratorRuntime(store: store, host: host);
+      addTearDown(runtime.dispose);
+
+      await runtime.spawnMember(
+        id: 'be',
+        name: '后端开发',
+        role: '后端',
+        agentId: 'codex',
+        model: 'gpt-5.4-codex',
+        brief: 'Implement sms',
+        filesOwned: ['lib/sms.dart'],
+      );
+
+      // Direct takeover inside member drawer (already sent to live ChatSession).
+      final post1 = await runtime.recordHumanIntervention(
+        memberIdOrName: 'be',
+        message: '频控改成手机号+IP双维度',
+        deliveredDirectly: true,
+      );
+      expect(post1.kind, OrchestratorBoardPostKind.humanIntervention);
+      expect(post1.from, '你');
+      expect(post1.to, '后端开发');
+      expect(host.memberDispatches, isEmpty);
+      expect(host.coordinatorDispatches, hasLength(1));
+      expect(host.coordinatorDispatches.single.message, contains('人工介入'));
+      expect(
+        host.coordinatorDispatches.single.message,
+        contains('频控改成手机号+IP双维度'),
+      );
+      expect(
+        runtime.memberByIdOrName('be')!.traces.last.kind,
+        'human',
+      );
+
+      // Intervention via fallback (not delivered directly): dispatches to member AND coordinator.
+      final post2 = await runtime.recordHumanIntervention(
+        memberIdOrName: 'be',
+        message: '补一个并发单测',
+        deliveredDirectly: false,
+      );
+      expect(post2.seq, 2);
+      expect(host.memberDispatches, hasLength(1));
+      expect(host.memberDispatches.single.to, 'be');
+      expect(host.memberDispatches.single.isUserDirect, isTrue);
+      expect(host.coordinatorDispatches, hasLength(2));
+    });
+
+    test('effort persists across JSON/snapshots and updateActiveMode updates in place without entering design mode', () async {
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      final runtime = OrchestratorRuntime(store: store);
+      addTearDown(runtime.dispose);
+
+      final base = store.byId(OrchestratorStore.customDefaultId)!;
+      runtime.selectMode(base);
+      expect(runtime.isDesigning, isFalse);
+
+      // Update model and thinking effort on activeMode in Standby.
+      final updatedRoles = [
+        base.roles.first.copyWith(model: 'gpt-5.4-mini', effort: 'xhigh'),
+        ...base.roles.skip(1),
+      ];
+      final updated = await runtime.updateActiveMode(
+        base.copyWith(
+          leader: base.leader.copyWith(effort: 'medium'),
+          roles: updatedRoles,
+        ),
+      );
+
+      expect(runtime.isDesigning, isFalse);
+      expect(runtime.activeMode?.roles.first.model, 'gpt-5.4-mini');
+      expect(runtime.activeMode?.roles.first.effort, 'xhigh');
+      expect(runtime.activeMode?.leader.effort, 'medium');
+      expect(store.byId(updated.id)?.roles.first.effort, 'xhigh');
+      expect(
+        runtime.activeModeSystemNote(),
+        contains('effort: xhigh'),
+      );
+
+      // Spawn member with explicit effort and verify snapshot round-trip.
+      await runtime.spawnMember(
+        id: 'be',
+        name: '后端开发',
+        role: '开发',
+        agentId: 'codex',
+        model: 'gpt-5.4-mini',
+        effort: 'xhigh',
+        brief: 'Implement sms',
+        filesOwned: ['lib/sms.dart'],
+      );
+      expect(runtime.memberByIdOrName('be')!.effort, 'xhigh');
+
+      final snap = runtime.toSnapshotJson();
+      final restored = OrchestratorRuntime(store: store);
+      addTearDown(restored.dispose);
+      restored.restoreSnapshotJson(snap);
+
+      expect(restored.activeMode?.roles.first.effort, 'xhigh');
+      expect(restored.activeMode?.leader.effort, 'medium');
+      expect(restored.memberByIdOrName('be')!.effort, 'xhigh');
     });
   });
 }

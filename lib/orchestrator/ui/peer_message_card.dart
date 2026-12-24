@@ -1,24 +1,27 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
+import '../../theme/codicons.dart';
 import '../orchestrator_events.dart';
 import 'orchestrator_card_primitives.dart';
 
-/// Peer-to-peer team dialogue bubble rendered in the main chat stream.
+/// Peer-to-peer team dialogue block rendered in the main chat stream.
 ///
-/// Features a semantic left accent bar by [OrchestratorBoardPostKind], compact
-/// `From (Agent · Model) → To` routing header, timestamp, subtle `回复` button,
-/// inline-code prose body, and clickable file-diff pills.
+/// Follows BaoCode's restrained `AgentMessageCard` aesthetic: neutral surface,
+/// crisp 1px border, zero loud quote bars or colored background washes, quiet
+/// routing metadata, inline-code prose body, and clickable file-diff pills.
 class OrchestratorPeerMessageCard extends StatelessWidget {
   const OrchestratorPeerMessageCard({
     super.key,
     required this.post,
     this.onReply,
+    this.onOpenMember,
     this.onOpenFileDiff,
   });
 
   final OrchestratorBoardPost post;
   final ValueChanged<String>? onReply;
+  final ValueChanged<String>? onOpenMember;
   final ValueChanged<String>? onOpenFileDiff;
 
   static String kindLabel(OrchestratorBoardPostKind kind) => switch (kind) {
@@ -29,174 +32,149 @@ class OrchestratorPeerMessageCard extends StatelessWidget {
     OrchestratorBoardPostKind.reviewPass => '验收放行',
     OrchestratorBoardPostKind.blocker => '阻塞求助',
     OrchestratorBoardPostKind.decision => '待拍板',
+    OrchestratorBoardPostKind.humanIntervention => '人工介入',
     OrchestratorBoardPostKind.done => '已完成',
   };
 
   @override
   Widget build(BuildContext context) {
     final p = OrchestratorPalette.of(context);
-    final (accentBar, surfaceBg, tagBg, tagFg) = switch (post.kind) {
+    final kindColor = switch (post.kind) {
       OrchestratorBoardPostKind.reviewReject ||
-      OrchestratorBoardPostKind.blocker => (
-        p.reject,
-        Color.alphaBlend(
-          p.reject.withValues(alpha: p.isDark ? 0.055 : 0.04),
-          p.cardBg,
-        ),
-        p.rejectSoft,
-        p.isDark ? const Color(0xFFF3A6AC) : p.reject,
-      ),
-      OrchestratorBoardPostKind.reviewPass ||
-      OrchestratorBoardPostKind.done => (
-        p.pass,
-        Color.alphaBlend(
-          p.pass.withValues(alpha: p.isDark ? 0.05 : 0.04),
-          p.cardBg,
-        ),
-        p.passSoft,
-        p.pass,
-      ),
-      OrchestratorBoardPostKind.handoff ||
-      OrchestratorBoardPostKind.decision => (
-        p.violet,
-        p.cardBg,
-        p.violetSoft,
-        p.violetText,
-      ),
-      OrchestratorBoardPostKind.align || OrchestratorBoardPostKind.reply => (
-        p.accent,
-        p.cardBg,
-        p.nestedBg,
-        p.textMuted,
-      ),
+      OrchestratorBoardPostKind.blocker => p.reject,
+      OrchestratorBoardPostKind.humanIntervention => p.warnText,
+      _ => p.textFaint,
     };
 
-    final modelLine = post.fallbackNote != null &&
-            post.fallbackNote!.trim().isNotEmpty
+    final modelLine =
+        post.fallbackNote != null && post.fallbackNote!.trim().isNotEmpty
         ? post.fallbackNote!
         : post.fromModel.isEmpty
         ? post.fromAgent
         : '${post.fromAgent} · ${post.fromModel}';
 
-    const radius = BorderRadius.only(
-      topRight: Radius.circular(10),
-      bottomRight: Radius.circular(10),
-    );
-
-    return ClipRRect(
-      borderRadius: radius,
-      child: Stack(
+    return OrchestratorCardFrame(
+      borderRadius: 8,
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: surfaceBg,
-              borderRadius: radius,
-              border: Border.all(color: p.border),
-            ),
-            padding: const EdgeInsets.fromLTRB(13, 9, 12, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Icon(Codicons.reply, size: 13, color: p.textMuted),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 3,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            post.from,
-                            style: TextStyle(
-                              color: p.textPrimary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (modelLine.isNotEmpty)
-                            Text(
-                              modelLine,
-                              style: AppFonts.uiCodeStyle(
-                                10.5,
-                              ).copyWith(color: p.textFaint),
-                            ),
-                          Text(
-                            '→',
-                            style: TextStyle(color: p.textFaint, fontSize: 11.5),
-                          ),
-                          Text(
-                            post.to,
-                            style: TextStyle(
-                              color: p.isDark
-                                  ? const Color(0xFFC7D7FF)
-                                  : p.accent,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          OrchestratorTag(
-                            label: kindLabel(post.kind),
-                            backgroundColor: tagBg,
-                            foregroundColor: tagFg,
-                          ),
-                        ],
+                    Text(
+                      post.from,
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
-                    const SizedBox(width: 8),
                     Text(
-                      formatOrchestratorTime(post.timestamp),
+                      '→',
+                      style: TextStyle(color: p.textFaint, fontSize: 11.5),
+                    ),
+                    Text(
+                      post.to,
+                      style: TextStyle(
+                        color: p.textMuted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    Text(
+                      '·',
                       style: TextStyle(color: p.textFaint, fontSize: 11),
                     ),
-                    if (onReply != null) ...[
-                      const SizedBox(width: 4),
-                      OrchestratorCompactButton(
-                        key: ValueKey('peer-reply-${post.seq}'),
-                        label: '回复',
-                        tone: OrchestratorButtonTone.ghost,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 1.5,
-                        ),
-                        fontSize: 11,
-                        onTap: () => onReply!(post.from),
+                    Text(
+                      kindLabel(post.kind),
+                      style: TextStyle(
+                        color: kindColor,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
                       ),
-                    ],
+                    ),
+                    if (modelLine.isNotEmpty)
+                      Text(
+                        modelLine,
+                        style: AppFonts.uiCodeStyle(
+                          10.5,
+                        ).copyWith(color: p.textFaint),
+                      ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                OrchestratorInlineText(
-                  post.body,
-                  style: TextStyle(color: p.text, fontSize: 12.5, height: 1.56),
-                ),
-                if (post.files.isNotEmpty) ...[
-                  const SizedBox(height: 7),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 5,
-                    children: [
-                      for (final file in post.files)
-                        OrchestratorFilePill(
-                          path: file.path,
-                          added: file.added,
-                          removed: file.removed,
-                          onOpenFileDiff: onOpenFileDiff,
-                        ),
-                    ],
+              ),
+              const SizedBox(width: 8),
+              Text(
+                formatOrchestratorTime(post.timestamp),
+                style: TextStyle(color: p.textFaint, fontSize: 11),
+              ),
+              if (onOpenMember != null) ...[
+                const SizedBox(width: 4),
+                OrchestratorCompactButton(
+                  key: ValueKey('peer-open-${post.seq}'),
+                  label: '看对话',
+                  tone: OrchestratorButtonTone.ghost,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1.5,
                   ),
-                ],
+                  fontSize: 11,
+                  onTap: () => onOpenMember!(
+                    post.kind == OrchestratorBoardPostKind.humanIntervention
+                        ? post.to
+                        : (post.fromMemberId ?? post.from),
+                  ),
+                ),
+              ],
+              if (onReply != null &&
+                  post.kind !=
+                      OrchestratorBoardPostKind.humanIntervention) ...[
+                const SizedBox(width: 4),
+                OrchestratorCompactButton(
+                  key: ValueKey('peer-reply-${post.seq}'),
+                  label: '回复',
+                  tone: OrchestratorButtonTone.ghost,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1.5,
+                  ),
+                  fontSize: 11,
+                  onTap: () => onReply!(post.from),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          OrchestratorInlineText(
+            post.body,
+            style: TextStyle(color: p.text, fontSize: 12.5, height: 1.55),
+          ),
+          if (post.files.isNotEmpty) ...[
+            const SizedBox(height: 7),
+            Wrap(
+              spacing: 6,
+              runSpacing: 5,
+              children: [
+                for (final file in post.files)
+                  OrchestratorFilePill(
+                    path: file.path,
+                    added: file.added,
+                    removed: file.removed,
+                    onOpenFileDiff: onOpenFileDiff,
+                  ),
               ],
             ),
-          ),
-          Positioned(
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: 2.5,
-            child: ColoredBox(color: accentBar),
-          ),
+          ],
         ],
       ),
     );

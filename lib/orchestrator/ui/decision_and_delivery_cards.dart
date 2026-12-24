@@ -2,11 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../../chat/widgets/hover_builder.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/codicons.dart';
 import '../orchestrator_events.dart';
 import 'orchestrator_card_primitives.dart';
 
-/// Subtle single-line amber notice when a team member hits rate-limit / quota
-/// and seamlessly hands over to its configured fallback model.
+/// Restrained borderless notice row matching BaoCode's native `NoticeRow` when
+/// a team member hits rate-limit / quota and hands over to its fallback model.
 class OrchestratorAutoHealStrip extends StatelessWidget {
   const OrchestratorAutoHealStrip({super.key, required this.event});
 
@@ -22,23 +23,22 @@ class OrchestratorAutoHealStrip extends StatelessWidget {
         ? '同一分支 (${event.worktreeBranch}) '
         : '同一分支';
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-      decoration: BoxDecoration(
-        color: p.warnSoft,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: p.warnBorder),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(Icons.warning_amber_rounded, size: 13.5, color: p.warn),
+          ),
+          const SizedBox(width: 7),
           Text(
             '自动替补已接力',
             style: TextStyle(
-              color: p.warn,
+              color: p.textPrimary,
               fontSize: 12,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               height: 1.45,
             ),
           ),
@@ -47,7 +47,7 @@ class OrchestratorAutoHealStrip extends StatelessWidget {
             child: OrchestratorInlineText(
               '「${event.memberName}」原模型 ${event.fromAgent} (${event.fromModel}) '
               '$reason，已按模式配置无缝切为 **$targetLabel** 接手$branchNote继续执行，无需重述上下文。',
-              style: TextStyle(color: p.warnText, fontSize: 12, height: 1.45),
+              style: TextStyle(color: p.textMuted, fontSize: 12, height: 1.45),
             ),
           ),
         ],
@@ -56,8 +56,8 @@ class OrchestratorAutoHealStrip extends StatelessWidget {
   }
 }
 
-/// Highlighted Human Decision Card when the team needs a product or
-/// tie-breaker call. Turns into a compact resolved card once decided.
+/// Restrained Human Decision block when the team needs a product or tie-breaker
+/// call. Uses BaoCode's neutral surface and crisp border without loud washes.
 class OrchestratorDecisionCard extends StatelessWidget {
   const OrchestratorDecisionCard({
     super.key,
@@ -81,29 +81,30 @@ class OrchestratorDecisionCard extends StatelessWidget {
               ? request.requestedBy.trim()
               : '指挥官');
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
-      decoration: BoxDecoration(
-        color: resolved ? p.passSoft : p.violetSoft,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: resolved ? p.passBorder : p.violetBorder),
-      ),
+    return OrchestratorCardFrame(
+      borderRadius: 8,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
+              Icon(
+                resolved ? Codicons.check : Codicons.question,
+                size: 13.5,
+                color: resolved ? p.textMuted : p.accent,
+              ),
+              const SizedBox(width: 7),
               Expanded(
                 child: Text(
                   resolved
                       ? '✓ 已拍板 · 团队继续推进'
                       : (request.title.isEmpty ? '需要你拍板' : request.title),
                   style: TextStyle(
-                    color: resolved ? p.pass : p.violetText,
+                    color: p.textPrimary,
                     fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
@@ -127,7 +128,7 @@ class OrchestratorDecisionCard extends StatelessWidget {
               '你的决定：${request.resolvedAnswer}',
               key: ValueKey('decision-resolved-${request.id}'),
               style: TextStyle(
-                color: p.pass,
+                color: p.textMuted,
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
@@ -184,22 +185,18 @@ class _DecisionOptionButton extends StatelessWidget {
       child: HoverBuilder(
         cursor: onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
         builder: (context, hovered) {
-          final bg = hovered
-              ? p.violetSoft
-              : option.recommended
-              ? p.violet.withValues(alpha: p.isDark ? 0.16 : 0.12)
-              : p.cardBg;
+          final bg = hovered ? AppColors.bubbleHover : AppColors.bubbleFill;
           final borderColor = hovered || option.recommended
-              ? p.violetBorder
-              : p.borderStrong;
+              ? p.borderStrong
+              : p.border;
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
                 color: bg,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(13),
                 border: Border.all(color: borderColor),
               ),
               child: Text(
@@ -208,7 +205,7 @@ class _DecisionOptionButton extends StatelessWidget {
                   color: p.textPrimary,
                   fontSize: 12,
                   fontWeight: option.recommended
-                      ? FontWeight.w600
+                      ? FontWeight.w500
                       : FontWeight.w400,
                 ),
               ),
@@ -242,11 +239,11 @@ class _CustomDecisionButton extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
-              color: hovered ? p.hoverBg : p.cardBg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: hovered ? p.violet : p.borderStrong),
+              color: hovered ? p.hoverBg : Colors.transparent,
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: hovered ? p.borderStrong : p.border),
             ),
             child: Text(
               label,
@@ -259,17 +256,19 @@ class _CustomDecisionButton extends StatelessWidget {
   }
 }
 
-/// Final Delivery & Change Ledger Card showing merged summary, test count,
-/// clickable changed-file pills, and 1-line per-role model/duration ledger.
+/// Final Delivery & Change Ledger block matching BaoCode's restrained neutral
+/// card tone (no colored border wash or loud green header).
 class OrchestratorDeliveryCard extends StatelessWidget {
   const OrchestratorDeliveryCard({
     super.key,
     required this.summary,
     this.onOpenFileDiff,
+    this.onInspectTopology,
   });
 
   final OrchestratorDeliverySummary summary;
   final ValueChanged<String>? onOpenFileDiff;
+  final VoidCallback? onInspectTopology;
 
   String _metaLine() {
     final parts = <String>[];
@@ -295,24 +294,25 @@ class OrchestratorDeliveryCard extends StatelessWidget {
     final meta = _metaLine();
 
     return OrchestratorCardFrame(
-      borderRadius: 11,
-      borderColor: p.passBorder,
-      padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
+      borderRadius: 8,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
+              Icon(Codicons.check, size: 13.5, color: p.textMuted),
+              const SizedBox(width: 7),
               Expanded(
                 child: Text(
                   summary.headline.isEmpty
                       ? '已完成并合并到当前分支'
                       : summary.headline,
                   style: TextStyle(
-                    color: p.pass,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                    color: p.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
@@ -321,6 +321,42 @@ class OrchestratorDeliveryCard extends StatelessWidget {
                 Text(
                   meta,
                   style: AppFonts.uiCodeStyle(11).copyWith(color: p.textFaint),
+                ),
+              ],
+              if (onInspectTopology != null) ...[
+                const SizedBox(width: 10),
+                HoverBuilder(
+                  cursor: SystemMouseCursors.click,
+                  builder: (context, hovered) => GestureDetector(
+                    key: ValueKey('delivery-inspect-topology-${summary.id}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onInspectTopology,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Codicons.typeHierarchySub,
+                            size: 11.5,
+                            color: hovered ? p.accent : p.textMuted,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '查看拓扑',
+                            style: TextStyle(
+                              color: hovered ? p.textPrimary : p.textMuted,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ],
             ],

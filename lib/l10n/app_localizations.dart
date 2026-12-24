@@ -25986,13 +25986,13 @@ abstract class AppLocalizations {
   /// No description provided for @orchestratorDesignPlaceholderEmpty.
   ///
   /// In en, this message translates to:
-  /// **'Describe how you want the team split, or pick a quick intent above…'**
+  /// **'Describe how you want the team split, or ask AI to propose one for this repo…'**
   String get orchestratorDesignPlaceholderEmpty;
 
   /// No description provided for @orchestratorDesignPlaceholderRefine.
   ///
   /// In en, this message translates to:
-  /// **'Refine in plain language (e.g. add a test role, switch reviewer to Opus)…'**
+  /// **'Tell AI how to adjust roles, models, or rules…'**
   String get orchestratorDesignPlaceholderRefine;
 
   /// No description provided for @orchestratorWarRoomPlaceholder.
