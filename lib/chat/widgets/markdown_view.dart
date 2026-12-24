@@ -115,7 +115,7 @@ class MarkdownView extends StatefulWidget {
           write(_unescape(node.textContent).replaceAll(RegExp(r'\n+$'), ''));
           end();
         case md.Element(tag: 'code'):
-          write(' ${_unescape(node.textContent)} ');
+          write(_unescape(node.textContent));
         case md.Element(tag: 'math' || 'img' || 'input' || 'hr'):
           break;
         case md.Element(tag: TagBlockSyntax.tag, :final children):
@@ -1214,28 +1214,22 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
               node.attributes.containsKey('id')),
     ),
     'code' => switch (options.code?.call(_unescape(node.textContent))) {
-      // A file's: in the link's color, its icon first in the background.
-      final recognizer? => InlineCodeSpan(
+      // A file's: in the link's color, with its file icon inline.
+      final recognizer? => TextSpan(
         style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
         children: [
           if (options.codeIcon?.call(_unescape(node.textContent))
               case final icon?)
-            _linkIcon(
-              icon,
-              recognizer,
-              const EdgeInsets.only(left: 4, right: 3),
-            )
-          else
-            const TextSpan(text: ' '),
+            _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
           TextSpan(
-            text: '${_unescape(node.textContent)} ',
+            text: _unescape(node.textContent),
             recognizer: recognizer,
             mouseCursor: SystemMouseCursors.click,
           ),
         ],
       ),
-      null => InlineCodeSpan(
-        text: ' ${_unescape(node.textContent)} ',
+      null => TextSpan(
+        text: _unescape(node.textContent),
         style: MarkdownView.codeStyle,
       ),
     },

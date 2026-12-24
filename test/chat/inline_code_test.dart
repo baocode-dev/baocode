@@ -1,6 +1,8 @@
+import 'package:baocode/chat/widgets/assistant_text.dart';
 import 'package:baocode/chat/widgets/inline_code.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/workbench_theme.dart' as wt;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -128,21 +130,24 @@ void main() {
     expect(at(30, 30), isNot(0));
   });
 
-  test('mergeLineRects merges runs on the same line and keeps lines separate', () {
-    // Leading monospace space, taller CJK fallback run, trailing monospace space
-    // on line 1, plus a wrapped run on line 2 whose top slightly touches line 1.
-    final merged = RenderInlineCodeBackdrop.mergeLineRects(const [
-      Rect.fromLTRB(10, 2, 18, 16),
-      Rect.fromLTRB(18, 0, 44, 18),
-      Rect.fromLTRB(44, 2, 52, 16),
-      Rect.fromLTRB(0, 17, 30, 35),
-      Rect.fromLTRB(30, 19, 38, 33),
-    ]);
-    expect(merged, const [
-      Rect.fromLTRB(10, 0, 52, 18),
-      Rect.fromLTRB(0, 17, 38, 35),
-    ]);
-  });
+  test(
+    'mergeLineRects merges runs on the same line and keeps lines separate',
+    () {
+      // Leading monospace space, taller CJK fallback run, trailing monospace space
+      // on line 1, plus a wrapped run on line 2 whose top slightly touches line 1.
+      final merged = RenderInlineCodeBackdrop.mergeLineRects(const [
+        Rect.fromLTRB(10, 2, 18, 16),
+        Rect.fromLTRB(18, 0, 44, 18),
+        Rect.fromLTRB(44, 2, 52, 16),
+        Rect.fromLTRB(0, 17, 30, 35),
+        Rect.fromLTRB(30, 19, 38, 33),
+      ]);
+      expect(merged, const [
+        Rect.fromLTRB(10, 0, 52, 18),
+        Rect.fromLTRB(0, 17, 38, 35),
+      ]);
+    },
+  );
 
   testWidgets('mixed-size runs inside one InlineCodeSpan paint one unified '
       'rectangle with uniform height', (tester) async {
@@ -193,5 +198,100 @@ void main() {
     final nearTop = paintedRows.first + 4;
     expect(alphaAt(4, nearTop), greaterThan(0));
     expect(alphaAt(width - 5, nearTop), greaterThan(0));
+  });
+
+  testWidgets(
+    'markdown inline code renders without background pills or extra spaces',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: MarkdownView('合入 `main`（`730bb7b3`）与 <mark>高亮</mark>'),
+          ),
+        ),
+      );
+      expect(
+        MarkdownView.copyText('合入 `main`（`730bb7b3`）'),
+        '合入 main（730bb7b3）',
+      );
+      final bubbleSpan = inlineCodeSpan('跑 `git status` 检查', const TextStyle());
+      expect(bubbleSpan.toPlainText(), '跑 git status 检查');
+      final spans = <InlineSpan>[];
+      void collect(InlineSpan span) {
+        spans.add(span);
+        if (span is TextSpan) span.children?.forEach(collect);
+      }
+
+      for (final widget in tester.widgetList<InlineCodeText>(
+        find.byType(InlineCodeText),
+      )) {
+        collect(widget.span);
+      }
+      // Plain inline code no longer wraps in InlineCodeSpan (no background pill);
+      // `<mark>` still keeps its explicit highlight backdrop.
+      final codeSpan = spans.whereType<TextSpan>().firstWhere(
+        (s) => s.text == 'main',
+      );
+      expect(codeSpan, isNot(isA<InlineCodeSpan>()));
+      expect(codeSpan.style?.color, AppColors.inlineCode);
+      expect(
+        spans.whereType<InlineCodeSpan>().where((s) => s.background != null),
+        isNotEmpty,
+      );
+    },
+  );
+
+  test('AppColors.inlineCode adapts hue to avoid olive-green and warm link clashes', () async {
+    double contrast(Color a, Color b) {
+      final la = a.computeLuminance();
+      final lb = b.computeLuminance();
+      final hi = la > lb ? la : lb;
+      final lo = la > lb ? lb : la;
+      return (hi + 0.05) / (lo + 0.05);
+    }
+
+    final previous = wt.WorkbenchThemeService.instance;
+    final themes = wt.WorkbenchThemeService()..restore(setting: 'Dark+');
+    wt.WorkbenchThemeService.instance = themes;
+    addTearDown(() {
+      wt.WorkbenchThemeService.instance = previous;
+      themes.dispose();
+    });
+    await themes.initialize();
+
+    // Dark theme with blue links -> muted warm sand, readable contrast.
+    await themes.setColorTheme('Obsidian Indigo');
+    final obsidianHsl = HSLColor.fromColor(AppColors.inlineCode);
+    expect(obsidianHsl.hue, inInclusiveRange(15.0, 45.0));
+    expect(
+      contrast(AppColors.inlineCode, AppColors.code),
+      greaterThanOrEqualTo(4.5),
+    );
+
+    // Light theme with blue links -> warm copper-brown, never olive-green (>40°).
+    await themes.setColorTheme('Light Modern');
+    final lightHsl = HSLColor.fromColor(AppColors.inlineCode);
+    expect(lightHsl.hue, inInclusiveRange(15.0, 38.0));
+    expect(
+      contrast(AppColors.inlineCode, AppColors.code),
+      greaterThanOrEqualTo(4.5),
+    );
+
+    // Themes whose links are already warm shift inline code to muted slate-teal.
+    for (final id in const ['Bao Dark', 'Bao Light', 'Solarized Light']) {
+      await themes.setColorTheme(id);
+      final hsl = HSLColor.fromColor(AppColors.inlineCode);
+      expect(
+        hsl.hue,
+        inInclusiveRange(165.0, 220.0),
+        reason:
+            '$id has warm links so inlineCode should shift to cool slate-teal',
+      );
+      expect(
+        contrast(AppColors.inlineCode, AppColors.code),
+        greaterThanOrEqualTo(4.5),
+        reason: '$id inlineCode must keep >= 4.5 contrast',
+      );
+    }
   });
 }

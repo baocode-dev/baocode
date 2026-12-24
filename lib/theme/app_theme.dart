@@ -28,7 +28,7 @@ final class _AppColorsCache {
       textMuted = colors['descriptionForeground'],
       textFaint = colors['disabledForeground'],
       accent = _resolveAccent(colors),
-      inlineCode = colors['textPreformat.foreground'],
+      inlineCode = _resolveInlineCode(colors),
       inlineCodeBackground = colors['textPreformat.background'],
       added = colors['gitDecoration.addedResourceForeground'],
       addedBackground = _firstColor(colors, const [
@@ -121,6 +121,62 @@ final class _AppColorsCache {
       if (colors.theme.defines(id)) return colors[id];
     }
     return colors['textLink.foreground'];
+  }
+
+  /// Inline-code foreground color: defaults to a restrained warm sand (dark)
+  /// or warm copper-brown (light) tint derived from the theme's prose color,
+  /// clamped away from olive/lime yellow-green hues. When the theme's own link
+  /// accent is already warm (e.g. Bao Dark/Light, Solarized Light), shifts to
+  /// a restrained slate-teal so inline code never blends with clickable links.
+  static Color _resolveInlineCode(WorkbenchColors colors) {
+    final text = colors['foreground'];
+    final bg = colors['editor.background'];
+    final isLight = bg.computeLuminance() > 0.35;
+    final accentHsl = HSLColor.fromColor(_resolveAccent(colors));
+    final warmAccent =
+        accentHsl.saturation > 0.2 &&
+        accentHsl.hue >= 12.0 &&
+        accentHsl.hue <= 65.0;
+    final term = TerminalColorTheme.resolve(
+      colors.get,
+      type: colors.theme.type,
+    );
+    final Color anchor;
+    if (warmAccent) {
+      final rawCyan = HSLColor.fromColor(term.ansi[6]);
+      anchor = isLight
+          ? HSLColor.fromAHSL(
+              1,
+              rawCyan.hue.clamp(188.0, 204.0),
+              rawCyan.saturation.clamp(0.32, 0.48),
+              0.32,
+            ).toColor()
+          : HSLColor.fromAHSL(
+              1,
+              rawCyan.hue.clamp(182.0, 198.0),
+              rawCyan.saturation.clamp(0.30, 0.46),
+              0.70,
+            ).toColor();
+    } else {
+      final rawYellow = HSLColor.fromColor(term.ansi[3]);
+      anchor = isLight
+          ? HSLColor.fromAHSL(
+              1,
+              rawYellow.hue.clamp(20.0, 28.0),
+              rawYellow.saturation.clamp(0.45, 0.58),
+              0.34,
+            ).toColor()
+          : HSLColor.fromAHSL(
+              1,
+              rawYellow.hue.clamp(24.0, 34.0),
+              rawYellow.saturation.clamp(0.48, 0.66),
+              0.72,
+            ).toColor();
+    }
+    final contrastedAnchor = terminalContrast(anchor, bg, ratio: 4.5);
+    final blended =
+        Color.lerp(text, contrastedAnchor, isLight ? 0.68 : 0.50) ?? text;
+    return terminalContrast(blended, bg, ratio: 4.5);
   }
 
   static bool _stands(Color line, Color background) {
@@ -285,7 +341,8 @@ abstract final class AppColors {
   /// Claude's terracotta: its spark while it thinks. Not the theme's.
   static const claude = Color(0xFFD97857);
 
-  /// `textPreformat.foreground`.
+  /// Inline-code foreground: a theme-adapted muted warm sand / copper-brown
+  /// that separates inline code from prose and links without a background pill.
   static Color get inlineCode => _snap.inlineCode;
 
   /// `textPreformat.background`. See-through in the default themes: a

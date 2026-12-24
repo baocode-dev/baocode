@@ -604,7 +604,7 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
       headingRule: AppColors.partBorder,
       bold: const TextStyle(fontWeight: FontWeight.w600),
       code: AppFonts.uiCodeStyle(12.5).copyWith(color: AppColors.inlineCode),
-      codeBackground: AppColors.inlineCodeBackground,
+      codeBackground: Colors.transparent,
       codeBlock: AppFonts.uiCodeStyle(12.5)
           .copyWith(color: AppColors.text, height: 1.5),
       codeBlockBackground: themeColors['textCodeBlock.background'],
@@ -663,9 +663,9 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
             onKey: !widget.showFormatBar
                 ? null
                 : (event) => _controller.selection.isCollapsed
-                ? KeyEventResult.ignored
-                : _formatBar.currentState?.handleKey(event) ??
-                      KeyEventResult.ignored,
+                      ? KeyEventResult.ignored
+                      : _formatBar.currentState?.handleKey(event) ??
+                            KeyEventResult.ignored,
             onPaste: _paste,
             onClick: _click,
             // A link clicked shows as it did, its bubble over it.

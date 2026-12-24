@@ -460,8 +460,8 @@ void main() {}
         expect(
           MarkdownView.copyText(raw),
           '/goal 完成一次本地功能验收。\n'
-          '1. 准备环境。 核对  dev  基线。\n'
-          '2. 运行测试。 用  Edge  验证页面。\n'
+          '1. 准备环境。 核对 dev 基线。\n'
+          '2. 运行测试。 用 Edge 验证页面。\n'
           '3. 记录结果。 保留日志并清理临时资源。',
         );
         await tester.pump(const Duration(seconds: 2));
