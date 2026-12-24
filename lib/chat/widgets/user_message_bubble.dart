@@ -256,10 +256,9 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
             collapseAbove: ChatFindRow.holdsCurrent(context)
                 ? double.infinity
                 : _lineHeight * (_collapsedLines + 1),
-            content: InlineCodeText(
+            child: InlineCodeText(
               _messageSpan(widget.text, vocabulary, widget.images),
             ),
-            overlay: const _CollapsedOverlay(),
           ),
         ),
       ),
@@ -508,38 +507,16 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
   }
 }
 
-/// Over the bottom of a collapsed message, where its text fades out: an
-/// expand icon.
-class _CollapsedOverlay extends StatelessWidget {
-  const _CollapsedOverlay();
-
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        child: Icon(
-          Icons.keyboard_arrow_down_rounded,
-          size: 18,
-          color: AppColors.textMuted,
-        ),
-      ),
-    );
-  }
-}
-
-/// Shows [content] in full up to [collapseAbove]; beyond that, only its top
-/// [collapsedHeight], fading out through its alpha at the bottom, with
-/// [overlay] over the fade. Decided in layout, so
-/// a long message never shows a frame at full height first.
-class _Collapsed extends MultiChildRenderObjectWidget {
-  _Collapsed({
+/// Shows [child] in full up to [collapseAbove]; beyond that, only its top
+/// [collapsedHeight], fading out subtly through its alpha at the bottom.
+/// Decided in layout, so a long message never shows a frame at full height first.
+class _Collapsed extends SingleChildRenderObjectWidget {
+  const _Collapsed({
     required this.shrinkWrap,
     required this.collapsedHeight,
     required this.collapseAbove,
-    required Widget content,
-    required Widget overlay,
-  }) : super(children: [content, overlay]);
+    required Widget child,
+  }) : super(child: child);
 
   /// As wide as the text, rather than as the room it has.
   final bool shrinkWrap;
@@ -559,12 +536,7 @@ class _Collapsed extends MultiChildRenderObjectWidget {
   }
 }
 
-class _CollapsedParentData extends ContainerBoxParentData<RenderBox> {}
-
-class _RenderCollapsed extends RenderBox
-    with
-        ContainerRenderObjectMixin<RenderBox, _CollapsedParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, _CollapsedParentData> {
+class _RenderCollapsed extends RenderProxyBox {
   _RenderCollapsed(
     this._shrinkWrap,
     this._collapsedHeight,
@@ -592,22 +564,16 @@ class _RenderCollapsed extends RenderBox
     markNeedsLayout();
   }
 
-  /// Height of the overlay, at the bottom of the shown part, over which the
-  /// text fades out.
-  static const _overlayHeight = 44.0;
+  /// Height of the subtle bottom fade mask over which the clipped text fades.
+  static const _fadeHeight = 20.0;
 
-  /// How far the overlay (its icon) and the mask reach past the clipped
-  /// text, into the bubble's bottom padding: on screen the clip edge can
-  /// fall mid-pixel, and the clip keeps that whole row of pixels while a mask
-  /// ending at the edge only partly covers it, leaving a row of glyphs at
-  /// close to full strength (seen on the web, at some scroll offsets).
-  static const _overlayOvershoot = 2.0;
+  /// How far the mask reaches past the clipped text, into the bubble's bottom
+  /// padding so sub-pixel clip edges never leak full-strength glyph slivers.
+  static const _maskOvershoot = 2.0;
 
-  /// How far above the clip edge the text is faded out completely: the fade
-  /// over the overlay is shifted up by this much, text below it hidden. The
-  /// eased end of a fade is faint but not zero, and on the last line that
-  /// faint trace shows as the tops of its glyphs.
-  static const _fadeOffset = 10.0;
+  /// Slight upward offset so the eased tail reaches zero alpha right at the
+  /// bottom clip edge.
+  static const _fadeOffset = 2.0;
 
   bool _collapsed = false;
 
@@ -638,23 +604,14 @@ class _RenderCollapsed extends RenderBox
     super.dispose();
   }
 
-  RenderBox get _content => firstChild!;
-  RenderBox get _overlay => lastChild!;
-
-  @override
-  void setupParentData(RenderBox child) {
-    if (child.parentData is! _CollapsedParentData) {
-      child.parentData = _CollapsedParentData();
-    }
-  }
-
   @override
   void performLayout() {
-    _content.layout(
+    final content = child!;
+    content.layout(
       BoxConstraints(maxWidth: constraints.maxWidth),
       parentUsesSize: true,
     );
-    final full = _content.size.height;
+    final full = content.size.height;
     final collapsed = full > _collapseAbove;
     if (collapsed != _collapsed) {
       _collapsed = collapsed;
@@ -662,35 +619,26 @@ class _RenderCollapsed extends RenderBox
     }
     size = constraints.constrain(
       Size(
-        _shrinkWrap ? _content.size.width : constraints.maxWidth,
+        _shrinkWrap ? content.size.width : constraints.maxWidth,
         _collapsed ? _collapsedHeight : full,
       ),
-    );
-    final overlayHeight = _overlayHeight.clamp(0.0, size.height);
-    _overlay.layout(
-      BoxConstraints.tight(Size(size.width, overlayHeight + _overlayOvershoot)),
-    );
-    (_overlay.parentData! as _CollapsedParentData).offset = Offset(
-      0,
-      size.height - overlayHeight,
     );
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
+    final content = child!;
     if (!_collapsed) {
       _maskLayer.layer = null;
       _releaseShader();
-      context.paintChild(_content, offset);
+      context.paintChild(content, offset);
       return;
     }
     if (size.isEmpty || !size.width.isFinite || !size.height.isFinite) return;
-    final overlayOffset = (_overlay.parentData! as _CollapsedParentData).offset;
-    // Over the overlay, shifted up by [_fadeOffset]; below it the gradient
-    // clamps to hidden, down through the overshoot.
+    final fadeHeight = _fadeHeight.clamp(0.0, size.height);
     final fade = Rect.fromLTRB(
       0,
-      overlayOffset.dy - _fadeOffset,
+      size.height - fadeHeight - _fadeOffset,
       size.width,
       size.height - _fadeOffset,
     );
@@ -701,7 +649,7 @@ class _RenderCollapsed extends RenderBox
     }
     _maskLayer.layer = (_maskLayer.layer ?? ShaderMaskLayer())
       ..shader = _cachedShader
-      ..maskRect = offset & Size(size.width, size.height + _overlayOvershoot)
+      ..maskRect = offset & Size(size.width, size.height + _maskOvershoot)
       ..blendMode = BlendMode.dstIn;
     context.pushLayer(
       _maskLayer.layer!,
@@ -709,18 +657,16 @@ class _RenderCollapsed extends RenderBox
         needsCompositing,
         offset,
         Offset.zero & size,
-        (context, offset) => context.paintChild(_content, offset),
+        (context, offset) => context.paintChild(content, offset),
       ),
       offset,
     );
-    context.paintChild(_overlay, offset + overlayOffset);
   }
 
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    // Hidden text is not hit; the overlay itself takes no pointers.
     if (!size.contains(position)) return false;
-    return _content.hitTest(result, position: position);
+    return child!.hitTest(result, position: position);
   }
 
   @override
@@ -729,15 +675,15 @@ class _RenderCollapsed extends RenderBox
 
   @override
   double computeMinIntrinsicWidth(double height) =>
-      _content.getMinIntrinsicWidth(height);
+      child!.getMinIntrinsicWidth(height);
 
   @override
   double computeMaxIntrinsicWidth(double height) =>
-      _content.getMaxIntrinsicWidth(height);
+      child!.getMaxIntrinsicWidth(height);
 
   @override
   double computeMinIntrinsicHeight(double width) {
-    final full = _content.getMinIntrinsicHeight(width);
+    final full = child!.getMinIntrinsicHeight(width);
     return full > _collapseAbove ? _collapsedHeight : full;
   }
 

@@ -2065,9 +2065,9 @@ void main() {
 
       await reveal(tester, '第 3 轮');
       final longBubble = bubble('第 3 轮');
-      // Three lines of text, plus the bubble's padding and border.
+      // Three lines of text, plus the bubble's padding and border (no expand chevron).
       expect(tester.getSize(longBubble).height, 13.5 * 1.5 * 3 + 10 + 11 + 2);
-      expect(expandIcon(longBubble), findsOneWidget);
+      expect(expandIcon(longBubble), findsNothing);
 
       // A short one is not cut: as tall as its text. (Its overlay is built
       // but not painted.)
