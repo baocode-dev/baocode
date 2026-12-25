@@ -1089,8 +1089,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   void _seeItems() {
     _itemCountSeen = _feed.itemCount;
-    _humanMessagesSeen = _countHumanMessages(_feed);
-    _queuedHumanIdsSeen = _currentQueuedHumanIds();
+    _userSendSeqSeen = _session?.userSendSeq ?? 0;
     _seenItems = _contentCount;
     _statusShown = _statusShowing;
     _appearing.clear();
@@ -1160,37 +1159,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// (and the status row as it was) only streams words.
   int _itemCountSeen = 0;
 
-  /// Human-authored user messages (`fromAgent == null && fromSession == null`)
-  /// already seen in the current feed, used to detect a new user send
-  /// independently of `TurnStarted` ordering.
-  int _humanMessagesSeen = 0;
-
-  /// IDs of queued human-authored user messages already seen in [_session]
-  /// (when `queuedInPlace` is false, queued messages live outside `itemAt`).
-  Set<String> _queuedHumanIdsSeen = const {};
-
-  Set<String> _currentQueuedHumanIds() {
-    final session = _session;
-    if (session == null || session.queued.isEmpty) return const {};
-    return {
-      for (final (id, item) in session.queued)
-        if (item.fromAgent == null && item.fromSession == null) id,
-    };
-  }
-
-  int _countHumanMessages(ChatFeed feed, {int start = 0, int? end}) {
-    final limit = end ?? feed.itemCount;
-    var total = 0;
-    for (var i = start; i < limit; i++) {
-      if (feed.itemAt(i) case UserMessageItem(
-        fromAgent: null,
-        fromSession: null,
-      )) {
-        total++;
-      }
-    }
-    return total;
-  }
+  /// Monotonic count of direct user sends already seen on [_session]
+  /// (excludes `<agent-message>` wakeups, edits, and queued promotion).
+  int _userSendSeqSeen = 0;
 
   bool get _watched =>
       _atBottom &&
@@ -3558,7 +3529,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _refold();
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
-      _humanMessagesSeen += _countHumanMessages(_feed, end: moved);
       // If prepending earlier history completed a split turn (or split quick
       // step run) whose tail was already shown at index 0, keep that fold open
       // so items the user was looking at do not suddenly collapse away.
@@ -3589,16 +3559,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         moved == 0 &&
         count == _itemCountSeen &&
         _statusShowing == _statusShown;
-    final queuedHumanIds = _currentQueuedHumanIds();
-    var sentHumanMessage = queuedHumanIds.any(
-      (id) => !_queuedHumanIdsSeen.contains(id),
-    );
-    _queuedHumanIdsSeen = queuedHumanIds;
-    if (!wordsOnly) {
-      final humanCount = _countHumanMessages(_feed);
-      if (humanCount > _humanMessagesSeen) sentHumanMessage = true;
-      _humanMessagesSeen = humanCount;
-    }
+    final userSendSeq = _session?.userSendSeq ?? 0;
+    final sentHumanMessage = userSendSeq > _userSendSeqSeen;
+    _userSendSeqSeen = userSendSeq;
     final editing = _editingIndex;
     if (startedStreaming) _closingIndex = null;
     if (sentHumanMessage) _editDrafts[_feed] = null;

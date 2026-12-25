@@ -118,11 +118,12 @@ Future<({ChatSession session, FakeCli cli})> _pumpChat(
   WidgetTester tester, {
   List<ImageAttachment> firstImages = const [],
   bool twoTurns = false,
+  Map<String, Map<String, Object?>> answers = const {},
 }) async {
   tester.view.physicalSize = const Size(1000, 720);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final cli = FakeCli();
+  final cli = FakeCli(answers: answers);
   late final KernelDescriptor descriptor;
   descriptor = KernelDescriptor(
     id: 'claude-code',
@@ -658,6 +659,105 @@ void main() {
 
       await _openEdit(tester, _firstMessage);
       expect(_historyEditorController(tester).text, _firstMessage);
+
+      await _disposeChat(tester);
+    },
+  );
+
+  testWidgets('submitting an edit on a later message preserves earlier draft', (
+    tester,
+  ) async {
+    final (:session, :cli) = await _pumpChat(
+      tester,
+      twoTurns: true,
+      answers: {
+        'rewind_conversation': {'rewound': true},
+      },
+    );
+
+    // Leave a dirty draft on the first message.
+    await _openEdit(tester, _firstMessage);
+    final first = _historyEditorController(tester);
+    first.replace(first.length, first.length, ' kept draft');
+    await tester.pump();
+
+    // Switch to edit the second message and submit it.
+    await _openEdit(tester, _secondMessage);
+    final second = _historyEditorController(tester);
+    second.replace(second.length, second.length, ' edited');
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    // Let rewind finish and the edited turn start.
+    cli.push({
+      'type': 'assistant',
+      'message': {
+        'id': 'reply-edited',
+        'role': 'assistant',
+        'content': [
+          {'type': 'text', 'text': 'Edited reply.'},
+        ],
+      },
+    });
+    await tester.pump();
+    session.stop();
+    await tester.pumpAndSettle();
+
+    // Earlier message's dirty draft must still be preserved.
+    await _openEdit(tester, _firstMessage);
+    expect(_historyEditorController(tester).text, '$_firstMessage kept draft');
+
+    await _disposeChat(tester);
+  });
+
+  testWidgets(
+    'promoting a previously queued human message does not clear a newer edit draft',
+    (tester) async {
+      final (:session, :cli) = await _pumpChat(tester, twoTurns: true);
+
+      // Start an unprompted streaming turn.
+      cli.push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'unprompted-promote',
+      });
+      await tester.pump();
+      expect(session.isStreaming, isTrue);
+
+      // Queue a human message while streaming (queuedInPlace == false).
+      final queuedId = session.send(
+        const ComposerMessage(text: 'Queued then promoted'),
+      );
+      expect(queuedId, isNotNull);
+      await tester.pump();
+      expect(session.queued, hasLength(1));
+
+      // After queueing, open a fresh edit and leave a dirty draft.
+      await _openEdit(tester, _firstMessage);
+      final first = _historyEditorController(tester);
+      first.replace(first.length, first.length, ' newer draft');
+      await tester.pump();
+
+      // End the active turn and promote the queued message into history items.
+      session.stop();
+      await tester.pump();
+      cli.push({
+        'type': 'command_lifecycle',
+        'command_uuid': queuedId,
+        'state': 'started',
+      });
+      await tester.pump();
+      expect(session.queued, isEmpty);
+
+      // The newer edit draft opened after queueing must remain intact.
+      expect(_historyEditor(), findsOneWidget);
+      expect(
+        _historyEditorController(tester).text,
+        '$_firstMessage newer draft',
+      );
 
       await _disposeChat(tester);
     },
