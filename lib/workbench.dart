@@ -83,6 +83,7 @@ import 'ide/ide_commands.dart';
 import 'ide/ide_dialog.dart';
 import 'ide/ide_hover.dart';
 import 'ide/ide_menu.dart';
+import 'ide/ide_modal.dart';
 import 'models/model_welcome.dart';
 import 'models/upstream_import.dart';
 import 'ide/ide_modern_ui.dart';
@@ -6190,17 +6191,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     void hide() {
       if (closed || !mounted) return;
       closed = true;
-      // The dialog's navigator (see showGeneralDialog).
+      // The dialog's navigator (see showIdeModal).
       Navigator.of(context, rootNavigator: true).pop();
     }
 
     _hideQuickInput = hide;
     unawaited(
-      showGeneralDialog<void>(
-        context: context,
+      showIdeModal<void>(
+        context,
         barrierColor: Colors.transparent,
+        alignment: Alignment.topCenter,
         // Over the whole window, header included: below it, as the IDE's.
-        pageBuilder: (context, _, _) => Padding(
+        builder: (context) => Padding(
           padding: EdgeInsets.only(
             top: WindowControls.drawsHeader
                 ? WindowControls.headerInset
