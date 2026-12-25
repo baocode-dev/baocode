@@ -236,4 +236,23 @@ void main() {
       expect(botSystem, isNot(contains('MY CUSTOM CORE INSTRUCTIONS')));
     },
   );
+
+  test(
+    'quickQuery raises small max_tokens floor for unknown custom models when '
+    'thinking cannot be explicitly disabled',
+    () async {
+      h = await Harness.start(
+        firstParty: false,
+        model: 'deepseek-v4.1-flash',
+        environment: {'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'deepseek-v4.1-flash'},
+        script: [Reply.text('hi there'), Reply.text('Custom Title')],
+      );
+      await h.turn('hello');
+      await h.turn('/rename');
+      final aux = h.model.turns.last;
+      expect(aux.body['model'], 'deepseek-v4.1-flash');
+      expect(aux.body['thinking'], isNull);
+      expect(aux.body['max_tokens'], greaterThanOrEqualTo(1024));
+    },
+  );
 }
