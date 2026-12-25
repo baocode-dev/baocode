@@ -10,7 +10,9 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../base/give_way_row.dart';
 import '../base/smooth_scroll.dart';
 import '../chat/chat_keys.dart';
+import '../chat/composer/composer_files.dart' show ComposerFile;
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
+import '../chat/composer/file_drop.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
@@ -437,6 +439,25 @@ class Sidebar extends StatefulWidget {
 
   @override
   State<Sidebar> createState() => _SidebarState();
+}
+
+enum _FolderDropTarget { newChat, list }
+
+final class _FolderDropDelegate implements FileDropDelegate {
+  const _FolderDropDelegate(this._onOver, this._onLeave, this._onDrop);
+
+  final VoidCallback _onOver;
+  final VoidCallback _onLeave;
+  final ValueChanged<List<ComposerFile>> _onDrop;
+
+  @override
+  void fileDragOver(Offset position, List<ComposerFile> files) => _onOver();
+
+  @override
+  void fileDragLeave() => _onLeave();
+
+  @override
+  void fileDrop(Offset position, List<ComposerFile> files) => _onDrop(files);
 }
 
 class _SidebarState extends State<Sidebar>
@@ -1422,11 +1443,95 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
+  _FolderDropTarget? _folderDropOver;
+  late final FileDropDelegate _newChatDropDelegate = _FolderDropDelegate(
+    () => _setFolderDropOver(_FolderDropTarget.newChat),
+    () => _clearFolderDropOver(_FolderDropTarget.newChat),
+    _dropProjectFolders,
+  );
+  late final FileDropDelegate _listDropDelegate = _FolderDropDelegate(
+    () => _setFolderDropOver(_FolderDropTarget.list),
+    () => _clearFolderDropOver(_FolderDropTarget.list),
+    _dropProjectFolders,
+  );
+
+  FileDropDelegate _folderDropDelegate(_FolderDropTarget target) =>
+      switch (target) {
+        _FolderDropTarget.newChat => _newChatDropDelegate,
+        _FolderDropTarget.list => _listDropDelegate,
+      };
+
+  void _setFolderDropOver(_FolderDropTarget target) {
+    if (!mounted || _folderDropOver == target) return;
+    setState(() => _folderDropOver = target);
+  }
+
+  void _clearFolderDropOver(_FolderDropTarget target) {
+    if (!mounted || _folderDropOver != target) return;
+    setState(() => _folderDropOver = null);
+  }
+
+  void _dropProjectFolders(List<ComposerFile> files) {
+    if (mounted && _folderDropOver != null) {
+      setState(() => _folderDropOver = null);
+    }
+    _workspace.addProjectFolders(files.map((file) => file.path));
+  }
+
+  // Keep the list in place when its grouping or host changes. The translucent
+  // drop region lets pointer events reach the controls beneath it.
+  Widget _folderDrop({
+    required _FolderDropTarget target,
+    required bool enabled,
+    required BorderRadius borderRadius,
+    EdgeInsetsGeometry margin = EdgeInsets.zero,
+    required Widget child,
+  }) {
+    if (!enabled && _folderDropOver == target) {
+      _folderDropOver = null;
+    }
+    final highlighted = enabled && _folderDropOver == target;
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        child,
+        // Keep the drop region in the same slot so showing the highlight
+        // never remounts it and clears [FileDrops._over].
+        if (enabled)
+          Positioned.fill(
+            child: FileDropRegion(
+              delegate: _folderDropDelegate(target),
+              directoriesOnly: true,
+            ),
+          ),
+        if (highlighted)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Padding(
+                padding: margin,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: AppColors.accent.withValues(alpha: 0.08),
+                    border: Border.all(
+                      color: AppColors.accent.withValues(alpha: 0.45),
+                    ),
+                    borderRadius: borderRadius,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildContent() {
     return ListenableBuilder(
       listenable: _workspace,
       builder: (context, _) {
         _ensureRows();
+        final host = _workspace.sidebarHost;
+        final needsFolder = _workspace.sidebarProjectsHere.isEmpty;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1434,23 +1539,33 @@ class _SidebarState extends State<Sidebar>
             // window_header/), which is where this row would have been.
             if (!WindowControls.drawsHeader && widget.showTopBar)
               _buildTopBar(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
+            _folderDrop(
+              target: _FolderDropTarget.newChat,
+              enabled:
+                  needsFolder && host == null && widget.onOpenFolder != null,
+              margin: const EdgeInsets.fromLTRB(
                 8,
                 AppMetrics.contentInset,
                 8,
                 6,
               ),
-              // A new chat picks its folder over its input (see
-              // NewChatFolderBar): a folder first only without any.
-              child: _NewAgentButton(
-                onTap: switch (_workspace.sidebarHost) {
-                  final host? when _workspace.sidebarProjectsOn(host).isEmpty =>
-                    () => widget.onOpenFolderOn?.call(host),
-                  null when _workspace.sidebarProjectsHere.isEmpty =>
-                    widget.onOpenFolder ?? () {},
-                  _ => _create,
-                },
+              borderRadius: BorderRadius.circular(Islands.controlRadius),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  8,
+                  AppMetrics.contentInset,
+                  8,
+                  6,
+                ),
+                // A new chat picks its folder over its input (see
+                // NewChatFolderBar): a folder first only without any.
+                child: _NewAgentButton(
+                  onTap: switch (host) {
+                    _ when !needsFolder => _create,
+                    final remote? => () => widget.onOpenFolderOn?.call(remote),
+                    null => widget.onOpenFolder ?? () {},
+                  },
+                ),
               ),
             ),
             if (widget.onPlugins case final plugins?)
@@ -1504,7 +1619,18 @@ class _SidebarState extends State<Sidebar>
                 widget.onStash != null)
               const SizedBox(height: 4),
             _buildGroupingBar(),
-            Expanded(child: _buildList()),
+            Expanded(
+              child: _folderDrop(
+                target: _FolderDropTarget.list,
+                enabled:
+                    (_grouping == SidebarGrouping.project ||
+                        _grouping == SidebarGrouping.folders) &&
+                    _workspace.listsHost(null),
+                margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                borderRadius: BorderRadius.circular(Islands.controlRadius),
+                child: _buildList(),
+              ),
+            ),
             _buildFooter(),
           ],
         );
