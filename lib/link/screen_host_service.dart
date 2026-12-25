@@ -398,7 +398,7 @@ class ScreenHostService extends ChangeNotifier {
     bool input = false,
   }) async {
     final current = await refreshPermissions();
-    if (_disposed) return current;
+    if (_disposed || current == ScreenPermissions.unsupported) return current;
     final needScreen = screen && !current.screen;
     final needInput = input && !current.input;
     if (!needScreen && !needInput) return current;
@@ -1177,7 +1177,7 @@ class _ActiveScreenSession {
         } else if (service.allowView &&
             service.allowControl &&
             !(service.permissions?.input ?? false)) {
-          _recheckInputPermissionAndInject(event);
+          _recheckInputPermission();
         }
       case StreamConfigPacket(:final config):
         unawaited(_applyClientConfig(config));
@@ -1193,7 +1193,7 @@ class _ActiveScreenSession {
     }
   }
 
-  void _recheckInputPermissionAndInject(ScreenInputEvent event) {
+  void _recheckInputPermission() {
     if (_recheckingInputPermission) return;
     final now = _clock.elapsedMilliseconds;
     if (now - _lastInputPermissionCheckMs < 1500) return;
@@ -1201,11 +1201,8 @@ class _ActiveScreenSession {
     _recheckingInputPermission = true;
     unawaited(
       service.refreshPermissions().then(
-        (perms) {
+        (_) {
           _recheckingInputPermission = false;
-          if (_closed || !perms.input || !canControlNow) return;
-          if (_localInputActive && !_isReleaseOnlyEvent(event)) return;
-          unawaited(host.injectInput(event.toNativePayload()));
         },
         onError: (Object _) {
           _recheckingInputPermission = false;

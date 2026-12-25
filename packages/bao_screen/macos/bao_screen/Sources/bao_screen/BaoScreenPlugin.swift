@@ -15,6 +15,18 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
     private let encodedFramesChannel: FlutterBasicMessageChannel
     private let decodeFrameChannel: FlutterBasicMessageChannel
 
+    private static let accessibilityResetLock = NSLock()
+    private static var didAttemptAccessibilityReset = false
+    private static var accessibilityResetInFlight = false
+    private static var accessibilityResetWaiters: [() -> Void] = []
+    private static var didPromptAccessibility = false
+
+    private enum AccessibilityResetOutcome {
+        case performed
+        case joinedInFlight
+        case alreadyCompleted
+    }
+
     private let captureManager = ScreenCaptureManager()
     private let inputInjector = InputInjector()
     private let permissionQueue = DispatchQueue(
@@ -26,6 +38,8 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
     private var accessibilityObserver: NSObjectProtocol?
     private var permissionPollTimer: Timer?
     private var permissionPollRemaining: Int = 0
+    private var waitingForScreenPermission = false
+    private var waitingForInputPermission = false
 
     private let viewersLock = NSLock()
     private var viewers: [Int: H264VideoDecoder] = [:]
@@ -96,8 +110,7 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
     }
 
     deinit {
-        permissionPollTimer?.invalidate()
-        permissionPollTimer = nil
+        stopPermissionPollTimer()
         if let observer = appActiveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -275,10 +288,22 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         } else {
             lastPermissions = current
         }
-        if current.screen && current.input {
+        if current.screen {
+            waitingForScreenPermission = false
+        }
+        if current.input {
+            waitingForInputPermission = false
+        }
+        if permissionPollTimer != nil && isWaitingSatisfied(by: current) {
             stopPermissionPollTimer()
         }
         return map
+    }
+
+    private func isWaitingSatisfied(by perms: (screen: Bool, input: Bool)) -> Bool {
+        let screenDone = !waitingForScreenPermission || perms.screen
+        let inputDone = !waitingForInputPermission || perms.input
+        return screenDone && inputDone
     }
 
     @discardableResult
@@ -286,7 +311,18 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         return recordAndNotifyPermissions(currentPermissions())
     }
 
-    private func startPermissionPollTimer() {
+    private func startPermissionPollTimer(screen: Bool, input: Bool) {
+        let current = currentPermissions()
+        if screen && !current.screen {
+            waitingForScreenPermission = true
+        }
+        if input && !current.input {
+            waitingForInputPermission = true
+        }
+        guard waitingForScreenPermission || waitingForInputPermission else {
+            stopPermissionPollTimer()
+            return
+        }
         permissionPollRemaining = 60
         guard permissionPollTimer == nil else { return }
         permissionPollTimer = Timer.scheduledTimer(
@@ -296,8 +332,9 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
             guard let self = self else { return }
             let perms = self.currentPermissions()
             _ = self.recordAndNotifyPermissions(perms)
+            guard self.permissionPollTimer != nil else { return }
             self.permissionPollRemaining -= 1
-            if (perms.screen && perms.input) || self.permissionPollRemaining <= 0 {
+            if self.isWaitingSatisfied(by: perms) || self.permissionPollRemaining <= 0 {
                 self.stopPermissionPollTimer()
             }
         }
@@ -307,6 +344,8 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         permissionPollTimer?.invalidate()
         permissionPollTimer = nil
         permissionPollRemaining = 0
+        waitingForScreenPermission = false
+        waitingForInputPermission = false
     }
 
     private func requestPermissions(
@@ -321,31 +360,33 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
             let perms = currentPermissions()
             let map = recordAndNotifyPermissions(perms)
             if (wantScreen && !perms.screen) || (wantInput && !perms.input) {
-                startPermissionPollTimer()
+                startPermissionPollTimer(screen: wantScreen, input: wantInput)
             }
             result(map)
             return
         }
 
         let bundleId = Bundle.main.bundleIdentifier
-        permissionQueue.async { [weak self] in
-            Self.resetAccessibilityTCCIfUntrusted(bundleIdentifier: bundleId)
-            DispatchQueue.main.async {
+        Self.ensureSingleAccessibilityReset(
+            bundleIdentifier: bundleId,
+            on: permissionQueue
+        ) { [weak self] outcome in
+            if outcome != .joinedInFlight {
                 Self.promptAccessibilityIfUntrusted()
-                guard let self = self else {
-                    result(Self.permissionsMap((
-                        screen: CGPreflightScreenCaptureAccess(),
-                        input: AXIsProcessTrusted()
-                    )))
-                    return
-                }
-                let perms = self.currentPermissions()
-                let map = self.recordAndNotifyPermissions(perms)
-                if !perms.input || (wantScreen && !perms.screen) {
-                    self.startPermissionPollTimer()
-                }
-                result(map)
             }
+            guard let self = self else {
+                result(Self.permissionsMap((
+                    screen: CGPreflightScreenCaptureAccess(),
+                    input: AXIsProcessTrusted()
+                )))
+                return
+            }
+            let perms = self.currentPermissions()
+            let map = self.recordAndNotifyPermissions(perms)
+            if !perms.input || (wantScreen && !perms.screen) {
+                self.startPermissionPollTimer(screen: wantScreen, input: true)
+            }
+            result(map)
         }
     }
 
@@ -361,7 +402,7 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
             let perms = currentPermissions()
             _ = recordAndNotifyPermissions(perms)
             if !perms.screen {
-                startPermissionPollTimer()
+                startPermissionPollTimer(screen: true, input: false)
             }
             result(Self.openSystemSettings(
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
@@ -375,22 +416,36 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
                 ))
                 return
             }
-            let bundleId = Bundle.main.bundleIdentifier
-            permissionQueue.async { [weak self] in
-                Self.resetAccessibilityTCCIfUntrusted(bundleIdentifier: bundleId)
-                DispatchQueue.main.async {
-                    Self.promptAccessibilityIfUntrusted()
-                    if let self = self {
-                        let perms = self.currentPermissions()
-                        _ = self.recordAndNotifyPermissions(perms)
-                        if !perms.input {
-                            self.startPermissionPollTimer()
-                        }
-                    }
-                    result(Self.openSystemSettings(
-                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-                    ))
+            let (alreadyTriggered, inFlight) = Self.accessibilityResetState()
+            if alreadyTriggered && !inFlight {
+                let perms = currentPermissions()
+                _ = recordAndNotifyPermissions(perms)
+                if !perms.input {
+                    startPermissionPollTimer(screen: false, input: true)
                 }
+                result(Self.openSystemSettings(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                ))
+                return
+            }
+            let bundleId = Bundle.main.bundleIdentifier
+            Self.ensureSingleAccessibilityReset(
+                bundleIdentifier: bundleId,
+                on: permissionQueue
+            ) { [weak self] outcome in
+                if !alreadyTriggered && outcome == .performed {
+                    Self.promptAccessibilityIfUntrusted()
+                }
+                if let self = self {
+                    let perms = self.currentPermissions()
+                    _ = self.recordAndNotifyPermissions(perms)
+                    if !perms.input {
+                        self.startPermissionPollTimer(screen: false, input: true)
+                    }
+                }
+                result(Self.openSystemSettings(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                ))
             }
 
         default:
@@ -398,8 +453,63 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         }
     }
 
+    private static func accessibilityResetState() -> (alreadyTriggered: Bool, inFlight: Bool) {
+        accessibilityResetLock.lock()
+        defer { accessibilityResetLock.unlock() }
+        return (
+            alreadyTriggered: didAttemptAccessibilityReset || didPromptAccessibility,
+            inFlight: accessibilityResetInFlight
+        )
+    }
+
+    /// Runs `tccutil reset Accessibility <bundleId>` at most once per process,
+    /// coalescing concurrent callers so they wait for the single in-flight
+    /// execution instead of launching a second reset.
+    private static func ensureSingleAccessibilityReset(
+        bundleIdentifier: String?,
+        on queue: DispatchQueue,
+        completion: @escaping (AccessibilityResetOutcome) -> Void
+    ) {
+        accessibilityResetLock.lock()
+        if accessibilityResetInFlight {
+            accessibilityResetWaiters.append {
+                completion(.joinedInFlight)
+            }
+            accessibilityResetLock.unlock()
+            return
+        }
+        if didAttemptAccessibilityReset {
+            accessibilityResetLock.unlock()
+            completion(.alreadyCompleted)
+            return
+        }
+        didAttemptAccessibilityReset = true
+        accessibilityResetInFlight = true
+        accessibilityResetLock.unlock()
+
+        queue.async {
+            resetAccessibilityTCCIfUntrusted(bundleIdentifier: bundleIdentifier)
+
+            accessibilityResetLock.lock()
+            let waiters = accessibilityResetWaiters
+            accessibilityResetWaiters.removeAll()
+            accessibilityResetInFlight = false
+            accessibilityResetLock.unlock()
+
+            DispatchQueue.main.async {
+                completion(.performed)
+                for waiter in waiters {
+                    waiter()
+                }
+            }
+        }
+    }
+
     private static func promptAccessibilityIfUntrusted() {
         guard !AXIsProcessTrusted() else { return }
+        accessibilityResetLock.lock()
+        didPromptAccessibility = true
+        accessibilityResetLock.unlock()
         let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         let options = [promptKey: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)

@@ -1314,8 +1314,23 @@ void main() {
     expect(host.injectedInputs, [textEvent.toNativePayload()]);
   });
 
-  test('rechecks input permission on incoming input when granted without push '
-      'event', () async {
+  test('ensurePermissions skips requesting on unsupported platforms', () async {
+    final host = _FakeBaoScreenHost(permissions: ScreenPermissions.unsupported);
+    final service = ScreenHostService(host: host)
+      ..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final result = await service.ensurePermissions(screen: true, input: true);
+
+    expect(result, ScreenPermissions.unsupported);
+    expect(host.requestedPermissions, isEmpty);
+  });
+
+  test('rechecks input permission on incoming input without replaying stale '
+      'down events', () async {
     final host = _FakeBaoScreenHost(
       permissions: const ScreenPermissions(
         screen: true,
@@ -1345,8 +1360,10 @@ void main() {
     final sub = channel.incoming.listen((_) {}, onError: (Object _) {});
     addTearDown(sub.cancel);
 
-    // User grants Accessibility in System Settings, then taps on phone before
-    // any push event arrives.
+    // User grants Accessibility in System Settings, then sends a stateful down
+    // event before any push event arrives. Permission state refreshes, while
+    // the stale down event is not replayed asynchronously (avoiding stuck
+    // buttons/keys if the matching up was dropped).
     host.permissions = const ScreenPermissions(
       screen: true,
       input: true,
@@ -1365,6 +1382,15 @@ void main() {
     await pumpEventQueue();
 
     expect(service.permissions?.input, isTrue);
-    expect(host.injectedInputs, [click.toNativePayload()]);
+    expect(host.injectedInputs, isEmpty);
+
+    // Subsequent input events after permission refresh are injected normally.
+    const keyDown = KeyCodeEvent(hidUsage: 0x04, down: true);
+    await channel.sendRaw(
+      ScreenProtocol.encode(const InputEventPacket(event: keyDown)),
+    );
+    await pumpEventQueue();
+
+    expect(host.injectedInputs, [keyDown.toNativePayload()]);
   });
 }
