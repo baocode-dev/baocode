@@ -409,6 +409,26 @@ void main() {
       expect(find.textContaining(r'\frac{1}{'), findsOneWidget);
     });
 
+    testWidgets(
+      r'\operatorname followed by \left or \bigl parses and renders',
+      (tester) async {
+        await pumpMarkdown(
+          tester,
+          r'$$'
+          '\n'
+          r'\operatorname{Attention}(Q,K,V) = \operatorname{Softmax}\left(\frac{QK^\mathrm T}{\sqrt{d_k}}\right)V'
+          '\n'
+          r'$$'
+          '\n\n'
+          r'Inline $\argmax_{x \in X}\left(f(x)\right)$ and $\operatorname{ReLU}\bigl(x\bigr)$.',
+        );
+        final formulas = tester.widgetList<Math>(find.byType(Math)).toList();
+        expect(formulas, hasLength(3));
+        expect(formulas.map((math) => math.parseError), everyElement(isNull));
+        expect(find.textContaining(r'\operatorname'), findsNothing);
+      },
+    );
+
     group('selected', () {
       /// What a drag from [from]'s start to [to]'s end selects, [data]
       /// shown in a selection area.
