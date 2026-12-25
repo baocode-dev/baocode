@@ -64,6 +64,7 @@ class ComposerPicker extends StatefulWidget {
     this.railWidth = 156,
     this.headerNotice,
     this.onMenuOpenChanged,
+    this.resetScope,
     this.pillIconBuilder,
     this.pillAccent,
     this.rowActionOf,
@@ -176,6 +177,11 @@ class ComposerPicker extends StatefulWidget {
 
   /// Called whenever the menu opens or closes.
   final ValueChanged<bool>? onMenuOpenChanged;
+
+  /// When this identity changes (e.g. switching the owning [ChatSession] on a
+  /// reused composer), an open menu closes immediately without playing an exit
+  /// animation over the new scope.
+  final Object? resetScope;
 
   /// Optional override for the closed pill's leading icon.
   final Widget Function(double size, Color color)? pillIconBuilder;
@@ -319,6 +325,9 @@ class ComposerPickerState extends State<ComposerPicker> {
   /// Opens its menu, or closes it, as a press on it does (the mode and
   /// model pickers' keybindings).
   void toggle() => _setOpen(!_open);
+
+  /// Closes the menu if it is open.
+  void close() => _setOpen(false);
 
   final Object _tapRegion = Object();
   late List<GlobalKey> _rowKeys = _keysFor(widget.options);
@@ -614,10 +623,49 @@ class ComposerPickerState extends State<ComposerPicker> {
     });
   }
 
+  bool _closingForTickerOff = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final tickerEnabled = TickerMode.valuesOf(context).enabled;
+    if (_open && !tickerEnabled && !_closingForTickerOff) {
+      _closingForTickerOff = true;
+      FloatingRegistry.closePopover(this);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _closingForTickerOff = false;
+        if (mounted && _open && !TickerMode.valuesOf(context).enabled) {
+          if (_searchFocus.hasFocus) _searchFocus.unfocus();
+          _setOpen(false);
+        }
+      });
+    }
+  }
+
+  void _resetForScopeChange() {
+    if (_open) {
+      _open = false;
+      FloatingRegistry.closePopover(this);
+    }
+    _query = '';
+    _searchText.clear();
+    _settingsOf = null;
+    _setting = null;
+    _settingsAt = 0;
+    _pointer = null;
+    _extraHighlight.value = null;
+    _cancelSwitch();
+    _cancelRailDrag();
+  }
+
   @override
   void didUpdateWidget(ComposerPicker oldWidget) {
     super.didUpdateWidget(oldWidget);
     _settings.clear();
+    final scopeChanged = !identical(oldWidget.resetScope, widget.resetScope);
+    if (scopeChanged) {
+      _resetForScopeChange();
+    }
     final railChanged = widget.viewedRailId != oldWidget.viewedRailId;
     final lengthChanged = widget.options.length != oldWidget.options.length;
     if (lengthChanged) {
@@ -1181,6 +1229,7 @@ class ComposerPickerState extends State<ComposerPicker> {
       );
     }
     return FloatingLayer(
+      key: widget.resetScope == null ? null : ObjectKey(widget.resetScope),
       visible: _open,
       // Above the pill by default; flips automatically when there is no room.
       // When the left rail is shown, extend the card leftward so the right

@@ -448,6 +448,8 @@ class ChatComposerState extends State<ChatComposer>
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.session, widget.session)) {
       _stopPolish();
+      _closeMenu();
+      _dismissedTrigger = null;
     }
     if (!identical(oldWidget.draft, widget.draft)) {
       oldWidget.draft?.removeListener(_handleDraftChanged);
@@ -2365,6 +2367,7 @@ class ChatComposerState extends State<ChatComposer>
                       children: [
                         if (kernel != null) ...[
                           ComposerPicker(
+                            resetScope: session,
                             options: kernel.options,
                             selected: kernel.selected,
                             tapRegionGroupId: widget.tapRegionGroupId,
@@ -2379,6 +2382,7 @@ class ChatComposerState extends State<ChatComposer>
                         ],
                         if (permission != null) ...[
                           ComposerPicker(
+                            resetScope: session,
                             options: [
                               for (final option in permission.options)
                                 localized(option),
@@ -2496,6 +2500,7 @@ class ChatComposerState extends State<ChatComposer>
     if (!dock) {
       return ComposerPicker(
         key: _modePickerKey,
+        resetScope: session,
         options: mode.options,
         selected: mode.selected,
         emphasized: true,
@@ -2512,6 +2517,7 @@ class ChatComposerState extends State<ChatComposer>
 
     return ComposerPicker(
       key: _modePickerKey,
+      resetScope: session,
       options: options,
       selected: selectedOption,
       emphasized: true,
