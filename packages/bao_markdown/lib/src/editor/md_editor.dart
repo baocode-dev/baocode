@@ -2744,8 +2744,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
                           () => _TouchHold(_allows),
                           (recognizer) =>
                               recognizer.onLongPressStart = (details) {
-                                if (!_focus.hasPrimaryFocus)
+                                if (!_focus.hasPrimaryFocus) {
                                   _focus.requestFocus();
+                                }
                                 final at = offsetAt(details.globalPosition);
                                 if (at == null) return;
                                 final (start, end) = _wordAt(at);
