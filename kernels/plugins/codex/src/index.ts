@@ -456,10 +456,10 @@ const MODES: KernelOption[] = [
 ];
 
 const PERMISSIONS: KernelOption[] = [
-  { id: "default", label: "Use configured approvals" },
+  { id: "default", label: "Ask on request" },
   { id: "acceptEdits", label: "Allow workspace edits" },
   { id: "dontAsk", label: "Reject requests for extra access" },
-  { id: "bypassPermissions", label: "No prompts within the configured sandbox", caution: true },
+  { id: "bypassPermissions", label: "Full access without prompts", caution: true },
 ];
 
 interface QueuedTurn {
@@ -487,27 +487,6 @@ const COMMANDS: KernelCommand[] = [
   { name: "new", description: "Start a new chat" },
 ];
 const BUILTIN_COMMAND_NAMES = new Set(COMMANDS.map((c) => c.name.toLowerCase()));
-
-function configuredString(config: Record<string, unknown>, key: string): string | undefined {
-  const value = config[key];
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
-
-function configuredSandboxMode(config: Record<string, unknown>): SandboxMode {
-  const raw = configuredString(config, "sandboxMode");
-  if (raw === "read-only" || raw === "workspace-write" || raw === "danger-full-access") {
-    return raw;
-  }
-  return "workspace-write";
-}
-
-function configuredApprovalPolicy(config: Record<string, unknown>): ApprovalPolicy {
-  const raw = configuredString(config, "approvalPolicy");
-  if (raw === "untrusted" || raw === "on-request" || raw === "never") {
-    return raw;
-  }
-  return "on-request";
-}
 
 function toSandboxPolicy(mode: SandboxMode): Record<string, unknown> {
   if (mode === "read-only") {
@@ -918,15 +897,12 @@ class CodexSession implements KernelSession {
     sandbox: SandboxMode;
     approvalPolicy: CodexApprovalPolicy;
   } {
-    const config = this.ctx.host.config;
-    const configured = configuredSandboxMode(config);
     const sandbox: SandboxMode =
       forceReadOnly || this.selectedMode !== "agent" || this.disablesBuiltinTools
         ? "read-only"
-        : (this.selectedPermission === "acceptEdits" || this.selectedPermission === "dontAsk") &&
-            configured !== "read-only"
-          ? "workspace-write"
-          : configured;
+        : this.selectedPermission === "bypassPermissions"
+          ? "danger-full-access"
+          : "workspace-write";
     if (this.selectedPermission === "dontAsk") {
       return { sandbox, approvalPolicy: "never" };
     }
@@ -943,7 +919,7 @@ class CodexSession implements KernelSession {
     const approvalPolicy: CodexApprovalPolicy =
       sandbox === "read-only" || this.selectedPermission === "bypassPermissions"
         ? "never"
-        : configuredApprovalPolicy(config);
+        : "on-request";
     return { sandbox, approvalPolicy };
   }
 

@@ -2320,7 +2320,7 @@ void main() {
       },
     );
 
-    test('ClaudeCodeKernel passes real bypassPermissions to remote plugins and preserves it on exit from plan', () async {
+    test('ClaudeCodeKernel passes real bypassPermissions to local and remote plugins and preserves it on exit from plan', () async {
       final previous = KernelPluginManager.current;
       final manager = _FakePluginManager(installed: [_record('demo')]);
       KernelPluginManager.current = manager;
@@ -2329,49 +2329,51 @@ void main() {
         manager.dispose();
       });
 
-      final launches = <ClaudeLaunch>[];
-      final stub = _StubTransport();
-      final kernel = ClaudeCodeKernel(
-        KernelRegistry.claudeCode,
-        const KernelContext(
-          cwd: 'ssh://devbox/srv/repo',
-          settings: {
-            'model': '@plugin:demo/default',
-            'permission': 'bypassPermissions',
+      for (final cwd in const ['/tmp/local-repo', 'ssh://devbox/srv/repo']) {
+        final launches = <ClaudeLaunch>[];
+        final stub = _StubTransport();
+        final kernel = ClaudeCodeKernel(
+          KernelRegistry.claudeCode,
+          KernelContext(
+            cwd: cwd,
+            settings: const {
+              'model': '@plugin:demo/default',
+              'permission': 'bypassPermissions',
+            },
+          ),
+          providers: ModelProviders.memory(),
+          start: (launch) async {
+            launches.add(launch);
+            return stub;
           },
-        ),
-        providers: ModelProviders.memory(),
-        start: (launch) async {
-          launches.add(launch);
-          return stub;
-        },
-      );
-      addTearDown(kernel.dispose);
+        );
+        addTearDown(kernel.dispose);
 
-      List<Object?> modeRequests() => [
-        for (final m in stub.written)
-          if (m['type'] == 'control_request' &&
-              (m['request']! as Map)['subtype'] == 'set_permission_mode')
-            (m['request']! as Map)['mode'],
-      ];
+        List<Object?> modeRequests() => [
+          for (final m in stub.written)
+            if (m['type'] == 'control_request' &&
+                (m['request']! as Map)['subtype'] == 'set_permission_mode')
+              (m['request']! as Map)['mode'],
+        ];
 
-      kernel.prepare();
-      await pumpEventQueue();
-      expect(launches.single.permissionMode, 'bypassPermissions');
+        kernel.prepare();
+        await pumpEventQueue();
+        expect(launches.single.permissionMode, 'bypassPermissions', reason: cwd);
 
-      kernel.mode.select('plan');
-      await pumpEventQueue();
-      expect(modeRequests().last, 'plan');
+        kernel.mode.select('plan');
+        await pumpEventQueue();
+        expect(modeRequests().last, 'plan', reason: cwd);
 
-      kernel.mode.select('agent');
-      await pumpEventQueue();
-      expect(modeRequests().last, 'bypassPermissions');
+        kernel.mode.select('agent');
+        await pumpEventQueue();
+        expect(modeRequests().last, 'bypassPermissions', reason: cwd);
 
-      // Plugin reporting acceptEdits or default does not downgrade approval.
-      stub.modeReport('acceptEdits');
-      stub.modeReport('default');
-      await pumpEventQueue();
-      expect(kernel.permission.selected, 'bypassPermissions');
+        // Plugin reporting acceptEdits or default does not downgrade approval.
+        stub.modeReport('acceptEdits');
+        stub.modeReport('default');
+        await pumpEventQueue();
+        expect(kernel.permission.selected, 'bypassPermissions', reason: cwd);
+      }
     });
 
     test('remoteWorkspace single-underscore prefix does not auto-approve sibling remote_* servers, handles non-string tool & PascalCase call_mcp_tool', () async {

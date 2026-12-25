@@ -5606,12 +5606,10 @@ class ClaudeCodeKernel
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
-  /// about otherwise is approved in [_permission]. Local plugins keep that
-  /// mapping for the same reason, while remote-workspace plugins receive the
-  /// real `bypassPermissions` mode so their remote MCP server tracks it.
+  /// about otherwise is approved in [_permission]. Plugins do not share
+  /// that CLI restriction and receive the real `bypassPermissions` mode.
   String get _cliApproval =>
-      !(_onPlugin && RemoteLocation.isRemote(_cwd)) &&
-          _approval == 'bypassPermissions'
+      !_onPlugin && _approval == 'bypassPermissions'
       ? 'acceptEdits'
       : _approval;
 

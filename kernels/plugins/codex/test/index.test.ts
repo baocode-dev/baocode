@@ -319,8 +319,11 @@ describe("@baocode/kernel-codex", () => {
     expect(pkg.baocode.id).toBe("codex");
     expect(pkg.baocode.icon).toEqual({ svg: "./icon.svg" });
     expect(existsSync(resolve(PKG_DIR, pkg.baocode.entry))).toBe(true);
-    expect(pkg.baocode.configSchema.sandboxMode.type).toBe("enum");
-    expect(pkg.baocode.configSchema.approvalPolicy.type).toBe("enum");
+    expect(pkg.baocode.configSchema.sandboxMode).toBeUndefined();
+    expect(pkg.baocode.configSchema.approvalPolicy).toBeUndefined();
+    expect(pkg.baocode.configSchema.binaryPath.type).toBe("string");
+    expect(pkg.baocode.configSchema.contextWindow.type).toBe("number");
+    expect(pkg.baocode.configSchema.extraArgs.type).toBe("string");
   });
 
   test("checkHealth reports missing binary and fake executable cleanly", async () => {
@@ -345,8 +348,6 @@ describe("@baocode/kernel-codex", () => {
     const host = makeHost({
       config: {
         binaryPath: fake,
-        sandboxMode: "workspace-write",
-        approvalPolicy: "untrusted",
         extraArgs: "--enable foo",
       },
     });
@@ -453,7 +454,7 @@ describe("@baocode/kernel-codex", () => {
       .map((line) => JSON.parse(line));
     expect(logged[0].argv).toEqual(["app-server", "--stdio", "--enable", "foo"]);
     const turnStart = logged.find((m) => m.method === "turn/start");
-    expect(turnStart.params.approvalPolicy).toBe("untrusted");
+    expect(turnStart.params.approvalPolicy).toBe("on-request");
     expect(turnStart.params.sandboxPolicy.type).toBe("workspaceWrite");
     expect(turnStart.params.effort).toBe("high");
     expect(turnStart.params.input).toEqual([
@@ -1133,8 +1134,6 @@ while (true) {
       host: makeHost({
         config: {
           binaryPath: fake,
-          sandboxMode: "danger-full-access",
-          approvalPolicy: "on-request",
         },
       }),
       emit,
@@ -1515,7 +1514,7 @@ while (true) {
       instanceId: "inst-codex-bypass",
       cwd: dir,
       settings: { mode: "agent", permission: "bypassPermissions" },
-      host: makeHost({ config: { binaryPath: fake, sandboxMode: "workspace-write" } }),
+      host: makeHost({ config: { binaryPath: fake } }),
       emit,
       async beforeEdit() {},
       async afterEdit() {},
@@ -1542,7 +1541,7 @@ while (true) {
     };
     const turnStarts = log.filter((m) => m.method === "turn/start");
     expect(turnStarts[0].params.approvalPolicy).toEqual(expectedGranular);
-    expect(turnStarts[0].params.sandboxPolicy.type).toBe("workspaceWrite");
+    expect(turnStarts[0].params.sandboxPolicy.type).toBe("dangerFullAccess");
     expect(turnStarts[1].params.approvalPolicy).toBe("never");
     expect(turnStarts[1].params.sandboxPolicy.type).toBe("readOnly");
 
