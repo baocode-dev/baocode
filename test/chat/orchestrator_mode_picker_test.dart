@@ -2549,4 +2549,246 @@ void main() {
       expect(find.byKey(const ValueKey('send')), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'switching orchestrator mode while in Design Studio (with isolated design session) auto-saves existing draft and switches canvas immediately',
+    (tester) async {
+      late KernelDescriptor designDescriptor;
+      designDescriptor = KernelDescriptor(
+        id: 'fake-design',
+        label: 'Design Fake',
+        icon: Icons.smart_toy,
+        description: 'Fake design kernel',
+        create: (_) => _FakeModeKernel(designDescriptor),
+      );
+
+      final host = _DesignSessionHostDelegate(designDescriptor);
+      final env = await _pumpOrchestratorChat(
+        tester,
+        locale: const Locale('zh'),
+        customHost: host,
+      );
+      expect(env.store.modes.length, 2);
+
+      // 1) Open "新建编排模式…" -> isolated designSession is created.
+      await _openModeMenu(tester);
+      await tester.tap(find.text('新建编排模式…'));
+      await tester.pumpAndSettle();
+
+      expect(env.session.isDesigningOrchestrator, isTrue);
+      expect(env.session.orchestratorDesignSession, isNotNull);
+      expect(
+        find.byKey(const ValueKey('orchestrator-design-overlay')),
+        findsOneWidget,
+      );
+      // Empty design canvas hides zoom controls (no nodes yet).
+      expect(
+        find.byKey(const ValueKey('canvas-zoom-controls')),
+        findsNothing,
+      );
+      // Bottom-left mode pill inside Design Studio reflects the MAIN session
+      // ("设计编排模式"), not the isolated designSession's kernel mode.
+      final designComposer = find.byKey(
+        const ValueKey('orchestrator-design-composer'),
+      );
+      final designModePicker = find
+          .descendant(
+            of: designComposer,
+            matching: find.byType(ComposerPicker),
+          )
+          .first;
+      expect(
+        find.descendant(of: designModePicker, matching: find.text('设计编排模式')),
+        findsOneWidget,
+      );
+
+      // Switching away from an EMPTY new design directly displays the target
+      // mode without saving an empty shell.
+      await tester.tap(designModePicker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('写测分离'));
+      await tester.pumpAndSettle();
+
+      expect(env.session.isDesigningOrchestrator, isFalse);
+      expect(env.session.orchestratorDesignSession, isNull);
+      expect(
+        env.session.activeOrchestratorMode?.id,
+        OrchestratorStore.codeAndTestId,
+      );
+      expect(env.store.modes.length, 2);
+      expect(
+        find.byKey(const ValueKey('orchestrator-design-overlay')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
+        findsOneWidget,
+      );
+      expect(host.disposedCount, 1);
+
+      // 2) Open "新建编排模式…" again, generate a draft, then switch directly
+      // to "自定义编排器" -> the unsaved draft is auto-saved first AND the UI
+      // immediately displays "自定义编排器".
+      await _openModeMenu(tester);
+      await tester.tap(find.text('新建编排模式…'));
+      await tester.pumpAndSettle();
+      env.session.orchestrator.applyDraft(
+        const OrchestratorMode(
+          id: 'auto-saved-new-mode',
+          name: '自动保存的新编排',
+          description: '',
+          roles: [
+            OrchestratorRole(
+              id: 'r1',
+              stage: OrchestratorRoleStage.build,
+              name: '实现',
+              duty: '写代码',
+              agentId: 'codex',
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      // Once the draft has nodes, Design Studio canvas also displays the zoom slider + reset button.
+      expect(
+        find.byKey(const ValueKey('canvas-zoom-controls')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('canvas-zoom-slider')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('canvas-zoom-reset-btn')),
+        findsOneWidget,
+      );
+
+      final designModePicker2 = find
+          .descendant(
+            of: find.byKey(const ValueKey('orchestrator-design-composer')),
+            matching: find.byType(ComposerPicker),
+          )
+          .first;
+      await tester.tap(designModePicker2);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('自定义编排器'));
+      await tester.pumpAndSettle();
+
+      expect(env.session.isDesigningOrchestrator, isFalse);
+      expect(
+        env.session.activeOrchestratorMode?.id,
+        OrchestratorStore.customDefaultId,
+      );
+      expect(env.store.byId('auto-saved-new-mode'), isNotNull);
+      expect(env.store.byId('auto-saved-new-mode')?.name, '自动保存的新编排');
+      expect(env.store.modes.length, 3);
+      expect(
+        find.byKey(const ValueKey('orchestrator-design-overlay')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('orchestrator-top-dock-expanded')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'canvas bottom-right zoom slider and center-reset button zoom smoothly and re-center graph',
+    (tester) async {
+      final env = await _pumpOrchestratorChat(tester, locale: const Locale('zh'));
+      env.session.selectOrchestratorMode(
+        env.store.byId(OrchestratorStore.customDefaultId)!,
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('canvas-zoom-controls')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('canvas-zoom-slider')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('canvas-zoom-reset-btn')),
+        findsOneWidget,
+      );
+
+      final viewer = tester.widget<InteractiveViewer>(
+        find.byType(InteractiveViewer),
+      );
+      final controller = viewer.transformationController!;
+      final initialScale = controller.value.getMaxScaleOnAxis();
+      final initialTx = controller.value.storage[12];
+      final initialTy = controller.value.storage[13];
+
+      // Zoom in via the + button & slider.
+      await tester.tap(find.byKey(const ValueKey('canvas-zoom-plus-btn')));
+      await tester.pump();
+      expect(
+        controller.value.getMaxScaleOnAxis(),
+        greaterThan(initialScale + 0.05),
+      );
+
+      // Click left end of slider -> zooms out immediately.
+      final sliderRect = tester.getRect(
+        find.byKey(const ValueKey('canvas-zoom-slider')),
+      );
+      await tester.tapAt(Offset(sliderRect.left + 6, sliderRect.center.dy));
+      await tester.pump();
+      expect(controller.value.getMaxScaleOnAxis(), lessThan(0.65));
+
+      // Drag slider toward the right end -> zooms in smoothly.
+      await tester.drag(
+        find.byKey(const ValueKey('canvas-zoom-slider')),
+        const Offset(50, 0),
+      );
+      await tester.pump();
+      expect(controller.value.getMaxScaleOnAxis(), greaterThan(1.3));
+
+      // Pan away manually, then tap center-reset -> restores fitted scale & center.
+      controller.value =
+          Matrix4.translationValues(initialTx + 240, initialTy - 180, 0) *
+          Matrix4.diagonal3Values(1.5, 1.5, 1);
+      await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        controller.value.getMaxScaleOnAxis(),
+        closeTo(initialScale, 0.01),
+      );
+      expect(controller.value.storage[12], closeTo(initialTx, 5.0));
+      expect(controller.value.storage[13], closeTo(initialTy, 5.0));
+    },
+  );
+}
+
+class _DesignSessionHostDelegate extends NoopOrchestratorHostDelegate
+    implements OrchestratorDesignSessionHost {
+  _DesignSessionHostDelegate(this.descriptor);
+
+  final KernelDescriptor descriptor;
+  int disposedCount = 0;
+
+  @override
+  Object? createDesignSession({String? cwd}) => ChatSession(
+    kernel: descriptor,
+    kernels: [descriptor],
+    kernelContext: KernelContext(cwd: cwd),
+    historyCount: 0,
+  );
+
+  @override
+  void disposeDesignSession(Object session) {
+    disposedCount++;
+    if (session is ChatSession) {
+      if (session.isStreaming) session.stop();
+      session.dispose();
+    }
+  }
 }

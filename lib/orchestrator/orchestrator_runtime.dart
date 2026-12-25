@@ -788,6 +788,10 @@ class OrchestratorRuntime extends ChangeNotifier {
           _phase == OrchestratorPhase.completed) {
         _phase = OrchestratorPhase.idle;
       }
+      _draft = null;
+      _activeDesignBlueprintId = null;
+      _pendingDesignName = '';
+      _designMessages.clear();
       OrchestratorRuntimeRegistry.promote(this);
     }
     _notify();
@@ -1446,14 +1450,18 @@ class OrchestratorRuntime extends ChangeNotifier {
     );
   }
 
-  /// Persists the current [draft] into [store] and selects it as [activeMode].
-  Future<OrchestratorMode?> saveDraft() async {
+  /// Persists the current [draft] into [store]. When [activate] is true
+  /// (default), selects the saved mode as [activeMode] and refreshes the
+  /// draft; when false, saves silently without mutating [activeMode], [phase],
+  /// or [draft] (safe to call right before switching to another mode).
+  Future<OrchestratorMode?> saveDraft({bool activate = true}) async {
     final current = _draft;
     if (current == null) return null;
     final toSave = current.mode.copyWith(
       description: current.mode.autoDescription,
     );
     final saved = await store.save(toSave);
+    if (!activate) return saved;
     _activeMode = saved;
     _draft = current.copyWith(
       mode: saved,

@@ -562,7 +562,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       ),
       onSelected: (option) {
         if (_orchestrator != null && _orchestrator!.isActive) {
+          if (isDesigningOrchestrator && _orchestrator!.draft != null) {
+            unawaited(_orchestrator!.saveDraft(activate: false));
+          }
+          _disposeOrchestratorDesignSession();
           _orchestrator!.clearMode();
+          unawaited(_persistOrchestratorSessionNow());
         }
         source.select(option.id);
       },
@@ -659,20 +664,40 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Selects a saved [OrchestratorMode] (keeping the underlying kernel in
   /// executable `Agent` mode and applying fixed leader agent/model when
   /// configured), or clears it when [mode] is null.
+  ///
+  /// When switching away from an active Design Studio session that already has
+  /// a draft, the draft is saved automatically before switching to [mode].
   void selectOrchestratorMode(OrchestratorMode? mode) {
+    var target = mode;
+    if (isDesigningOrchestrator && _orchestrator?.draft != null) {
+      final draftMode = _orchestrator!.draft!.mode;
+      unawaited(_orchestrator!.saveDraft(activate: false));
+      if (target != null && target.id == draftMode.id) {
+        target = _orchestratorStore.byId(draftMode.id) ?? draftMode;
+      }
+    }
     _disposeOrchestratorDesignSession();
-    if (mode == null) {
+    if (target == null) {
       _orchestrator?.clearMode();
+      unawaited(_persistOrchestratorSessionNow());
       return;
     }
-    _applyFixedLeader(mode);
+    _applyFixedLeader(target);
     _ensureAgentKernelMode();
-    orchestrator.selectMode(mode);
+    orchestrator.selectMode(target);
+    unawaited(_persistOrchestratorSessionNow());
   }
 
   /// Opens the isolated Design Studio overlay to create a new orchestrator
   /// mode or edit [existingModeId] without polluting this business chat.
   void startOrchestratorDesign({String? existingModeId, String? initialPrompt}) {
+    if (isDesigningOrchestrator && _orchestrator?.draft != null) {
+      final currentDraftId = _orchestrator!.draft!.mode.id;
+      if (existingModeId == null || existingModeId != currentDraftId) {
+        unawaited(_orchestrator!.saveDraft(activate: false));
+      }
+    }
+    _disposeOrchestratorDesignSession();
     _ensureAgentKernelMode();
     orchestrator.startDesign(
       existingModeId: existingModeId,

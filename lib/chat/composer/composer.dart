@@ -98,6 +98,7 @@ class ChatComposer extends StatefulWidget {
   const ChatComposer({
     super.key,
     required this.session,
+    this.modeSession,
     this.contextPanelOpen = false,
     this.onToggleContextPanel,
     this.initialText,
@@ -114,6 +115,11 @@ class ChatComposer extends StatefulWidget {
   });
 
   final ChatSession session;
+
+  /// Optional session that owns the mode / orchestrator picker when [session]
+  /// is an isolated auxiliary session (such as the Design Studio conversation).
+  /// Defaults to [session].
+  final ChatSession? modeSession;
   final bool contextPanelOpen;
   final VoidCallback? onToggleContextPanel;
 
@@ -426,6 +432,8 @@ class ChatComposerState extends State<ChatComposer>
     return highest + 1;
   }
 
+  ChatSession get _modeSession => widget.modeSession ?? widget.session;
+
   @override
   void initState() {
     super.initState();
@@ -435,6 +443,10 @@ class ChatComposerState extends State<ChatComposer>
     _controller.addListener(_handleEditorChanged);
     _focusNode.addListener(_handleFocusChanged);
     widget.draft?.addListener(_handleDraftChanged);
+    if (widget.modeSession case final modeSession?
+        when !identical(modeSession, widget.session)) {
+      modeSession.addListener(_handleSettingsChanged);
+    }
     ComposerPolishSetting.changes?.addListener(_handleSettingsChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -456,6 +468,20 @@ class ChatComposerState extends State<ChatComposer>
       oldWidget.draft?.removeListener(_handleDraftChanged);
       widget.draft?.addListener(_handleDraftChanged);
     }
+    final oldModeSession =
+        oldWidget.modeSession != null &&
+            !identical(oldWidget.modeSession, oldWidget.session)
+        ? oldWidget.modeSession
+        : null;
+    final newModeSession =
+        widget.modeSession != null &&
+            !identical(widget.modeSession, widget.session)
+        ? widget.modeSession
+        : null;
+    if (!identical(oldModeSession, newModeSession)) {
+      oldModeSession?.removeListener(_handleSettingsChanged);
+      newModeSession?.addListener(_handleSettingsChanged);
+    }
   }
 
   /// Settings → General's Polish button, turned on or off.
@@ -467,6 +493,10 @@ class ChatComposerState extends State<ChatComposer>
   void dispose() {
     _stopPolish();
     widget.draft?.removeListener(_handleDraftChanged);
+    if (widget.modeSession case final modeSession?
+        when !identical(modeSession, widget.session)) {
+      modeSession.removeListener(_handleSettingsChanged);
+    }
     ComposerPolishSetting.changes?.removeListener(_handleSettingsChanged);
     FloatingRegistry.closePopover(_menuOwner);
     _clickWindow?.cancel();
@@ -1906,8 +1936,10 @@ class ChatComposerState extends State<ChatComposer>
       ),
     );
     final model = session.models;
+    final modeSession = _modeSession;
     return [
       session,
+      modeSession,
       _localPluginProject(session),
       widget.onSubmit == null,
       widget.tapRegionGroupId,
@@ -1929,17 +1961,17 @@ class ChatComposerState extends State<ChatComposer>
       session.context?.fraction,
       for (final choice in [
         session.kernelChoice,
-        session.modes,
+        modeSession.modes,
         session.permissions,
         model,
       ]) ...[choice?.options, choice?.selected],
       session.fallbackModel,
-      session.activeOrchestratorMode,
-      session.isDesigningOrchestrator,
+      modeSession.activeOrchestratorMode,
+      modeSession.isDesigningOrchestrator,
       session.isOrchestratorSwarmActive,
       session.runningOrchestratorMemberCount,
-      session.orchestratorOrNull?.draft != null,
-      Object.hashAll(session.orchestratorModes),
+      modeSession.orchestratorOrNull?.draft != null,
+      Object.hashAll(modeSession.orchestratorModes),
       // What the model's label says of its settings (see
       // SessionModelPicker): their lists are made anew each time.
       if (model != null)
@@ -2315,9 +2347,10 @@ class ChatComposerState extends State<ChatComposer>
 
   Widget _buildToolbar() {
     final session = widget.session;
+    final modeSession = _modeSession;
     // Only the dock's composer picks the kernel, and only until it starts.
     final kernel = widget.onSubmit == null ? session.kernelChoice : null;
-    final mode = session.modes;
+    final mode = modeSession.modes;
     final permission = session.permissions;
     final model = session.models;
     final context = session.context;
@@ -2367,7 +2400,7 @@ class ChatComposerState extends State<ChatComposer>
                           const SizedBox(width: 2),
                         ],
                         if (mode != null) ...[
-                          _buildModePicker(session, mode, l10n),
+                          _buildModePicker(modeSession, mode, l10n),
                           const SizedBox(width: 2),
                         ],
                         if (permission != null) ...[

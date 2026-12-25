@@ -303,6 +303,7 @@ class _OrchestratorDesignOverlayState extends State<OrchestratorDesignOverlay> {
                     child: ChatComposer(
                       key: const ValueKey('orchestrator-design-composer'),
                       session: designSession ?? widget.session,
+                      modeSession: widget.session,
                       draft: designSession?.draft ?? _localDraft,
                       openEditor: widget.openEditor,
                       placeholderOverride: '描述你想要的团队分工、模型分配或协作规则…',
