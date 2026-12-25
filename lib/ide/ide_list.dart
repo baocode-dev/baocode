@@ -270,6 +270,7 @@ class IdeListRow extends StatefulWidget {
     this.focused = false,
     this.keepSelectionActive = false,
     this.paintSelection = true,
+    this.highlighted = false,
     this.enableHoverRim = true,
     this.height = IdeListColors.rowHeight,
     this.tooltip,
@@ -295,6 +296,10 @@ class IdeListRow extends StatefulWidget {
   /// Whether this row paints its own selection fill and outline; false while
   /// a list's sliding selection highlight stands in for them.
   final bool paintSelection;
+
+  /// Whether this row keeps its hover highlight even without the pointer over
+  /// it (for example while its context menu is open).
+  final bool highlighted;
 
   /// Whether this row tracks cursor specular refraction under optical themes.
   final bool enableHoverRim;
@@ -367,12 +372,13 @@ class _IdeListRowState extends State<IdeListRow> {
       return contrast ??
           (focusedItem ? colors.get('list.inactiveFocusOutline') : null);
     }
-    return _hover ? contrast : null;
+    return (_hover || widget.highlighted) ? contrast : null;
   }
 
   @override
   Widget build(BuildContext context) {
     final selected = widget.selected;
+    final active = _hover || widget.highlighted;
     final outline = _outline;
     final style = ThemeSurfaceStyle.current;
     // Rounder where the parts are islands (see [IslandStyle]).
@@ -398,9 +404,9 @@ class _IdeListRowState extends State<IdeListRow> {
         borderRadius: radius,
         selected: paintSel,
         enabled: widget.enableHoverRim && !themeColors.highContrast,
-        showStaticRim: !paintSel && _hover,
-        staticRimTopColor: !paintSel && _hover ? style.hoverRimTop : null,
-        staticRimBottomColor: !paintSel && _hover ? style.hoverRimBottom : null,
+        showStaticRim: !paintSel && active,
+        staticRimTopColor: !paintSel && active ? style.hoverRimTop : null,
+        staticRimBottomColor: !paintSel && active ? style.hoverRimBottom : null,
         showLeftSelectionArc: paintSel,
         showLeftSelectionGlow: paintSel,
         showInnerTopHighlight: false,
@@ -409,7 +415,7 @@ class _IdeListRowState extends State<IdeListRow> {
             ? LinearGradient(
                 colors: [style.selectedFillStart, style.selectedFillEnd],
               )
-            : _hover
+            : active
             ? LinearGradient(colors: [style.hoverFillStart, style.hoverFillEnd])
             : null,
         outsetShadows: null,
@@ -441,7 +447,7 @@ class _IdeListRowState extends State<IdeListRow> {
                           ? IdeListColors.activeSelection
                           : IdeListColors.inactiveSelection)
                     : null)
-              : _hover
+              : active
               ? IdeListColors.hover
               : null,
         ),

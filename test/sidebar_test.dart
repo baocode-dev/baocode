@@ -2590,6 +2590,132 @@ void main() {
     expect(keptThread(workspace, 'a3').archived, isFalse);
   });
 
+  testWidgets('closing the context menu keeps the active chat selected and '
+      'preserves multi-selection', (tester) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a1', '/tmp/a', 1),
+        kept('a2', '/tmp/a', 2),
+        kept('a3', '/tmp/a', 3),
+      ]),
+    );
+    IdeListRow rowOf(String title) => tester.widget<IdeListRow>(
+      find.ancestor(
+        of: inSidebar(find.text(title)),
+        matching: find.byType(IdeListRow),
+      ),
+    );
+
+    // Single selection: right-clicking another row highlights it temporarily
+    // without replacing the active chat selection.
+    await clickChat(tester, 'Chat a1');
+    await tester.pumpAndSettle();
+    expect(rowOf('Chat a1').selected, isTrue);
+    expect(rowOf('Chat a2').selected, isFalse);
+
+    await tester.tap(
+      inSidebar(find.text('Chat a2')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Rename'), findsOneWidget);
+    expect(workspace.selected, same(keptThread(workspace, 'a1')));
+    expect(rowOf('Chat a1').selected, isTrue);
+    expect(rowOf('Chat a2').selected, isFalse);
+    expect(rowOf('Chat a2').highlighted, isTrue);
+
+    // Clicking outside closes the menu and clears the temporary highlight.
+    await tester.tapAt(const Offset(500, 300));
+    await tester.pumpAndSettle();
+    expect(find.text('Rename'), findsNothing);
+    expect(workspace.selected, same(keptThread(workspace, 'a1')));
+    expect(rowOf('Chat a1').selected, isTrue);
+    expect(rowOf('Chat a2').selected, isFalse);
+    expect(rowOf('Chat a2').highlighted, isFalse);
+
+    // Escape closes the menu without clearing the active chat selection.
+    await tester.tap(
+      inSidebar(find.text('Chat a2')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Rename'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Rename'), findsNothing);
+    expect(workspace.selected, same(keptThread(workspace, 'a1')));
+    expect(rowOf('Chat a1').selected, isTrue);
+    expect(rowOf('Chat a2').selected, isFalse);
+    expect(rowOf('Chat a2').highlighted, isFalse);
+
+    // Multi-selection: right-clicking outside targets only that row and keeps
+    // the existing multi-selection intact; right-clicking inside targets the
+    // whole batch.
+    await clickChat(tester, 'Chat a2');
+    await clickChat(tester, 'Chat a3', holding: multiSelectKey);
+    await tester.pumpAndSettle();
+    expect(rowOf('Chat a2').selected, isTrue);
+    expect(rowOf('Chat a3').selected, isTrue);
+
+    await tester.tap(
+      inSidebar(find.text('Chat a1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Rename'), findsOneWidget);
+    expect(find.text('Pin 2 Agents'), findsNothing);
+    expect(rowOf('Chat a1').selected, isFalse);
+    expect(rowOf('Chat a1').highlighted, isTrue);
+    expect(rowOf('Chat a2').selected, isTrue);
+    expect(rowOf('Chat a3').selected, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Rename'), findsNothing);
+    expect(rowOf('Chat a1').highlighted, isFalse);
+    expect(rowOf('Chat a2').selected, isTrue);
+    expect(rowOf('Chat a3').selected, isTrue);
+
+    await tester.tap(
+      inSidebar(find.text('Chat a3')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Pin 2 Agents'), findsOneWidget);
+    expect(find.text('Rename'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Pin 2 Agents'), findsNothing);
+    expect(rowOf('Chat a2').selected, isTrue);
+    expect(rowOf('Chat a3').selected, isTrue);
+
+    // When list selection is empty and unfocused (fallback highlight on the
+    // active chat), right-clicking another row keeps that fallback highlight.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    final activeTitle = workspace.selected.title;
+    final otherTitle = activeTitle == 'Chat a1' ? 'Chat a2' : 'Chat a1';
+    expect(rowOf(activeTitle).focused, isFalse);
+    expect(rowOf(activeTitle).selected, isTrue);
+    await tester.tap(
+      inSidebar(find.text(otherTitle)),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Rename'), findsOneWidget);
+    expect(rowOf(activeTitle).selected, isTrue);
+    expect(rowOf(otherTitle).selected, isFalse);
+    expect(rowOf(otherTitle).highlighted, isTrue);
+    await tester.tapAt(const Offset(500, 300));
+    await tester.pumpAndSettle();
+    expect(rowOf(activeTitle).selected, isTrue);
+    expect(rowOf(otherTitle).selected, isFalse);
+    expect(rowOf(otherTitle).highlighted, isFalse);
+  });
+
   testWidgets(
     'a mixed-project batch can pin but cannot move into one project',
     (tester) async {
@@ -2972,10 +3098,7 @@ void main() {
           matching: find.byType(IdeListRow),
         );
         return find.descendant(
-          of: find.descendant(
-            of: row,
-            matching: find.byType(HoverScrollText),
-          ),
+          of: find.descendant(of: row, matching: find.byType(HoverScrollText)),
           matching: find.byType(SingleChildScrollView),
         );
       }

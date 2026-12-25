@@ -12,6 +12,7 @@ import '../base/smooth_scroll.dart';
 import '../chat/chat_keys.dart';
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
 import '../chat/floating/floating_placement.dart';
+import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/hover_scroll_text.dart';
 import '../chat/widgets/inline_rename_field.dart';
@@ -691,12 +692,6 @@ class _SidebarState extends State<Sidebar>
             if (_listSelection.values.contains(t)) t,
         ];
 
-  void _rowContext(AgentThread thread) {
-    _listFocus.requestFocus();
-    if (_listSelection.values.contains(thread)) return;
-    setState(() => _listSelection.select(thread));
-  }
-
   @override
   bool get listHasFocus => _listFocus.hasFocus;
 
@@ -754,6 +749,7 @@ class _SidebarState extends State<Sidebar>
     if (event is KeyUpEvent || _renaming != null) {
       return KeyEventResult.ignored;
     }
+    if (FloatingRegistry.handleKey(event) case final result?) return result;
     // Searching, its keys come first; else a key bound is the binding's.
     if (_speedQuery.isNotEmpty && _speedKey(event)) {
       return KeyEventResult.handled;
@@ -1608,7 +1604,11 @@ class _SidebarState extends State<Sidebar>
           ),
         );
         return compact
-            ? IdeHover(message: label, excludeFromSemantics: true, child: trigger)
+            ? IdeHover(
+                message: label,
+                excludeFromSemantics: true,
+                child: trigger,
+              )
             : trigger;
       },
     );
@@ -2758,7 +2758,6 @@ class _SidebarState extends State<Sidebar>
         focusedItem: identical(_listSelection.focused, thread),
         focused: _listFocus.hasFocus,
         menuTargets: () => _targetsFor(thread),
-        onContextMenu: () => _rowContext(thread),
         onPinAll: (threads, pinned) => _workspace.setPinnedAll(threads, pinned),
         onArchiveAll: (threads, archived) =>
             _workspace.setArchivedAll(threads, archived),
@@ -4518,7 +4517,6 @@ class _ThreadRow extends StatelessWidget {
     this.onDetach,
     this.asides,
     required this.menuTargets,
-    required this.onContextMenu,
     required this.onPinAll,
     required this.onArchiveAll,
     required this.onDeleteAll,
@@ -4589,7 +4587,6 @@ class _ThreadRow extends StatelessWidget {
   /// tag at its end says how many and unfolds them too.
   final ({int count, bool folded, VoidCallback onToggle})? asides;
   final List<AgentThread> Function() menuTargets;
-  final VoidCallback onContextMenu;
   final void Function(List<AgentThread>, bool) onPinAll;
   final void Function(List<AgentThread>, bool) onArchiveAll;
   final ValueChanged<List<AgentThread>> onDeleteAll;
@@ -4702,17 +4699,15 @@ class _ThreadRow extends StatelessWidget {
           focusedItem: focusedItem,
           focused: focused,
           keepSelectionActive: true,
+          highlighted: menu.isOpen,
           onTap: renaming ? null : onTap,
           onDoubleTap: renaming ? null : onRename,
-          onContextMenu: (position) {
-            onContextMenu();
-            menu.open(position);
-          },
+          onContextMenu: menu.open,
           builder: (context, hovered) {
             final active = hovered || menu.isOpen;
             final foreground = selected
                 ? IdeListColors.activeSelectionForeground
-                : hovered
+                : active
                 ? IdeListColors.hoverForeground
                 : IdeListColors.foreground;
             final showLeading = !isAside || status != ThreadStatus.idle;
@@ -4745,10 +4740,9 @@ class _ThreadRow extends StatelessWidget {
                                       final asides? when active => _AsidesArrow(
                                         folded: asides.folded,
                                         tooltip: asides.folded
-                                            ? context.l10n
-                                                  .sidebarUnfoldAsides(
-                                                    asides.count,
-                                                  )
+                                            ? context.l10n.sidebarUnfoldAsides(
+                                                asides.count,
+                                              )
                                             : context.l10n.sidebarFoldAsides,
                                         onTap: asides.onToggle,
                                       ),
@@ -5099,10 +5093,7 @@ class _ThreadRow extends StatelessWidget {
 /// child).
 @visibleForTesting
 class SidebarAsideTreeLinePainter extends CustomPainter {
-  const SidebarAsideTreeLinePainter({
-    required this.line,
-    required this.color,
-  });
+  const SidebarAsideTreeLinePainter({required this.line, required this.color});
 
   final SidebarAsideLine line;
   final Color color;
