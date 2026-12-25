@@ -22,8 +22,7 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
-import '../orchestrator/orchestrator_board.dart'
-    show OrchestratorBoardStore;
+import '../orchestrator/orchestrator_board.dart' show OrchestratorBoardStore;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntimeRegistry;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
@@ -4679,8 +4678,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }) {
     final base = _kernelWorkspace(cwd);
     final trimmedParent = parentSessionId?.trim();
-    final effectiveParent =
-        (trimmedParent != null && trimmedParent.isNotEmpty)
+    final effectiveParent = (trimmedParent != null && trimmedParent.isNotEmpty)
         ? trimmedParent
         : base?.parentSessionId;
     if (!approvesAll &&
