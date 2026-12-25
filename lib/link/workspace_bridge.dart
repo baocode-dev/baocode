@@ -594,6 +594,7 @@ class WorkspaceBridge {
       now: params['now'] == true,
       from: _from(thread),
       notes: notes,
+      fromUser: true,
     );
     return {'session': idOf(thread), 'turn': ?turnId};
   }

@@ -227,6 +227,18 @@ final Expando<_LeftAt> _leftAt = Expando('chat history left at');
 /// first frame, not a few frames on, once it is laid out.
 final Expando<bool> _longFeeds = Expando('chat history long');
 
+typedef _SavedEditDraft = ({
+  ComposerDraft draft,
+  String? initialContent,
+  List<ImageAttachment>? initialImages,
+});
+
+/// Unsent edit drafts kept per conversation and item index so switching to
+/// another message does not discard uncommitted edits (#1353).
+final Expando<Map<int, _SavedEditDraft>> _editDrafts = Expando(
+  'chat history edit drafts',
+);
+
 class _ChatHistoryViewState extends State<ChatHistoryView>
     with TickerProviderStateMixin, ChatKeyTarget {
   final _BottomAnchoredScrollController _scrollController =
@@ -1028,6 +1040,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   int? _editingIndex;
   String _editingText = '';
   List<ImageAttachment> _editingImages = const [];
+  ({String content, List<ImageAttachment> images})? _editingBaseline;
   final GlobalKey _editorPlaceholderKey = GlobalKey();
 
   /// The status row's, kept as the items before it grow in number: it
@@ -1076,6 +1089,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   void _seeItems() {
     _itemCountSeen = _feed.itemCount;
+    _userSendSeqSeen = _session?.userSendSeq ?? 0;
     _seenItems = _contentCount;
     _statusShown = _statusShowing;
     _appearing.clear();
@@ -1144,6 +1158,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// The feed's items, as last seen: a change that keeps their number
   /// (and the status row as it was) only streams words.
   int _itemCountSeen = 0;
+
+  /// Monotonic count of direct user sends already seen on [_session]
+  /// (excludes `<agent-message>` wakeups, edits, and queued promotion).
+  int _userSendSeqSeen = 0;
 
   bool get _watched =>
       _atBottom &&
@@ -1450,6 +1468,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _editingIndex = editing.index;
     _editingText = item.text;
     _editingImages = item.images;
+    _editingBaseline = null;
+    if (_editDrafts[_feed]?[editing.index] case final saved?
+        when saved.initialContent != null && saved.initialImages != null) {
+      _editingBaseline = (
+        content: saved.initialContent!,
+        images: saved.initialImages!,
+      );
+    }
   }
 
   @override
@@ -1462,6 +1488,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       if (oldWidget.feed case final ChatSession s when s.isDisposed) {
         // Already disposed before unmount/swap.
       } else {
+        _saveCurrentEditDraft(feed: oldWidget.feed, resetCleanDraft: true);
         oldWidget.feed.removeListener(_handleSessionChanged);
       }
       widget.feed.addListener(_handleSessionChanged);
@@ -1472,6 +1499,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _stickyKeys.clear();
       _stickyIndices = const {};
       _editingIndex = null;
+      _editingBaseline = null;
       _closingIndex = null;
       _clearEditorScrollTracking();
       _foldOpen.clear();
@@ -1490,6 +1518,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _syncOrchestratorBinding();
       _refold();
       _syncUsageSession();
+      _prependedSeen = _session?.prependedCount ?? 0;
       _seeItems();
       _resumeEditing();
       _goBack();
@@ -1557,6 +1586,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   };
 
   @override
+  void deactivate() {
+    if (_editingIndex case final index?) _captureEditBaseline(index);
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
     FrameWatch.notes.remove(this);
     _noteLeft(_feed);
@@ -1565,6 +1600,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (_feed case final ChatSession s when s.isDisposed) {
       // Already disposed before unmount.
     } else {
+      _saveCurrentEditDraft(feed: _feed, resetCleanDraft: true);
       _feed.removeListener(_handleSessionChanged);
     }
     _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
@@ -1795,6 +1831,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (_closingIndex case final index?) _closingIndex = index + count;
     if (_feed.editing case (:final index, :final draft)) {
       _feed.editing = (index: index + count, draft: draft);
+    }
+    if (_editDrafts[_feed] case final drafts?) {
+      _editDrafts[_feed] = {
+        for (final MapEntry(:key, :value) in drafts.entries) key + count: value,
+      };
     }
     _selection.shiftItems(count);
   }
@@ -3512,13 +3553,30 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (ended && !_atBottom) {
       if (_lastTurnWork() case final fold?) _unfoldedTurns.add(fold.start);
     }
+    final wordsOnly =
+        _feed.isStreaming &&
+        !startedStreaming &&
+        moved == 0 &&
+        count == _itemCountSeen &&
+        _statusShowing == _statusShown;
+    final userSendSeq = _session?.userSendSeq ?? 0;
+    final sentHumanMessage = userSendSeq > _userSendSeqSeen;
+    _userSendSeqSeen = userSendSeq;
     final editing = _editingIndex;
     if (startedStreaming) _closingIndex = null;
-    if (startedStreaming ||
+    if (sentHumanMessage) _editDrafts[_feed] = null;
+    if (_editDrafts[_feed] case final drafts?) {
+      drafts.removeWhere(
+        (i, _) => i >= _feed.itemCount || _feed.itemAt(i) is! UserMessageItem,
+      );
+      if (drafts.isEmpty) _editDrafts[_feed] = null;
+    }
+    if (sentHumanMessage ||
         (editing != null &&
             (editing >= _feed.itemCount ||
                 _feed.itemAt(editing) is! UserMessageItem))) {
       _editingIndex = null;
+      _editingBaseline = null;
       _clearEditorScrollTracking();
       _feed.editing = null;
     }
@@ -3528,12 +3586,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _toReplyStart = true;
     }
     if (ended) _toReplyStart = false;
-    final wordsOnly =
-        _feed.isStreaming &&
-        !startedStreaming &&
-        moved == 0 &&
-        count == _itemCountSeen &&
-        _statusShowing == _statusShown;
     if (!wordsOnly) {
       _syncUsageSession();
       if (_usageCalls.isNotEmpty) _turnCosts = _computeTurnCosts();
@@ -3549,13 +3601,121 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _wantEarlier();
   }
 
+  bool _sameImages(List<ImageAttachment> a, List<ImageAttachment> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.number != y.number) return false;
+      if (identical(x, y)) continue;
+      if (x.mediaType != y.mediaType || !listEquals(x.bytes, y.bytes)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _captureEditBaseline(int index, {ChatFeed? feed}) {
+    final target = feed ?? _feed;
+    if (_editingIndex != index) return;
+    if (_editDrafts[target]?[index] case final saved?
+        when saved.initialContent != null && saved.initialImages != null) {
+      _editingBaseline = (
+        content: saved.initialContent!,
+        images: saved.initialImages!,
+      );
+      return;
+    }
+    final composer = _editComposerKey.currentState;
+    if (composer?.initialContent case final content?
+        when composer?.initialImages != null) {
+      _editingBaseline = (content: content, images: composer!.initialImages!);
+    }
+  }
+
+  ({String? content, List<ImageAttachment>? images}) _editBaseline(
+    int index, {
+    ChatFeed? feed,
+  }) {
+    final target = feed ?? _feed;
+    final saved = _editDrafts[target]?[index];
+    if (saved?.initialContent != null && saved?.initialImages != null) {
+      return (content: saved!.initialContent, images: saved.initialImages);
+    }
+    final composer = _editComposerKey.currentState;
+    if (composer?.initialContent != null && composer?.initialImages != null) {
+      return (
+        content: composer!.initialContent,
+        images: composer.initialImages,
+      );
+    }
+    if (target == _feed && _editingIndex == index && _editingBaseline != null) {
+      return (
+        content: _editingBaseline!.content,
+        images: _editingBaseline!.images,
+      );
+    }
+    return (content: null, images: null);
+  }
+
+  bool _isEditingDirty(int index, {ChatFeed? feed}) {
+    final target = feed ?? _feed;
+    if (!target.canEditMessages) return false;
+    final editing = target.editing;
+    if (editing == null || editing.index != index) return false;
+    final draft = editing.draft;
+    if (!draft.saved) return false;
+    final baseline = _editBaseline(index, feed: target);
+    if (baseline.content == null || baseline.images == null) return true;
+    return draft.content != baseline.content ||
+        !_sameImages(draft.images, baseline.images!);
+  }
+
+  void _saveCurrentEditDraft({ChatFeed? feed, bool resetCleanDraft = false}) {
+    final target = feed ?? _feed;
+    final index = _editingIndex;
+    final editing = target.editing;
+    if (index == null ||
+        editing == null ||
+        editing.index != index ||
+        !target.canEditMessages) {
+      return;
+    }
+    if (_isEditingDirty(index, feed: target)) {
+      final baseline = _editBaseline(index, feed: target);
+      if (baseline.content != null && baseline.images != null) {
+        (_editDrafts[target] ??= {})[index] = (
+          draft: editing.draft,
+          initialContent: baseline.content,
+          initialImages: baseline.images,
+        );
+      }
+    } else {
+      _clearEditDraft(index, feed: target);
+      if (resetCleanDraft && editing.draft.saved) {
+        target.editing = (index: index, draft: ComposerDraft());
+      }
+    }
+  }
+
+  void _clearEditDraft(int index, {ChatFeed? feed}) {
+    final target = feed ?? _feed;
+    final drafts = _editDrafts[target];
+    if (drafts == null) return;
+    drafts.remove(index);
+    if (drafts.isEmpty) _editDrafts[target] = null;
+  }
+
   void _startEditing(int index) {
     final item = _feed.itemAt(index);
     if (item is! UserMessageItem) return;
+    if (_editingIndex == index) return;
+    _saveCurrentEditDraft();
     // Until the editor reports its height, hold the message's.
     final laidOut = _laidOutItems().where((box) => _indexOf(box) == index);
     if (_feed.canEditMessages) {
-      _feed.editing = (index: index, draft: ComposerDraft());
+      final saved = _editDrafts[_feed]?[index];
+      _feed.editing = (index: index, draft: saved?.draft ?? ComposerDraft());
     }
     _editorClose.stop();
     // Not following the end as the editor grows: that would push its top out
@@ -3588,6 +3748,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _editingIndex = index;
       _editingText = item.text;
       _editingImages = item.images;
+      _editingBaseline = null;
       _editComposerKey = GlobalKey();
       _editorHeight = _editorFromHeight = laidOut.isEmpty
           ? 0
@@ -3611,14 +3772,19 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   /// A press elsewhere in this conversation's column (its title bar, its
-  /// history, the composer below) closes the editor. One beside it (the
-  /// sidebar, to go to another conversation) leaves it open, to find again.
+  /// history, the composer below) closes an unmodified editor. Unsent edits
+  /// (changed text or images) stay open until explicitly canceled (Esc) or
+  /// replaced by sending a new message (#1353). One beside the column (the
+  /// sidebar, to go to another conversation) leaves it open as well.
   void _handleTapOutsideEditor(PointerDownEvent event) {
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final column = box.localToGlobal(Offset.zero) & box.size;
     final x = event.position.dx;
-    if (x >= column.left && x <= column.right) _cancelEditing();
+    if (x < column.left || x > column.right) return;
+    final index = _editingIndex;
+    if (index != null && _isEditingDirty(index)) return;
+    _cancelEditing();
   }
 
   /// Whether the list followed its end when the editor opened.
@@ -3667,6 +3833,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   void _cancelEditing() {
+    if (_editingIndex case final index?) _clearEditDraft(index);
+    _editingBaseline = null;
     _feed.editing = null;
     _revealEditor = false;
     // A click on text below the editor closes it on pointer down, right after
@@ -4328,11 +4496,18 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     // Turned down: still being edited.
     if (revertFiles == null || !mounted || _editingIndex != index) return;
+    final drafts = _editDrafts[_feed];
+    if (drafts != null) {
+      drafts.removeWhere((i, _) => i >= index);
+      if (drafts.isEmpty) _editDrafts[_feed] = null;
+    }
     _feed.editing = null;
+    _editingBaseline = null;
     _clearEditorScrollTracking();
     if (!_scrolledPast(index)) _animateItem(index);
     setState(() {
       _editingIndex = null;
+      _editingBaseline = null;
       _closingIndex = null;
       // Everything after the message is replaced; so are its steps.
       _expanded.removeWhere((i, _) => i > index);
