@@ -147,4 +147,13 @@ void main() {
     expect(LinkPath.fromJson(path.toJson()), path);
     expect(LinkPath.fromJson(null), LinkPath.none);
   });
+
+  test('LinkPath.toString includes addr', () {
+    const path = LinkPath(
+      LinkPathKind.direct,
+      rtt: Duration(milliseconds: 12),
+      addr: '203.0.113.7:47100',
+    );
+    expect(path.toString(), contains('203.0.113.7:47100'));
+  });
 }

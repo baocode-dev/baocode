@@ -255,6 +255,70 @@ void main() {
     },
   );
 
+  /// [client] reached [server] through a proxy that can go silent, as a
+  /// frozen phone: how many packets the server sends in the 2 s after its
+  /// connection has ended by [end].
+  Future<int> packetsAfter(
+    Future<void> Function(IrohConnection connection, void Function() freeze)
+    end,
+  ) async {
+    final desk = await IrohEndpoint.bind(
+      secret: secret(),
+      alpn: alpn,
+      accept: true,
+      keepAlive: const Duration(milliseconds: 300),
+      idleTimeout: const Duration(seconds: 1),
+    );
+    addTearDown(desk.close);
+    final port = int.parse(
+      loopback(await desk.info())
+          .firstWhere((addr) => addr.startsWith('127.'))
+          .split(':')
+          .last,
+    );
+    final host = InternetAddress.loopbackIPv4;
+    final front = await RawDatagramSocket.bind(host, 0);
+    final back = await RawDatagramSocket.bind(host, 0);
+    addTearDown(front.close);
+    addTearDown(back.close);
+    var frozen = false;
+    var packets = 0;
+    int? phone;
+    front.listen((_) {
+      for (Datagram? packet; (packet = front.receive()) != null;) {
+        phone = packet!.port;
+        if (!frozen) back.send(packet.data, host, port);
+      }
+    });
+    back.listen((_) {
+      for (Datagram? packet; (packet = back.receive()) != null;) {
+        packets++;
+        if (!frozen) front.send(packet!.data, host, phone!);
+      }
+    });
+    final accepted = desk.incoming.first;
+    final connection = await client.connect(
+      IrohAddr(desk.id, addrs: ['127.0.0.1:${front.port}']),
+    );
+    final theirs = await accepted;
+    await end(connection, () => frozen = true);
+    await theirs.closed;
+    // What closing itself sends.
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    frozen = true;
+    packets = 0;
+    await Future<void>.delayed(const Duration(seconds: 2));
+    return packets;
+  }
+
+  test('one gone silent has the way to it kept open', () async {
+    expect(await packetsAfter((_, freeze) async => freeze()), greaterThan(0));
+  });
+
+  test('one that closed does not', () async {
+    expect(await packetsAfter((connection, _) async => connection.close()), 0);
+  });
+
   test('a wrong key is not reached', () async {
     final other = await IrohEndpoint.bind(secret: secret(), alpn: alpn);
     final wrong = IrohAddr(other.id, addrs: serverAddr.addrs);
