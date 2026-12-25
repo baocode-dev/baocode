@@ -10,8 +10,12 @@ Use a BaoCode build with kernel plugin API 2. Select Codex, check its status pan
 and sign in there or run `codex login` on the machine that runs the plugin.
 The installation action uses npm in the plugin's data directory. A CLI installed
 with `npm install -g @openai/codex` also works. Update an external CLI with its
-original installer. For SSH sessions, install the CLI on the remote machine and
-use the device sign-in flow when supported.
+original installer. Remote hosts can use device sign-in. If remote npm fails,
+BaoCode can fetch the platform package from the official npm registry on the
+desktop and transfer it to the host. The plugin checks the package URL, SHA-512
+digest and executable version, and streams extraction on disk before replacing
+the previous installation. An explicitly configured `CODEX_HOME` must be an
+existing directory on that host.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
@@ -30,19 +34,25 @@ Sandbox and approval policies are controlled directly by BaoCode's chat mode and
   reasoning summaries, terminal output, file changes and tool results.
 - Queue, reorder or cancel follow-ups. Send a queued message to the active turn
   using native steering when possible. Interrupt, release or resume the thread.
-- List sessions by project, rename, fork, roll back or archive them.
-  Forking at an earlier message requires a known Codex turn ID. Rollback changes
-  the conversation history. It does not undo file writes.
+- List sessions by project, rename, fork, rewind or archive them. Direct catalog
+  sessions page through saved turns. Shared chats use BaoCode's transcript.
+  Rewind uses `thread/revert` for paginated threads and `thread/rollback` for older
+  CLIs. File changes are preserved. The CLI must support the requested operation.
+- Run explicitly listed skill and command prompts with quoted arguments, numbered
+  placeholders and skill directories. The original slash command stays in the chat.
+  A remote workspace resolves its own paths through its MCP bridge.
 - Use `/review [instructions]` in Agent mode or `/compact` for native operations.
   Use `/diff` and `/init` for guided prompts. `/new` switches to a fresh thread.
-  Plan mode uses native collaboration settings. An approved plan starts an Agent turn.
+  Plan mode uses native collaboration settings. Completed plans appear as
+  actionable cards in compatible shared chats. Older hosts receive plain text.
 - Show approvals, structured questions, MCP elicitation, plan steps, Codex
   subagents, and background terminal tasks. Stop only terminals reported by the
   current thread. The UI depends on the host adapter in the matching BaoCode build.
 - Discover MCP tools, refresh, reconnect and initiate authentication. Reconnect
-  reloads MCP registrations in the current app-server. Per-server enable/disable
-  is unavailable because the CLI exposes no session-local switch. Review MCP
-  permissions separately from the local filesystem sandbox.
+  reloads MCP registrations in the current app-server. Toggle a Codex-configured
+  server when idle. This relaunches the session with a temporary override and
+  leaves `config.toml` intact. Active turns, background terminals, ephemeral
+  threads, and BaoCode-managed bridges are protected from this operation.
 - Display account and quota information when available, context size, token
   counts and rate-limit resets. API-key and custom-provider sessions can lack
   subscription quotas. Title and commit-message helpers use ephemeral,
@@ -50,8 +60,9 @@ Sandbox and approval policies are controlled directly by BaoCode's chat mode and
 
 Some RPCs depend on the installed CLI version and its experimental API. Older
 servers may omit background tasks or reject isolated auxiliary requests.
-Codex collaboration uses native subagent events. Antigravity-specific swarm files
-and the Claude stream transport are not part of this plugin.
+Codex collaboration uses native child-thread events for the swarm view. Reopening
+a conversation restores direct children visible to the current account. A removed
+account must be reselected before its session can be started again.
 
 ## Verification
 

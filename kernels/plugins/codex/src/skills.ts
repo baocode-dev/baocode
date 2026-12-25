@@ -673,25 +673,24 @@ export function expandBriefCommand(
       ? `Follow the instructions in ${command.path} for /${command.name}.\n\nARGUMENTS: ${trimmedArgs}`
       : `Follow the instructions in ${command.path} for /${command.name}.`;
   }
-  let body = stripFrontmatter(raw);
-  if (command.pluginRoot) {
-    body = body.replaceAll("${CLAUDE_PLUGIN_ROOT}", command.pluginRoot);
-  }
-  body = body
-    .replaceAll("${CLAUDE_SKILL_DIR}", baseDir)
-    .replaceAll("${CLAUDE_SESSION_ID}", sessionId);
+  let body = stripFrontmatter(raw.replace(/^\uFEFF/, ""));
   const words = splitSlashArguments(trimmedArgs);
-  const hadPlaceholder = body.includes("$ARGUMENTS") || /\$\d/.test(body);
-  body = body.replace(/\$ARGUMENTS\[(\d+)\]/g, (_, rawIdx: string) => {
-    const i = Number.parseInt(rawIdx, 10);
-    return i < words.length ? words[i]! : "";
-  });
-  body = body.replaceAll("$ARGUMENTS", trimmedArgs);
-  body = body.replace(/\$(\d+)/g, (_, rawIdx: string) => {
-    const i = Number.parseInt(rawIdx, 10) - 1;
-    return i >= 0 && i < words.length ? words[i]! : "";
-  });
-  if (!hadPlaceholder && trimmedArgs.length > 0) {
+  // Single-pass replacement prevents literal "$1" / "$ARGUMENTS" inside user
+  // arguments from being interpreted as placeholders again.
+  let usedArgs = false;
+  body = body.replace(
+    /\$\{CLAUDE_(PLUGIN_ROOT|SKILL_DIR|SESSION_ID)\}|\$ARGUMENTS(?:\[(\d+)\])?|\$(\d+)/g,
+    (token, field: string | undefined, index: string | undefined, ordinal: string | undefined) => {
+      if (field === "PLUGIN_ROOT") return command.pluginRoot ?? token;
+      if (field === "SKILL_DIR") return baseDir;
+      if (field === "SESSION_ID") return sessionId;
+      usedArgs = true;
+      if (index !== undefined) return words[Number.parseInt(index, 10)] ?? "";
+      if (ordinal !== undefined) return words[Number.parseInt(ordinal, 10) - 1] ?? "";
+      return trimmedArgs;
+    },
+  );
+  if (!usedArgs && trimmedArgs.length > 0) {
     body = `${body}\n\nARGUMENTS: ${trimmedArgs}`;
   }
   return command.isSkill !== false

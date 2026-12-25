@@ -7,6 +7,15 @@ import type {
   ToolCallItem,
 } from "@baocode/kernel-sdk";
 
+import {
+  allocateSwarmSeq,
+  assignUniqueWorkerName,
+  snapshot,
+  type SwarmMessagePayload,
+  type Worker,
+} from "./swarm.ts";
+import { visibleMessage } from "./items.ts";
+
 type RecordValue = Record<string, unknown>;
 type Tool = Omit<ToolCallItem, "t">;
 
@@ -45,12 +54,6 @@ function webTool(item: RecordValue): Tool {
     ...(pattern ? { detail: pattern } : {}),
     ...(results.length ? { output: short(`Results: ${JSON.stringify(results)}`) } : {}),
   };
-}
-
-function visibleMessage(item: RecordValue | undefined): string | undefined {
-  if (item?.type !== "agentMessage") return;
-  const display = record(record(item.moderation)?.display)?.mode;
-  if (display !== "hide" && display !== "block") return text(item.text);
 }
 
 /** Only inline image data travels over the wire. Never fetch URLs or open files here. */
@@ -136,6 +139,8 @@ function agentStatus(status: unknown): CommandStatus {
 
 interface AgentRun {
   id: string;
+  childId: string;
+  nickname?: string;
   card: AgentItem;
   launchId?: string;
   turnId?: string;
@@ -145,12 +150,15 @@ interface AgentRun {
 /**
  * Projects Codex-specific items onto the generic SDK. The Dart transport creates
  * a Claude tool_use only once per id, so each new plan and each follow-up run
- * needs a fresh id. A wait call, by contrast, updates the existing agent.
+ * needs a fresh id. Child threads are published consistently via swarm snapshots
+ * with strictly monotonic board sequence numbers.
  */
 export class CodexActivity {
   private sequence = 0;
   private previousPlan?: string;
   private readonly runs = new Map<string, AgentRun>();
+  private readonly workerNicknames = new Map<string, string>();
+  private readonly workerPostSeqs = new Map<string, { text: string; seq: number }>();
   private readonly openTools = new Map<string, Tool>();
   private readonly deferred = new Map<string, AgentRun>();
   private readonly streamingItems = new Set<string>();
@@ -170,12 +178,18 @@ export class CodexActivity {
       const parent = text(thread?.parentThreadId ?? spawned?.parent_thread_id);
       const id = text(thread?.id);
       if (!thread || !id || id === main || !parent || (main && parent !== main)) return false;
-      this.updateAgent(id, {
-        description: text(thread.agentNickname ?? spawned?.agent_nickname ?? spawned?.agent_path),
-        agentType: text(thread.agentRole ?? spawned?.agent_role),
-        prompt: text(thread.preview),
-        model: text(thread.model),
-      });
+      const nickname = text(thread.agentNickname ?? spawned?.agent_nickname);
+      this.updateAgent(
+        id,
+        {
+          description: nickname ?? text(spawned?.agent_path),
+          agentType: text(thread.agentRole ?? spawned?.agent_role),
+          prompt: text(thread.preview),
+          model: text(thread.model),
+        },
+        undefined,
+        nickname,
+      );
       return true;
     }
 
@@ -351,7 +365,13 @@ export class CodexActivity {
     }
   }
 
-  private updateAgent(child: string, fields: Partial<AgentItem>, launchId?: string): void {
+  private updateAgent(
+    child: string,
+    fields: Partial<AgentItem>,
+    launchId?: string,
+    nickname?: string,
+  ): void {
+    if (nickname) this.workerNicknames.set(child, nickname);
     let run = this.runs.get(child);
     if (run && run.card.status !== "running") {
       // Both phases of the same launch can bracket the entire child turn.
@@ -362,6 +382,8 @@ export class CodexActivity {
       const id = `agent:${++this.sequence}:${child}`;
       run = {
         id,
+        childId: child,
+        nickname: nickname ?? this.workerNicknames.get(child),
         card: {
           t: "agent",
           id,
@@ -372,6 +394,8 @@ export class CodexActivity {
         },
       };
       this.runs.set(child, run);
+    } else if (nickname) {
+      run.nickname = nickname;
     }
     if (launchId) run.launchId = launchId;
     run.card = {
@@ -433,8 +457,64 @@ export class CodexActivity {
 
   private flushAgents(): void {
     if (!this.deferred.size) return;
-    for (const run of this.deferred.values()) this.emit().agent(run.id, { ...run.card });
+    const parent = this.mainThread();
     this.deferred.clear();
+    if (!parent) {
+      for (const run of this.runs.values()) this.emit().agent(run.id, { ...run.card });
+      this.publishTasks(
+        [...this.runs.values()].map(({ card, id }) => ({
+          id,
+          toolUseId: id,
+          kind: "agent",
+          description: card.description,
+          status: card.status ?? "running",
+          startedAt: card.startedAt!,
+          stoppable: false,
+          summary: card.activity ?? card.result?.slice(0, 200),
+        })),
+      );
+      return;
+    }
+    const usedNames = new Set<string>();
+    const workers: Worker[] = [];
+    const messages: SwarmMessagePayload[] = [];
+    for (const run of this.runs.values()) {
+      const { card, childId } = run;
+      const name = assignUniqueWorkerName(
+        childId,
+        run.nickname ?? this.workerNicknames.get(childId),
+        usedNames,
+      );
+      const isRunning = card.status === "running";
+      const isFailed = card.status === "failed";
+      const resultText = card.result?.trim();
+      let postSeq: number | undefined;
+      if (!isRunning && !isFailed && resultText) {
+        const previous = this.workerPostSeqs.get(run.id);
+        if (previous && previous.text === resultText) {
+          postSeq = previous.seq;
+        } else {
+          postSeq = allocateSwarmSeq(parent);
+          this.workerPostSeqs.set(run.id, { text: resultText, seq: postSeq });
+        }
+        messages.push({ agent: name, text: resultText.slice(0, 30_000), seq: postSeq });
+      }
+      workers.push({
+        conversationId: childId,
+        role: "worker",
+        name,
+        ...(card.model ? { model: card.model } : {}),
+        ...(card.prompt ? { brief: card.prompt } : {}),
+        startedAt: card.startedAt ?? 0,
+        status: isRunning ? "working" : "stopped",
+        ...(isRunning && card.activity ? { currentActivity: card.activity } : {}),
+        ...(isFailed ? { failure: resultText || "Failed" } : {}),
+        ...(card.toolUses !== undefined ? { stepsCount: card.toolUses } : {}),
+        ...(card.tokens !== undefined ? { totalTokens: card.tokens } : {}),
+        ...(postSeq !== undefined ? { postsCount: 1, lastPostSeq: postSeq } : {}),
+      });
+    }
+    this.emit().swarmReported(snapshot(parent, workers, messages));
     this.publishTasks(
       [...this.runs.values()].map(({ card, id }) => ({
         id,
@@ -460,12 +540,15 @@ export class CodexActivity {
       });
     }
     this.openTools.clear();
+    let failedAny = false;
     for (const run of this.runs.values()) {
       if (run.card.status !== "running") continue;
       run.card.status = "failed";
       run.card.result = interrupted ? "Interrupted" : "No agent result received";
       this.publish(run);
+      failedAny = true;
     }
+    if (failedAny) this.flushAgents();
     if (this.runs.size) this.publishTasks([]);
     this.runs.clear();
     this.previousPlan = undefined;
