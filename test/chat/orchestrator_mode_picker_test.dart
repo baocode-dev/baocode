@@ -1706,20 +1706,25 @@ void main() {
         findsOneWidget,
       );
 
-      // 2) Clicking a role pill in Standby edits model & effort directly in place
-      // without bouncing into Design mode!
+      // 2) Clicking a role pill in Standby edits kernel, model & effort directly
+      // via the unified ComposerPicker (left kernel rail + model list + hover
+      // effort submenu) without bouncing into Design mode!
       await tester.tap(roleNode);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('float-editor-r1')), findsOneWidget);
 
-      // Change role model to gpt-5.4-mini via native IdeMenu.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+
+      // Open unified model & effort picker: left kernel rail + right models.
       await tester.tap(find.byKey(const ValueKey('float-role-model-r1')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('gpt-5.4-mini').last);
-      await tester.pumpAndSettle();
+      expect(find.text('Claude Code'), findsWidgets);
+      expect(find.text('Codex'), findsWidgets);
+      expect(find.text('gpt-5.4-mini'), findsWidgets);
 
-      // Change role thinking strength to Low via native IdeMenu.
-      await tester.tap(find.byKey(const ValueKey('float-role-effort-r1')));
+      // Hover gpt-5.4-mini to reveal its thinking-strength submenu, pick Low.
+      await mouse.moveTo(tester.getCenter(find.text('gpt-5.4-mini').last));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Low').last);
       await tester.pumpAndSettle();
@@ -1744,18 +1749,36 @@ void main() {
         findsOneWidget,
       );
 
+      // Also verify switching kernel via the left rail + picking model & effort.
+      await tester.tap(find.byKey(const ValueKey('float-role-model-r1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Claude Code').last);
+      await tester.pumpAndSettle();
+      await mouse.moveTo(tester.getCenter(find.text('claude-opus-4-6').last));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('High').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        session.activeOrchestratorMode?.roles.first.agentId,
+        'claude-code',
+      );
+      expect(
+        session.activeOrchestratorMode?.roles.first.model,
+        'claude-opus-4-6',
+      );
+      expect(session.activeOrchestratorMode?.roles.first.effort, 'high');
+
       // 3) Clicking the Leader ("指挥官") pill in Standby opens FloatDOM and lets
-      // the user directly switch the live coordinator's model & thinking strength!
+      // the user directly switch the live coordinator's model & thinking strength
+      // through the same unified ComposerPicker!
       await tester.tap(leaderNode);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('float-editor-leader')), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('float-leader-model')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Claude Opus 4.6').last);
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('float-leader-effort')));
+      await mouse.moveTo(tester.getCenter(find.text('Claude Opus 4.6').last));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Medium').last);
       await tester.pumpAndSettle();

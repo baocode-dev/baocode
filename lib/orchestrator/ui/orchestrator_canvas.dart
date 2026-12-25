@@ -6,13 +6,26 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import '../../chat/chat_session.dart' show ModelSettingChoice;
+import '../../chat/composer/composer_picker.dart';
+import '../../chat/composer/session_model_picker.dart'
+    show ModelPickerRailOrderSetting;
 import '../../chat/floating/floating_layer.dart';
 import '../../chat/floating/floating_placement.dart';
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/own_selection.dart';
 import '../../icons/brand_logos.dart';
 import '../../ide/ide_menu.dart';
+import '../../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../../kernel/kernel_types.dart' show KernelOption, KernelOptionGroup;
 import '../../kernel/plugins/kernel_plugin_manager.dart';
+import '../../kernel/plugins/plugin_icon.dart' show buildPluginIcon;
+import '../../l10n/l10n.dart';
+import '../../models/model_brand.dart' show ModelBrand;
+import '../../models/model_icons.dart' show ModelIcon, ProviderIcon;
+import '../../models/model_provider.dart'
+    show builtinProviderId, parseModelRef;
+import '../../models/model_providers.dart' show ModelProviders;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/thickness_border.dart';
@@ -534,48 +547,166 @@ class _OrchestratorInfiniteCanvasState
     return modelId.trim();
   }
 
-  List<_FloatMenuOption<String>> _effortChoicesFor({
-    required String agentId,
-    required String modelId,
-    required String currentEffort,
-  }) {
-    final models = _modelChoicesFor(agentId, modelId);
-    final modelOpt = models.where((m) => m.id == modelId).firstOrNull;
-    final raw = (modelOpt != null && modelOpt.efforts.isNotEmpty)
-        ? modelOpt.efforts
-        : defaultOrchestratorEffortOptions;
-    return _buildEffortMenuOptions(
-      raw,
-      currentEffort: currentEffort,
-      includeDefault: true,
+  List<OrchestratorAgentOption> _pickerAgentsFor(
+    String currentAgentId,
+    String currentAgentLabel,
+    String currentModel,
+  ) {
+    final base = _agentChoicesFor(
+      currentAgentId,
+      currentAgentLabel,
+      currentModel,
+    );
+    final canonicalCurrent = canonicalOrchestratorAgentId(currentAgentId);
+    return [
+      for (final agent in base)
+        OrchestratorAgentOption(
+          id: agent.id,
+          label: agent.label,
+          available: agent.available,
+          source: agent.source,
+          models: _modelChoicesFor(
+            agent.id,
+            (agent.id == currentAgentId || agent.id == canonicalCurrent)
+                ? currentModel
+                : '',
+          ),
+        ),
+    ];
+  }
+
+  ({
+    List<OrchestratorAgentOption> agents,
+    String selectedAgentId,
+    String selectedModelId,
+  })
+  _inheritLeaderCatalog(BuildContext context) {
+    final selectedModelId = widget.coordinatorModelId ?? '';
+    final selectedPluginRef = parsePluginModelRef(selectedModelId);
+    final primaryAgentId = selectedPluginRef != null
+        ? 'claude-code'
+        : canonicalOrchestratorAgentId(
+            widget.coordinatorAgentId ?? 'claude-code',
+          );
+    final selectedAgentId = selectedPluginRef?.pluginId ?? primaryAgentId;
+    final locale =
+        Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
+    final manager = KernelPluginManager.current;
+
+    final primaryModels = <OrchestratorModelOption>[];
+    final pluginModels = <String, List<OrchestratorModelOption>>{};
+    final pluginLabels = <String, String>{};
+
+    for (final opt in widget.coordinatorModelOptions) {
+      final pluginRef = parsePluginModelRef(opt.id);
+      final pluginId = parsePluginGroupId(opt.groupId) ?? pluginRef?.pluginId;
+      final effectiveEfforts = opt.efforts.isNotEmpty
+          ? opt.efforts
+          : (opt.id == selectedModelId
+                ? widget.coordinatorEffortOptions
+                : const <String>[]);
+      final normalized = OrchestratorModelOption(
+        id: opt.id,
+        label: opt.label,
+        description: opt.description,
+        efforts: effectiveEfforts,
+        groupId: opt.groupId,
+        groupLabel: opt.groupLabel,
+      );
+      if (pluginId == null) {
+        primaryModels.add(normalized);
+      } else {
+        (pluginModels[pluginId] ??= []).add(normalized);
+        if (opt.groupLabel.isNotEmpty) {
+          pluginLabels.putIfAbsent(pluginId, () => opt.groupLabel);
+        }
+      }
+    }
+
+    if (selectedModelId.isNotEmpty) {
+      final alreadyListed =
+          primaryModels.any((m) => m.id == selectedModelId) ||
+          pluginModels.values.any(
+            (list) => list.any((m) => m.id == selectedModelId),
+          );
+      if (!alreadyListed) {
+        final fallback = OrchestratorModelOption(
+          id: selectedModelId,
+          label: widget.coordinatorModelLabel ?? selectedModelId,
+          efforts: widget.coordinatorEffortOptions,
+        );
+        if (selectedPluginRef != null) {
+          (pluginModels[selectedPluginRef.pluginId] ??= []).add(fallback);
+        } else {
+          primaryModels.add(fallback);
+        }
+      }
+    }
+
+    final agents = <OrchestratorAgentOption>[
+      if (primaryModels.isNotEmpty)
+        OrchestratorAgentOption(
+          id: primaryAgentId,
+          label: defaultOrchestratorAgentLabel(primaryAgentId),
+          models: primaryModels,
+          source: primaryAgentId == 'claude-code' ? 'builtin' : 'plugin',
+        ),
+    ];
+
+    final addedPlugins = <String>{};
+    for (final plugin
+        in manager?.enabledPlugins ?? const <InstalledPluginRecord>[]) {
+      final raw = pluginModels[plugin.id];
+      if (raw == null || raw.isEmpty) continue;
+      addedPlugins.add(plugin.id);
+      agents.add(
+        OrchestratorAgentOption(
+          id: plugin.id,
+          label: plugin.manifest.labelFor(locale),
+          models: _normalizeInheritPluginModels(context, raw),
+          source: 'plugin',
+        ),
+      );
+    }
+    for (final MapEntry(key: pluginId, value: raw) in pluginModels.entries) {
+      if (raw.isEmpty || !addedPlugins.add(pluginId)) continue;
+      agents.add(
+        OrchestratorAgentOption(
+          id: pluginId,
+          label:
+              pluginLabels[pluginId] ?? defaultOrchestratorAgentLabel(pluginId),
+          models: _normalizeInheritPluginModels(context, raw),
+          source: 'plugin',
+        ),
+      );
+    }
+
+    return (
+      agents: agents,
+      selectedAgentId: selectedAgentId,
+      selectedModelId: selectedModelId,
     );
   }
 
-  List<_FloatMenuOption<String>> _buildEffortMenuOptions(
-    List<String> rawEfforts, {
-    required String currentEffort,
-    required bool includeDefault,
-  }) {
-    final seen = <String>{};
-    final out = <_FloatMenuOption<String>>[];
-    if (includeDefault) {
-      seen.add('');
-      out.add(const _FloatMenuOption(value: '', label: '默认'));
+  List<OrchestratorModelOption> _normalizeInheritPluginModels(
+    BuildContext context,
+    List<OrchestratorModelOption> raw,
+  ) {
+    if (raw.length == 1 &&
+        parsePluginModelRef(raw.first.id)?.modelId == pluginDefaultModelId) {
+      final only = raw.first;
+      return [
+        OrchestratorModelOption(
+          id: only.id,
+          label: context.l10n.modelPickerDefaultModel,
+          description: only.description,
+          efforts: only.efforts,
+          groupId: only.groupId,
+          groupLabel: only.groupLabel,
+        ),
+      ];
     }
-    for (final raw in rawEfforts) {
-      final id = raw.trim();
-      if (id.isEmpty || !seen.add(id.toLowerCase())) continue;
-      out.add(
-        _FloatMenuOption(value: id, label: formatOrchestratorEffortLabel(id)),
-      );
-    }
-    final cur = currentEffort.trim();
-    if (cur.isNotEmpty && seen.add(cur.toLowerCase())) {
-      out.add(
-        _FloatMenuOption(value: cur, label: formatOrchestratorEffortLabel(cur)),
-      );
-    }
-    return out;
+    return raw;
   }
 
   String _reconcileEffortForModel({
@@ -597,6 +728,7 @@ class _OrchestratorInfiniteCanvasState
   void _openNodeFloatEditor(String nodeId) {
     setState(() {
       _inlineNotice = null;
+      _openSubmenuCount = 0;
       _editingNodeId = _editingNodeId == nodeId ? null : nodeId;
       if (_editingNodeId != null && _editingNodeId != 'leader') {
         final role = _activeMode?.roles
@@ -2198,83 +2330,32 @@ class _OrchestratorInfiniteCanvasState
   Widget _buildLeaderFloatEditor(BuildContext context, OrchestratorPalette p) {
     final leader = _activeMode?.leader ?? const OrchestratorLeader();
     final inherit = leader.strategy == OrchestratorLeaderStrategy.inherit;
-    final agentChoices = _agentChoicesFor(
+    final fixedAgents = _pickerAgentsFor(
       leader.agentId,
       leader.agentLabel,
       leader.model,
     );
-    final selectedAgentId = agentChoices
+    final fixedSelectedAgentId = fixedAgents
         .firstWhere(
           (a) =>
               a.id == leader.agentId ||
               a.id == canonicalOrchestratorAgentId(leader.agentId),
-          orElse: () => agentChoices.first,
+          orElse: () => fixedAgents.first,
         )
         .id;
-
-    final fixedModelChoices = _modelChoicesFor(selectedAgentId, leader.model);
-    final fixedSelectedModel = fixedModelChoices.any((m) => m.id == leader.model)
+    final fixedSelectedAgent = fixedAgents.firstWhere(
+      (a) => a.id == fixedSelectedAgentId,
+    );
+    final fixedSelectedModel =
+        fixedSelectedAgent.models.any((m) => m.id == leader.model)
         ? leader.model
-        : fixedModelChoices.firstOrNull?.id;
-    final fixedEffortChoices = _effortChoicesFor(
-      agentId: selectedAgentId,
-      modelId: fixedSelectedModel ?? '',
-      currentEffort: leader.effort,
-    );
-    final fixedSelectedEffort = fixedEffortChoices
-        .where((e) => e.value.toLowerCase() == leader.effort.toLowerCase())
-        .firstOrNull
-        ?.value ??
-        '';
+        : (fixedSelectedAgent.models.firstOrNull?.id ?? '');
 
-    // When `inherit`, let the user directly switch the active coordinator
-    // session's model and thinking effort if the live session exposes them.
-    final inheritModelChoices = [
-      for (final m in widget.coordinatorModelOptions)
-        _FloatMenuOption(value: m.id, label: m.label),
-      if ((widget.coordinatorModelId?.isNotEmpty ?? false) &&
-          !widget.coordinatorModelOptions.any(
-            (m) => m.id == widget.coordinatorModelId,
-          ))
-        _FloatMenuOption(
-          value: widget.coordinatorModelId!,
-          label: widget.coordinatorModelLabel ?? widget.coordinatorModelId!,
-        ),
-    ];
-    final inheritSelectedModel = inheritModelChoices
-        .where((m) => m.value == widget.coordinatorModelId)
-        .firstOrNull
-        ?.value;
-    final selectedCoordModelOpt = widget.coordinatorModelOptions
-        .where((m) => m.id == inheritSelectedModel)
-        .firstOrNull;
-    final inheritRawEfforts =
-        (selectedCoordModelOpt != null &&
-            selectedCoordModelOpt.efforts.isNotEmpty)
-        ? selectedCoordModelOpt.efforts
-        : widget.coordinatorEffortOptions;
-    final inheritEffortChoices = _buildEffortMenuOptions(
-      inheritRawEfforts,
-      currentEffort: widget.coordinatorEffort ?? '',
-      includeDefault: inheritRawEfforts.isEmpty,
-    );
-    final inheritSelectedEffort = inheritEffortChoices
-        .where(
-          (e) =>
-              e.value.toLowerCase() ==
-              (widget.coordinatorEffort ?? '').toLowerCase(),
-        )
-        .firstOrNull
-        ?.value;
-
-    final canEditInheritModel =
+    final inheritCatalog = inherit ? _inheritLeaderCatalog(context) : null;
+    final canEditInherit =
         inherit &&
         widget.onSelectCoordinatorModelAndEffort != null &&
-        inheritModelChoices.isNotEmpty;
-    final canEditInheritEffort =
-        inherit &&
-        widget.onSelectCoordinatorModelAndEffort != null &&
-        inheritRawEfforts.isNotEmpty;
+        (inheritCatalog?.agents.any((a) => a.models.isNotEmpty) ?? false);
 
     return Column(
       key: const ValueKey('float-editor-leader'),
@@ -2285,8 +2366,8 @@ class _OrchestratorInfiniteCanvasState
           children: [
             _KernelBrandIcon(
               agentId: inherit
-                  ? (widget.coordinatorAgentId ?? selectedAgentId)
-                  : selectedAgentId,
+                  ? (widget.coordinatorAgentId ?? fixedSelectedAgentId)
+                  : fixedSelectedAgentId,
               iconBuilder: inherit ? widget.coordinatorIconBuilder : null,
               size: 14,
               color: p.textPrimary,
@@ -2312,54 +2393,44 @@ class _OrchestratorInfiniteCanvasState
           ],
         ),
         const SizedBox(height: 10),
-        _FloatSelectField<String>(
+        _OrchestratorModelEffortPicker(
           fieldKey: const ValueKey('float-leader-model'),
-          label: '模型',
-          enabled: !inherit || canEditInheritModel,
-          value: inherit ? inheritSelectedModel : fixedSelectedModel,
+          label: '模型与思考强度',
+          agents: inherit ? inheritCatalog!.agents : fixedAgents,
+          selectedAgentId: inherit
+              ? inheritCatalog!.selectedAgentId
+              : fixedSelectedAgentId,
+          selectedModelId: inherit
+              ? inheritCatalog!.selectedModelId
+              : fixedSelectedModel,
+          selectedEffort: inherit
+              ? (widget.coordinatorEffort ?? '')
+              : leader.effort,
+          selectedAgentIconBuilder: inherit
+              ? widget.coordinatorIconBuilder
+              : null,
+          includeDefaultEffort: !inherit,
+          livePluginOverlay: !inherit,
+          enabled: !inherit || canEditInherit,
           emptyHint: inherit ? '沿用当前会话' : '默认模型',
-          options: inherit
-              ? inheritModelChoices
-              : [
-                  for (final m in fixedModelChoices)
-                    _FloatMenuOption(value: m.id, label: m.label),
-                ],
+          tapRegionGroupId: _floatTapGroup,
           onMenuVisibilityChanged: _trackSubmenu,
-          onChanged: inherit
-              ? (canEditInheritModel
-                    ? (value) {
-                        if (value != null) {
-                          widget.onSelectCoordinatorModelAndEffort!(
-                            modelId: value,
-                          );
-                        }
+          onRefreshCatalog: inherit ? null : _runtime.refreshAvailableAgents,
+          onSelected: inherit
+              ? (canEditInherit
+                    ? (_, modelId, effort) {
+                        widget.onSelectCoordinatorModelAndEffort!(
+                          modelId: modelId,
+                          effortId: effort,
+                        );
                       }
                     : null)
-              : (value) {
-                  if (value != null) _updateLeader(model: value);
-                },
-        ),
-        const SizedBox(height: 8),
-        _FloatSelectField<String>(
-          fieldKey: const ValueKey('float-leader-effort'),
-          label: '思考强度',
-          enabled: !inherit || canEditInheritEffort,
-          value: inherit ? inheritSelectedEffort : fixedSelectedEffort,
-          emptyHint: '默认',
-          options: inherit ? inheritEffortChoices : fixedEffortChoices,
-          onMenuVisibilityChanged: _trackSubmenu,
-          onChanged: inherit
-              ? (canEditInheritEffort
-                    ? (value) {
-                        if (value != null && value.isNotEmpty) {
-                          widget.onSelectCoordinatorModelAndEffort!(
-                            effortId: value,
-                          );
-                        }
-                      }
-                    : null)
-              : (value) {
-                  if (value != null) _updateLeader(effort: value);
+              : (agentId, modelId, effort) {
+                  _updateLeader(
+                    agentId: agentId,
+                    model: modelId,
+                    effort: effort,
+                  );
                 },
         ),
         const SizedBox(height: 8),
@@ -2382,35 +2453,6 @@ class _OrchestratorInfiniteCanvasState
             if (value != null) _updateLeader(strategy: value);
           },
         ),
-        if (!inherit) ...[
-          const SizedBox(height: 8),
-          _FloatSelectField<String>(
-            fieldKey: const ValueKey('float-leader-agent'),
-            label: '内核',
-            leading: _KernelBrandIcon(
-              agentId: selectedAgentId,
-              size: 13,
-              color: p.textPrimary,
-            ),
-            value: selectedAgentId,
-            options: [
-              for (final a in agentChoices)
-                _FloatMenuOption(
-                  value: a.id,
-                  label: a.label,
-                  icon: _KernelBrandIcon(
-                    agentId: a.id,
-                    size: 13,
-                    color: p.textPrimary,
-                  ),
-                ),
-            ],
-            onMenuVisibilityChanged: _trackSubmenu,
-            onChanged: (value) {
-              if (value != null) _updateLeader(agentId: value);
-            },
-          ),
-        ],
       ],
     );
   }
@@ -2423,33 +2465,25 @@ class _OrchestratorInfiniteCanvasState
     final role = _activeMode?.roles.where((r) => r.id == roleId).firstOrNull;
     if (role == null) return const SizedBox.shrink();
 
-    final agentChoices = _agentChoicesFor(
+    final pickerAgents = _pickerAgentsFor(
       role.agentId,
       role.agentLabel,
       role.model,
     );
-    final selectedAgentId = agentChoices
+    final selectedAgentId = pickerAgents
         .firstWhere(
           (a) =>
               a.id == role.agentId ||
               a.id == canonicalOrchestratorAgentId(role.agentId),
-          orElse: () => agentChoices.first,
+          orElse: () => pickerAgents.first,
         )
         .id;
-    final modelChoices = _modelChoicesFor(selectedAgentId, role.model);
-    final selectedModel = modelChoices.any((m) => m.id == role.model)
-        ? role.model
-        : modelChoices.firstOrNull?.id;
-    final effortChoices = _effortChoicesFor(
-      agentId: selectedAgentId,
-      modelId: selectedModel ?? '',
-      currentEffort: role.effort,
+    final selectedAgent = pickerAgents.firstWhere(
+      (a) => a.id == selectedAgentId,
     );
-    final selectedEffort = effortChoices
-        .where((e) => e.value.toLowerCase() == role.effort.toLowerCase())
-        .firstOrNull
-        ?.value ??
-        '';
+    final selectedModel = selectedAgent.models.any((m) => m.id == role.model)
+        ? role.model
+        : (selectedAgent.models.firstOrNull?.id ?? '');
 
     return Column(
       key: ValueKey('float-editor-${role.id}'),
@@ -2497,68 +2531,27 @@ class _OrchestratorInfiniteCanvasState
           ],
         ),
         const SizedBox(height: 10),
-        _FloatSelectField<String>(
-          fieldKey: ValueKey('float-role-agent-${role.id}'),
-          label: '内核',
-          leading: _KernelBrandIcon(
-            agentId: selectedAgentId,
-            size: 13,
-            color: p.textPrimary,
-          ),
-          value: selectedAgentId,
-          options: [
-            for (final a in agentChoices)
-              _FloatMenuOption(
-                value: a.id,
-                label: a.label,
-                icon: _KernelBrandIcon(
-                  agentId: a.id,
-                  size: 13,
-                  color: p.textPrimary,
-                ),
-              ),
-          ],
+        _OrchestratorModelEffortPicker(
+          fieldKey: ValueKey('float-role-model-${role.id}'),
+          label: '模型与思考强度',
+          agents: pickerAgents,
+          selectedAgentId: selectedAgentId,
+          selectedModelId: selectedModel,
+          selectedEffort: role.effort,
+          includeDefaultEffort: true,
+          livePluginOverlay: true,
+          emptyHint: '默认模型',
+          tapRegionGroupId: _floatTapGroup,
           onMenuVisibilityChanged: _trackSubmenu,
-          onChanged: (value) {
-            if (value != null) _updateRole(role.id, agentId: value);
+          onRefreshCatalog: _runtime.refreshAvailableAgents,
+          onSelected: (agentId, modelId, effort) {
+            _updateRole(
+              role.id,
+              agentId: agentId,
+              model: modelId,
+              effort: effort,
+            );
           },
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              flex: 3,
-              child: _FloatSelectField<String>(
-                fieldKey: ValueKey('float-role-model-${role.id}'),
-                label: '模型',
-                value: selectedModel,
-                emptyHint: '默认模型',
-                options: [
-                  for (final m in modelChoices)
-                    _FloatMenuOption(value: m.id, label: m.label),
-                ],
-                onMenuVisibilityChanged: _trackSubmenu,
-                onChanged: (value) {
-                  if (value != null) _updateRole(role.id, model: value);
-                },
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 2,
-              child: _FloatSelectField<String>(
-                fieldKey: ValueKey('float-role-effort-${role.id}'),
-                label: '思考强度',
-                value: selectedEffort,
-                emptyHint: '默认',
-                options: effortChoices,
-                onMenuVisibilityChanged: _trackSubmenu,
-                onChanged: (value) {
-                  if (value != null) _updateRole(role.id, effort: value);
-                },
-              ),
-            ),
-          ],
         ),
         const SizedBox(height: 8),
         Row(
@@ -3556,6 +3549,773 @@ class _FloatTextFieldState extends State<_FloatTextField> {
         ),
       ],
     );
+  }
+}
+
+/// Unified kernel / model / thinking-effort cascading picker reusing
+/// [ComposerPicker] (same left kernel rail, top search bar, brand logos,
+/// provider grouping, and hover effort submenu as the chat composer).
+class _OrchestratorModelEffortPicker extends StatefulWidget {
+  const _OrchestratorModelEffortPicker({
+    this.fieldKey,
+    required this.label,
+    required this.agents,
+    required this.selectedAgentId,
+    required this.selectedModelId,
+    required this.selectedEffort,
+    required this.onMenuVisibilityChanged,
+    this.onSelected,
+    this.onRefreshCatalog,
+    this.selectedAgentIconBuilder,
+    this.includeDefaultEffort = true,
+    this.livePluginOverlay = false,
+    this.enabled = true,
+    this.emptyHint,
+    this.tapRegionGroupId,
+  });
+
+  final Key? fieldKey;
+  final String label;
+  final List<OrchestratorAgentOption> agents;
+  final String selectedAgentId;
+  final String selectedModelId;
+  final String selectedEffort;
+  final ValueChanged<bool> onMenuVisibilityChanged;
+  final void Function(String agentId, String modelId, String? effort)?
+  onSelected;
+  final VoidCallback? onRefreshCatalog;
+  final Widget Function(double size, Color color)? selectedAgentIconBuilder;
+  final bool includeDefaultEffort;
+  final bool livePluginOverlay;
+  final bool enabled;
+  final String? emptyHint;
+  final Object? tapRegionGroupId;
+
+  @override
+  State<_OrchestratorModelEffortPicker> createState() =>
+      _OrchestratorModelEffortPickerState();
+}
+
+class _PickerModelEntry {
+  const _PickerModelEntry({required this.agentId, required this.model});
+
+  final String agentId;
+  final OrchestratorModelOption model;
+}
+
+class _OrchestratorModelEffortPickerState
+    extends State<_OrchestratorModelEffortPicker> {
+  static const _builtinRailOrderId = '_builtin';
+
+  bool _menuOpen = false;
+  String? _viewedRailId;
+  String _searchQuery = '';
+  List<String>? _optimisticRailOrder;
+  List<String>? _savedOrderAtReorder;
+
+  static String _encodeId(String agentId, String modelId) =>
+      '$agentId\u0000$modelId';
+
+  static String _toOrderId(String agentId) =>
+      agentId == 'claude-code' ? _builtinRailOrderId : agentId;
+
+  static String _fromOrderId(String orderId) =>
+      orderId == _builtinRailOrderId ? 'claude-code' : orderId;
+
+  @override
+  void dispose() {
+    if (_menuOpen) {
+      _menuOpen = false;
+      widget.onMenuVisibilityChanged(false);
+    }
+    super.dispose();
+  }
+
+  void _maybeRefreshPlugin(String agentId) {
+    if (agentId == 'claude-code') return;
+    final manager = KernelPluginManager.current;
+    if (manager == null ||
+        manager.hasLoadedModels(agentId) ||
+        manager.isLoadingModels(agentId)) {
+      return;
+    }
+    unawaited(
+      manager.refreshPluginModels(agentId).then((_) {
+        if (mounted) widget.onRefreshCatalog?.call();
+      }),
+    );
+  }
+
+  Widget Function(double size, Color color) _railIconBuilder(
+    String agentId,
+    KernelPluginManager? manager,
+  ) {
+    if (agentId == 'claude-code') {
+      return (size, _) => ClaudeColorLogo(size: size);
+    }
+    final plugin = manager?.installedById(agentId);
+    if (plugin != null) {
+      final icon = buildPluginIcon(
+        plugin.manifest.icon,
+        packageDir: manager?.installDirOf(plugin.id),
+      );
+      if (icon != null) {
+        return (size, _) => icon(size, AppColors.textPrimary);
+      }
+    }
+    return (size, _) => _KernelBrandIcon(
+      agentId: agentId,
+      size: size,
+      color: AppColors.textPrimary,
+    );
+  }
+
+  Widget Function(double size, Color color) _modelIconBuilder(
+    String agentId,
+    OrchestratorModelOption model,
+    KernelPluginManager? manager,
+    Widget Function(double size, Color color) fallbackIcon,
+  ) {
+    if (agentId == 'claude-code') {
+      final parsedRef = parseModelRef(model.id);
+      final providerId =
+          parsedRef?.provider ??
+          (model.groupId.isNotEmpty ? model.groupId : builtinProviderId);
+      final rawModel = parsedRef?.model ?? model.id;
+      return (size, color) => ModelIcon(
+        provider: providerId,
+        model: rawModel,
+        size: size,
+        color: color,
+      );
+    }
+    final rawModelId = parsePluginModelRef(model.id)?.modelId ?? model.id;
+    final cachedIcon = manager
+        ?.cachedModelsOf(agentId)
+        .where((o) => o.id == rawModelId || o.id == model.id)
+        .firstOrNull
+        ?.iconBuilder;
+    if (cachedIcon != null) return cachedIcon;
+    final brand =
+        ModelBrand.ofModel(rawModelId) ?? ModelBrand.ofModel(model.label);
+    if (brand != null) {
+      return (size, color) => BrandLogo(brand, size: size, color: color);
+    }
+    return fallbackIcon;
+  }
+
+  List<OrchestratorAgentOption> _resolvedAgents(
+    KernelPluginManager? manager,
+    String locale,
+  ) {
+    final agents = <OrchestratorAgentOption>[];
+    for (final agent in widget.agents) {
+      final plugin = agent.id == 'claude-code'
+          ? null
+          : manager?.installedById(agent.id);
+      final label = plugin != null
+          ? plugin.manifest.labelFor(locale)
+          : (agent.label.trim().isEmpty
+                ? defaultOrchestratorAgentLabel(agent.id)
+                : agent.label);
+      var models = agent.models;
+      if (widget.livePluginOverlay &&
+          agent.id != 'claude-code' &&
+          manager != null &&
+          manager.hasLoadedModels(agent.id)) {
+        final cached = manager.cachedModelsOf(agent.id);
+        if (cached.isNotEmpty) {
+          final effortsMap = manager.cachedEffortsOf(agent.id);
+          final wildcardEfforts = effortsMap['*'] ?? const [];
+          final seen = <String>{};
+          final merged = <OrchestratorModelOption>[];
+          for (final opt in cached) {
+            if (opt.id.isEmpty || !seen.add(opt.id.toLowerCase())) continue;
+            final modelEfforts = effortsMap[opt.id] ?? wildcardEfforts;
+            merged.add(
+              OrchestratorModelOption(
+                id: opt.id,
+                label: opt.label,
+                description: opt.description,
+                efforts: [for (final e in modelEfforts) e.id],
+              ),
+            );
+          }
+          if (agent.id == widget.selectedAgentId &&
+              widget.selectedModelId.isNotEmpty &&
+              seen.add(widget.selectedModelId.toLowerCase())) {
+            final existing = agent.models
+                .where((m) => m.id == widget.selectedModelId)
+                .firstOrNull;
+            merged.add(
+              existing ??
+                  OrchestratorModelOption(
+                    id: widget.selectedModelId,
+                    label: widget.selectedModelId,
+                  ),
+            );
+          }
+          models = merged;
+        }
+      }
+      if (models.isEmpty) continue;
+      agents.add(
+        OrchestratorAgentOption(
+          id: agent.id,
+          label: label,
+          models: models,
+          available: agent.available,
+          source: agent.source,
+        ),
+      );
+    }
+    return agents;
+  }
+
+  Widget _buildTrigger(
+    BuildContext context, {
+    required bool effectiveEnabled,
+    required bool hovered,
+    required bool open,
+    required String? modelLabel,
+    required String? effortLabel,
+  }) {
+    final p = OrchestratorPalette.of(context);
+    final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    final lit = effectiveEnabled && (hovered || open);
+    final fg = !effectiveEnabled
+        ? p.textFaint
+        : (style != null && lit
+              ? p.textPrimary
+              : (colors['dropdown.foreground'].a > 0
+                    ? colors['dropdown.foreground']
+                    : p.text));
+    final chevronColor = !effectiveEnabled
+        ? p.textFaint
+        : open
+        ? p.accent
+        : hovered
+        ? p.textPrimary
+        : p.textMuted;
+    final radius = BorderRadius.circular(6);
+    final hasValue = modelLabel != null && modelLabel.isNotEmpty;
+
+    return OpticalControlSurface(
+      key: widget.fieldKey,
+      tier: OpticalControlTier.row,
+      borderRadius: radius,
+      hovered: effectiveEnabled && hovered,
+      selected: open,
+      width: double.infinity,
+      height: 26,
+      padding: const EdgeInsets.only(left: 8, right: 6),
+      fallbackDecoration: BoxDecoration(
+        color: lit ? p.hoverBg : p.cardBg,
+        borderRadius: radius,
+        border: Border.all(
+          color: open
+              ? p.accent
+              : lit
+              ? p.borderStrong
+              : p.border,
+        ),
+      ),
+      child: Row(
+        children: [
+          _KernelBrandIcon(
+            agentId: widget.selectedAgentId,
+            iconBuilder: widget.selectedAgentIconBuilder,
+            size: 13,
+            color: effectiveEnabled ? p.textPrimary : p.textFaint,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: !hasValue
+                ? Text(
+                    widget.emptyHint ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: p.textFaint, fontSize: 11.5),
+                  )
+                : effortLabel != null && effortLabel.isNotEmpty
+                ? Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: modelLabel,
+                          style: TextStyle(color: fg, fontSize: 11.5),
+                        ),
+                        TextSpan(
+                          text: ' · $effortLabel',
+                          style: TextStyle(
+                            color: effectiveEnabled ? p.textMuted : p.textFaint,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : Text(
+                    modelLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: fg, fontSize: 11.5),
+                  ),
+          ),
+          const SizedBox(width: 4),
+          Icon(Codicons.chevronDown, size: 12, color: chevronColor),
+        ],
+      ),
+    );
+  }
+
+  Widget? _buildPluginNotice(
+    BuildContext context,
+    KernelPluginManager? manager,
+    String pluginId,
+  ) {
+    if (manager == null || pluginId == 'claude-code') return null;
+    if (manager.isLoadingModels(pluginId)) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+        child: Row(
+          children: [
+            SizedBox.square(
+              dimension: 11,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.5,
+                color: AppColors.textFaint,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                context.l10n.modelPickerLoadingModels,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (manager.modelLoadError(pluginId) case final error?
+        when error.isNotEmpty) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(
+                Icons.warning_amber_rounded,
+                size: 13,
+                color: AppColors.caution,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                error,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppColors.textFaint, fontSize: 11),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: KernelPluginManager.currentChanges,
+    builder: (context, _) => ListenableBuilder(
+      listenable: Listenable.merge([
+        ?ModelPickerRailOrderSetting.changes,
+        ModelProviders.current,
+        ?KernelPluginManager.current,
+      ]),
+      builder: (context, _) => _buildField(context),
+    ),
+  );
+
+  Widget _buildField(BuildContext context) {
+    final p = OrchestratorPalette.of(context);
+    final l10n = context.l10n;
+    final locale =
+        Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
+    final manager = KernelPluginManager.current;
+    final agents = _resolvedAgents(manager, locale);
+    final effectiveEnabled =
+        widget.enabled && widget.onSelected != null && agents.isNotEmpty;
+
+    final selectedAgent =
+        agents.where((a) => a.id == widget.selectedAgentId).firstOrNull ??
+        agents.firstOrNull;
+    final selectedModel = selectedAgent?.models
+        .where((m) => m.id == widget.selectedModelId)
+        .firstOrNull;
+
+    final String? displayModelLabel;
+    if (selectedModel != null) {
+      final pluginRef = parsePluginModelRef(selectedModel.id);
+      displayModelLabel =
+          (pluginRef != null && pluginRef.modelId == pluginDefaultModelId)
+          ? (selectedAgent?.label ?? selectedModel.label)
+          : selectedModel.label;
+    } else if (widget.selectedModelId.trim().isNotEmpty) {
+      displayModelLabel = widget.selectedModelId.trim();
+    } else {
+      displayModelLabel = null;
+    }
+    final displayEffortLabel = widget.selectedEffort.trim().isEmpty
+        ? null
+        : formatOrchestratorEffortLabel(widget.selectedEffort);
+
+    if (!effectiveEnabled) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            widget.label,
+            style: TextStyle(color: p.textFaint, fontSize: 10.5),
+          ),
+          const SizedBox(height: 3),
+          _buildTrigger(
+            context,
+            effectiveEnabled: false,
+            hovered: false,
+            open: false,
+            modelLabel: displayModelLabel,
+            effortLabel: displayEffortLabel,
+          ),
+        ],
+      );
+    }
+
+    // Order left rails according to user's saved ModelPickerRailOrderSetting.
+    final savedRailOrder = ModelPickerRailOrderSetting.current();
+    if (_optimisticRailOrder != null &&
+        (listEquals(savedRailOrder, _optimisticRailOrder) ||
+            (_savedOrderAtReorder != null &&
+                !listEquals(savedRailOrder, _savedOrderAtReorder)))) {
+      _optimisticRailOrder = null;
+      _savedOrderAtReorder = null;
+    }
+    final railOrder = _optimisticRailOrder ?? savedRailOrder;
+    var railItems = <ComposerPickerRailItem>[
+      for (final agent in agents)
+        ComposerPickerRailItem(
+          id: agent.id,
+          label: agent.label,
+          icon: Icons.hub_outlined,
+          iconBuilder: _railIconBuilder(agent.id, manager),
+        ),
+    ];
+    if (railOrder.isNotEmpty && railItems.length >= 2) {
+      final byId = {for (final item in railItems) item.id: item};
+      final seen = <String>{};
+      railItems = [
+        for (final orderId in railOrder)
+          if (byId[_fromOrderId(orderId)] case final item?
+              when seen.add(item.id))
+            item,
+        for (final item in railItems)
+          if (seen.add(item.id)) item,
+      ];
+    }
+
+    final hasRail = railItems.length >= 2;
+    final railIds = {for (final item in railItems) item.id};
+    final activeRailId = railIds.contains(widget.selectedAgentId)
+        ? widget.selectedAgentId
+        : railItems.first.id;
+    final viewedRailId = _menuOpen && railIds.contains(_viewedRailId)
+        ? _viewedRailId!
+        : activeRailId;
+    final searchingAll = hasRail && _searchQuery.trim().isNotEmpty;
+
+    final agentById = {for (final a in agents) a.id: a};
+    final agentHasEfforts = {
+      for (final a in agents) a.id: a.models.any((m) => m.efforts.isNotEmpty),
+    };
+    final entriesByEncodedId = <String, _PickerModelEntry>{};
+
+    List<KernelOption> buildOptionsForAgent(
+      OrchestratorAgentOption agent, {
+      required bool includeGroup,
+    }) {
+      final fallbackIcon = _railIconBuilder(agent.id, manager);
+      final pluginGroup = agent.id == 'claude-code'
+          ? null
+          : KernelOptionGroup(
+              pluginGroupId(agent.id),
+              agent.label,
+              iconBuilder: fallbackIcon,
+            );
+      final out = <KernelOption>[];
+      for (final model in agent.models) {
+        final encodedId = _encodeId(agent.id, model.id);
+        entriesByEncodedId[encodedId] = _PickerModelEntry(
+          agentId: agent.id,
+          model: model,
+        );
+        KernelOptionGroup? group;
+        if (includeGroup) {
+          if (agent.id == 'claude-code') {
+            final groupId = model.groupId.isNotEmpty
+                ? model.groupId
+                : (parseModelRef(model.id)?.provider ?? builtinProviderId);
+            final groupLabel = model.groupLabel.isNotEmpty
+                ? model.groupLabel
+                : (groupId == builtinProviderId ? 'Claude Code' : groupId);
+            group = KernelOptionGroup(
+              groupId,
+              groupLabel,
+              iconBuilder: (size, color) =>
+                  ProviderIcon(groupId, size: size, color: color),
+            );
+          } else {
+            group = pluginGroup;
+          }
+        }
+        out.add(
+          KernelOption(
+            encodedId,
+            model.label,
+            Icons.bolt_rounded,
+            model.description,
+            iconBuilder: _modelIconBuilder(
+              agent.id,
+              model,
+              manager,
+              fallbackIcon,
+            ),
+            group: group,
+          ),
+        );
+      }
+      return out;
+    }
+
+    final List<KernelOption> paneOptions;
+    final bool alwaysShowGroups;
+    final Widget? headerNotice;
+
+    if (searchingAll) {
+      paneOptions = [
+        for (final item in railItems)
+          if (agentById[item.id] case final agent?)
+            ...buildOptionsForAgent(agent, includeGroup: true),
+      ];
+      alwaysShowGroups = paneOptions.any((o) => o.group != null);
+      headerNotice = null;
+    } else if (viewedRailId == 'claude-code') {
+      final claudeAgent = agentById['claude-code'] ?? agents.first;
+      paneOptions = buildOptionsForAgent(claudeAgent, includeGroup: true);
+      alwaysShowGroups = paneOptions.any(
+        (o) => o.group != null && o.group!.id != builtinProviderId,
+      );
+      headerNotice = null;
+    } else {
+      final agent = agentById[viewedRailId] ?? agents.first;
+      paneOptions = buildOptionsForAgent(agent, includeGroup: false);
+      alwaysShowGroups = false;
+      headerNotice = _buildPluginNotice(context, manager, agent.id);
+    }
+
+    final selectedEncodedId = _encodeId(
+      selectedAgent?.id ?? widget.selectedAgentId,
+      selectedModel?.id ?? widget.selectedModelId,
+    );
+    final selectedKernelOption =
+        paneOptions.where((o) => o.id == selectedEncodedId).firstOrNull ??
+        KernelOption(
+          selectedEncodedId,
+          displayModelLabel ?? '',
+          Icons.bolt_rounded,
+          '',
+        );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          widget.label,
+          style: TextStyle(color: p.textFaint, fontSize: 10.5),
+        ),
+        const SizedBox(height: 3),
+        ComposerPicker(
+          options: paneOptions,
+          selected: selectedKernelOption,
+          describes: false,
+          menuWidth: 340,
+          railWidth: 180,
+          menuPlacement: const (
+            side: FloatingSide.bottom,
+            align: FloatingAlign.start,
+          ),
+          searchPlaceholder: l10n.modelsSearch,
+          onQueryChanged: hasRail
+              ? (query) {
+                  if (_searchQuery == query) return;
+                  setState(() => _searchQuery = query);
+                }
+              : null,
+          alwaysShowGroups: alwaysShowGroups,
+          headerNotice: headerNotice,
+          railItems: hasRail ? railItems : const [],
+          activeRailId: hasRail ? activeRailId : null,
+          viewedRailId: hasRail ? viewedRailId : null,
+          onRailViewed: hasRail
+              ? (id) {
+                  if (_viewedRailId == id && _searchQuery.isEmpty) return;
+                  setState(() {
+                    _viewedRailId = id;
+                    _searchQuery = '';
+                  });
+                  _maybeRefreshPlugin(id);
+                }
+              : null,
+          onRailReordered: hasRail
+              ? (visibleIds) {
+                  final saved = ModelPickerRailOrderSetting.current();
+                  final mapped = [for (final id in visibleIds) _toOrderId(id)];
+                  final merged = ModelPickerRailOrderSetting.merge(
+                    _optimisticRailOrder ?? saved,
+                    mapped,
+                  );
+                  setState(() {
+                    _optimisticRailOrder = merged;
+                    _savedOrderAtReorder = saved;
+                  });
+                  ModelPickerRailOrderSetting.write?.call(merged);
+                }
+              : null,
+          settingsOf: (option) {
+            final entry = entriesByEncodedId[option.id];
+            if (entry == null) return const [];
+            return _settingsForOption(
+              entry,
+              agentHasEfforts[entry.agentId] ?? false,
+            );
+          },
+          onMenuOpenChanged: (open) {
+            if (_menuOpen != open) {
+              _menuOpen = open;
+              widget.onMenuVisibilityChanged(open);
+            }
+            if (hasRail) {
+              setState(() {
+                _viewedRailId = open ? activeRailId : null;
+                _searchQuery = '';
+              });
+            } else {
+              if (!open) _viewedRailId = null;
+              _searchQuery = '';
+            }
+            if (open) _maybeRefreshPlugin(activeRailId);
+          },
+          tapRegionGroupId: widget.tapRegionGroupId,
+          triggerBuilder: (context, hovered, open) => _buildTrigger(
+            context,
+            effectiveEnabled: true,
+            hovered: hovered,
+            open: open,
+            modelLabel: displayModelLabel,
+            effortLabel: displayEffortLabel,
+          ),
+          onSelected: (option) {
+            final entry = entriesByEncodedId[option.id];
+            if (entry == null) return;
+            widget.onSelected?.call(entry.agentId, entry.model.id, null);
+          },
+        ),
+      ],
+    );
+  }
+
+  List<ModelSettingChoice> _settingsForOption(
+    _PickerModelEntry entry,
+    bool agentHasAnyEffortMetadata,
+  ) {
+    final isCurrent =
+        entry.agentId == widget.selectedAgentId &&
+        entry.model.id == widget.selectedModelId;
+    final currentEffort = isCurrent ? widget.selectedEffort.trim() : '';
+
+    final List<String> rawEfforts;
+    if (entry.model.efforts.isNotEmpty) {
+      rawEfforts = entry.model.efforts;
+    } else if (widget.includeDefaultEffort && !agentHasAnyEffortMetadata) {
+      rawEfforts = defaultOrchestratorEffortOptions;
+    } else {
+      rawEfforts = const [];
+    }
+
+    final seen = <String>{};
+    final options = <KernelOption>[];
+    if (widget.includeDefaultEffort &&
+        (rawEfforts.isNotEmpty || currentEffort.isNotEmpty)) {
+      seen.add('');
+      options.add(
+        const KernelOption('', '默认', Icons.auto_awesome_rounded, ''),
+      );
+    }
+    for (final raw in rawEfforts) {
+      final id = raw.trim();
+      if (id.isEmpty || !seen.add(id.toLowerCase())) continue;
+      options.add(
+        KernelOption(
+          id,
+          formatOrchestratorEffortLabel(id),
+          Icons.bolt_rounded,
+          '',
+        ),
+      );
+    }
+    if (currentEffort.isNotEmpty && seen.add(currentEffort.toLowerCase())) {
+      options.add(
+        KernelOption(
+          currentEffort,
+          formatOrchestratorEffortLabel(currentEffort),
+          Icons.bolt_rounded,
+          '',
+        ),
+      );
+    }
+    if (options.isEmpty) return const [];
+
+    final KernelOption? selectedOpt;
+    if (!isCurrent) {
+      selectedOpt = null;
+    } else if (currentEffort.isEmpty && widget.includeDefaultEffort) {
+      selectedOpt = options.firstWhere((o) => o.id.isEmpty);
+    } else {
+      selectedOpt = options
+          .where((o) => o.id.toLowerCase() == currentEffort.toLowerCase())
+          .firstOrNull;
+    }
+
+    return [
+      ModelSettingChoice(
+        kind: KernelChoiceKind.effort,
+        options: options,
+        selected: selectedOpt,
+        onSelected: (effortOpt) =>
+            widget.onSelected?.call(entry.agentId, entry.model.id, effortOpt.id),
+      ),
+    ];
   }
 }
 

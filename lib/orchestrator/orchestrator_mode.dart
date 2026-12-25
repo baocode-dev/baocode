@@ -197,6 +197,8 @@ class OrchestratorModelOption {
     required this.label,
     this.description = '',
     this.efforts = const [],
+    this.groupId = '',
+    this.groupLabel = '',
   });
 
   final String id;
@@ -206,11 +208,17 @@ class OrchestratorModelOption {
   /// Supported thinking/reasoning effort IDs for this model (empty = default).
   final List<String> efforts;
 
+  /// Optional provider/source group ID and display label (e.g. custom upstream).
+  final String groupId;
+  final String groupLabel;
+
   Map<String, Object?> toJson() => {
     'id': id,
     'label': label,
     if (description.isNotEmpty) 'description': description,
     if (efforts.isNotEmpty) 'efforts': efforts,
+    if (groupId.isNotEmpty) 'groupId': groupId,
+    if (groupLabel.isNotEmpty) 'groupLabel': groupLabel,
   };
 
   factory OrchestratorModelOption.fromJson(Map<Object?, Object?> json) {
@@ -227,6 +235,8 @@ class OrchestratorModelOption {
                 if (e is String && e.trim().isNotEmpty) e.trim(),
             ]
           : const [],
+      groupId: '${json['groupId'] ?? ''}'.trim(),
+      groupLabel: '${json['groupLabel'] ?? ''}'.trim(),
     );
   }
 
@@ -236,11 +246,19 @@ class OrchestratorModelOption {
       other.id == id &&
       other.label == label &&
       other.description == description &&
-      listEquals(other.efforts, efforts);
+      listEquals(other.efforts, efforts) &&
+      other.groupId == groupId &&
+      other.groupLabel == groupLabel;
 
   @override
-  int get hashCode =>
-      Object.hash(id, label, description, Object.hashAll(efforts));
+  int get hashCode => Object.hash(
+    id,
+    label,
+    description,
+    Object.hashAll(efforts),
+    groupId,
+    groupLabel,
+  );
 }
 
 /// An available agent/kernel and its discovered models for orchestration.

@@ -66,21 +66,51 @@ abstract final class OrchestratorAgentCatalog {
       );
       if (isBuiltin) {
         final currentSession = workspace?.current?.session;
-        final currentModels = currentSession?.models?.options;
+        final currentModels = currentSession?.kernel.id == 'claude-code'
+            ? currentSession?.models?.options
+            : null;
         if (currentModels != null) {
           for (final opt in currentModels) {
+            final pluginRef = parsePluginModelRef(opt.id);
+            final pluginId =
+                parsePluginGroupId(opt.group?.id) ?? pluginRef?.pluginId;
             final effortSetting = currentSession
                 ?.modelSettings(opt.id)
                 .where((s) => s.kind == KernelChoiceKind.effort)
                 .firstOrNull;
+            final efforts = <String>[
+              for (final e in effortSetting?.options ?? const []) e.id,
+            ];
+            if (pluginId != null) {
+              final rawModelId = pluginRef?.modelId ?? opt.id;
+              if (rawModelId == pluginDefaultModelId) continue;
+              final pluginLabel =
+                  manager?.installedById(pluginId)?.manifest.label ??
+                  opt.group?.label ??
+                  defaultOrchestratorAgentLabel(pluginId);
+              final pluginBucket = bucketFor(
+                pluginId,
+                label: pluginLabel,
+                source: 'plugin',
+              );
+              pluginBucket.addModel(
+                OrchestratorModelOption(
+                  id: rawModelId,
+                  label: opt.label,
+                  description: opt.description,
+                  efforts: efforts,
+                ),
+              );
+              continue;
+            }
             bucket.addModel(
               OrchestratorModelOption(
                 id: opt.id,
                 label: opt.label,
                 description: opt.description,
-                efforts: [
-                  for (final e in effortSetting?.options ?? const []) e.id,
-                ],
+                efforts: efforts,
+                groupId: opt.group?.id ?? '',
+                groupLabel: opt.group?.label ?? '',
               ),
             );
           }
@@ -147,11 +177,18 @@ abstract final class OrchestratorAgentCatalog {
       );
       for (final model in provider.models) {
         if (!model.enabled || model.kind != ModelKind.chat) continue;
+        if (targetId == 'claude-code' &&
+            bucket.hasModel(modelRef(provider.id, model.id))) {
+          continue;
+        }
         bucket.addModel(
           OrchestratorModelOption(
             id: model.id,
-            label: model.displayName,
+            label: provider.labelOf(model),
             description: provider.name,
+            efforts: model.effortLevels,
+            groupId: targetId == 'claude-code' ? provider.id : '',
+            groupLabel: targetId == 'claude-code' ? provider.name : '',
           ),
         );
       }
@@ -238,6 +275,8 @@ class _AgentBucket {
   final bool available;
   final List<OrchestratorModelOption> models = [];
   final Set<String> _seenModelIds = {};
+
+  bool hasModel(String id) => _seenModelIds.contains(id.toLowerCase());
 
   void addModel(OrchestratorModelOption option) {
     if (option.id.isEmpty) return;
@@ -580,6 +619,9 @@ class WorkspaceOrchestratorHost
         choice.options.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
         choice.options
             .where((o) => o.label.toLowerCase() == wanted)
+            .firstOrNull ??
+        choice.options
+            .where((o) => parseModelRef(o.id)?.model.toLowerCase() == wanted)
             .firstOrNull;
     if (match != null && choice.selected.id != match.id) {
       choice.onSelected(match);

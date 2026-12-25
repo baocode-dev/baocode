@@ -898,6 +898,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Selects [modelId] and/or [effortId] on this main coordinator session
   /// directly (used when editing an `inherit` leader node on the canvas).
   void selectCoordinatorModelAndEffort({String? modelId, String? effortId}) {
+    String? resolvedModelId;
+    var modelChanged = false;
     if (modelId != null && modelId.trim().isNotEmpty) {
       final wanted = modelId.trim().toLowerCase();
       final choice = models;
@@ -909,13 +911,18 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
             choice.options
                 .where((o) => o.label.toLowerCase() == wanted)
                 .firstOrNull;
-        if (match != null && choice.selected.id != match.id) {
-          choice.onSelected(match);
+        if (match != null) {
+          resolvedModelId = match.id;
+          if (choice.selected.id != match.id) {
+            choice.onSelected(match);
+            modelChanged = true;
+          }
         }
       }
+      resolvedModelId ??= modelId.trim();
     }
     if (effortId != null && effortId.trim().isNotEmpty) {
-      final activeModelId = models?.selected.id ?? modelId?.trim() ?? '';
+      final activeModelId = resolvedModelId ?? models?.selected.id ?? '';
       if (activeModelId.isNotEmpty) {
         final wantedEffort = effortId.trim().toLowerCase();
         final setting = modelSettings(activeModelId)
@@ -929,7 +936,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
               setting.options
                   .where((o) => o.label.toLowerCase() == wantedEffort)
                   .firstOrNull;
-          if (match != null && setting.selected?.id != match.id) {
+          if (match != null &&
+              (modelChanged || setting.selected?.id != match.id)) {
             setting.onSelected(match);
           }
         }

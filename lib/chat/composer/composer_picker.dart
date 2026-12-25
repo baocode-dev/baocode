@@ -72,6 +72,11 @@ class ComposerPicker extends StatefulWidget {
     this.showFooterDivider = false,
     this.collapsibleGroups = true,
     this.groupTrailingOf,
+    this.triggerBuilder,
+    this.menuPlacement = const (
+      side: FloatingSide.top,
+      align: FloatingAlign.start,
+    ),
   }) : assert(settingsOf == null || submenuOf == null);
 
   final List<KernelOption> options;
@@ -205,6 +210,14 @@ class ComposerPicker extends StatefulWidget {
   /// Optional right-aligned metadata text shown on a group heading (e.g.
   /// item count).
   final String? Function(KernelOptionGroup group)? groupTrailingOf;
+
+  /// Optional custom trigger widget replacing the compact composer pill
+  /// (e.g. a form select field reusing the full picker menu).
+  final Widget Function(BuildContext context, bool hovered, bool open)?
+  triggerBuilder;
+
+  /// Preferred placement of the floating menu relative to the trigger.
+  final FloatingPlacement menuPlacement;
 
   /// Options from which the search shows.
   static const searchFrom = 10;
@@ -1151,7 +1164,9 @@ class ComposerPickerState extends State<ComposerPicker> {
   Widget build(BuildContext context) {
     Widget pill = HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => _buildPill(hovered, _open),
+      builder: (context, hovered) =>
+          widget.triggerBuilder?.call(context, hovered, _open) ??
+          _buildPill(hovered, _open),
     );
     // The workbench hover, as upstream's pickers in the chat input have. In
     // a node of its own: the menu's layer and the hover's each graft their
@@ -1166,11 +1181,11 @@ class ComposerPickerState extends State<ComposerPicker> {
     }
     return FloatingLayer(
       visible: _open,
-      // Above the pill; below it when there is no room (e.g. a message being
-      // edited at the top of the window). When the left rail is shown, extend
-      // the card leftward so the right pane stays aligned with the pill;
-      // FloatingLayer clamps it inside the viewport bounds.
-      placement: (side: FloatingSide.top, align: FloatingAlign.start),
+      // Above the pill by default; flips automatically when there is no room.
+      // When the left rail is shown, extend the card leftward so the right
+      // pane stays aligned with the trigger; FloatingLayer clamps it inside
+      // the viewport bounds.
+      placement: widget.menuPlacement,
       anchorRect: _hasRail
           ? (rect) => Rect.fromLTRB(
               rect.left - widget.railWidth - _railDividerWidth,

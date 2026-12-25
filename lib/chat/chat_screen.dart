@@ -2302,6 +2302,8 @@ class _ChatScreenState extends State<ChatScreen>
             id: opt.id,
             label: opt.label.isEmpty ? opt.id : opt.label,
             description: opt.description,
+            groupId: opt.group?.id ?? '',
+            groupLabel: opt.group?.label ?? '',
             efforts: [
               for (final s in _session.modelSettings(opt.id))
                 if (s.kind == KernelChoiceKind.effort)

@@ -75,6 +75,119 @@ class _NonQueuingFakeKernel implements AgentKernel {
   Future<void> get stopped => _stopped.future;
 }
 
+class _CatalogFakeKernel implements AgentKernel, SelectsModel, SelectsEffort {
+  @override
+  late KernelDescriptor descriptor;
+
+  @override
+  String? get sessionId => 'catalog-session';
+
+  final _events = StreamController<KernelEvent>.broadcast();
+  final _stopped = Completer<void>();
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  late final KernelChoiceSource model = _StaticChoiceSource(
+    options: const [
+      KernelOption(
+        'claude-opus-4-6',
+        'Claude Opus 4.6',
+        Icons.bolt_rounded,
+        '',
+        group: KernelOptionGroup('claude-code', 'Claude Code'),
+      ),
+      KernelOption(
+        '@relay/deepseek-v4',
+        'DeepSeek V4',
+        Icons.hub_outlined,
+        '',
+        group: KernelOptionGroup('relay', 'Company Relay'),
+      ),
+      KernelOption(
+        '@plugin:antigravity/gemini-neon',
+        'Gemini Neon',
+        Icons.auto_awesome_rounded,
+        '',
+        group: KernelOptionGroup('plugin:antigravity', 'Antigravity'),
+      ),
+      KernelOption(
+        '@plugin:codex/default',
+        'Codex',
+        Icons.hub_outlined,
+        '',
+        group: KernelOptionGroup('plugin:codex', 'Codex'),
+      ),
+    ],
+    selected: 'claude-opus-4-6',
+  );
+
+  @override
+  late final ModelSetting effort = _StaticEffortSetting();
+
+  @override
+  void send(KernelTurn turn) {}
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+  @override
+  void cancel() {}
+  @override
+  void restart() {}
+  @override
+  void prepare() {}
+  @override
+  void release() {}
+  @override
+  void dispose() {
+    if (!_stopped.isCompleted) _stopped.complete();
+    unawaited(_events.close());
+  }
+
+  @override
+  Future<void> get stopped => _stopped.future;
+}
+
+class _StaticChoiceSource implements KernelChoiceSource {
+  const _StaticChoiceSource({required this.options, required this.selected});
+
+  @override
+  final List<KernelOption> options;
+  @override
+  final String? selected;
+  @override
+  void select(String id) {}
+}
+
+class _StaticEffortSetting implements ModelSetting {
+  @override
+  String? get selected => 'high';
+
+  @override
+  bool get toggle => false;
+
+  @override
+  List<KernelOption> optionsFor(String model) =>
+      model == '@plugin:antigravity/gemini-neon'
+      ? const [
+          KernelOption('low', 'Low', Icons.bolt_rounded, ''),
+          KernelOption('high', 'High', Icons.bolt_rounded, ''),
+        ]
+      : const [
+          KernelOption('medium', 'Medium', Icons.bolt_rounded, ''),
+          KernelOption('high', 'High', Icons.bolt_rounded, ''),
+        ];
+
+  @override
+  String? selectedFor(String model) => 'high';
+
+  @override
+  void select(String model, String option) {}
+}
+
 void main() {
   group('OrchestratorAgentCatalog', () {
     test('discovers real models from enabled ModelProviders', () {
@@ -116,7 +229,79 @@ void main() {
       expect(claude, isNotNull);
       expect(claude!.models.map((m) => m.id), contains('claude-opus-4-6'));
       expect(claude.models.map((m) => m.id), isNot(contains('gpt-image-2')));
+      final claudeOpus = claude.models.firstWhere(
+        (m) => m.id == 'claude-opus-4-6',
+      );
+      expect(claudeOpus.groupId, 'anthropic-custom');
+      expect(claudeOpus.groupLabel, 'Anthropic');
     });
+
+    test(
+      'separates plugin-routed session models out of claude-code and preserves group metadata',
+      () {
+        final fakeKernel = _CatalogFakeKernel();
+        late final KernelDescriptor desc;
+        desc = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.bolt_rounded,
+          description: '',
+          create: (_) => fakeKernel,
+        );
+        fakeKernel.descriptor = desc;
+        const project = Project('catalog', '/tmp/catalog-test');
+        final workspace = Workspace(
+          projects: const [project],
+          kernels: [desc],
+        );
+        addTearDown(workspace.dispose);
+        workspace.create(project: project);
+
+        final providers = ModelProviders.memory(
+          providers: const [
+            ModelProvider(
+              id: 'relay',
+              name: 'Company Relay',
+              protocol: ProviderProtocol.anthropic,
+              enabled: true,
+              models: [
+                ProviderModel(id: 'deepseek-v4', label: 'DeepSeek V4'),
+              ],
+            ),
+          ],
+        );
+
+        final agents = OrchestratorAgentCatalog.discover(
+          workspace: workspace,
+          modelProviders: providers,
+        );
+
+        final claude = agents.where((a) => a.id == 'claude-code').firstOrNull;
+        expect(claude, isNotNull);
+        // Built-in + custom provider stay in claude-code without duplicating
+        // `@relay/deepseek-v4` with raw `deepseek-v4`, and plugin models are
+        // split out into their own bucket.
+        expect(
+          claude!.models.map((m) => m.id),
+          containsAll(['claude-opus-4-6', '@relay/deepseek-v4']),
+        );
+        expect(claude.models.map((m) => m.id), isNot(contains('deepseek-v4')));
+        expect(
+          claude.models.map((m) => m.id),
+          isNot(contains('@plugin:antigravity/gemini-neon')),
+        );
+        final relayModel = claude.models.firstWhere(
+          (m) => m.id == '@relay/deepseek-v4',
+        );
+        expect(relayModel.groupId, 'relay');
+        expect(relayModel.groupLabel, 'Company Relay');
+
+        final agy = agents.where((a) => a.id == 'antigravity').firstOrNull;
+        expect(agy, isNotNull);
+        expect(agy!.models.map((m) => m.id), ['gemini-neon']);
+        expect(agy.models.first.efforts, ['low', 'high']);
+      },
+    );
   });
 
   group('WorkspaceOrchestratorHost.rateLimitPattern', () {
