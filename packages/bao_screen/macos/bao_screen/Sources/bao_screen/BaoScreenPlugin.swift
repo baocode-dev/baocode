@@ -10,12 +10,22 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
     private static let encodedFramesChannelName = "dev.baocode.bao_screen/encoded_frames"
     private static let decodeFrameChannelName = "dev.baocode.bao_screen/decode_frame"
 
+    private let controlChannel: FlutterMethodChannel
     private let textureRegistry: FlutterTextureRegistry
     private let encodedFramesChannel: FlutterBasicMessageChannel
     private let decodeFrameChannel: FlutterBasicMessageChannel
 
     private let captureManager = ScreenCaptureManager()
     private let inputInjector = InputInjector()
+    private let permissionQueue = DispatchQueue(
+        label: "dev.baocode.bao_screen.permissions",
+        qos: .userInitiated
+    )
+    private var lastPermissions: (screen: Bool, input: Bool)?
+    private var appActiveObserver: NSObjectProtocol?
+    private var accessibilityObserver: NSObjectProtocol?
+    private var permissionPollTimer: Timer?
+    private var permissionPollRemaining: Int = 0
 
     private let viewersLock = NSLock()
     private var viewers: [Int: H264VideoDecoder] = [:]
@@ -38,6 +48,7 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         )
 
         let instance = BaoScreenPlugin(
+            controlChannel: controlChannel,
             textureRegistry: registrar.textures,
             encodedFramesChannel: encodedChannel,
             decodeFrameChannel: decodeChannel
@@ -46,10 +57,12 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
     }
 
     init(
+        controlChannel: FlutterMethodChannel,
         textureRegistry: FlutterTextureRegistry,
         encodedFramesChannel: FlutterBasicMessageChannel,
         decodeFrameChannel: FlutterBasicMessageChannel
     ) {
+        self.controlChannel = controlChannel
         self.textureRegistry = textureRegistry
         self.encodedFramesChannel = encodedFramesChannel
         self.decodeFrameChannel = decodeFrameChannel
@@ -59,9 +72,38 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
             self?.handleDecodeFrameMessage(message)
             reply(nil)
         }
+        self.appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, self.lastPermissions != nil else { return }
+            _ = self.refreshAndNotifyPermissionsIfChanged()
+        }
+        self.accessibilityObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, self.lastPermissions != nil else { return }
+            for delay in [0.15, 0.5] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self = self, self.lastPermissions != nil else { return }
+                    _ = self.refreshAndNotifyPermissionsIfChanged()
+                }
+            }
+        }
     }
 
     deinit {
+        permissionPollTimer?.invalidate()
+        permissionPollTimer = nil
+        if let observer = appActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = accessibilityObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
         captureManager.stopCapture()
         disposeAllViewers()
     }
@@ -71,24 +113,18 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
         case "checkPermissions":
-            result(currentPermissionsMap())
+            result(refreshAndNotifyPermissionsIfChanged())
 
         case "requestPermissions":
             let args = call.arguments as? [String: Any] ?? [:]
-            if (args["screen"] as? Bool) == true {
-                _ = CGRequestScreenCaptureAccess()
-            }
-            if (args["input"] as? Bool) == true {
-                let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-                let options = [promptKey: true] as CFDictionary
-                _ = AXIsProcessTrustedWithOptions(options)
-            }
-            result(currentPermissionsMap())
+            let wantScreen = (args["screen"] as? Bool) == true
+            let wantInput = (args["input"] as? Bool) == true
+            requestPermissions(wantScreen: wantScreen, wantInput: wantInput, result: result)
 
         case "openPermissionSettings":
             let args = call.arguments as? [String: Any] ?? [:]
             let kind = args["kind"] as? String ?? ""
-            result(openPermissionSettings(kind: kind))
+            openPermissionSettings(kind: kind, result: result)
 
         case "listDisplays":
             let displays = DisplayCatalog.listDisplays().map { $0.toDictionary() }
@@ -213,24 +249,199 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
 
     // MARK: - Helpers
 
-    private func currentPermissionsMap() -> [String: Any] {
+    private func currentPermissions() -> (screen: Bool, input: Bool) {
+        return (
+            screen: CGPreflightScreenCaptureAccess(),
+            input: AXIsProcessTrusted()
+        )
+    }
+
+    private static func permissionsMap(_ perms: (screen: Bool, input: Bool)) -> [String: Any] {
         return [
-            "screen": CGPreflightScreenCaptureAccess(),
-            "input": AXIsProcessTrusted(),
+            "screen": perms.screen,
+            "input": perms.input,
             "platform": "macos",
         ]
     }
 
-    private func openPermissionSettings(kind: String) -> Bool {
-        let urlString: String
+    @discardableResult
+    private func recordAndNotifyPermissions(_ current: (screen: Bool, input: Bool)) -> [String: Any] {
+        let map = Self.permissionsMap(current)
+        if let last = lastPermissions {
+            if last.screen != current.screen || last.input != current.input {
+                lastPermissions = current
+                controlChannel.invokeMethod("onPermissionsChanged", arguments: map)
+            }
+        } else {
+            lastPermissions = current
+        }
+        if current.screen && current.input {
+            stopPermissionPollTimer()
+        }
+        return map
+    }
+
+    @discardableResult
+    private func refreshAndNotifyPermissionsIfChanged() -> [String: Any] {
+        return recordAndNotifyPermissions(currentPermissions())
+    }
+
+    private func startPermissionPollTimer() {
+        permissionPollRemaining = 60
+        guard permissionPollTimer == nil else { return }
+        permissionPollTimer = Timer.scheduledTimer(
+            withTimeInterval: 1.0,
+            repeats: true
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            let perms = self.currentPermissions()
+            _ = self.recordAndNotifyPermissions(perms)
+            self.permissionPollRemaining -= 1
+            if (perms.screen && perms.input) || self.permissionPollRemaining <= 0 {
+                self.stopPermissionPollTimer()
+            }
+        }
+    }
+
+    private func stopPermissionPollTimer() {
+        permissionPollTimer?.invalidate()
+        permissionPollTimer = nil
+        permissionPollRemaining = 0
+    }
+
+    private func requestPermissions(
+        wantScreen: Bool,
+        wantInput: Bool,
+        result: @escaping FlutterResult
+    ) {
+        if wantScreen && !CGPreflightScreenCaptureAccess() {
+            _ = CGRequestScreenCaptureAccess()
+        }
+        guard wantInput && !AXIsProcessTrusted() else {
+            let perms = currentPermissions()
+            let map = recordAndNotifyPermissions(perms)
+            if (wantScreen && !perms.screen) || (wantInput && !perms.input) {
+                startPermissionPollTimer()
+            }
+            result(map)
+            return
+        }
+
+        let bundleId = Bundle.main.bundleIdentifier
+        permissionQueue.async { [weak self] in
+            Self.resetAccessibilityTCCIfUntrusted(bundleIdentifier: bundleId)
+            DispatchQueue.main.async {
+                Self.promptAccessibilityIfUntrusted()
+                guard let self = self else {
+                    result(Self.permissionsMap((
+                        screen: CGPreflightScreenCaptureAccess(),
+                        input: AXIsProcessTrusted()
+                    )))
+                    return
+                }
+                let perms = self.currentPermissions()
+                let map = self.recordAndNotifyPermissions(perms)
+                if !perms.input || (wantScreen && !perms.screen) {
+                    self.startPermissionPollTimer()
+                }
+                result(map)
+            }
+        }
+    }
+
+    private func openPermissionSettings(
+        kind: String,
+        result: @escaping FlutterResult
+    ) {
         switch kind {
         case "screen":
-            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            if !CGPreflightScreenCaptureAccess() {
+                _ = CGRequestScreenCaptureAccess()
+            }
+            let perms = currentPermissions()
+            _ = recordAndNotifyPermissions(perms)
+            if !perms.screen {
+                startPermissionPollTimer()
+            }
+            result(Self.openSystemSettings(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            ))
+
         case "input":
-            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            if AXIsProcessTrusted() {
+                _ = refreshAndNotifyPermissionsIfChanged()
+                result(Self.openSystemSettings(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                ))
+                return
+            }
+            let bundleId = Bundle.main.bundleIdentifier
+            permissionQueue.async { [weak self] in
+                Self.resetAccessibilityTCCIfUntrusted(bundleIdentifier: bundleId)
+                DispatchQueue.main.async {
+                    Self.promptAccessibilityIfUntrusted()
+                    if let self = self {
+                        let perms = self.currentPermissions()
+                        _ = self.recordAndNotifyPermissions(perms)
+                        if !perms.input {
+                            self.startPermissionPollTimer()
+                        }
+                    }
+                    result(Self.openSystemSettings(
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                    ))
+                }
+            }
+
         default:
-            return false
+            result(false)
         }
+    }
+
+    private static func promptAccessibilityIfUntrusted() {
+        guard !AXIsProcessTrusted() else { return }
+        let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        let options = [promptKey: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
+
+    /// Clears any stale or previously-denied Accessibility TCC entry for this
+    /// bundle identifier when the current process is untrusted.
+    ///
+    /// After an app update or local ad-hoc build sharing the same bundle ID,
+    /// macOS tccd can retain an older code requirement (`csreq` / `cdhash`)
+    /// that still appears enabled in System Settings while `AXIsProcessTrusted()`
+    /// returns false and `AXIsProcessTrustedWithOptions` refuses to re-bind.
+    private static func resetAccessibilityTCCIfUntrusted(bundleIdentifier: String?) {
+        guard !AXIsProcessTrusted(),
+              let bundleId = bundleIdentifier,
+              !bundleId.isEmpty
+        else { return }
+
+        let tccutilPath = "/usr/bin/tccutil"
+        guard FileManager.default.isExecutableFile(atPath: tccutilPath) else { return }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tccutilPath)
+        process.arguments = ["reset", "Accessibility", bundleId]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            finished.signal()
+        }
+        do {
+            try process.run()
+            if finished.wait(timeout: .now() + 2.0) == .timedOut {
+                process.terminate()
+            }
+        } catch {
+            // Best-effort reset; fall through to AXIsProcessTrustedWithOptions.
+        }
+    }
+
+    private static func openSystemSettings(_ urlString: String) -> Bool {
         guard let url = URL(string: urlString) else { return false }
         return NSWorkspace.shared.open(url)
     }
