@@ -488,14 +488,6 @@ class _CliUpdatesState extends State<_CliUpdates> {
       _checked = check;
     } on Object catch (e) {
       _error = e.toString();
-      // The channel preference may have been saved before a download failed.
-      if (check && mounted) {
-        try {
-          _status = await widget.client.claudeUpdate();
-        } on Object {
-          _status = null;
-        }
-      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -525,11 +517,7 @@ class _CliUpdatesState extends State<_CliUpdates> {
             latest ? t.sshCliAlwaysLatest : t.sshCliOnlyStable,
             enabled: !_busy,
             checked: latest == status.latest,
-            onSelected: () {
-              if (latest != status.latest) {
-                unawaited(_load(check: true, latest: latest));
-              }
-            },
+            onSelected: () => unawaited(_load(check: true, latest: latest)),
           ),
         const IdeMenuSeparator(),
       ],

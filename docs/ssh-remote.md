@@ -339,13 +339,15 @@ Haiku（起标题、提交信息）走同一套，只是不触发安装。改了
 
 **不碰用户自己的环境**：不改 PATH，不写 `~/.local/bin`、`~/.local/share/claude`，也不改 shell 配置文件。所以用这份 claude 时会设置 `DISABLE_AUTOUPDATER=1`，因为 claude 自带的自动更新会往 `~/.local` 里装东西。
 
-**在远程终端里用 `claude`**（例如登录：`claude` 然后 `/login`）：安装时还会写一个 `~/.baocode-server/data/claude/bin/claude`（sh 脚本，设置 `DISABLE_AUTOUPDATER=1` 后执行 `CURRENT` 指向的那份；之前装的、还没有这个脚本的，开终端时补上）。服务端用的是这份 claude 时（用户自己没装），BaoCode 打开的远程终端会把这个 `bin` 目录加到 PATH 末尾，并设置 `VSCODE_PATH_PREFIX`，让 shell integration 在 login shell 读完 `/etc/profile` 重设 PATH 后再加回来（VS Code 往终端里放 `code` 也是这样）。用户自己装了 claude 就什么都不加，终端里的 `claude` 和对话用的始终是同一份。用户自己 `ssh` 上去的终端里没有它，要用完整路径。
+**在远程终端里用 `claude`**（例如登录：`claude` 然后 `/login`）：安装时还会写一个 `~/.baocode-server/data/claude/bin/claude`（sh 脚本，设置 `DISABLE_AUTOUPDATER=1` 后执行 `CURRENT` 指向的那份；之前装的、还没有这个脚本的，开终端时补上）。新建远程终端时，服务端按对话的规则选择 CLI。若选中托管版，BaoCode 将其 `bin` 目录放在该终端的 PATH 开头，通过 `VSCODE_PATH_PREFIX` 让 shell integration 在登录脚本运行后恢复优先级。若选中用户版本，则保留原 PATH。打开终端不会触发更新，也不会修改用户的 SSH 环境。
 
 **更新**：启动 BaoCode 管理的 Claude Code CLI 时，服务端按所选渠道在后台检查更新，每天最多一次（以 `.checked` 的修改时间为准）。后台检查失败会在下次到期时重试。
 
 旧版 V15 服务端缺少 `claude/update` 时，客户端隐藏更新入口，其他 SSH 功能照常使用。
 
-连接服务器并选用 Claude Code CLI 后，在 SSH 设置的内核选择器左侧选择更新渠道，或手动检查更新。渠道保存在该服务器的托管安装目录，默认 Stable，首次主动检查或切换渠道时写入 `.channel`。切换渠道和手动检查都会立即查询所选渠道，只有目标版本更高时才下载安装，新会话使用新版。切回 Stable 会保留已经安装的较新版本。自行安装的 CLI 在首次主动检查或切换渠道后参与比较。新版单独安装在 BaoCode 目录，保留用户自己的可执行文件和软链接。
+连接服务器并选用 Claude Code CLI 后，可在 SSH 设置中手动检查更新或选择更新渠道，默认 Stable。两种操作都会立即查询，只有目标版本更高时才下载安装，切回 Stable 也不会降级。仅在明确选择渠道且检查和必要的安装成功后，才原子替换该服务器上的 `.channel`。失败时保留原渠道。
+
+用户自行安装了 CLI 时，新版单独装在 BaoCode 目录，保留原文件及软链接。单次手动检查不会开启后台托管更新，明确选择渠道后才开始按该渠道自动检查。
 
 **装不上时**：报“无法在 xxx 上安装 Claude Code”，详情里写原因和手动安装命令 `curl -fsSL https://claude.ai/install.sh | bash`。
 

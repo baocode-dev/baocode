@@ -175,11 +175,11 @@ class ServerPty {
     // login shell's profile has set it anew (/etc/profile does on Debian).
     var pathPrefix = '';
     if (await _claudeDirectory() case final claude?) {
-      // After the user's own.
+      // The server selected the managed CLI, even if an older one is on PATH.
       final path = environment[pathName];
       environment[pathName] = path == null || path.isEmpty
           ? claude
-          : '$path$separator$claude';
+          : '$claude$separator$path';
       pathPrefix = '$claude$separator';
     }
     if (await _cli?.environment() case final cli?) {

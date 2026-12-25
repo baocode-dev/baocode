@@ -26,9 +26,13 @@ class ClaudeRuntime {
     required this.managed,
     required this.platform,
     this.named = _none,
+    this.requireChannelWithUserCli = false,
   });
 
   final ManagedClaude managed;
+
+  /// A one-off SSH update beside a user CLI does not opt into daily updates.
+  final bool requireChannelWithUserCli;
 
   /// The build the user named to run, in the environment it is found in,
   /// and how they undo that, to say where it is not there; null for none.
@@ -121,7 +125,9 @@ class ClaudeRuntime {
       }
       chosen = best;
     }
-    if (checkUpdates && (chosen == own || _channel.existsSync())) {
+    final automatic =
+        chosen == own && (users.isEmpty || !requireChannelWithUserCli);
+    if (checkUpdates && (automatic || _channel.existsSync())) {
       unawaited(_updateNowAndThen(chosen));
     }
     return chosen;
@@ -186,11 +192,27 @@ class ClaudeRuntime {
         // The requested channel may still be reachable.
       }
     }
-    // Only explicit action opts an external installation into side-by-side updates.
-    _channel.parent.createSync(recursive: true);
-    _channel.writeAsStringSync((latest ?? useLatest) ? 'latest' : 'stable');
-    await fetch(activeVersion: activeVersion);
+    _installing = _fetch(null, null, activeVersion, latest: latest)
+        .then((_) => _recordCheck(latest))
+        .whenComplete(() {
+          _installing = null;
+        });
+    await _installing;
+  }
+
+  void _recordCheck(bool? latest) {
+    _checked.parent.createSync(recursive: true);
     _checked.writeAsStringSync('');
+    if (latest == null) return;
+    final temp = File(
+      '${_channel.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    try {
+      temp.writeAsStringSync(latest ? 'latest' : 'stable', flush: true);
+      temp.renameSync(_channel.path);
+    } finally {
+      if (temp.existsSync()) temp.deleteSync();
+    }
   }
 
   /// Installs newer builds only, with one download in flight.
@@ -207,10 +229,13 @@ class ClaudeRuntime {
   Future<void> _fetch(
     String? version,
     ClaudeDownloadProgress? onProgress,
-    String? activeVersion,
-  ) async {
+    String? activeVersion, {
+    bool? latest,
+  }) async {
     final release = ClaudeRelease();
-    version ??= await release.version(useLatest ? 'latest' : 'stable');
+    version ??= await release.version(
+      (latest ?? useLatest) ? 'latest' : 'stable',
+    );
     final active = _parse(activeVersion);
     final current = _parse(managed.version);
     final target = _parse(version);

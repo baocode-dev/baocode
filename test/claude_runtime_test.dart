@@ -129,6 +129,28 @@ void main() {
   );
 
   test(
+    'a failed channel check does not opt a user installation into updates',
+    () async {
+      final user = build('user', '2.1.353');
+      CliLocator.candidatesOverride = (_) => [user];
+      releases.refuse = true;
+      await expectLater(
+        runtime.checkUpdate(latest: true),
+        throwsA(isA<ClaudeDownloadFailed>()),
+      );
+      expect(
+        File(p.join(runtime.managed.directory, '.channel')).existsSync(),
+        isFalse,
+      );
+      expect((await runtime.locate()).executable, user);
+      expect(
+        File(p.join(runtime.managed.directory, '.checked')).existsSync(),
+        isFalse,
+      );
+    },
+  );
+
+  test(
     'daily checks use the saved channel and never roll back a newer build',
     () async {
       install('10.0.0');
