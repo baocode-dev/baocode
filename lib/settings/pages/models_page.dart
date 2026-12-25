@@ -1626,8 +1626,17 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
             ),
           ),
         // Reset credits are ChatGPT's.
-        if (provider.accounts.isNotEmpty && !antigravity)
+        if (provider.accounts.isNotEmpty && !antigravity) ...[
           _autoResetCredits(context),
+          SettingsSwitchRow(
+            label: l10n.modelsUseCreditsAfterFiveHours,
+            description: l10n.modelsUseCreditsAfterFiveHoursDescription,
+            value: provider.useCreditsAfterFiveHours,
+            onChanged: (value) => unawaited(
+              _save(_providerNow.copyWith(useCreditsAfterFiveHours: value)),
+            ),
+          ),
+        ],
         SettingsRow(
           label: login != null
               ? l10n.modelsAccountSigningIn

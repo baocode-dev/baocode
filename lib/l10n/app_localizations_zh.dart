@@ -13380,6 +13380,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get autoResetCreditsToggle => '自动使用重置卡';
 
   @override
+  String get modelsUseCreditsAfterFiveHours => '五小时额度用尽后使用额外点数';
+
+  @override
+  String get modelsUseCreditsAfterFiveHoursDescription =>
+      '五小时窗口已满但账号仍有额外点数且服务端允许请求时，本地继续选用该账号；仍遵守服务端拒绝和 429 冷却。';
+
+  @override
   String modelsResetCredits(int count) {
     return '可重置 $count 次';
   }

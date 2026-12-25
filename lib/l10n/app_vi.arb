@@ -3781,6 +3781,8 @@
   "ustatClearConfirm": "{what}?",
   "ustatClearDetail": "Các cuộc gọi sẽ bị xóa khỏi máy tính này. Điều này không thể hoàn tác được.",
   "autoResetCreditsToggle": "Tín dụng đặt lại tự động sử dụng",
+  "modelsUseCreditsAfterFiveHours": "Dùng điểm bổ sung sau giới hạn 5 giờ",
+  "modelsUseCreditsAfterFiveHoursDescription": "Khi cửa sổ 5 giờ đã đầy nhưng tài khoản còn điểm bổ sung và máy chủ vẫn cho phép, giữ tài khoản khả dụng cục bộ; vẫn tuân thủ từ chối của máy chủ và thời gian chờ 429.",
   "modelsResetCredits": "{count, plural, =1{còn 1 lần đặt lại} other{{count} đặt lại còn lại}}",
   "modelsResetCreditsTitle": "{count, plural, =1{1 tín dụng đặt lại} other{Tín dụng đặt lại {count}}}",
   "modelsResetCreditsDetail": "Việc sử dụng một tài khoản sẽ bắt đầu hết hạn ngạch của tài khoản này cùng một lúc.",

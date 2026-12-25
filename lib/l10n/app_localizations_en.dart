@@ -14127,6 +14127,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get autoResetCreditsToggle => 'Auto-Use Reset Credits';
 
   @override
+  String get modelsUseCreditsAfterFiveHours =>
+      'Use Extra Credits After Five-Hour Limit';
+
+  @override
+  String get modelsUseCreditsAfterFiveHoursDescription =>
+      'When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.';
+
+  @override
   String modelsResetCredits(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
