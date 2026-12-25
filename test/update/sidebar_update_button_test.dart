@@ -3,7 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/update/update_service.dart';
+import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/workspace/workspace.dart';
 
 import 'update_fakes.dart';
@@ -16,6 +18,7 @@ void main() {
     UpdateService service,
     VoidCallback onUpdate, {
     Workspace? workspace,
+    VoidCallback? onOpenSettings,
   }) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
@@ -29,7 +32,7 @@ void main() {
             child: Sidebar(
               workspace: ws,
               onCollapse: () {},
-              onOpenSettings: () {},
+              onOpenSettings: onOpenSettings ?? () {},
               updates: service,
               onUpdate: onUpdate,
             ),
@@ -42,9 +45,13 @@ void main() {
   }
 
   Finder update() => find.text(l10n.updateButton);
-  Finder gear() => find.byWidgetPredicate(
+  Finder gearIconButton() => find.byWidgetPredicate(
     (widget) =>
         widget is SidebarIconButton && widget.icon == Codicons.settingsGear,
+  );
+  Finder fullSettingsRow() => find.ancestor(
+    of: find.text(l10n.settingsTitle),
+    matching: find.byType(OpticalControlSurface),
   );
 
   testWidgets('Update shows beside the gear while an update waits', (
@@ -81,49 +88,86 @@ void main() {
     service.dispose();
   });
 
-  testWidgets('footer gear aligns left when alone and right with siblings', (
-    tester,
-  ) async {
-    final backend = FakeBackend(manifestOf('1.2.0'));
-    final service = serviceOf(backend);
-    final workspace = await show(tester, service, () {});
-    final sidebarRect = tester.getRect(find.byType(Sidebar));
+  testWidgets(
+    'footer settings fills row with equal outer inset when alone and collapses to right gear with siblings',
+    (tester) async {
+      final backend = FakeBackend(manifestOf('1.2.0'));
+      final service = serviceOf(backend);
+      var settingsOpens = 0;
+      final workspace = await show(
+        tester,
+        service,
+        () {},
+        onOpenSettings: () => settingsOpens++,
+      );
+      final sidebarRect = tester.getRect(find.byType(Sidebar));
 
-    // Alone: left-aligned inside the 6px footer padding.
-    expect(tester.getTopLeft(gear()).dx, sidebarRect.left + 6);
+      // Alone: full-width icon + label button with equal outer inset on left, right, and bottom.
+      expect(gearIconButton(), findsNothing);
+      expect(fullSettingsRow(), findsOneWidget);
+      expect(find.byIcon(Codicons.settingsGear), findsOneWidget);
+      expect(find.text(l10n.settingsTitle), findsOneWidget);
+      final aloneRect = tester.getRect(fullSettingsRow());
+      expect(aloneRect.left, sidebarRect.left + Islands.gap);
+      expect(aloneRect.right, sidebarRect.right - Islands.gap);
+      expect(aloneRect.bottom, sidebarRect.bottom - Islands.gap);
 
-    // With Update only: justified — Update on the left, gear on the right.
-    await tester.runAsync(() async {
-      await service.check(manual: true);
-      await service.download();
-    });
-    await tester.pump();
-    expect(tester.getTopLeft(update()).dx, lessThan(sidebarRect.center.dx));
-    expect(tester.getTopRight(gear()).dx, sidebarRect.right - 6);
+      await tester.tap(fullSettingsRow());
+      expect(settingsOpens, 1);
 
-    // With both Archived and Update: Archived on the left, Update + gear on the right.
-    workspace.setArchived(workspace.threads.first, true);
-    await tester.pump();
-    final archived = find.text('Archived · 1');
-    expect(tester.getTopLeft(archived).dx, lessThan(sidebarRect.center.dx));
-    expect(tester.getTopLeft(update()).dx, greaterThan(sidebarRect.center.dx));
-    expect(tester.getTopRight(gear()).dx, sidebarRect.right - 6);
+      // With Update only: justified — Update on the left, gear icon on the right.
+      await tester.runAsync(() async {
+        await service.check(manual: true);
+        await service.download();
+      });
+      await tester.pump();
+      expect(fullSettingsRow(), findsNothing);
+      expect(gearIconButton(), findsOneWidget);
+      expect(tester.getTopLeft(update()).dx, lessThan(sidebarRect.center.dx));
+      expect(
+        tester.getTopRight(gearIconButton()).dx,
+        sidebarRect.right - Islands.gap,
+      );
 
-    // With Archived only: Archived on the left, gear on the right.
-    await tester.runAsync(() async {
-      backend.manifest = manifestOf('1.0.0+1');
-      await service.check(manual: true);
-    });
-    await tester.pump();
-    expect(update(), findsNothing);
-    expect(tester.getTopLeft(archived).dx, lessThan(sidebarRect.center.dx));
-    expect(tester.getTopRight(gear()).dx, sidebarRect.right - 6);
+      // With both Archived and Update: Archived on the left, Update + gear on the right.
+      workspace.setArchived(workspace.threads.first, true);
+      await tester.pump();
+      final archived = find.text('Archived · 1');
+      expect(tester.getTopLeft(archived).dx, lessThan(sidebarRect.center.dx));
+      expect(
+        tester.getTopLeft(update()).dx,
+        greaterThan(sidebarRect.center.dx),
+      );
+      expect(
+        tester.getTopRight(gearIconButton()).dx,
+        sidebarRect.right - Islands.gap,
+      );
 
-    // Unarchived again: back to left-aligned.
-    workspace.setArchived(workspace.threads.first, false);
-    await tester.pump();
-    expect(tester.getTopLeft(gear()).dx, sidebarRect.left + 6);
+      // With Archived only: Archived on the left, gear on the right, same equal outer inset.
+      await tester.runAsync(() async {
+        backend.manifest = manifestOf('1.0.0+1');
+        await service.check(manual: true);
+      });
+      await tester.pump();
+      expect(update(), findsNothing);
+      expect(gearIconButton(), findsOneWidget);
+      expect(tester.getTopLeft(archived).dx, lessThan(sidebarRect.center.dx));
+      expect(
+        tester.getTopRight(gearIconButton()).dx,
+        sidebarRect.right - Islands.gap,
+      );
 
-    service.dispose();
-  });
+      // Unarchived again: back to full-width icon + label button.
+      workspace.setArchived(workspace.threads.first, false);
+      await tester.pump();
+      expect(gearIconButton(), findsNothing);
+      expect(fullSettingsRow(), findsOneWidget);
+      final restoredRect = tester.getRect(fullSettingsRow());
+      expect(restoredRect.left, sidebarRect.left + Islands.gap);
+      expect(restoredRect.right, sidebarRect.right - Islands.gap);
+      expect(restoredRect.bottom, sidebarRect.bottom - Islands.gap);
+
+      service.dispose();
+    },
+  );
 }

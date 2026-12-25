@@ -3210,15 +3210,10 @@ class _SidebarState extends State<Sidebar>
         widget.setup == null) {
       return const SizedBox.shrink();
     }
-    // No line over it: the list fades out above it instead. Its buttons'
-    // middle where the row under the conversation's card has its own.
+    // No line over it: the list fades out above it instead. Equal outer
+    // inset on all sides, matching [Islands.gap].
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        6,
-        6,
-        6,
-        (Islands.belowHeight - _footerRowHeight) / 2,
-      ),
+      padding: const EdgeInsets.all(Islands.gap),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3235,6 +3230,12 @@ class _SidebarState extends State<Sidebar>
     VoidCallback? settings,
     Widget? update,
   ) {
+    if (count == 0 && update == null && settings != null) {
+      return SizedBox(
+        height: _footerRowHeight,
+        child: _buildSettingsRow(settings),
+      );
+    }
     final settingsButton = settings == null
         ? null
         : SidebarIconButton(
@@ -3243,8 +3244,6 @@ class _SidebarState extends State<Sidebar>
             command: openSettingsCommandId,
             onTap: settings,
           );
-    // As high with the archived toggle as without: the buttons where the
-    // conversation's branch is beside it.
     return SizedBox(
       height: _footerRowHeight,
       child: Row(
@@ -3265,6 +3264,63 @@ class _SidebarState extends State<Sidebar>
             ?settingsButton,
           ],
         ],
+      ),
+    );
+  }
+
+  /// Full-width settings button shown when nothing else shares the footer
+  /// row, styled to match [_buildArchivedLabel].
+  Widget _buildSettingsRow(VoidCallback onTap) {
+    final label = context.l10n.settingsTitle;
+    return IdeHover(
+      message: ChatKeys.titleWithKey(
+        label,
+        openSettingsCommandId,
+        ChatKeys.chatLayout,
+      ),
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        label: label,
+        excludeSemantics: true,
+        onTap: onTap,
+        child: HoverBuilder(
+          cursor: SystemMouseCursors.click,
+          builder: (context, hovered) {
+            final fg = ThemeSurfaceStyle.current != null && hovered
+                ? AppColors.textPrimary
+                : AppColors.textMuted;
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.row,
+                hovered: hovered,
+                height: _footerRowHeight,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                borderRadius: BorderRadius.circular(5),
+                fallbackDecoration: BoxDecoration(
+                  color: hovered ? AppColors.hover : Colors.transparent,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Codicons.settingsGear, size: 13, color: fg),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: fg, fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }
