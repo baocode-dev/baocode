@@ -881,12 +881,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Lists local folders without creating an agent or changing the open panes.
   void addProjectFolders(Iterable<String> paths) {
     final seen = <String>{};
-    var changed = false;
+    final toOpen = <String>[];
     for (final path in paths) {
       final context = RemoteLocation.pathsFor(path);
       if (!context.isAbsolute(path)) continue;
-      final folder = context.normalize(path);
+      final folder = capitalDrive(context.normalize(path));
       if (!seen.add(context.canonicalize(folder))) continue;
+      if (isAppFolder(folder)) continue;
       // Keep the spelling used by existing sessions, including hidden ones.
       final known = _projects
           .where(
@@ -894,11 +895,20 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
                 project.host == null && context.equals(project.path, folder),
           )
           .firstOrNull;
-      if (known != null && !isHidden(known)) continue;
-      _openProject(known?.path ?? folder);
-      changed = true;
+      if (known != null &&
+          (isAppFolder(known.path) ||
+              _hiding.contains(known.path) ||
+              !isHidden(known))) {
+        continue;
+      }
+      toOpen.add(known?.path ?? folder);
     }
-    if (changed) notifyListeners();
+    if (toOpen.isEmpty) return;
+    // Open in reverse so `_openProject`'s head inserts keep the drop order.
+    for (final path in toOpen.reversed) {
+      _openProject(path);
+    }
+    notifyListeners();
   }
 
   /// Has [thread], a new agent nothing was sent to yet, work in [path]

@@ -740,6 +740,225 @@ void main() {
     expect(drops, hasLength(2));
   });
 
+  testWidgets('dropping a hidden project restores it; hiding skips it', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1), kept('b1', '/work/b', 2)]),
+    );
+    final drops = recordWindowDrops();
+    final a = workspace.projects.firstWhere((p) => p.path == '/work/a');
+    final b = workspace.projects.firstWhere((p) => p.path == '/work/b');
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+
+    workspace.hideProject(a);
+    await tester.pump();
+    expect(inSidebar(find.text('a')), findsNothing);
+
+    await dropAt(list.center, [const ComposerFile('/work/a', directory: true)]);
+    await tester.pump();
+    expect(workspace.isHidden(a), isFalse);
+    expect(inSidebar(find.text('a')), findsOneWidget);
+    expect(drops, isEmpty);
+
+    // While a project is in its delayed-hide window, dropping it is skipped.
+    final cancel = workspace.hideProjectLater(b);
+    await tester.pump();
+    expect(workspace.isHidden(b), isTrue);
+    await dropAt(list.center, [const ComposerFile('/work/b', directory: true)]);
+    await tester.pump();
+    expect(workspace.isHidden(b), isTrue);
+    expect(inSidebar(find.text('b')), findsNothing);
+    cancel();
+    await tester.pump();
+    expect(workspace.isHidden(b), isFalse);
+  });
+
+  testWidgets('dropping multiple new folders preserves drop order and drive', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+    );
+    final first = paths.absolute('drop-first-order');
+    final second = paths.absolute('drop-second-order');
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+
+    await dropAt(list.center, [
+      ComposerFile(first, directory: true),
+      ComposerFile(second, directory: true),
+      ComposerFile(first, directory: true),
+    ]);
+    await tester.pump();
+
+    final projectPaths = workspace.projects.map((p) => p.path).toList();
+    expect(projectPaths.take(2), [first, second]);
+
+    workspace.addProjectFolders([r'c:\work\win-proj']);
+    expect(workspace.projects.first.path, r'C:\work\win-proj');
+  });
+
+  testWidgets('dropping an app folder neither lists nor persists it', (
+    tester,
+  ) async {
+    final store = MemoryPreferenceStore();
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+      preferences: store,
+    );
+    final appRoot = paths.absolute('app-internal-root');
+    final botDir = paths.join(appRoot, 'bots', 'helper');
+    workspace.appFolderRoot = appRoot;
+    final drops = recordWindowDrops();
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+
+    await dropAt(list.center, [
+      ComposerFile(appRoot, directory: true),
+      ComposerFile(botDir, directory: true),
+    ]);
+    await tester.pump();
+
+    expect(
+      workspace.projects.map((p) => p.path),
+      isNot(anyOf(contains(appRoot), contains(botDir))),
+    );
+    final sidebar = store.preferences['sidebar'] as Map<String, Object?>?;
+    final folders = (sidebar?['folders'] as List<Object?>?) ?? const [];
+    expect(folders, isNot(anyOf(contains(appRoot), contains(botDir))));
+    expect(drops, isEmpty);
+  });
+
+  testWidgets('SSH host view forwards dropped local folders to the window', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+    );
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+    workspace.addSshHost('devbox');
+    workspace.sidebarHost = 'devbox';
+    await tester.pump();
+    expect(workspace.listsHost(null), isFalse);
+    expect(inSidebar(find.byType(FileDropRegion)), findsNothing);
+
+    final drops = recordWindowDrops();
+    final folder = ComposerFile(paths.absolute('drop-remote'), directory: true);
+    final before = workspace.projects.map((p) => p.path).toList();
+
+    await dropAt(list.center, [folder]);
+    await tester.pump();
+
+    expect(drops, [
+      [folder],
+    ]);
+    expect(workspace.projects.map((p) => p.path).toList(), before);
+  });
+
+  testWidgets('enabled New Chat folder drop overlay lets taps pass through', (
+    tester,
+  ) async {
+    const windowChannel = MethodChannel('baocode/window');
+    var picked = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(windowChannel, (call) async {
+          if (call.method == 'pickDirectory') {
+            picked++;
+            return null;
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(windowChannel, null),
+    );
+
+    final empty = await pumpKept(tester, KeptCatalog([]));
+    expect(empty.sidebarProjectsHere, isEmpty);
+    expect(inSidebar(find.byType(FileDropRegion)), findsWidgets);
+
+    await tester.tap(inSidebar(find.text('New Chat')));
+    await tester.pump();
+    expect(picked, 1);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+    'enabled list folder drop overlay lets project taps pass through',
+    (tester) async {
+      await pumpKept(
+        tester,
+        KeptCatalog([kept('a1', '/work/a', 1), kept('b1', '/work/b', 2)]),
+      );
+      expect(inSidebar(find.byType(FileDropRegion)), findsOneWidget);
+      expect(inSidebar(find.text('Chat a1')), findsOneWidget);
+
+      await tester.tap(inSidebar(find.text('a')));
+      await tester.pump();
+      expect(inSidebar(find.text('Chat a1')), findsNothing);
+
+      await tester.tap(inSidebar(find.text('a')));
+      await tester.pump();
+      expect(inSidebar(find.text('Chat a1')), findsOneWidget);
+    },
+  );
+
+  testWidgets('folder drop highlight shows on drag over and clears on exit', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+    );
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+    final folder = ComposerFile(paths.absolute('drop-hover'), directory: true);
+    Finder dropHighlight() => inSidebar(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).border is Border &&
+            (widget.decoration as BoxDecoration).color != null,
+      ),
+    );
+    final baseCount = tester.widgetList(dropHighlight()).length;
+
+    await FileDrops.handle(
+      MethodCall('dragUpdate', {
+        'x': list.center.dx,
+        'y': list.center.dy,
+        'files': [
+          {'path': folder.path, 'directory': true},
+        ],
+      }),
+    );
+    await tester.pump();
+    expect(tester.widgetList(dropHighlight()).length, baseCount + 1);
+
+    await FileDrops.handle(const MethodCall('dragExit'));
+    await tester.pump();
+    expect(tester.widgetList(dropHighlight()).length, baseCount);
+
+    // Highlight also clears when the target becomes disabled mid-drag.
+    await FileDrops.handle(
+      MethodCall('dragUpdate', {
+        'x': list.center.dx,
+        'y': list.center.dy,
+        'files': [
+          {'path': folder.path, 'directory': true},
+        ],
+      }),
+    );
+    await tester.pump();
+    expect(tester.widgetList(dropHighlight()).length, baseCount + 1);
+
+    workspace.sidebarGrouping = SidebarGrouping.time.name;
+    await tester.pump();
+    expect(tester.widgetList(dropHighlight()).length, baseCount);
+  });
+
   testWidgets('typed in the focused list, speed search finds a project; '
       "typed in the chat, the pointer over the list, it is the chat's", (
     tester,
