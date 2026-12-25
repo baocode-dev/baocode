@@ -12,6 +12,8 @@ import 'package:baocode/images/image_tools.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/transcript.dart';
+import 'package:baocode/models/codex/codex_service.dart';
+import 'package:baocode/models/codex/codex_usage.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:flutter/gestures.dart';
@@ -96,48 +98,45 @@ void main() {
       expect(step.imageFiles, ['/p/fox.png']);
     });
 
-    test(
-      'keeps saved image path when tool_result is plain text with offloaded marker',
-      () {
-        translator.translate({
-          'type': 'assistant',
-          'message': {
-            'id': 'm2',
-            'role': 'assistant',
-            'content': [
-              {
-                'type': 'tool_use',
-                'id': 'g2',
-                'name': 'mcp__baocode__generate_image',
-                'input': {'prompt': 'A golden mascot'},
-              },
-            ],
-          },
-        });
-        translator.translate({
-          'type': 'user',
-          'message': {
-            'role': 'user',
-            'content': [
-              {
-                'type': 'tool_result',
-                'tool_use_id': 'g2',
-                'content':
-                    'Generated an image with Model (@p/m), saved to:\n'
-                    '- /Users/me/Library/Application Support/baocode/images/2026-12-24/mascot.png (1024×1024)\n'
-                    'The user sees it in the conversation already.\n'
-                    '[Resource offloaded to file:///Users/me/brain/media_0.png]',
-              },
-            ],
-          },
-        });
-        final step = transcript.itemAt(0) as ToolCallItem;
-        expect(step.images, isEmpty);
-        expect(step.imageFiles, [
-          '/Users/me/Library/Application Support/baocode/images/2026-12-24/mascot.png',
-        ]);
-      },
-    );
+    test('keeps saved image path when tool_result is plain text with offloaded marker', () {
+      translator.translate({
+        'type': 'assistant',
+        'message': {
+          'id': 'm2',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'g2',
+              'name': 'mcp__baocode__generate_image',
+              'input': {'prompt': 'A golden mascot'},
+            },
+          ],
+        },
+      });
+      translator.translate({
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'tool_result',
+              'tool_use_id': 'g2',
+              'content':
+                  'Generated an image with Model (@p/m), saved to:\n'
+                  '- /Users/me/Library/Application Support/baocode/images/2026-12-24/mascot.png (1024×1024)\n'
+                  'The user sees it in the conversation already.\n'
+                  '[Resource offloaded to file:///Users/me/brain/media_0.png]',
+            },
+          ],
+        },
+      });
+      final step = transcript.itemAt(0) as ToolCallItem;
+      expect(step.images, isEmpty);
+      expect(step.imageFiles, [
+        '/Users/me/Library/Application Support/baocode/images/2026-12-24/mascot.png',
+      ]);
+    });
 
     test(
       'extracts offloaded image file URI into imageFiles for other tools',
@@ -238,7 +237,8 @@ void main() {
       'loads saved imageFiles from disk when inline images are absent',
       (tester) async {
         ChatFileImageCache.clear();
-        const imagesDir = '/Users/me/Library/Application Support/baocode/images';
+        const imagesDir =
+            '/Users/me/Library/Application Support/baocode/images';
         const savedPath = '$imagesDir/2026-12-24/fox.png';
         final bytes = base64Decode(_png);
         final existence = FileExistence((_) async => true);
@@ -571,4 +571,293 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   });
+
+  group('channel, model, and masked subscription account', () {
+    late ModelProviders before;
+    setUp(() {
+      before = ModelProviders.current;
+      ImagePicks.instance.clear();
+    });
+    tearDown(() {
+      ImagePicks.instance.clear();
+      ModelProviders.current = before;
+    });
+
+    test('masks subscription account emails and identifiers', () {
+      expect(
+        maskSubscriptionAccount('alice.smith@gmail.com'),
+        'al***th@gmail.com',
+      );
+      expect(maskSubscriptionAccount('john@openai.com'), 'j***n@openai.com');
+      expect(maskSubscriptionAccount('bob@openai.com'), 'b***@openai.com');
+      expect(maskSubscriptionAccount('a@openai.com'), 'a***@openai.com');
+      expect(maskSubscriptionAccount('al***th@gmail.com'), 'al***th@gmail.com');
+      expect(maskSubscriptionAccount('8f3a9c1b2d4e'), '8f***4e');
+      expect(maskSubscriptionAccount('user'), 'u***r');
+      expect(maskSubscriptionAccount('usr'), 'u***');
+      expect(maskSubscriptionAccount(''), '');
+    });
+
+    testWidgets(
+      'shows channel and model while generating and after completion for API upstreams',
+      (tester) async {
+        const openrouter = ModelProvider(
+          id: 'or',
+          name: 'OpenRouter',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: 'https://openrouter.ai/api/v1',
+          models: [
+            ProviderModel(
+              id: 'google/gemini-2.5-flash-image',
+              label: 'Nano Banana',
+            ),
+          ],
+        );
+        ModelProviders.current = ModelProviders.memory(providers: [openrouter]);
+        await ModelProviders.current.setImageModel(
+          '@or/google/gemini-2.5-flash-image',
+        );
+
+        Future<void> show(ToolCallItem item) => tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: ImageStep(item: item)),
+          ),
+        );
+
+        // Generating: displays channel · model above placeholder.
+        await show(
+          const ToolCallItem(
+            kind: ToolKind.image,
+            target: 'a fox',
+            status: ToolStatus.running,
+            callId: 'api-1',
+            input: {'prompt': 'a fox'},
+          ),
+        );
+        expect(find.text('OpenRouter · Nano Banana'), findsOneWidget);
+        expect(find.byType(ContentImagePlaceholder), findsOneWidget);
+
+        // Reloaded from transcript output after app restart: still displays it.
+        ImagePicks.instance.clear();
+        await show(
+          ToolCallItem(
+            kind: ToolKind.image,
+            target: 'a fox',
+            callId: 'api-1',
+            input: const {'prompt': 'a fox'},
+            output: describeSaved(
+              const [
+                SavedImage(
+                  path: '/p/fox.png',
+                  width: 1,
+                  height: 1,
+                  preview: _png,
+                  previewType: 'image/png',
+                ),
+              ],
+              model: 'OpenRouter · Nano Banana (@or/google/gemini-2.5-flash-image)',
+            ),
+            images: [
+              ImageAttachment(
+                bytes: base64Decode(_png),
+                mediaType: 'image/png',
+              ),
+            ],
+            imageFiles: const ['/p/fox.png'],
+          ),
+        );
+        expect(find.text('OpenRouter · Nano Banana'), findsOneWidget);
+        expect(find.byType(ContentImage), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'shows channel, model, and masked account for subscription providers in picker, while running, on failover, and after reload',
+      (tester) async {
+        const codex = ModelProvider(
+          id: 'codex',
+          name: 'Codex',
+          protocol: ProviderProtocol.codex,
+          accounts: [
+            ProviderAccount(id: 'a1', email: 'alice.smith@gmail.com'),
+            ProviderAccount(id: 'a2', email: 'carol.wang@openai.com'),
+          ],
+          models: [ProviderModel(id: 'gpt-image-2', label: 'GPT Image 2')],
+        );
+        const antigravity = ModelProvider(
+          id: 'agy',
+          name: 'Antigravity',
+          protocol: ProviderProtocol.antigravity,
+          accounts: [ProviderAccount(id: 'g1', email: 'bob.jones@gmail.com')],
+          models: [
+            ProviderModel(
+              id: 'gemini-3-pro-image',
+              label: 'Gemini 3 Pro Image',
+              kind: ModelKind.image,
+            ),
+          ],
+        );
+        ModelProviders.current = ModelProviders.memory(
+          providers: [codex, antigravity],
+        );
+        final accounts = _FakeCodexService(
+          selectedByProvider: {
+            'codex': codex.accounts[1],
+            'agy': antigravity.accounts.first,
+          },
+        );
+
+        Future<void> show(ToolCallItem item) => tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ImageStep(item: item, accounts: accounts),
+            ),
+          ),
+        );
+
+        // 1. Model picker card (no default set): shows masked active account,
+        // never raw email.
+        await show(
+          const ToolCallItem(
+            kind: ToolKind.image,
+            target: 'a fox',
+            status: ToolStatus.running,
+            callId: 'sub-1',
+            input: {'prompt': 'a fox'},
+          ),
+        );
+        expect(find.text('Pick the model to generate it with'), findsOneWidget);
+        expect(
+          find.text('Codex · GPT Image 2 · ca***ng@openai.com'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('carol.wang@openai.com'), findsNothing);
+        expect(find.textContaining('alice.smith@gmail.com'), findsNothing);
+
+        // 2. User clicks Generate: step shows channel · model · masked account
+        // while generating.
+        await tester.tap(find.text('Generate'));
+        await tester.pump();
+        expect(
+          find.text('Codex · GPT Image 2 · ca***ng@openai.com'),
+          findsOneWidget,
+        );
+        expect(find.byType(ContentImagePlaceholder), findsOneWidget);
+
+        // 3. Live failover to another account updates the step immediately.
+        ImagePicks.instance.noteRun(
+          'sub-1',
+          const ImageRunSource(
+            providerName: 'Codex',
+            modelName: 'GPT Image 2',
+            modelRef: '@codex/gpt-image-2',
+            providerId: 'codex',
+            modelId: 'gpt-image-2',
+            account: 'al***th@gmail.com',
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.text('Codex · GPT Image 2 · al***th@gmail.com'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('alice.smith@gmail.com'), findsNothing);
+
+        // 4. Reloaded finished and failed subscription steps preserve
+        // channel · model · masked account even without in-memory picks.
+        ImagePicks.instance.clear();
+        ModelProviders.current = ModelProviders.memory();
+        await show(
+          ToolCallItem(
+            kind: ToolKind.image,
+            target: 'a fox',
+            callId: 'sub-done',
+            input: const {'prompt': 'a fox'},
+            output: describeSaved(
+              const [
+                SavedImage(
+                  path: '/p/fox.png',
+                  width: 1,
+                  height: 1,
+                  preview: _png,
+                  previewType: 'image/png',
+                ),
+              ],
+              model:
+                  'Antigravity · Gemini 3 Pro Image · bo***es@gmail.com '
+                  '(@agy/gemini-3-pro-image)',
+            ),
+            images: [
+              ImageAttachment(
+                bytes: base64Decode(_png),
+                mediaType: 'image/png',
+              ),
+            ],
+          ),
+        );
+        expect(
+          find.text('Antigravity · Gemini 3 Pro Image · bo***es@gmail.com'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('bob.jones@gmail.com'), findsNothing);
+
+        await show(
+          const ToolCallItem(
+            kind: ToolKind.image,
+            target: 'a fox',
+            callId: 'sub-failed',
+            status: ToolStatus.failed,
+            input: {'prompt': 'a fox'},
+            output:
+                'Antigravity · Gemini 3 Pro Image · bo***es@gmail.com '
+                '(@agy/gemini-3-pro-image) failed: HTTP 429: quota exceeded',
+          ),
+        );
+        expect(
+          find.text('Antigravity · Gemini 3 Pro Image · bo***es@gmail.com'),
+          findsOneWidget,
+        );
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  });
+}
+
+class _FakeCodexService extends CodexService {
+  _FakeCodexService({this.selectedByProvider = const {}});
+
+  final Map<String, ProviderAccount?> selectedByProvider;
+
+  @override
+  Future<CodexLogin> login(String providerId) async =>
+      throw const CodexException('unused');
+
+  @override
+  Future<void> refreshUsage(
+    ModelProvider provider, {
+    bool force = true,
+  }) async {}
+
+  @override
+  ProviderAccount? accountFor(ModelProvider provider, {String? session}) =>
+      selectedByProvider[provider.id];
+
+  @override
+  DateTime? backAt(ModelProvider provider) => null;
+
+  @override
+  CodexUsage? usage(String providerId, String accountId) => null;
+
+  @override
+  String? error(String providerId, String accountId) => null;
+
+  @override
+  DateTime? limitedUntil(String providerId, String accountId) => null;
+
+  @override
+  bool signedOut(String providerId, String accountId) => false;
+
+  @override
+  Future<void> removeAccount(String providerId, String accountId) async {}
 }

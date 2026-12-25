@@ -93,7 +93,14 @@ Future<List<GeneratedImage>> generateImages(
   ProviderModel model,
   ImageRequest request, {
   String? session,
-}) => _images.generate(provider, model, request, session: session);
+  void Function(ProviderAccount account)? onAccount,
+}) => _images.generate(
+  provider,
+  model,
+  request,
+  session: session,
+  onAccount: onAccount,
+);
 
 Future<List<RemoteModel>> listUpstreamModels(
   ModelProvider provider,

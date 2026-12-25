@@ -556,6 +556,10 @@ class ProviderAccount {
     _ => id,
   };
 
+  /// [displayName] masked for user-facing attribution (e.g.
+  /// `alice.smith@gmail.com` → `al***th@gmail.com`).
+  String get maskedDisplayName => maskSubscriptionAccount(displayName);
+
   ProviderAccount copyWith({
     String? email,
     String? plan,
@@ -1100,6 +1104,35 @@ String modelRef(String providerId, String modelId) => '@$providerId/$modelId';
     provider: value.substring(1, slash),
     model: value.substring(slash + 1),
   );
+}
+
+/// Masks a subscription account identifier (e.g. `alice.smith@gmail.com` →
+/// `al***th@gmail.com`, `8f3a9c1b2d4e` → `8f***4e`), leaving empty or
+/// already-masked values unchanged.
+String maskSubscriptionAccount(String account) {
+  final trimmed = account.trim();
+  if (trimmed.isEmpty || trimmed.contains('***')) return trimmed;
+  final at = trimmed.indexOf('@');
+  if (at > 0 && at < trimmed.length - 1) {
+    final local = trimmed.substring(0, at);
+    final domain = trimmed.substring(at);
+    return '${_maskAccountToken(local)}$domain';
+  }
+  return _maskAccountToken(trimmed);
+}
+
+String _maskAccountToken(String value) {
+  final runes = value.runes.toList(growable: false);
+  return switch (runes.length) {
+    0 => '',
+    <= 3 => '${String.fromCharCode(runes.first)}***',
+    4 =>
+      '${String.fromCharCode(runes.first)}***'
+          '${String.fromCharCode(runes.last)}',
+    _ =>
+      '${String.fromCharCodes(runes.take(2))}***'
+          '${String.fromCharCodes(runes.skip(runes.length - 2))}',
+  };
 }
 
 /// Whether [name] can be a request header name: an RFC 7230 token.

@@ -817,6 +817,7 @@ class CodexAccounts extends CodexService {
     String? session,
     bool events = false,
     Duration timeout = const Duration(minutes: 5),
+    void Function(ProviderAccount account)? onAccount,
   }) async {
     final tried = <String>{};
     final reset = <String>{};
@@ -829,6 +830,7 @@ class CodexAccounts extends CodexService {
               : 'No account can be used now.',
         );
       }
+      onAccount?.call(account);
       tried.add(account.id);
       try {
         String? rejected;
