@@ -2085,10 +2085,12 @@ Suggestion fileSuggestion(FileSuggestion file) {
   final path = directory
       ? file.path.substring(0, file.path.length - 1)
       : file.path;
-  final slash = path.lastIndexOf('/');
+  final slash = path.lastIndexOf(RegExp(r'[\\/]'));
+  final detail = slash < 0 ? '' : path.substring(0, slash);
   return Suggestion(
     kind: directory ? SuggestionKind.folder : SuggestionKind.file,
     label: path.substring(slash + 1),
-    detail: slash < 0 ? '' : path.substring(0, slash),
+    detail: detail,
+    path: slash > 0 && path[slash] == r'\' ? path : null,
   );
 }
