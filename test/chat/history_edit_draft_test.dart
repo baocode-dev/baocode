@@ -501,4 +501,53 @@ void main() {
       await _disposeChat(tester);
     },
   );
+
+  testWidgets(
+    'unprompted turn starting preserves active and saved edit drafts',
+    (tester) async {
+      final (:session, :cli) = await _pumpChat(tester, twoTurns: true);
+
+      // Save a dirty draft on the first message.
+      await _openEdit(tester, _firstMessage);
+      final first = _historyEditorController(tester);
+      first.replace(first.length, first.length, ' first draft');
+      await tester.pump();
+
+      // Switch to edit the second message and leave an active unsent draft.
+      await _openEdit(tester, _secondMessage);
+      final second = _historyEditorController(tester);
+      second.replace(second.length, second.length, ' second draft');
+      await tester.pump();
+
+      // Background/scheduled wakeup starts an unprompted turn.
+      cli.push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'unprompted-1',
+      });
+      await tester.pump();
+      expect(session.isStreaming, isTrue);
+      expect(session.isUnprompted, isTrue);
+
+      // Active editor and its unsent text remain intact.
+      expect(_historyEditor(), findsOneWidget);
+      expect(
+        _historyEditorController(tester).text,
+        '$_secondMessage second draft',
+      );
+
+      session.stop();
+      await tester.pumpAndSettle();
+
+      // Saved draft on the first message is also preserved.
+      await _openEdit(tester, _firstMessage);
+      expect(
+        _historyEditorController(tester).text,
+        '$_firstMessage first draft',
+      );
+
+      await _disposeChat(tester);
+    },
+  );
 }

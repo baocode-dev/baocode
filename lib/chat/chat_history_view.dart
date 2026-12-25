@@ -3547,18 +3547,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (ended && !_atBottom) {
       if (_lastTurnWork() case final fold?) _unfoldedTurns.add(fold.start);
     }
+    final startedUserTurn = startedStreaming && sent;
     final editing = _editingIndex;
-    if (startedStreaming) {
-      _closingIndex = null;
-      _editDrafts[_feed] = null;
-    }
+    if (startedStreaming) _closingIndex = null;
+    if (startedUserTurn) _editDrafts[_feed] = null;
     if (_editDrafts[_feed] case final drafts?) {
       drafts.removeWhere(
         (i, _) => i >= _feed.itemCount || _feed.itemAt(i) is! UserMessageItem,
       );
       if (drafts.isEmpty) _editDrafts[_feed] = null;
     }
-    if (startedStreaming ||
+    if (startedUserTurn ||
         (editing != null &&
             (editing >= _feed.itemCount ||
                 _feed.itemAt(editing) is! UserMessageItem))) {
@@ -3568,7 +3567,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _feed.editing = null;
     }
     // Sending a message always brings the live turn into view.
-    if (startedStreaming && sent) {
+    if (startedUserTurn) {
       _jumpToBottom();
       _toReplyStart = true;
     }
