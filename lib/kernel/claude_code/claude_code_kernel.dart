@@ -1549,6 +1549,23 @@ class ClaudeCodeKernel
   /// turn: one of them waits there at a time (see [_holds]), the rest here.
   final Map<String, bool> _held = {};
 
+  /// Reference count of queued ids currently being cancelled inside
+  /// [_resendQueued]. Their [ItemRemoved] events are deferred until
+  /// [QueuedReplaced] is emitted so listeners keep visual slots and metadata
+  /// aligned with held items.
+  final Map<String, int> _resending = {};
+
+  /// Ids whose [ItemRemoved] event was deferred while in [_resending].
+  final Set<String> _deferredRemovals = {};
+
+  void _emitRemovedOrDefer(String turnId) {
+    if (_resending.containsKey(turnId)) {
+      _deferredRemovals.add(turnId);
+    } else {
+      emit(ItemRemoved(nextSeq, turnId));
+    }
+  }
+
   /// Whether a message queued now waits in [_held]: while another waits in
   /// the CLI, unless messages join the turn running (then all wait there,
   /// but for one sent now, to be taken up alone).
@@ -1871,7 +1888,7 @@ class ClaudeCodeKernel
     if (!_queued.contains(turnId)) return false;
     if (_held.remove(turnId) != null) {
       _queued.remove(turnId);
-      emit(ItemRemoved(nextSeq, turnId));
+      _emitRemovedOrDefer(turnId);
       return true;
     }
     if (!_running) return false;
@@ -1885,7 +1902,7 @@ class ClaudeCodeKernel
     }
     // The CLI tells of it as cancelled before it answers: then already
     // taken out (see _lifecycle).
-    if (_queued.remove(turnId)) emit(ItemRemoved(nextSeq, turnId));
+    if (_queued.remove(turnId)) _emitRemovedOrDefer(turnId);
     _release();
     return true;
   }
@@ -1995,25 +2012,62 @@ class ClaudeCodeKernel
   /// Those held here first, for none to be given the CLI meanwhile.
   void _resendQueued(List<String> order, {String? now}) {
     unawaited(() async {
-      final taken = {
-        for (final id in [
-          ...order.where(_held.containsKey),
-          ...order.where((id) => !_held.containsKey(id)),
-        ])
-          if (await cancelQueued(id)) id,
-      };
-      for (final id in order.where(taken.contains)) {
-        final turn = _sent[id]!;
-        send(
-          KernelTurn(
-            id: _newSessionId(),
-            text: turn.text,
-            mentions: turn.mentions,
-            images: turn.images,
-            notes: turn.notes,
-            now: id == now,
-          ),
-        );
+      final batch = order.toSet();
+      for (final id in batch) {
+        _resending[id] = (_resending[id] ?? 0) + 1;
+      }
+      try {
+        final taken = {
+          for (final id in [
+            ...order.where(_held.containsKey),
+            ...order.where((id) => !_held.containsKey(id)),
+          ])
+            if (await cancelQueued(id)) id,
+        };
+        final replacements = <String, String>{};
+        final turns = <KernelTurn>[];
+        for (final id in order.where(taken.contains)) {
+          final turn = _sent[id]!;
+          final newId = _newSessionId();
+          replacements[id] = newId;
+          turns.add(
+            KernelTurn(
+              id: newId,
+              text: turn.text,
+              mentions: turn.mentions,
+              images: turn.images,
+              notes: turn.notes,
+              now: id == now,
+            ),
+          );
+        }
+        if (replacements.isNotEmpty) {
+          emit(QueuedReplaced(nextSeq, replacements));
+        }
+        for (final id in batch) {
+          if ((_resending[id] == 1 || replacements.containsKey(id)) &&
+              _deferredRemovals.remove(id)) {
+            emit(ItemRemoved(nextSeq, id));
+          }
+        }
+        for (final turn in turns) {
+          send(turn);
+        }
+        if (turns.isNotEmpty) {
+          emit(QueueReordered(nextSeq, [..._queued]));
+        }
+      } finally {
+        for (final id in batch) {
+          final next = (_resending[id] ?? 1) - 1;
+          if (next <= 0) {
+            _resending.remove(id);
+            if (_deferredRemovals.remove(id)) {
+              emit(ItemRemoved(nextSeq, id));
+            }
+          } else {
+            _resending[id] = next;
+          }
+        }
       }
     }());
   }
@@ -3083,7 +3137,7 @@ class ClaudeCodeKernel
         }
         _release();
       case 'cancelled':
-        if (_queued.remove(id)) emit(ItemRemoved(nextSeq, id));
+        if (_queued.remove(id)) _emitRemovedOrDefer(id);
         _release();
     }
   }

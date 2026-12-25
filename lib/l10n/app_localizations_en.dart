@@ -3659,6 +3659,46 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String queuedAllHeld(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count on hold',
+      one: '1 on hold',
+    );
+    return '$_temp0 · won\'t auto-send';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    String _temp0 = intl.Intl.pluralLogic(
+      active,
+      locale: localeName,
+      other: '$active queued',
+      one: '1 queued',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      held,
+      locale: localeName,
+      other: '$held on hold',
+      one: '1 on hold',
+    );
+    return '$_temp0 · $_temp1';
+  }
+
+  @override
+  String get queuedHeldBadge => 'Hold';
+
+  @override
+  String get queuedHold => 'Hold (don\'t auto-send when done)';
+
+  @override
+  String get queuedUnhold => 'Resume auto-send';
+
+  @override
+  String get queuedSend => 'Send now';
+
+  @override
   String queuedImages(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,

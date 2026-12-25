@@ -3548,6 +3548,28 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String queuedAllHeld(int count) {
+    return '$count 条待定 · 不会自动发送';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    return '$active 条排队中 · $held 条待定';
+  }
+
+  @override
+  String get queuedHeldBadge => '待定';
+
+  @override
+  String get queuedHold => '设为待定（任务结束后不自动发送）';
+
+  @override
+  String get queuedUnhold => '恢复自动发送';
+
+  @override
+  String get queuedSend => '立即发送';
+
+  @override
   String queuedImages(int count) {
     return '$count 张图片';
   }

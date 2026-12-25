@@ -1071,8 +1071,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
     if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
     final session = thread.session;
-    for (final (turnId, _) in List.of(session.queued)) {
-      unawaited(session.cancelQueued(turnId));
+    for (final (turnId, item) in List.of(session.queued)) {
+      if (!item.held) unawaited(session.cancelQueued(turnId));
     }
     if (session.isStreaming) {
       session.stop();
@@ -1088,8 +1088,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final coord = _coordinatorThread();
     if (coord == null || !coord.isOpen || coord.session.isDisposed) return;
     final session = coord.session;
-    for (final (turnId, _) in List.of(session.queued)) {
-      unawaited(session.cancelQueued(turnId));
+    for (final (turnId, item) in List.of(session.queued)) {
+      if (!item.held) unawaited(session.cancelQueued(turnId));
     }
     if (session.isStreaming) {
       session.stop();
@@ -1172,8 +1172,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       SessionTools.unwatchReports(thread);
       if (thread.isOpen && !thread.session.isDisposed) {
         if (listener != null) thread.session.removeListener(listener);
-        for (final (turnId, _) in List.of(thread.session.queued)) {
-          unawaited(thread.session.cancelQueued(turnId));
+        for (final (turnId, item) in List.of(thread.session.queued)) {
+          if (!item.held) unawaited(thread.session.cancelQueued(turnId));
         }
         if (thread.session.isStreaming) thread.session.stop();
       }
@@ -1189,8 +1189,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     for (final thread in List.of(_workerThreads.values)) {
       if (!thread.isOpen || thread.session.isDisposed) continue;
       final session = thread.session;
-      for (final (turnId, _) in List.of(session.queued)) {
-        unawaited(session.cancelQueued(turnId));
+      for (final (turnId, item) in List.of(session.queued)) {
+        if (!item.held) unawaited(session.cancelQueued(turnId));
       }
       if (session.isStreaming) session.stop();
     }
@@ -1512,8 +1512,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         if (oldListener != null) {
           detachedOld.session.removeListener(oldListener);
         }
-        for (final (turnId, _) in List.of(detachedOld.session.queued)) {
-          unawaited(detachedOld.session.cancelQueued(turnId));
+        for (final (turnId, item) in List.of(detachedOld.session.queued)) {
+          if (!item.held) unawaited(detachedOld.session.cancelQueued(turnId));
         }
         if (detachedOld.session.isStreaming) detachedOld.session.stop();
       }

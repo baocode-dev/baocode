@@ -514,7 +514,9 @@ abstract final class SessionTools {
             if (_waitsFor(session) case final asked?)
               '$asked Only the user can answer it.',
             for (final (_, message) in session.queued)
-              'Queued: ${message.text.trim()}',
+              message.held
+                  ? 'Held (not auto-sent): ${message.text.trim()}'
+                  : 'Queued: ${message.text.trim()}',
             ...lines.reversed,
           ].join('\n');
         },
@@ -1105,7 +1107,7 @@ abstract final class SessionTools {
           // Stopped by the one who would be told of it.
           if (call.sessionId case final by?) _reports?.unfollow(by, thread);
           thread.session.stop();
-          return thread.session.queued.isEmpty
+          return thread.session.queued.every((e) => e.$2.held)
               ? 'Stopped.'
               : 'Stopped: it takes up what waits in its queue next.';
         },
@@ -1622,8 +1624,8 @@ abstract final class SessionTools {
     return switch (thread.status) {
       ThreadStatus.needsInput => _State.waiting,
       ThreadStatus.running => _State.running,
-      // Taken up next.
-      _ when thread.session.queued.isNotEmpty => _State.running,
+      // Taken up next (ignore held/todo prompts that wait for manual resume).
+      _ when thread.session.queued.any((e) => !e.$2.held) => _State.running,
       _ when BotTools.statusOf(thread) == 'failed' => _State.failed,
       _ => _State.done,
     };

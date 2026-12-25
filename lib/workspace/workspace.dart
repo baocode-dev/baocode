@@ -3333,9 +3333,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _saveDrafts();
   }
 
-  /// As the app quits: the messages queued in each conversation would go
-  /// with the turn the quit stops. Each goes back in its composer instead,
-  /// after what is typed there, to be sent again; kept before this returns.
+  /// As the app quits: the messages queued in each conversation (including
+  /// held/待定 prompts) would go with the session the quit stops. Each goes
+  /// back in its composer instead, after what is typed there, to be sent again
+  /// after restart; kept before this returns.
   Future<void> keepQueued() async {
     var kept = false;
     for (final thread in _threads) {
