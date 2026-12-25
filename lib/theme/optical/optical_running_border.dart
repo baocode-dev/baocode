@@ -80,10 +80,31 @@ class OpticalRunningBorder extends StatefulWidget {
     required this.focused,
     required this.borderRadius,
     required this.child,
+    this.sweepPeriod = period,
+    this.alwaysActive = false,
+    this.accentColor,
+    this.drawBaseRim = true,
   });
   final bool running, focused;
   final BorderRadius borderRadius;
   final Widget child;
+  final Duration sweepPeriod;
+
+  /// When `true`, renders the perimeter sweep across every workbench theme
+  /// (using [ThemeSurfaceStyle.runningBeamColors] on Obsidian Indigo and
+  /// deriving a matching 8-stop luminous beam from [accentColor] otherwise).
+  /// Defaults to `false` so non-optical themes keep the zero-overhead
+  /// `ThemeSurfaceStyle.current == null` short-circuit.
+  final bool alwaysActive;
+
+  /// Accent color used to derive the 8-stop sweep beam when [alwaysActive] is
+  /// `true` on non-optical themes.
+  final Color? accentColor;
+
+  /// Whether to paint the 1px base rim beneath the sweeping beam. Set to
+  /// `false` when [child] already paints its own perimeter border.
+  final bool drawBaseRim;
+
   static const period = Duration(milliseconds: 3800);
 
   @override
@@ -91,9 +112,12 @@ class OpticalRunningBorder extends StatefulWidget {
 }
 
 class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
-  final _loop = StepLoop(OpticalRunningBorder.period);
+  late StepLoop _loop = StepLoop(widget.sweepPeriod);
   bool _still = false;
   _RunningBorderPainter? _painter;
+
+  bool get _enabledForTheme =>
+      widget.alwaysActive || ThemeSurfaceStyle.current != null;
 
   void _clearPainter() {
     _painter?.disposeShaders();
@@ -102,7 +126,7 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
 
   void _sync() {
     _still = MediaQuery.disableAnimationsOf(context);
-    if (widget.running && !_still && ThemeSurfaceStyle.current != null) {
+    if (widget.running && !_still && _enabledForTheme) {
       _loop.isGoing ? _loop.keepTo(context) : _loop.start(context);
     } else if (_loop.isGoing) {
       _loop.stop();
@@ -118,7 +142,15 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
   @override
   void didUpdateWidget(OpticalRunningBorder old) {
     super.didUpdateWidget(old);
-    if (old.running != widget.running) _sync();
+    if (old.sweepPeriod != widget.sweepPeriod) {
+      _clearPainter();
+      _loop.dispose();
+      _loop = StepLoop(widget.sweepPeriod);
+      _sync();
+    } else if (old.running != widget.running ||
+        old.alwaysActive != widget.alwaysActive) {
+      _sync();
+    }
   }
 
   @override
@@ -132,21 +164,30 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
   Widget build(BuildContext context) {
     final s = ThemeSurfaceStyle.current;
     _sync();
-    final active = s != null && (widget.running || widget.focused);
-    final animated = s != null && widget.running && !_still;
+    final enabled = s != null || widget.alwaysActive;
+    final active = enabled && (widget.running || widget.focused);
+    final animated = enabled && widget.running && !_still;
     _RunningBorderPainter? p;
     if (!active) {
       _clearPainter();
     } else {
       final dpr = _contextDpr(context);
+      final isDark = s != null
+          ? true
+          : Theme.of(context).brightness == Brightness.dark;
+      final accent = s == null ? widget.accentColor : null;
       p = _painter;
       if (p == null ||
           !identical(p.style, s) ||
+          !identical(p.loop, _loop) ||
           p.running != widget.running ||
           p.focused != widget.focused ||
           p.still != _still ||
           p.br != widget.borderRadius ||
-          p.dpr != dpr) {
+          p.dpr != dpr ||
+          p.accentColor != accent ||
+          p.isDark != isDark ||
+          p.drawBaseRim != widget.drawBaseRim) {
         _clearPainter();
         p = _painter = _RunningBorderPainter(
           s,
@@ -156,6 +197,9 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
           _still,
           widget.borderRadius,
           dpr,
+          accentColor: accent,
+          isDark: isDark,
+          drawBaseRim: widget.drawBaseRim,
         );
       }
     }
@@ -174,10 +218,10 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
     );
   }
 
-  static EdgeInsets _runningOutset(ThemeSurfaceStyle s) {
+  static EdgeInsets _runningOutset(ThemeSurfaceStyle? s) {
     const halo = 14.0;
-    final sw = s.composerRunningShadows;
-    if (sw.isEmpty) return const EdgeInsets.all(halo);
+    final sw = s?.composerRunningShadows;
+    if (sw == null || sw.isEmpty) return const EdgeInsets.all(halo);
     final spec = _ShadowSpec.of(sw);
     return EdgeInsets.fromLTRB(
       math.max(spec.padL.ceilToDouble() + 2, halo),
@@ -196,21 +240,64 @@ class _RunningBorderPainter extends CustomPainter {
     this.focused,
     this.still,
     this.br,
-    this.dpr,
-  ) : super(repaint: running && !still ? loop : null);
+    this.dpr, {
+    this.accentColor,
+    this.isDark = true,
+    this.drawBaseRim = true,
+  }) : _beamColors = _resolveBeamColors(style, accentColor, isDark),
+       super(repaint: running && !still ? loop : null);
 
-  final ThemeSurfaceStyle style;
+  final ThemeSurfaceStyle? style;
   final StepLoop loop;
-  final bool running, focused, still;
+  final bool running, focused, still, isDark, drawBaseRim;
   final BorderRadius br;
   final double dpr;
+  final Color? accentColor;
+  final List<Color> _beamColors;
+
+  static List<Color> _resolveBeamColors(
+    ThemeSurfaceStyle? style,
+    Color? accentColor,
+    bool isDark,
+  ) {
+    if (style != null) return style.runningBeamColors;
+    final base = (accentColor != null && accentColor.a > 0)
+        ? accentColor.withValues(alpha: 1.0)
+        : (isDark ? const Color(0xFF808FFF) : const Color(0xFF2563EB));
+    if (isDark) {
+      final mid = _mix(base, const Color(0xFFFFFFFF), 0.42);
+      final core = _mix(base, const Color(0xFFFFFFFF), 0.82);
+      return [
+        _a(base, 0.00),
+        _a(base, 0.14),
+        _a(base, 0.40),
+        _a(mid, 0.76),
+        _a(core, 0.92),
+        _a(mid, 0.62),
+        _a(base, 0.18),
+        _a(base, 0.00),
+      ];
+    }
+    final mid = _mix(base, const Color(0xFFFFFFFF), 0.16);
+    final core = _mix(base, const Color(0xFFFFFFFF), 0.36);
+    return [
+      _a(base, 0.00),
+      _a(base, 0.16),
+      _a(base, 0.46),
+      _a(mid, 0.82),
+      _a(core, 0.96),
+      _a(mid, 0.68),
+      _a(base, 0.22),
+      _a(base, 0.00),
+    ];
+  }
 
   static final _lutCache = <(Size, BorderRadius), _RRectAngleLut>{};
   static void clearStaticCaches() => _lutCache.clear();
 
   static _RRectAngleLut _cachedLut(Size size, BorderRadius br) =>
       _lutCache[(size, br)] ??= (() {
-        if (_lutCache.length >= 8) _lutCache.clear();
+        if (_lutCache.length >= 16) _lutCache.clear();
         return _RRectAngleLut(
           size,
           br,
@@ -285,6 +372,7 @@ class _RunningBorderPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty || !size.width.isFinite || !size.height.isFinite) return;
 
+    final s = style;
     if (running && !still) {
       if (size.width <= 1.2 || size.height <= 1.2) return;
       var lut = _lut;
@@ -295,14 +383,30 @@ class _RunningBorderPainter extends CustomPainter {
         _mat[12] = lut.halfW;
         _mat[13] = lut.halfH;
       }
-      _drawBaseRim(
-        canvas,
-        lut.rrect,
-        size.height,
-        style.composerRimTop,
-        style.composerRimBottom,
-        1,
-      );
+      if (drawBaseRim) {
+        if (s != null) {
+          _drawBaseRim(
+            canvas,
+            lut.rrect,
+            size.height,
+            s.composerRimTop,
+            s.composerRimBottom,
+            1,
+          );
+        } else {
+          final base = (accentColor != null && accentColor!.a > 0)
+              ? accentColor!.withValues(alpha: 1.0)
+              : (isDark ? const Color(0xFF808FFF) : const Color(0xFF2563EB));
+          _drawBaseRim(
+            canvas,
+            lut.rrect,
+            size.height,
+            _a(base, isDark ? 0.24 : 0.28),
+            _a(base, isDark ? 0.10 : 0.14),
+            1,
+          );
+        }
+      }
       if (lut.total <= 0) return;
 
       final u = loop.value - 0.375;
@@ -314,11 +418,11 @@ class _RunningBorderPainter extends CustomPainter {
       final tailA = rad[bi] + (rad[bi + 1] - rad[bi]) * bf;
       final tailN = norm[bi] + (norm[bi + 1] - norm[bi]) * bf;
       double sample(double o) {
-        final s = base + o, si = s.toInt().clamp(0, norm.length - 2);
-        return norm[si] + (norm[si + 1] - norm[si]) * (s - si) - tailN;
+        final pos = base + o, si = pos.toInt().clamp(0, norm.length - 2);
+        return norm[si] + (norm[si + 1] - norm[si]) * (pos - si) - tailN;
       }
 
-      final cols = style.runningBeamColors;
+      final cols = _beamColors;
       final List<double> stops;
       if (cols.length == 8) {
         var prev = 0.0;
@@ -356,7 +460,9 @@ class _RunningBorderPainter extends CustomPainter {
           canvas.drawRRect(lut.rrect, p);
           p.shader = null;
         }
-        _beamP.shader = sh;
+        _beamP
+          ..strokeWidth = s != null ? 1.3 : 1.5
+          ..shader = sh;
         canvas.drawRRect(lut.rrect, _beamP);
       } finally {
         for (final p in _haloPaints) {
@@ -369,26 +475,47 @@ class _RunningBorderPainter extends CustomPainter {
     }
 
     if (running || focused) {
-      final rimStroke = style.rimStrokeWidthFor(dpr);
-      final sw = running ? math.max(rimStroke, 1.0) : rimStroke;
-      if (size.width <= sw || size.height <= sw) return;
-      final rr = br.toRRect(Offset.zero & size).deflate(sw * 0.5);
-      final top = running
-          ? _a(style.focusedRingTopColor, 0.42)
-          : style.focusedRingTopColor;
-      final bot = running
-          ? _a(style.focusedRingBottomColor, 0.18)
-          : style.focusedRingBottomColor;
-      _drawBaseRim(canvas, rr, size.height, top, bot, sw);
+      if (s != null) {
+        final rimStroke = s.rimStrokeWidthFor(dpr);
+        final sw = running ? math.max(rimStroke, 1.0) : rimStroke;
+        if (size.width <= sw || size.height <= sw) return;
+        final rr = br.toRRect(Offset.zero & size).deflate(sw * 0.5);
+        final top = running
+            ? _a(s.focusedRingTopColor, 0.42)
+            : s.focusedRingTopColor;
+        final bot = running
+            ? _a(s.focusedRingBottomColor, 0.18)
+            : s.focusedRingBottomColor;
+        _drawBaseRim(canvas, rr, size.height, top, bot, sw);
+      } else {
+        const sw = 1.2;
+        if (size.width <= sw || size.height <= sw) return;
+        final rr = br.toRRect(Offset.zero & size).deflate(sw * 0.5);
+        final base = (accentColor != null && accentColor!.a > 0)
+            ? accentColor!.withValues(alpha: 1.0)
+            : (isDark ? const Color(0xFF808FFF) : const Color(0xFF2563EB));
+        _drawBaseRim(
+          canvas,
+          rr,
+          size.height,
+          _a(base, isDark ? 0.56 : 0.65),
+          _a(base, isDark ? 0.24 : 0.30),
+          sw,
+        );
+      }
     }
   }
 
   @override
   bool shouldRepaint(_RunningBorderPainter o) =>
       o.style != style ||
+      !identical(o.loop, loop) ||
       o.running != running ||
       o.focused != focused ||
       o.still != still ||
       o.br != br ||
-      o.dpr != dpr;
+      o.dpr != dpr ||
+      o.accentColor != accentColor ||
+      o.isDark != isDark ||
+      o.drawBaseRim != drawBaseRim;
 }

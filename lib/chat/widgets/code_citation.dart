@@ -489,12 +489,14 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
                       right: 6,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          // Opaque, to hide the text under it: the card's
-                          // color is often a see-through one.
-                          color: Color.alphaBlend(
-                            background,
-                            colors['editor.background'],
-                          ),
+                          // Opaque only while shown, to hide the text under
+                          // it: the card's color is often a see-through one.
+                          color: _hovered || _copied
+                              ? Color.alphaBlend(
+                                  background,
+                                  colors['editor.background'],
+                                )
+                              : Colors.transparent,
                           borderRadius: BorderRadius.circular(5),
                         ),
                         child: _copyButton(context),

@@ -64,6 +64,7 @@ class StepsFoldLine extends StatelessWidget {
               StepAction.run => l10n.stepsRan(count),
               StepAction.browse => l10n.stepsBrowsed(count),
               StepAction.use => l10n.stepsUsed(count),
+              StepAction.message => l10n.stepsMessaged(count),
             },
             count,
           ),
@@ -109,6 +110,7 @@ class StepsFoldLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final verbStyle = TextStyle(color: AppColors.text);
     final count = TextStyle(color: AppColors.text, fontWeight: FontWeight.w600);
     final faint = TextStyle(color: AppColors.textFaint);
     final actions = _actions(tally, l10n);
@@ -130,28 +132,51 @@ class StepsFoldLine extends StatelessWidget {
         spans: [
           for (final (i, (phrase, n)) in actions.indexed) ...[
             if (i > 0) TextSpan(text: l10n.stepsSeparator),
-            ..._withCount(phrase, n, count),
+            ..._withCount(
+              phrase,
+              n,
+              count,
+              leadingVerbStyle: i == 0 ? verbStyle : null,
+            ),
           ],
           if (_thought(tally, l10n) case final thought?)
-            TextSpan(text: ' · $thought', style: faint),
+            if (actions.isEmpty)
+              ..._withLeadingWord(thought, verbStyle)
+            else
+              TextSpan(text: ' · $thought', style: faint),
         ],
       ),
     );
   }
 
-  /// [phrase] with its [count] in [style].
+  /// [phrase] with its [count] in [style], optionally highlighting the leading
+  /// verb before [count] (matching `StepHeader`'s `AppColors.text` verb tone).
   static List<InlineSpan> _withCount(
     String phrase,
     int count,
-    TextStyle style,
-  ) {
+    TextStyle style, {
+    TextStyle? leadingVerbStyle,
+  }) {
     final digits = '$count';
     final at = phrase.indexOf(digits);
-    if (at < 0) return [TextSpan(text: phrase)];
+    if (at < 0) {
+      return [
+        TextSpan(text: phrase, style: leadingVerbStyle),
+      ];
+    }
     return [
-      TextSpan(text: phrase.substring(0, at)),
+      TextSpan(text: phrase.substring(0, at), style: leadingVerbStyle),
       TextSpan(text: digits, style: style),
       TextSpan(text: phrase.substring(at + digits.length)),
+    ];
+  }
+
+  static List<InlineSpan> _withLeadingWord(String text, TextStyle verbStyle) {
+    final space = text.indexOf(' ');
+    if (space <= 0) return [TextSpan(text: text, style: verbStyle)];
+    return [
+      TextSpan(text: text.substring(0, space), style: verbStyle),
+      TextSpan(text: text.substring(space)),
     ];
   }
 }
@@ -229,9 +254,26 @@ class WorkFoldLine extends StatelessWidget {
     return stopped ? l10n.turnStopped(duration) : l10n.turnWorked(duration);
   }
 
+  static List<InlineSpan> _workedSpans(
+    AppLocalizations l10n,
+    Duration worked, {
+    required bool stopped,
+    required TextStyle verbStyle,
+  }) {
+    final duration = AgentStep.formatDuration(worked, l10n: l10n);
+    final full = stopped ? l10n.turnStopped(duration) : l10n.turnWorked(duration);
+    final at = full.indexOf(duration);
+    if (at <= 0) return [TextSpan(text: full, style: verbStyle)];
+    return [
+      TextSpan(text: full.substring(0, at), style: verbStyle),
+      TextSpan(text: full.substring(at)),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final verbStyle = TextStyle(color: AppColors.text);
     final faint = TextStyle(color: AppColors.textFaint);
     final stepCount = TextStyle(
       color: AppColors.text,
@@ -264,7 +306,12 @@ class WorkFoldLine extends StatelessWidget {
         expanded: expanded,
       ),
       spans: [
-        TextSpan(text: _worked(l10n, worked, stopped: stopped)),
+        ..._workedSpans(
+          l10n,
+          worked,
+          stopped: stopped,
+          verbStyle: verbStyle,
+        ),
         if (edits.files > 0) ...[
           TextSpan(text: ' · ${l10n.turnFiles(edits.files)}', style: faint),
           if (edits.added > 0)

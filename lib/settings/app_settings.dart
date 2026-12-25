@@ -27,6 +27,7 @@ import '../update/update_controller.dart';
 import '../usage/ui/usage_dashboard.dart';
 import '../workspace/workspace.dart';
 import 'app_locale.dart';
+import 'data_dir_service.dart';
 import 'pages/about_page.dart';
 import 'pages/accounts_page.dart';
 import 'pages/appearance_page.dart';
@@ -137,6 +138,15 @@ class AppSettings {
     (files ?? SettingsFiles.instance).keybindings,
   );
 
+  /// Moves the data directory and keeps check/copy progress across page
+  /// switches in Settings.
+  late final DataDirectoryService dataDirectory = DataDirectoryService();
+
+  /// Persists in-flight status and outcomes for Settings → General install
+  /// actions (`code` shell command and OS context menu) across page switches.
+  late final GeneralInstallActionsController generalInstallActions =
+      GeneralInstallActionsController();
+
   /// The keymaps to pick from, read when the keyboard page shows and after
   /// an import.
   final ValueNotifier<List<KeymapChoice>> keymaps = ValueNotifier(const []);
@@ -170,6 +180,7 @@ class AppSettings {
           tips: tips,
           claudeStatus: claudeStatus,
           bash: bash,
+          installActions: generalInstallActions,
         );
       case SettingsSection.appearance:
         final themes = WorkbenchThemeService.instance;
@@ -250,7 +261,7 @@ class AppSettings {
       case SettingsSection.about:
         return AboutSettingsPage(host: link);
       case SettingsSection.dataDirectory:
-        return const DataDirectoryPage();
+        return DataDirectoryPage(service: dataDirectory);
     }
   }
 

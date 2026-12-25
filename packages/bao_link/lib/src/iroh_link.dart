@@ -268,6 +268,7 @@ class IrohLinkConnection implements LinkConnection {
     final IrohPath path => LinkPath(
       isLanAddress(path.addr) ? LinkPathKind.lan : LinkPathKind.direct,
       rtt: path.rtt,
+      addr: path.addr,
     ),
   };
 

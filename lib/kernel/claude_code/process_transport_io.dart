@@ -147,6 +147,8 @@ class ProcessTransport implements ClaudeCodeTransport {
         started.arguments,
         workingDirectory: launch.cwd,
         environment: {
+          if ((cli.environment['API_TIMEOUT_MS'] ?? '').isEmpty)
+            'API_TIMEOUT_MS': '360000',
           ...cli.environment,
           ...proxy,
           ...certificates,
@@ -154,7 +156,7 @@ class ProcessTransport implements ClaudeCodeTransport {
           // A provider's session: none of the user's own model setup.
           if (launch.env != null)
             for (final name in ClaudeModelVariables.inherited) name: '',
-          ...ClaudeLaunch.environment,
+          ...ClaudeLaunch.environmentFor(cli.environment),
           ...ClaudeEntrypoint.of(launch.env, cli.environment),
           ...ClaudeEnvironment.stateDirectory(cli.environment),
         },

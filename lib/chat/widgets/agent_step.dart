@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../l10n/l10n.dart';
+import '../../models/model_display_name.dart' show resolvedProviderModelLabel;
 import '../../models/model_provider.dart' show parseModelRef;
 import '../../models/model_providers.dart';
 import '../../theme/app_theme.dart';
@@ -155,7 +156,7 @@ class AgentStep extends StatefulWidget {
     ];
     if (found.isNotEmpty) {
       return (
-        label: found.first.$2.displayName,
+        label: resolvedProviderModelLabel(found.first.$1, found.first.$2),
         upstream: found.length == 1 ? found.first.$1.name : null,
       );
     }

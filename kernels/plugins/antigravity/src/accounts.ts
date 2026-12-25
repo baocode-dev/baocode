@@ -1105,6 +1105,9 @@ export class AgyAccountStore {
   /**
    * Copies the latest refreshed tokens from live `homeDir` back into the
    * active account's vault slot before switching away or polling quota.
+   * Refuses to overwrite the active slot when `homeDir`'s token belongs to a
+   * different account (e.g. an older process sharing `homeDir` refreshed its
+   * own token), returning it to its owning slot instead.
    */
   syncActiveToVault(homeDir: string): boolean {
     this.ensureLoaded();
@@ -1112,7 +1115,64 @@ export class AgyAccountStore {
     if (!active) return false;
     const identity = readGeminiDirTokenIdentity(homeDir);
     if (!identity) return false;
-    const targetGemini = this.slotGeminiDir(active.id);
+
+    const activeEmail = active.email?.trim().toLowerCase() || null;
+    const homeEmail = identity.email?.trim().toLowerCase() || null;
+    const otherOwnerByEmail = homeEmail
+      ? this.state.accounts.find(
+          (a) =>
+            a.id !== active.id && a.email?.trim().toLowerCase() === homeEmail,
+        )
+      : undefined;
+    const activeGemini = this.slotGeminiDir(active.id);
+    const activeTokenEmail =
+      readGeminiDirTokenIdentity(activeGemini)?.email?.trim().toLowerCase() ||
+      null;
+    const emailMismatch =
+      (activeEmail !== null && homeEmail !== null && activeEmail !== homeEmail) ||
+      (activeEmail === null && otherOwnerByEmail !== undefined);
+    // Only reject an email-less token when the active slot's own token file
+    // actually embeds an email; probed-email accounts rotate refresh tokens
+    // without an embedded email claim.
+    const emailMissingMismatch =
+      activeTokenEmail !== null &&
+      homeEmail === null &&
+      identity.fingerprint !== active.fingerprint;
+    const otherOwnerByFingerprint =
+      !emailMismatch &&
+      !homeEmail &&
+      identity.fingerprint !== active.fingerprint
+        ? this.state.accounts.find(
+            (a) => a.id !== active.id && a.fingerprint === identity.fingerprint,
+          )
+        : undefined;
+
+    if (emailMismatch || emailMissingMismatch || otherOwnerByFingerprint) {
+      const owner = otherOwnerByEmail ?? otherOwnerByFingerprint;
+      if (owner) {
+        const ownerGemini = this.slotGeminiDir(owner.id);
+        mkdirSync(ownerGemini, { recursive: true });
+        if (
+          copyTokensBetweenDirs(homeDir, ownerGemini, {
+            isWindows: this.isWindows,
+          })
+        ) {
+          owner.fingerprint = identity.fingerprint;
+          owner.updatedAt = this.nowFn().getTime();
+          this.persist();
+        }
+      }
+      // Restore the active slot's credentials into `homeDir` so the stale
+      // foreign token does not linger for subsequent calls.
+      if (hasGeminiDirTokens(activeGemini)) {
+        copyTokensBetweenDirs(activeGemini, homeDir, {
+          isWindows: this.isWindows,
+        });
+      }
+      return false;
+    }
+
+    const targetGemini = activeGemini;
     mkdirSync(targetGemini, { recursive: true });
     const copied = copyTokensBetweenDirs(homeDir, targetGemini, {
       isWindows: this.isWindows,

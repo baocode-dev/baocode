@@ -151,7 +151,7 @@ request_max_retries = 0
       pluginDataDir: home,
       secrets: {},
       proxyEnv: {},
-      config: { binaryPath, sandboxMode: "read-only", approvalPolicy: "never" },
+      config: { binaryPath },
     });
     assert.equal(init.protocolVersion, 2);
     assert.equal(init.hasCatalog, true);

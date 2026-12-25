@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -263,4 +264,61 @@ void main() {
     await show(tester, UpdatesSettingsPage(settings: settings));
     expect(find.text(l10n.diagnosticsTitle), findsNothing);
   });
+
+  testWidgets(
+    'preserves restarting state and problem across page unmount and remount',
+    (tester) async {
+      final prepareGate = Completer<void>();
+      final installer = FakeInstaller()
+        ..prepareGate = prepareGate
+        ..prepareError = const ManualUpdateRequired('read-only');
+      final service = serviceOf(
+        FakeBackend(manifestOf('1.2.0')),
+        installer: installer,
+      );
+      final controller = UpdateController(
+        service: service,
+        quit: () async {},
+        openUrl: (_) async {},
+      );
+      await service.check(manual: true);
+      await show(
+        tester,
+        UpdatesSettingsPage(updates: controller, settings: settings),
+      );
+
+      await tester.tap(button(l10n.updateRestartNow));
+      await tester.pump();
+      expect(controller.restarting, isTrue);
+
+      // Leave Settings → Updates while preparing.
+      await show(tester, const SizedBox.shrink());
+      // Return while still preparing: button remains spinning & disabled.
+      await show(
+        tester,
+        UpdatesSettingsPage(updates: controller, settings: settings),
+      );
+      final restartBtn = tester.widget<IdeButton>(
+        button(l10n.updateRestartNow),
+      );
+      expect(restartBtn.spinning, isTrue);
+      expect(restartBtn.onPressed, isNull);
+
+      // Leave again and let prepare fail with ManualUpdateRequired while away.
+      await show(tester, const SizedBox.shrink());
+      prepareGate.complete();
+      await tester.pump();
+      await tester.pump();
+
+      // Return: error message and Open Download Page button are still shown.
+      await show(
+        tester,
+        UpdatesSettingsPage(updates: controller, settings: settings),
+      );
+      expect(find.text(l10n.updateManual('read-only')), findsOneWidget);
+      expect(button(l10n.updateOpenDownloadPage), findsOneWidget);
+      controller.dispose();
+      service.dispose();
+    },
+  );
 }

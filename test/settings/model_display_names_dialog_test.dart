@@ -103,7 +103,8 @@ InstalledPluginRecord _plugin(String id, String label) => InstalledPluginRecord(
 
 void main() {
   testWidgets(
-    'edits ProviderModel.label directly for providers and models.displayNames for plugins',
+    'stores all manual display names in models.displayNames without mutating '
+    'ProviderModel.label',
     (tester) async {
       tester.view
         ..devicePixelRatio = 1
@@ -120,7 +121,7 @@ void main() {
           models: const [
             ProviderModel(
               id: 'google/gemini-2.5-pro-preview-05-06',
-              label: 'Old Gemini Label',
+              label: 'Google: Gemini 2.5 Pro Preview (05-06)',
             ),
             ProviderModel(id: 'anthropic/claude-sonnet-4-5-20250929'),
           ],
@@ -132,7 +133,12 @@ void main() {
         [_plugin('antigravity', 'Antigravity')],
         {
           'antigravity': const [
-            KernelOption('gemini-4-neon', 'Gemini Neon', Icons.hub_outlined, ''),
+            KernelOption(
+              'gemini-4-neon',
+              'Gemini Neon',
+              Icons.hub_outlined,
+              '',
+            ),
             KernelOption(
               'claude-opus-5-5',
               'Claude Opus 5.5',
@@ -143,7 +149,7 @@ void main() {
         },
       );
 
-      Map<String, String>? writtenDisplayNames;
+      Map<String, String>? savedDisplayNames;
       await tester.pumpWidget(
         MaterialApp(
           theme: buildAppTheme(),
@@ -158,16 +164,13 @@ void main() {
                     providers: providers,
                     plugins: plugins,
                     initialDisplayNames: const {
+                      '@or/google/gemini-2.5-pro-preview-05-06': 'Gem Pro',
                       'gemini-4-neon': 'Neon',
                       'custom-id': 'Custom',
                     },
                   );
                   if (result != null) {
-                    await applyModelDisplayNames(
-                      result,
-                      providers: providers,
-                      writeDisplayNames: (next) => writtenDisplayNames = next,
-                    );
+                    savedDisplayNames = result;
                   }
                 },
                 child: const Text('Open'),
@@ -184,14 +187,16 @@ void main() {
         (w) => w is IdeInputBox && w.semanticsLabel == semanticsLabel,
       );
 
-      // Provider model with existing label pre-fills directly from ProviderModel.label.
+      // Provider model with displayNames override pre-fills from displayNames,
+      // while placeholder shows the auto-shortened upstream label.
       final providerGemBox = tester.widget<IdeInputBox>(
         inputFor('google/gemini-2.5-pro-preview-05-06'),
       );
-      expect(providerGemBox.controller.text, 'Old Gemini Label');
+      expect(providerGemBox.controller.text, 'Gem Pro');
       expect(providerGemBox.placeholder, 'Gemini 2.5 Pro');
 
-      // Unlabeled provider model shows auto-shortened placeholder.
+      // Provider model without displayNames override stays blank even if it has
+      // an upstream ProviderModel.label, and shows auto-shortened placeholder.
       final providerSonnetBox = tester.widget<IdeInputBox>(
         inputFor('anthropic/claude-sonnet-4-5-20250929'),
       );
@@ -202,8 +207,8 @@ void main() {
       final opusBox = tester.widget<IdeInputBox>(inputFor('claude-opus-5-5'));
       expect(opusBox.placeholder, 'Opus 5.5');
 
-      // Clear first provider model (reverts to auto), name second provider model,
-      // and edit plugin model display name.
+      // Clear first provider override, rename second provider model, and rename
+      // plugin model.
       await tester.enterText(
         find.descendant(
           of: inputFor('google/gemini-2.5-pro-preview-05-06'),
@@ -232,19 +237,20 @@ void main() {
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
 
-      // ProviderModel.label updated directly (no duplicate entry in displayNames).
+      // ProviderModel.label is untouched (upstream metadata stays clean).
       final updatedOr = providers.provider('or')!;
       expect(
         updatedOr.model('google/gemini-2.5-pro-preview-05-06')!.label,
-        isNull,
+        'Google: Gemini 2.5 Pro Preview (05-06)',
       );
       expect(
         updatedOr.model('anthropic/claude-sonnet-4-5-20250929')!.label,
-        'S4.5',
+        isNull,
       );
 
-      // Plugin & custom rules stored in models.displayNames only.
-      expect(writtenDisplayNames, {
+      // All manual overrides live in models.displayNames under canonical refs.
+      expect(savedDisplayNames, {
+        '@or/anthropic/claude-sonnet-4-5-20250929': 'S4.5',
         'gemini-4-neon': 'Neon',
         pluginModelRef('antigravity', 'claude-opus-5-5'): 'O5.5',
         'custom-id': 'Custom',

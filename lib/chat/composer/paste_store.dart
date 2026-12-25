@@ -21,13 +21,53 @@ abstract final class PasteStore {
   /// Whether [text], pasted, goes in a file rather than in the message.
   static bool isStored(String text) =>
       text.length > maxSentLength ||
-      '\n'.allMatches(text).length >= maxSentLines;
+      hasMoreNewlinesThan(text, maxSentLines - 1);
 
   /// Where they are kept; null where there are no files (the web).
   static String? get directory => platform.pastesDirectory();
 
   /// Keeps [text]; where, or null where it could not be.
   static String? save(String text) => platform.savePaste(text);
+
+  /// [save] off the UI thread so multi-megabyte pastes do not stall input.
+  static Future<String?> saveAsync(String text) =>
+      platform.savePasteAsync(text);
+
+  /// A [PastedText] for [text], kept in a file when [isStored] holds.
+  static PastedText make(int number, String text, {bool quoted = false}) {
+    if (isStored(text)) {
+      if (save(text) case final path?) {
+        return PastedText(
+          number: number,
+          text: '',
+          file: path,
+          lines: countExtraLines(text),
+          quoted: quoted,
+        );
+      }
+    }
+    return PastedText(number: number, text: text, quoted: quoted);
+  }
+
+  /// Async [make]: hashes and writes [text] off the UI thread when [isStored].
+  static Future<PastedText> makeAsync(
+    int number,
+    String text, {
+    bool quoted = false,
+  }) async {
+    if (isStored(text)) {
+      if (await saveAsync(text) case final path?) {
+        return PastedText(
+          number: number,
+          text: '',
+          file: path,
+          lines: countExtraLines(text),
+          quoted: quoted,
+        );
+      }
+    }
+    return PastedText(number: number, text: text, quoted: quoted);
+  }
 
   /// Keeps a picture sent, [bytes] as the agent was sent them, in
   /// `images/` beside the pastes (read as they are): for the agent to use
@@ -66,6 +106,31 @@ abstract final class PasteStore {
             if (stores(reference))
               switch (save((reference as PastedText).text)) {
                 final path? => reference.storedAt(path),
+                null => reference,
+              }
+            else
+              reference,
+        ]);
+  }
+
+  /// [text], a message with its [codeAppendix], with any pastes kept in local
+  /// files read back inline (for a remote project's agent that cannot read
+  /// this machine's files).
+  static String inline(String text) {
+    bool isKept(AppendedText reference) =>
+        reference is PastedText && reference.file != null;
+    final (:body, :references) = splitCodeAppendix(text);
+    if (!references.values.any(isKept)) return text;
+    return body +
+        codeAppendix([
+          for (final reference in references.values)
+            if (reference case PastedText(:final file?))
+              switch (readNow(file)) {
+                final content? => PastedText(
+                  number: reference.number,
+                  text: content,
+                  quoted: reference.quoted,
+                ),
                 null => reference,
               }
             else

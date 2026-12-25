@@ -80,10 +80,7 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   return RemoteClaudeTransport.start(SshHosts.instance[host], launch);
 }
 
-Future<String> _remoteWorkspaceScratchDir(
-  String host,
-  String remoteCwd,
-) async {
+Future<String> _remoteWorkspaceScratchDir(String host, String remoteCwd) async {
   final manager = KernelPluginManager.current;
   final handoffDir = manager is IoKernelPluginManager
       ? manager.handoffDir
@@ -209,12 +206,14 @@ Future<ClaudeCodeTransport> _startRemotePlugin(
     instructions: mergedInstructions,
     ownPrompt: launch.ownPrompt,
     approvesAll: launch.approvesAll,
+    noQuestions: launch.noQuestions,
     models: launch.models,
     additionalModels: launch.additionalModels,
     sdkServers: launch.sdkServers,
     tools: const [],
     userServers: launch.tools == null ? true : launch.userServers,
     allowed: launch.allowed,
+    disallowedTools: launch.disallowedTools,
     switches: launch.switches,
   );
 

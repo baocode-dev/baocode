@@ -75,6 +75,7 @@ class TerminalView extends StatefulWidget {
     this.skipShell = const [],
     this.shouldSkipShell,
     this.resolveKey,
+    this.onRefresh,
     this.onKill,
     this.onOpenLink,
     this.mirror = false,
@@ -112,6 +113,9 @@ class TerminalView extends StatefulWidget {
   /// the widget runs [terminalFindCommandIds] for their keys and shows
   /// their keybindings.
   final String? Function(KeyEvent event)? resolveKey;
+
+  /// Refresh the terminal's output, from the context menu.
+  final VoidCallback? onRefresh;
 
   /// Kill Terminal, from the context menu.
   final VoidCallback? onKill;
@@ -949,6 +953,8 @@ class _TerminalViewState extends State<TerminalView>
           ),
         ],
         [
+          if (widget.onRefresh case final refresh?)
+            IdeMenuAction(context.l10n.commonRefresh, onSelected: refresh),
           IdeMenuAction(
             context.l10n.termClear,
             keybinding: keys('clear', null),

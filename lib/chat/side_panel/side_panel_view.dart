@@ -313,7 +313,7 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _panel,
+    listenable: Listenable.merge([_panel, _rail.layout]),
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
         final room = constraints.maxWidth;
@@ -328,7 +328,9 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
         final overlay = _overlay;
         final atLeft = _panel.atLeft;
         final beside = shown && !overlay;
-        final rail = !shown && widget.rail != null;
+        final railLayout = _rail.layout.value;
+        final railAllowed = !shown && widget.rail != null;
+        final rail = railAllowed && !railLayout.suppressed;
         final width = _shownWidth(room);
         // Each child keyed: the conversations and the panel are never
         // built anew as the rail, the scrim or the drag's cursor come and
@@ -349,7 +351,7 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
               child: ChatColumnInset(
                 right: rail && !atLeft ? AgentSidePanelArea.railInset : 0,
                 left: rail && atLeft ? AgentSidePanelArea.railInset : 0,
-                rail: rail ? _rail : null,
+                rail: railAllowed ? _rail : null,
                 child: widget.child,
               ),
             ),
@@ -358,7 +360,9 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
                 key: const ValueKey('rail'),
                 left: atLeft ? AgentSidePanelArea.railRight : null,
                 right: atLeft ? null : AgentSidePanelArea.railRight,
-                top: widget.railTop ?? AgentSidePanelArea.defaultRailTop,
+                top:
+                    (widget.railTop ?? AgentSidePanelArea.defaultRailTop) +
+                    railLayout.topInset,
                 child: ChatRailReport(rail: _rail, child: widget.rail!),
               ),
             if (shown) ...[
@@ -446,9 +450,22 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
       // on the panel), for its keys.
       Listener(
         onPointerDown: (_) {
-          if (!_focusNode.hasFocus) {
-            _focusNode.requestFocus();
-          }
+          final focusNode = _focusNode;
+          if (focusNode.hasFocus) return;
+          // Wait for a descendant's own onPointerDown requestFocus (queued
+          // in the same microtask turn by FocusManager) before falling back
+          // to the panel node, otherwise this overwrites it.
+          scheduleMicrotask(() {
+            if (mounted &&
+                _shownHere &&
+                !widget.hidden &&
+                identical(focusNode, _focusNode) &&
+                focusNode.context != null &&
+                focusNode.canRequestFocus &&
+                !focusNode.hasFocus) {
+              focusNode.requestFocus();
+            }
+          });
         },
         child: Focus(
           focusNode: _focusNode,
@@ -811,7 +828,7 @@ class AgentSidePanelView extends StatelessWidget {
                     IdePaneAction(
                       icon: Codicons.refresh,
                       tooltip: l10n.cmdRefreshExplorer,
-                      onPressed: () => unawaited(explorer.refresh()),
+                      onPressed: explorer.refresh,
                     ),
                     IdePaneAction(
                       icon: Codicons.collapseAll,

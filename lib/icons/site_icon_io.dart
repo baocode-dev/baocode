@@ -54,7 +54,12 @@ Future<List<(Uri, Uint8List)>> _iconsOf(HttpClient client, Uri page) async {
           ? Future(() => url.data!.contentAsBytes())
                 .then<Uint8List?>((bytes) => bytes)
                 .catchError((_) => null)
-          : _get(client, url, _maxIcon).then((answer) => answer?.bytes),
+          : _get(
+              client,
+              url,
+              _maxIcon,
+              rejectHtml: true,
+            ).then((answer) => answer?.bytes),
   ]);
   return [
     for (final (i, bytes) in downloads.indexed)
@@ -70,14 +75,22 @@ const _maxIcon = 5 * 1024 * 1024;
 Future<({Uint8List bytes, Uri url})?> _get(
   HttpClient client,
   Uri url,
-  int max,
-) async {
+  int max, {
+  bool rejectHtml = false,
+}) async {
   try {
     final request = await client.getUrl(url);
     final response = await request.close().timeout(const Duration(seconds: 8));
     if (response.statusCode != HttpStatus.ok) {
       await response.drain<void>().catchError((_) {});
       return null;
+    }
+    if (rejectHtml) {
+      final mime = response.headers.contentType?.mimeType.toLowerCase();
+      if (mime == 'text/html' || mime == 'application/xhtml+xml') {
+        await response.drain<void>().catchError((_) {});
+        return null;
+      }
     }
     final builder = BytesBuilder(copy: false);
     await for (final chunk in response.timeout(const Duration(seconds: 8))) {

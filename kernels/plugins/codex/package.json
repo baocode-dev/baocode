@@ -1,6 +1,6 @@
 {
   "name": "@baocode/kernel-codex",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "BaoCode kernel plugin for OpenAI Codex CLI (native app-server JSON-RPC)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -100,78 +100,6 @@
           "vi": "Để trống để tìm CLI qua PATH, bản được quản lý hoặc ứng dụng macOS."
         },
         "pathKind": "file"
-      },
-      "sandboxMode": {
-        "type": "enum",
-        "title": {
-          "en": "Sandbox mode",
-          "zh": "沙箱模式",
-          "vi": "Chế độ sandbox"
-        },
-        "description": {
-          "en": "Sandbox for Agent mode. Ask and Plan are always read-only.",
-          "zh": "Agent 模式的沙箱。问答和计划模式始终只读。",
-          "vi": "Sandbox của chế độ Agent. Ask và Plan luôn chỉ đọc."
-        },
-        "enum": [
-          "read-only",
-          "workspace-write",
-          "danger-full-access"
-        ],
-        "enumLabels": {
-          "read-only": {
-            "en": "Read-only",
-            "zh": "只读",
-            "vi": "Chỉ đọc"
-          },
-          "workspace-write": {
-            "en": "Workspace write",
-            "zh": "仅工作区可写",
-            "vi": "Chỉ ghi trong workspace"
-          },
-          "danger-full-access": {
-            "en": "Full access (danger)",
-            "zh": "完全访问（高风险）",
-            "vi": "Toàn quyền truy cập (nguy hiểm)"
-          }
-        },
-        "default": "workspace-write"
-      },
-      "approvalPolicy": {
-        "type": "enum",
-        "title": {
-          "en": "Approval policy",
-          "zh": "审批策略",
-          "vi": "Chính sách phê duyệt"
-        },
-        "description": {
-          "en": "When Codex prompts before executing commands or applying changes in Agent mode.",
-          "zh": "在 Agent 模式下，Codex 执行命令或应用更改前何时提示确认。",
-          "vi": "Thời điểm Codex hỏi xác nhận trước khi chạy lệnh hoặc áp dụng thay đổi ở chế độ Agent."
-        },
-        "enum": [
-          "untrusted",
-          "on-request",
-          "never"
-        ],
-        "enumLabels": {
-          "untrusted": {
-            "en": "Unless trusted",
-            "zh": "非受信任时询问",
-            "vi": "Hỏi khi chưa tin cậy"
-          },
-          "on-request": {
-            "en": "On request",
-            "zh": "按需询问",
-            "vi": "Khi được yêu cầu"
-          },
-          "never": {
-            "en": "Never",
-            "zh": "从不询问",
-            "vi": "Không bao giờ"
-          }
-        },
-        "default": "on-request"
       },
       "contextWindow": {
         "type": "number",

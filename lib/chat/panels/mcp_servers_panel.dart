@@ -1,5 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../ide/ide_hover.dart';
+import '../../ide/ide_spinning.dart';
+import '../../ide/ide_switch.dart';
 import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
@@ -9,8 +14,6 @@ import '../../theme/workbench_theme.dart' show themeColors;
 import '../widgets/hover_builder.dart';
 import 'interaction_panel.dart';
 import 'panel_card.dart';
-import '../../ide/ide_hover.dart';
-import '../../ide/ide_switch.dart';
 
 /// Modal area, opened from the composer: the MCP servers the agent uses,
 /// whether each is up, and what to do about one that is not.
@@ -27,7 +30,7 @@ class McpServersPanel extends StatelessWidget {
 
   final List<McpServer> servers;
   final VoidCallback onClose;
-  final VoidCallback onRefresh;
+  final FutureOr<void> Function() onRefresh;
   final void Function(McpServer server, bool enabled) onSetEnabled;
   final ValueChanged<McpServer> onReconnect;
   final ValueChanged<McpServer> onSignIn;
@@ -218,7 +221,7 @@ class _ServerRow extends StatelessWidget {
   }
 }
 
-class _HeaderIcon extends StatelessWidget {
+class _HeaderIcon extends StatefulWidget {
   const _HeaderIcon({
     required this.icon,
     required this.tooltip,
@@ -227,35 +230,85 @@ class _HeaderIcon extends StatelessWidget {
 
   final IconData icon;
   final String tooltip;
-  final VoidCallback onTap;
+  final FutureOr<void> Function() onTap;
+
+  @override
+  State<_HeaderIcon> createState() => _HeaderIconState();
+}
+
+class _HeaderIconState extends State<_HeaderIcon> {
+  bool _running = false;
+  int _spinTrigger = 0;
+
+  bool get _spinOnTap => IdeRefreshSpin.isRefreshIcon(widget.icon);
+
+  void _handleTap() {
+    if (_running) return;
+    final result = widget.onTap();
+    if (!mounted) return;
+    if (!_spinOnTap) {
+      if (result is Future<void>) unawaited(result);
+      return;
+    }
+    if (result is Future<void>) {
+      setState(() {
+        _running = true;
+        _spinTrigger++;
+      });
+      unawaited(_track(result));
+    } else {
+      setState(() => _spinTrigger++);
+    }
+  }
+
+  Future<void> _track(Future<void> future) async {
+    try {
+      await future;
+    } finally {
+      if (mounted) {
+        setState(() => _running = false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return IdeHover(
-      message: tooltip,
+      message: widget.tooltip,
       child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            hovered: hovered,
-            padding: ThemeSurfaceStyle.current != null
-                ? const EdgeInsets.all(2)
-                : null,
-            borderRadius: BorderRadius.circular(4),
-            child: Icon(
-              icon,
-              size: 15,
-              color: hovered
-                  ? (ThemeSurfaceStyle.current != null
-                        ? AppColors.textPrimary
-                        : AppColors.text)
-                  : AppColors.textMuted,
+        cursor: _running ? MouseCursor.defer : SystemMouseCursors.click,
+        builder: (context, hovered) {
+          final rawIcon = Icon(
+            widget.icon,
+            size: 15,
+            color: hovered && !_running
+                ? (ThemeSurfaceStyle.current != null
+                      ? AppColors.textPrimary
+                      : AppColors.text)
+                : AppColors.textMuted,
+          );
+          final childIcon = _spinOnTap
+              ? IdeRefreshSpin(
+                  spinning: _running,
+                  trigger: _spinTrigger,
+                  child: rawIcon,
+                )
+              : rawIcon;
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _running ? null : _handleTap,
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.ghost,
+              hovered: hovered && !_running,
+              enabled: !_running,
+              padding: ThemeSurfaceStyle.current != null
+                  ? const EdgeInsets.all(2)
+                  : null,
+              borderRadius: BorderRadius.circular(4),
+              child: childIcon,
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

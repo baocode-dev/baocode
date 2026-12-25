@@ -153,6 +153,16 @@ class _ThinkingSectionState extends State<ThinkingSection> {
   void didUpdateWidget(ThinkingSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncClock();
+    // Opened mid-stream: jump to the latest lines once mounted so subsequent
+    // chunks keep following.
+    if (!oldWidget.expanded && widget.expanded && _streaming) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients) return;
+        final position = _scrollController.position;
+        position.jumpTo(position.maxScrollExtent);
+      });
+      return;
+    }
     if (widget.text == oldWidget.text || !_scrollController.hasClients) return;
     // Follow new lines, unless scrolled up to read earlier ones (or a wheel
     // is taking it there).

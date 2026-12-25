@@ -146,6 +146,15 @@ afterEach(() => {
 });
 
 describe("Antigravity multi-account vault & cross-platform file storage", () => {
+  test("creates and replaces the account index without a prior login", () => {
+    const root = makeTempDir();
+    const store = new AgyAccountStore(root, { isWindows: true });
+    store.setBalanceStrategy("round-robin");
+    expect(new AgyAccountStore(root).balanceStrategy).toBe("round-robin");
+    store.setBalanceStrategy("most-remaining");
+    expect(new AgyAccountStore(root).balanceStrategy).toBe("most-remaining");
+  });
+
   test("forceFileTokenStorage enables file token storage across macOS, Linux, and Windows without SSH_CONNECTION", () => {
     const winEnv = buildProcessEnvironment(
       {
@@ -1190,5 +1199,125 @@ process.stdin.on("data", (chunk) => {
     expect(manualFo.reason).toBe("manual");
 
     await rt.stopAll();
+  });
+
+  test("syncActiveToVault refuses to overwrite active slot on identity mismatch and returns token to owning slot", () => {
+    const dir = makeTempDir();
+    const root = path.join(dir, "antigravity");
+    const home = path.join(root, "home");
+    const store = new AgyAccountStore(root);
+
+    const srcA = path.join(dir, "srcA");
+    const srcB = path.join(dir, "srcB");
+    writeToken(srcA, "alpha@gmail.com", "rt-alpha-1");
+    writeToken(srcB, "beta@corp.com", "rt-beta-1");
+    const slotA = store.upsertFromGeminiDir(srcA, { makeActive: true })!;
+    const slotB = store.upsertFromGeminiDir(srcB, { makeActive: true })!;
+    expect(store.activeAccountId).toBe(slotB.id);
+
+    // Simulate a stale live process for A refreshing A's token into shared `home`.
+    writeToken(home, "alpha@gmail.com", "rt-alpha-refreshed");
+    const synced = store.syncActiveToVault(home);
+    expect(synced).toBe(false);
+
+    // B's slot stays untouched, A's slot receives its refreshed token,
+    // and shared `home` is restored to B so A's stale token does not linger.
+    const alphaId = readGeminiDirTokenIdentity(store.slotGeminiDir(slotA.id))!;
+    const betaId = readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!;
+    expect(betaId.email).toBe("beta@corp.com");
+    expect(betaId.fingerprint).toBe(slotB.fingerprint!);
+    expect(readGeminiDirTokenIdentity(home)!.email).toBe("beta@corp.com");
+    expect(readGeminiDirTokenIdentity(home)!.fingerprint).toBe(slotB.fingerprint!);
+    expect(alphaId.email).toBe("alpha@gmail.com");
+    expect(alphaId.fingerprint).not.toBe(slotB.fingerprint!);
+    expect(store.find(slotA.id)!.fingerprint).toBe(alphaId.fingerprint);
+
+    // Unknown third account in `home` also refuses to overwrite B and restores B.
+    writeToken(home, "stranger@other.com", "rt-stranger");
+    expect(store.syncActiveToVault(home)).toBe(false);
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
+      "beta@corp.com",
+    );
+    expect(readGeminiDirTokenIdentity(home)!.email).toBe("beta@corp.com");
+
+    // Active slot with explicit email refuses an email-less token with a different fingerprint.
+    const anonHomeToken = path.join(home, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(anonHomeToken), { recursive: true });
+    writeFileSync(
+      anonHomeToken,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-anon-diff" } }),
+      "utf8",
+    );
+    expect(store.syncActiveToVault(home)).toBe(false);
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
+      "beta@corp.com",
+    );
+    expect(readGeminiDirTokenIdentity(home)!.email).toBe("beta@corp.com");
+
+    // When both active slot and home token have no email (and fingerprint doesn't
+    // belong to another slot), refresh is allowed.
+    const srcNoEmail = path.join(dir, "srcNoEmail");
+    const noEmailFile = path.join(srcNoEmail, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(noEmailFile), { recursive: true });
+    writeFileSync(
+      noEmailFile,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-noemail-1" } }),
+      "utf8",
+    );
+    const slotAnon = store.upsertFromGeminiDir(srcNoEmail, { makeActive: true })!;
+    expect(slotAnon.email).toBeNull();
+    writeFileSync(
+      anonHomeToken,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-noemail-2" } }),
+      "utf8",
+    );
+    expect(store.syncActiveToVault(home)).toBe(true);
+    expect(store.find(slotAnon.id)!.fingerprint).toBe(
+      readGeminiDirTokenIdentity(home)!.fingerprint,
+    );
+
+    // Probed-email account (slot has email metadata, token file itself has no
+    // email claim) must still accept refresh_token rotation without reverting.
+    const srcProbed = path.join(dir, "srcProbed");
+    const probedFile = path.join(srcProbed, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(probedFile), { recursive: true });
+    writeFileSync(
+      probedFile,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-probe-1" } }),
+      "utf8",
+    );
+    const slotProbed = store.upsertFromGeminiDir(srcProbed, {
+      email: "probed@example.com",
+      makeActive: true,
+    })!;
+    expect(slotProbed.email).toBe("probed@example.com");
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotProbed.id))!.email).toBeNull();
+    writeFileSync(
+      anonHomeToken,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-probe-2" } }),
+      "utf8",
+    );
+    expect(store.syncActiveToVault(home)).toBe(true);
+    expect(store.find(slotProbed.id)!.fingerprint).toBe(
+      readGeminiDirTokenIdentity(home)!.fingerprint,
+    );
+
+    // `activate` back to A must not corrupt B either when `home` still has A's token.
+    store.activate(slotB.id, home);
+    writeToken(home, "alpha@gmail.com", "rt-alpha-refreshed-2");
+    store.activate(slotA.id, home);
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
+      "beta@corp.com",
+    );
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotA.id))!.email).toBe(
+      "alpha@gmail.com",
+    );
+
+    // Matching email with different casing still syncs normally.
+    writeToken(home, "ALPHA@GMAIL.COM", "rt-alpha-3");
+    expect(store.syncActiveToVault(home)).toBe(true);
+    expect(store.find(slotA.id)!.fingerprint).toBe(
+      readGeminiDirTokenIdentity(home)!.fingerprint,
+    );
   });
 });

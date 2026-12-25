@@ -1254,8 +1254,108 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
       buttons: [l10n.gitCommitRollbackButton],
     );
     if (choice != 0) return;
-    await _run(() => git.rollback(files, trash: widget.trash));
+    await _performRollback(git, files);
   }
+
+  /// Discard Changes on [files] of [git] (a row's inline action): confirms
+  /// with the file's name (or count), handling untracked files (moved to the
+  /// Trash where available) and deleted files apart, then rolls back to HEAD.
+  Future<void> _discard(
+    IdeGitRepository git,
+    List<IdeGitResource> files,
+  ) async {
+    if (files.isEmpty) return;
+    final untracked = [
+      for (final file in files)
+        if (file.status == IdeGitStatus.untracked) file,
+    ];
+    final tracked = [
+      for (final file in files)
+        if (file.status != IdeGitStatus.untracked) file,
+    ];
+    if (untracked.isNotEmpty && tracked.isNotEmpty) {
+      return _rollback(git, files);
+    }
+    final l10n = context.l10n;
+    final paths = git.service.pathContext;
+    String name(IdeGitResource file) => paths.basename(file.path);
+    final toTrash = widget.trash != null;
+    final one = files.length == 1;
+    final String message;
+    String? detail;
+    final String button;
+    if (tracked.isEmpty) {
+      final warning = toTrash
+          ? ''
+          : one
+          ? '\n\n${l10n.scmIrreversibleFile}'
+          : '\n\n${l10n.scmIrreversibleFiles}';
+      message = one
+          ? '${l10n.scmConfirmDeleteUntracked(name(untracked.single))}$warning'
+          : '${l10n.scmConfirmDeleteUntrackedCount(untracked.length)}$warning';
+      detail = toTrash
+          ? (one
+                ? l10n.explorerRestoreFromTrash
+                : l10n.scmRestoreFilesFromTrash)
+          : null;
+      button = toTrash
+          ? l10n.explorerMoveToTrash
+          : one
+          ? l10n.scmDeleteFile
+          : l10n.scmDeleteAllFiles(untracked.length);
+    } else {
+      final allDeleted = tracked.every(
+        (file) =>
+            file.status == IdeGitStatus.deleted ||
+            file.status == IdeGitStatus.indexDeleted,
+      );
+      message = allDeleted
+          ? (one
+                ? l10n.scmConfirmRestore(name(tracked.single))
+                : l10n.scmConfirmRestoreAll(tracked.length))
+          : (one
+                ? l10n.scmConfirmDiscard(name(tracked.single))
+                : '${l10n.scmConfirmDiscardAll(tracked.length)}\n\n'
+                      '${l10n.scmIrreversibleWorkingSet}');
+      button = allDeleted
+          ? (one
+                ? l10n.scmRestoreFile
+                : l10n.scmRestoreAllFiles(tracked.length))
+          : (one
+                ? l10n.scmDiscardFile
+                : l10n.scmDiscardAllFiles(tracked.length));
+    }
+    final choice = await showIdeDialog(
+      context,
+      message: message,
+      detail: detail,
+      buttons: [button],
+    );
+    if (choice != 0) return;
+    await _performRollback(git, files);
+  }
+
+  /// Rolls [files] back to HEAD, clears their stale selection state, closes a
+  /// stale local diff on any of them, and reloads open editors.
+  Future<void> _performRollback(
+    IdeGitRepository git,
+    List<IdeGitResource> files,
+  ) => _run(() async {
+    await git.rollback(files, trash: widget.trash);
+    final paths = [for (final file in files) file.path];
+    final session = _sessionOf(git);
+    for (final path in paths) {
+      session.included.remove(path);
+    }
+    widget.hunks?.clear(paths);
+    final diff = session.log.diff;
+    if (diff != null &&
+        diff.file.commitId == null &&
+        paths.contains(diff.file.path)) {
+      session.log.closeDiff();
+    }
+    await widget.host.reload(paths);
+  });
 
   /// The files Rollback acts on from the toolbar: the row focused's, else
   /// the checked ones; [rows], the tree's.
@@ -1263,7 +1363,10 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
     List<_Row> rows,
   ) {
     final focused = rows.where((row) => row.key == _selected).firstOrNull;
-    if (focused != null) return [(focused.git, focused.files)];
+    if (focused != null) {
+      final files = _checkable(focused);
+      return files.isEmpty ? const [] : [(focused.git, files)];
+    }
     return [
       for (final git in _repositories)
         if (_toCommit(git) case final files when files.isNotEmpty) (git, files),
@@ -1570,7 +1673,7 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
             IdeActionButton(
               icon: Codicons.refresh,
               tooltip: l10n.commonRefresh,
-              onPressed: () => unawaited(git?.refresh(force: true)),
+              onPressed: git == null ? null : () => git.refresh(force: true),
             ),
             IdeActionButton(
               icon: Codicons.gitStash,
@@ -1771,13 +1874,11 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
                   IdeActionButton(
                     icon: Codicons.refresh,
                     tooltip: l10n.commonRefresh,
-                    onPressed: () => unawaited(
-                      _run(() async {
-                        for (final git in _repositories) {
-                          await git.refresh(force: true);
-                        }
-                      }),
-                    ),
+                    onPressed: () => _run(() async {
+                      for (final git in _repositories) {
+                        await git.refresh(force: true);
+                      }
+                    }),
                   ),
                   IdeActionButton(
                     icon: Codicons.discard,
@@ -1996,16 +2097,34 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
         _select(row);
         unawaited(_menu(context, position, row));
       },
-      builder: (context, hovered) => Row(
-        children: [
-          SizedBox(width: indent),
-          chevron,
-          check,
-          const SizedBox(width: 4),
-          Expanded(child: content),
-          const SizedBox(width: 8),
-        ],
-      ),
+      builder: (context, hovered) {
+        final showDiscard =
+            row is! _RepoRow &&
+            checkable.isNotEmpty &&
+            (hovered || (selected && _listFocus.hasFocus));
+        return Row(
+          children: [
+            SizedBox(width: indent),
+            chevron,
+            check,
+            const SizedBox(width: 4),
+            Expanded(child: content),
+            if (showDiscard)
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: IdeActionButton(
+                  icon: Codicons.discard,
+                  tooltip: row is _GroupRow
+                      ? l10n.scmDiscardAll
+                      : l10n.scmDiscardChanges,
+                  size: 20,
+                  onPressed: () => unawaited(_discard(git, checkable)),
+                ),
+              ),
+            SizedBox(width: showDiscard ? 4 : 8),
+          ],
+        );
+      },
     );
     // Dragged onto the chat's composer: the file, or the folder, in it.
     final dragged = _composerFiles(row);

@@ -61,6 +61,15 @@ afterEach(() => {
 });
 
 describe("Codex multi-account CODEX_HOME vault & protocol handler", () => {
+  test("creates and replaces the account index without a prior login", () => {
+    const root = makeTempDir();
+    const store = new CodexAccountStore(root);
+    store.setBalanceStrategy("round-robin");
+    expect(new CodexAccountStore(root).balanceStrategy).toBe("round-robin");
+    store.setBalanceStrategy("most-remaining");
+    expect(new CodexAccountStore(root).balanceStrategy).toBe("most-remaining");
+  });
+
   test("adopts ambient ~/.codex/auth.json, manages multiple isolated CODEX_HOME slots, and supports concurrent paths", () => {
     const dir = makeTempDir();
     const ambientHome = path.join(dir, "ambient-codex");

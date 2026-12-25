@@ -19,8 +19,22 @@ import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
 import '../ide/selection_bubble.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/plugins/plugin_model_ref.dart'
+    show parsePluginModelRef, pluginDefaultModelId;
 import '../l10n/l10n.dart';
+import '../models/model_provider.dart' show parseModelRef;
+import '../orchestrator/orchestrator_board.dart'
+    show
+        OrchestratorLiveStatus,
+        OrchestratorMemberView,
+        canonicalOrchestratorAgentId,
+        orchestratorCoordinatorName;
+import '../orchestrator/orchestrator_runtime.dart'
+    show OrchestratorRuntime, OrchestratorRuntimeRegistry;
+import '../swarm/swarm_model.dart' show SwarmMemberRole;
 import '../theme/app_theme.dart';
+import '../theme/codicons.dart';
 import '../theme/pixel_snapped_text_scaler.dart';
 import '../theme/svg_icons.dart';
 import '../theme/theme_optical_widgets.dart';
@@ -30,9 +44,11 @@ import '../usage/usage_ledger.dart';
 import '../usage/usage_prices.dart';
 import '../usage/usage_query.dart';
 import '../usage/usage_record.dart';
+import '../workspace/editor_launcher.dart' show openExternal;
 import 'chat_column.dart';
 import 'chat_feed.dart';
 import 'selection/chat_selection.dart';
+import 'selection/selected_link.dart';
 import 'chat_find.dart';
 import 'chat_keys.dart';
 import 'chat_models.dart';
@@ -49,6 +65,8 @@ import 'side_panel/file_open.dart';
 import 'steadiness.dart';
 import 'step_folds.dart';
 import 'user_message_style.dart';
+import 'widgets/agent_message_block.dart'
+    show ChatKernelAvatar, ChatKernelScope, formatAgentModelAndEffort;
 import 'widgets/chat_item_view.dart';
 import 'widgets/chat_minimap.dart';
 import 'widgets/edge_fade_mask.dart';
@@ -71,11 +89,14 @@ class ChatHistoryView extends StatefulWidget {
     this.minimapRoom,
     this.onOpenAgent,
     this.onSetGoal,
+    this.orchestratorRuntime,
+    this.orchestratorLive = false,
     this.onFindClosed,
     this.after,
     this.forkAfter,
     this.onQuote,
     this.onQuoteAside,
+    this.onOpenLink,
     this.underTitle = false,
   });
 
@@ -99,6 +120,16 @@ class ChatHistoryView extends StatefulWidget {
   /// Sets a goal the agent proposed as the session's, from its card.
   final ValueChanged<String>? onSetGoal;
 
+  /// The [OrchestratorRuntime] this conversation participates in (for member
+  /// worker sessions rendered outside the coordinator session). When null,
+  /// falls back to the feed's own coordinator runtime or registry binding.
+  final OrchestratorRuntime? orchestratorRuntime;
+
+  /// True while the owning orchestration has not stopped (e.g. coordinator or
+  /// teammates are still active), suppressing completion summary footers and
+  /// premature work folds on the trailing turn.
+  final bool orchestratorLive;
+
   /// Where the focus goes once its find bar closes (see [find]).
   final VoidCallback? onFindClosed;
 
@@ -121,6 +152,10 @@ class ChatHistoryView extends StatefulWidget {
   /// conversation.
   final ValueChanged<String>? onQuoteAside;
 
+  /// Opens a link selected in the conversation (the selection's Open);
+  /// defaults to opening it in the system browser or mail app.
+  final ValueChanged<Uri>? onOpenLink;
+
   /// Whether a row is right over it (its card's title): room of its own
   /// above the history, which then keeps less above its first item and a
   /// stuck message, and fades less deep at its top.
@@ -134,6 +169,35 @@ class ChatHistoryView extends StatefulWidget {
   static void focus(GlobalKey key) =>
       (key.currentState as _ChatHistoryViewState?)?._selectionFocusNode
           .requestFocus();
+
+  /// Resolves the active kernel/plugin/provider identifier for [session],
+  /// preferring the selected plugin or provider model ref (e.g.
+  /// `@plugin:antigravity/gemini-4-neon-xhigh` -> `'antigravity'`,
+  /// `@provider/deepseek-v4.1-flash` -> `'@provider/deepseek-v4.1-flash'`)
+  /// before falling back to `session.kernel.id`.
+  static String? resolveSessionKernelId(ChatSession session) {
+    final selected = session.models?.selected.id.trim();
+    if (selected != null && selected.isNotEmpty) {
+      if (parsePluginModelRef(selected) case final pluginRef?) {
+        return pluginRef.pluginId;
+      }
+      if (parseModelRef(selected) != null) {
+        return selected;
+      }
+      if (session.kernel.id == 'claude-code') {
+        final lower = selected.toLowerCase();
+        if (lower != 'default' &&
+            lower != 'sonnet' &&
+            lower != 'opus' &&
+            lower != 'haiku') {
+          return selected;
+        }
+      }
+    } else if (session.swarm != null && session.kernel.id == 'claude-code') {
+      return 'antigravity';
+    }
+    return session.kernel.id;
+  }
 
   /// Shows the find bar of the history [key] is on, looking for [query]
   /// when given (a search's), its first match brought into view.
@@ -172,7 +236,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   );
 
   /// Steps the user opened (true) or closed (false). Others follow
-  /// [defaultExpanded]: open while they stream or run, closed once done.
+  /// [defaultExpanded] (closed by default).
   final Map<int, bool> _expanded = {};
 
   // --- Folds ---------------------------------------------------------------
@@ -203,15 +267,23 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether a turn was under way, as last seen: to tell when it ends.
   bool _wasLive = false;
 
+  /// External [OrchestratorRuntime] listened to when viewing a member worker
+  /// session (coordinator sessions already forward their own runtime changes).
+  OrchestratorRuntime? _boundOrchestrator;
+  int _lastOrchestratorStructureRevision = -1;
+
   /// Date dividers keyed by the item index above which each appears, populated
   /// when a conversation spans at least two local calendar days.
   Map<int, DateTime> _dateDividers = const {};
 
   void _refold() {
+    final orchLive = _isOrchestrationActive;
     _folds = StepFolds.of(
       _feed.itemCount,
       _feed.itemAt,
-      live: _feed.isStreaming,
+      live: _feed.isStreaming || orchLive,
+      mergeAgentMessages: _isOrchestratorConversation,
+      orchestrationLive: orchLive,
     );
     _computeDateDividers();
     _liveFoldSummaries.clear();
@@ -270,9 +342,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   int? _liveStart;
 
   /// What shows of the turn under way only while it lasts, steadied: a
-  /// closed run's step under way, a thought open as it streams. What is
-  /// done in a blink never shows, rather than flash; what showed stays a
-  /// moment before it folds away.
+  /// closed run's step under way. What is done in a blink never shows,
+  /// rather than flash; what showed stays a moment before it folds away.
   late final Steadiness _steady = Steadiness(
     onChange: () {
       if (mounted) setState(() {});
@@ -394,7 +465,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Future<void> _loadUsageCalls(String id) async {
     final ledger = UsageLedger.current;
     final version = ledger.sessionVersion(id);
-    final calls = await ledger.ofSession(id);
+    final calls = await ledger.ofSessionCosts(id);
     if (!mounted || id != _usageSessionId) return;
     _usageSessionVersion = version;
     _usageCalls = calls;
@@ -461,10 +532,95 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     return false;
   }
 
+  OrchestratorRuntime? _resolveOrchestratorRuntime() {
+    if (widget.orchestratorRuntime case final explicit?) return explicit;
+    final session = _session;
+    if (session == null) return null;
+    return session.orchestratorOrNull ??
+        OrchestratorRuntimeRegistry.resolveBySession(session.sessionId);
+  }
+
+  void _syncOrchestratorBinding() {
+    final runtime = _resolveOrchestratorRuntime();
+    // Coordinator sessions already forward their own orchestrator updates via
+    // ChatSession.notifyListeners(); only listen directly for worker sessions.
+    final external =
+        runtime != null && !identical(runtime, _session?.orchestratorOrNull)
+        ? runtime
+        : null;
+    if (identical(external, _boundOrchestrator)) return;
+    _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
+    _boundOrchestrator = external;
+    _lastOrchestratorStructureRevision = external?.structureRevision ?? -1;
+    _boundOrchestrator?.addListener(_handleOrchestratorChanged);
+  }
+
+  void _handleOrchestratorChanged() {
+    if (!mounted) return;
+    final rev = _boundOrchestrator?.structureRevision;
+    if (rev != null && rev == _lastOrchestratorStructureRevision) return;
+    _lastOrchestratorStructureRevision = rev ?? -1;
+    setState(_refold);
+  }
+
+  /// Whether this history belongs to an orchestrated run (either the active
+  /// coordinator conversation or an orchestrated member worker session).
+  bool get _isOrchestratorConversation {
+    if (widget.orchestratorRuntime != null || widget.orchestratorLive) {
+      return true;
+    }
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null) return false;
+    final session = _session;
+    if (session != null && identical(runtime, session.orchestratorOrNull)) {
+      return runtime.isEnabled || runtime.hasActivity;
+    }
+    return true;
+  }
+
+  /// Whether the orchestration owning this conversation has active running
+  /// members right now.
+  bool get _isOrchestrationActive {
+    if (widget.orchestratorLive) return true;
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null) return false;
+    final session = _session;
+    if (session != null && identical(runtime, session.orchestratorOrNull)) {
+      return runtime.hasRunningMembers;
+    }
+    // Worker session participating in an orchestration: once this member has
+    // been explicitly killed, treat its own conversation as stopped.
+    final memberName = OrchestratorRuntimeRegistry.resolveWorkerMemberName(
+      session?.sessionId,
+    );
+    if (memberName != null) {
+      final status = runtime.snapshot.memberByNameOrSession(memberName)?.status;
+      if (status == OrchestratorLiveStatus.killed) {
+        return false;
+      }
+    }
+    return runtime.hasRunningMembers;
+  }
+
+  /// Whether [index] is part of the trailing (most recent) human turn in the
+  /// conversation. Peer `UserMessageItem(fromAgent: ...)` handoffs stay inside
+  /// the same orchestration turn rather than starting a new human turn.
+  bool _isInTrailingTurn(int index) {
+    final mergePeers = _isOrchestratorConversation;
+    for (var i = index + 1; i < _feed.itemCount; i++) {
+      final item = _feed.itemAt(i);
+      if (item is UserMessageItem && (!mergePeers || item.fromAgent == null)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// The footer under item [index], when it ends a finished turn: its
   /// answer to copy, a fork from there, how fast, how long, and what it
   /// cost.
   Widget? _turnFooter(int index) {
+    if (_isOrchestrationActive && _isInTrailingTurn(index)) return null;
     final prompt = _folds.turnEndingAt(index);
     if (prompt == null) return null;
     final message = _feed.itemAt(prompt);
@@ -482,6 +638,32 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         break;
       }
     }
+    var worked = message.worked;
+    var usage = message.usage;
+    UsageCost? cost = _turnCosts[prompt];
+    if (_isOrchestratorConversation || message.fromAgent == null) {
+      UsageCost? mergedCost;
+      if (cost != null) {
+        mergedCost = UsageCost()..addAll(cost);
+      }
+      for (var i = prompt + 1; i <= index; i++) {
+        if (_feed.itemAt(i) case UserMessageItem(
+          queued: false,
+          fromAgent: != null,
+          worked: final extraWorked,
+          usage: final extraUsage,
+        )) {
+          if (extraWorked != null) {
+            worked = (worked ?? Duration.zero) + extraWorked;
+          }
+          usage = TurnUsage.merge(usage, extraUsage);
+          if (_turnCosts[i] case final extraCost?) {
+            (mergedCost ??= UsageCost()).addAll(extraCost);
+          }
+        }
+      }
+      cost = mergedCost;
+    }
     return TurnFooter(
       answer: words.isEmpty ? null : words.join('\n\n'),
       onRetry: _canRetry(prompt, index)
@@ -489,9 +671,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           : null,
       onFork: widget.forkAfter?.call(index),
       at: _turnFinishedAt(prompt, index, message),
-      worked: message.worked,
-      usage: message.usage,
-      cost: _turnCosts[prompt],
+      worked: worked,
+      usage: usage,
+      cost: cost,
     );
   }
 
@@ -500,6 +682,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     for (var i = end; i > prompt; i--) {
       if (_feed.itemAt(i) case AssistantTextItem(at: final at?)) {
         return at;
+      }
+    }
+    if (_isOrchestratorConversation || message.fromAgent == null) {
+      for (var i = end; i > prompt; i--) {
+        if (_feed.itemAt(i) case UserMessageItem(
+          queued: false,
+          fromAgent: != null,
+          finishedAt: final finished?,
+        )) {
+          return finished;
+        }
       }
     }
     if (message.finishedAt case final finished?) return finished;
@@ -514,13 +707,20 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// older reply whose prompt has no recorded duration): copy, fork, timestamp,
   /// and any duration, usage, or cost recorded on the reply itself.
   Widget? _standaloneFooter(int index) {
+    if (_isOrchestrationActive && _isInTrailingTurn(index)) return null;
     final item = _feed.itemAt(index);
     if (item is! AssistantTextItem) return null;
     final finalized = item.finalReply || item.worked != null;
+    final mergePeers = _isOrchestratorConversation;
     var hasFollowUp = false;
     for (var i = index + 1; i < _feed.itemCount; i++) {
       final next = _feed.itemAt(i);
       if (next is ThinkingItem || next is LiveStatusItem) continue;
+      if (mergePeers && next is UserMessageItem && next.fromAgent != null) {
+        // Intermediate commentary before a peer message is part of the same
+        // ongoing team turn — suppress duplicate footers.
+        return null;
+      }
       if (next is AssistantTextItem) {
         if (next.worked == null) {
           // Consecutive assistant prose belongs to the same reply; show the
@@ -1157,6 +1357,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _wasLive = _feed.isStreaming;
     _prependedSeen = _session?.prependedCount ?? 0;
     _long = _longFeeds[_feed] ?? false;
+    _syncOrchestratorBinding();
     _refold();
     _syncUsageSession();
     _seeItems();
@@ -1258,7 +1459,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _long = _longFeeds[widget.feed] ?? false;
       _noteLeft(oldWidget.feed);
       _shownFirst = null;
-      oldWidget.feed.removeListener(_handleSessionChanged);
+      if (oldWidget.feed case final ChatSession s when s.isDisposed) {
+        // Already disposed before unmount/swap.
+      } else {
+        oldWidget.feed.removeListener(_handleSessionChanged);
+      }
       widget.feed.addListener(_handleSessionChanged);
       _statusIndex = _lastStatusIndex();
       _find.feed = widget.feed;
@@ -1282,11 +1487,16 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _usageSessionVersion = -1;
       _usageCalls = const [];
       _turnCosts = const {};
+      _syncOrchestratorBinding();
       _refold();
       _syncUsageSession();
       _seeItems();
       _resumeEditing();
       _goBack();
+    } else if (oldWidget.orchestratorRuntime != widget.orchestratorRuntime ||
+        oldWidget.orchestratorLive != widget.orchestratorLive) {
+      _syncOrchestratorBinding();
+      _refold();
     }
   }
 
@@ -1352,7 +1562,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _noteLeft(_feed);
     _steady.dispose();
     _wordsCooldown?.cancel();
-    _feed.removeListener(_handleSessionChanged);
+    if (_feed case final ChatSession s when s.isDisposed) {
+      // Already disposed before unmount.
+    } else {
+      _feed.removeListener(_handleSessionChanged);
+    }
+    _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
+    _boundOrchestrator = null;
+    _lastOrchestratorStructureRevision = -1;
     _find
       ..removeListener(_findChanged)
       ..dispose();
@@ -1375,6 +1592,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       ..removeListener(_selectionChanged)
       ..dispose();
     _bubble.dispose();
+    _bubbleLinkTimer?.cancel();
+    _bubbleLink.dispose();
     _inertSelection.dispose();
     _listController.dispose();
     _scrollController.dispose();
@@ -1382,15 +1601,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     super.dispose();
   }
 
-  /// Open as the user left it; else items follow [defaultExpanded] (steadied
-  /// for streaming thoughts).
-  bool _isExpanded(int index) {
-    if (_expanded[index] case final open?) return open;
-    final item = _shownAt(index);
-    final open = defaultExpanded(item);
-    if (!_isLive(index) || item is! ThinkingItem) return open;
-    return _steady.shows((#open, index), wanted: open);
-  }
+  /// Open as the user left it; else items follow [defaultExpanded].
+  bool _isExpanded(int index) =>
+      _expanded[index] ?? defaultExpanded(_shownAt(index));
 
   /// What row [index] shows: a run of thoughts as one (see [StepFolds]).
   ChatItem _shownAt(int index) => _folds.shownAt(index, _feed.itemAt(index));
@@ -2500,6 +2713,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _dragAt = null;
     _dragRow = null;
     _letGo();
+    // Resolve deferred link parsing once the drag ends.
+    if (_bubbleLinkStale &&
+        _pointerSelects &&
+        _selection.hasSelection &&
+        !_selection.selectsAll) {
+      _refreshBubbleLink();
+    }
     // Its focus taken while held (a panel come up): back, for the keys to
     // copy what it selected.
     if (selecting && _selection.hasSelection && !_selectionFocusNode.hasFocus) {
@@ -2684,6 +2904,26 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (text != null) put(text);
   }
 
+  /// The link currently selected, when the selection is a single web or mail
+  /// link within one item.
+  Uri? _selectedLink() {
+    if (_selection.selectsAll) return null;
+    final range = _selection.range;
+    if (range == null || range.$1.item != range.$2.item) return null;
+    return parseSelectedLink(_selection.selectedText());
+  }
+
+  /// Opens [link] selected in the conversation (see
+  /// [ChatHistoryView.onOpenLink]).
+  void _openSelectedLink(Uri link) {
+    _hideBubble();
+    if (widget.onOpenLink case final open?) {
+      open(link);
+      return;
+    }
+    unawaited(openExternal(link.toString()));
+  }
+
   /// A right click: a file link's menu on one; else what there is to do
   /// with the selection (the bar's, and select all) plus any extra actions
   /// contributed by the block under the pointer ([ChatMenuActionsRegion]),
@@ -2706,6 +2946,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     final l10n = context.l10n;
     final selected = _selection.hasSelection;
+    final selectedLink = selected ? _selectedLink() : null;
     String? keys(LogicalKeyboardKey key) =>
         IdeKeybinding(key, primary: true).label();
     final extras = chatMenuActionsAt(context, at);
@@ -2722,6 +2963,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
               enabled: selected,
               onSelected: _copySelection,
             ),
+            if (selectedLink case final link?)
+              IdeMenuAction(
+                l10n.chatOpenLink,
+                onSelected: () => _openSelectedLink(link),
+              ),
             if (widget.onQuote case final quote? when selected)
               IdeMenuAction(
                 l10n.chatQuote,
@@ -2750,21 +2996,32 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   // --- The bar over the selection ---------------------------------------------
   //
-  // Text selected with the pointer has a small bar, with Copy, Quote and By
-  // the Way, as a document's editor has its marks: over the selection (what
-  // of it shows), in its middle; under it where there is no room over it.
-  // It comes in as soon as there is a selection, while it is still dragged;
-  // as it grows, it goes there once it holds still a moment (or is let go
-  // of), not at a quick drag's every step, and at once then (it only comes
-  // and goes softly). It goes with the selection, at the next press, or at
-  // a click anywhere else. Placed as it is painted (see
-  // [_Follower]), it goes with the text as the list scrolls, nothing built
-  // or laid out for it meanwhile; and nothing is read of what is selected
-  // until one of its buttons wants it.
+  // Text selected with the pointer has a small bar, with Copy, Open (when the
+  // selection is a link), Quote and By the Way, as a document's editor has its
+  // marks: over the selection (what of it shows), in its middle; under it
+  // where there is no room over it. It comes in as soon as there is a
+  // selection, while it is still dragged; as it grows, it goes there once it
+  // holds still a moment (or is let go of), not at a quick drag's every step,
+  // and at once then (it only comes and goes softly). It goes with the
+  // selection, at the next press, or at a click anywhere else. Placed as it is
+  // painted (see [_Follower]), it goes with the text as the list scrolls,
+  // nothing built or laid out for it meanwhile.
 
   /// Which showing of the bar this is (see [_bubbleShows]), while it shows;
   /// 0 while it does not (fading out).
   final ValueNotifier<int> _bubble = ValueNotifier(0);
+
+  /// The link the bar's Open button opens, when what is selected is one.
+  final ValueNotifier<Uri?> _bubbleLink = ValueNotifier(null);
+
+  /// Delays parsing [_bubbleLink] during active drags so moving the pointer
+  /// does not walk the item's RenderObject subtree every frame.
+  Timer? _bubbleLinkTimer;
+
+  /// Whether the selection changed since [_bubbleLink] was last parsed.
+  bool _bubbleLinkStale = false;
+
+  static const _bubbleLinkDebounce = Duration(milliseconds: 150);
 
   /// The bar's showings so far: each comes in anew, where the last one, if
   /// still fading out, goes at once.
@@ -2794,17 +3051,54 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// click elsewhere).
   void _hideBubble() {
     _pointerSelects = false;
+    _bubbleLinkTimer?.cancel();
+    _bubbleLinkTimer = null;
+    _bubbleLinkStale = false;
     _bubble.value = 0;
+  }
+
+  void _refreshBubbleLink() {
+    _bubbleLinkTimer?.cancel();
+    _bubbleLinkTimer = null;
+    _bubbleLinkStale = false;
+    _bubbleLink.value = _selectedLink();
+  }
+
+  void _scheduleBubbleLink() {
+    _bubbleLinkStale = true;
+    _bubbleLinkTimer?.cancel();
+    _bubbleLinkTimer = Timer(_bubbleLinkDebounce, () {
+      _bubbleLinkTimer = null;
+      if (!mounted ||
+          !_pointerSelects ||
+          !_selection.hasSelection ||
+          _selection.selectsAll) {
+        return;
+      }
+      _refreshBubbleLink();
+    });
   }
 
   void _selectionChanged() {
     if (!_selection.hasSelection || _selection.selectsAll) {
+      _bubbleLinkTimer?.cancel();
+      _bubbleLinkTimer = null;
+      _bubbleLinkStale = false;
       _bubble.value = 0;
     } else if (_pointerSelects) {
       if (_bubble.value == 0) {
+        _bubbleLinkStale = true;
         _bubbleSoon();
       } else {
         _bubbleStale = true;
+        if (_dragAt != null) {
+          // Clear any stale Open action in O(1) and wait for the drag to
+          // settle or end before calling selectedText().
+          if (_bubbleLink.value != null) _bubbleLink.value = null;
+          _scheduleBubbleLink();
+        } else {
+          _refreshBubbleLink();
+        }
       }
     }
   }
@@ -2828,6 +3122,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         _selection.selectsAll ||
         !_readBubbleAt()) {
       return;
+    }
+    if (_dragAt != null) {
+      if (_bubbleLink.value != null) _bubbleLink.value = null;
+      _scheduleBubbleLink();
+    } else if (_bubbleLinkStale || _bubble.value == 0) {
+      _refreshBubbleLink();
     }
     if (_bubble.value == 0) _bubble.value = ++_bubbleShows;
   }
@@ -2931,37 +3231,48 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                   },
                   child: PopIn(
                     // As the user's messages are: their fill and line.
-                    child: SelectionBubble(
-                      color: AppColors.bubbleFill,
-                      border: AppColors.bubbleBorder(),
-                      children: [
-                        SelectionBubbleButton(
-                          icon: SvgIcons.copy,
-                          label: l10n.commonCopy,
-                          color: color,
-                          hover: AppColors.bubbleHover,
-                          onTap: () {
-                            _copySelection();
-                            _hideBubble();
-                          },
-                        ),
-                        if (widget.onQuote case final quote?)
+                    child: ValueListenableBuilder<Uri?>(
+                      valueListenable: _bubbleLink,
+                      builder: (context, link, _) => SelectionBubble(
+                        color: AppColors.bubbleFill,
+                        border: AppColors.bubbleBorder(),
+                        children: [
                           SelectionBubbleButton(
-                            icon: SvgIcons.quote,
-                            label: l10n.chatQuote,
+                            icon: SvgIcons.copy,
+                            label: l10n.commonCopy,
                             color: color,
                             hover: AppColors.bubbleHover,
-                            onTap: () => _quoteSelection(quote),
+                            onTap: () {
+                              _copySelection();
+                              _hideBubble();
+                            },
                           ),
-                        if (widget.onQuoteAside case final aside?)
-                          SelectionBubbleButton(
-                            icon: SvgIcons.aside,
-                            label: l10n.chatQuoteAside,
-                            color: color,
-                            hover: AppColors.bubbleHover,
-                            onTap: () => _quoteSelection(aside),
-                          ),
-                      ],
+                          if (link != null)
+                            SelectionBubbleButton(
+                              icon: Codicons.linkExternal,
+                              label: l10n.chatOpenLink,
+                              color: color,
+                              hover: AppColors.bubbleHover,
+                              onTap: () => _openSelectedLink(link),
+                            ),
+                          if (widget.onQuote case final quote?)
+                            SelectionBubbleButton(
+                              icon: SvgIcons.quote,
+                              label: l10n.chatQuote,
+                              color: color,
+                              hover: AppColors.bubbleHover,
+                              onTap: () => _quoteSelection(quote),
+                            ),
+                          if (widget.onQuoteAside case final aside?)
+                            SelectionBubbleButton(
+                              icon: SvgIcons.aside,
+                              label: l10n.chatQuoteAside,
+                              color: color,
+                              hover: AppColors.bubbleHover,
+                              onTap: () => _quoteSelection(aside),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 )
@@ -3125,6 +3436,21 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         : null;
   }
 
+  /// Whether the live turn currently streaming was initiated by an inbound
+  /// `<agent-message>` (peer/worker/watchdog wakeup) rather than typed by the
+  /// user.
+  bool get _liveTurnFromAgent {
+    for (var i = _feed.itemCount - 1; i >= 0; i--) {
+      if (_feed.itemAt(i) case UserMessageItem(
+        queued: false,
+        :final fromAgent,
+      )) {
+        return fromAgent != null;
+      }
+    }
+    return false;
+  }
+
   void _handleSessionChanged() {
     final prepended = _session?.prependedCount ?? 0;
     final moved = prepended - _prependedSeen;
@@ -3153,9 +3479,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final ended = _wasLive && !_feed.isStreaming;
     _wasLive = _feed.isStreaming;
     if (moved > 0 || ended || startedStreaming) _steady.clear();
-    // A turn the agent took up on its own (a background task's report)
-    // leaves the user reading where they are, the turns they read open.
-    final sent = _feed.isStreaming && !_feed.isUnprompted;
+    // A turn the agent took up on its own (a background task's report or an
+    // inbound `<agent-message>` peer wakeup) leaves the user reading where
+    // they are, the turns they read open.
+    final sent =
+        _feed.isStreaming && !_feed.isUnprompted && !_liveTurnFromAgent;
+    _syncOrchestratorBinding();
     _refold();
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
@@ -4164,8 +4493,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Widget _hiddenRow(int index) =>
       _row(index, gap: 0, child: const SizedBox(width: double.infinity));
 
-  double _insetOf(int index) =>
-      _feed.itemAt(index) is UserMessageItem ? 0 : UserMessageBubble.radius;
+  double _insetOf(int index) => switch (_feed.itemAt(index)) {
+    UserMessageItem(fromAgent: null) => 0,
+    _ => UserMessageBubble.radius,
+  };
 
   AgentItem? _agentByName(String name) {
     final bare = name.startsWith('@') ? name.substring(1) : name;
@@ -4292,7 +4623,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       );
                     }(),
                     // Words under it stand apart, as under any step.
-                    if (row.steps == null && row.item && !isStep(item))
+                    if (row.steps == null && row.item && !_isStepRow(item))
                       const SizedBox(height: 10),
                   ],
                   if (row.steps case final fold?)
@@ -4454,15 +4785,21 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _feed.itemAt(index),
   );
 
+  static bool _isHumanPrompt(ChatItem item) =>
+      item is UserMessageItem && item.fromAgent == null;
+
+  static bool _isStepRow(ChatItem item) =>
+      isStep(item) || (item is UserMessageItem && item.fromAgent != null);
+
   double _gapBetween(ChatItem? previous, ChatItem item) {
     if (previous == null) return 0;
-    if (item is UserMessageItem) {
+    if (_isHumanPrompt(item)) {
       return previous is KernelSwitchItem ? 16 : 32;
     }
     if (item is KernelSwitchItem) return 22;
-    if (previous is UserMessageItem) return 14;
-    // Steps follow one another as a list.
-    if (isStep(item) && isStep(previous)) return 0;
+    if (_isHumanPrompt(previous)) return 14;
+    // Steps and peer agent message rows follow one another cleanly as a list.
+    if (_isStepRow(item) && _isStepRow(previous)) return 0;
     return 10;
   }
 
@@ -4519,6 +4856,171 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// shown each frame.
   Widget? _built;
 
+  String? get _feedKernelId => switch (widget.feed) {
+    final ChatSession s => ChatHistoryView.resolveSessionKernelId(s),
+    final SubagentFeed f => ChatHistoryView.resolveSessionKernelId(f.session),
+    _ => null,
+  };
+
+  static String? _resolveSessionModelBadge(ChatSession session) {
+    final selectedId = session.models?.selected.id.trim() ?? '';
+    final pluginRef = parsePluginModelRef(selectedId);
+    final rawModel = pluginRef != null
+        ? (pluginRef.modelId == pluginDefaultModelId ? '' : pluginRef.modelId)
+        : selectedId;
+    var effort = session.selected(KernelChoiceKind.effort)?.trim() ?? '';
+    if (effort.isEmpty && selectedId.isNotEmpty) {
+      effort =
+          session
+              .modelSettings(selectedId)
+              .where((s) => s.kind == KernelChoiceKind.effort)
+              .firstOrNull
+              ?.selected
+              ?.id
+              .trim() ??
+          '';
+    }
+    final formatted = formatAgentModelAndEffort(rawModel, effort);
+    return formatted.isEmpty ? null : formatted;
+  }
+
+  String? get _feedModelBadge => switch (widget.feed) {
+    final ChatSession s => _resolveSessionModelBadge(s),
+    final SubagentFeed f => _resolveSessionModelBadge(f.session),
+    _ => null,
+  };
+
+  Map<String, String> get _feedPeerModels {
+    final owningSession = switch (widget.feed) {
+      final ChatSession s => s,
+      final SubagentFeed f => f.session,
+      _ => null,
+    };
+    final swarm = owningSession?.swarm;
+    final runtime = _resolveOrchestratorRuntime();
+    final orchestrator = runtime?.snapshot;
+    if (swarm == null && orchestrator == null) return const {};
+    final map = <String, String>{};
+
+    if (swarm != null) {
+      for (final member in swarm.members) {
+        final key = ChatKernelScope.normalizePeerKey(member.name);
+        final formatted = formatAgentModelAndEffort(member.model);
+        if (key.isNotEmpty && formatted.isNotEmpty) {
+          map[key] = formatted;
+        }
+      }
+    }
+
+    if (runtime != null && orchestrator != null) {
+      final coordDefaults = runtime.host.coordinatorDefaults();
+      final coordBadge = coordDefaults != null
+          ? formatAgentModelAndEffort(
+              coordDefaults.modelId,
+              coordDefaults.effort,
+            )
+          : (_feedModelBadge ?? '');
+      if (coordBadge.isNotEmpty) {
+        map[ChatKernelScope.normalizePeerKey(orchestratorCoordinatorName)] =
+            coordBadge;
+        map['coordinator'] = coordBadge;
+      }
+      for (final member in orchestrator.members) {
+        final formatted = formatAgentModelAndEffort(
+          member.model,
+          member.effort,
+        );
+        if (formatted.isEmpty) continue;
+        final nameKey = ChatKernelScope.normalizePeerKey(member.name);
+        if (nameKey.isNotEmpty) map[nameKey] = formatted;
+        final sid = member.sessionId?.trim().toLowerCase();
+        if (sid != null && sid.isNotEmpty) map[sid] = formatted;
+      }
+    }
+    return map;
+  }
+
+  static String? _resolveOrchestratorMemberKernel(
+    OrchestratorMemberView member,
+  ) {
+    final model = member.model.trim();
+    final agent = member.agent.trim();
+    if (model.isNotEmpty) {
+      if (parsePluginModelRef(model) case final pluginRef?) {
+        return pluginRef.pluginId;
+      }
+      if (parseModelRef(model) != null) {
+        return model;
+      }
+    }
+    if (agent.isNotEmpty &&
+        canonicalOrchestratorAgentId(agent) != 'claude-code') {
+      return agent;
+    }
+    if (model.isNotEmpty &&
+        model.toLowerCase() != 'default' &&
+        model.toLowerCase() != 'inherit') {
+      return model;
+    }
+    return agent.isNotEmpty ? agent : null;
+  }
+
+  Map<String, String> get _feedPeerKernels {
+    final owningSession = switch (widget.feed) {
+      final ChatSession s => s,
+      final SubagentFeed f => f.session,
+      _ => null,
+    };
+    final swarm = owningSession?.swarm;
+    final orchestrator = _resolveOrchestratorRuntime()?.snapshot;
+    if (swarm == null && orchestrator == null) return const {};
+    final map = <String, String>{};
+
+    if (swarm != null) {
+      final selectedId = owningSession?.models?.selected.id.trim();
+      final selectedPluginRef = parsePluginModelRef(selectedId);
+      String? coordinatorModel;
+      for (final m in swarm.members) {
+        if (m.role == SwarmMemberRole.coordinator) {
+          coordinatorModel = m.model?.trim();
+          break;
+        }
+      }
+      final defaultModel =
+          (selectedPluginRef != null && selectedPluginRef.modelId != 'default')
+          ? selectedPluginRef.modelId.toLowerCase()
+          : coordinatorModel?.toLowerCase();
+      for (final member in swarm.members) {
+        final key = ChatKernelScope.normalizePeerKey(member.name);
+        final rawModel = member.model?.trim();
+        if (key.isEmpty || rawModel == null || rawModel.isEmpty) continue;
+        // When running inside a plugin (e.g. Antigravity) and a worker runs on
+        // the coordinator's default model, let it inherit the plugin icon from
+        // ChatKernelScope rather than overriding with a raw model brand.
+        if (selectedPluginRef != null &&
+            defaultModel != null &&
+            rawModel.toLowerCase() == defaultModel) {
+          continue;
+        }
+        if (ChatKernelAvatar.isRecognizedKernel(rawModel)) {
+          map[key] = rawModel;
+        }
+      }
+    }
+
+    if (orchestrator != null) {
+      for (final member in orchestrator.members) {
+        final kernel = _resolveOrchestratorMemberKernel(member);
+        if (kernel == null) continue;
+        final nameKey = ChatKernelScope.normalizePeerKey(member.name);
+        if (nameKey.isNotEmpty) map[nameKey] = kernel;
+        final sid = member.sessionId?.trim().toLowerCase();
+        if (sid != null && sid.isNotEmpty) map[sid] = kernel;
+      }
+    }
+    return map;
+  }
+
   @override
   Widget build(BuildContext context) {
     _built = null;
@@ -4531,34 +5033,40 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final inset = _inset = ChatColumnInset.of(context);
     final insetLeft = _insetLeft = ChatColumnInset.leftOf(context);
     // A picture shown whole goes on to the others: ← and →.
-    return ChatImages(
-      all: _images,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final gutter = chatGutter(constraints.maxWidth);
-          final right = math.max(0.0, inset - gutter);
-          final left = math.max(0.0, insetLeft - gutter);
-          final minimapFits =
-              widget.minimap &&
-              ChatMinimap.besides(
-                    _columnIn(constraints.maxWidth),
-                    width: constraints.maxWidth,
-                    side: ChatMinimap.side.value,
-                  ) !=
-                  null;
-          if (_built == null ||
-              gutter != _gutter ||
-              right != _columnRight ||
-              left != _columnLeft ||
-              minimapFits != _minimapFits) {
-            _gutter = gutter;
-            _columnRight = right;
-            _columnLeft = left;
-            _minimapFits = minimapFits;
-            _built = _buildHistory(context);
-          }
-          return _built!;
-        },
+    return ChatKernelScope(
+      kernelId: _feedKernelId,
+      peerKernels: _feedPeerKernels,
+      modelBadge: _feedModelBadge,
+      peerModels: _feedPeerModels,
+      child: ChatImages(
+        all: _images,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final gutter = chatGutter(constraints.maxWidth);
+            final right = math.max(0.0, inset - gutter);
+            final left = math.max(0.0, insetLeft - gutter);
+            final minimapFits =
+                widget.minimap &&
+                ChatMinimap.besides(
+                      _columnIn(constraints.maxWidth),
+                      width: constraints.maxWidth,
+                      side: ChatMinimap.side.value,
+                    ) !=
+                    null;
+            if (_built == null ||
+                gutter != _gutter ||
+                right != _columnRight ||
+                left != _columnLeft ||
+                minimapFits != _minimapFits) {
+              _gutter = gutter;
+              _columnRight = right;
+              _columnLeft = left;
+              _minimapFits = minimapFits;
+              _built = _buildHistory(context);
+            }
+            return _built!;
+          },
+        ),
       ),
     );
   }
@@ -4729,8 +5237,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                       })
                                         if (index != _editingIndex &&
                                             index < _feed.itemCount &&
-                                            _feed.itemAt(index)
-                                                is UserMessageItem)
+                                            _isHumanPrompt(_feed.itemAt(index)))
                                           Positioned.fill(
                                             key: ValueKey(('sticky', index)),
                                             child: _buildSticky(index),
@@ -4775,6 +5282,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       // Another conversation's: its glass not sprung over
                       // from where the last one's was.
                       key: ObjectKey(_feed),
+                      cacheKey: _feed,
                       rowCount: _feed.itemCount,
                       rowAt: _minimapRow,
                       span: _spanInView,
@@ -4806,6 +5314,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       _editorMoved,
                       _selection,
                       _bubble,
+                      _bubbleLink,
                     ]),
                     child: _buildBubble(),
                   ),

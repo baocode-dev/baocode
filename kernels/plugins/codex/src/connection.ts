@@ -102,6 +102,7 @@ export async function checkCodexHealth(ctx: KernelHostContext): Promise<HealthCh
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
     });
   } catch (err) {
     return {

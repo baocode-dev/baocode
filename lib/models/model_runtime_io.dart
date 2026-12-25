@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:bao_websearch/bao_websearch.dart';
 import 'package:path/path.dart' as p;
 
+import '../network/http_timeout.dart';
 import '../network/network_proxy_io.dart';
 import '../platform/data_dir.dart';
 import '../network/tls.dart';
@@ -48,23 +49,37 @@ final ProviderAccounts _accounts = ProviderAccounts(
 CodexService get codexService => _accounts;
 
 /// The app's proxy, over [ModelProviders.current].
-final ModelProxy _proxy = ModelProxy(
-  provider: (id) => ModelProviders.current.provider(id),
-  key: (id) => ModelProviders.current.key(id),
-  onError: (id, error) => ModelProviders.current.reportError(id, error),
-  findProxy: (url) => NetworkProxy.instance.findProxy(url),
-  codex: _codex,
-  antigravity: _antigravity,
-  signatures: FileSignatureStore(
-    () => p.join(DataDirectory.current.path, 'cache', 'gemini-signatures'),
-  ),
-  // Which models run the web search tool themselves, kept across runs.
-  searchSupport: NativeSearchSupport(
-    path: () =>
-        p.join(DataDirectory.current.path, 'cache', 'web-search-support.json'),
-  ),
-  usage: () => UsageLedger.current,
-);
+final ModelProxy _proxy = () {
+  final proxy = ModelProxy(
+    provider: (id) => ModelProviders.current.provider(id),
+    key: (id) => ModelProviders.current.key(id),
+    onError: (id, error) => ModelProviders.current.reportError(id, error),
+    findProxy: (url) => NetworkProxy.instance.findProxy(url),
+    codex: _codex,
+    antigravity: _antigravity,
+    signatures: FileSignatureStore(
+      () => p.join(DataDirectory.current.path, 'cache', 'gemini-signatures'),
+    ),
+    // Which models run the web search tool themselves, kept across runs.
+    searchSupport: NativeSearchSupport(
+      path: () => p.join(
+        DataDirectory.current.path,
+        'cache',
+        'web-search-support.json',
+      ),
+    ),
+    usage: () => UsageLedger.current,
+    requestTimeout: const Duration(seconds: 360),
+    firstTokenTimeout: const Duration(seconds: 360),
+    streamIdleTimeout: const Duration(seconds: 180),
+  );
+  NetworkProxy.instance.routeChanges.addListener(() {
+    proxy.resetConnections();
+    _codex.resetConnections();
+    _antigravity.resetConnections();
+  });
+  return proxy;
+}();
 
 /// The app's image generation, over [ModelProviders.current].
 final ImageGenerator _images = ImageGenerator(
@@ -78,7 +93,14 @@ Future<List<GeneratedImage>> generateImages(
   ProviderModel model,
   ImageRequest request, {
   String? session,
-}) => _images.generate(provider, model, request, session: session);
+  void Function(ProviderAccount account)? onAccount,
+}) => _images.generate(
+  provider,
+  model,
+  request,
+  session: session,
+  onAccount: onAccount,
+);
 
 Future<List<RemoteModel>> listUpstreamModels(
   ModelProvider provider,
@@ -194,20 +216,26 @@ Future<List<RemoteModel>> _listModels(
       ),
       _ => url,
     };
-    final request = await client.getUrl(pageUrl);
-    upstreamHeaders(provider, key).forEach(request.headers.set);
-    // The provider's own headers too, so a listing an upstream gates on
-    // one (a session or tenant header) is answered: no model or session
-    // to stand for here, so those variables go as written.
-    customUpstreamHeaders(provider).forEach(request.headers.set);
-    request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-    final response = await request.close().timeout(const Duration(seconds: 30));
-    final text = await utf8.decodeStream(response);
-    if (response.statusCode >= 400) {
+    final result = await fetchHttpText(
+      client,
+      'GET',
+      pageUrl,
+      timeout: const Duration(seconds: 30),
+      prepare: (request) {
+        upstreamHeaders(provider, key).forEach(request.headers.set);
+        // The provider's own headers too, so a listing an upstream gates on
+        // one (a session or tenant header) is answered: no model or session
+        // to stand for here, so those variables go as written.
+        customUpstreamHeaders(provider).forEach(request.headers.set);
+        request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      },
+    );
+    final text = result.body;
+    if (result.statusCode >= 400) {
       // Where it was asked: a wrong base URL shows in it.
       final message =
-          '${upstreamErrorMessage(response.statusCode, text)} (GET $pageUrl)';
-      throw switch (response.statusCode) {
+          '${upstreamErrorMessage(result.statusCode, text)} (GET $pageUrl)';
+      throw switch (result.statusCode) {
         404 || 405 => _NotFound(message),
         401 || 403 => _Refused(message),
         _ => UpstreamException(message),

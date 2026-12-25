@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.0.17+50
+version: 2.0.18+51
 
 environment:
   sdk: ^3.13.4
@@ -81,7 +81,7 @@ dependencies:
   html: ^0.15.0
   # Imported by the gen-l10n output (lib/l10n/app_localizations*.dart).
   intl: any
-  markdown: ^7.3.1
+  markdown: ^7.4.0
   mermaid_core: 0.3.0
   mermaid_flutter: 0.3.0
   path: ^1.9.1

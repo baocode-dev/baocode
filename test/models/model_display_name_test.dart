@@ -1,7 +1,10 @@
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/l10n/app_localizations_en.dart';
+import 'package:baocode/models/auxiliary_model_menu.dart';
 import 'package:baocode/models/model_display_name.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
@@ -115,7 +118,7 @@ void main() {
       );
       expect(
         formatModelDisplayName('Anthropic: Claude Opus 4.6 (1M context)'),
-        'Opus 4.6',
+        'Opus 4.6 (1M context)',
       );
       expect(
         formatModelDisplayName('anthropic/claude-sonnet-4-5-20250929'),
@@ -125,11 +128,12 @@ void main() {
         formatModelDisplayName('us.anthropic.claude-3-5-sonnet-20241022-v1:0'),
         'Sonnet 3.5',
       );
-      expect(formatModelDisplayName('Opus (1M context)'), 'Opus');
+      expect(formatModelDisplayName('Opus (1M context)'), 'Opus (1M context)');
       expect(formatModelDisplayName('Default (recommended)'), 'Default');
     });
 
-    test('strips vendor prefixes, snapshot dates, and noisy qualifiers', () {
+    test('strips known vendor prefixes and snapshot dates while preserving '
+        'billing, capability, quantization, and routing markers', () {
       expect(
         formatModelDisplayName('google/gemini-2.5-pro-preview-05-06'),
         'Gemini 2.5 Pro',
@@ -150,11 +154,40 @@ void main() {
       );
       expect(
         formatModelDisplayName('Pro/deepseek-ai/DeepSeek-V3.2:free'),
-        'DeepSeek V3.2',
+        'Pro/deepseek-ai/DeepSeek-V3.2:free',
+      );
+      expect(formatModelDisplayName('openai/gpt-5:online'), 'GPT-5:online');
+      expect(
+        formatModelDisplayName('anthropic/claude-opus-4-6:beta'),
+        'Opus 4.6:beta',
       );
       expect(
         formatModelDisplayName('Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8'),
-        'Qwen3 Coder 480B A35B',
+        'Qwen3 Coder 480B A35B Instruct FP8',
+      );
+      expect(
+        formatModelDisplayName('deepseek-ai/DeepSeek-R1-Distill-Qwen-32B-BF16'),
+        'DeepSeek R1 Distill Qwen 32B BF16',
+      );
+      expect(
+        formatModelDisplayName('congee/gpt-6.1-terra'),
+        'congee/gpt-6.1-terra',
+      );
+      expect(
+        formatModelDisplayName('github-copilot/gpt-6.1-terra'),
+        'github-copilot/gpt-6.1-terra',
+      );
+      expect(
+        formatModelDisplayName('openrouter/openai/gpt-4o'),
+        'openrouter/openai/gpt-4o',
+      );
+      expect(
+        formatModelDisplayName('azure/gpt-5.4-codex'),
+        'azure/gpt-5.4-codex',
+      );
+      expect(
+        formatModelDisplayName('anthropic/claude-sonnet-4-5@20250929'),
+        'Sonnet 4.5',
       );
       expect(formatModelDisplayName('moonshotai/kimi-k2-0711'), 'Kimi K2');
       expect(formatModelDisplayName('zai/glm-4.6'), 'GLM 4.6');
@@ -187,6 +220,95 @@ void main() {
         formatModelDisplayName('GPT-6.1 Terra (congee)'),
         'GPT-6.1 Terra (congee)',
       );
+      expect(formatModelDisplayName('Model X (free)'), 'Model X (free)');
+    });
+  });
+
+  group('resolveProviderModelLabels & disambiguation', () {
+    test('disambiguates colliding routes after auto-shortening', () {
+      const provider = ModelProvider(
+        id: 'magpie',
+        name: 'Magpie',
+        protocol: ProviderProtocol.openaiChat,
+        baseUrl: 'https://x.example',
+        models: [
+          ProviderModel(id: 'congee/gpt-6.1-terra', label: 'GPT-6.1 Terra'),
+          ProviderModel(
+            id: 'github-copilot/gpt-6.1-terra',
+            label: 'GPT-6.1 Terra',
+          ),
+          ProviderModel(
+            id: 'anthropic/claude-opus-4-6',
+            label: 'Anthropic: Claude Opus 4.6 (1M context)',
+          ),
+          ProviderModel(
+            id: 'bedrock/claude-opus-4-6',
+            label: 'Claude Opus 4.6 (1M context)',
+          ),
+        ],
+      );
+
+      final labels = resolveProviderModelLabels(provider, overrides: const {});
+      expect(labels['@magpie/congee/gpt-6.1-terra'], 'GPT-6.1 Terra (congee)');
+      expect(
+        labels['@magpie/github-copilot/gpt-6.1-terra'],
+        'GPT-6.1 Terra (github-copilot)',
+      );
+      expect(
+        labels['@magpie/anthropic/claude-opus-4-6'],
+        'Opus 4.6 (1M context) (anthropic)',
+      );
+      expect(
+        labels['@magpie/bedrock/claude-opus-4-6'],
+        'Opus 4.6 (1M context) (bedrock)',
+      );
+    });
+
+    test('auto-shortens upstream ProviderModel.label and preserves '
+        'models.displayNames override across upstream sync', () {
+      const beforeSync = ModelProvider(
+        id: 'or',
+        name: 'OpenRouter',
+        protocol: ProviderProtocol.openaiChat,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        models: [
+          ProviderModel(
+            id: 'anthropic/claude-opus-4-6',
+            label: 'Anthropic: Claude Opus 4.6 (1M context)',
+          ),
+          ProviderModel(
+            id: 'google/gemini-2.5-pro-preview-05-06',
+            label: 'Google: Gemini 2.5 Pro Preview (05-06)',
+          ),
+        ],
+      );
+      const afterSync = ModelProvider(
+        id: 'or',
+        name: 'OpenRouter',
+        protocol: ProviderProtocol.openaiChat,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        models: [
+          ProviderModel(
+            id: 'anthropic/claude-opus-4-6',
+            label: 'Claude Opus 4.6 — Upstream Changed',
+          ),
+          ProviderModel(
+            id: 'google/gemini-2.5-pro-preview-05-06',
+            label: 'Google: Gemini 2.5 Pro Preview (05-06)',
+          ),
+        ],
+      );
+      const overrides = {'@or/anthropic/claude-opus-4-6': 'My Opus'};
+
+      expect(resolveProviderModelLabels(beforeSync, overrides: overrides), {
+        '@or/anthropic/claude-opus-4-6': 'My Opus',
+        '@or/google/gemini-2.5-pro-preview-05-06': 'Gemini 2.5 Pro',
+      });
+      // Upstream sync overwrote ProviderModel.label, but user alias persists.
+      expect(resolveProviderModelLabels(afterSync, overrides: overrides), {
+        '@or/anthropic/claude-opus-4-6': 'My Opus',
+        '@or/google/gemini-2.5-pro-preview-05-06': 'Gemini 2.5 Pro',
+      });
     });
   });
 
@@ -244,102 +366,189 @@ void main() {
     });
 
     test(
-      'ClaudeCodeKernel unifies provider labels, plugin auto-shortening, and live displayNames updates',
-      () async {
+      'watch notifies only when parsed displayNames map changes by value',
+      () {
         final savedCurrent = ModelDisplayNamesSetting.current;
         final savedChanges = ModelDisplayNamesSetting.changes;
-        final overrides = ValueNotifier<Map<String, String>>(const {});
-        ModelDisplayNamesSetting.current = () => overrides.value;
-        ModelDisplayNamesSetting.changes = overrides;
         addTearDown(() {
+          ModelDisplayNamesSetting.stopWatching();
           ModelDisplayNamesSetting.current = savedCurrent;
           ModelDisplayNamesSetting.changes = savedChanges;
-          overrides.dispose();
         });
 
-        final providers = ModelProviders.memory();
-        await providers.save(
-          ModelProvider(
-            id: 'or',
-            name: 'OpenRouter',
-            protocol: ProviderProtocol.openaiChat,
-            baseUrl: 'https://openrouter.ai/api/v1',
-            models: const [
-              // User-set ProviderModel.label is kept verbatim.
-              ProviderModel(
-                id: 'anthropic/claude-opus-4-6',
-                label: 'My Custom Claude',
-              ),
-              // Unlabeled model auto-shortens from its raw id.
-              ProviderModel(id: 'google/gemini-2.5-pro-preview-05-06'),
-            ],
-          ),
-        );
-        addTearDown(providers.dispose);
+        final source = ValueNotifier<Map<String, Object?>>({
+          'theme': 'dark',
+          ModelDisplayNamesSetting.settingKey: {'gemini-4-neon': 'Neon'},
+        });
+        addTearDown(source.dispose);
 
-        final plugins = _StubPluginManager(
-          [_plugin('antigravity', 'Antigravity')],
-          {
-            'antigravity': const [
-              KernelOption(
-                'claude-opus-5-5',
-                'Claude Opus 5.5',
-                Icons.hub_outlined,
-                '',
-              ),
-              KernelOption(
-                'gemini-4-neon',
-                'Gemini Neon',
-                Icons.hub_outlined,
-                '',
-              ),
-            ],
-          },
+        ModelDisplayNamesSetting.watch(
+          source,
+          () => source.value[ModelDisplayNamesSetting.settingKey],
         );
-        KernelPluginManager.current = plugins;
-        addTearDown(() => KernelPluginManager.current = null);
+        var hits = 0;
+        ModelDisplayNamesSetting.changes!.addListener(() => hits++);
 
-        final descriptor = KernelDescriptor(
-          id: 'claude-code',
-          label: 'Claude Code',
-          icon: Icons.auto_awesome_rounded,
-          description: '',
-          create: (_) => throw UnimplementedError(),
-        );
-        final kernel = ClaudeCodeKernel(
-          descriptor,
-          const KernelContext(cwd: '/p'),
-          start: (_) async => FakeCli(),
-          providers: providers,
-          providerEnvironment: (provider, model) async => const {},
-        );
-        addTearDown(kernel.dispose);
-
-        Map<String, String> labelsById() => {
-          for (final o in kernel.model.options) o.id: o.label,
+        // Unrelated settings change with identical displayNames value.
+        source.value = {
+          'theme': 'light',
+          ModelDisplayNamesSetting.settingKey: {'gemini-4-neon': 'Neon'},
         };
+        expect(hits, 0);
 
-        expect(labelsById()['@or/anthropic/claude-opus-4-6'], 'My Custom Claude');
-        expect(
-          labelsById()['@or/google/gemini-2.5-pro-preview-05-06'],
-          'Gemini 2.5 Pro',
-        );
-        expect(
-          labelsById()[pluginModelRef('antigravity', 'claude-opus-5-5')],
-          'Opus 5.5',
-        );
-        expect(
-          labelsById()[pluginModelRef('antigravity', 'gemini-4-neon')],
-          'Neon',
-        );
+        // Whitespace-only difference parses to the same map.
+        source.value = {
+          'theme': 'light',
+          ModelDisplayNamesSetting.settingKey: {' gemini-4-neon ': ' Neon '},
+        };
+        expect(hits, 0);
 
-        // Updating models.displayNames notifies and updates plugin model labels live.
-        overrides.value = {'gemini-4-neon': 'N4'};
-        expect(
-          labelsById()[pluginModelRef('antigravity', 'gemini-4-neon')],
-          'N4',
-        );
+        // Real value change notifies once.
+        source.value = {
+          'theme': 'light',
+          ModelDisplayNamesSetting.settingKey: {'gemini-4-neon': 'N4'},
+        };
+        expect(hits, 1);
+        expect(ModelDisplayNamesSetting.current(), {'gemini-4-neon': 'N4'});
       },
     );
+
+    test('ClaudeCodeKernel and auxiliary menu share displayNames and ignore '
+        'unrelated settings edits', () async {
+      final savedCurrent = ModelDisplayNamesSetting.current;
+      final savedChanges = ModelDisplayNamesSetting.changes;
+      final settings = ValueNotifier<Map<String, Object?>>({
+        'theme': 'dark',
+        ModelDisplayNamesSetting.settingKey: const <String, String>{},
+      });
+      ModelDisplayNamesSetting.watch(
+        settings,
+        () => settings.value[ModelDisplayNamesSetting.settingKey],
+      );
+      addTearDown(() {
+        ModelDisplayNamesSetting.stopWatching();
+        ModelDisplayNamesSetting.current = savedCurrent;
+        ModelDisplayNamesSetting.changes = savedChanges;
+        settings.dispose();
+      });
+
+      final providers = ModelProviders.memory();
+      await providers.save(
+        ModelProvider(
+          id: 'or',
+          name: 'OpenRouter',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: 'https://openrouter.ai/api/v1',
+          models: const [
+            // Upstream display_name still auto-shortens instead of blocking.
+            ProviderModel(
+              id: 'anthropic/claude-opus-4-6',
+              label: 'Anthropic: Claude Opus 4.6 (1M context)',
+            ),
+            ProviderModel(id: 'google/gemini-2.5-pro-preview-05-06'),
+          ],
+        ),
+      );
+      await providers.setActionsModel('@or/anthropic/claude-opus-4-6');
+      addTearDown(providers.dispose);
+
+      final plugins = _StubPluginManager(
+        [_plugin('antigravity', 'Antigravity')],
+        {
+          'antigravity': const [
+            KernelOption(
+              'claude-opus-5-5',
+              'Claude Opus 5.5',
+              Icons.hub_outlined,
+              '',
+            ),
+            KernelOption(
+              'gemini-4-neon',
+              'Gemini Neon',
+              Icons.hub_outlined,
+              '',
+            ),
+          ],
+        },
+      );
+      KernelPluginManager.current = plugins;
+      addTearDown(() => KernelPluginManager.current = null);
+
+      final descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (_) => throw UnimplementedError(),
+      );
+      final kernel = ClaudeCodeKernel(
+        descriptor,
+        const KernelContext(cwd: '/p'),
+        start: (_) async => FakeCli(),
+        providers: providers,
+        providerEnvironment: (provider, model) async => const {},
+      );
+      addTearDown(kernel.dispose);
+
+      var infoEvents = 0;
+      final sub = kernel.events.listen((event) {
+        if (event is KernelInfoChanged) infoEvents++;
+      });
+      addTearDown(sub.cancel);
+
+      Map<String, String> labelsById() => {
+        for (final o in kernel.model.options) o.id: o.label,
+      };
+
+      expect(
+        labelsById()['@or/anthropic/claude-opus-4-6'],
+        'Opus 4.6 (1M context)',
+      );
+      expect(
+        labelsById()['@or/google/gemini-2.5-pro-preview-05-06'],
+        'Gemini 2.5 Pro',
+      );
+      expect(
+        labelsById()[pluginModelRef('antigravity', 'claude-opus-5-5')],
+        'Opus 5.5',
+      );
+      expect(
+        labelsById()[pluginModelRef('antigravity', 'gemini-4-neon')],
+        'Neon',
+      );
+      expect(
+        actionsModelName(AppLocalizationsEn(), providers),
+        'OpenRouter · Opus 4.6 (1M context)',
+      );
+
+      // Unrelated settings change must not invalidate kernel caches.
+      settings.value = {
+        'theme': 'light',
+        ModelDisplayNamesSetting.settingKey: const <String, String>{},
+      };
+      await pumpEventQueue();
+      expect(infoEvents, 0);
+
+      // Updating models.displayNames notifies and updates both kernel and
+      // auxiliary model menu live.
+      settings.value = {
+        'theme': 'light',
+        ModelDisplayNamesSetting.settingKey: {
+          'gemini-4-neon': 'N4',
+          '@or/anthropic/claude-opus-4-6': 'My Opus',
+        },
+      };
+      await pumpEventQueue();
+      expect(infoEvents, 1);
+      expect(
+        labelsById()[pluginModelRef('antigravity', 'gemini-4-neon')],
+        'N4',
+      );
+      expect(labelsById()['@or/anthropic/claude-opus-4-6'], 'My Opus');
+      expect(
+        actionsModelName(AppLocalizationsEn(), providers),
+        'OpenRouter · My Opus',
+      );
+    });
   });
 }

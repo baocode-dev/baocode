@@ -239,31 +239,24 @@ void main() {
     expect(_text('needle'), findsNothing);
   });
 
-  testWidgets('a thought of a blink stays closed; a longer one opens as it '
-      'streams', (tester) async {
+  testWidgets('a thought stays closed while it streams until tapped', (
+    tester,
+  ) async {
     List<ChatItem> turn({int? seconds}) => [
       const UserMessageItem(text: 'Fix the bug'),
       ThinkingItem(text: 'Where is the needle', tokens: 4, seconds: seconds),
       const LiveStatusItem('Planning next move', visible: false),
     ];
     final feed = _Feed(turn(), streaming: true);
-    // Its words as they stream.
+    // Its words stay hidden while streaming unless opened by the user.
     final words = find.byType(LiveSelectableText);
     await _pump(tester, feed);
-    expect(words, findsNothing);
-    feed.update(turn(seconds: 0), streaming: true);
-    await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(words, findsNothing);
     expect(_text('Where is the needle'), findsNothing);
 
-    feed.update([
-      ...turn(seconds: 0).take(2),
-      ...turn().skip(1),
-    ], streaming: true);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 301));
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(_text('Thinking'));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(words, findsOneWidget);
   });
 

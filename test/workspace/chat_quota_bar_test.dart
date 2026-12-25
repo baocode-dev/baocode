@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/kernel/agent_kernel.dart'
     show KernelCapability, KernelChoiceKind, KernelContext;
 import 'package:baocode/kernel/kernel_types.dart' show KernelOption;
@@ -38,12 +41,16 @@ class _Codex extends CodexService {
   final refreshed = <bool>[];
   ProviderAccount? current;
   DateTime? back;
+  Completer<void>? pendingRefresh;
 
   void changed() => notifyListeners();
 
   @override
   Future<void> refreshUsage(ModelProvider provider, {bool force = true}) async {
     refreshed.add(force);
+    if (force && pendingRefresh != null) {
+      await pendingRefresh!.future;
+    }
   }
 
   @override
@@ -571,6 +578,41 @@ void main() {
     expect(namedScroll.width, closeTo(422, 2));
     expect(namedLabel.width, 128);
     expect(namedBar.left - namedLabel.right, 8);
+    await _unmount(tester);
+  });
+
+  testWidgets('popover refresh button spins until quota refresh finishes', (
+    tester,
+  ) async {
+    await _pump(tester, session: session, providers: providers, codex: codex);
+    await tester.tap(find.byIcon(Codicons.dashboard));
+    await tester.pumpAndSettle();
+
+    final pending = Completer<void>();
+    codex.pendingRefresh = pending;
+    final refreshFinder = find.ancestor(
+      of: find.byIcon(Codicons.refresh),
+      matching: find.byType(IdeActionButton),
+    );
+    RotationTransition spinner() => tester.widget<RotationTransition>(
+      find.descendant(
+        of: refreshFinder,
+        matching: find.byType(RotationTransition),
+      ),
+    );
+
+    expect(tester.widget<IdeActionButton>(refreshFinder).spinning, isFalse);
+    await tester.tap(find.byIcon(Codicons.refresh));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(tester.widget<IdeActionButton>(refreshFinder).spinning, isTrue);
+    expect(spinner().turns.value, greaterThan(0));
+
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(tester.widget<IdeActionButton>(refreshFinder).spinning, isFalse);
+    expect(spinner().turns.value, 0);
     await _unmount(tester);
   });
 }

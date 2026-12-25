@@ -16,10 +16,10 @@ use the device sign-in flow when supported.
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | `binaryPath` | empty | An explicit path takes precedence. Otherwise the plugin tries PATH, its managed installation and known macOS desktop app paths in order. A broken explicit path is reported. |
-| `sandboxMode` | `workspace-write` | Agent can use `read-only`, `workspace-write` or `danger-full-access`. Ask and Plan request a read-only local sandbox. |
-| `approvalPolicy` | `on-request` | Agent accepts `untrusted`, `on-request` or `never`. Disabling prompts keeps the sandbox in place. |
 | `contextWindow` | empty | Optional default `model_context_window` token limit (for example `872000`) used when the model picker context is set to Default. |
 | `extraArgs` | empty | Additional quoted arguments for app-server, such as `-c model_reasoning_summary=auto`. Avoid secrets in process arguments. |
+
+Sandbox and approval policies are controlled directly by BaoCode's chat mode and permission selector (`Full access` unlocks `danger-full-access`; `Ask` and `Plan` stay `read-only`).
 
 ## Supported workflows
 

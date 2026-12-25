@@ -5,10 +5,10 @@ import '../../theme/app_theme.dart';
 import '../../theme/theme_surface_style.dart';
 import '../chat_find.dart' show ChatFindMarks;
 
-/// Compact horizontal breathing space inside an [InlineCodeSpan] pill (~3.5px)
+/// Compact horizontal breathing space inside an [InlineCodeSpan] pill (~3px)
 /// so the rounded chip never overlaps adjacent CJK/Latin glyphs while avoiding
 /// oversized full-width monospace gaps.
-const inlineCodePad = TextSpan(text: ' ', style: TextStyle(fontSize: 6.5));
+const inlineCodePad = TextSpan(text: ' ', style: TextStyle(fontSize: 5.5));
 
 /// Inline code (or another inline highlight such as `<mark>`): its text, on
 /// [AppColors.inlineCodeBackground] (or [background]) painted by the
@@ -40,12 +40,16 @@ class InlineCodeSpan extends TextSpan {
 /// before the paragraph, the background is under the selection instead, in
 /// every theme.
 class InlineCodeText extends StatelessWidget {
-  const InlineCodeText(this.span, {super.key, this.maxLines});
+  const InlineCodeText(this.span, {super.key, this.maxLines, this.overflow});
 
   final InlineSpan span;
 
-  /// Cut to as many lines, an ellipsis at the end; all of it when null.
+  /// Cut to as many lines, an ellipsis at the end by default; all of it when
+  /// null.
   final int? maxLines;
+
+  /// How visual overflow is handled when [maxLines] is set.
+  final TextOverflow? overflow;
 
   @override
   Widget build(BuildContext context) {
@@ -54,14 +58,15 @@ class InlineCodeText extends StatelessWidget {
       color: style?.inlineCodeFillColor ?? AppColors.inlineCodeBackground,
       borderColor: style?.inlineCodeBorderColor ?? AppColors.inlineCodeBorder,
       radius: style != null
-          ? const Radius.circular(4.5)
+          ? const Radius.circular(4.0)
           : RenderInlineCodeBackdrop.radius,
       verticalOutset: style != null ? 1.25 : 0.0,
       child: ChatFindMarks(
         child: Text.rich(
           span,
           maxLines: maxLines,
-          overflow: maxLines == null ? null : TextOverflow.ellipsis,
+          overflow:
+              overflow ?? (maxLines == null ? null : TextOverflow.ellipsis),
         ),
       ),
     );
@@ -114,7 +119,7 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
     this._verticalOutset = 0.0,
   });
 
-  static const radius = Radius.circular(4);
+  static const radius = Radius.circular(3.5);
   static final _fillPaint = Paint();
   static final _borderPaint = Paint()
     ..style = PaintingStyle.stroke
@@ -267,6 +272,10 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
     final merged = <Rect>[];
     for (final rect in rects) {
       if (rect.isEmpty) continue;
+      if (merged.isNotEmpty && _sameLine(merged.last, rect)) {
+        merged[merged.length - 1] = merged.last.expandToInclude(rect);
+        continue;
+      }
       final index = merged.indexWhere((line) => _sameLine(line, rect));
       if (index == -1) {
         merged.add(rect);
@@ -339,8 +348,18 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
     final ranges = _backdropRanges(textSpan);
     if (ranges.isEmpty) return const [];
     final text = textSpan.toPlainText(includeSemanticsLabels: false);
+    // When clamped by maxLines, skip spans past the last laid-out character so
+    // huge messages with thousands of backticks do not query offscreen boxes.
+    final visibleEnd = paragraph.maxLines != null
+        ? paragraph
+              .getPositionForOffset(
+                Offset(paragraph.size.width, paragraph.size.height),
+              )
+              .offset
+        : text.length;
     final shapes = <({RRect rrect, Color color, bool bordered})>[];
     for (final entry in ranges) {
+      if (entry.range.start > visibleEnd) break;
       final color = entry.color ?? _color;
       if (color.a <= 0) continue;
       final range = entry.range;

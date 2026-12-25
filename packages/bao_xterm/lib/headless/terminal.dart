@@ -94,6 +94,7 @@ class Terminal extends CoreTerminal {
     buffer.ydisp = 0;
     buffer.ybase = 0;
     buffer.y = 0;
+    bufferService.isUserScrolling = false;
     for (var i = 1; i < rows; i++) {
       buffer.lines.push(buffer.getBlankLine(defaultAttrData));
     }

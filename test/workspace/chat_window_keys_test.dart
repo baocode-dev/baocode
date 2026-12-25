@@ -2,6 +2,7 @@
 // its agents and panes, from anywhere in the window.
 
 import 'package:bao_markdown/bao_markdown.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -274,6 +275,44 @@ void main() {
     await press(tester, LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
   });
+
+  testWidgets(
+    'Linux: dragging the header over Color Theme quick pick drags the window; '
+    'clicking it dismisses',
+    (tester) async {
+      await pumpApp(tester);
+      final calls = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_window, (
+        call,
+      ) async {
+        calls.add(call.method);
+        return null;
+      });
+
+      final picker = find.byType(IdeQuickInput);
+      await press(tester, LogicalKeyboardKey.keyK, control: true);
+      await press(tester, LogicalKeyboardKey.keyT, control: true);
+      await tester.pumpAndSettle();
+      expect(picker, findsOneWidget);
+
+      final gesture = await tester.startGesture(
+        const Offset(600, 12),
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryButton,
+      );
+      await gesture.moveTo(const Offset(640, 14));
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(calls, contains('dragWindow'));
+      expect(picker, findsOneWidget);
+
+      await tester.tapAt(const Offset(600, 12));
+      await tester.pumpAndSettle();
+      expect(picker, findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   testWidgets('Ctrl+Alt+I opens the agent in Fast Ide', (tester) async {
     final workspace = await pumpApp(tester);

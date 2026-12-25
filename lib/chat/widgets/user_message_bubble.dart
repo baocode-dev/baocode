@@ -16,6 +16,8 @@ import '../../theme/theme_surface_style.dart';
 import '../chat_find.dart';
 import '../chat_models.dart';
 import '../composer/composer_embeds.dart';
+import '../composer/composer_files.dart'
+    show codeAppendix, hasMoreNewlinesThan, splitCodeAppendix;
 import '../user_message_style.dart';
 import 'assistant_text.dart';
 import 'fade_curve.dart';
@@ -52,6 +54,20 @@ class UserMessageBubble extends StatefulWidget {
 
   /// Its corners; what answers it is inset this much at either side.
   static const radius = 8.0;
+
+  /// Rounded bubble decoration matching [UserMessageBubble]'s exact surface,
+  /// rim, and optical depth gradient, without the chat tail.
+  static Decoration plainDecoration({double radius = _MessageShape.radius}) {
+    final style = ThemeSurfaceStyle.current;
+    if (style != null) {
+      return _OpticalBubbleDecoration(style, fitted: false, radius: radius);
+    }
+    return BoxDecoration(
+      color: AppColors.bubbleFill,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: AppColors.bubbleBorder()),
+    );
+  }
 
   /// Lines a long message shows of itself until opened.
   static const collapsedLines = _collapsedLines;
@@ -105,17 +121,76 @@ TextStyle get _messageStyle => TextStyle(
   leadingDistribution: TextLeadingDistribution.even,
 );
 
+/// Lines / characters above which a collapsed bubble or preview bounds the
+/// rendered body prefix so a 20,000-line raw message never stalls Skia/Impeller
+/// shaping a single giant paragraph.
+const _massiveBubbleLines = 200;
+const _massiveBubbleChars = 16000;
+
+/// First [maxLines] lines / [maxChars] characters of [body] (respecting UTF-16
+/// surrogate pairs), leaving the rest out when building a collapsed preview.
+String _boundedBodyPrefix(
+  String body, {
+  required int maxLines,
+  required int maxChars,
+}) {
+  var end = math.min(body.length, maxChars);
+  var lines = 0;
+  var at = 0;
+  while (at < end) {
+    final nl = body.indexOf('\n', at);
+    if (nl < 0 || nl >= end) break;
+    if (++lines >= maxLines) {
+      end = nl;
+      break;
+    }
+    at = nl + 1;
+  }
+  if (end > 0 &&
+      end < body.length &&
+      (body.codeUnitAt(end - 1) & 0xFC00) == 0xD800) {
+    end--;
+  }
+  return body.substring(0, end);
+}
+
+bool _isMassiveBody(String body) =>
+    body.length > _massiveBubbleChars ||
+    hasMoreNewlinesThan(body, _massiveBubbleLines);
+
 /// [text], its tokens and references to its [images] as tags; after it,
 /// tags for the images it does not refer to. The tags open the images:
 /// there are no thumbnails.
 TextSpan _messageSpan(
   String text,
   ComposerVocabulary vocabulary,
-  List<ImageAttachment> images,
-) {
+  List<ImageAttachment> images, {
+  int? maxBodyLines,
+  int? maxBodyChars,
+}) {
   final byNumber = {for (final image in images) ?image.number: image};
+  var effectiveText = text;
+  if (maxBodyLines != null && maxBodyChars != null) {
+    final (:body, :references) = splitCodeAppendix(text);
+    if (body.length > maxBodyChars || hasMoreNewlinesThan(body, maxBodyLines)) {
+      final prefix = _boundedBodyPrefix(
+        body,
+        maxLines: maxBodyLines,
+        maxChars: maxBodyChars,
+      );
+      final kept = [
+        for (final ref in references.values)
+          if (prefix.contains(ref.reference)) ref,
+      ];
+      effectiveText = kept.isEmpty ? prefix : '$prefix${codeAppendix(kept)}';
+    }
+  }
   final pieces = composerPieces(
-    composerContentFromText(text, vocabulary, images: byNumber.keys.toSet()),
+    composerContentFromText(
+      effectiveText,
+      vocabulary,
+      images: byNumber.keys.toSet(),
+    ),
   ).toList();
   final tagged = {
     for (final piece in pieces)
@@ -248,18 +323,33 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
                   borderRadius: BorderRadius.circular(UserMessageBubble.radius),
                   border: Border.all(color: AppColors.bubbleBorder()),
                 ),
-          child: _Collapsed(
-            shrinkWrap: fitted,
-            collapsedHeight: _lineHeight * _collapsedLines,
-            // All of it while it holds the find's match at hand, which may
-            // be in the lines it hides.
-            collapseAbove: ChatFindRow.holdsCurrent(context)
-                ? double.infinity
-                : _lineHeight * (_collapsedLines + 1),
-            content: InlineCodeText(
-              _messageSpan(widget.text, vocabulary, widget.images),
-            ),
-            overlay: const _CollapsedOverlay(),
+          child: Builder(
+            builder: (context) {
+              final holdsCurrent = ChatFindRow.holdsCurrent(context);
+              final massive =
+                  !holdsCurrent &&
+                  _isMassiveBody(splitCodeAppendix(widget.text).body);
+              return _Collapsed(
+                shrinkWrap: fitted,
+                collapsedHeight: _lineHeight * _collapsedLines,
+                // All of it while it holds the find's match at hand, which may
+                // be in the lines it hides.
+                collapseAbove: holdsCurrent
+                    ? double.infinity
+                    : _lineHeight * (_collapsedLines + 1),
+                child: InlineCodeText(
+                  _messageSpan(
+                    widget.text,
+                    vocabulary,
+                    widget.images,
+                    maxBodyLines: massive ? 24 : null,
+                    maxBodyChars: massive ? 4000 : null,
+                  ),
+                  maxLines: massive ? _collapsedLines + 2 : null,
+                  overflow: massive ? TextOverflow.clip : null,
+                ),
+              );
+            },
           ),
         ),
       ),
@@ -313,7 +403,13 @@ class UserMessagePreview extends StatelessWidget {
               border: Border.all(color: border),
             ),
       child: InlineCodeText(
-        _messageSpan(text, ComposerVocabulary.of(context), images),
+        _messageSpan(
+          text,
+          ComposerVocabulary.of(context),
+          images,
+          maxBodyLines: maxLines * 6,
+          maxBodyChars: 4000,
+        ),
         maxLines: maxLines,
       ),
     );
@@ -485,19 +581,12 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
               child: ScrollConfiguration(
                 behavior: ScrollConfiguration.of(context)
                     .copyWith(scrollbars: false),
-                child: SingleChildScrollView(
+                child: _buildViewerContent(
+                  context,
+                  text: text,
+                  vocabulary: vocabulary,
+                  images: images,
                   controller: controller,
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
-                  // Its own selection: not the history's.
-                  child: SelectionArea(
-                    focusNode: _selectionFocus,
-                    onSelectionChanged: (content) =>
-                        _selectedPlain = content?.plainText,
-                    child: InlineCodeText(
-                      _messageSpan(text, vocabulary, images),
-                      key: _contentKey,
-                    ),
-                  ),
                 ),
               ),
             ),
@@ -506,40 +595,63 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
       ),
     );
   }
-}
 
-/// Over the bottom of a collapsed message, where its text fades out: an
-/// expand icon.
-class _CollapsedOverlay extends StatelessWidget {
-  const _CollapsedOverlay();
+  static const _viewerLineCap = 20000;
 
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        child: Icon(
-          Icons.keyboard_arrow_down_rounded,
-          size: 18,
-          color: AppColors.textMuted,
+  Widget _buildViewerContent(
+    BuildContext context, {
+    required String text,
+    required ComposerVocabulary vocabulary,
+    required List<ImageAttachment> images,
+    required ScrollController? controller,
+  }) {
+    final (:body, :references) = splitCodeAppendix(text);
+    if (_isMassiveBody(body)) {
+      final lines = body.split('\n');
+      return SelectionArea(
+        focusNode: _selectionFocus,
+        onSelectionChanged: (content) => _selectedPlain = content?.plainText,
+        child: ListView.builder(
+          key: _contentKey,
+          controller: controller,
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+          itemCount: lines.length,
+          itemBuilder: (context, index) {
+            final line = lines[index];
+            final shown = line.length > _viewerLineCap
+                ? '${line.substring(0, _viewerLineCap)}…'
+                : line;
+            return Text(shown, style: _messageStyle);
+          },
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      controller: controller,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+      // Its own selection: not the history's.
+      child: SelectionArea(
+        focusNode: _selectionFocus,
+        onSelectionChanged: (content) => _selectedPlain = content?.plainText,
+        child: InlineCodeText(
+          _messageSpan(text, vocabulary, images),
+          key: _contentKey,
         ),
       ),
     );
   }
 }
 
-/// Shows [content] in full up to [collapseAbove]; beyond that, only its top
-/// [collapsedHeight], fading out through its alpha at the bottom, with
-/// [overlay] over the fade. Decided in layout, so
-/// a long message never shows a frame at full height first.
-class _Collapsed extends MultiChildRenderObjectWidget {
-  _Collapsed({
+/// Shows [child] in full up to [collapseAbove]; beyond that, only its top
+/// [collapsedHeight], fading out subtly through its alpha at the bottom.
+/// Decided in layout, so a long message never shows a frame at full height first.
+class _Collapsed extends SingleChildRenderObjectWidget {
+  const _Collapsed({
     required this.shrinkWrap,
     required this.collapsedHeight,
     required this.collapseAbove,
-    required Widget content,
-    required Widget overlay,
-  }) : super(children: [content, overlay]);
+    required Widget child,
+  }) : super(child: child);
 
   /// As wide as the text, rather than as the room it has.
   final bool shrinkWrap;
@@ -559,12 +671,7 @@ class _Collapsed extends MultiChildRenderObjectWidget {
   }
 }
 
-class _CollapsedParentData extends ContainerBoxParentData<RenderBox> {}
-
-class _RenderCollapsed extends RenderBox
-    with
-        ContainerRenderObjectMixin<RenderBox, _CollapsedParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, _CollapsedParentData> {
+class _RenderCollapsed extends RenderProxyBox {
   _RenderCollapsed(
     this._shrinkWrap,
     this._collapsedHeight,
@@ -592,22 +699,16 @@ class _RenderCollapsed extends RenderBox
     markNeedsLayout();
   }
 
-  /// Height of the overlay, at the bottom of the shown part, over which the
-  /// text fades out.
-  static const _overlayHeight = 44.0;
+  /// Height of the subtle bottom fade mask over which the clipped text fades.
+  static const _fadeHeight = 20.0;
 
-  /// How far the overlay (its icon) and the mask reach past the clipped
-  /// text, into the bubble's bottom padding: on screen the clip edge can
-  /// fall mid-pixel, and the clip keeps that whole row of pixels while a mask
-  /// ending at the edge only partly covers it, leaving a row of glyphs at
-  /// close to full strength (seen on the web, at some scroll offsets).
-  static const _overlayOvershoot = 2.0;
+  /// How far the mask reaches past the clipped text, into the bubble's bottom
+  /// padding so sub-pixel clip edges never leak full-strength glyph slivers.
+  static const _maskOvershoot = 2.0;
 
-  /// How far above the clip edge the text is faded out completely: the fade
-  /// over the overlay is shifted up by this much, text below it hidden. The
-  /// eased end of a fade is faint but not zero, and on the last line that
-  /// faint trace shows as the tops of its glyphs.
-  static const _fadeOffset = 10.0;
+  /// Slight upward offset so the eased tail reaches zero alpha right at the
+  /// bottom clip edge.
+  static const _fadeOffset = 2.0;
 
   bool _collapsed = false;
 
@@ -638,23 +739,14 @@ class _RenderCollapsed extends RenderBox
     super.dispose();
   }
 
-  RenderBox get _content => firstChild!;
-  RenderBox get _overlay => lastChild!;
-
-  @override
-  void setupParentData(RenderBox child) {
-    if (child.parentData is! _CollapsedParentData) {
-      child.parentData = _CollapsedParentData();
-    }
-  }
-
   @override
   void performLayout() {
-    _content.layout(
+    final content = child!;
+    content.layout(
       BoxConstraints(maxWidth: constraints.maxWidth),
       parentUsesSize: true,
     );
-    final full = _content.size.height;
+    final full = content.size.height;
     final collapsed = full > _collapseAbove;
     if (collapsed != _collapsed) {
       _collapsed = collapsed;
@@ -662,35 +754,26 @@ class _RenderCollapsed extends RenderBox
     }
     size = constraints.constrain(
       Size(
-        _shrinkWrap ? _content.size.width : constraints.maxWidth,
+        _shrinkWrap ? content.size.width : constraints.maxWidth,
         _collapsed ? _collapsedHeight : full,
       ),
-    );
-    final overlayHeight = _overlayHeight.clamp(0.0, size.height);
-    _overlay.layout(
-      BoxConstraints.tight(Size(size.width, overlayHeight + _overlayOvershoot)),
-    );
-    (_overlay.parentData! as _CollapsedParentData).offset = Offset(
-      0,
-      size.height - overlayHeight,
     );
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
+    final content = child!;
     if (!_collapsed) {
       _maskLayer.layer = null;
       _releaseShader();
-      context.paintChild(_content, offset);
+      context.paintChild(content, offset);
       return;
     }
     if (size.isEmpty || !size.width.isFinite || !size.height.isFinite) return;
-    final overlayOffset = (_overlay.parentData! as _CollapsedParentData).offset;
-    // Over the overlay, shifted up by [_fadeOffset]; below it the gradient
-    // clamps to hidden, down through the overshoot.
+    final fadeHeight = _fadeHeight.clamp(0.0, size.height);
     final fade = Rect.fromLTRB(
       0,
-      overlayOffset.dy - _fadeOffset,
+      size.height - fadeHeight - _fadeOffset,
       size.width,
       size.height - _fadeOffset,
     );
@@ -701,7 +784,7 @@ class _RenderCollapsed extends RenderBox
     }
     _maskLayer.layer = (_maskLayer.layer ?? ShaderMaskLayer())
       ..shader = _cachedShader
-      ..maskRect = offset & Size(size.width, size.height + _overlayOvershoot)
+      ..maskRect = offset & Size(size.width, size.height + _maskOvershoot)
       ..blendMode = BlendMode.dstIn;
     context.pushLayer(
       _maskLayer.layer!,
@@ -709,18 +792,16 @@ class _RenderCollapsed extends RenderBox
         needsCompositing,
         offset,
         Offset.zero & size,
-        (context, offset) => context.paintChild(_content, offset),
+        (context, offset) => context.paintChild(content, offset),
       ),
       offset,
     );
-    context.paintChild(_overlay, offset + overlayOffset);
   }
 
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    // Hidden text is not hit; the overlay itself takes no pointers.
     if (!size.contains(position)) return false;
-    return _content.hitTest(result, position: position);
+    return child!.hitTest(result, position: position);
   }
 
   @override
@@ -729,15 +810,15 @@ class _RenderCollapsed extends RenderBox
 
   @override
   double computeMinIntrinsicWidth(double height) =>
-      _content.getMinIntrinsicWidth(height);
+      child!.getMinIntrinsicWidth(height);
 
   @override
   double computeMaxIntrinsicWidth(double height) =>
-      _content.getMaxIntrinsicWidth(height);
+      child!.getMaxIntrinsicWidth(height);
 
   @override
   double computeMinIntrinsicHeight(double width) {
-    final full = _content.getMinIntrinsicHeight(width);
+    final full = child!.getMinIntrinsicHeight(width);
     return full > _collapseAbove ? _collapsedHeight : full;
   }
 
@@ -919,10 +1000,15 @@ class _MessageShape extends OutlinedBorder {
 /// vertical obsidian depth gradient, inner top bezel highlight, and 1px
 /// hairline rim.
 class _OpticalBubbleDecoration extends Decoration {
-  const _OpticalBubbleDecoration(this.style, {required this.fitted});
+  const _OpticalBubbleDecoration(
+    this.style, {
+    required this.fitted,
+    this.radius = UserMessageBubble.radius,
+  });
 
   final ThemeSurfaceStyle style;
   final bool fitted;
+  final double radius;
 
   @override
   EdgeInsetsGeometry get padding => fitted
@@ -931,23 +1017,29 @@ class _OpticalBubbleDecoration extends Decoration {
 
   @override
   BoxPainter createBoxPainter([VoidCallback? onChanged]) =>
-      _OpticalBubbleBoxPainter(style, fitted: fitted);
+      _OpticalBubbleBoxPainter(style, fitted: fitted, radius: radius);
 
   @override
   bool operator ==(Object other) =>
       other is _OpticalBubbleDecoration &&
       other.style == style &&
-      other.fitted == fitted;
+      other.fitted == fitted &&
+      other.radius == radius;
 
   @override
-  int get hashCode => Object.hash(style, fitted);
+  int get hashCode => Object.hash(style, fitted, radius);
 }
 
 class _OpticalBubbleBoxPainter extends BoxPainter {
-  _OpticalBubbleBoxPainter(this.style, {required this.fitted});
+  _OpticalBubbleBoxPainter(
+    this.style, {
+    required this.fitted,
+    required this.radius,
+  });
 
   final ThemeSurfaceStyle style;
   final bool fitted;
+  final double radius;
 
   static final _fillP = Paint();
   static final _rimP = Paint()
@@ -1057,7 +1149,7 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
       final right = fitted ? size.width - _MessageShape.tailWidth : size.width;
       final inset = fitted
           ? _MessageShape.radius * 0.85
-          : math.max(UserMessageBubble.radius * 0.7, 3.0);
+          : math.max(radius * 0.7, 3.0);
       if (fitted) {
         if (_cachedSize != size ||
             _cachedRimStroke != rimStroke ||
@@ -1081,7 +1173,7 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
           ..drawPath(outerPath, _fillP)
           ..drawPath(_rimPath!, _rimP);
       } else {
-        const r = BorderRadius.all(Radius.circular(UserMessageBubble.radius));
+        final r = BorderRadius.all(Radius.circular(radius));
         paintOpticalOutsetShadows(
           canvas,
           size,

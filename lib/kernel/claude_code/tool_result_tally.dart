@@ -16,10 +16,24 @@ class ToolResultTally {
   /// a rewind to it cuts them.
   final Map<String, int> _marks = {};
 
+  /// Authoritative pre-seeded per-tool totals (computed from the persisted
+  /// session index without re-reading the whole `.jsonl`).
+  final Map<String, int> _seeded = {};
+
   void clear() {
     _names.clear();
     _results.clear();
     _marks.clear();
+    _seeded.clear();
+  }
+
+  /// Replaces the tally with precomputed per-tool totals from the session
+  /// index; subsequent live tool results add on top of these totals.
+  void seed(Map<String, int> byTool) {
+    clear();
+    for (final MapEntry(:key, :value) in byTool.entries) {
+      if (value > 0) _seeded[key] = value;
+    }
   }
 
   /// Takes [line] in: one of the session's file or of Claude Code's
@@ -85,7 +99,7 @@ class ToolResultTally {
 
   /// The results' tokens by tool.
   Map<String, int> get byTool {
-    final tools = <String, int>{};
+    final tools = <String, int>{..._seeded};
     for (final MapEntry(:key, :value) in _results.entries) {
       final name = _names[key] ?? 'unknown';
       tools[name] = (tools[name] ?? 0) + value;

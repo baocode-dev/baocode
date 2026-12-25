@@ -7,6 +7,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
+import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -90,6 +91,24 @@ class _FakeBackgroundKernel implements AgentKernel, RunsBackgroundTasks {
   }
 }
 
+class _StopTestOrchestratorHost extends NoopOrchestratorHostDelegate {
+  final Set<String> streamingMembers = {};
+  int stopAllCalls = 0;
+
+  @override
+  OrchestratorLiveProbe probeMember(String name, String? sessionId) =>
+      OrchestratorLiveProbe(
+        isOpen: true,
+        isStreaming: streamingMembers.contains(name),
+      );
+
+  @override
+  void stopAllMembers() {
+    stopAllCalls++;
+    streamingMembers.clear();
+  }
+}
+
 Widget _app() => const MaterialApp(
   localizationsDelegates: AppLocalizations.localizationsDelegates,
   supportedLocales: AppLocalizations.supportedLocales,
@@ -159,6 +178,67 @@ void main() {
       await tester.pumpAndSettle();
       await second;
       expect(kernel.cancelCalls, 1);
+    },
+  );
+
+  testWidgets(
+    'asks before stopping running orchestrator members when coordinator is idle '
+    'and stops workers cleanly without killing them',
+    (tester) async {
+      final kernel = _FakeBackgroundKernel(
+        interruptStopsBackgroundTasks: false,
+      );
+      final host = _StopTestOrchestratorHost();
+      final session = ChatSession(
+        kernel: kernel.descriptor,
+        kernels: [kernel.descriptor],
+        orchestratorHost: host,
+        orchestratorBoardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      session.enterOrchestratorMode();
+      await session.orchestrator.recordSpawn(
+        name: '后端',
+        sessionId: 'worker-1',
+        agent: 'test',
+        model: 'test-model',
+        brief: 'Implement API',
+      );
+      host.streamingMembers.add('后端');
+      session.orchestrator.notifyLiveChanged();
+
+      expect(session.isStreaming, isFalse);
+      expect(session.runningOrchestratorMemberCount, 1);
+
+      await tester.pumpWidget(_app());
+      final context = tester.element(find.byType(SizedBox));
+
+      final first = stopTurn(context, session);
+      await tester.pumpAndSettle();
+      expect(find.text('Stop all running orchestrator members?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(await first, isFalse);
+      expect(session.hasRunningOrchestratorMembers, isTrue);
+
+      final second = stopTurn(context, session);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Stop All'));
+      await tester.pumpAndSettle();
+      expect(await second, isTrue);
+      expect(host.stopAllCalls, 1);
+      expect(session.hasRunningOrchestratorMembers, isFalse);
+      // Stopped worker transitions to waiting (resumable, NOT killed).
+      expect(
+        session.orchestrator.snapshot.memberByNameOrSession('后端')!.status,
+        OrchestratorLiveStatus.waiting,
+      );
+      // Idle coordinator kernel was not unnecessarily cancelled.
+      expect(kernel.cancelCalls, 0);
     },
   );
 }

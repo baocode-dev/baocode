@@ -26,27 +26,76 @@ class WorkspaceSessionLinks extends ChangeNotifier implements SessionLinkHost {
   @override
   Listenable get statuses => this;
 
-  @override
-  String? titleOf(String id) => SessionTools.threadOf(workspace, id)?.title;
+  AgentThread? _threadFor(String id) => SessionTools.threadOf(workspace, id);
+
+  String _resolvedId(String id) {
+    final bridge = SessionTools.orchestratorBridge;
+    if (bridge == null) return id;
+    return bridge.resolveMemberSessionId(workspace.current?.id, id) ??
+        bridge.resolveMemberSessionId(null, id) ??
+        id;
+  }
 
   @override
-  HandedStatus? statusOf(String id) =>
-      switch (SessionTools.threadOf(workspace, id)) {
-        final thread? => _status(thread),
-        null => null,
-      };
+  String? titleOf(String id) {
+    if (_threadFor(id) case final thread?) return thread.title;
+    final bridge = SessionTools.orchestratorBridge;
+    if (bridge == null) return null;
+    final resolved = _resolvedId(id);
+    return bridge.workerDescriptor(resolved)?.title ??
+        bridge.workerDescriptor(id)?.title ??
+        bridge.displayNameForSession(workspace.current?.id, resolved) ??
+        bridge.displayNameForSession(null, resolved);
+  }
 
   @override
-  String? modelOf(String id) => switch (SessionTools.threadOf(workspace, id)) {
+  HandedStatus? statusOf(String id) {
+    if (_threadFor(id) case final thread?) return _status(thread);
+    final bridge = SessionTools.orchestratorBridge;
+    if (bridge == null) return null;
+    final resolved = _resolvedId(id);
+    if (bridge.workerDescriptor(resolved) != null ||
+        bridge.workerDescriptor(id) != null) {
+      return HandedStatus.done;
+    }
+    return null;
+  }
+
+  @override
+  String? modelOf(String id) => switch (_threadFor(id)) {
     final thread? => SessionTools.modelOf(thread)?.label,
     null => null,
   };
 
   @override
   void open(String id) {
-    if (SessionTools.threadOf(workspace, id) case final thread?) {
+    if (_threadFor(id) case final thread?) {
       onOpen(thread);
+      return;
     }
+    final bridge = SessionTools.orchestratorBridge;
+    if (bridge == null) return;
+    final resolved = _resolvedId(id);
+    final desc =
+        bridge.workerDescriptor(resolved) ?? bridge.workerDescriptor(id);
+    if (desc == null) return;
+    final projectPath = desc.projectPath ?? desc.cwd;
+    final project = (projectPath != null && projectPath.isNotEmpty)
+        ? workspace.projectAt(projectPath)
+        : (workspace.current?.project ?? workspace.projects.firstOrNull);
+    if (project == null) return;
+    final kernel = desc.agentId == null
+        ? null
+        : SessionTools.kernelNamed(workspace, desc.agentId!);
+    final thread = workspace.ensureOrchestratorWorkerThread(
+      project,
+      sessionId: desc.sessionId,
+      title: desc.title,
+      kernel: kernel,
+      cwd: desc.cwd,
+      parentSessionId: desc.parentSessionId,
+    );
+    if (thread != null) onOpen(thread);
   }
 
   @override
@@ -119,17 +168,27 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
     refresh();
   }
 
+  bool _isOrchestratorWorker(AgentThread thread) {
+    if (links.workspace.isOrchestratorWorkerThread(thread)) return true;
+    final bridge = SessionTools.orchestratorBridge;
+    if (bridge == null) return false;
+    final tid = SessionTools.idOf(thread);
+    return bridge.isOrchestratorMember(tid) &&
+        !bridge.isOrchestratorCoordinator(tid);
+  }
+
   void refresh() {
     _count = session.itemCount;
     _streaming = session.isStreaming;
     final now = [
       for (final thread in SessionTools.handedFrom(session, links.workspace))
-        HandedConversation(
-          id: SessionTools.idOf(thread),
-          title: thread.title,
-          status: WorkspaceSessionLinks._status(thread),
-          model: SessionTools.modelOf(thread)?.label,
-        ),
+        if (!_isOrchestratorWorker(thread))
+          HandedConversation(
+            id: SessionTools.idOf(thread),
+            title: thread.title,
+            status: WorkspaceSessionLinks._status(thread),
+            model: SessionTools.modelOf(thread)?.label,
+          ),
     ];
     if (!listEquals(now, value)) value = now;
   }

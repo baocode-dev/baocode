@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../kernel/claude_code/claude_environment.dart';
 import '../kernel/claude_code/claude_path_setting.dart';
 import '../kernel/claude_code/local_claude_io.dart';
+import '../network/http_timeout.dart';
 import '../network/network_proxy_io.dart';
 import 'claude_resets.dart';
 
@@ -21,6 +22,11 @@ class LocalClaudeResetsApi implements ClaudeResetsApi {
   /// What the CLI names itself when none is known.
   static const _fallbackVersion = '2.1.293';
 
+  LocalClaudeResetsApi({this.requestTimeout = const Duration(seconds: 30)}) {
+    NetworkProxy.instance.routeChanges.addListener(resetConnections);
+  }
+
+  final Duration requestTimeout;
   HttpClient? _client;
   String? _version;
 
@@ -28,6 +34,12 @@ class LocalClaudeResetsApi implements ClaudeResetsApi {
     ..connectionTimeout = const Duration(seconds: 15)
     ..idleTimeout = const Duration(seconds: 15)
     ..findProxy = NetworkProxy.instance.findProxy;
+
+  void resetConnections() {
+    final old = _client;
+    _client = null;
+    old?.close();
+  }
 
   @override
   Future<Map<String, Object?>?> usage() async {
@@ -87,32 +99,35 @@ class LocalClaudeResetsApi implements ClaudeResetsApi {
     Map<String, Object?>? body,
   }) async {
     try {
-      final request = await _http.openUrl(method, Uri.parse('$_base$path'));
-      request.headers
-        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
-        ..set('anthropic-beta', 'oauth-2025-04-20')
-        ..set(HttpHeaders.acceptHeader, 'application/json')
-        ..set(
-          HttpHeaders.userAgentHeader,
-          'claude-cli/${await _cliVersion()} (external, cli)',
-        );
-      if (body != null) {
-        request.headers.contentType = ContentType.json;
-        request.write(jsonEncode(body));
-      }
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
+      final cliVersion = await _cliVersion();
+      final result = await fetchHttpText(
+        _http,
+        method,
+        Uri.parse('$_base$path'),
+        timeout: requestTimeout,
+        body: body == null ? null : utf8.encode(jsonEncode(body)),
+        prepare: (request) {
+          request.headers
+            ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+            ..set('anthropic-beta', 'oauth-2025-04-20')
+            ..set(HttpHeaders.acceptHeader, 'application/json')
+            ..set(
+              HttpHeaders.userAgentHeader,
+              'claude-cli/$cliVersion (external, cli)',
+            );
+          if (body != null) request.headers.contentType = ContentType.json;
+        },
       );
-      final text = await response.transform(utf8.decoder).join();
-      if (response.statusCode == 401) {
+      final text = result.body;
+      if (result.statusCode == 401) {
         throw const ClaudeResetsException(
           'The Claude.ai sign-in has expired.',
           signedOut: true,
         );
       }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (result.statusCode < 200 || result.statusCode >= 300) {
         throw ClaudeResetsException(
-          'HTTP ${response.statusCode}${_message(text)}',
+          'HTTP ${result.statusCode}${_message(text)}',
         );
       }
       return jsonDecode(text);

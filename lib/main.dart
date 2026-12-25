@@ -233,6 +233,7 @@ Future<void> main(List<String> arguments) async {
     ).timeout(const Duration(seconds: 1), onTimeout: () {});
     followSettingsFiles(files);
     await LinuxCodeFonts.start();
+    await LinuxCodeFonts.loadUiFallbacks();
     // The channel build's first start: set up before anything else shows.
     await _beginChannelSetup(files);
     _openChannelGate(files);
@@ -621,12 +622,13 @@ void followSettingsFiles(SettingsFiles files) {
           );
         }),
   );
-  // User-defined display names for plugin and built-in models (provider models
-  // keep their own display name in ProviderModel.label).
-  ModelDisplayNamesSetting.current = () => ModelDisplayNamesSetting.parse(
-    files.settings[ModelDisplayNamesSetting.settingKey],
+  // User-defined display names for all models (built-in, provider, and
+  // plugin), stored independently from ProviderModel.label so upstream sync
+  // never overwrites manual renames.
+  ModelDisplayNamesSetting.watch(
+    files.settings,
+    () => files.settings[ModelDisplayNamesSetting.settingKey],
   );
-  ModelDisplayNamesSetting.changes = files.settings;
   ModelDisplayNamesSetting.write = (displayNames) => unawaited(
     files.settings
         .update(
@@ -739,7 +741,7 @@ void followSettingsFiles(SettingsFiles files) {
   // user says.
   UsageLedger.current = UsageLedger(
     usageStorageIn(p.join(DataDirectory.current.path, 'usage')),
-  )..follow(files.settings);
+  )..follow(files.settings, storage: files.storage);
   unawaited(UsageLedger.current.prune());
   // The models' prices, the calls' costs worked out from them.
   UsagePrices.current = UsagePrices()..follow(files.settings);
@@ -1038,7 +1040,11 @@ class _BaoCodeAppState extends State<BaoCodeApp>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final Workspace _workspace =
       widget.workspace ??
-      (Workspace(preferences: PreferenceStore.file())..load());
+      (Workspace(
+        preferences: kIsWeb
+            ? PreferenceStore.file()
+            : PreferenceStore.file(null, true),
+      )..load());
 
   late final AppLocale _locale = widget.appLocale ?? AppLocale();
 
@@ -1047,6 +1053,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
   static final Listenable _codeFont = Listenable.merge([
     CodeFont.families,
     LinuxCodeFonts.resolved,
+    LinuxCodeFonts.resolvedUiFallbacks,
     CodeFont.size,
     CodeFont.ligatures,
     WindowBlur.enabled,
@@ -1247,6 +1254,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
                           QuietView(
                             key: ValueKey(window.viewId),
                             view: view,
+                            shown: window.shown,
                             child: _app(window),
                           ),
                     ],

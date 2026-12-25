@@ -416,8 +416,10 @@ void main() {
       await viewer.initialize();
 
       final yieldStates = <bool>[];
+      final permEvents = <ScreenPermissions>[];
       final pipEvents = <BaoScreenPipEvent>[];
       final yieldSub = host.localInputYielding.listen(yieldStates.add);
+      final permSub = host.permissionsChanged.listen(permEvents.add);
       final pipSub = viewer.pipEvents.listen(pipEvents.add);
 
       const codec = StandardMethodCodec();
@@ -430,11 +432,19 @@ void main() {
       }
 
       await emitControl('onLocalInputYield', {'active': true});
+      await emitControl('onPermissionsChanged', {
+        'screen': true,
+        'input': true,
+        'platform': 'macos',
+      });
       await emitControl('onPipEvent', {'viewerId': 7, 'state': 'started'});
       await emitControl('onLocalInputYield', {'active': false});
       await Future<void>.delayed(Duration.zero);
 
       expect(yieldStates, [true, false]);
+      expect(permEvents, const [
+        ScreenPermissions(screen: true, input: true, platform: 'macos'),
+      ]);
       expect(pipEvents, const [
         BaoScreenPipEvent(viewerId: 7, state: BaoScreenPipState.started),
       ]);
@@ -457,6 +467,7 @@ void main() {
       );
 
       await yieldSub.cancel();
+      await permSub.cancel();
       await pipSub.cancel();
       await host.dispose();
       await viewer.dispose();

@@ -80,13 +80,33 @@ class McpOAuth {
 
   Future<Map<String, Object?>> _getJson(Uri url) async {
     final client = _client();
+    const timeout = Duration(seconds: 20);
     try {
-      final request = await client.getUrl(url);
+      final watch = Stopwatch()..start();
+      Duration remaining() {
+        final left = timeout - watch.elapsed;
+        return left > Duration.zero ? left : const Duration(milliseconds: 1);
+      }
+
+      final request = await client.getUrl(url).timeout(remaining());
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final response = await request.close().timeout(
-        const Duration(seconds: 20),
+        remaining(),
+        onTimeout: () {
+          request.abort(TimeoutException('OAuth metadata timed out'));
+          throw TimeoutException('OAuth metadata timed out', timeout);
+        },
       );
-      final body = await response.transform(utf8.decoder).join();
+      final body = await response
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(
+            remaining(),
+            onTimeout: () {
+              client.close(force: true);
+              throw TimeoutException('OAuth metadata body timed out', timeout);
+            },
+          );
       if (response.statusCode != 200) return const {};
       return asMap(jsonDecode(body));
     } on Object {
@@ -102,8 +122,15 @@ class McpOAuth {
     bool form = false,
   }) async {
     final client = _client();
+    const timeout = Duration(seconds: 30);
     try {
-      final request = await client.postUrl(url);
+      final watch = Stopwatch()..start();
+      Duration remaining() {
+        final left = timeout - watch.elapsed;
+        return left > Duration.zero ? left : const Duration(milliseconds: 1);
+      }
+
+      final request = await client.postUrl(url).timeout(remaining());
       request.headers
         ..set(
           HttpHeaders.contentTypeHeader,
@@ -118,9 +145,22 @@ class McpOAuth {
         ),
       );
       final response = await request.close().timeout(
-        const Duration(seconds: 30),
+        remaining(),
+        onTimeout: () {
+          request.abort(TimeoutException('OAuth request timed out'));
+          throw TimeoutException('OAuth request timed out', timeout);
+        },
       );
-      final text = await response.transform(utf8.decoder).join();
+      final text = await response
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(
+            remaining(),
+            onTimeout: () {
+              client.close(force: true);
+              throw TimeoutException('OAuth response body timed out', timeout);
+            },
+          );
       if (response.statusCode >= 400) {
         throw HttpException('HTTP ${response.statusCode}: $text', uri: url);
       }

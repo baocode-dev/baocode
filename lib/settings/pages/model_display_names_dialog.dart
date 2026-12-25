@@ -9,35 +9,27 @@ import '../../l10n/l10n.dart';
 import '../../models/model_display_name.dart'
     show
         ModelDisplayNamesSetting,
-        formatModelDisplayName,
-        matchedDisplayNameKey;
-import '../../models/model_provider.dart' show ModelProvider;
+        matchedDisplayNameKey,
+        resolveModelOptionLabels,
+        resolveProviderModelLabels;
+import '../../models/model_provider.dart' show ModelProvider, modelRef;
 import '../../models/model_providers.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'model_dialogs.dart' show ModelDialogFrame;
 
-/// Result returned when the user saves [ModelDisplayNamesDialog]:
-/// - [providerLabels] maps `providerId -> { modelId: newLabelOrNull }` for
-///   provider models (saved directly to each `ProviderModel.label`).
-/// - [displayNames] is the full `models.displayNames` map for plugin / built-in
-///   models and custom rules.
-typedef ModelDisplayNamesResult = ({
-  Map<String, Map<String, String?>> providerLabels,
-  Map<String, String> displayNames,
-});
-
 /// Opens the unified model display names editor across enabled providers,
 /// enabled plugins (Antigravity/Codex/ACP), and manual custom rules.
 ///
-/// Editing a provider model updates its own `ProviderModel.label` directly,
-/// avoiding a second conflicting name field.
-Future<ModelDisplayNamesResult?> showModelDisplayNamesDialog(
+/// All manual display names are persisted independently in
+/// `models.displayNames` (`settings.json`), never modifying
+/// `ProviderModel.label` so upstream sync cannot overwrite them.
+Future<Map<String, String>?> showModelDisplayNamesDialog(
   BuildContext context, {
   required ModelProviders providers,
   KernelPluginManager? plugins,
   Map<String, String>? initialDisplayNames,
-}) => showIdeModal<ModelDisplayNamesResult>(
+}) => showIdeModal<Map<String, String>>(
   context,
   barrierDismissible: false,
   alignment: const Alignment(0, -0.45),
@@ -49,75 +41,22 @@ Future<ModelDisplayNamesResult?> showModelDisplayNamesDialog(
   ),
 );
 
-/// Applies a saved [ModelDisplayNamesResult] directly to [providers]
-/// (`ProviderModel.label`) and [ModelDisplayNamesSetting] (`models.displayNames`).
-Future<void> applyModelDisplayNames(
-  ModelDisplayNamesResult result, {
-  required ModelProviders providers,
-  void Function(Map<String, String>)? writeDisplayNames,
-}) async {
-  for (final MapEntry(key: providerId, value: changes)
-      in result.providerLabels.entries) {
-    final provider = providers.provider(providerId);
-    if (provider == null || changes.isEmpty) continue;
-    var dirty = false;
-    final updatedModels = [
-      for (final model in provider.models)
-        if (changes.containsKey(model.id))
-          () {
-            final next = changes[model.id];
-            if ((model.label?.trim() ?? '') != (next ?? '')) {
-              dirty = true;
-              return model.copyWith(label: () => next);
-            }
-            return model;
-          }()
-        else
-          model,
-    ];
-    if (dirty) {
-      await providers.save(provider.copyWith(models: updatedModels));
-    }
-  }
-  (writeDisplayNames ?? ModelDisplayNamesSetting.write)?.call(
-    result.displayNames,
-  );
-}
-
 class _ModelRow {
-  _ModelRow.provider({
-    required this.providerId,
-    required this.rawId,
-    required this.title,
-    required this.sourceLabel,
-    required this.autoName,
-    required String initialValue,
-  }) : storageKey = null,
-       controller = TextEditingController(text: initialValue);
-
-  _ModelRow.plugin({
+  _ModelRow({
     required this.storageKey,
     required this.rawId,
     required this.title,
     required this.sourceLabel,
     required this.autoName,
     required String initialValue,
-  }) : providerId = null,
-       controller = TextEditingController(text: initialValue);
+  }) : controller = TextEditingController(text: initialValue);
 
-  /// Non-null when this row edits `ProviderModel.label` directly.
-  final String? providerId;
-
-  /// Non-null when this row writes into `models.displayNames`.
-  final String? storageKey;
-
+  final String storageKey;
   final String rawId;
   final String title;
   final String sourceLabel;
   final String autoName;
   final TextEditingController controller;
-
-  bool get isProvider => providerId != null;
 
   bool matchesQuery(String query) {
     if (query.isEmpty) return true;
@@ -177,16 +116,25 @@ class _ModelDisplayNamesDialogState extends State<ModelDisplayNamesDialog> {
     final rows = <_ModelRow>[];
 
     for (final ModelProvider provider in widget.providers.enabled) {
+      final autoLabels = resolveProviderModelLabels(
+        provider,
+        overrides: const {},
+      );
       for (final model in provider.enabledModels) {
-        final currentLabel = model.label?.trim() ?? '';
+        final ref = modelRef(provider.id, model.id);
+        final sourceName = provider.labelOf(model);
+        final matchedKey = matchedDisplayNameKey(initialMap, ref, sourceName);
+        final isDirect =
+            matchedKey != null && !claimedKeys.contains(matchedKey);
+        if (isDirect) claimedKeys.add(matchedKey);
         rows.add(
-          _ModelRow.provider(
-            providerId: provider.id,
+          _ModelRow(
+            storageKey: isDirect ? matchedKey : ref,
             rawId: model.id,
-            title: currentLabel.isNotEmpty ? currentLabel : model.id,
+            title: sourceName,
             sourceLabel: provider.name,
-            autoName: formatModelDisplayName(model.id, id: model.id),
-            initialValue: currentLabel,
+            autoName: autoLabels[ref] ?? sourceName,
+            initialValue: isDirect ? (initialMap[matchedKey] ?? '') : '',
           ),
         );
       }
@@ -195,7 +143,16 @@ class _ModelDisplayNamesDialogState extends State<ModelDisplayNamesDialog> {
     if (widget.plugins case final plugins?) {
       final seenRefs = <String>{};
       for (final plugin in plugins.enabledPlugins) {
-        for (final model in plugins.cachedModelsOf(plugin.id)) {
+        final cached = plugins.cachedModelsOf(plugin.id);
+        final autoLabels = resolveModelOptionLabels([
+          for (final model in cached)
+            (
+              id: pluginModelRef(plugin.id, model.id),
+              rawId: model.id,
+              label: model.label,
+            ),
+        ], overrides: const {});
+        for (final model in cached) {
           final ref = pluginModelRef(plugin.id, model.id);
           if (!seenRefs.add(ref)) continue;
           final matchedKey = matchedDisplayNameKey(
@@ -207,12 +164,12 @@ class _ModelDisplayNamesDialogState extends State<ModelDisplayNamesDialog> {
               matchedKey != null && !claimedKeys.contains(matchedKey);
           if (isDirect) claimedKeys.add(matchedKey);
           rows.add(
-            _ModelRow.plugin(
+            _ModelRow(
               storageKey: isDirect ? matchedKey : ref,
               rawId: model.id,
               title: model.label,
               sourceLabel: plugin.manifest.label,
-              autoName: formatModelDisplayName(model.label, id: ref),
+              autoName: autoLabels[ref] ?? model.label,
               initialValue: isDirect ? (initialMap[matchedKey] ?? '') : '',
             ),
           );
@@ -223,8 +180,7 @@ class _ModelDisplayNamesDialogState extends State<ModelDisplayNamesDialog> {
     _rows = rows;
     _custom = [
       for (final MapEntry(:key, :value) in initialMap.entries)
-        if (!claimedKeys.contains(key))
-          _CustomRuleRow(key: key, value: value),
+        if (!claimedKeys.contains(key)) _CustomRuleRow(key: key, value: value),
     ];
   }
 
@@ -272,15 +228,11 @@ class _ModelDisplayNamesDialogState extends State<ModelDisplayNamesDialog> {
   }
 
   void _save() {
-    final providerLabels = <String, Map<String, String?>>{};
     final displayNames = <String, String>{};
     for (final row in _rows) {
       final value = row.controller.text.trim();
-      if (row.isProvider) {
-        (providerLabels[row.providerId!] ??= {})[row.rawId] =
-            value.isEmpty ? null : value;
-      } else if (value.isNotEmpty) {
-        displayNames[row.storageKey!] = value;
+      if (value.isNotEmpty) {
+        displayNames[row.storageKey] = value;
       }
     }
     for (final row in _custom) {
@@ -290,10 +242,10 @@ class _ModelDisplayNamesDialogState extends State<ModelDisplayNamesDialog> {
         displayNames[key] = value;
       }
     }
-    Navigator.pop<ModelDisplayNamesResult>(context, (
-      providerLabels: providerLabels,
-      displayNames: Map<String, String>.unmodifiable(displayNames),
-    ));
+    Navigator.pop<Map<String, String>>(
+      context,
+      Map<String, String>.unmodifiable(displayNames),
+    );
   }
 
   @override

@@ -84,6 +84,7 @@ class _FakeRunner implements CommandRunner {
   )
   handler;
   final List<(String, List<String>)> calls = [];
+  final List<Map<String, String>?> envs = [];
 
   @override
   Future<CommandResult> run(
@@ -93,6 +94,7 @@ class _FakeRunner implements CommandRunner {
     Map<String, String>? environment,
   }) {
     calls.add((executable, List.of(arguments)));
+    envs.add(environment == null ? null : Map.of(environment));
     return handler(executable, arguments, workingDirectory);
   }
 }
@@ -534,6 +536,107 @@ void main() {
 
         await installer.uninstall(res.record, deleteData: true);
         expect(localDir.existsSync(), isTrue);
+      },
+    );
+
+    test(
+      'merges proxyEnvironment into git clone, bun add, and bun install commands',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+        // 404 forces GitHub install onto the git clone fallback.
+        server.listen((req) {
+          req.response
+            ..statusCode = HttpStatus.notFound
+            ..close();
+        });
+        final base = 'http://127.0.0.1:${server.port}';
+
+        final gitRunner = _FakeRunner((exe, args, cwd) async {
+          if (exe == 'git' && args.contains('clone')) {
+            final targetDir = args.last;
+            Directory(targetDir).createSync(recursive: true);
+            File(p.join(targetDir, 'package.json')).writeAsStringSync(
+              _pkgJson(
+                id: 'git-proxied',
+                withDep: true,
+              ),
+            );
+            File(p.join(targetDir, 'index.ts')).writeAsStringSync(
+              'export default { createSession() { return {}; } };',
+            );
+            return const CommandResult(0);
+          }
+          if (exe == 'git' && args.contains('rev-parse')) {
+            return const CommandResult(0, stdout: 'abc123\n');
+          }
+          return const CommandResult(0);
+        });
+
+        final installer = PluginInstaller(
+          kernelsDir: kernelsDir,
+          bunRuntime: bun,
+          runtimeAssets: _FakeAssets(),
+          client: HttpClient.new,
+          runner: gitRunner,
+          githubApiBaseUrl: base,
+          githubCodeloadBaseUrl: base,
+          environment: () async => {
+            'PATH': '/usr/bin',
+            'HTTPS_PROXY': 'http://shell-old:1111',
+          },
+          proxyEnvironment: () async => {
+            'HTTP_PROXY': 'http://127.0.0.1:7890',
+            'HTTPS_PROXY': 'http://127.0.0.1:7890',
+            'NO_PROXY': '127.0.0.1,localhost',
+          },
+        );
+
+        await installer.install(const GitHubPluginSource('acme', 'priv'));
+        // Expected calls: git clone, git rev-parse, bun install
+        expect(gitRunner.calls.length, 3);
+        for (final env in gitRunner.envs) {
+          expect(env?['HTTP_PROXY'], 'http://127.0.0.1:7890');
+          expect(env?['HTTPS_PROXY'], 'http://127.0.0.1:7890');
+          expect(env?['NO_PROXY'], '127.0.0.1,localhost');
+        }
+
+        // Verify bun add also merges proxyEnvironment (including ProxyMode.off empty overrides).
+        final npmRunner = _FakeRunner((exe, args, cwd) async {
+          final pkgDir = Directory(
+            p.join(cwd!, 'node_modules', '@acme', 'kernel-offproxy'),
+          )..createSync(recursive: true);
+          File(p.join(pkgDir.path, 'package.json')).writeAsStringSync(
+            _pkgJson(id: 'offproxy'),
+          );
+          File(p.join(pkgDir.path, 'index.ts')).writeAsStringSync(
+            'export default { createSession() { return {}; } };',
+          );
+          return const CommandResult(0);
+        });
+        final offInstaller = PluginInstaller(
+          kernelsDir: kernelsDir,
+          bunRuntime: bun,
+          runtimeAssets: _FakeAssets(),
+          runner: npmRunner,
+          environment: () async => {
+            'PATH': '/usr/bin',
+            'HTTPS_PROXY': 'http://shell-old:1111',
+          },
+          proxyEnvironment: () async => {
+            'HTTP_PROXY': '',
+            'HTTPS_PROXY': '',
+            'ALL_PROXY': '',
+            'NO_PROXY': '',
+          },
+        );
+
+        await offInstaller.install(
+          const NpmPluginSource('@acme/kernel-offproxy@1.0.0'),
+        );
+        expect(npmRunner.envs.single?['HTTPS_PROXY'], '');
+        expect(npmRunner.envs.single?['HTTP_PROXY'], '');
+        expect(npmRunner.envs.single?['ALL_PROXY'], '');
       },
     );
   });

@@ -670,7 +670,8 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
           IdeActionButton(
             icon: Codicons.refresh,
             tooltip: l10n.remoteBrowserRefresh,
-            onPressed: () => unawaited(_model.refresh()),
+            spinning: _model.reading,
+            onPressed: _model.refresh,
           ),
           Builder(
             builder: (context) => IdeActionButton(

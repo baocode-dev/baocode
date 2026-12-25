@@ -127,62 +127,36 @@ final class _AppColorsCache {
   }
 
   /// Inline-code foreground, subtle translucent chip fill, and hairline border:
-  /// defaults to a restrained warm sand (dark) or warm copper-brown (light)
-  /// tint derived from the theme's prose color, clamped away from olive/lime
-  /// yellow-green hues. When the theme's own link accent is already warm (e.g.
-  /// Bao Dark/Light, Solarized Light), shifts to a restrained slate-teal so
-  /// inline code never blends with clickable links. Both fill and border stay
-  /// low-contrast and theme-harmonized, and foreground contrast is guarded
-  /// against the blended chip surface (>= 4.5:1).
+  /// keeps the theme's own primary accent hue (like links, but muted and
+  /// desaturated) so inline code reads as part of the theme's palette rather
+  /// than an unrelated hue. Themes with a near-neutral accent keep neutral
+  /// prose. Both fill and border stay low-contrast and theme-harmonized, and
+  /// foreground contrast is guarded against the blended chip surface (>= 4.5:1).
   static ({Color foreground, Color background, Color border})
   _resolveInlineCodeColors(WorkbenchColors colors) {
     final text = colors['foreground'];
     final bg = colors['editor.background'];
     final isLight = bg.computeLuminance() > 0.35;
-    final accentHsl = HSLColor.fromColor(_resolveAccent(colors));
-    final warmAccent =
-        accentHsl.saturation > 0.2 &&
-        accentHsl.hue >= 12.0 &&
-        accentHsl.hue <= 65.0;
-    final term = TerminalColorTheme.resolve(
-      colors.get,
-      type: colors.theme.type,
-    );
+    final accent = HSLColor.fromColor(_resolveAccent(colors));
+    final tinted = accent.saturation >= 0.12;
     final Color anchor;
-    if (warmAccent) {
-      final rawCyan = HSLColor.fromColor(term.ansi[6]);
-      anchor = isLight
-          ? HSLColor.fromAHSL(
-              1,
-              rawCyan.hue.clamp(188.0, 204.0),
-              rawCyan.saturation.clamp(0.32, 0.48),
-              0.32,
-            ).toColor()
-          : HSLColor.fromAHSL(
-              1,
-              rawCyan.hue.clamp(182.0, 198.0),
-              rawCyan.saturation.clamp(0.30, 0.46),
-              0.70,
-            ).toColor();
+    if (tinted) {
+      anchor = HSLColor.fromAHSL(
+        1,
+        accent.hue,
+        (accent.saturation * 0.5).clamp(
+          isLight ? 0.34 : 0.24,
+          isLight ? 0.46 : 0.40,
+        ),
+        isLight ? 0.34 : 0.72,
+      ).toColor();
     } else {
-      final rawYellow = HSLColor.fromColor(term.ansi[3]);
-      anchor = isLight
-          ? HSLColor.fromAHSL(
-              1,
-              rawYellow.hue.clamp(20.0, 28.0),
-              rawYellow.saturation.clamp(0.45, 0.58),
-              0.34,
-            ).toColor()
-          : HSLColor.fromAHSL(
-              1,
-              rawYellow.hue.clamp(24.0, 34.0),
-              rawYellow.saturation.clamp(0.48, 0.66),
-              0.72,
-            ).toColor();
+      anchor = text;
     }
     final contrastedAnchor = terminalContrast(anchor, bg, ratio: 4.5);
-    final blendedFg =
-        Color.lerp(text, contrastedAnchor, isLight ? 0.68 : 0.50) ?? text;
+    final blendedFg = tinted
+        ? (Color.lerp(text, contrastedAnchor, isLight ? 0.68 : 0.50) ?? text)
+        : text;
     final chipTint = (Color.lerp(text, blendedFg, 0.28) ?? text).withValues(
       alpha: 1,
     );
@@ -441,14 +415,23 @@ abstract final class AppFonts {
   /// What code falls back on, in order: the families after [mono], then on
   /// Windows [windowsFallbacks]. A family not installed is passed over. On
   /// Linux the rest as loaded, [LinuxCodeFonts.fallbacks] among them, or
-  /// while they are not, by their names.
+  /// while they are not, by their names, followed by any resolved CJK UI
+  /// fallback so Chinese/Japanese/Korean glyphs in code stay readable.
   static List<String> get monoFallbacks => [
     ...(LinuxCodeFonts.resolved.value?.skip(1) ??
         CodeFont.families.value.skip(1)),
     if (AppPlatform.isWindows) ...windowsFallbacks,
     if (AppPlatform.isLinux && LinuxCodeFonts.resolved.value == null)
       ...LinuxCodeFonts.fallbacks,
+    if (AppPlatform.isLinux) ...?LinuxCodeFonts.resolvedUiFallbacks.value,
   ];
+
+  /// What Linux UI text falls back on for CJK glyphs: installed preferred
+  /// families and the Fontconfig-resolved font loaded under a private alias
+  /// once [LinuxCodeFonts.loadUiFallbacks] finishes, or [LinuxCodeFonts.uiFallbacks]
+  /// before then (#1632).
+  static List<String> get linuxFallbacks =>
+      LinuxCodeFonts.resolvedUiFallbacks.value ?? LinuxCodeFonts.uiFallbacks;
 
   /// A style for code drawn at [size], as the code's size is moved (see
   /// [CodeFont.sized]), in [mono] with [monoFallbacks], and with ligatures
@@ -517,6 +500,8 @@ ThemeData buildAppTheme() {
     brightness: brightness,
     fontFamilyFallback: AppPlatform.isWindows
         ? AppFonts.windowsFallbacks
+        : AppPlatform.isLinux
+        ? AppFonts.linuxFallbacks
         : null,
     // The conversation's own color is under it (see Workbench).
     scaffoldBackgroundColor: AppColors.windowCanvas,
