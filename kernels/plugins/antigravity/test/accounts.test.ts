@@ -1211,23 +1211,64 @@ process.stdin.on("data", (chunk) => {
     const synced = store.syncActiveToVault(home);
     expect(synced).toBe(false);
 
-    // B's slot stays untouched; A's slot receives its refreshed token.
+    // B's slot stays untouched, A's slot receives its refreshed token,
+    // and shared `home` is restored to B so A's stale token does not linger.
     const alphaId = readGeminiDirTokenIdentity(store.slotGeminiDir(slotA.id))!;
     const betaId = readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!;
     expect(betaId.email).toBe("beta@corp.com");
     expect(betaId.fingerprint).toBe(slotB.fingerprint!);
+    expect(readGeminiDirTokenIdentity(home)!.email).toBe("beta@corp.com");
+    expect(readGeminiDirTokenIdentity(home)!.fingerprint).toBe(slotB.fingerprint!);
     expect(alphaId.email).toBe("alpha@gmail.com");
     expect(alphaId.fingerprint).not.toBe(slotB.fingerprint!);
     expect(store.find(slotA.id)!.fingerprint).toBe(alphaId.fingerprint);
 
-    // Unknown third account in `home` also refuses to overwrite B.
+    // Unknown third account in `home` also refuses to overwrite B and restores B.
     writeToken(home, "stranger@other.com", "rt-stranger");
     expect(store.syncActiveToVault(home)).toBe(false);
     expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
       "beta@corp.com",
     );
+    expect(readGeminiDirTokenIdentity(home)!.email).toBe("beta@corp.com");
+
+    // Active slot with explicit email refuses an email-less token with a different fingerprint.
+    const anonHomeToken = path.join(home, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(anonHomeToken), { recursive: true });
+    writeFileSync(
+      anonHomeToken,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-anon-diff" } }),
+      "utf8",
+    );
+    expect(store.syncActiveToVault(home)).toBe(false);
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
+      "beta@corp.com",
+    );
+    expect(readGeminiDirTokenIdentity(home)!.email).toBe("beta@corp.com");
+
+    // When both active slot and home token have no email (and fingerprint doesn't
+    // belong to another slot), refresh is allowed.
+    const srcNoEmail = path.join(dir, "srcNoEmail");
+    const noEmailFile = path.join(srcNoEmail, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(noEmailFile), { recursive: true });
+    writeFileSync(
+      noEmailFile,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-noemail-1" } }),
+      "utf8",
+    );
+    const slotAnon = store.upsertFromGeminiDir(srcNoEmail, { makeActive: true })!;
+    expect(slotAnon.email).toBeNull();
+    writeFileSync(
+      anonHomeToken,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-noemail-2" } }),
+      "utf8",
+    );
+    expect(store.syncActiveToVault(home)).toBe(true);
+    expect(store.find(slotAnon.id)!.fingerprint).toBe(
+      readGeminiDirTokenIdentity(home)!.fingerprint,
+    );
 
     // `activate` back to A must not corrupt B either when `home` still has A's token.
+    store.activate(slotB.id, home);
     writeToken(home, "alpha@gmail.com", "rt-alpha-refreshed-2");
     store.activate(slotA.id, home);
     expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(

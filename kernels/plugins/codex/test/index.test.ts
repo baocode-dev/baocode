@@ -1314,6 +1314,39 @@ while (true) {
     } finally {
       await cfg.close();
     }
+
+    // Required `remote` workspace bridge is preserved under a fallback key with warning.
+    writeFileSync(
+      join(codexHome, "config.toml"),
+      ["[mcp_servers.remote]", 'command = "uvx"', 'args = ["my-remote"]'].join("\n"),
+    );
+    const logs: Array<{ level: string; msg: string }> = [];
+    const remoteCfg = prepareCodexMcpConfig(
+      {
+        instanceId: "inst-codex-remote-collision",
+        host: makeHost({
+          env: { ...process.env, CODEX_HOME: codexHome },
+          log(level, msg) {
+            logs.push({ level, msg });
+          },
+        }),
+        sdkServers: [],
+        mcpServers: [
+          { name: "remote", type: "http", url: "http://127.0.0.1:45620/mcp/tok/remote" },
+        ],
+      },
+      { codexHome },
+    );
+    try {
+      expect(remoteCfg.serverKeys.get("remote")).toBe("remote_baocode");
+      expect(remoteCfg.args.some((a) => a.startsWith("mcp_servers.remote="))).toBe(false);
+      const arg = remoteCfg.args.find((a) => a.startsWith("mcp_servers.remote_baocode="));
+      expect(arg).toBeDefined();
+      expect(arg).toContain("tool_timeout_sec = 660");
+      expect(logs.some((l) => l.level === "warn" && l.msg.includes("remote_baocode"))).toBe(true);
+    } finally {
+      await remoteCfg.close();
+    }
   });
 
   test("falls back silently when older Codex CLI rejects default_tools_approval_mode on startup and granular approvalPolicy on RPC", async () => {

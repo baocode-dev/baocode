@@ -1127,6 +1127,10 @@ export class AgyAccountStore {
     const emailMismatch =
       (activeEmail !== null && homeEmail !== null && activeEmail !== homeEmail) ||
       (activeEmail === null && otherOwnerByEmail !== undefined);
+    const emailMissingMismatch =
+      activeEmail !== null &&
+      homeEmail === null &&
+      identity.fingerprint !== active.fingerprint;
     const otherOwnerByFingerprint =
       !emailMismatch &&
       !homeEmail &&
@@ -1136,7 +1140,7 @@ export class AgyAccountStore {
           )
         : undefined;
 
-    if (emailMismatch || otherOwnerByFingerprint) {
+    if (emailMismatch || emailMissingMismatch || otherOwnerByFingerprint) {
       const owner = otherOwnerByEmail ?? otherOwnerByFingerprint;
       if (owner) {
         const ownerGemini = this.slotGeminiDir(owner.id);
@@ -1150,6 +1154,14 @@ export class AgyAccountStore {
           owner.updatedAt = this.nowFn().getTime();
           this.persist();
         }
+      }
+      // Restore the active slot's credentials into `homeDir` so the stale
+      // foreign token does not linger for subsequent calls.
+      const activeGemini = this.slotGeminiDir(active.id);
+      if (hasGeminiDirTokens(activeGemini)) {
+        copyTokensBetweenDirs(activeGemini, homeDir, {
+          isWindows: this.isWindows,
+        });
       }
       return false;
     }

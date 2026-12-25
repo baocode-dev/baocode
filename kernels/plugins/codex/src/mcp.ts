@@ -487,18 +487,31 @@ export function prepareCodexMcpConfig(
         ? resolveEffectiveCodexHome(ctx.host)
         : undefined);
     const existing = readExistingCodexMcpServers(codexHome, ctx.host?.log);
+    const usedKeys = new Set<string>([...existing.keys, ...serverKeys.values()]);
     const servers = existing.keys.size
       ? resolved.servers.filter((server) => {
           const key = serverKeys.get(server.name) ?? sanitizeCodexKeyBase(server.name);
-          if (existing.keys.has(key)) {
-            serverKeys.delete(server.name);
+          if (!existing.keys.has(key)) return true;
+          if (server.name === "remote") {
+            let fallback = `${key}_baocode`;
+            let suffix = 2;
+            while (usedKeys.has(fallback)) {
+              fallback = `${key}_baocode_${suffix++}`;
+            }
+            usedKeys.add(fallback);
+            serverKeys.set(server.name, fallback);
             ctx.host?.log?.(
-              "debug",
-              `Skipping MCP server "${server.name}" (key "${key}"): already configured in ${existing.configPath}`,
+              "warn",
+              `MCP server "${server.name}" collides with ${existing.configPath}; keeping BaoCode workspace bridge under key "${fallback}"`,
             );
-            return false;
+            return true;
           }
-          return true;
+          serverKeys.delete(server.name);
+          ctx.host?.log?.(
+            "debug",
+            `Skipping MCP server "${server.name}" (key "${key}"): already configured in ${existing.configPath}`,
+          );
+          return false;
         })
       : resolved.servers;
 

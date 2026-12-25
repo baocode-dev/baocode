@@ -1066,6 +1066,51 @@ with zipfile.ZipFile(${JSON.stringify(zipPath)}, "w") as zf:
     }
     expect(existsSync(path.join(managed.binDir, "1.1.0"))).toBe(false);
     expect(existsSync(path.join(managed.binDir, "1.2.0"))).toBe(true);
+
+    // Upgrading while a warmed spare runs on v1.2.0 waits for the spare to exit and prunes v1.2.0.
+    const v120Runnable = managed.executableOf("1.2.0");
+    writeFileSync(
+      v120Runnable,
+      '#!/bin/sh\nread _l1\nprintf \'{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\\n\'\nread _l2\nprintf \'{"jsonrpc":"2.0","id":2,"result":{"sessions":[]}}\\n\'\nexec sleep 30\n',
+    );
+    chmodSync(v120Runnable, 0o755);
+    const v130Bytes = Buffer.from("#!/bin/sh\nexit 0\n");
+    const v130Hash = sha512(v130Bytes);
+    const release130 = new AgyRelease({
+      feed: "https://feed.test/manifests",
+      downloadsPrefix: "https://dl.test/",
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith(".json")) {
+          return new Response(
+            JSON.stringify({
+              version: "1.3.0",
+              url: "https://dl.test/antigravity-1.3.0",
+              sha512: v130Hash,
+            }),
+          );
+        }
+        return new Response(v130Bytes, {
+          headers: { "content-length": String(v130Bytes.byteLength) },
+        });
+      },
+    });
+    const rtSpare = new AgyRuntimeManager(host.ctx, {
+      root,
+      release: release130,
+      autoWarm: false,
+      forceFileTokenStorage: true,
+      probeCredential: async () => null,
+      readLocalCliCredential: async () => null,
+      environment: () => ({ ...host.ctx.env, BAOCODE_AGY_IGNORE_SYSTEM: "1" }),
+    });
+    await rtSpare.warmAndWait();
+    expect(rtSpare.hasSpare).toBe(true);
+    await rtSpare.install();
+    expect(await managed.version()).toBe("1.3.0");
+    expect(rtSpare.hasSpare).toBe(false);
+    expect(existsSync(path.join(managed.binDir, "1.2.0"))).toBe(false);
+    expect(existsSync(path.join(managed.binDir, "1.3.0"))).toBe(true);
   });
 });
 
