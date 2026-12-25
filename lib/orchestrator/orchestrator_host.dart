@@ -659,11 +659,17 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       _ensureCoordinatorListener(coord);
     }
 
-    _lastWorkerSummaries[memberName] = _sampleWorkerSummary(memberName, thread);
+    final prevSummary = _lastWorkerSummaries[memberName];
+    final nextSummary = _sampleWorkerSummary(memberName, thread);
+    _lastWorkerSummaries[memberName] = nextSummary;
 
     void listener() => _onWorkerSessionChanged(memberName, thread);
     _workerListeners[memberName] = listener;
     session.addListener(listener);
+
+    if (!identical(prevThread, thread) || prevSummary != nextSummary) {
+      _runtime?.notifyLiveChanged(structural: true);
+    }
   }
 
   /// Returns the live [AgentThread] currently backing [memberName], if open.

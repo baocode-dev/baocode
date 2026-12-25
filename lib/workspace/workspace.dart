@@ -333,9 +333,11 @@ class AgentThread {
     return ThreadStatus.idle;
   }
 
-  /// A subagent or a command still running in the background, the turn
-  /// that started it over or not.
-  bool get runsInBackground => _session?.tasks?.isNotEmpty ?? false;
+  /// A subagent, a command, or an orchestrator worker still running in the
+  /// background, the turn that started it over or not.
+  bool get runsInBackground =>
+      (_session?.tasks?.isNotEmpty ?? false) ||
+      (_session?.hasRunningOrchestratorMembers ?? false);
 
   /// [status] as the lists show it: running too while something it started
   /// runs on in the background. What tells the user a turn ended (a

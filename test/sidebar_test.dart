@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -12,6 +14,7 @@ import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -22,6 +25,8 @@ import 'package:baocode/ide/ide_list.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
 import 'package:baocode/main.dart';
+import 'package:baocode/orchestrator/orchestrator_host.dart';
+import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/search/search_palette.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/sidebar/sidebar.dart';
@@ -4026,4 +4031,201 @@ void main() {
       expect(painterFor('Second child')?.line, SidebarAsideLine.last);
     },
   );
+
+  testWidgets(
+    'sidebar shows running spinner throughout orchestrator mode while '
+    'coordinator or any worker runs',
+    (tester) async {
+      final previousHostBuilder = OrchestratorRuntime.defaultHostBuilder;
+      addTearDown(() {
+        OrchestratorRuntime.defaultHostBuilder = previousHostBuilder;
+      });
+
+      final workspace = await pumpApp(tester);
+      late WorkspaceOrchestratorHost orchHost;
+      OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) {
+        orchHost = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: sessionId,
+          cwd: cwd,
+          stallDelay: const Duration(seconds: 60),
+          liveThrottleDuration: Duration.zero,
+        );
+        return orchHost;
+      };
+
+      final coord = workspace.selected;
+      final coordRow = find.ancestor(
+        of: inSidebar(find.text(coord.title)),
+        matching: find.byType(IdeListRow),
+      );
+      Finder coordLoader() =>
+          find.descendant(of: coordRow, matching: find.byType(PixelLoader));
+
+      // Entering orchestrator mode before any turn/worker runs stays idle.
+      coord.session.enterOrchestratorMode();
+      await tester.pump();
+      expect(coord.session.isOrchestratorMode, isTrue);
+      expect(coord.runsInBackground, isFalse);
+      expect(coord.shownStatus, ThreadStatus.idle);
+      expect(coordLoader(), findsNothing);
+
+      // Coordinator streaming shows the sidebar spinner.
+      coord.session.send(const ComposerMessage(text: '并行处理两个子任务'));
+      await tester.pump();
+      expect(coord.status, ThreadStatus.running);
+      expect(coord.shownStatus, ThreadStatus.running);
+      expect(coordLoader(), findsOneWidget);
+
+      // Stopping coordinator before spawning workers returns the row to idle.
+      coord.session.stop();
+      for (var i = 0; i < 20 && coord.session.isStreaming; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump();
+      expect(coord.session.isStreaming, isFalse);
+      expect(coord.status, isNot(ThreadStatus.running));
+      expect(coord.runsInBackground, isFalse);
+      expect(coord.shownStatus, ThreadStatus.idle);
+      expect(coordLoader(), findsNothing);
+
+      // Spawn a hidden worker with a distinct session id and start its turn
+      // while coordinator is idle (mirroring coordinator finishing its turn
+      // and waiting for board wake).
+      final workerKernel = _OrchSidebarWorkerKernel('orch-worker-sidebar-1');
+      final workerDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt,
+        description: '',
+        create: (_) => workerKernel,
+      );
+      final worker = workspace.startAgent(
+        coord.project,
+        kernel: workerDesc,
+        hideFromSidebar: true,
+        parentSessionId: coord.id,
+      );
+      final workerSessionId =
+          worker.session.sessionId ?? 'orch-worker-sidebar-1';
+      await coord.session.orchestrator.recordSpawn(
+        name: 'worker-1',
+        sessionId: workerSessionId,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Implement fix',
+      );
+      orchHost.attachWorkerThread('worker-1', worker);
+      worker.session.send(const ComposerMessage(text: '开始执行子任务'));
+      await tester.pump();
+      expect(workspace.listsInSidebar(worker), isFalse);
+      expect(workspace.listsInSidebar(coord), isTrue);
+      expect(coord.session.isStreaming, isFalse);
+      expect(coord.status, isNot(ThreadStatus.running));
+      expect(coord.session.hasRunningOrchestratorMembers, isTrue);
+      expect(coord.runsInBackground, isTrue);
+      expect(coord.shownStatus, ThreadStatus.running);
+      expect(coordLoader(), findsOneWidget);
+
+      // Stopping all workers clears the sidebar spinner once worker stops.
+      coord.session.stopOrchestratorMembers();
+      await tester.pump();
+      expect(coord.session.hasRunningOrchestratorMembers, isFalse);
+      expect(coord.runsInBackground, isFalse);
+      expect(coord.shownStatus, ThreadStatus.idle);
+      expect(coordLoader(), findsNothing);
+
+      // Waking the worker while coordinator is idle brings the spinner back.
+      worker.session.send(const ComposerMessage(text: '继续第二阶段'));
+      await tester.pump();
+      expect(coord.session.isStreaming, isFalse);
+      expect(coord.runsInBackground, isTrue);
+      expect(coord.shownStatus, ThreadStatus.running);
+      expect(coordLoader(), findsOneWidget);
+
+      // Exiting orchestrator mode while a worker is still live keeps showing
+      // running until that worker actually stops.
+      coord.session.exitOrchestratorMode();
+      await tester.pump();
+      expect(coord.session.isOrchestratorMode, isFalse);
+      expect(coord.shownStatus, ThreadStatus.running);
+      expect(coordLoader(), findsOneWidget);
+
+      workerKernel.finishLastTurn();
+      await tester.pump();
+      expect(coord.runsInBackground, isFalse);
+      expect(coord.shownStatus, ThreadStatus.idle);
+      expect(coordLoader(), findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+}
+
+class _OrchSidebarWorkerKernel implements AgentKernel {
+  _OrchSidebarWorkerKernel(this.sessionId);
+
+  @override
+  final String sessionId;
+
+  @override
+  late final KernelDescriptor descriptor = KernelDescriptor(
+    id: 'claude-code',
+    label: 'Claude Code',
+    icon: Icons.bolt,
+    description: '',
+    create: (_) => this,
+  );
+
+  final _events = StreamController<KernelEvent>.broadcast();
+  final _stopped = Completer<void>();
+  int _seq = 0;
+  String? _activeTurnId;
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {
+    _activeTurnId = turn.id;
+    _events.add(TurnStarted(++_seq, turn.id));
+  }
+
+  void finishLastTurn() {
+    final turnId = _activeTurnId;
+    if (turnId == null || _events.isClosed) return;
+    _activeTurnId = null;
+    _events.add(TurnEnded(++_seq, turnId));
+  }
+
+  @override
+  void cancel() {
+    final turnId = _activeTurnId;
+    if (turnId == null || _events.isClosed) return;
+    _activeTurnId = null;
+    _events.add(TurnEnded(++_seq, turnId, interrupted: true));
+  }
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release() {}
+
+  @override
+  void restart() {}
+
+  @override
+  Future<void> get stopped => _stopped.future;
+
+  @override
+  void dispose() {
+    if (!_stopped.isCompleted) _stopped.complete();
+    unawaited(_events.close());
+  }
 }
