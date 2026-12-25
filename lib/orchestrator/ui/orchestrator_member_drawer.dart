@@ -7,6 +7,7 @@ import '../../chat/widgets/hover_builder.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../orchestrator_events.dart';
+import '../orchestrator_runtime.dart' show OrchestratorRuntime;
 import 'orchestrator_card_primitives.dart';
 import 'peer_message_card.dart';
 
@@ -23,6 +24,8 @@ class OrchestratorMemberStreamView extends StatelessWidget {
     required this.member,
     required this.boardPosts,
     this.workerSession,
+    this.orchestratorRuntime,
+    this.orchestratorLive = false,
     required this.maxContentWidth,
     this.minimap = false,
     this.onOpenFileDiff,
@@ -31,6 +34,8 @@ class OrchestratorMemberStreamView extends StatelessWidget {
   final OrchestratorMemberState member;
   final List<OrchestratorBoardPost> boardPosts;
   final ChatSession? workerSession;
+  final OrchestratorRuntime? orchestratorRuntime;
+  final bool orchestratorLive;
   final double maxContentWidth;
   final bool minimap;
   final ValueChanged<String>? onOpenFileDiff;
@@ -39,12 +44,16 @@ class OrchestratorMemberStreamView extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = OrchestratorPalette.of(context);
     if (workerSession case final session?) {
+      final live =
+          orchestratorLive && member.status != OrchestratorMemberStatus.killed;
       return ChatHistoryView(
         key: ValueKey(('orch-member-history', member.id)),
         feed: session,
         underTitle: true,
         maxContentWidth: maxContentWidth,
         minimap: minimap,
+        orchestratorRuntime: orchestratorRuntime,
+        orchestratorLive: live,
       );
     }
 
@@ -152,9 +161,8 @@ class OrchestratorMemberStreamView extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(vertical: 2),
                         child: Text(
                           '[${trace.kind}] ${trace.detail}',
-                          style: AppFonts.uiCodeStyle(
-                            11,
-                          ).copyWith(color: p.textMuted),
+                          style: AppFonts.uiCodeStyle(11)
+                              .copyWith(color: p.textMuted),
                         ),
                       ),
                   ],
@@ -189,6 +197,8 @@ class OrchestratorMemberDrawer extends StatefulWidget {
     required this.member,
     required this.boardPosts,
     this.workerSession,
+    this.orchestratorRuntime,
+    this.orchestratorLive = false,
     required this.maxContentWidth,
     this.minimap = false,
     required this.onBack,
@@ -202,6 +212,8 @@ class OrchestratorMemberDrawer extends StatefulWidget {
   final OrchestratorMemberState member;
   final List<OrchestratorBoardPost> boardPosts;
   final ChatSession? workerSession;
+  final OrchestratorRuntime? orchestratorRuntime;
+  final bool orchestratorLive;
   final double maxContentWidth;
   final bool minimap;
   final VoidCallback onBack;
@@ -253,6 +265,8 @@ class _OrchestratorMemberDrawerState extends State<OrchestratorMemberDrawer> {
               member: member,
               boardPosts: widget.boardPosts,
               workerSession: workerSession,
+              orchestratorRuntime: widget.orchestratorRuntime,
+              orchestratorLive: widget.orchestratorLive,
               maxContentWidth: widget.maxContentWidth,
               minimap: widget.minimap,
               onOpenFileDiff: widget.onOpenFileDiff,

@@ -611,4 +611,53 @@ void main() {
     expect(const TurnUsage(outputTokens: 300).totalTokens, 300);
     expect(const TurnUsage(costUsd: 0.1).totalTokens, isNull);
   });
+
+  group('orchestrated turns', () {
+    test('merges peer agent messages into one turn and suppresses folds while orchestrationLive', () {
+      const peer = UserMessageItem(
+        fromAgent: '右搏·拆招',
+        text: '#1 [align] sync',
+        worked: Duration(seconds: 66),
+      );
+      const reply = AssistantTextItem('Final verdict.', finalReply: true);
+      final items = <ChatItem>[
+        _prompt(const Duration(seconds: 127)),
+        _read,
+        _thought,
+        peer,
+        _read,
+        _grep,
+        reply,
+      ];
+
+      // While orchestration has not stopped: no work fold and no turn end.
+      final liveFolds = StepFolds.of(
+        items.length,
+        (i) => items[i],
+        live: true,
+        mergeAgentMessages: true,
+        orchestrationLive: true,
+      );
+      expect(liveFolds.turnEndingAt(2), isNull);
+      expect(liveFolds.turnEndingAt(6), isNull);
+      expect(liveFolds.workAt(1), isNull);
+      expect(liveFolds.workAt(4), isNull);
+
+      // Once stopped: only one turn end at the final reply, and peer message
+      // stays visible outside the post-peer work fold.
+      final doneFolds = StepFolds.of(
+        items.length,
+        (i) => items[i],
+        live: false,
+        mergeAgentMessages: true,
+        orchestrationLive: false,
+      );
+      expect(doneFolds.turnEndingAt(2), isNull);
+      expect(doneFolds.turnEndingAt(6), 0);
+      expect(doneFolds.workAt(3), isNull);
+      expect(doneFolds.workAt(4)?.start, 4);
+      expect(doneFolds.workAt(4)?.end, 6);
+      expect(doneFolds.workAt(4)?.worked, const Duration(seconds: 66));
+    });
+  });
 }

@@ -75,10 +75,19 @@ class StepFolds {
 
   /// Folds the [count] items given by [itemAt]. While [live], the last turn
   /// is under way: it does not fold yet.
+  ///
+  /// When [mergeAgentMessages] is true (a conversation participating in an
+  /// active/archived orchestration), peer `UserMessageItem(fromAgent: ...)`
+  /// handoffs stay inside the surrounding turn instead of splitting it into
+  /// separate finished turns with intermediate [TurnFooter]s. When
+  /// [orchestrationLive] is true, the trailing orchestration turn stays
+  /// unfolded even if an intermediate reply already carries `finalReply`.
   factory StepFolds.of(
     int count,
     ChatItem Function(int index) itemAt, {
     required bool live,
+    bool mergeAgentMessages = false,
+    bool orchestrationLive = false,
   }) {
     final items = [for (var i = 0; i < count; i++) itemAt(i)];
     final steps = List<StepFold?>.filled(count, null);
@@ -88,10 +97,20 @@ class StepFolds {
     final thoughtOf = List<int?>.filled(count, null);
     final supersededTodos = <int>{};
 
-    final prompts = [
+    var prompts = [
       for (var i = 0; i < count; i++)
-        if (items[i] case UserMessageItem(queued: false)) i,
+        if (items[i] case UserMessageItem(queued: false, :final fromAgent)
+            when !mergeAgentMessages || fromAgent == null)
+          i,
     ];
+    if (prompts.isEmpty && mergeAgentMessages) {
+      for (var i = 0; i < count; i++) {
+        if (items[i] case UserMessageItem(queued: false)) {
+          prompts = [i];
+          break;
+        }
+      }
+    }
 
     // Within each turn (and before the first prompt, if any), the todo-list
     // calls but the latest are superseded: shown as a light milestone, so
@@ -158,7 +177,6 @@ class StepFolds {
     for (var t = 0; t < prompts.length; t++) {
       final prompt = prompts[t];
       final message = items[prompt] as UserMessageItem;
-      final worked = message.worked;
       var last = t + 1 < prompts.length ? prompts[t + 1] - 1 : count - 1;
       while (last > prompt &&
           (items[last] is UserMessageItem ||
@@ -170,11 +188,31 @@ class StepFolds {
       // unprompted work (e.g. a queued teammate message or background task
       // notification), end this turn at that reply so later work never folds
       // the completed summary back into the turn's work.
-      final replyEnd = _firstFinalReplyEnd(items, prompt, last);
+      final replyEnd = _firstFinalReplyEnd(
+        items,
+        prompt,
+        last,
+        mergeAgentMessages: mergeAgentMessages,
+      );
+      // While the orchestration itself has not stopped, keep its trailing
+      // turn completely open — no work summary fold and no turn footer.
+      if (orchestrationLive && t == prompts.length - 1) break;
       // The turn under way, and any queued after it, are not done — unless
       // its own finished reply already landed and later unprompted work is
       // what is currently live.
       if (live && t == prompts.length - 1 && replyEnd == null) break;
+      Duration? worked = message.worked;
+      if (mergeAgentMessages) {
+        for (var i = prompt + 1; i <= last; i++) {
+          if (items[i] case UserMessageItem(
+            queued: false,
+            fromAgent: != null,
+            worked: final extra?,
+          )) {
+            worked = (worked ?? Duration.zero) + extra;
+          }
+        }
+      }
       if (worked == null) continue;
       if (replyEnd != null) last = replyEnd;
       // Ending in thoughts, it ends at the row they show in.
@@ -204,11 +242,21 @@ class StepFolds {
       }
       // A plan's card stands out of it: the work folded is what came
       // after the last (carrying it out, once approved); the planning
-      // before stays as it is.
+      // before stays as it is. In orchestrated conversations, keep peer
+      // messages visible outside the fold as well.
       var start = prompt + 1;
+      Duration foldWorked = worked;
       for (var i = answer - 1; i > prompt; i--) {
-        if (items[i] is PlanItem) {
+        final current = items[i];
+        if (current is PlanItem) {
           start = i + 1;
+          break;
+        }
+        if (mergeAgentMessages &&
+            current is UserMessageItem &&
+            current.fromAgent != null) {
+          start = i + 1;
+          foldWorked = current.worked ?? worked;
           break;
         }
       }
@@ -221,7 +269,7 @@ class StepFolds {
         StepFoldKind.work,
         start,
         answer,
-        worked: worked,
+        worked: foldWorked,
         stopped: message.stopped,
       );
       work.fillRange(start, answer, fold);
@@ -380,7 +428,12 @@ bool isQuickStep(ChatItem item) => switch (item) {
 /// Consecutive assistant text items (with only thoughts between them) remain
 /// part of that reply; any intervening step (tool call, subagent, edit, etc.)
 /// ends it so later unprompted work does not fold the finished reply.
-int? _firstFinalReplyEnd(List<ChatItem> items, int prompt, int last) {
+int? _firstFinalReplyEnd(
+  List<ChatItem> items,
+  int prompt,
+  int last, {
+  bool mergeAgentMessages = false,
+}) {
   var cursor = prompt + 1;
   while (cursor <= last) {
     int? first;
@@ -399,12 +452,17 @@ int? _firstFinalReplyEnd(List<ChatItem> items, int prompt, int last) {
         break;
       }
     }
-    // An intermediate coordinator status message ("左搏已出动...") followed by
-    // further orchestrator steps belongs to the same ongoing user turn — do
-    // not terminate the turn early or render a duplicate TurnFooter there.
+    // An intermediate coordinator status message ("左搏已出动...") or worker
+    // round followed by further orchestrator steps or peer messages belongs
+    // to the same ongoing turn — do not terminate the turn early or render a
+    // duplicate TurnFooter there.
     var continuesOrchestration = false;
     for (var i = end + 1; i <= last; i++) {
-      if (items[i] is OrchestratorChatItem) {
+      final after = items[i];
+      if (after is OrchestratorChatItem ||
+          (mergeAgentMessages &&
+              after is UserMessageItem &&
+              after.fromAgent != null)) {
         continuesOrchestration = true;
         break;
       }

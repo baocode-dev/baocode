@@ -994,9 +994,9 @@ class _ChatScreenState extends State<ChatScreen>
       _session.pendingInteraction is ApprovalRequest,
     ChatContextKeys.subagentVisible =>
       _session.isDesigningOrchestrator ||
-      _agentShown != null ||
-      _focusedOrchestratorMemberId != null ||
-      _inspectingOrchestratorArchiveId != null,
+          _agentShown != null ||
+          _focusedOrchestratorMemberId != null ||
+          _inspectingOrchestratorArchiveId != null,
     ChatContextKeys.asideVisible => widget.back != null && _agentShown == null,
     _ => null,
   };
@@ -1830,7 +1830,9 @@ class _ChatScreenState extends State<ChatScreen>
           if (m.role != SwarmMemberRole.coordinator && !m.isKilled)
             Suggestion.member(
               name: m.name,
-              detail: m.model == null ? '' : AgentStep.modelName(m.model!).label,
+              detail: m.model == null
+                  ? ''
+                  : AgentStep.modelName(m.model!).label,
               group: group,
             ),
         Suggestion.member(name: 'all', group: group),
@@ -1854,10 +1856,9 @@ class _ChatScreenState extends State<ChatScreen>
     final paths = widget.fileLinks?.paths ?? _session.paths;
     final normalized = nativePath(trimmed, paths);
     final root = _session.root;
-    final resolved =
-        root != null && !paths.isAbsolute(normalized)
-            ? paths.normalize(paths.join(root, normalized))
-            : paths.normalize(normalized);
+    final resolved = root != null && !paths.isAbsolute(normalized)
+        ? paths.normalize(paths.join(root, normalized))
+        : paths.normalize(normalized);
     if (widget.fileLinks != null) {
       _openFile(FileOpenRequest(resolved, diff: true));
       return;
@@ -1870,8 +1871,7 @@ class _ChatScreenState extends State<ChatScreen>
           break;
         }
       }
-      final target =
-          match ?? FileChange(path: resolved, added: 0, removed: 0);
+      final target = match ?? FileChange(path: resolved, added: 0, removed: 0);
       openChange(target, _session.originalOf(target));
       return;
     }
@@ -1938,15 +1938,10 @@ class _ChatScreenState extends State<ChatScreen>
     final runtime = _session.orchestratorOrNull;
     if (trimmed == '指挥官' || trimmed.toLowerCase() == 'coordinator') {
       final leader = runtime?.activeMode?.leader;
-      final modelId =
-          _session.models?.selected.id ?? leader?.model ?? '';
+      final modelId = _session.models?.selected.id ?? leader?.model ?? '';
       final effortId =
           _session.selected(KernelChoiceKind.effort) ?? leader?.effort ?? '';
-      return (
-        agentId: _session.kernel.id,
-        model: modelId,
-        effort: effortId,
-      );
+      return (agentId: _session.kernel.id, model: modelId, effort: effortId);
     }
     if (runtime?.memberByIdOrName(trimmed) case final member?) {
       return (
@@ -2525,6 +2520,13 @@ class _ChatScreenState extends State<ChatScreen>
                       workerSession: focusedWorkerSession is ChatSession
                           ? focusedWorkerSession
                           : null,
+                      orchestratorRuntime: replay == null ? runtime : null,
+                      orchestratorLive:
+                          replay == null &&
+                          runtime.phase != OrchestratorPhase.completed &&
+                          focusedMember.status !=
+                              OrchestratorMemberStatus.killed &&
+                          (_session.isStreaming || runtime.hasRunningMembers),
                       boardPosts: focusedBoardPosts,
                       maxContentWidth: _maxContentWidth,
                       minimap: false,
@@ -2908,13 +2910,10 @@ class _ChatScreenState extends State<ChatScreen>
           contextPanelOpen: _contextPanelOpen,
           onToggleContextPanel: _meterInFoot ? null : _toggleContextPanel,
           onIntercept: _intercept,
-          placeholderOverride: switch (
-            _inspectingOrchestratorArchive == null
-                ? _focusedOrchestratorMember
-                : null
-          ) {
-            final member? =>
-              '直接对「${member.name}」发消息（变更将客观同步给团队）…',
+          placeholderOverride: switch (_inspectingOrchestratorArchive == null
+              ? _focusedOrchestratorMember
+              : null) {
+            final member? => '直接对「${member.name}」发消息（变更将客观同步给团队）…',
             null => null,
           },
           bypassCoordinatorStreaming:

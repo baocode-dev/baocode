@@ -20,6 +20,9 @@ import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
 import '../ide/selection_bubble.dart';
 import '../l10n/l10n.dart';
+import '../orchestrator/orchestrator_events.dart' show OrchestratorMemberStatus;
+import '../orchestrator/orchestrator_runtime.dart'
+    show OrchestratorPhase, OrchestratorRuntime, OrchestratorRuntimeRegistry;
 import '../orchestrator/ui/orchestrator_chat_actions.dart';
 import '../theme/app_theme.dart';
 import '../theme/pixel_snapped_text_scaler.dart';
@@ -77,6 +80,8 @@ class ChatHistoryView extends StatefulWidget {
     this.onOpenAgent,
     this.onSetGoal,
     this.orchestratorActions,
+    this.orchestratorRuntime,
+    this.orchestratorLive = false,
     this.onFindClosed,
     this.after,
     this.forkAfter,
@@ -107,6 +112,16 @@ class ChatHistoryView extends StatefulWidget {
 
   /// Interactive callbacks for in-chat Orchestrator Mode cards.
   final OrchestratorChatActions? orchestratorActions;
+
+  /// The [OrchestratorRuntime] this conversation participates in (for member
+  /// worker sessions rendered outside the coordinator session). When null,
+  /// falls back to the feed's own coordinator runtime or registry binding.
+  final OrchestratorRuntime? orchestratorRuntime;
+
+  /// True while the owning orchestration has not stopped (e.g. coordinator or
+  /// teammates are still active), suppressing completion summary footers and
+  /// premature work folds on the trailing turn.
+  final bool orchestratorLive;
 
   /// Where the focus goes once its find bar closes (see [find]).
   final VoidCallback? onFindClosed;
@@ -212,15 +227,22 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether a turn was under way, as last seen: to tell when it ends.
   bool _wasLive = false;
 
+  /// External [OrchestratorRuntime] listened to when viewing a member worker
+  /// session (coordinator sessions already forward their own runtime changes).
+  OrchestratorRuntime? _boundOrchestrator;
+
   /// Date dividers keyed by the item index above which each appears, populated
   /// when a conversation spans at least two local calendar days.
   Map<int, DateTime> _dateDividers = const {};
 
   void _refold() {
+    final orchLive = _isOrchestrationActive;
     _folds = StepFolds.of(
       _feed.itemCount,
       _feed.itemAt,
-      live: _feed.isStreaming,
+      live: _feed.isStreaming || orchLive,
+      mergeAgentMessages: _isOrchestratorConversation,
+      orchestrationLive: orchLive,
     );
     _computeDateDividers();
     _liveFoldSummaries.clear();
@@ -472,21 +494,83 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     return false;
   }
 
-  bool get _hasLiveOrchestratorMembers {
-    final feed = _feed;
-    if (feed is! ChatSession) return false;
-    final runtime = feed.orchestratorOrNull;
-    if (runtime == null || !feed.isOrchestratorSwarmActive) return false;
-    return runtime.members.any(
-      (m) => m.status.id == 'working',
-    );
+  OrchestratorRuntime? _resolveOrchestratorRuntime() {
+    if (widget.orchestratorRuntime case final explicit?) return explicit;
+    final session = _session;
+    if (session == null) return null;
+    return session.orchestratorOrNull ??
+        OrchestratorRuntimeRegistry.resolveBySession(session.sessionId);
   }
 
-  /// Whether [index] is part of the trailing (most recent) user turn in the
-  /// conversation.
+  void _syncOrchestratorBinding() {
+    final runtime = _resolveOrchestratorRuntime();
+    // Coordinator sessions already forward their own orchestrator updates via
+    // ChatSession.notifyListeners(); only listen directly for worker sessions.
+    final external =
+        runtime != null && !identical(runtime, _session?.orchestratorOrNull)
+        ? runtime
+        : null;
+    if (identical(external, _boundOrchestrator)) return;
+    _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
+    _boundOrchestrator = external;
+    _boundOrchestrator?.addListener(_handleOrchestratorChanged);
+  }
+
+  void _handleOrchestratorChanged() {
+    if (!mounted) return;
+    setState(_refold);
+  }
+
+  /// Whether this history belongs to an orchestrated run (either the active
+  /// coordinator conversation or an orchestrated member worker session).
+  bool get _isOrchestratorConversation {
+    if (widget.orchestratorRuntime != null || widget.orchestratorLive) {
+      return true;
+    }
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null || runtime.isDesigning) return false;
+    final session = _session;
+    if (session != null && identical(runtime, session.orchestratorOrNull)) {
+      return runtime.activeMode != null || runtime.members.isNotEmpty;
+    }
+    return true;
+  }
+
+  /// Whether the orchestration owning this conversation has not stopped yet
+  /// (either running members, or coordinator/team still live).
+  bool get _isOrchestrationActive {
+    if (widget.orchestratorLive) return true;
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null || runtime.isDesigning) return false;
+    if (runtime.phase == OrchestratorPhase.completed) return false;
+    final session = _session;
+    if (session != null && identical(runtime, session.orchestratorOrNull)) {
+      if (!session.isOrchestratorSwarmActive) return false;
+      return runtime.hasRunningMembers;
+    }
+    // Worker session participating in an orchestration: once this member has
+    // been explicitly killed, treat its own conversation as stopped.
+    final memberId = OrchestratorRuntimeRegistry.resolveWorkerMemberId(
+      session?.sessionId,
+    );
+    if (memberId != null &&
+        runtime.memberByIdOrName(memberId)?.status ==
+            OrchestratorMemberStatus.killed) {
+      return false;
+    }
+    return runtime.hasRunningMembers;
+  }
+
+  /// Whether [index] is part of the trailing (most recent) human turn in the
+  /// conversation. Peer `UserMessageItem(fromAgent: ...)` handoffs stay inside
+  /// the same orchestration turn rather than starting a new human turn.
   bool _isInTrailingTurn(int index) {
+    final mergePeers = _isOrchestratorConversation;
     for (var i = index + 1; i < _feed.itemCount; i++) {
-      if (_feed.itemAt(i) is UserMessageItem) return false;
+      final item = _feed.itemAt(i);
+      if (item is UserMessageItem && (!mergePeers || item.fromAgent == null)) {
+        return false;
+      }
     }
     return true;
   }
@@ -495,7 +579,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// answer to copy, a fork from there, how fast, how long, and what it
   /// cost.
   Widget? _turnFooter(int index) {
-    if (_hasLiveOrchestratorMembers && _isInTrailingTurn(index)) return null;
+    if (_isOrchestrationActive && _isInTrailingTurn(index)) return null;
     final prompt = _folds.turnEndingAt(index);
     if (prompt == null) return null;
     final message = _feed.itemAt(prompt);
@@ -513,6 +597,32 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         break;
       }
     }
+    var worked = message.worked;
+    var usage = message.usage;
+    UsageCost? cost = _turnCosts[prompt];
+    if (_isOrchestratorConversation) {
+      UsageCost? mergedCost;
+      if (cost != null) {
+        mergedCost = UsageCost()..addAll(cost);
+      }
+      for (var i = prompt + 1; i <= index; i++) {
+        if (_feed.itemAt(i) case UserMessageItem(
+          queued: false,
+          fromAgent: != null,
+          worked: final extraWorked,
+          usage: final extraUsage,
+        )) {
+          if (extraWorked != null) {
+            worked = (worked ?? Duration.zero) + extraWorked;
+          }
+          usage = TurnUsage.merge(usage, extraUsage);
+          if (_turnCosts[i] case final extraCost?) {
+            (mergedCost ??= UsageCost()).addAll(extraCost);
+          }
+        }
+      }
+      cost = mergedCost;
+    }
     return TurnFooter(
       answer: words.isEmpty ? null : words.join('\n\n'),
       onRetry: _canRetry(prompt, index)
@@ -520,9 +630,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           : null,
       onFork: widget.forkAfter?.call(index),
       at: _turnFinishedAt(prompt, index, message),
-      worked: message.worked,
-      usage: message.usage,
-      cost: _turnCosts[prompt],
+      worked: worked,
+      usage: usage,
+      cost: cost,
     );
   }
 
@@ -531,6 +641,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     for (var i = end; i > prompt; i--) {
       if (_feed.itemAt(i) case AssistantTextItem(at: final at?)) {
         return at;
+      }
+    }
+    if (_isOrchestratorConversation) {
+      for (var i = end; i > prompt; i--) {
+        if (_feed.itemAt(i) case UserMessageItem(
+          queued: false,
+          fromAgent: != null,
+          finishedAt: final finished?,
+        )) {
+          return finished;
+        }
       }
     }
     if (message.finishedAt case final finished?) return finished;
@@ -545,17 +666,20 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// older reply whose prompt has no recorded duration): copy, fork, timestamp,
   /// and any duration, usage, or cost recorded on the reply itself.
   Widget? _standaloneFooter(int index) {
-    if (_hasLiveOrchestratorMembers && _isInTrailingTurn(index)) return null;
+    if (_isOrchestrationActive && _isInTrailingTurn(index)) return null;
     final item = _feed.itemAt(index);
     if (item is! AssistantTextItem) return null;
     final finalized = item.finalReply || item.worked != null;
+    final mergePeers = _isOrchestratorConversation;
     var hasFollowUp = false;
     for (var i = index + 1; i < _feed.itemCount; i++) {
       final next = _feed.itemAt(i);
       if (next is ThinkingItem || next is LiveStatusItem) continue;
-      if (next is OrchestratorChatItem) {
-        // Intermediate coordinator commentary before another orchestrator step
-        // is part of the same ongoing team turn — suppress duplicate footers.
+      if (next is OrchestratorChatItem ||
+          (mergePeers && next is UserMessageItem && next.fromAgent != null)) {
+        // Intermediate commentary before another orchestrator step or peer
+        // message is part of the same ongoing team turn — suppress duplicate
+        // footers.
         return null;
       }
       if (next is AssistantTextItem) {
@@ -1194,6 +1318,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _wasLive = _feed.isStreaming;
     _prependedSeen = _session?.prependedCount ?? 0;
     _long = _longFeeds[_feed] ?? false;
+    _syncOrchestratorBinding();
     _refold();
     _syncUsageSession();
     _seeItems();
@@ -1319,11 +1444,16 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _usageSessionVersion = -1;
       _usageCalls = const [];
       _turnCosts = const {};
+      _syncOrchestratorBinding();
       _refold();
       _syncUsageSession();
       _seeItems();
       _resumeEditing();
       _goBack();
+    } else if (oldWidget.orchestratorRuntime != widget.orchestratorRuntime ||
+        oldWidget.orchestratorLive != widget.orchestratorLive) {
+      _syncOrchestratorBinding();
+      _refold();
     }
   }
 
@@ -1390,6 +1520,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _steady.dispose();
     _wordsCooldown?.cancel();
     _feed.removeListener(_handleSessionChanged);
+    _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
+    _boundOrchestrator = null;
     _find
       ..removeListener(_findChanged)
       ..dispose();
@@ -3187,6 +3319,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // A turn the agent took up on its own (a background task's report)
     // leaves the user reading where they are, the turns they read open.
     final sent = _feed.isStreaming && !_feed.isUnprompted;
+    _syncOrchestratorBinding();
     _refold();
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
