@@ -20,7 +20,7 @@ mod frame;
 mod log;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     panic::AssertUnwindSafe,
     sync::{
@@ -35,8 +35,8 @@ use iroh::{
     Endpoint, EndpointAddr, PublicKey, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
     TransportAddr, Watcher,
     endpoint::{
-        BindOpts, Connection, IdleTimeout, NetReportConfig, PortmapperConfig, QuicTransportConfig,
-        ReadExactError, RecvStream, SendStream, VarInt, presets,
+        BindOpts, Connection, ConnectionError, IdleTimeout, NetReportConfig, PortmapperConfig,
+        QuicTransportConfig, ReadExactError, RecvStream, SendStream, VarInt, presets,
     },
 };
 use serde::Deserialize;
@@ -360,7 +360,7 @@ pub unsafe extern "C" fn bi_endpoint_bind(
         };
         let (sender, receiver) = mpsc::unbounded_channel();
         if config.accept {
-            runtime().spawn(accept_loop(endpoint.clone(), sender));
+            runtime().spawn(accept_loop(endpoint.clone(), config.alpn.clone(), sender));
         }
         if !config.relays.is_empty() {
             runtime().spawn(relay_watchdog(endpoint.clone()));
@@ -435,17 +435,137 @@ async fn bind(secret: &[u8; 32], config: &BindConfig, port: u16) -> Result<Endpo
     builder.bind().await.map_err(err)
 }
 
-async fn accept_loop(endpoint: Endpoint, sender: mpsc::UnboundedSender<Connection>) {
+async fn accept_loop(endpoint: Endpoint, alpn: String, sender: mpsc::UnboundedSender<Connection>) {
+    let connected = Connected::default();
     while let Some(incoming) = endpoint.accept().await {
         let sender = sender.clone();
+        let (endpoint, alpn, connected) = (endpoint.clone(), alpn.clone(), connected.clone());
         runtime().spawn(async move {
             // One that never finishes its handshake holds up no other.
             if let Ok(Ok(connection)) =
                 tokio::time::timeout(Duration::from_secs(20), incoming).await
             {
+                runtime().spawn(hold_open(endpoint, alpn, connected, &connection));
                 let _ = sender.send(connection);
             }
         });
+    }
+}
+
+/// Who is connected now, and a per-peer generation counter so an older
+/// `hold_open` loop stops as soon as the peer reconnects or closes cleanly.
+#[derive(Default)]
+struct Peers {
+    connected: HashSet<(PublicKey, usize)>,
+    generation: HashMap<PublicKey, u64>,
+}
+
+impl Peers {
+    fn open(&mut self, remote: PublicKey, id: usize) -> u64 {
+        self.connected.insert((remote, id));
+        let peer_generation = self.generation.entry(remote).or_default();
+        *peer_generation = peer_generation.wrapping_add(1);
+        *peer_generation
+    }
+
+    fn close(&mut self, remote: PublicKey, id: usize, peer_generation: u64, timed_out: bool) {
+        self.connected.remove(&(remote, id));
+        if !timed_out
+            && let Some(current) = self.generation.get_mut(&remote)
+            && *current == peer_generation
+        {
+            *current = current.wrapping_add(1);
+        }
+    }
+
+    fn should_hold(&self, remote: PublicKey, peer_generation: u64) -> bool {
+        self.generation.get(&remote).copied() == Some(peer_generation)
+            && !self.connected.iter().any(|(id, _)| *id == remote)
+    }
+}
+
+type Connected = Arc<Mutex<Peers>>;
+
+/// How often a packet goes to one that went quiet: NATs forget a way through
+/// after 30 s without any (measured, 2026-12-24).
+const HOLD_EVERY: Duration = Duration::from_secs(15);
+const HOLD_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// Returns the selected path's remote IP address if a path is selected:
+/// `Some(Some(addr))` for direct, `Some(None)` for relay/non-IP, and `None`
+/// when no path is currently selected.
+fn selected_direct(connection: &Connection) -> Option<Option<SocketAddr>> {
+    let paths = connection.paths();
+    let path = paths.iter().find(|path| path.is_selected())?;
+    Some(match path.remote_addr() {
+        TransportAddr::Ip(addr) => Some(*addr),
+        _ => None,
+    })
+}
+
+/// Once [connection] is lost to silence (the phone's system froze the app),
+/// keeps the NAT on this side open to the address it was last at, so that,
+/// thawed, it gets through at once on the socket it had. The packets are the
+/// first of a dial, from this endpoint's own socket: a frozen phone answers
+/// none, and one that takes no connections neither.
+fn hold_open(
+    endpoint: Endpoint,
+    alpn: String,
+    connected: Connected,
+    connection: &Connection,
+) -> impl Future<Output = ()> + Send + use<> {
+    let remote = connection.remote_id();
+    let id = connection.stable_id();
+    let mut events = connection.path_events();
+    let mut last = selected_direct(connection).flatten();
+    // Weak: let go of by Dart, it closes.
+    let weak = connection.weak_handle();
+    let peer_generation = connected
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .open(remote, id);
+    async move {
+        let closed = weak.closed();
+        tokio::pin!(closed);
+        let closed = loop {
+            tokio::select! {
+                closed = &mut closed => break closed,
+                Some(_) = events.next() => {
+                    if let Some(connection) = weak.upgrade()
+                        && let Some(addr) = selected_direct(&connection)
+                    {
+                        last = addr;
+                    }
+                }
+            }
+        };
+        let lost = closed.is_some_and(|closed| matches!(closed.reason, ConnectionError::TimedOut));
+        connected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close(remote, id, peer_generation, lost);
+        let Some(addr) = last.filter(|_| lost) else {
+            return;
+        };
+        let until = tokio::time::Instant::now() + HOLD_FOR;
+        while tokio::time::Instant::now() < until
+            && !endpoint.is_closed()
+            && connected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .should_hold(remote, peer_generation)
+        {
+            let to = EndpointAddr::from_parts(remote, [TransportAddr::Ip(addr)]);
+            let _ = tokio::time::timeout(
+                Duration::from_millis(300),
+                endpoint.connect(to, alpn.as_bytes()),
+            )
+            .await;
+            tokio::select! {
+                _ = tokio::time::sleep(HOLD_EVERY) => {}
+                _ = endpoint.closed() => return,
+            }
+        }
     }
 }
 
@@ -961,4 +1081,57 @@ pub extern "C" fn bi_stream_reset(handle: i64) {
     runtime().spawn(async move {
         let _ = stream.recv.lock().await.stop(VarInt::from_u32(0));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(byte: u8) -> PublicKey {
+        SecretKey::from_bytes(&[byte; 32]).public()
+    }
+
+    #[test]
+    fn peers_generation_stops_stale_hold_open() {
+        let a = key(1);
+        let b = key(2);
+        let mut peers = Peers::default();
+
+        // Timeout on latest connection keeps holding.
+        let g1 = peers.open(a, 10);
+        peers.close(a, 10, g1, true);
+        assert!(peers.should_hold(a, g1));
+
+        // Reconnect and then clean close invalidates g1 so it does not keep
+        // dialing the old address for HOLD_FOR.
+        let g2 = peers.open(a, 20);
+        assert!(!peers.should_hold(a, g1));
+        peers.close(a, 20, g2, false);
+        assert!(!peers.should_hold(a, g1));
+        assert!(!peers.should_hold(a, g2));
+
+        // Repeated timeout supersedes the previous loop without stacking.
+        let g3 = peers.open(a, 30);
+        peers.close(a, 30, g3, true);
+        let g4 = peers.open(a, 40);
+        peers.close(a, 40, g4, true);
+        assert!(!peers.should_hold(a, g3));
+        assert!(peers.should_hold(a, g4));
+
+        // Closing an older connection non-timeout does not invalidate the newer one.
+        let g5 = peers.open(a, 50);
+        let g6 = peers.open(a, 60);
+        assert!(!peers.should_hold(a, g4));
+        peers.close(a, 50, g5, false);
+        assert!(!peers.should_hold(a, g5));
+        assert!(!peers.should_hold(a, g6)); // still connected
+        peers.close(a, 60, g6, true);
+        assert!(peers.should_hold(a, g6));
+
+        // Another peer is independent.
+        let gb = peers.open(b, 1);
+        peers.close(b, 1, gb, true);
+        assert!(peers.should_hold(b, gb));
+        assert!(peers.should_hold(a, g6));
+    }
 }

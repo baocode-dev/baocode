@@ -19,7 +19,8 @@ class FileMentions {
     required this.paths,
     required this.index,
     this.home,
-  });
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   /// The project's host's files.
   final IdeFileService files;
@@ -34,11 +35,17 @@ class FileMentions {
   /// connected).
   final String? Function()? home;
 
+  final DateTime Function() _now;
+
   static const _limit = 50;
 
   /// Listed again past this, as the next `@` is typed.
   static const _maxAge = Duration(minutes: 1);
   DateTime? _listedAt;
+
+  /// A listed directory is reused for this long while typing a path.
+  static const _dirCacheMaxAge = Duration(seconds: 5);
+  final Map<String, _DirCacheEntry> _dirCache = {};
 
   /// The kernel's answer is waited for this long once the listing's is in.
   static const _kernelWait = Duration(milliseconds: 800);
@@ -127,10 +134,21 @@ class FileMentions {
       }
     } else {
       // The files matching, and the folders whose names match, best first;
-      // a folder first of the two where they match as well.
-      final (files, folders) = await (
+      // a folder first of the two where they match as well. Root entries
+      // listed live supplement the index so empty or gitignored folders and
+      // files are still found by name.
+      final plainRoot =
+          root != null && !_isSeparator(query[0]) && !filter.contains('/');
+      final rootsToList = plainRoot
+          ? (index.roots ?? [root])
+          : const <String>[];
+      final (files, folders, listed) = await (
         index.find(filter, limit: _limit),
         index.findFolders(filter, limit: _maxFolders, minScore: _nameMatch),
+        Future.wait([
+          for (final folder in rootsToList)
+            _listDirectory(folder).then((entries) => (folder, entries)),
+        ]),
       ).wait;
       final ranked = <({String path, String relative, int score, bool folder})>[
         for (final (:path, :relative) in files)
@@ -143,6 +161,23 @@ class FileMentions {
         for (final (folder: (:path, :relative), :score) in folders)
           (path: path, relative: relative, score: score, folder: true),
       ];
+      final hidden = filter.startsWith('.');
+      for (final (folder, entries) in listed) {
+        if (entries == null) continue;
+        for (final entry in entries) {
+          if (!hidden && entry.name.startsWith('.')) continue;
+          final path = paths.join(folder, entry.name);
+          final relative = index.relativeOf(path);
+          final score = scoreFilePath(filter, relative)?.score ?? 0;
+          if (score < _nameMatch) continue;
+          ranked.add((
+            path: path,
+            relative: relative,
+            score: score,
+            folder: entry.isDirectory,
+          ));
+        }
+      }
       ranked.sort((a, b) {
         final byScore = b.score.compareTo(a.score);
         if (byScore != 0) return byScore;
@@ -277,6 +312,29 @@ class FileMentions {
     );
   }
 
+  Future<List<IdeFile>?> _listDirectory(String directory) {
+    final key = paths.normalize(directory);
+    final now = _now();
+    if (_dirCache[key] case final cached?
+        when now.difference(cached.listedAt) <= _dirCacheMaxAge) {
+      return cached.entries;
+    }
+    _dirCache.removeWhere(
+      (_, entry) => now.difference(entry.listedAt) > _dirCacheMaxAge,
+    );
+    final entry = _DirCacheEntry(now);
+    _dirCache[key] = entry;
+    entry.entries = () async {
+      try {
+        return await files.list(key);
+      } on Object {
+        if (identical(_dirCache[key], entry)) _dirCache.remove(key);
+        return null;
+      }
+    }();
+    return entry.entries;
+  }
+
   /// The entries of [directory] whose names match [prefix], those starting
   /// with it first; hidden ones only when [prefix] starts with a dot. Returns
   /// null if [directory] cannot be listed.
@@ -286,12 +344,8 @@ class FileMentions {
     String query,
     String? root,
   ) async {
-    List<IdeFile> entries;
-    try {
-      entries = await files.list(directory);
-    } on Object {
-      return null;
-    }
+    final entries = await _listDirectory(directory);
+    if (entries == null) return null;
     final lower = prefix.toLowerCase();
     final hidden = prefix.startsWith('.');
     final ranked = <({IdeFile entry, int score})>[];
@@ -316,8 +370,13 @@ class FileMentions {
     });
     // Where it is as typed (`~/Documents`), its trailing separator off.
     final shown = query.substring(0, query.length - prefix.length);
-    final trimmed = shown.substring(0, shown.length - 1);
-    final detail = trimmed.isEmpty || trimmed.endsWith(':') ? shown : trimmed;
+    final String detail;
+    if (shown.isEmpty) {
+      detail = '';
+    } else {
+      final trimmed = shown.substring(0, shown.length - 1);
+      detail = trimmed.isEmpty || trimmed.endsWith(':') ? shown : trimmed;
+    }
     return [
       for (final (:entry, score: _) in ranked.take(_limit))
         Suggestion(
@@ -338,4 +397,11 @@ class FileMentions {
       return const [];
     }
   }
+}
+
+class _DirCacheEntry {
+  _DirCacheEntry(this.listedAt);
+
+  final DateTime listedAt;
+  late final Future<List<IdeFile>?> entries;
 }

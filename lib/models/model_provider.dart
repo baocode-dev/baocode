@@ -655,6 +655,7 @@ class ModelProvider {
     this.balance = AccountBalance.roundRobin,
     this.autoResetCredits = false,
     this.resetCreditsFiveHours = false,
+    this.useCreditsAfterFiveHours = false,
     this.icon,
     this.follows,
   });
@@ -725,6 +726,11 @@ class ModelProvider {
   /// of its own, if it has one, and goes on.
   final bool autoResetCredits;
   final bool resetCreditsFiveHours;
+
+  /// Codex: when the five-hour window is full but the backend still allows
+  /// requests and the account has usable extra credits, keep it eligible
+  /// locally instead of excluding it until reset.
+  final bool useCreditsAfterFiveHours;
 
   /// What the picker heads its models with, picked in the icon picker
   /// (the site's icon among its choices); its maker's logo, as its base URL
@@ -935,6 +941,7 @@ class ModelProvider {
     AccountBalance? balance,
     bool? autoResetCredits,
     bool? resetCreditsFiveHours,
+    bool? useCreditsAfterFiveHours,
     ProjectIcon? Function()? icon,
   }) => ModelProvider(
     id: id,
@@ -958,6 +965,8 @@ class ModelProvider {
     balance: balance ?? this.balance,
     autoResetCredits: autoResetCredits ?? this.autoResetCredits,
     resetCreditsFiveHours: resetCreditsFiveHours ?? this.resetCreditsFiveHours,
+    useCreditsAfterFiveHours:
+        useCreditsAfterFiveHours ?? this.useCreditsAfterFiveHours,
     icon: icon == null ? this.icon : icon(),
     follows: follows,
   );
@@ -1004,6 +1013,7 @@ class ModelProvider {
     if (balance != AccountBalance.roundRobin) 'balance': balance.id,
     if (autoResetCredits) 'autoResetCredits': true,
     if (resetCreditsFiveHours) 'resetCreditsFiveHours': true,
+    if (useCreditsAfterFiveHours) 'useCreditsAfterFiveHours': true,
     'icon': ?icon?.toJson(),
     'follows': ?follows,
   };
@@ -1051,6 +1061,7 @@ class ModelProvider {
       balance: AccountBalance.parse(json['balance']),
       autoResetCredits: json['autoResetCredits'] == true,
       resetCreditsFiveHours: json['resetCreditsFiveHours'] == true,
+      useCreditsAfterFiveHours: json['useCreditsAfterFiveHours'] == true,
       icon: ProjectIcon.fromJson(json['icon']),
       follows: switch (json['follows']) {
         final String app when app.isNotEmpty => app,

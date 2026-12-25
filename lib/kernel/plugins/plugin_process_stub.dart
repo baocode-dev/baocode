@@ -90,6 +90,24 @@ class PluginProcess {
 
   static const protocolVersion = 2;
 
+  static List<String> buildRunnerArgs(
+    KernelHostRuntimePaths runtime, {
+    required String pluginDir,
+    required String entryPath,
+  }) => [
+    'run',
+    '--smol',
+    runtime.runnerPath,
+    '--plugin',
+    pluginDir,
+    '--entry',
+    entryPath,
+    '--sdk',
+    runtime.sdkPath,
+    '--acp',
+    runtime.acpPath,
+  ];
+
   static bool isValidSecretKey(String key) =>
       key.isNotEmpty &&
       key.length <= 256 &&

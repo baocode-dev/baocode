@@ -76,11 +76,36 @@ void main() {
       ]);
     });
 
-    test('not while under way, nor stopped (untimed), nor short', () {
+    test('not while under way, nor untimed, nor without work', () {
       final items = [_prompt(), _read, _grep, _words, _answer];
       expect(_folds(items, live: true), ['steps 1-3']);
       expect(_folds([_prompt(null), ...items.skip(1)]), ['steps 1-3']);
-      expect(_folds([_prompt(), _read, _answer]), isEmpty);
+      expect(_folds([_prompt(), _answer]), isEmpty);
+      expect(_folds([_prompt(), _read, _answer]), ['work 1-2']);
+      expect(_folds([_prompt(), _thought, _read, _thought, _answer]), [
+        'work 1-4',
+      ]);
+      expect(_folds([_prompt(), _thought, _answer]), ['work 1-2']);
+    });
+
+    test('standalone images and answered questions alone do not fold', () {
+      final picture = ToolCallItem(
+        kind: ToolKind.image,
+        target: 'a fox',
+        images: [ImageAttachment(bytes: Uint8List(4), mediaType: 'image/png')],
+      );
+      const asked = ToolCallItem(
+        kind: ToolKind.question,
+        target: 'Color',
+        input: {
+          'questions': [
+            {'question': 'Red or blue?', 'header': 'Color'},
+          ],
+          'answers': {'Red or blue?': 'Red'},
+        },
+      );
+      expect(_folds([_prompt(), picture, _answer]), isEmpty);
+      expect(_folds([_prompt(), asked, _answer]), isEmpty);
     });
 
     test('a plan\'s card stands out of it: what came after the last folds', () {
@@ -108,8 +133,13 @@ void main() {
         ]),
         ['steps 1-3', 'work 6-8'],
       );
-      // Too little after it to fold.
+      // Single step after it still folds into the turn's work.
       expect(_folds([_prompt(), _read, _grep, approved, _edit, _answer]), [
+        'steps 1-3',
+        'work 4-5',
+      ]);
+      // Nothing after it: no empty work fold.
+      expect(_folds([_prompt(), _read, _grep, approved, _answer]), [
         'steps 1-3',
       ]);
     });
@@ -719,10 +749,7 @@ void main() {
       final done = _fold(swarmItems);
       expect(_folds(swarmItems), ['work 1-9', 'steps 1-9']);
       expect(done.workAt(3), same(done.workAt(1)));
-      expect(
-        done.workAt(1)?.worked,
-        const Duration(minutes: 28, seconds: 15),
-      );
+      expect(done.workAt(1)?.worked, const Duration(minutes: 28, seconds: 15));
 
       // Tally classifies Swarm/SwarmBoard/board_read as `use` and
       // board_post + inbound peer messages as `message`.
@@ -740,12 +767,7 @@ void main() {
         text: '审查内核锁',
         worked: Duration(seconds: 40),
       );
-      final workerItems = <ChatItem>[
-        workerPrompt,
-        _read,
-        boardPost,
-        _answer,
-      ];
+      final workerItems = <ChatItem>[workerPrompt, _read, boardPost, _answer];
       final workerFolds = _fold(workerItems);
       expect(workerFolds.workAt(0), isNull);
       expect(workerFolds.stepsAt(0), isNull);

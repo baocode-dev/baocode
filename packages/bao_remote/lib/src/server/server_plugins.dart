@@ -97,6 +97,33 @@ class ServerPlugins {
   /// Default maximum size of a single uploaded archive or asset (256 MB).
   static const defaultMaxUploadBytes = 256 * 1024 * 1024;
 
+  /// Builds the CLI arguments used to spawn a remote Bun plugin host.
+  ///
+  /// Passes `--smol` so JavaScriptCore runs GC more aggressively and returns
+  /// freed heap pages instead of letting RSS climb monotonically in long-lived
+  /// remote host processes.
+  static List<String> buildRunnerArgs({
+    required String runnerPath,
+    required String pluginDir,
+    required String entry,
+    required String sdkPath,
+    required String acpPath,
+    List<String> extraArgs = const [],
+  }) => [
+    'run',
+    '--smol',
+    runnerPath,
+    '--plugin',
+    pluginDir,
+    '--entry',
+    entry,
+    '--sdk',
+    sdkPath,
+    '--acp',
+    acpPath,
+    ...extraArgs,
+  ];
+
   static const _maxPendingUploads = 16;
   static const _requiredRuntimeFiles = ['runner.js', 'sdk.js', 'acp.js'];
   static const _syncMarkerFile = '.baocode-sync.json';
@@ -732,19 +759,14 @@ class ServerPlugins {
     try {
       process = await Process.start(
         runtime.executable,
-        [
-          'run',
-          runnerPath,
-          '--plugin',
-          realPluginDir,
-          '--entry',
-          entry,
-          '--sdk',
-          sdkPath,
-          '--acp',
-          acpPath,
-          ...extraArgs,
-        ],
+        buildRunnerArgs(
+          runnerPath: runnerPath,
+          pluginDir: realPluginDir,
+          entry: entry,
+          sdkPath: sdkPath,
+          acpPath: acpPath,
+          extraArgs: extraArgs,
+        ),
         workingDirectory: realPluginDir,
         environment: env,
         includeParentEnvironment: _isWindows,
@@ -826,7 +848,10 @@ class ServerPlugins {
       return const {'files': <Object?>[], 'skills': <Object?>[]};
     }
     final rawCwd = _validatePathArg(args['cwd'], 'cwd')!;
-    final rawAdditional = _stringListOf(args['additional'], field: 'additional');
+    final rawAdditional = _stringListOf(
+      args['additional'],
+      field: 'additional',
+    );
     final readAdditional = args['readAdditional'] == true;
     final flagSettings = _mapOf(args['flagSettings'], 'flagSettings');
     final rawSkillsDir = _validatePathArg(
@@ -912,11 +937,13 @@ class ServerPlugins {
     final rawCwd = _validatePathArg(args['cwd'], 'cwd')!;
     final rawSessionId = args['sessionId'];
     final sessionId =
-        rawSessionId == null ||
-            (rawSessionId is String && rawSessionId.isEmpty)
+        rawSessionId == null || (rawSessionId is String && rawSessionId.isEmpty)
         ? _nextToken()
         : _validateSegment(rawSessionId, 'sessionId', pattern: _hashPattern);
-    final rawAdditional = _stringListOf(args['additional'], field: 'additional');
+    final rawAdditional = _stringListOf(
+      args['additional'],
+      field: 'additional',
+    );
     final flagSettings = _mapOf(args['flagSettings'], 'flagSettings');
     final strict = args['strict'] == true;
     final disabledServers = _stringListOf(
@@ -995,7 +1022,9 @@ class ServerPlugins {
       await session.close().catchError((Object _) {});
       rethrow;
     }
-    if (_disposed || _peer.isClosed || !identical(_mcpSessions[sessionId], session)) {
+    if (_disposed ||
+        _peer.isClosed ||
+        !identical(_mcpSessions[sessionId], session)) {
       if (identical(_mcpSessions[sessionId], session)) {
         _mcpSessions.remove(sessionId);
       }
@@ -1685,10 +1714,7 @@ class ServerPlugins {
     _ => const {},
   };
 
-  static List<String> _stringListOf(
-    Object? raw, {
-    String field = 'extraArgs',
-  }) {
+  static List<String> _stringListOf(Object? raw, {String field = 'extraArgs'}) {
     if (raw == null) return const [];
     if (raw is! List) {
       throw FormatException('$field must be a list of strings.');

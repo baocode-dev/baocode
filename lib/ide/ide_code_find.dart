@@ -90,14 +90,17 @@ class IdeCodeFind extends ChangeNotifier {
   }
 
   /// Opens (or focuses) the widget, its replace row with [replace]; the
-  /// selection, on one line, is searched for.
+  /// selection is searched for (escaped in regular expression mode).
   void open({bool replace = false}) {
     final value = _controller.value;
     final selection = value.selection;
     if (selection.isValid && !selection.isCollapsed) {
-      final selected = selection.textInside(value.text);
-      if (!selected.contains('\n') && !selected.contains('\r')) {
-        findController.text = selected;
+      final selected = selection
+          .textInside(value.text)
+          .replaceAll('\r\n', '\n')
+          .replaceAll('\r', '\n');
+      if (selected.length < 524288) {
+        findController.text = _regex ? RegExp.escape(selected) : selected;
       }
     }
     _visible = true;

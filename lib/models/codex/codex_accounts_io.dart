@@ -94,13 +94,21 @@ class CodexAccounts extends CodexService {
   DateTime? limitedUntil(String providerId, String accountId) {
     final key = _key(providerId, accountId);
     final now = _now();
-    final until = [?_limited[key], ?_usage[key]?.limitedUntil]
-        .where((time) => time.isAfter(now))
-        .fold<DateTime?>(
-          null,
-          (latest, time) =>
-              latest == null || time.isAfter(latest) ? time : latest,
-        );
+    final useCredits =
+        _providers().provider(providerId)?.useCreditsAfterFiveHours ?? false;
+    final until =
+        [
+              ?_limited[key],
+              ?_usage[key]?.limitedUntilWhen(
+                useCreditsAfterFiveHours: useCredits,
+              ),
+            ]
+            .where((time) => time.isAfter(now))
+            .fold<DateTime?>(
+              null,
+              (latest, time) =>
+                  latest == null || time.isAfter(latest) ? time : latest,
+            );
     return until;
   }
 

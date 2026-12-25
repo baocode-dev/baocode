@@ -2050,11 +2050,11 @@
       }
     }
   },
-  "stripRunningElapsed": "Running · {seconds}s",
+  "stripRunningElapsed": "Running · {elapsed}",
   "@stripRunningElapsed": {
     "placeholders": {
-      "seconds": {
-        "type": "int"
+      "elapsed": {
+        "type": "String"
       }
     }
   },
@@ -9089,6 +9089,8 @@
   "@ustatClearConfirm": {"placeholders": {"what": {"type": "String"}}},
   "ustatClearDetail": "The calls are deleted from this computer. This cannot be undone.",
   "autoResetCreditsToggle": "Auto-Use Reset Credits",
+  "modelsUseCreditsAfterFiveHours": "Use Extra Credits After Five-Hour Limit",
+  "modelsUseCreditsAfterFiveHoursDescription": "When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.",
   "modelsResetCredits": "{count, plural, =1{1 reset left} other{{count} resets left}}",
   "@modelsResetCredits": {"placeholders": {"count": {"type": "int"}}},
   "modelsResetCreditsTitle": "{count, plural, =1{1 reset credit} other{{count} reset credits}}",

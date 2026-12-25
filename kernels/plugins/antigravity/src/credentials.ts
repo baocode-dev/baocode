@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
-  constants as fsConstants,
   existsSync,
   mkdirSync,
   openSync,
@@ -716,9 +715,8 @@ export function writePrivateFile(
     .toString(36)
     .slice(2, 8)}`;
   try {
-    const flags =
-      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;
-    const fd = openSync(tempPath, flags, win ? 0o666 : 0o600);
+    // Older Windows hosts misinterpret numeric O_CREAT and O_EXCL flags.
+    const fd = openSync(tempPath, "wx", win ? 0o666 : 0o600);
     try {
       if (!win && opts?.restrictFile) {
         if (!opts.restrictFile(tempPath)) {

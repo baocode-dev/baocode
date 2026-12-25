@@ -1587,6 +1587,59 @@ void main() {
       expect(bots.bots.first.can(BotAbility.agents), isFalse);
     });
 
+    test('reload(by:) keeps writesFirst, chatOnly, and proactive even when a '
+        'bot reloads or edits its card', () {
+      final bot = bots.save(
+        name: 'Quiet',
+        identity: '安静点',
+        abilities: {},
+        proactive: const BotProactive(perDay: 0),
+        chatOnly: true,
+        writesFirst: false,
+      );
+      final cardPath = '${bot.folder}/BOT.md';
+      String read() => utf8.decode(folders.files[cardPath]!);
+      void write(String text) =>
+          folders.writeFile(cardPath, Uint8List.fromList(utf8.encode(text)));
+
+      expect(bots.byId(bot.id)!.writesFirst, isFalse);
+      expect(bots.byId(bot.id)!.chatOnly, isTrue);
+      expect(bots.byId(bot.id)!.proactive.perDay, 0);
+      expect(read(), contains('writes_first: false'));
+      expect(read(), contains('chat_only: true'));
+
+      // Untouched reload after a bot turn must not reset them.
+      bots.reload(by: bot);
+      expect(bots.byId(bot.id)!.writesFirst, isFalse);
+      expect(bots.byId(bot.id)!.chatOnly, isTrue);
+      expect(bots.byId(bot.id)!.proactive.perDay, 0);
+      expect(read(), contains('writes_first: false'));
+      expect(read(), contains('chat_only: true'));
+
+      // Bot trying to flip writes_first or drop chat_only in BOT.md is reverted.
+      write(
+        read()
+            .replaceFirst('writes_first: false', 'writes_first: true')
+            .replaceFirst('chat_only: true', 'chat_only: false'),
+      );
+      bots.reload(by: bot);
+      expect(bots.byId(bot.id)!.writesFirst, isFalse);
+      expect(bots.byId(bot.id)!.chatOnly, isTrue);
+      expect(bots.byId(bot.id)!.proactive.perDay, 0);
+      expect(read(), contains('writes_first: false'));
+      expect(read(), contains('chat_only: true'));
+
+      // User manual edit (by == null) still applies.
+      write(
+        read()
+            .replaceFirst('writes_first: false', 'writes_first: true')
+            .replaceFirst('chat_only: true', 'chat_only: false'),
+      );
+      bots.reload();
+      expect(bots.byId(bot.id)!.writesFirst, isTrue);
+      expect(bots.byId(bot.id)!.chatOnly, isFalse);
+    });
+
     test('every bot changes its own profile: with bot_edit_me, or in its '
         'files, a picture by its path, cut square', () async {
       final wide = base64.decode(

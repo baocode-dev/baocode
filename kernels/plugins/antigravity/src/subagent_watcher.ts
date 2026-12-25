@@ -1080,15 +1080,10 @@ export class SubagentTranscriptWatch {
   private flushUsage(): void {
     const callback = this.onUsage;
     if (!callback || this._disposed) return;
-    const committed = this.state.accumulator.usageEntries;
-    if (this.reportedUsageCount > committed.length) {
-      this.reportedUsageCount = 0;
-    }
-    const pending: WorkerUsageEntry[] = [];
-    for (let i = this.reportedUsageCount; i < committed.length; i++) {
-      pending.push(committed[i]);
-    }
-    this.reportedUsageCount = committed.length;
+    const { entries: committedPending, nextCursor } =
+      this.state.accumulator.usageSince(this.reportedUsageCount);
+    this.reportedUsageCount = nextCursor;
+    const pending: WorkerUsageEntry[] = [...committedPending];
     const trailing = this.state.trailingLine;
     if (trailing !== null && trailing.trim().length > 0) {
       const probe = new WorkerTranscriptAccumulator();

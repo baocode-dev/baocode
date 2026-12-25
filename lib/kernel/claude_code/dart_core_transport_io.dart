@@ -61,7 +61,7 @@ class DartCoreTransport implements ClaudeCodeTransport {
       }
     }
     environment
-      ..addAll(ClaudeLaunch.environment)
+      ..addAll(ClaudeLaunch.environmentFor(base))
       ..addAll(ClaudeEnvironment.stateDirectory(base));
     await CoreRipgrep.addTo(environment);
     // Its commands run in the shell Settings → General → Command Line

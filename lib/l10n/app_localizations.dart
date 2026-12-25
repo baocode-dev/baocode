@@ -5785,8 +5785,8 @@ abstract class AppLocalizations {
   /// No description provided for @stripRunningElapsed.
   ///
   /// In en, this message translates to:
-  /// **'Running · {seconds}s'**
-  String stripRunningElapsed(int seconds);
+  /// **'Running · {elapsed}'**
+  String stripRunningElapsed(String elapsed);
 
   /// No description provided for @stripFilesChanged.
   ///
@@ -23069,6 +23069,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Auto-Use Reset Credits'**
   String get autoResetCreditsToggle;
+
+  /// No description provided for @modelsUseCreditsAfterFiveHours.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Extra Credits After Five-Hour Limit'**
+  String get modelsUseCreditsAfterFiveHours;
+
+  /// No description provided for @modelsUseCreditsAfterFiveHoursDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.'**
+  String get modelsUseCreditsAfterFiveHoursDescription;
 
   /// No description provided for @modelsResetCredits.
   ///

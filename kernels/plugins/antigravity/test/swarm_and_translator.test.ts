@@ -675,6 +675,136 @@ describe("SwarmModel & parsers", () => {
     expect(parseWorkerTranscriptSteps(content)).toHaveLength(260);
   });
 
+  test("caps WorkerTranscriptAccumulator.usage while keeping usageSince cursor monotonic", () => {
+    const acc = new WorkerTranscriptAccumulator();
+    const limit = WorkerTranscriptAccumulator.maxRecentUsage;
+    const threshold = limit * 2;
+    let cursor = 0;
+
+    for (let i = 1; i <= threshold; i++) {
+      acc.addLine(
+        JSON.stringify({
+          step_index: i,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          input_tokens: 10,
+          output_tokens: 5,
+          thinking: `step ${i}`,
+        }),
+      );
+    }
+    expect(acc.usageEntries).toHaveLength(threshold);
+    const first = acc.usageSince(cursor);
+    expect(first.entries).toHaveLength(threshold);
+    expect(first.nextCursor).toBe(threshold);
+    cursor = first.nextCursor;
+
+    // Trigger compaction by appending one more entry.
+    acc.addLine(
+      JSON.stringify({
+        step_index: threshold + 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        input_tokens: 10,
+        output_tokens: 5,
+        thinking: `step ${threshold + 1}`,
+      }),
+    );
+    expect(acc.usageEntries).toHaveLength(limit);
+    expect(acc.usageEntries[0]!.stepIndex).toBe(threshold + 2 - limit);
+    expect(acc.usageEntries[limit - 1]!.stepIndex).toBe(threshold + 1);
+    expect(acc.buildSummary().totalTokens).toBe((threshold + 1) * 15);
+
+    // Cursor seamlessly delivers just the new entry despite compaction.
+    const next = acc.usageSince(cursor);
+    expect(next.entries.map((e) => e.stepIndex)).toEqual([threshold + 1]);
+    expect(next.nextCursor).toBe(threshold + 1);
+    cursor = next.nextCursor;
+
+    // Clone preserves usageBase so cursor continues to work.
+    const cloned = acc.clone();
+    cloned.addLine(
+      JSON.stringify({
+        step_index: threshold + 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        input_tokens: 10,
+        output_tokens: 5,
+      }),
+    );
+    const afterClone = cloned.usageSince(cursor);
+    expect(afterClone.entries.map((e) => e.stepIndex)).toEqual([threshold + 2]);
+
+    // Resetting the accumulator drops cursor forward cleanly.
+    acc.reset();
+    acc.addLine(
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        input_tokens: 3,
+        output_tokens: 2,
+      }),
+    );
+    const afterReset = acc.usageSince(cursor);
+    expect(afterReset.entries.map((e) => e.stepIndex)).toEqual([1]);
+    expect(afterReset.nextCursor).toBe(1);
+  });
+
+  test("withTrailingLine applies an uncommitted line without mutating committed board state", () => {
+    const board = new SwarmBoardAccumulator();
+    const index = new RosterMentionIndex(["coordinator", "worker"]);
+    board.addLine(
+      JSON.stringify({
+        seq: 1,
+        agent: "coordinator",
+        text: "hello @worker",
+        time: "2026-12-04T08:00:00Z",
+      }),
+      index,
+    );
+
+    const seen = board.withTrailingLine(
+      JSON.stringify({
+        seq: 2,
+        agent: "coordinator",
+        kind: "brief",
+        text: "@worker do task",
+        time: "2026-12-04T08:00:05Z",
+        channel: "ops",
+      }),
+      index,
+      (effective) => ({
+        count: effective.messages.length,
+        brief: effective.briefs.get("worker"),
+        postCount: effective.postCount.get("coordinator"),
+        lastSeq: effective.lastPostSeq.get("coordinator"),
+        lastTime: effective.lastPostTime.get("coordinator"),
+        channels: effective.buildChannels().map((c) => c.name),
+      }),
+    );
+    expect(seen).toEqual({
+      count: 2,
+      brief: "@worker do task",
+      postCount: 2,
+      lastSeq: 2,
+      lastTime: "2026-12-04T08:00:05Z",
+      channels: ["main", "ops"],
+    });
+
+    // Committed state must remain untouched.
+    expect(board.messages).toHaveLength(1);
+    expect(board.briefs.has("worker")).toBe(false);
+    expect(board.postCount.get("coordinator")).toBe(1);
+    expect(board.lastPostSeq.get("coordinator")).toBe(1);
+    expect(board.lastPostTime.get("coordinator")).toBe("2026-12-04T08:00:00Z");
+    expect(board.buildChannels().map((c) => c.name)).toEqual(["main"]);
+
+    // Partial / malformed trailing line is a no-op.
+    const unchanged = board.withTrailingLine("{partial", index, (b) => b.messages.length);
+    expect(unchanged).toBe(1);
+  });
+
   test("cross-check: serialized SwarmSnapshot and SwarmWorkerStep JSON match Dart fromJson verbatim", () => {
     const dartSource = readFileSync(
       join(
@@ -1683,6 +1813,62 @@ describe("SwarmWatcher & readers", () => {
     watcher.dispose();
     await delay(80);
     expect(received).toHaveLength(countBeforeDispose);
+  });
+
+  test("evicts oldest cached swarm once maxCachedSwarms is exceeded", async () => {
+    expect(SwarmWatcher.maxCachedSwarms).toBe(4);
+    const brainDir = makeTempDir();
+    const ids = ["s1", "s2", "s3", "s4", "s5"];
+    for (const id of ids) {
+      writeSwarmFiles(brainDir, id, {
+        members: { title: id, members: { coordinator: { conversation_id: id } } },
+        boardLines: [{ seq: 1, agent: "coordinator", text: `init ${id}` }],
+      });
+    }
+
+    // Load s1..s4 (fills cache) and then s5 (evicts s1).
+    for (const id of ids) {
+      const w = trackWatcher(
+        new SwarmWatcher({
+          brainDir,
+          swarmId: id,
+          pollIntervalMs: 5000,
+          onSnapshot: () => {},
+        }),
+      );
+      w.startAsync();
+      const deadline = Date.now() + 2000;
+      while (w.isSyncInFlight && Date.now() < deadline) await delay(10);
+      w.dispose();
+    }
+
+    // s5 should still be cached (no async offload on startAsync).
+    const recent = trackWatcher(
+      new SwarmWatcher({
+        brainDir,
+        swarmId: "s5",
+        pollIntervalMs: 5000,
+        onSnapshot: () => {},
+      }),
+    );
+    recent.startAsync();
+    expect(recent.isolateOffloadCount).toBe(0);
+    recent.dispose();
+
+    // s1 was evicted and must load asynchronously again.
+    const evicted = trackWatcher(
+      new SwarmWatcher({
+        brainDir,
+        swarmId: "s1",
+        pollIntervalMs: 5000,
+        onSnapshot: () => {},
+      }),
+    );
+    evicted.startAsync();
+    expect(evicted.isolateOffloadCount).toBe(1);
+    const deadline = Date.now() + 2000;
+    while (evicted.isSyncInFlight && Date.now() < deadline) await delay(10);
+    evicted.dispose();
   });
 });
 

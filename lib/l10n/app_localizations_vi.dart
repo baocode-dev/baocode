@@ -3363,8 +3363,8 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
-  String stripRunningElapsed(int seconds) {
-    return 'Đang chạy · ${seconds}s';
+  String stripRunningElapsed(String elapsed) {
+    return 'Đang chạy · $elapsed';
   }
 
   @override
@@ -14182,6 +14182,14 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get autoResetCreditsToggle => 'Tín dụng đặt lại tự động sử dụng';
+
+  @override
+  String get modelsUseCreditsAfterFiveHours =>
+      'Dùng điểm bổ sung sau giới hạn 5 giờ';
+
+  @override
+  String get modelsUseCreditsAfterFiveHoursDescription =>
+      'Khi cửa sổ 5 giờ đã đầy nhưng tài khoản còn điểm bổ sung và máy chủ vẫn cho phép, giữ tài khoản khả dụng cục bộ; vẫn tuân thủ từ chối của máy chủ và thời gian chờ 429.';
 
   @override
   String modelsResetCredits(int count) {

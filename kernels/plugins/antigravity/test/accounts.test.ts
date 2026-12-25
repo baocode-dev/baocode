@@ -146,6 +146,15 @@ afterEach(() => {
 });
 
 describe("Antigravity multi-account vault & cross-platform file storage", () => {
+  test("creates and replaces the account index without a prior login", () => {
+    const root = makeTempDir();
+    const store = new AgyAccountStore(root, { isWindows: true });
+    store.setBalanceStrategy("round-robin");
+    expect(new AgyAccountStore(root).balanceStrategy).toBe("round-robin");
+    store.setBalanceStrategy("most-remaining");
+    expect(new AgyAccountStore(root).balanceStrategy).toBe("most-remaining");
+  });
+
   test("forceFileTokenStorage enables file token storage across macOS, Linux, and Windows without SSH_CONNECTION", () => {
     const winEnv = buildProcessEnvironment(
       {

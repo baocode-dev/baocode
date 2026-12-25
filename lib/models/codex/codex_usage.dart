@@ -144,16 +144,42 @@ class CodexUsage {
       ? null
       : windows.map((w) => w.usedPercent).reduce((a, b) => a > b ? a : b);
 
+  /// Whether [credits] reports usable extra credits beyond the plan.
+  bool get hasCredits {
+    final value = credits?.trim();
+    if (value == null || value.isEmpty) return false;
+    if (value == 'unlimited') return true;
+    final balance = double.tryParse(value);
+    return balance != null && balance.isFinite && balance > 0;
+  }
+
   /// Until when it can take no request: the latest reset of a window used
   /// up, when the limit is reached.
-  DateTime? get limitedUntil {
+  DateTime? get limitedUntil => limitedUntilWhen();
+
+  /// Until when it can take no request, optionally relaxing a full
+  /// five-hour window when [useCreditsAfterFiveHours] is enabled, the
+  /// backend has not set [limitReached], and the account still [hasCredits].
+  DateTime? limitedUntilWhen({bool useCreditsAfterFiveHours = false}) {
+    final skipFiveHours =
+        useCreditsAfterFiveHours && !limitReached && hasCredits;
     final full = [
       for (final window in windows)
-        if (window.usedPercent >= 100 || limitReached) ?window.resetsAt,
+        if (limitReached ||
+            (window.usedPercent >= 100 &&
+                !(skipFiveHours && _isFiveHours(window))))
+          ?window.resetsAt,
     ];
     if (full.isEmpty) return null;
     return full.reduce((a, b) => a.isAfter(b) ? a : b);
   }
+
+  bool _isFiveHours(CodexWindow window) => switch (window.minutes) {
+    final minutes? => minutes <= 300,
+    null =>
+      window.resetsAt != null &&
+          window.resetsAt!.difference(at) <= const Duration(hours: 5),
+  };
 
   /// As `/wham/usage` answers.
   static CodexUsage fromJson(Object? json, DateTime now) {
