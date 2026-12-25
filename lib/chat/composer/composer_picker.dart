@@ -600,10 +600,11 @@ class ComposerPickerState extends State<ComposerPicker> {
     List<ComposerPickerSection> sections,
   ) => [for (final section in sections) ...section.items];
 
-  static List<GlobalKey> _extraKeysFor(List<ComposerPickerSection> sections) => [
-    for (final section in sections)
-      for (final _ in section.items) GlobalKey(),
-  ];
+  static List<GlobalKey> _extraKeysFor(List<ComposerPickerSection> sections) =>
+      [
+        for (final section in sections)
+          for (final _ in section.items) GlobalKey(),
+      ];
 
   @override
   void initState() {
@@ -2068,46 +2069,63 @@ class _GroupHeading extends StatelessWidget {
                 // The chevron at the end.
                 Expanded(
                   child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Flexible(
-                        child: Text.rich(
-                          TextSpan(
-                            children: ideHighlightSpans(
-                              group?.label ?? '',
-                              matches,
-                              TextStyle(
-                                color: themeColors['list.highlightForeground'],
-                                fontWeight: FontWeight.w600,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text.rich(
+                                TextSpan(
+                                  children: ideHighlightSpans(
+                                    group?.label ?? '',
+                                    matches,
+                                    TextStyle(
+                                      color:
+                                          themeColors['list.highlightForeground'],
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: color, fontSize: 11),
+                              ),
+                            ),
+                            if (warning != null) ...[
+                              const SizedBox(width: 4),
+                              IdeHover(
+                                message: warning,
+                                child: Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 13,
+                                  color: AppColors.caution,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (trailing case final meta? when meta.isNotEmpty)
+                        Flexible(
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: Text(
+                              meta,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.end,
+                              style: TextStyle(
+                                color: AppColors.textFaint,
+                                fontSize: 10.5,
                               ),
                             ),
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: color, fontSize: 11),
                         ),
-                      ),
-                      if (warning != null) ...[
-                        const SizedBox(width: 4),
-                        IdeHover(
-                          message: warning,
-                          child: Icon(
-                            Icons.warning_amber_rounded,
-                            size: 13,
-                            color: AppColors.caution,
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
-                if (trailing case final meta? when meta.isNotEmpty) ...[
-                  const SizedBox(width: 6),
-                  Text(
-                    meta,
-                    maxLines: 1,
-                    style: TextStyle(color: AppColors.textFaint, fontSize: 10.5),
-                  ),
-                ],
                 // Collapsed, it says so; open, it shows only pointed at.
                 if (collapsed != null && (collapsed || hovered)) ...[
                   const SizedBox(width: 4),
@@ -2454,11 +2472,13 @@ class _ActionFooterRow extends StatelessWidget {
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) {
-        final foreground = accent ??
+        final foreground =
+            accent ??
             (ThemeSurfaceStyle.current != null && hovered
                 ? AppColors.textPrimary
                 : IdeMenuColors.foreground);
-        final iconColor = accent ??
+        final iconColor =
+            accent ??
             (ThemeSurfaceStyle.current != null && hovered
                 ? AppColors.textPrimary
                 : AppColors.textMuted);

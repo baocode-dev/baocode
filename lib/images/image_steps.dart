@@ -6,6 +6,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../chat/chat_models.dart';
 import '../chat/composer/composer_picker.dart';
+import '../chat/selection/chat_selection.dart';
 import '../chat/widgets/content_image.dart';
 import '../chat/widgets/copy_button.dart';
 import '../chat/widgets/hover_builder.dart';
@@ -14,25 +15,27 @@ import '../chat/widgets/tool_call_row.dart' show toolVerb;
 import '../ide/ide_button.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
+import '../models/codex/codex_service.dart';
 import '../models/image_api.dart';
 import '../models/model_icons.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
+import '../models/model_runtime.dart' show codexService;
 import '../theme/app_theme.dart';
 import 'image_picks.dart';
 import 'image_tools.dart';
-import '../chat/selection/chat_selection.dart';
 
 /// A picture's icon (Remix Icon's image-line), an image step's.
 const imageIcon = 'assets/icons/image-line.svg';
 
 /// A call of `generate_image` (see image_tools.dart) as a step: its line,
-/// then the pictures it made, whole, as the conversation's answer would
-/// show them. While no image model is the default, it first asks which to
-/// make them with ([ImagePicks]); while they are made, their places, as big
-/// as they will be, a light sweeping across. Made with a model that is not
-/// the default, its line offers to make it so; while the mouse is over it,
-/// a faint button copies its prompt. It opens to what it answered (where
+/// which upstream and model (and masked subscription account, if any) make
+/// them, then the pictures it made, whole, as the conversation's answer
+/// would show them. While no image model is the default, it first asks which
+/// to make them with ([ImagePicks]); while they are made, their places, as
+/// big as they will be, a light sweeping across. Made with a model that is
+/// not the default, its line offers to make it so; while the mouse is over
+/// it, a faint button copies its prompt. It opens to what it answered (where
 /// they were saved, or why it failed).
 class ImageStep extends StatefulWidget {
   const ImageStep({
@@ -40,11 +43,16 @@ class ImageStep extends StatefulWidget {
     required this.item,
     this.expanded = false,
     this.onToggle,
+    this.accounts,
   });
 
   final ToolCallItem item;
   final bool expanded;
   final VoidCallback? onToggle;
+
+  /// Override for subscription account state under test; defaults to
+  /// [codexService].
+  final CodexService? accounts;
 
   @override
   State<ImageStep> createState() => _ImageStepState();
@@ -60,6 +68,8 @@ class _ImageStepState extends State<ImageStep> {
 
   ToolCallItem get item => widget.item;
 
+  CodexService get _accounts => widget.accounts ?? codexService;
+
   @override
   void dispose() {
     _hovered.dispose();
@@ -74,6 +84,7 @@ class _ImageStepState extends State<ImageStep> {
       listenable: Listenable.merge([
         ImagePicks.instance,
         ModelProviders.current,
+        _accounts,
       ]),
       builder: (context, _) => _build(context),
     ),
@@ -82,6 +93,7 @@ class _ImageStepState extends State<ImageStep> {
   Widget _build(BuildContext context) {
     final l10n = context.l10n;
     final providers = ModelProviders.current;
+    final accounts = _accounts;
     final running = item.status == ToolStatus.running;
     final picks = ImagePicks.instance;
     // Its input comes whole with the agent's message, after its line
@@ -97,6 +109,7 @@ class _ImageStepState extends State<ImageStep> {
         ? item.imageFiles
         : const <String>[];
     final used = imageModelUsed(item);
+    final source = imageSourceOf(item, providers, accounts: accounts);
     final Widget? action;
     if (used == null ||
         item.status == ToolStatus.failed ||
@@ -156,10 +169,15 @@ class _ImageStepState extends State<ImageStep> {
                   ],
                 ),
         ),
+        if (source != null) _ImageSourceMeta(source: source),
         if (widget.expanded && output.isNotEmpty)
           StepBody(child: Text(output, style: stepMono)),
         if (asking)
-          _PickCard(callId: item.callId!, models: providers.imageModels)
+          _PickCard(
+            callId: item.callId!,
+            models: providers.imageModels,
+            accounts: accounts,
+          )
         else if (running && known && !declined)
           _Making(count: imageCount(item.input), aspectRatio: _aspectRatio())
         else if (images.isNotEmpty)
@@ -174,6 +192,7 @@ class _ImageStepState extends State<ImageStep> {
   double _aspectRatio() {
     final input = item.input;
     final ref =
+        ImagePicks.instance.runOf(item.callId)?.modelRef ??
         ImagePicks.instance.picked(item.callId) ??
         switch ((input['model'], ModelProviders.current.imageModels)) {
           (final String ref, _) => ref,
@@ -229,14 +248,210 @@ bool asksForModel(ToolCallItem item, ModelProviders providers) {
   );
 }
 
-/// The image model (a model ref) [item] was made with: as picked in its
-/// step, else as its answer says; null while not known.
+/// The image model (a model ref) [item] was made with: as recorded or picked
+/// in its step, else as its answer says; null while not known.
 String? imageModelUsed(ToolCallItem item) =>
+    ImagePicks.instance.runOf(item.callId)?.modelRef ??
     ImagePicks.instance.picked(item.callId) ??
     _usedModel.firstMatch(item.output ?? '')?[1];
 
 /// The model ref in the tool's answer's first line ([describeSaved]).
 final _usedModel = RegExp(r'^Generated .*? with .*\((@[^()\s]+/[^()\s]+)\)');
+final _savedHeader = RegExp(
+  r'^Generated (?:an image|\d+ images) with (.+?), saved to:$',
+);
+final _failedHeader = RegExp(r'^(.+?) failed: ');
+final _withModelRef = RegExp(r'^(.*?)\s*\((@[^()\s]+/[^()\s]+)\)$');
+
+/// The upstream, model, and masked subscription account [item] is being
+/// made (or was made) with; null before its input has arrived, while the
+/// step is still asking the user to pick a model, or when none is known.
+ImageRunSource? imageSourceOf(
+  ToolCallItem item,
+  ModelProviders providers, {
+  CodexService? accounts,
+}) {
+  final running = item.status == ToolStatus.running;
+  final known = callInputKnown(item);
+  if (running && !known) return null;
+  if (running && known && asksForModel(item, providers)) return null;
+  final picks = ImagePicks.instance;
+  if (picks.answered(item.callId) && picks.picked(item.callId) == null) {
+    return null;
+  }
+  if (picks.runOf(item.callId) case final recorded?) {
+    return recorded;
+  }
+  if (_parseOutputSource(item.output, providers) case final fromOutput?) {
+    return fromOutput;
+  }
+  String? stringInput(String key) => switch (item.input[key]) {
+    final String value when value.trim().isNotEmpty => value.trim(),
+    _ => null,
+  };
+  final explicitRef = picks.picked(item.callId) ?? stringInput('model');
+  if (explicitRef != null) {
+    if (_resolveModelSource(
+          explicitRef,
+          providers,
+          accounts: accounts,
+          includeAccount: running,
+        )
+        case final resolved?) {
+      return resolved;
+    }
+  }
+  if (!running) return null;
+  if (providers.imageModel case final defaultRef?) {
+    if (_resolveModelSource(defaultRef, providers, accounts: accounts)
+        case final resolved?) {
+      return resolved;
+    }
+  }
+  if (providers.imageModels.firstOrNull case (:final provider, :final model)) {
+    return _sourceFor(provider, model, accounts: accounts);
+  }
+  return null;
+}
+
+ImageRunSource _sourceFor(
+  ModelProvider provider,
+  ProviderModel model, {
+  CodexService? accounts,
+  bool includeAccount = true,
+}) => ImageRunSource(
+  providerName: provider.name,
+  modelName: model.displayName,
+  modelRef: modelRef(provider.id, model.id),
+  providerId: provider.id,
+  modelId: model.id,
+  account: includeAccount
+      ? maskedImageAccountFor(provider, model, accounts: accounts)
+      : null,
+);
+
+ImageRunSource? _resolveModelSource(
+  String ref,
+  ModelProviders providers, {
+  CodexService? accounts,
+  bool includeAccount = true,
+}) {
+  for (final (:provider, :model) in providers.imageModels) {
+    if (modelRef(provider.id, model.id) == ref) {
+      return _sourceFor(
+        provider,
+        model,
+        accounts: accounts,
+        includeAccount: includeAccount,
+      );
+    }
+  }
+  if (parseModelRef(ref) case (:final provider, :final model)) {
+    if (providers.provider(provider) case final foundProvider?) {
+      final foundModel = foundProvider.model(model) ?? ProviderModel(id: model);
+      return _sourceFor(
+        foundProvider,
+        foundModel,
+        accounts: accounts,
+        includeAccount: includeAccount,
+      );
+    }
+    return null;
+  }
+  final same = [
+    for (final entry in providers.imageModels)
+      if (entry.model.id == ref) entry,
+  ];
+  if (same.length == 1) {
+    return _sourceFor(
+      same.single.provider,
+      same.single.model,
+      accounts: accounts,
+      includeAccount: includeAccount,
+    );
+  }
+  return null;
+}
+
+ImageRunSource? _parseOutputSource(String? output, ModelProviders providers) {
+  if (output == null || output.isEmpty) return null;
+  final firstLine = output.split('\n').first.trim();
+  final raw =
+      _savedHeader.firstMatch(firstLine)?.group(1) ??
+      _failedHeader.firstMatch(firstLine)?.group(1);
+  if (raw == null) return null;
+  final withRef = _withModelRef.firstMatch(raw);
+  if (withRef == null) return null;
+  final label = withRef.group(1)!.trim();
+  final ref = withRef.group(2)!;
+  final parsed = parseModelRef(ref);
+  if (parsed == null) return null;
+  final provider = providers.provider(parsed.provider);
+  final model = provider?.model(parsed.model);
+
+  if (provider != null && label.startsWith('${provider.name} · ')) {
+    final rest = label.substring(provider.name.length + 3).trim();
+    if (model != null && rest == model.displayName) {
+      return ImageRunSource(
+        providerName: provider.name,
+        modelName: model.displayName,
+        modelRef: ref,
+        providerId: parsed.provider,
+        modelId: parsed.model,
+      );
+    }
+    if (model != null && rest.startsWith('${model.displayName} · ')) {
+      final account = maskSubscriptionAccount(
+        rest.substring(model.displayName.length + 3),
+      );
+      return ImageRunSource(
+        providerName: provider.name,
+        modelName: model.displayName,
+        modelRef: ref,
+        providerId: parsed.provider,
+        modelId: parsed.model,
+        account: account.isEmpty ? null : account,
+      );
+    }
+  }
+
+  final parts = label
+      .split(' · ')
+      .map((part) => part.trim())
+      .where((part) => part.isNotEmpty)
+      .toList(growable: false);
+  if (parts.length >= 3) {
+    final account = maskSubscriptionAccount(parts.last);
+    return ImageRunSource(
+      providerName: parts.first,
+      modelName: parts.sublist(1, parts.length - 1).join(' · '),
+      modelRef: ref,
+      providerId: parsed.provider,
+      modelId: parsed.model,
+      account: account.isEmpty ? null : account,
+    );
+  }
+  if (parts.length == 2) {
+    return ImageRunSource(
+      providerName: parts.first,
+      modelName: parts.last,
+      modelRef: ref,
+      providerId: parsed.provider,
+      modelId: parsed.model,
+    );
+  }
+  if (provider != null) {
+    return ImageRunSource(
+      providerName: provider.name,
+      modelName:
+          model?.displayName ?? (parts.isEmpty ? parsed.model : parts.first),
+      modelRef: ref,
+      providerId: parsed.provider,
+      modelId: parsed.model,
+    );
+  }
+  return null;
+}
 
 /// How many pictures a call asks for.
 int imageCount(Map<String, Object?> input) => switch (input['count']) {
@@ -268,13 +483,56 @@ List<KernelOption> imageModelOptions(List<ImageModel> models) => [
     ),
 ];
 
+/// Subtle attribution line under an image step's header showing the channel,
+/// model, and (for subscription upstreams) masked account.
+class _ImageSourceMeta extends StatelessWidget {
+  const _ImageSourceMeta({required this.source});
+
+  final ImageRunSource source;
+
+  @override
+  Widget build(BuildContext context) {
+    final providerId = source.providerId;
+    final hasProvider =
+        providerId != null &&
+        ModelProviders.current.provider(providerId) != null;
+    return ChatUnselectable(
+      child: Padding(
+        padding: const EdgeInsets.only(left: 19, bottom: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (hasProvider) ...[
+              ProviderIcon(providerId, size: 12, color: AppColors.textFaint),
+              const SizedBox(width: 5),
+            ],
+            Flexible(
+              child: Text(
+                source.label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Asks which image model to make the pictures of call [callId] with: the
 /// model picker's dropdown, then Generate (or not).
 class _PickCard extends StatefulWidget {
-  const _PickCard({required this.callId, required this.models});
+  const _PickCard({
+    required this.callId,
+    required this.models,
+    required this.accounts,
+  });
 
   final String callId;
   final List<ImageModel> models;
+  final CodexService accounts;
 
   @override
   State<_PickCard> createState() => _PickCardState();
@@ -291,6 +549,30 @@ class _PickCardState extends State<_PickCard> {
     final selected =
         options.where((option) => option.id == _picked).firstOrNull ??
         options.first;
+    final selectedEntry =
+        widget.models
+            .where(
+              (entry) =>
+                  modelRef(entry.provider.id, entry.model.id) == selected.id,
+            )
+            .firstOrNull ??
+        widget.models.first;
+    final selectedLabel = _sourceFor(
+      selectedEntry.provider,
+      selectedEntry.model,
+      accounts: widget.accounts,
+    ).label;
+    final accountsByProvider = <String, String>{};
+    for (final (:provider, :model) in widget.models) {
+      if (!provider.protocol.usesAccounts ||
+          accountsByProvider.containsKey(provider.id)) {
+        continue;
+      }
+      if (maskedImageAccountFor(provider, model, accounts: widget.accounts)
+          case final masked?) {
+        accountsByProvider[provider.id] = masked;
+      }
+    }
     return Padding(
       padding: const EdgeInsets.only(top: 4, bottom: 6),
       child: ConstrainedBox(
@@ -317,9 +599,13 @@ class _PickCardState extends State<_PickCard> {
                     child: ComposerPicker(
                       options: options,
                       selected: selected,
-                      label: '${selected.group?.label} · ${selected.label}',
+                      label: selectedLabel,
                       describes: false,
-                      menuWidth: 260,
+                      alwaysShowGroups: accountsByProvider.isNotEmpty,
+                      groupTrailingOf: accountsByProvider.isEmpty
+                          ? null
+                          : (group) => accountsByProvider[group.id],
+                      menuWidth: accountsByProvider.isEmpty ? 260 : 300,
                       searchPlaceholder: l10n.modelsSearch,
                       onSelected: (option) =>
                           setState(() => _picked = option.id),
