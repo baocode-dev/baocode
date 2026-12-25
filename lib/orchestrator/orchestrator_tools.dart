@@ -48,10 +48,7 @@ abstract final class OrchestratorTools {
 
   /// Starts orchestrator MCP tools on desktop (no-op on web & `FLUTTER_TEST`)
   /// and wires [OrchestratorRuntime.defaultHostBuilder] to [workspace].
-  static void start({
-    Workspace? workspace,
-    OrchestratorStore? store,
-  }) {
+  static void start({Workspace? workspace, OrchestratorStore? store}) {
     if (workspace != null) {
       OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) =>
           WorkspaceOrchestratorHost(
@@ -187,7 +184,10 @@ abstract final class OrchestratorTools {
             'Lists real available agents/kernels/plugins and their models '
             'configured in BaoCode, for designing or configuring an '
             'Orchestrator Mode.',
-        inputSchema: const {'type': 'object', 'properties': <String, Object?>{}},
+        inputSchema: const {
+          'type': 'object',
+          'properties': <String, Object?>{},
+        },
         kind: ToolKind.other,
         offeredIn: offeredIn,
         summary: (_, _) => 'list agents',
@@ -353,6 +353,13 @@ abstract final class OrchestratorTools {
 
           return jsonEncode({
             'spawned': true,
+            'status': 'running_async',
+            'nextAction':
+                'Teammate is running asynchronously in the background. After '
+                'dispatching all needed teammates, send 1-2 brief sentences '
+                'noting who was dispatched and end your turn immediately — '
+                'do NOT answer the task yourself or simulate teammate/user '
+                'messages; BaoCode wakes you automatically when teammates post.',
             'member': member.toJson(),
           });
         },
@@ -376,6 +383,14 @@ abstract final class OrchestratorTools {
           final body = _nonEmpty(input['body']);
           if (to == null) throw ArgumentError('to is required.');
           if (body == null) throw ArgumentError('body must not be empty.');
+          final rawKind = _nonEmpty(input['kind'])?.toLowerCase();
+          if (rawKind == 'human_intervention' ||
+              rawKind == 'humanintervention') {
+            throw ArgumentError(
+              'human_intervention posts are system-only and cannot be '
+              'submitted by agents.',
+            );
+          }
           final kind = OrchestratorBoardPostKind.parse(input['kind']);
 
           final files = [
@@ -388,7 +403,8 @@ abstract final class OrchestratorTools {
             for (final raw in input['refs'] as List? ?? const [])
               if (raw is num)
                 raw.toInt()
-              else if (raw is String && int.tryParse(raw.replaceFirst('#', '')) != null)
+              else if (raw is String &&
+                  int.tryParse(raw.replaceFirst('#', '')) != null)
                 int.parse(raw.replaceFirst('#', '')),
           ];
 
@@ -417,9 +433,7 @@ abstract final class OrchestratorTools {
               }
             }
           }
-          if (from.isEmpty &&
-              call.cwd.isNotEmpty &&
-              call.cwd != runtime.cwd) {
+          if (from.isEmpty && call.cwd.isNotEmpty && call.cwd != runtime.cwd) {
             for (final m in runtime.members) {
               if (m.worktreePath == call.cwd) {
                 from = m.name;
@@ -442,7 +456,8 @@ abstract final class OrchestratorTools {
           );
 
           OrchestratorDeliverySummary? delivery;
-          if (kind == OrchestratorBoardPostKind.done &&
+          if (fromMemberId == null &&
+              kind == OrchestratorBoardPostKind.done &&
               (input['delivery'] is Map ||
                   input['headline'] is String ||
                   input['highlights'] is List)) {
@@ -516,6 +531,11 @@ abstract final class OrchestratorTools {
               posts,
               summaryOnly: summaryOnly,
             ),
+            if (posts.isEmpty)
+              'hint':
+                  'No matching posts yet. End your turn now without polling '
+                  'or fabricating teammate replies — BaoCode will wake you '
+                  'automatically when a teammate posts.',
             'posts': [
               for (final p in posts)
                 summaryOnly
@@ -542,7 +562,10 @@ abstract final class OrchestratorTools {
             'Returns the live snapshot of the orchestration runtime: phase, '
             'active mode, all members (status, activity, worktree, rejectCount), '
             'board post count, and any pending human decision.',
-        inputSchema: const {'type': 'object', 'properties': <String, Object?>{}},
+        inputSchema: const {
+          'type': 'object',
+          'properties': <String, Object?>{},
+        },
         kind: ToolKind.other,
         offeredIn: offeredIn,
         summary: (_, _) => 'status',
@@ -597,7 +620,9 @@ abstract final class OrchestratorTools {
         kind: ToolKind.question,
         offeredIn: offeredIn,
         summary: (input, _) =>
-            _nonEmpty(input['topic']) ?? _nonEmpty(input['title']) ?? 'decision',
+            _nonEmpty(input['topic']) ??
+            _nonEmpty(input['title']) ??
+            'decision',
         run: (input, call) async {
           final runtime = resolveRuntime(call);
           final question = _nonEmpty(input['question']);
@@ -626,10 +651,7 @@ abstract final class OrchestratorTools {
             waitingMembers: waitingMembers,
             customMentionTarget: _nonEmpty(input['mention_target']),
           );
-          return jsonEncode({
-            'surfaced': true,
-            'decision': request.toJson(),
-          });
+          return jsonEncode({'surfaced': true, 'decision': request.toJson()});
         },
       ),
     ];
@@ -722,7 +744,10 @@ abstract final class OrchestratorTools {
       'name': {'type': 'string'},
       'description': {'type': 'string'},
       'leader': {'type': 'object'},
-      'roles': {'type': 'array', 'items': {'type': 'object'}},
+      'roles': {
+        'type': 'array',
+        'items': {'type': 'object'},
+      },
       'rules': {'type': 'object'},
     },
   };
@@ -730,8 +755,14 @@ abstract final class OrchestratorTools {
   static const _spawnSchema = <String, Object?>{
     'type': 'object',
     'properties': {
-      'id': {'type': 'string', 'description': 'Unique roster id, e.g. fe / be / rev.'},
-      'name': {'type': 'string', 'description': 'Display role name, e.g. 前端开发.'},
+      'id': {
+        'type': 'string',
+        'description': 'Unique roster id, e.g. fe / be / rev.',
+      },
+      'name': {
+        'type': 'string',
+        'description': 'Display role name, e.g. 前端开发.',
+      },
       'role': {'type': 'string'},
       'stage': {
         'type': 'string',
@@ -741,8 +772,14 @@ abstract final class OrchestratorTools {
       'agent_label': {'type': 'string'},
       'model': {'type': 'string'},
       'effort': {'type': 'string'},
-      'brief': {'type': 'string', 'description': 'Complete self-contained assignment.'},
-      'scope_summary': {'type': 'string', 'description': '1-line contract summary.'},
+      'brief': {
+        'type': 'string',
+        'description': 'Complete self-contained assignment.',
+      },
+      'scope_summary': {
+        'type': 'string',
+        'description': '1-line contract summary.',
+      },
       'contract_title': {'type': 'string'},
       'files_owned': {
         'type': 'array',
@@ -755,7 +792,10 @@ abstract final class OrchestratorTools {
         'type': 'string',
         'enum': ['write', 'read_only', 'test_only'],
       },
-      'fallback': {'type': 'string', 'description': '"Agent / model" fallback.'},
+      'fallback': {
+        'type': 'string',
+        'description': '"Agent / model" fallback.',
+      },
       'worktree': {
         'type': 'boolean',
         'description': 'Isolate this member in its own Git worktree branch.',
@@ -767,8 +807,14 @@ abstract final class OrchestratorTools {
   static const _postSchema = <String, Object?>{
     'type': 'object',
     'properties': {
-      'from': {'type': 'string', 'description': 'Sender role name (auto-detected if omitted).'},
-      'to': {'type': 'string', 'description': 'Target role name, "指挥官", or "all".'},
+      'from': {
+        'type': 'string',
+        'description': 'Sender role name (auto-detected if omitted).',
+      },
+      'to': {
+        'type': 'string',
+        'description': 'Target role name, "指挥官", or "all".',
+      },
       'kind': {
         'type': 'string',
         'enum': [
@@ -803,10 +849,14 @@ abstract final class OrchestratorTools {
       'fallback_note': {'type': 'string'},
       'delivery': {
         'type': 'object',
-        'description': 'Optional delivery summary metadata when kind == "done".',
+        'description':
+            'Optional delivery summary metadata when kind == "done".',
         'properties': {
           'headline': {'type': 'string'},
-          'highlights': {'type': 'array', 'items': {'type': 'string'}},
+          'highlights': {
+            'type': 'array',
+            'items': {'type': 'string'},
+          },
           'tests_passed': {'type': 'integer'},
           'tests_total': {'type': 'integer'},
           'branches_cleaned': {'type': 'boolean'},
@@ -820,7 +870,10 @@ abstract final class OrchestratorTools {
     'type': 'object',
     'properties': {
       'summary_only': {'type': 'boolean'},
-      'seqs': {'type': 'array', 'items': {'type': 'integer'}},
+      'seqs': {
+        'type': 'array',
+        'items': {'type': 'integer'},
+      },
       'since': {'type': 'integer'},
       'agent': {'type': 'string'},
       'kind': {
@@ -847,9 +900,15 @@ abstract final class OrchestratorTools {
         'type': 'string',
         'enum': ['switch_target', 'merge', 'kill'],
       },
-      'agent': {'type': 'string', 'description': 'Target agent for switch_target.'},
+      'agent': {
+        'type': 'string',
+        'description': 'Target agent for switch_target.',
+      },
       'agent_label': {'type': 'string'},
-      'model': {'type': 'string', 'description': 'Target model for switch_target.'},
+      'model': {
+        'type': 'string',
+        'description': 'Target model for switch_target.',
+      },
       'force': {
         'type': 'boolean',
         'description': 'Override unmerged worktree kill guard or review gate.',
@@ -866,7 +925,10 @@ abstract final class OrchestratorTools {
       'question': {'type': 'string'},
       'requested_by': {'type': 'string'},
       'mention_target': {'type': 'string'},
-      'waiting_members': {'type': 'array', 'items': {'type': 'string'}},
+      'waiting_members': {
+        'type': 'array',
+        'items': {'type': 'string'},
+      },
       'options': {
         'type': 'array',
         'items': {

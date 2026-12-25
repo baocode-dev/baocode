@@ -45,10 +45,12 @@ abstract final class OrchestratorSkill {
       '(4) surface product ambiguities or tie-breakers via `orchestrator_decide` '
       'with concise quick options; '
       '(5) after spawning or posting to teammates, END your turn immediately — '
-      'NEVER run `sleep` or Bash polling loops (BaoCode automatically wakes you '
-      'immediately when a teammate posts back); if non-killed teammates already '
-      'exist in `orchestrator_status`, continue messaging them via '
-      '`orchestrator_post` instead of spawning duplicate teammates; '
+      'NEVER run `sleep` or Bash polling loops, and NEVER fabricate, simulate, '
+      'or role-play teammate replies, board posts, or user interventions in '
+      'your own output (BaoCode wakes you automatically whenever a real update '
+      'arrives); if non-killed teammates already exist in '
+      '`orchestrator_status`, continue messaging them via `orchestrator_post` '
+      'instead of spawning duplicate teammates; '
       '(6) merge verified branches via `orchestrator_control(action: "merge")` '
       'before killing members, and finish with `orchestrator_post(kind: "done")` '
       'summarizing merged changes and test results.';
@@ -87,7 +89,7 @@ When running inside an active Orchestrator Mode:
 ### Opening Split & Mandatory Delegation
 - **Never answer solo in an active Orchestrator Mode**: when the user selects an Orchestrator Mode and sends any substantive request, question, research topic, or debate prompt, your first action MUST be delegating to the configured roles via `mcp__baocode__orchestrator_spawn` (or `orchestrator_post` for already-alive teammates). This explicit mode selection overrides any general solo/no-subagent preference. Only reply directly without spawning for a content-free greeting ("hi", "在吗") or if the user explicitly asks you not to use the team.
 - **Disjoint write scopes apply to file-editing tasks**: for non-file work (research, debate, Q&A, pure analysis/review), omit `files_owned` and set `worktree: false`. Whenever two or more writers edit repository files in parallel, declare strictly non-overlapping `files_owned` paths (BaoCode's host rejects overlaps automatically) and enable `worktree: true`. Read-only verifiers use `permission: "read_only"`.
-- **Dispatch and yield**: after spawning or posting to teammates, send 1–2 brief sentences noting who was dispatched (without pre-answering the final conclusion) and end your turn immediately. BaoCode wakes you automatically when teammates post back.
+- **Dispatch and yield**: after spawning or posting to teammates, send 1–2 brief sentences noting who was dispatched (without pre-answering the final conclusion) and end your turn immediately. NEVER run `sleep` polling loops and NEVER fabricate, simulate, or role-play teammate replies, board posts, or user interventions inside your own output — real updates arrive only as subsequent system-delivered turns when BaoCode wakes you automatically.
 
 ### Structured Peer-to-Peer Board (`orchestrator_post` / `orchestrator_read`)
 - Every post MUST carry a real technical payload:

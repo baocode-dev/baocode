@@ -203,7 +203,10 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
       label: 'Claude Code',
       source: 'builtin',
       models: [
-        OrchestratorModelOption(id: 'claude-opus-4-6', label: 'claude-opus-4-6'),
+        OrchestratorModelOption(
+          id: 'claude-opus-4-6',
+          label: 'claude-opus-4-6',
+        ),
         OrchestratorModelOption(
           id: 'claude-sonnet-4-6',
           label: 'claude-sonnet-4-6',
@@ -461,11 +464,7 @@ class OrchestratorRuntime extends ChangeNotifier {
        _cwd = cwd {
     this.host.attachRuntime(this);
     _availableAgents = this.host.listAvailableAgents();
-    OrchestratorRuntimeRegistry.register(
-      this,
-      sessionId: sessionId,
-      cwd: cwd,
-    );
+    OrchestratorRuntimeRegistry.register(this, sessionId: sessionId, cwd: cwd);
   }
 
   /// Optional app-wide factory wired at startup (`OrchestratorTools.start`) so
@@ -593,6 +592,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     );
     _notify();
   }
+
   /// Whether this runtime holds any mode, draft, timeline card, or execution
   /// state worth persisting across conversation switches or app restarts.
   bool get hasPersistentState =>
@@ -739,8 +739,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       return;
     }
     if (archiveIfNeeded) {
-      if (_delivery case final prev?
-          when !_archivedRuns.containsKey(prev.id)) {
+      if (_delivery case final prev? when !_archivedRuns.containsKey(prev.id)) {
         _archivedRuns[prev.id] = OrchestratorRunArchive(
           id: prev.id,
           modeName: _activeMode?.name ?? _contract?.modeName ?? '编排模式',
@@ -835,8 +834,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_phase == OrchestratorPhase.completed) {
       // Preserve prior delivery archive and timeline history, while starting
       // the live top-dock canvas fresh for this new round.
-      if (_delivery case final prev?
-          when !_archivedRuns.containsKey(prev.id)) {
+      if (_delivery case final prev? when !_archivedRuns.containsKey(prev.id)) {
         _archivedRuns[prev.id] = OrchestratorRunArchive(
           id: prev.id,
           modeName: _activeMode?.name ?? _contract?.modeName ?? '编排模式',
@@ -923,8 +921,7 @@ class OrchestratorRuntime extends ChangeNotifier {
         );
         final itemId = _nextItemId('bp');
         _activeDesignBlueprintId = itemId;
-        final openingNote =
-            '已载入「${existing.name}」，点上方节点悬浮改模型或直接发话重排：';
+        final openingNote = '已载入「${existing.name}」，点上方节点悬浮改模型或直接发话重排：';
         _designMessages.add(
           OrchestratorDesignMessage(
             isUser: false,
@@ -1050,8 +1047,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       final mode = _buildModeFromPrompt(prompt);
       return applyDraft(
         mode,
-        commentary:
-            '已按你的习惯搭好「${mode.name}」：点任意角色原地微调模型，或继续发话让我改，满意后保存为可复用模式：',
+        commentary: '已按你的习惯搭好「${mode.name}」：点任意角色原地微调模型，或继续发话让我改，满意后保存为可复用模式：',
       );
     }
 
@@ -1062,7 +1058,9 @@ class OrchestratorRuntime extends ChangeNotifier {
     String? highlight;
     String reply;
 
-    if (prompt.contains('测试') || prompt.contains('单测') || prompt.contains('文档')) {
+    if (prompt.contains('测试') ||
+        prompt.contains('单测') ||
+        prompt.contains('文档')) {
       final isDoc = prompt.contains('文档');
       final newId = 'r${_clock().millisecondsSinceEpoch}';
       final agent = _pickAgent(isDoc ? 'antigravity' : 'codex');
@@ -1111,8 +1109,7 @@ class OrchestratorRuntime extends ChangeNotifier {
             role,
       ];
       highlight = roles.isNotEmpty ? roles.first.id : null;
-      reply =
-          '已将执行类角色切换为高性价比的 ${cheapAgent.label} / $cheapModel，高阶模型留作审查把关。';
+      reply = '已将执行类角色切换为高性价比的 ${cheapAgent.label} / $cheapModel，高阶模型留作审查把关。';
     } else if (lower.contains('opus')) {
       final claude = _pickAgent('claude-code');
       final opus = _pickModel(claude, preferred: ['opus']);
@@ -1283,10 +1280,10 @@ class OrchestratorRuntime extends ChangeNotifier {
         'main thread. Even if the user\'s message is a short question, a '
         'debate/research topic, a brainstorming prompt, or non-coding work, '
         'you MUST delegate it through the team — your role is coordination '
-        'and final synthesis, NOT direct solo answering. Only reply directly '
-        'without calling orchestrator tools for a content-free greeting '
-        '(e.g. "hi", "在吗") or if the user explicitly says "don\'t use the '
-        'team, answer directly".\n'
+        'and final synthesis, NOT direct solo answering. Only skip team '
+        'delegation for a content-free greeting (e.g. "hi", "在吗") or when '
+        'this exact user message explicitly instructs you to answer without '
+        'the team.\n'
         '3. REQUIRED FIRST ACTION: immediately invoke '
         'mcp__baocode__orchestrator_spawn using the exact id, agent, model, '
         'effort, permission, and stage listed above (or '
@@ -1298,13 +1295,15 @@ class OrchestratorRuntime extends ChangeNotifier {
         '4. After spawning or posting to teammates, send 1-2 brief sentences '
         'noting who was dispatched (do NOT pre-answer the final conclusion '
         'and do NOT emit reply suggestion buttons while waiting for teammates) '
-        'and END your turn immediately. NEVER run sleep or Bash polling loops '
-        '— BaoCode wakes you automatically whenever a teammate posts back.\n'
+        'and END your turn immediately. NEVER run sleep or Bash polling loops, '
+        'and NEVER fabricate, simulate, or role-play teammate replies, board '
+        'posts, or user interventions inside your own output — real updates '
+        'arrive only in subsequent system-delivered turns when BaoCode wakes '
+        'you automatically.\n'
         '5. Keep board posts structured and concise via orchestrator_post '
-        'without filler pleasantries, treat any [human_intervention] board '
-        'event as authoritative user input entered inside a member '
-        'conversation, surface product ambiguities or deadlocks via '
-        'orchestrator_decide, and once all stages complete (including verify '
+        'without filler pleasantries, surface product ambiguities or '
+        'deadlocks via orchestrator_decide, and only after real teammate '
+        'results arrive for every required stage (including verify '
         'review_pass when reviewGate=true), present the synthesized final '
         'answer and close the run with '
         'mcp__baocode__orchestrator_post(kind: "done", to: "all").'
@@ -1326,7 +1325,8 @@ class OrchestratorRuntime extends ChangeNotifier {
     final nextAgentLabel =
         agentLabel ??
         (agentId != null
-            ? (resolvedAgent?.label ?? defaultOrchestratorAgentLabel(nextAgentId))
+            ? (resolvedAgent?.label ??
+                  defaultOrchestratorAgentLabel(nextAgentId))
             : current.mode.leader.agentLabel);
     final nextModel =
         model ??
@@ -1372,7 +1372,8 @@ class OrchestratorRuntime extends ChangeNotifier {
     final nextAgentLabel =
         agentLabel ??
         (agentId != null
-            ? (resolvedAgent?.label ?? defaultOrchestratorAgentLabel(nextAgentId))
+            ? (resolvedAgent?.label ??
+                  defaultOrchestratorAgentLabel(nextAgentId))
             : existing.agentLabel);
     final nextModel =
         model ??
@@ -1808,9 +1809,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (kind == OrchestratorBoardPostKind.decision) {
       final waiting = <String>[
         if (sender != null) sender.name else resolvedFrom,
-        if (post.to != 'all' &&
-            post.to != '指挥官' &&
-            post.to != resolvedFrom)
+        if (post.to != 'all' && post.to != '指挥官' && post.to != resolvedFrom)
           post.to,
       ];
       _emitDecisionInternal(
@@ -2068,11 +2067,7 @@ class OrchestratorRuntime extends ChangeNotifier {
           status: OrchestratorMemberStatus.working,
           currentActivity: '处理用户补充：$trimmed',
         ),
-        OrchestratorTraceEntry(
-          kind: 'user',
-          detail: trimmed,
-          timestamp: now,
-        ),
+        OrchestratorTraceEntry(kind: 'user', detail: trimmed, timestamp: now),
       );
       _notify();
     }
@@ -2097,7 +2092,8 @@ class OrchestratorRuntime extends ChangeNotifier {
     final idx = _members.indexWhere((m) => m.id == memberId);
     if (idx < 0) return null;
     final member = _members[idx];
-    final autoFallback = forceFallback || (_activeMode?.rules.autoFallback ?? true);
+    final autoFallback =
+        forceFallback || (_activeMode?.rules.autoFallback ?? true);
     final fallback = member.fallback;
     if (!autoFallback || fallback == null) {
       _members[idx] = member.copyWith(
@@ -2180,11 +2176,7 @@ class OrchestratorRuntime extends ChangeNotifier {
 
     _autoHealEvents.add(event);
     _timeline.add(
-      OrchestratorAutoHealItem(
-        id: event.id,
-        timestamp: now,
-        event: event,
-      ),
+      OrchestratorAutoHealItem(id: event.id, timestamp: now, event: event),
     );
     _notify();
     return event;
@@ -2230,7 +2222,8 @@ class OrchestratorRuntime extends ChangeNotifier {
     _decisions[idx] = resolved;
 
     final timelineIdx = _timeline.indexWhere(
-      (item) => item is OrchestratorDecisionItem && item.request.id == decisionId,
+      (item) =>
+          item is OrchestratorDecisionItem && item.request.id == decisionId,
     );
     if (timelineIdx >= 0) {
       _timeline[timelineIdx] = OrchestratorDecisionItem(
@@ -2240,7 +2233,8 @@ class OrchestratorRuntime extends ChangeNotifier {
       );
     }
 
-    if (pendingDecision == null && _phase == OrchestratorPhase.awaitingDecision) {
+    if (pendingDecision == null &&
+        _phase == OrchestratorPhase.awaitingDecision) {
       _phase = OrchestratorPhase.running;
     }
 
@@ -2424,11 +2418,7 @@ class OrchestratorRuntime extends ChangeNotifier {
             status: OrchestratorMemberStatus.done,
             elapsed: _elapsedFor(member, now),
           ),
-          OrchestratorTraceEntry(
-            kind: 'merge',
-            detail: result,
-            timestamp: now,
-          ),
+          OrchestratorTraceEntry(kind: 'merge', detail: result, timestamp: now),
         );
         _notify();
         return result;
@@ -2541,8 +2531,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     'boardCount': _board.length,
     'members': [for (final m in _members) m.toJson()],
     if (pendingDecision != null) 'pendingDecision': pendingDecision!.toJson(),
-    if (_autoHealEvents.isNotEmpty)
-      'autoHealCount': _autoHealEvents.length,
+    if (_autoHealEvents.isNotEmpty) 'autoHealCount': _autoHealEvents.length,
     if (_delivery != null) 'delivery': _delivery!.toJson(),
   };
 
@@ -2556,8 +2545,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_activeDesignBlueprintId != null)
       'activeDesignBlueprintId': _activeDesignBlueprintId,
     if (_contract != null) 'contract': _contract!.toJson(),
-    if (_board.isNotEmpty)
-      'board': [for (final post in _board) post.toJson()],
+    if (_board.isNotEmpty) 'board': [for (final post in _board) post.toJson()],
     if (_members.isNotEmpty)
       'members': [for (final member in _members) member.toJson()],
     if (_autoHealEvents.isNotEmpty)
@@ -2952,14 +2940,10 @@ class OrchestratorRuntime extends ChangeNotifier {
     final bPrefix = _globBase(b);
     if (aPrefix == '.' || bPrefix == '.') return true;
     if (aHasGlob && !bHasGlob) {
-      return _globMatches(a, b) ||
-          aPrefix == b ||
-          aPrefix.startsWith('$b/');
+      return _globMatches(a, b) || aPrefix == b || aPrefix.startsWith('$b/');
     }
     if (bHasGlob && !aHasGlob) {
-      return _globMatches(b, a) ||
-          bPrefix == a ||
-          bPrefix.startsWith('$a/');
+      return _globMatches(b, a) || bPrefix == a || bPrefix.startsWith('$a/');
     }
     return aPrefix == bPrefix ||
         aPrefix.startsWith('$bPrefix/') ||

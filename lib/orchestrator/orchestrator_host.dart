@@ -47,7 +47,9 @@ abstract final class OrchestratorAgentCatalog {
         id,
         () => _AgentBucket(
           id: id,
-          label: label.trim().isEmpty ? defaultOrchestratorAgentLabel(id) : label,
+          label: label.trim().isEmpty
+              ? defaultOrchestratorAgentLabel(id)
+              : label,
           source: source,
           available: available,
         ),
@@ -275,7 +277,8 @@ class WorkspaceOrchestratorHost
     List<({String from, String message, bool isUserDirect, String? extraNote})>
   >
   _pendingMemberDispatches = {};
-  final List<({String from, String message})> _pendingCoordinatorDispatches = [];
+  final List<({String from, String message})> _pendingCoordinatorDispatches =
+      [];
   AgentThread? _coordinatorBoundThread;
   VoidCallback? _coordinatorSessionListener;
   final Map<ChatSession, VoidCallback> _designSessionListeners = {};
@@ -460,11 +463,7 @@ class WorkspaceOrchestratorHost
     _selectModelIfPresent(session, member.model);
     _selectEffortIfPresent(session, member.model, member.effort);
     _selectPermissionForRole(session, member.permission, caller);
-    _bindMemberWatchdog(
-      member.id,
-      session,
-      worktreePath: member.worktreePath,
-    );
+    _bindMemberWatchdog(member.id, session, worktreePath: member.worktreePath);
     return (session: session, revivedFresh: true);
   }
 
@@ -500,7 +499,10 @@ class WorkspaceOrchestratorHost
     }
     buf.write(
       'Continue directly without repeating completed work and reply via '
-      'mcp__baocode__orchestrator_post.</system-reminder>',
+      'mcp__baocode__orchestrator_post (align, reply, handoff, review_reject, '
+      'review_pass, blocker). After posting or while waiting for a teammate, '
+      'end your turn immediately — NEVER poll with sleep or simulate/fabricate '
+      'teammate replies or user interventions in your output.</system-reminder>',
     );
     return buf.toString();
   }
@@ -575,9 +577,7 @@ class WorkspaceOrchestratorHost
     if (choice == null || model.trim().isEmpty) return;
     final wanted = model.trim().toLowerCase();
     final match =
-        choice.options
-            .where((o) => o.id.toLowerCase() == wanted)
-            .firstOrNull ??
+        choice.options.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
         choice.options
             .where((o) => o.label.toLowerCase() == wanted)
             .firstOrNull;
@@ -586,7 +586,11 @@ class WorkspaceOrchestratorHost
     }
   }
 
-  void _selectEffortIfPresent(ChatSession session, String model, String effort) {
+  void _selectEffortIfPresent(
+    ChatSession session,
+    String model,
+    String effort,
+  ) {
     final wanted = effort.trim().toLowerCase();
     if (wanted.isEmpty) return;
     final modelId = session.models?.selected.id ?? model.trim();
@@ -707,11 +711,15 @@ class WorkspaceOrchestratorHost
             'Permission: ${member.permission.id}. '
             '${member.filesOwned.isNotEmpty ? 'Owned files: ${member.filesOwned.join(', ')}. Do NOT edit files outside your owned scope. ' : ''}'
             'Use mcp__baocode__orchestrator_post to coordinate with peers '
-            '(align, reply, handoff, review_reject, review_pass, blocker, done) '
-            'without filler pleasantries. Always deliver your substantive '
-            'result via mcp__baocode__orchestrator_post (to the target peer '
-            'or "指挥官") before ending your turn so they are woken '
-            'automatically.</system-reminder>',
+            '(align, reply, handoff, review_reject, review_pass, blocker) '
+            'without filler pleasantries (only the coordinator closes the run '
+            'with kind="done"). Always deliver your substantive result via '
+            'mcp__baocode__orchestrator_post (to the target peer or "指挥官") '
+            'and end your turn immediately — if you need a teammate post that '
+            'has not arrived yet, end your turn and wait for automatic wakeup. '
+            'NEVER run sleep/polling loops and NEVER simulate or fabricate '
+            'teammate replies or user interventions in your output.'
+            '</system-reminder>',
       ],
     );
 
@@ -876,15 +884,17 @@ class WorkspaceOrchestratorHost
       notes: [
         if (payload.extraNote != null) payload.extraNote!,
         if (payload.isUserDirect)
-          '<system-reminder>Direct message from the user to you '
+          '<system-reminder>Authoritative direct message from the user to you '
               '("$targetName") inside the active orchestration team. '
-              'Act on it directly and report via mcp__baocode__orchestrator_post '
-              'when relevant.</system-reminder>'
+              'Act on it directly, report via mcp__baocode__orchestrator_post '
+              'when relevant, and end your turn without fabricating teammate '
+              'replies.</system-reminder>'
         else
           '<system-reminder>Structured message routed from teammate '
               '"${payload.from}" via the BaoCode orchestrator board. Reply '
-              'directly to them with mcp__baocode__orchestrator_post when '
-              'done.</system-reminder>',
+              'directly with mcp__baocode__orchestrator_post and end your turn '
+              'to wait — NEVER poll with sleep or simulate teammate replies or '
+              'user interventions in your output.</system-reminder>',
       ],
     );
   }
@@ -896,8 +906,7 @@ class WorkspaceOrchestratorHost
       _pendingMemberDispatches.remove(memberId);
       return;
     }
-    final targetName =
-        _runtime?.memberByIdOrName(memberId)?.name ?? memberId;
+    final targetName = _runtime?.memberByIdOrName(memberId)?.name ?? memberId;
     while (queue.isNotEmpty && _canDeliverNow(session)) {
       final next = queue.removeAt(0);
       _sendToMemberSession(session, targetName, next);
@@ -932,21 +941,32 @@ class WorkspaceOrchestratorHost
     ChatSession session,
     ({String from, String message}) payload,
   ) {
+    final isHumanIntervention = payload.from == '人工介入';
     session.send(
       ComposerMessage(
         text: _formatCoordinatorWake(payload.from, payload.message),
       ),
       now: true,
       notes: [
-        '<system-reminder>Orchestrator board update routed from '
-            '"${payload.from}". Inspect and advance the workflow: if another '
-            'role (e.g. a verify/review role) still needs to act or respond, '
-            'spawn or message them via mcp__baocode__orchestrator_spawn / '
-            'orchestrator_post and end your turn to wait; if all stages are '
-            'complete and verified, present the synthesized final answer to '
-            'the user and close the run with '
-            'mcp__baocode__orchestrator_post(kind: "done", to: "all").'
-            '</system-reminder>',
+        if (isHumanIntervention)
+          '<system-reminder>Authoritative user intervention entered directly '
+              'inside a teammate conversation. Align ongoing coordination and '
+              'acceptance criteria to this latest user instruction. Do NOT '
+              'fabricate additional teammate replies; wait for real posts '
+              'before closing the run.</system-reminder>'
+        else
+          '<system-reminder>Orchestrator board update routed from '
+              '"${payload.from}". Inspect and advance the workflow: if another '
+              'role (e.g. a verify/review role) is still working or needs to '
+              'respond, spawn or message them via '
+              'mcp__baocode__orchestrator_spawn / orchestrator_post and end '
+              'your turn immediately to wait (NEVER simulate or fabricate '
+              'teammate replies or user interventions in your output); only '
+              'once all required stages have genuinely posted their results '
+              'and passed review, present the synthesized final answer to the '
+              'user and close the run with '
+              'mcp__baocode__orchestrator_post(kind: "done", to: "all").'
+              '</system-reminder>',
       ],
     );
   }
@@ -960,7 +980,8 @@ class WorkspaceOrchestratorHost
     }
     if (!coordinator.isOpen) return;
     final session = coordinator.session;
-    while (_pendingCoordinatorDispatches.isNotEmpty && _canDeliverNow(session)) {
+    while (_pendingCoordinatorDispatches.isNotEmpty &&
+        _canDeliverNow(session)) {
       final next = _pendingCoordinatorDispatches.removeAt(0);
       _sendToCoordinatorSession(session, next);
     }
@@ -1039,11 +1060,7 @@ class WorkspaceOrchestratorHost
     );
     _selectModelIfPresent(session, newModel);
     _selectPermissionForRole(session, member.permission, caller);
-    _bindMemberWatchdog(
-      member.id,
-      session,
-      worktreePath: member.worktreePath,
-    );
+    _bindMemberWatchdog(member.id, session, worktreePath: member.worktreePath);
 
     session.send(
       ComposerMessage(text: handoverBrief),
@@ -1051,8 +1068,10 @@ class WorkspaceOrchestratorHost
         '<system-reminder>$orchestratorInternalSessionMarker'
             'Seamless auto-heal handover for role "${member.name}". '
             'Continue directly in the existing branch/worktree without '
-            'redoing completed work, and post updates via '
-            'mcp__baocode__orchestrator_post.</system-reminder>',
+            'redoing completed work, post updates via '
+            'mcp__baocode__orchestrator_post, and end your turn to wait — '
+            'NEVER poll with sleep or simulate teammate replies or user '
+            'interventions in your output.</system-reminder>',
       ],
     );
     return session.sessionId ?? 'orch-worker-${member.id}-$newModel';
