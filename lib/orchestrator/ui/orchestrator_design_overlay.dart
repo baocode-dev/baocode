@@ -179,6 +179,14 @@ class _OrchestratorDesignOverlayState extends State<OrchestratorDesignOverlay> {
                         hasDraft: draft != null,
                         isLive: false,
                         expanded: true,
+                        canDeleteMode:
+                            draft != null && draft.isEditingExisting,
+                        onDeleteMode:
+                            draft != null &&
+                                draft.isEditingExisting &&
+                                widget.onDeleteMode != null
+                            ? () => widget.onDeleteMode!(draft.mode.id)
+                            : null,
                         onCancelDesign: widget.onCancelDesign,
                         onSaveDraft: widget.onSaveDraft,
                       ),

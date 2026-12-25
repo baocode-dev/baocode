@@ -2321,6 +2321,28 @@
     }
   },
   "stopConfirmStop": "Stop",
+  "stopConfirmOrchestratorMessage": "Stop all running orchestrator members?",
+  "stopConfirmOrchestratorDetail": "{count, plural, =1{1 orchestrator member is still running. You can resume it later.} other{{count} orchestrator members are still running. You can resume them later.}}",
+  "@stopConfirmOrchestratorDetail": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stopConfirmOrchestratorAndBackgroundDetail": "{orchestratorCount, plural, =1{1 orchestrator member} other{{orchestratorCount} orchestrator members}} and {backgroundCount, plural, =1{1 background task} other{{backgroundCount} background tasks}} will stop too.",
+  "@stopConfirmOrchestratorAndBackgroundDetail": {
+    "placeholders": {
+      "orchestratorCount": {
+        "type": "int"
+      },
+      "backgroundCount": {
+        "type": "int"
+      }
+    }
+  },
+  "stopConfirmOrchestratorStop": "Stop All",
+  "composerStopOrchestrator": "Stop all orchestrator members",
   "tabClose": "Close",
   "tabCloseOthers": "Close Others",
   "tabCloseToTheRight": "Close to the Right",
@@ -9995,8 +10017,17 @@
   },
   "orchestratorEditModeAction": "Edit",
   "orchestratorEditModeTooltip": "Adjust this orchestrator mode in chat",
-  "orchestratorCreateModeAction": "+ New orchestrator mode…",
-  "orchestratorCreateModeHint": "AI chat",
+  "orchestratorDeleteModeTooltip": "Delete this orchestrator mode",
+  "orchestratorDeleteModeConfirm": "Delete orchestrator mode \"{name}\"?",
+  "@orchestratorDeleteModeConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "orchestratorDeleteModeDetail": "This cannot be undone. Existing conversations are not affected.",
+  "orchestratorCreateModeAction": "New orchestrator mode…",
   "orchestratorDesigningMode": "Design Mode",
   "orchestratorDesignPlaceholderEmpty": "Describe how you want the team split, or ask AI to propose one for this repo…",
   "orchestratorDesignPlaceholderRefine": "Tell AI how to adjust roles, models, or rules…",

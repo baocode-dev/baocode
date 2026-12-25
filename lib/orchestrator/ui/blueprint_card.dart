@@ -498,9 +498,7 @@ class _OrchestratorBlueprintCardState extends State<OrchestratorBlueprintCard> {
           foregroundColor: draft.isSaved ? p.pass : p.accentText,
           fontSize: 11,
         ),
-        if (widget.onDeleteMode != null &&
-            draft.isEditingExisting &&
-            !draft.mode.builtIn) ...[
+        if (widget.onDeleteMode != null && draft.isEditingExisting) ...[
           const SizedBox(width: 4),
           OrchestratorCompactButton(
             key: const ValueKey('blueprint-delete-btn'),

@@ -77,10 +77,7 @@ class OrchestratorWorkspacePanel extends StatelessWidget {
         onSaveDraft: onSaveDraft,
         onUseSavedMode: onUseSavedMode,
         onExitDesign: onExitDesign,
-        onDeleteMode:
-            draft.isEditingExisting &&
-                !draft.mode.builtIn &&
-                onDeleteMode != null
+        onDeleteMode: draft.isEditingExisting && onDeleteMode != null
             ? () => onDeleteMode!(draft.mode.id)
             : null,
         onCollapse: onToggleCollapsed,
@@ -321,7 +318,7 @@ class OrchestratorWorkspacePanel extends StatelessWidget {
                   fontSize: 11,
                   onTap: () => onEditMode!(mode.id),
                 ),
-              if (mode != null && !mode.builtIn && onDeleteMode != null) ...[
+              if (mode != null && onDeleteMode != null) ...[
                 const SizedBox(width: 2),
                 OrchestratorCompactButton(
                   key: const ValueKey('panel-delete-mode-btn'),

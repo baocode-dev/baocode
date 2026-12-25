@@ -3571,6 +3571,48 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stopConfirmStop => 'Stop';
 
   @override
+  String get stopConfirmOrchestratorMessage =>
+      'Stop all running orchestrator members?';
+
+  @override
+  String stopConfirmOrchestratorDetail(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count orchestrator members are still running. You can resume them later.',
+      one: '1 orchestrator member is still running. You can resume it later.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      orchestratorCount,
+      locale: localeName,
+      other: '$orchestratorCount orchestrator members',
+      one: '1 orchestrator member',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      backgroundCount,
+      locale: localeName,
+      other: '$backgroundCount background tasks',
+      one: '1 background task',
+    );
+    return '$_temp0 and $_temp1 will stop too.';
+  }
+
+  @override
+  String get stopConfirmOrchestratorStop => 'Stop All';
+
+  @override
+  String get composerStopOrchestrator => 'Stop all orchestrator members';
+
+  @override
   String get tabClose => 'Close';
 
   @override
@@ -15960,10 +16002,19 @@ class AppLocalizationsEn extends AppLocalizations {
       'Adjust this orchestrator mode in chat';
 
   @override
-  String get orchestratorCreateModeAction => '+ New orchestrator mode…';
+  String get orchestratorDeleteModeTooltip => 'Delete this orchestrator mode';
 
   @override
-  String get orchestratorCreateModeHint => 'AI chat';
+  String orchestratorDeleteModeConfirm(String name) {
+    return 'Delete orchestrator mode \"$name\"?';
+  }
+
+  @override
+  String get orchestratorDeleteModeDetail =>
+      'This cannot be undone. Existing conversations are not affected.';
+
+  @override
+  String get orchestratorCreateModeAction => 'New orchestrator mode…';
 
   @override
   String get orchestratorDesigningMode => 'Design Mode';

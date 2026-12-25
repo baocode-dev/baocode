@@ -3610,6 +3610,36 @@ class AppLocalizationsVi extends AppLocalizations {
   String get stopConfirmStop => 'Dừng lại';
 
   @override
+  String get stopConfirmOrchestratorMessage =>
+      'Dừng tất cả thành viên điều phối đang chạy?';
+
+  @override
+  String stopConfirmOrchestratorDetail(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count thành viên điều phối vẫn đang chạy. Bạn có thể tiếp tục sau.',
+      one: '1 thành viên điều phối vẫn đang chạy. Bạn có thể tiếp tục sau.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  ) {
+    return '$orchestratorCount thành viên điều phối và $backgroundCount tác vụ đang chạy nền cũng sẽ dừng.';
+  }
+
+  @override
+  String get stopConfirmOrchestratorStop => 'Dừng tất cả';
+
+  @override
+  String get composerStopOrchestrator => 'Dừng tất cả thành viên điều phối';
+
+  @override
   String get tabClose => 'Đóng';
 
   @override
@@ -16025,10 +16055,19 @@ class AppLocalizationsVi extends AppLocalizations {
       'Chỉnh sửa chế độ điều phối này trong cuộc trò chuyện';
 
   @override
-  String get orchestratorCreateModeAction => '+ Tạo chế độ điều phối…';
+  String get orchestratorDeleteModeTooltip => 'Xóa chế độ điều phối này';
 
   @override
-  String get orchestratorCreateModeHint => 'Tạo bằng AI';
+  String orchestratorDeleteModeConfirm(String name) {
+    return 'Xóa chế độ điều phối \"$name\"?';
+  }
+
+  @override
+  String get orchestratorDeleteModeDetail =>
+      'Không thể hoàn tác. Các cuộc trò chuyện hiện có sẽ không bị ảnh hưởng.';
+
+  @override
+  String get orchestratorCreateModeAction => 'Tạo chế độ điều phối…';
 
   @override
   String get orchestratorDesigningMode => 'Thiết kế chế độ';

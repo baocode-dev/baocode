@@ -455,13 +455,23 @@ class _ChatScreenState extends State<ChatScreen>
     _composerKey.currentState?.focus();
   }
 
-  void _exitOrchestratorMode() {
+  Future<void> _exitOrchestratorMode() async {
+    if (_session.hasRunningOrchestratorMembers) {
+      final stopped = await stopTurn(context, _session);
+      if (!stopped || !mounted) return;
+    }
     _session.selectOrchestratorMode(null);
     setState(() {
       _focusedOrchestratorMemberId = null;
       _inspectingOrchestratorArchiveId = null;
     });
     _composerKey.currentState?.focus();
+  }
+
+  Future<void> _deleteOrchestratorMode(String modeId) async {
+    final mode = _session.orchestratorStore.byId(modeId);
+    if (mode == null) return;
+    await confirmDeleteOrchestratorMode(context, _session, mode);
   }
 
   void _renameOrchestratorMode(String newName) {
@@ -978,7 +988,8 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   Object? chatContextKey(String key) => switch (key) {
     ChatContextKeys.inChat => _keyScope.hasFocus,
-    ChatContextKeys.requestInProgress => _session.isStreaming,
+    ChatContextKeys.requestInProgress =>
+      _session.isStreaming || _session.hasRunningOrchestratorMembers,
     ChatContextKeys.hasToolConfirmation =>
       _session.pendingInteraction is ApprovalRequest,
     ChatContextKeys.subagentVisible =>
@@ -995,8 +1006,8 @@ class _ChatScreenState extends State<ChatScreen>
     ChatCommandIds.focusInput: _focusInput,
     ChatCommandIds.focusList: _focusList,
     ChatCommandIds.find: _findIn,
-    if (_session.isStreaming)
-      ChatCommandIds.cancel: () => stopTurn(context, _session),
+    if (_session.isStreaming || _session.hasRunningOrchestratorMembers)
+      ChatCommandIds.cancel: () => unawaited(stopTurn(context, _session)),
     if (_session.pendingInteraction is ApprovalRequest) ...{
       ChatCommandIds.acceptTool: () =>
           _answer(const ApprovalAnswer(ApprovalDecision.allowOnce)),
@@ -1133,13 +1144,19 @@ class _ChatScreenState extends State<ChatScreen>
     final runtime = _session.orchestratorOrNull;
     if (runtime == null || !_hasOrchestratorHeaderControls) return null;
     final replay = _inspectingOrchestratorArchive;
+    final draft = runtime.draft;
+    final canDelete = draft != null && draft.isEditingExisting;
     return OrchestratorHeaderActionsRow(
       designing: _session.isDesigningOrchestrator,
-      hasDraft: runtime.draft != null,
+      hasDraft: draft != null,
       isLive: _isOrchestratorLive,
       expanded: true,
       isReplay: replay != null,
+      canDeleteMode: canDelete,
       focusedMember: _focusedOrchestratorMember,
+      onDeleteMode: canDelete
+          ? () => unawaited(_deleteOrchestratorMode(draft.mode.id))
+          : null,
       onCancelDesign: _cancelOrchestratorDesign,
       onSaveDraft: _saveOrchestratorDesignDraft,
       onEditMode: runtime.activeMode == null
@@ -1148,7 +1165,7 @@ class _ChatScreenState extends State<ChatScreen>
               existingModeId: runtime.activeMode!.id,
             ),
       onReturnCoordinator: () => _focusOrchestratorNode(null),
-      onExitOrchestrator: _exitOrchestratorMode,
+      onExitOrchestrator: () => unawaited(_exitOrchestratorMode()),
       onCloseReplay: _closeOrchestratorReplay,
     );
   }
@@ -2337,8 +2354,7 @@ class _ChatScreenState extends State<ChatScreen>
       openEditor: widget.openEditor,
       onSaveDraft: _saveOrchestratorDesignDraft,
       onCancelDesign: _cancelOrchestratorDesign,
-      onDeleteMode: (modeId) =>
-          unawaited(_session.deleteOrchestratorMode(modeId)),
+      onDeleteMode: (modeId) => unawaited(_deleteOrchestratorMode(modeId)),
     );
   }
 
@@ -2479,7 +2495,7 @@ class _ChatScreenState extends State<ChatScreen>
                         existingModeId: runtime.activeMode!.id,
                       );
                     },
-              onExitOrchestrator: _exitOrchestratorMode,
+              onExitOrchestrator: () => unawaited(_exitOrchestratorMode()),
               onCloseReplay: _closeOrchestratorReplay,
               onSelectDecision: (decisionId, option) => unawaited(
                 _session.resolveOrchestratorDecision(
@@ -2491,7 +2507,7 @@ class _ChatScreenState extends State<ChatScreen>
               onUpdateActiveMode: (mode) =>
                   unawaited(_session.updateActiveOrchestratorMode(mode)),
               onDeleteMode: (modeId) =>
-                  unawaited(_session.deleteOrchestratorMode(modeId)),
+                  unawaited(_deleteOrchestratorMode(modeId)),
               onStopMember: (memberId) =>
                   unawaited(_session.stopOrchestratorMember(memberId)),
               onFallbackMember: (memberId) => unawaited(

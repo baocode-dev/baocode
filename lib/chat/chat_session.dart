@@ -623,6 +623,31 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
             (m) => m.status == OrchestratorMemberStatus.working,
           ));
 
+  /// Number of actively running orchestrator team members under the active
+  /// mode, regardless of whether the main coordinator turn is currently
+  /// streaming.
+  int get runningOrchestratorMemberCount {
+    if (isDesigningOrchestrator) return 0;
+    final runtime = _orchestrator;
+    if (runtime == null ||
+        runtime.activeMode == null ||
+        runtime.phase == OrchestratorPhase.completed) {
+      return 0;
+    }
+    return runtime.runningMemberCount;
+  }
+
+  /// Whether the active orchestrator mode currently has running team members
+  /// (even after the main coordinator conversation has gone idle).
+  bool get hasRunningOrchestratorMembers => runningOrchestratorMemberCount > 0;
+
+  /// Stops all running orchestrator members immediately without cancelling an
+  /// idle coordinator kernel.
+  void stopOrchestratorMembers() {
+    _orchestrator?.stopAllMembers();
+    unawaited(_persistOrchestratorSessionNow());
+  }
+
   /// Direct user messages routed to a specific orchestrator member without
   /// blocking on the coordinator.
   List<({DateTime timestamp, UserMessageItem item})>
@@ -723,14 +748,21 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
   }
 
-  /// Deletes a user-created saved [OrchestratorMode] from [orchestratorStore].
+  /// Deletes a saved [OrchestratorMode] from [orchestratorStore].
   Future<bool> deleteOrchestratorMode(String modeId) async {
     final removed = await _orchestratorStore.delete(modeId);
     if (removed) {
-      if (_orchestrator?.activeMode?.id == modeId) {
-        _orchestrator!.clearMode();
-      } else if (_orchestrator?.draft?.mode.id == modeId) {
+      final editingDeleted = _orchestrator?.draft?.mode.id == modeId;
+      final activeDeleted = _orchestrator?.activeMode?.id == modeId;
+      if (editingDeleted) {
+        _disposeOrchestratorDesignSession();
         _orchestrator!.cancelDesign();
+      }
+      if (activeDeleted) {
+        if (_orchestrator!.hasRunningMembers) {
+          _orchestrator!.stopAllMembers();
+        }
+        _orchestrator!.clearMode();
       }
       unawaited(_persistOrchestratorSessionNow());
     }

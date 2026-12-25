@@ -220,9 +220,7 @@ class OrchestratorStore extends ChangeNotifier {
             final mode = OrchestratorMode.fromJson(item);
             if (seen.add(mode.id)) parsed.add(mode);
           }
-          if (parsed.isNotEmpty) {
-            _modes = parsed;
-          }
+          _modes = parsed;
         }
       } on Object catch (error) {
         debugPrint('Ignoring malformed orchestrator modes JSON: $error');

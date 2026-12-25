@@ -20,12 +20,14 @@ class OrchestratorHeaderTextButton extends StatelessWidget {
     required this.label,
     this.onTap,
     this.accent = false,
+    this.danger = false,
     this.tooltip,
   });
 
   final String label;
   final VoidCallback? onTap;
   final bool accent;
+  final bool danger;
   final String? tooltip;
 
   @override
@@ -34,16 +36,21 @@ class OrchestratorHeaderTextButton extends StatelessWidget {
     final child = HoverBuilder(
       cursor: onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
       builder: (context, hovered) {
-        final color = accent
+        final color = danger
+            ? (hovered ? p.reject : p.textMuted)
+            : accent
             ? (hovered ? p.accent : p.accentText)
             : (hovered ? p.textPrimary : p.textMuted);
+        final bg = hovered
+            ? (danger ? p.reject.withValues(alpha: 0.12) : p.hoverBg)
+            : Colors.transparent;
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
             decoration: BoxDecoration(
-              color: hovered ? p.hoverBg : Colors.transparent,
+              color: bg,
               borderRadius: BorderRadius.circular(5),
             ),
             child: Text(
@@ -492,7 +499,7 @@ class _OrchestratorHeaderTitleState extends State<OrchestratorHeaderTitle> {
               ],
               if (!_editingName && _isSpinningLive) ...[
                 const SizedBox(width: 6),
-                PixelLoader.agent(size: 9.5, color: p.accent),
+                const PixelLoader.agent(size: 12),
               ] else if (!_editingName && isWarn) ...[
                 const SizedBox(width: 5),
                 Icon(Codicons.question, size: 11.5, color: p.warn),
@@ -544,9 +551,11 @@ class OrchestratorHeaderActionsRow extends StatelessWidget {
     required this.isLive,
     required this.expanded,
     this.isReplay = false,
+    this.canDeleteMode = false,
     this.focusedMember,
     this.onCancelDesign,
     this.onSaveDraft,
+    this.onDeleteMode,
     this.onToggleExpanded,
     this.onEditMode,
     this.onReturnCoordinator,
@@ -559,9 +568,11 @@ class OrchestratorHeaderActionsRow extends StatelessWidget {
   final bool isLive;
   final bool expanded;
   final bool isReplay;
+  final bool canDeleteMode;
   final OrchestratorMemberState? focusedMember;
   final VoidCallback? onCancelDesign;
   final VoidCallback? onSaveDraft;
+  final VoidCallback? onDeleteMode;
   final VoidCallback? onToggleExpanded;
   final VoidCallback? onEditMode;
   final VoidCallback? onReturnCoordinator;
@@ -574,6 +585,16 @@ class OrchestratorHeaderActionsRow extends StatelessWidget {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (canDeleteMode && onDeleteMode != null) ...[
+            OrchestratorHeaderTextButton(
+              key: const ValueKey('canvas-delete-mode-btn'),
+              label: '删除',
+              danger: true,
+              tooltip: '删除此编排模式',
+              onTap: onDeleteMode,
+            ),
+            const SizedBox(width: 2),
+          ],
           if (onCancelDesign != null)
             OrchestratorHeaderTextButton(
               key: const ValueKey('canvas-cancel-design-btn'),

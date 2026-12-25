@@ -6094,6 +6094,39 @@ abstract class AppLocalizations {
   /// **'Stop'**
   String get stopConfirmStop;
 
+  /// No description provided for @stopConfirmOrchestratorMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop all running orchestrator members?'**
+  String get stopConfirmOrchestratorMessage;
+
+  /// No description provided for @stopConfirmOrchestratorDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 orchestrator member is still running. You can resume it later.} other{{count} orchestrator members are still running. You can resume them later.}}'**
+  String stopConfirmOrchestratorDetail(int count);
+
+  /// No description provided for @stopConfirmOrchestratorAndBackgroundDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'{orchestratorCount, plural, =1{1 orchestrator member} other{{orchestratorCount} orchestrator members}} and {backgroundCount, plural, =1{1 background task} other{{backgroundCount} background tasks}} will stop too.'**
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  );
+
+  /// No description provided for @stopConfirmOrchestratorStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop All'**
+  String get stopConfirmOrchestratorStop;
+
+  /// No description provided for @composerStopOrchestrator.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop all orchestrator members'**
+  String get composerStopOrchestrator;
+
   /// No description provided for @tabClose.
   ///
   /// In en, this message translates to:
@@ -25965,17 +25998,29 @@ abstract class AppLocalizations {
   /// **'Adjust this orchestrator mode in chat'**
   String get orchestratorEditModeTooltip;
 
+  /// No description provided for @orchestratorDeleteModeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this orchestrator mode'**
+  String get orchestratorDeleteModeTooltip;
+
+  /// No description provided for @orchestratorDeleteModeConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete orchestrator mode \"{name}\"?'**
+  String orchestratorDeleteModeConfirm(String name);
+
+  /// No description provided for @orchestratorDeleteModeDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'This cannot be undone. Existing conversations are not affected.'**
+  String get orchestratorDeleteModeDetail;
+
   /// No description provided for @orchestratorCreateModeAction.
   ///
   /// In en, this message translates to:
-  /// **'+ New orchestrator mode…'**
+  /// **'New orchestrator mode…'**
   String get orchestratorCreateModeAction;
-
-  /// No description provided for @orchestratorCreateModeHint.
-  ///
-  /// In en, this message translates to:
-  /// **'AI chat'**
-  String get orchestratorCreateModeHint;
 
   /// No description provided for @orchestratorDesigningMode.
   ///

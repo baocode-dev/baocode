@@ -236,11 +236,19 @@ typedef ComposerPickerFooter = ({
 });
 
 /// Inline trailing action inside a [ComposerPicker] option row.
-typedef ComposerPickerRowAction = ({
-  String label,
-  String? tooltip,
-  VoidCallback onTap,
-});
+class ComposerPickerRowAction {
+  const ComposerPickerRowAction({
+    required this.label,
+    required this.onTap,
+    this.tooltip,
+    this.danger = false,
+  });
+
+  final String label;
+  final String? tooltip;
+  final VoidCallback onTap;
+  final bool danger;
+}
 
 /// One titled extra section rendered beneath [ComposerPicker.options].
 class ComposerPickerSection {
@@ -262,12 +270,16 @@ class ComposerPickerSectionItem {
     required this.selected,
     required this.onSelected,
     this.action,
+    this.actions = const [],
   });
 
   final KernelOption option;
   final bool selected;
   final VoidCallback onSelected;
   final ComposerPickerRowAction? action;
+  final List<ComposerPickerRowAction> actions;
+
+  List<ComposerPickerRowAction> get allActions => [?action, ...actions];
 }
 
 /// Extended footer action for [ComposerPicker] with optional right-side hint
@@ -1551,13 +1563,11 @@ class ComposerPickerState extends State<ComposerPicker> {
             highlight: _highlight,
             onHover: (position) => _pointAt(i, position),
             onTap: () => _select(i),
-            rowAction: rowAction,
-            onRowAction: rowAction == null
-                ? null
-                : () {
-                    _setOpen(false);
-                    rowAction.onTap();
-                  },
+            rowActions: rowAction == null ? const [] : [rowAction],
+            onRowAction: (action) {
+              _setOpen(false);
+              action.onTap();
+            },
           ),
         ),
       );
@@ -1604,13 +1614,11 @@ class ComposerPickerState extends State<ComposerPicker> {
                   _setOpen(false);
                   item.onSelected();
                 },
-                rowAction: item.action,
-                onRowAction: item.action == null
-                    ? null
-                    : () {
-                        _setOpen(false);
-                        item.action!.onTap();
-                      },
+                rowActions: item.allActions,
+                onRowAction: (action) {
+                  _setOpen(false);
+                  action.onTap();
+                },
               ),
             ),
           );
@@ -2509,7 +2517,7 @@ class _PickerRow extends StatelessWidget {
     required this.highlight,
     required this.onHover,
     required this.onTap,
-    this.rowAction,
+    this.rowActions = const [],
     this.onRowAction,
   });
 
@@ -2539,8 +2547,8 @@ class _PickerRow extends StatelessWidget {
   /// Where the pointer is on it, as it moves.
   final ValueChanged<Offset> onHover;
   final VoidCallback onTap;
-  final ComposerPickerRowAction? rowAction;
-  final VoidCallback? onRowAction;
+  final List<ComposerPickerRowAction> rowActions;
+  final ValueChanged<ComposerPickerRowAction>? onRowAction;
 
   @override
   Widget build(BuildContext context) {
@@ -2578,7 +2586,7 @@ class _PickerRow extends StatelessWidget {
       ),
     );
     Widget buildContent(bool rowHovered) {
-      final showAction = rowAction != null && rowHovered;
+      final showActions = rowActions.isNotEmpty && rowHovered;
       return MouseRegion(
         cursor: SystemMouseCursors.click,
         onHover: (event) => onHover(event.position),
@@ -2620,17 +2628,27 @@ class _PickerRow extends StatelessWidget {
                       children: [label, if (describes) description],
                     ),
                   ),
-                if (showAction) ...[
+                if (showActions) ...[
                   const SizedBox(width: 6),
-                  _RowActionButton(
-                    label: rowAction!.label,
-                    tooltip: rowAction!.tooltip,
-                    onTap: onRowAction ?? rowAction!.onTap,
-                  ),
+                  for (final (actionIndex, action) in rowActions.indexed) ...[
+                    if (actionIndex > 0) const SizedBox(width: 2),
+                    _RowActionButton(
+                      label: action.label,
+                      tooltip: action.tooltip,
+                      danger: action.danger,
+                      onTap: () {
+                        if (onRowAction case final handler?) {
+                          handler(action);
+                        } else {
+                          action.onTap();
+                        }
+                      },
+                    ),
+                  ],
                 ],
                 if (selected)
                   Padding(
-                    padding: EdgeInsets.only(left: showAction ? 4 : 6),
+                    padding: EdgeInsets.only(left: showActions ? 4 : 6),
                     child: Icon(
                       Icons.check_rounded,
                       size: 15,
@@ -2657,7 +2675,7 @@ class _PickerRow extends StatelessWidget {
       );
     }
 
-    if (rowAction == null) return buildContent(false);
+    if (rowActions.isEmpty) return buildContent(false);
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => buildContent(hovered),
@@ -2665,17 +2683,19 @@ class _PickerRow extends StatelessWidget {
   }
 }
 
-/// Compact inline action button inside a [_PickerRow] (e.g. "Edit").
+/// Compact inline action button inside a [_PickerRow] (e.g. "Edit", "Delete").
 class _RowActionButton extends StatelessWidget {
   const _RowActionButton({
     required this.label,
     required this.onTap,
     this.tooltip,
+    this.danger = false,
   });
 
   final String label;
   final String? tooltip;
   final VoidCallback onTap;
+  final bool danger;
 
   @override
   Widget build(BuildContext context) {
@@ -2690,7 +2710,9 @@ class _RowActionButton extends StatelessWidget {
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: hovered
-                ? AppColors.textPrimary.withValues(alpha: 0.1)
+                ? (danger
+                      ? AppColors.caution.withValues(alpha: 0.14)
+                      : AppColors.textPrimary.withValues(alpha: 0.1))
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(5),
           ),
@@ -2698,7 +2720,9 @@ class _RowActionButton extends StatelessWidget {
             label,
             maxLines: 1,
             style: TextStyle(
-              color: hovered ? IdeMenuColors.foreground : AppColors.textFaint,
+              color: hovered
+                  ? (danger ? AppColors.caution : IdeMenuColors.foreground)
+                  : AppColors.textFaint,
               fontSize: 10.5,
               fontWeight: FontWeight.w500,
             ),

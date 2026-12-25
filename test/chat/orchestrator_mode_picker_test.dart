@@ -454,19 +454,22 @@ void main() {
       expect(find.text('自定义编排器'), findsOneWidget);
       expect(find.text('Codex 开发 · Gemini 审码'), findsOneWidget);
       expect(find.text('写测分离'), findsOneWidget);
-      // Inline "编辑" button stays hidden until hovering a saved mode row.
+      // Inline "编辑" and "删除" buttons stay hidden until hovering a saved mode row.
       expect(find.text('编辑'), findsNothing);
+      expect(find.text('删除'), findsNothing);
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);
       await mouse.moveTo(tester.getCenter(find.text('自定义编排器')));
       await tester.pump();
       expect(find.text('编辑'), findsOneWidget);
+      expect(find.text('删除'), findsOneWidget);
       await mouse.moveTo(Offset.zero);
       await tester.pump();
       expect(find.text('编辑'), findsNothing);
-      expect(find.text('+ 新建编排模式…'), findsOneWidget);
-      expect(find.text('AI 对话生成'), findsOneWidget);
+      expect(find.text('删除'), findsNothing);
+      expect(find.text('新建编排模式…'), findsOneWidget);
+      expect(find.text('AI 对话生成'), findsNothing);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
@@ -477,14 +480,17 @@ void main() {
 
       expect(find.text('Saved orchestrator modes'), findsOneWidget);
       expect(find.text('Edit'), findsNothing);
+      expect(find.text('Delete'), findsNothing);
       await mouse.moveTo(tester.getCenter(find.text('自定义编排器')));
       await tester.pump();
       expect(find.text('Edit'), findsOneWidget);
+      expect(find.text('Delete'), findsOneWidget);
       await mouse.moveTo(Offset.zero);
       await tester.pump();
       expect(find.text('Edit'), findsNothing);
-      expect(find.text('+ New orchestrator mode…'), findsOneWidget);
-      expect(find.text('AI chat'), findsOneWidget);
+      expect(find.text('Delete'), findsNothing);
+      expect(find.text('New orchestrator mode…'), findsOneWidget);
+      expect(find.text('AI chat'), findsNothing);
     },
   );
 
@@ -585,9 +591,9 @@ void main() {
         start: const Text('Empty Start Placeholder'),
       );
 
-      // Click "+ 新建编排模式…" in the mode dropdown.
+      // Click "新建编排模式…" in the mode dropdown.
       await _openModeMenu(tester);
-      await tester.tap(find.text('+ 新建编排模式…'));
+      await tester.tap(find.text('新建编排模式…'));
       await tester.pumpAndSettle();
 
       // Zero popup modal dialogs.
@@ -1130,9 +1136,9 @@ void main() {
       final liveHost = _LiveHostDelegate();
       final env = await _pumpOrchestratorChat(tester, customHost: liveHost);
 
-      // Start design via "+ 新建编排模式…".
+      // Start design via "新建编排模式…".
       await _openModeMenu(tester);
-      await tester.tap(find.text('+ 新建编排模式…'));
+      await tester.tap(find.text('新建编排模式…'));
       await tester.pumpAndSettle();
 
       // Zero fake greeting bubble; infinite canvas shows live discovered agents.
@@ -1781,7 +1787,7 @@ void main() {
 
       // Open Design Studio from a NON-EMPTY conversation via mode picker.
       await _openModeMenu(tester);
-      await tester.tap(find.text('+ 新建编排模式…'));
+      await tester.tap(find.text('新建编排模式…'));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('orchestrator-design-overlay')),
@@ -2399,6 +2405,148 @@ void main() {
           toSide: OrchestratorPortSide.top,
         ),
       );
+    },
+  );
+
+  testWidgets(
+    'saved orchestrator modes (including defaults) can be deleted from mode dropdown and design header with confirmation',
+    (tester) async {
+      final env = await _pumpOrchestratorChat(tester, locale: const Locale('zh'));
+      expect(env.store.modes.length, 2);
+
+      // Select the first mode so deleting it also clears active mode cleanly.
+      await _openModeMenu(tester);
+      await tester.tap(find.text('自定义编排器'));
+      await tester.pumpAndSettle();
+      expect(
+        env.session.activeOrchestratorMode?.id,
+        OrchestratorStore.customDefaultId,
+      );
+
+      // Hover in dropdown -> tap "删除" -> cancel keeps mode intact.
+      await _openModeMenu(tester);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(find.text('自定义编排器').last));
+      await tester.pump();
+      expect(find.text('删除'), findsOneWidget);
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('删除编排模式「自定义编排器」？'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(env.store.byId(OrchestratorStore.customDefaultId), isNotNull);
+
+      // Confirm delete removes the mode and clears active orchestrator mode.
+      await _openModeMenu(tester);
+      await mouse.moveTo(tester.getCenter(find.text('自定义编排器').last));
+      await tester.pump();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除').last);
+      await tester.pumpAndSettle();
+
+      expect(env.store.byId(OrchestratorStore.customDefaultId), isNull);
+      expect(env.store.modes.length, 1);
+      expect(env.session.activeOrchestratorMode, isNull);
+
+      // Open Design Studio on the remaining mode ("写测分离") and delete via header button.
+      env.session.startOrchestratorDesign(
+        existingModeId: OrchestratorStore.codeAndTestId,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('canvas-delete-mode-btn')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('canvas-delete-mode-btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('删除编排模式「写测分离」？'), findsOneWidget);
+      await tester.tap(find.text('删除').last);
+      await tester.pumpAndSettle();
+
+      expect(env.store.modes, isEmpty);
+      expect(env.session.isDesigningOrchestrator, isFalse);
+    },
+  );
+
+  testWidgets(
+    'idle coordinator with running orchestrator members exposes stop button (both empty and while composing) with confirmation',
+    (tester) async {
+      final env = await _pumpOrchestratorChat(tester, locale: const Locale('zh'));
+      final mode = env.store.byId(OrchestratorStore.customDefaultId)!;
+      env.session.selectOrchestratorMode(mode);
+      await tester.pumpAndSettle();
+
+      // Spawn two working members while the main coordinator turn is NOT streaming.
+      final runtime = env.session.orchestrator;
+      await runtime.spawnMember(
+        id: 'left',
+        name: '左搏·出招',
+        role: '出招',
+        agentId: 'claude-code',
+        model: 'deepseek',
+        brief: '正面评估',
+        isolateBranch: false,
+      );
+      await runtime.spawnMember(
+        id: 'right',
+        name: '右搏·拆招',
+        role: '拆招',
+        agentId: 'claude-code',
+        model: 'deepseek',
+        brief: '反面反驳',
+        isolateBranch: false,
+      );
+      await tester.pumpAndSettle();
+
+      expect(env.session.isStreaming, isFalse);
+      expect(env.session.hasRunningOrchestratorMembers, isTrue);
+      // Empty composer shows the stop button right where Send normally sits.
+      expect(find.byKey(const ValueKey('stop')), findsOneWidget);
+      expect(find.byKey(const ValueKey('send')), findsNothing);
+
+      // Typing a message keeps BOTH the Send button and a companion Stop button.
+      await _setComposerText(tester, '准备发新消息');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('send')), findsOneWidget);
+      expect(find.byKey(const ValueKey('stop')), findsOneWidget);
+
+      // Tapping stop asks for confirmation; cancelling keeps members running.
+      await tester.tap(find.byKey(const ValueKey('stop')));
+      await tester.pumpAndSettle();
+      expect(find.text('要停止全部编排器吗？'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(env.session.hasRunningOrchestratorMembers, isTrue);
+      expect(
+        runtime.memberByIdOrName('left')!.status,
+        OrchestratorMemberStatus.working,
+      );
+
+      // Confirming "全部停止" stops all running members and clears stop button.
+      await _setComposerText(tester, '');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('stop')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('stop')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全部停止'));
+      await tester.pumpAndSettle();
+
+      expect(env.session.hasRunningOrchestratorMembers, isFalse);
+      expect(runtime.phase, OrchestratorPhase.idle);
+      expect(
+        runtime.memberByIdOrName('left')!.status,
+        OrchestratorMemberStatus.waiting,
+      );
+      expect(
+        runtime.memberByIdOrName('right')!.status,
+        OrchestratorMemberStatus.waiting,
+      );
+      expect(find.byKey(const ValueKey('stop')), findsNothing);
+      expect(find.byKey(const ValueKey('send')), findsOneWidget);
     },
   );
 }

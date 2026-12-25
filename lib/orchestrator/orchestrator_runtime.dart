@@ -566,6 +566,11 @@ class OrchestratorRuntime extends ChangeNotifier {
         changed = true;
       }
     }
+    if (_phase == OrchestratorPhase.running) {
+      _phase = OrchestratorPhase.idle;
+      _lastDispatchPrompt = '';
+      changed = true;
+    }
     if (changed) _notify();
   }
 
@@ -632,6 +637,19 @@ class OrchestratorRuntime extends ChangeNotifier {
   bool get isRunning =>
       _phase == OrchestratorPhase.running ||
       _phase == OrchestratorPhase.awaitingDecision;
+
+  /// Number of team members currently executing (working or waiting on a rate
+  /// limit fallback).
+  int get runningMemberCount => _members
+      .where(
+        (m) =>
+            m.status == OrchestratorMemberStatus.working ||
+            m.status == OrchestratorMemberStatus.rateLimited,
+      )
+      .length;
+
+  /// Whether at least one team member is actively running right now.
+  bool get hasRunningMembers => runningMemberCount > 0;
 
   OrchestratorContract? get contract => _contract;
   List<OrchestratorBoardPost> get board => List.unmodifiable(_board);

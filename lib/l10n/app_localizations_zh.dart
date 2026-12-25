@@ -3454,6 +3454,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stopConfirmStop => '停止';
 
   @override
+  String get stopConfirmOrchestratorMessage => '要停止全部编排器吗？';
+
+  @override
+  String stopConfirmOrchestratorDetail(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '当前有 $count 个编排成员仍在运行，停止后可随时继续。',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  ) {
+    return '当前运行中的 $orchestratorCount 个编排成员和 $backgroundCount 个后台任务都会一并停止。';
+  }
+
+  @override
+  String get stopConfirmOrchestratorStop => '全部停止';
+
+  @override
+  String get composerStopOrchestrator => '停止全部编排器';
+
+  @override
   String get tabClose => '关闭';
 
   @override
@@ -15077,10 +15104,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get orchestratorEditModeTooltip => '在对话中调整此编排模式';
 
   @override
-  String get orchestratorCreateModeAction => '+ 新建编排模式…';
+  String get orchestratorDeleteModeTooltip => '删除此编排模式';
 
   @override
-  String get orchestratorCreateModeHint => 'AI 对话生成';
+  String orchestratorDeleteModeConfirm(String name) {
+    return '删除编排模式「$name」？';
+  }
+
+  @override
+  String get orchestratorDeleteModeDetail => '删除后无法撤销，不会影响已有对话记录。';
+
+  @override
+  String get orchestratorCreateModeAction => '新建编排模式…';
 
   @override
   String get orchestratorDesigningMode => '设计编排模式';

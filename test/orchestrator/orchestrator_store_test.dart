@@ -125,6 +125,16 @@ void main() {
       await afterDelete.load();
       expect(afterDelete.byId('fullstack-team'), isNull);
       expect(afterDelete.modes.length, 2);
+
+      // Deleting all remaining modes (including built-ins) persists empty list
+      // and does not resurrect defaults on reload.
+      await afterDelete.delete(OrchestratorStore.customDefaultId);
+      await afterDelete.delete(OrchestratorStore.codeAndTestId);
+      expect(afterDelete.modes, isEmpty);
+
+      final emptyReloaded = OrchestratorStore.atPath(filePath);
+      await emptyReloaded.load();
+      expect(emptyReloaded.modes, isEmpty);
     });
 
     test('gracefully falls back to defaults on malformed JSON', () async {

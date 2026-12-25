@@ -753,7 +753,7 @@ class _OrchestratorInfiniteCanvasState
           icon: const Icon(Codicons.edit),
           onSelected: () => widget.onEditMode!(mode.id),
         ),
-      if (mode != null && !mode.builtIn && widget.onDeleteMode != null)
+      if (mode != null && widget.onDeleteMode != null)
         IdeMenuAction(
           '删除模式',
           icon: const Icon(Codicons.trash),

@@ -1729,17 +1729,36 @@ class ChatComposerState extends State<ChatComposer>
     return mention != null && mention.target != '指挥官';
   }
 
-  /// The dock's composer shows a stop button while a turn runs; an editing
-  /// composer can always submit (resending stops the running turn). Direct
-  /// `@member` war-room messages, focused member conversations, and local
-  /// orchestrator design messages also bypass coordinator blocking.
-  bool get _showsStop =>
+  /// The dock's composer shows a stop button while a turn runs or while
+  /// orchestrator team members are still running after the coordinator turn has
+  /// gone idle; an editing composer can always submit (resending stops the
+  /// running turn). Direct `@member` war-room messages, focused member
+  /// conversations, and local orchestrator design messages bypass coordinator
+  /// blocking.
+  bool get _showsStop {
+    if (widget.onSubmit != null ||
+        widget.bypassCoordinatorStreaming ||
+        widget.session.isDesigningOrchestrator) {
+      return false;
+    }
+    final session = widget.session;
+    if (session.isStreaming) {
+      return !(session.canQueue && _canSend) &&
+          !(_canSend && _isDirectOrchestratorMention);
+    }
+    return session.hasRunningOrchestratorMembers && !_canSend;
+  }
+
+  /// While orchestrator members are running and the user is composing a
+  /// message (turning the primary action button into Send), keep a dedicated
+  /// stop button right next to Send so the user can still stop the whole
+  /// orchestrator (with confirmation) at any time.
+  bool get _showsCompanionOrchestratorStop =>
       widget.onSubmit == null &&
       !widget.bypassCoordinatorStreaming &&
-      widget.session.isStreaming &&
       !widget.session.isDesigningOrchestrator &&
-      !(widget.session.canQueue && _canSend) &&
-      !(_canSend && _isDirectOrchestratorMention);
+      !_showsStop &&
+      widget.session.hasRunningOrchestratorMembers;
 
   /// Emptied: what was in it sent from elsewhere (a suggested reply put
   /// in at a click, sent at a second).
@@ -1905,6 +1924,7 @@ class ChatComposerState extends State<ChatComposer>
       _hovers,
       session.kernel,
       _showsStop,
+      _showsCompanionOrchestratorStop,
       session.health.noModel,
       session.context?.fraction,
       for (final choice in [
@@ -1917,6 +1937,7 @@ class ChatComposerState extends State<ChatComposer>
       session.activeOrchestratorMode,
       session.isDesigningOrchestrator,
       session.isOrchestratorSwarmActive,
+      session.runningOrchestratorMemberCount,
       session.orchestratorOrNull?.draft != null,
       Object.hashAll(session.orchestratorModes),
       // What the model's label says of its settings (see
@@ -1969,7 +1990,12 @@ class ChatComposerState extends State<ChatComposer>
     );
     if (style == null) return box;
     const radius = BorderRadius.all(Radius.circular(12));
-    final running = widget.onSubmit == null && widget.session.isStreaming;
+    final running =
+        widget.onSubmit == null &&
+        !widget.bypassCoordinatorStreaming &&
+        !widget.session.isDesigningOrchestrator &&
+        (widget.session.isStreaming ||
+            widget.session.hasRunningOrchestratorMembers);
     return OpticalRunningBorder(
       running: running,
       focused: focused,
@@ -2414,11 +2440,24 @@ class ChatComposerState extends State<ChatComposer>
                 SizedBox(width: actionGap),
               ],
               if (!optical) const SizedBox(width: 2),
+              if (_showsCompanionOrchestratorStop) ...[
+                _SendButton(
+                  streaming: true,
+                  enabled: false,
+                  stopTooltip: l10n.composerStopOrchestrator,
+                  onSend: _submit,
+                  onStop: () => unawaited(stopTurn(this.context, session)),
+                ),
+                SizedBox(width: actionGap),
+              ],
               _SendButton(
                 streaming: _showsStop,
                 enabled: _canSend,
+                stopTooltip: session.hasRunningOrchestratorMembers
+                    ? l10n.composerStopOrchestrator
+                    : null,
                 onSend: _submit,
-                onStop: () => stopTurn(this.context, session),
+                onStop: () => unawaited(stopTurn(this.context, session)),
               ),
             ],
           );
@@ -2497,14 +2536,26 @@ class ChatComposerState extends State<ChatComposer>
                   ),
                   selected: !designing && activeOrch?.id == saved.id,
                   onSelected: () => session.selectOrchestratorMode(saved),
-                  action: (
-                    label: l10n.orchestratorEditModeAction,
-                    tooltip: l10n.orchestratorEditModeTooltip,
-                    onTap: () {
-                      session.startOrchestratorDesign(existingModeId: saved.id);
-                      _focusNode.requestFocus();
-                    },
-                  ),
+                  actions: [
+                    ComposerPickerRowAction(
+                      label: l10n.orchestratorEditModeAction,
+                      tooltip: l10n.orchestratorEditModeTooltip,
+                      onTap: () {
+                        session.startOrchestratorDesign(
+                          existingModeId: saved.id,
+                        );
+                        _focusNode.requestFocus();
+                      },
+                    ),
+                    ComposerPickerRowAction(
+                      label: l10n.commonDelete,
+                      tooltip: l10n.orchestratorDeleteModeTooltip,
+                      danger: true,
+                      onTap: () => unawaited(
+                        confirmDeleteOrchestratorMode(context, session, saved),
+                      ),
+                    ),
+                  ],
                 ),
             ],
           ),
@@ -2514,9 +2565,6 @@ class ChatComposerState extends State<ChatComposer>
         ComposerPickerActionFooter(
           label: l10n.orchestratorCreateModeAction,
           icon: Icons.add_rounded,
-          hint: l10n.orchestratorCreateModeHint,
-          accent: true,
-          accentColor: palette.accent,
           onTap: () {
             session.startOrchestratorDesign();
             _focusNode.requestFocus();
@@ -2599,12 +2647,14 @@ class _SendButton extends StatelessWidget {
     required this.enabled,
     required this.onSend,
     required this.onStop,
+    this.stopTooltip,
   });
 
   final bool streaming;
   final bool enabled;
   final VoidCallback onSend;
   final VoidCallback onStop;
+  final String? stopTooltip;
 
   @override
   Widget build(BuildContext context) {
@@ -2620,7 +2670,7 @@ class _SendButton extends StatelessWidget {
       builder: (context, child) => IdeHover(
         message: streaming
             ? ChatKeys.titleWithKey(
-                context.l10n.composerStop,
+                stopTooltip ?? context.l10n.composerStop,
                 ChatCommandIds.cancel,
                 {...input, ChatContextKeys.requestInProgress: true},
               )
