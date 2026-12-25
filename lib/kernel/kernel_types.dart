@@ -478,7 +478,6 @@ enum KernelActivityKind {
   retrying,
   runningTool,
   waitingSubagent,
-  stalled,
 }
 
 class KernelActivity {

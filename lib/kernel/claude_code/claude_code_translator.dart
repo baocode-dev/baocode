@@ -119,13 +119,6 @@ class ClaudeTranslator {
   /// What the agent is busy with out of sight (see [ActivityReported]).
   KernelActivity? _activity;
 
-  /// Current reported activity, if any.
-  KernelActivity? get activity => _activity;
-
-  /// Reports [activity] to the host (used by both translator state changes and
-  /// the kernel's turn stall watchdog).
-  void reportActivity(KernelActivity? activity) => _report(activity);
-
   void _report(KernelActivity? activity) {
     if (replaying || (activity == null && _activity == null)) return;
     _activity = activity;
@@ -164,20 +157,6 @@ class ClaudeTranslator {
         (id) => _agents.containsKey(id) && !(_agents[id]!.item.background),
       );
 
-  /// Whether [parentToolUseId] belongs to a backgrounded subagent/task whose
-  /// messages must not mask a stalled main turn.
-  bool isBackgroundOrigin(String? parentToolUseId) =>
-      parentToolUseId != null && _inBackground(parentToolUseId);
-
-  /// Whether [taskId] / [toolUseId] belongs to a backgrounded task.
-  bool isBackgroundTask(String? taskId, String? toolUseId) {
-    if (taskId != null && (_tasks[taskId]?.background ?? false)) return true;
-    if (toolUseId != null && _inBackground(toolUseId)) return true;
-    final card = _agentCard(taskId, toolUseId);
-    if (card != null && (_agents[card]?.item.background ?? false)) return true;
-    return false;
-  }
-
   void _clearRetryNotice() {
     final id = _retryNoticeId;
     if (id == null) return;
@@ -198,8 +177,7 @@ class ClaudeTranslator {
         _report(KernelActivity(KernelActivityKind.runningTool, DateTime.now()));
       }
     } else if (_activity?.kind == KernelActivityKind.runningTool ||
-        _activity?.kind == KernelActivityKind.waitingSubagent ||
-        _activity?.kind == KernelActivityKind.stalled) {
+        _activity?.kind == KernelActivityKind.waitingSubagent) {
       _report(_waiting());
     }
   }

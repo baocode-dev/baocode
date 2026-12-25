@@ -1847,12 +1847,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         output: output,
         startedAt: _transcript.turnStartedAt,
       ),
-      KernelActivityKind.stalled => LiveStatusItem(
-        'Still waiting for a response',
-        visible: _statusVisible,
-        output: output,
-        startedAt: _transcript.turnStartedAt,
-      ),
       _ => LiveStatusItem(
         'Planning next move',
         whimsical: true,
@@ -1866,13 +1860,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Not while the agent waits on the user; nor after a thought under way,
   /// which says so itself; nor after its text, unless all has been quiet
-  /// for [quietAfterText]. Always shown while retrying or stalled so a silent
-  /// hang behind a streaming block never stays invisible.
+  /// for [quietAfterText]. Always shown while retrying so an active retry
+  /// behind a streaming block stays visible.
   bool get _statusVisible {
     if (pendingInteraction != null) return false;
     final kind = _transcript.activity?.kind;
-    if (kind == KernelActivityKind.stalled ||
-        kind == KernelActivityKind.retrying) {
+    if (kind == KernelActivityKind.retrying) {
       return true;
     }
     return switch (_last) {

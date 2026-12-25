@@ -224,75 +224,8 @@ function startSession(
   return { session, send, events, logPath };
 }
 
-describe("Codex plugin stall, cancel, and MCP relay resilience E2E", () => {
-  test("watchdog terminates silent hang and retry-loop spam, then follow-up turn spawns a fresh process", async () => {
-    setCodexSessionTimingsForTest({
-      stallAfterMs: 120,
-      toolStallAfterMs: 240,
-      checkEveryMs: 20,
-      sleepToleranceMs: 2_000,
-      cancelGraceMs: 80,
-    });
-    const { send, events, logPath } = startSession();
-
-    // 1) Completely silent turn stalls and restarts.
-    await send("t-silent", "SILENT_HANG");
-    const silentEnded = events.find(
-      (e) => e.type === "turnEnded" && e.turnId === "t-silent",
-    );
-    expect(silentEnded?.type === "turnEnded" && silentEnded.interrupted).toBe(true);
-    expect(
-      events.some(
-        (e) =>
-          e.type === "itemUpserted" &&
-          e.id === "t-silent:stall" &&
-          e.item.t === "notice" &&
-          e.item.text.includes("stopped answering"),
-      ),
-    ).toBe(true);
-
-    // 2) Infinite willRetry:true spam MUST NOT silence the watchdog.
-    await send("t-retry-spam", "RETRY_SPAM_HANG");
-    const spamEnded = events.find(
-      (e) => e.type === "turnEnded" && e.turnId === "t-retry-spam",
-    );
-    expect(spamEnded?.type === "turnEnded" && spamEnded.interrupted).toBe(true);
-    expect(
-      events.some(
-        (e) => e.type === "itemUpserted" && e.id === "t-retry-spam:stall",
-      ),
-    ).toBe(true);
-
-    // 3) Follow-up turn starts a fresh process and replies cleanly.
-    await send("t-ok", "back");
-    const okEnded = events.find(
-      (e) => e.type === "turnEnded" && e.turnId === "t-ok",
-    );
-    expect(okEnded?.type === "turnEnded" && okEnded.interrupted).toBe(false);
-    expect(
-      events.some(
-        (e) =>
-          e.type === "itemCompleted" &&
-          e.item?.t === "text" &&
-          e.item.text === "ok:back",
-      ),
-    ).toBe(true);
-
-    const pids = new Set(
-      readFileSync(logPath, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => (JSON.parse(line) as { pid: number }).pid),
-    );
-    expect(pids.size).toBe(3);
-  });
-
-  test("live deltas keep watchdog alive and pending approval suspends watchdog", async () => {
-    setCodexSessionTimingsForTest({
-      stallAfterMs: 120,
-      checkEveryMs: 20,
-      sleepToleranceMs: 2_000,
-    });
+describe("Codex plugin cancel and MCP relay resilience E2E", () => {
+  test("live deltas and pending approval complete cleanly", async () => {
     const { session, send, events } = startSession();
 
     await send("t-drip", "DRIP_PROGRESS");
@@ -325,7 +258,6 @@ describe("Codex plugin stall, cancel, and MCP relay resilience E2E", () => {
 
   test("cancel() recycles hung app-server when turn/interrupt times out so next turn runs on fresh process", async () => {
     setCodexSessionTimingsForTest({
-      stallAfterMs: 60_000,
       cancelGraceMs: 80,
     });
     const { session, send, events, logPath } = startSession({ HUNG_INTERRUPT: "1" });

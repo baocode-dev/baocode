@@ -631,8 +631,6 @@ class CodexSession implements KernelSession {
   private activeTurnId: string | null = null;
   private serverTurnId: string | null = null;
   private turnStartedAt: number | null = null;
-  private lastTurnActivityAt = 0;
-  private stallWatchdogTimer: ReturnType<typeof setInterval> | null = null;
   private pendingInterrupt: Promise<void> | null = null;
   private subTurnResolver: ((interrupted: boolean) => void) | null = null;
   private lastTotalUsage: CodexTokenBreakdown | null = null;
@@ -1467,13 +1465,7 @@ class CodexSession implements KernelSession {
             })
           : await client.request<{ turn?: { id?: string } }>("thread/compact/start", { threadId });
         this.acceptTurnId(turn.id, result.turn?.id);
-        this.startStallWatchdog(turn.id, client, emit);
-        let subInterrupted: boolean;
-        try {
-          subInterrupted = await subTurnDone;
-        } finally {
-          this.clearStallWatchdog();
-        }
+        const subInterrupted = await subTurnDone;
         if (this.activeTurnId === turn.id) this.endTurn(turn.id, subInterrupted);
         return;
       }
@@ -1586,13 +1578,7 @@ class CodexSession implements KernelSession {
         this.threadHasRollout = true;
         this.inPlanMode = plan && !!requestedModel;
         this.acceptTurnId(turn.id, started.turn?.id);
-        this.startStallWatchdog(turn.id, client, emit);
-        let subInterrupted: boolean;
-        try {
-          subInterrupted = await subTurnDone;
-        } finally {
-          this.clearStallWatchdog();
-        }
+        const subInterrupted = await subTurnDone;
         if (this.activeTurnId !== turn.id) return;
 
         if (
@@ -1707,7 +1693,6 @@ class CodexSession implements KernelSession {
   async cancel(): Promise<void> {
     const turnId = this.activeTurnId;
     if (!turnId) return;
-    this.clearStallWatchdog();
     const wasGoalChecking = this.goalCheckAbort !== null;
     this.goalCheckAbort?.abort(new DOMException("Codex goal check cancelled", "AbortError"));
     const client = this.client;
@@ -1767,7 +1752,6 @@ class CodexSession implements KernelSession {
   }
 
   async answer(requestId: string, answer: InteractionAnswer): Promise<void> {
-    this.touchTurnActivity();
     await this.interactions?.answer(requestId, answer);
   }
 
@@ -2253,7 +2237,6 @@ class CodexSession implements KernelSession {
   private async stopClient(): Promise<void> {
     ++this.generation;
     this.clearModelRetry();
-    this.clearStallWatchdog();
     this.clearPendingCancelResolvers();
     this.finishedIds.clear();
     this.pendingInterrupt = null;
@@ -2350,7 +2333,6 @@ class CodexSession implements KernelSession {
                 return;
               }
               if (this.interactions && this.activeTurnId) {
-                this.touchTurnActivity();
                 this.interactions.request(id, method, params);
               } else {
                 attemptClient.respondError(id, -32601, "No active Codex turn");
@@ -3002,66 +2984,6 @@ class CodexSession implements KernelSession {
     return id;
   }
 
-  private touchTurnActivity(): void {
-    this.lastTurnActivityAt = Date.now();
-  }
-
-  private hasRunningTool(): boolean {
-    return (
-      this.commands.size > 0 ||
-      this.mcpToolCalls.size > 0 ||
-      this.terminalTasks.length > 0 ||
-      this.agentTasks.length > 0
-    );
-  }
-
-  private clearStallWatchdog(): void {
-    if (this.stallWatchdogTimer !== null) {
-      clearInterval(this.stallWatchdogTimer);
-      this.stallWatchdogTimer = null;
-    }
-  }
-
-  private startStallWatchdog(
-    turnId: string,
-    client: CodexClient,
-    emit: SessionEmitter,
-  ): void {
-    this.clearStallWatchdog();
-    const timings = activeCodexSessionTimings;
-    if (timings.stallAfterMs <= 0) return;
-    const checkEveryMs = Math.min(
-      timings.checkEveryMs,
-      Math.max(10, Math.floor(timings.stallAfterMs / 4)),
-    );
-    this.lastTurnActivityAt = Date.now();
-    let lastCheckAt = this.lastTurnActivityAt;
-    this.stallWatchdogTimer = setInterval(() => {
-      const now = Date.now();
-      const slept = now - lastCheckAt > checkEveryMs + timings.sleepToleranceMs;
-      lastCheckAt = now;
-      if (this.disposed || this.activeTurnId !== turnId || this.client !== client) {
-        this.clearStallWatchdog();
-        return;
-      }
-      if (slept || this.interactions?.hasPending) {
-        this.lastTurnActivityAt = now;
-        return;
-      }
-      const limit = this.hasRunningTool() ? timings.toolStallAfterMs : timings.stallAfterMs;
-      if (now - this.lastTurnActivityAt < limit) return;
-      this.clearStallWatchdog();
-      emit.notice(
-        `${turnId}:stall`,
-        "error",
-        "Codex stopped answering and was restarted.",
-      );
-      this.endTurn(turnId, true);
-      void this.recycleHungClient(client);
-    }, checkEveryMs);
-    this.stallWatchdogTimer.unref?.();
-  }
-
   private trackPendingInterrupt(promise: Promise<void>): void {
     const prev = this.pendingInterrupt;
     const chained = (prev ? prev.then(() => promise, () => promise) : promise).finally(() => {
@@ -3076,7 +2998,6 @@ class CodexSession implements KernelSession {
     if (this.client !== target) return;
     ++this.generation;
     this.clearModelRetry();
-    this.clearStallWatchdog();
     this.threadId = null;
     this.threadPromise = null;
     this.connectPromise = null;
@@ -3135,7 +3056,6 @@ class CodexSession implements KernelSession {
     }
     if (this.client === client) {
       this.clearModelRetry();
-      this.clearStallWatchdog();
       this.dropTerminals();
       this.mcpStatus?.dispose();
       this.mcpStatus = undefined;
@@ -3210,9 +3130,6 @@ class CodexSession implements KernelSession {
     )
       return;
     if (!this.activeTurnId && method !== "thread/name/updated") return;
-    if (!(method === "error" && params.willRetry === true) && !external) {
-      this.touchTurnActivity();
-    }
     if (this.activity.notification(method, params) || external) return;
     switch (method) {
       case "turn/started": {
@@ -3842,7 +3759,6 @@ class CodexSession implements KernelSession {
 
   private endTurn(turnId: string, interrupted: boolean): void {
     if (this.activeTurnId !== turnId) return;
-    this.clearStallWatchdog();
     this.recordFinishedServerTurn();
     this.activeTurnId = null;
     this.diffTurn = false;
@@ -3904,23 +3820,11 @@ class CodexSession implements KernelSession {
 }
 
 export interface CodexSessionTimings {
-  /** Silence threshold (ms) before a turn without running tools is treated as stalled. */
-  stallAfterMs?: number;
-  /** Silence threshold (ms) before a turn with running tools/commands is treated as stalled. */
-  toolStallAfterMs?: number;
-  /** Watchdog poll interval (ms) during an active turn. */
-  checkEveryMs?: number;
-  /** Wall-clock jump tolerance (ms) used to ignore OS sleep/wake gaps. */
-  sleepToleranceMs?: number;
   /** Grace window (ms) for `turn/interrupt` before recycling a hung app-server. */
   cancelGraceMs?: number;
 }
 
 export const DEFAULT_CODEX_SESSION_TIMINGS: Required<CodexSessionTimings> = Object.freeze({
-  stallAfterMs: 5 * 60_000,
-  toolStallAfterMs: 15 * 60_000,
-  checkEveryMs: 15_000,
-  sleepToleranceMs: 10_000,
   cancelGraceMs: 8_000,
 });
 
@@ -3928,7 +3832,7 @@ let activeCodexSessionTimings: Required<CodexSessionTimings> = {
   ...DEFAULT_CODEX_SESSION_TIMINGS,
 };
 
-/** Test hook to override Codex stall watchdog and cancel grace timings. */
+/** Test hook to override Codex cancel grace timings. */
 export function setCodexSessionTimingsForTest(overrides?: CodexSessionTimings): void {
   activeCodexSessionTimings = overrides
     ? { ...DEFAULT_CODEX_SESSION_TIMINGS, ...overrides }

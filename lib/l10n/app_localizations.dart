@@ -5332,18 +5332,6 @@ abstract class AppLocalizations {
   /// **'{target} account switched'**
   String noticeAccountSwitchUnknown(String target);
 
-  /// No description provided for @noticeResponseTimedOut.
-  ///
-  /// In en, this message translates to:
-  /// **'Timed out waiting for a response. Session was reset — please retry.'**
-  String get noticeResponseTimedOut;
-
-  /// Shown when a kernel runtime times out and is automatically reset.
-  ///
-  /// In en, this message translates to:
-  /// **'{target} timed out and was reset — please retry.'**
-  String noticeKernelTimedOut(String target);
-
   /// No description provided for @activityPlanning.
   ///
   /// In en, this message translates to:
@@ -5367,12 +5355,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Waiting for subagent'**
   String get activityWaitingSubagent;
-
-  /// No description provided for @activityStalled.
-  ///
-  /// In en, this message translates to:
-  /// **'Still waiting for a response'**
-  String get activityStalled;
 
   /// What the agent 'does' while the model has yet to answer: whimsical phrases, one per line, shown one at a time with dots after them. Any number of lines.
   ///

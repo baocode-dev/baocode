@@ -76,7 +76,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     if (text.includes("DRIP_SLOW")) {
-      // Emit chunks every 45ms across 225ms (> stallAfterMs=120ms), proving live stream never false-stalls.
+      // Emit chunks every 45ms across 225ms.
       (async () => {
         for (let i = 0; i < 5; i++) {
           await Bun.sleep(45);
@@ -207,8 +207,8 @@ function makeSessionCtx(
   };
 }
 
-describe("ACP bridge stall & cancel resilience E2E", () => {
-  test("stall watchdog restarts silent hung session/prompt and next turn succeeds", async () => {
+describe("ACP bridge cancel resilience E2E", () => {
+  test("live streaming chunks and pending human approval complete cleanly", async () => {
     const dir = makeTempDir();
     const logPath = join(dir, "agent.jsonl");
     const agentPath = writeFakeAcpAgent(dir, logPath);
@@ -218,68 +218,10 @@ describe("ACP bridge stall & cancel resilience E2E", () => {
       id: "demo-acp",
       binary: agentPath,
       resolveLaunch: () => ({ command: process.execPath, args: [agentPath] }),
-      stallAfterMs: 120,
-      stallCheckEveryMs: 25,
-      sleepToleranceMs: 2_000,
-      cancelGraceMs: 60,
     });
     const session = kernel.createSession(makeSessionCtx(dir, events));
 
     try {
-      await session.send({ id: "t-stall", text: "HANG_FOREVER" });
-      const stallEnded = events.find(
-        (e) => e.type === "turnEnded" && e.turnId === "t-stall",
-      );
-      expect(stallEnded?.type === "turnEnded" && stallEnded.interrupted).toBe(true);
-      const stallNotice = events.find(
-        (e) =>
-          e.type === "itemUpserted" &&
-          e.id === "t-stall:error" &&
-          e.item.t === "notice" &&
-          e.item.text.includes("stopped answering"),
-      );
-      expect(stallNotice).toBeDefined();
-
-      // Next turn must spawn a fresh ACP process and answer cleanly.
-      await session.send({ id: "t-recover", text: "hello" });
-      const recoverEnded = events.find(
-        (e) => e.type === "turnEnded" && e.turnId === "t-recover",
-      );
-      expect(recoverEnded?.type === "turnEnded" && recoverEnded.interrupted).toBe(false);
-      const replyDelta = events.find(
-        (e) => e.type === "textDelta" && e.text.includes("reply:hello"),
-      );
-      expect(replyDelta).toBeDefined();
-
-      const entries = readFileSync(logPath, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as { pid: number; method: string });
-      const pids = new Set(entries.map((e) => e.pid));
-      expect(pids.size).toBe(2);
-    } finally {
-      await session.dispose();
-    }
-  });
-
-  test("live streaming chunks and pending human approval suspend stall watchdog", async () => {
-    const dir = makeTempDir();
-    const logPath = join(dir, "agent.jsonl");
-    const agentPath = writeFakeAcpAgent(dir, logPath);
-    const events: KernelEvent[] = [];
-
-    const kernel = createAcpKernel({
-      id: "demo-acp",
-      binary: agentPath,
-      resolveLaunch: () => ({ command: process.execPath, args: [agentPath] }),
-      stallAfterMs: 120,
-      stallCheckEveryMs: 20,
-      sleepToleranceMs: 2_000,
-    });
-    const session = kernel.createSession(makeSessionCtx(dir, events));
-
-    try {
-      // 1) Streaming chunks across 225ms > stallAfterMs(120ms) must NOT false-stall.
       await session.send({ id: "t-drip", text: "DRIP_SLOW" });
       const dripEnded = events.find(
         (e) => e.type === "turnEnded" && e.turnId === "t-drip",
@@ -291,7 +233,6 @@ describe("ACP bridge stall & cancel resilience E2E", () => {
         .join("");
       expect(combined).toContain("c0c1c2c3c4");
 
-      // 2) Waiting on human approval for 220ms > stallAfterMs(120ms) must NOT false-stall.
       const approvalTurn = session.send({ id: "t-approve", text: "ASK_APPROVAL" });
       const deadline = Date.now() + 3_000;
       let reqId: string | null = null;
@@ -327,7 +268,6 @@ describe("ACP bridge stall & cancel resilience E2E", () => {
       id: "demo-acp",
       binary: agentPath,
       resolveLaunch: () => ({ command: process.execPath, args: [agentPath] }),
-      stallAfterMs: 60_000,
       cancelGraceMs: 80,
     });
     const session = kernel.createSession(makeSessionCtx(dir, events));

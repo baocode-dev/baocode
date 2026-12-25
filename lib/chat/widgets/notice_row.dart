@@ -16,25 +16,11 @@ class NoticeRow extends StatelessWidget {
 
   final NoticeItem item;
 
-  static const _responseTimedOut =
-      'Timed out waiting for a response. Session was reset — please retry.';
-  static final _kernelStoppedAnswering = RegExp(
-    r'^(.+?)\s+stopped answering,?\s+and was restarted\.$',
-  );
-
-  static String _localizeNotice(String text, AppLocalizations l10n) {
-    if (text == _responseTimedOut) return l10n.noticeResponseTimedOut;
-    if (_kernelStoppedAnswering.firstMatch(text) case final m?) {
-      return l10n.noticeKernelTimedOut(m.group(1)!);
-    }
-    return text;
-  }
-
   @override
   Widget build(BuildContext context) {
     final text = switch (item.compaction) {
       final note? => note.describe(context.l10n),
-      null => _localizeNotice(item.text, context.l10n),
+      null => item.text,
     };
     switch (item.kind) {
       case NoticeKind.compaction:

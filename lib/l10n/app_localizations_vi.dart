@@ -3096,15 +3096,6 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
-  String get noticeResponseTimedOut =>
-      'Hết thời gian chờ phản hồi. Phiên đã được đặt lại — vui lòng thử lại.';
-
-  @override
-  String noticeKernelTimedOut(String target) {
-    return '$target hết thời gian phản hồi và đã được đặt lại — vui lòng thử lại.';
-  }
-
-  @override
   String get activityPlanning => 'Lên kế hoạch cho bước đi tiếp theo';
 
   @override
@@ -3115,9 +3106,6 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get activityWaitingSubagent => 'Đang chờ tác nhân phụ';
-
-  @override
-  String get activityStalled => 'Phản hồi hơi chậm, vẫn đang chờ';
 
   @override
   String get activityMusings =>

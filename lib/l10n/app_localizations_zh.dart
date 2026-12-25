@@ -2974,14 +2974,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get noticeResponseTimedOut => '等待响应超时，已重置会话，可重新发送';
-
-  @override
-  String noticeKernelTimedOut(String target) {
-    return '$target 响应超时，已重置连接，可重新发送';
-  }
-
-  @override
   String get activityPlanning => '正在规划下一步';
 
   @override
@@ -2992,9 +2984,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get activityWaitingSubagent => '正在等待子智能体';
-
-  @override
-  String get activityStalled => '响应较慢，仍在等待';
 
   @override
   String get activityMusings =>

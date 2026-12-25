@@ -64,22 +64,4 @@ void main() {
     expect(rightDivider.right, closeTo(rowBox.right, 0.5));
     expect(leftDivider.width, closeTo(rightDivider.width, 1.0));
   });
-
-  testWidgets('localizes response and kernel timeout notices calmly in zh', (
-    tester,
-  ) async {
-    const responseTimeout = NoticeItem(
-      NoticeKind.error,
-      'Timed out waiting for a response. Session was reset — please retry.',
-    );
-    await tester.pumpWidget(_wrap(const NoticeRow(item: responseTimeout)));
-    expect(find.text('等待响应超时，已重置会话，可重新发送'), findsOneWidget);
-
-    const kernelTimeout = NoticeItem(
-      NoticeKind.error,
-      'Antigravity stopped answering, and was restarted.',
-    );
-    await tester.pumpWidget(_wrap(const NoticeRow(item: kernelTimeout)));
-    expect(find.text('Antigravity 响应超时，已重置连接，可重新发送'), findsOneWidget);
-  });
 }
