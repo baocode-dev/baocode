@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/widgets/content_image.dart';
 import 'package:baocode/chat/widgets/copy_button.dart';
@@ -588,15 +589,194 @@ void main() {
         maskSubscriptionAccount('alice.smith@gmail.com'),
         'al***th@gmail.com',
       );
+      expect(maskSubscriptionAccount('alice@gmail.com'), 'a***e@gmail.com');
       expect(maskSubscriptionAccount('john@openai.com'), 'j***n@openai.com');
       expect(maskSubscriptionAccount('bob@openai.com'), 'b***@openai.com');
       expect(maskSubscriptionAccount('a@openai.com'), 'a***@openai.com');
       expect(maskSubscriptionAccount('al***th@gmail.com'), 'al***th@gmail.com');
       expect(maskSubscriptionAccount('8f3a9c1b2d4e'), '8f***4e');
+      expect(maskSubscriptionAccount('alice'), 'a***e');
       expect(maskSubscriptionAccount('user'), 'u***r');
       expect(maskSubscriptionAccount('usr'), 'u***');
       expect(maskSubscriptionAccount(''), '');
     });
+
+    test('maskedImageAccountFor skips disabled, signed-out, and limited accounts and returns null when none are available', () {
+      const model = ProviderModel(id: 'gpt-image-2', label: 'GPT Image 2');
+      const disabled = ProviderAccount(
+        id: 'a1',
+        email: 'disabled.user@openai.com',
+        enabled: false,
+      );
+      const signedOut = ProviderAccount(
+        id: 'a2',
+        email: 'signedout.user@openai.com',
+      );
+      const limited = ProviderAccount(
+        id: 'a3',
+        email: 'limited.user@openai.com',
+      );
+      const active = ProviderAccount(id: 'a4', email: 'active.user@openai.com');
+      const provider = ModelProvider(
+        id: 'codex',
+        name: 'Codex',
+        protocol: ProviderProtocol.codex,
+        accounts: [disabled, signedOut, limited],
+        models: [model],
+      );
+      final noneService = _FakeCodexService(
+        signedOutIds: const {'codex:a2'},
+        limitedIds: const {'codex:a3'},
+      );
+      expect(
+        maskedImageAccountFor(provider, model, accounts: noneService),
+        isNull,
+      );
+
+      final withActive = provider.copyWith(
+        accounts: [disabled, signedOut, limited, active],
+      );
+      expect(
+        maskedImageAccountFor(withActive, model, accounts: noneService),
+        'ac***er@openai.com',
+      );
+    });
+
+    test('imageSourceOf echoes legacy formats without attaching the current active account to historical steps', () {
+      const codex = ModelProvider(
+        id: 'codex',
+        name: 'Codex',
+        protocol: ProviderProtocol.codex,
+        accounts: [ProviderAccount(id: 'a1', email: 'current.user@openai.com')],
+        models: [ProviderModel(id: 'gpt-image-2', label: 'GPT Image 2')],
+      );
+      final providers = ModelProviders.memory(providers: [codex]);
+      final accounts = _FakeCodexService(
+        selectedByProvider: {'codex': codex.accounts.single},
+      );
+
+      // Legacy output with model ref only (no provider prefix, no account).
+      final legacyModelOnly = imageSourceOf(
+        const ToolCallItem(
+          kind: ToolKind.image,
+          target: 'a fox',
+          callId: 'old-1',
+          input: {'prompt': 'a fox', 'model': '@codex/gpt-image-2'},
+          output: 'Generated an image with GPT Image 2 (@codex/gpt-image-2), saved to:\n- /p/fox.png',
+        ),
+        providers,
+        accounts: accounts,
+      );
+      expect(legacyModelOnly?.label, 'Codex · GPT Image 2');
+      expect(legacyModelOnly?.account, isNull);
+
+      // Legacy output with provider · model but no account.
+      final legacyTwoParts = imageSourceOf(
+        const ToolCallItem(
+          kind: ToolKind.image,
+          target: 'a fox',
+          callId: 'old-2',
+          input: {'prompt': 'a fox', 'model': '@codex/gpt-image-2'},
+          output: 'Generated an image with Codex · GPT Image 2 (@codex/gpt-image-2), saved to:\n- /p/fox.png',
+        ),
+        providers,
+        accounts: accounts,
+      );
+      expect(legacyTwoParts?.label, 'Codex · GPT Image 2');
+      expect(legacyTwoParts?.account, isNull);
+
+      // Historical step with output lacking (@provider/model) and explicit
+      // input model must not attribute the current live account.
+      final legacyNoRef = imageSourceOf(
+        const ToolCallItem(
+          kind: ToolKind.image,
+          target: 'a fox',
+          callId: 'old-3',
+          input: {'prompt': 'a fox', 'model': '@codex/gpt-image-2'},
+          output:
+              'Generated an image with GPT Image 2, saved to:\n- /p/fox.png',
+        ),
+        providers,
+        accounts: accounts,
+      );
+      expect(legacyNoRef?.label, 'Codex · GPT Image 2');
+      expect(legacyNoRef?.account, isNull);
+
+      // Historical step with no output and explicit input model also omits
+      // the current live account.
+      final historicalNoOutput = imageSourceOf(
+        const ToolCallItem(
+          kind: ToolKind.image,
+          target: 'a fox',
+          callId: 'old-4',
+          status: ToolStatus.failed,
+          input: {'prompt': 'a fox', 'model': '@codex/gpt-image-2'},
+        ),
+        providers,
+        accounts: accounts,
+      );
+      expect(historicalNoOutput?.label, 'Codex · GPT Image 2');
+      expect(historicalNoOutput?.account, isNull);
+
+      // Running step with explicit input model still previews active account.
+      final running = imageSourceOf(
+        const ToolCallItem(
+          kind: ToolKind.image,
+          target: 'a fox',
+          callId: 'live-1',
+          status: ToolStatus.running,
+          input: {'prompt': 'a fox', 'model': '@codex/gpt-image-2'},
+        ),
+        providers,
+        accounts: accounts,
+      );
+      expect(running?.account, 'cu***er@openai.com');
+    });
+
+    testWidgets(
+      'picker menu group heading truncates long masked email without overflow',
+      (tester) async {
+        const longEmail =
+            'alexandra.bartholomew@very-long-enterprise-workspace-domain.example.com';
+        const codex = ModelProvider(
+          id: 'codex',
+          name: 'Codex',
+          protocol: ProviderProtocol.codex,
+          accounts: [ProviderAccount(id: 'a1', email: longEmail)],
+          models: [ProviderModel(id: 'gpt-image-2', label: 'GPT Image 2')],
+        );
+        ModelProviders.current = ModelProviders.memory(providers: [codex]);
+        final accounts = _FakeCodexService(
+          selectedByProvider: {'codex': codex.accounts.single},
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: ImageStep(
+                  item: const ToolCallItem(
+                    kind: ToolKind.image,
+                    target: 'a fox',
+                    status: ToolStatus.running,
+                    callId: 'long-email-1',
+                    input: {'prompt': 'a fox'},
+                  ),
+                  accounts: accounts,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.byType(ComposerPicker));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final masked = maskSubscriptionAccount(longEmail);
+        expect(find.text(masked), findsWidgets);
+        expect(find.textContaining(longEmail), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
 
     testWidgets(
       'shows channel and model while generating and after completion for API upstreams',
@@ -825,9 +1005,15 @@ void main() {
 }
 
 class _FakeCodexService extends CodexService {
-  _FakeCodexService({this.selectedByProvider = const {}});
+  _FakeCodexService({
+    this.selectedByProvider = const {},
+    this.signedOutIds = const {},
+    this.limitedIds = const {},
+  });
 
   final Map<String, ProviderAccount?> selectedByProvider;
+  final Set<String> signedOutIds;
+  final Set<String> limitedIds;
 
   @override
   Future<CodexLogin> login(String providerId) async =>
@@ -853,10 +1039,12 @@ class _FakeCodexService extends CodexService {
   String? error(String providerId, String accountId) => null;
 
   @override
-  DateTime? limitedUntil(String providerId, String accountId) => null;
+  DateTime? limitedUntil(String providerId, String accountId) =>
+      limitedIds.contains('$providerId:$accountId') ? DateTime(2030) : null;
 
   @override
-  bool signedOut(String providerId, String accountId) => false;
+  bool signedOut(String providerId, String accountId) =>
+      signedOutIds.contains('$providerId:$accountId');
 
   @override
   Future<void> removeAccount(String providerId, String accountId) async {}

@@ -291,7 +291,12 @@ ImageRunSource? imageSourceOf(
   };
   final explicitRef = picks.picked(item.callId) ?? stringInput('model');
   if (explicitRef != null) {
-    if (_resolveModelSource(explicitRef, providers, accounts: accounts)
+    if (_resolveModelSource(
+          explicitRef,
+          providers,
+          accounts: accounts,
+          includeAccount: running,
+        )
         case final resolved?) {
       return resolved;
     }
@@ -313,29 +318,43 @@ ImageRunSource _sourceFor(
   ModelProvider provider,
   ProviderModel model, {
   CodexService? accounts,
+  bool includeAccount = true,
 }) => ImageRunSource(
   providerName: provider.name,
   modelName: model.displayName,
   modelRef: modelRef(provider.id, model.id),
   providerId: provider.id,
   modelId: model.id,
-  account: maskedImageAccountFor(provider, model, accounts: accounts),
+  account: includeAccount
+      ? maskedImageAccountFor(provider, model, accounts: accounts)
+      : null,
 );
 
 ImageRunSource? _resolveModelSource(
   String ref,
   ModelProviders providers, {
   CodexService? accounts,
+  bool includeAccount = true,
 }) {
   for (final (:provider, :model) in providers.imageModels) {
     if (modelRef(provider.id, model.id) == ref) {
-      return _sourceFor(provider, model, accounts: accounts);
+      return _sourceFor(
+        provider,
+        model,
+        accounts: accounts,
+        includeAccount: includeAccount,
+      );
     }
   }
   if (parseModelRef(ref) case (:final provider, :final model)) {
     if (providers.provider(provider) case final foundProvider?) {
       final foundModel = foundProvider.model(model) ?? ProviderModel(id: model);
-      return _sourceFor(foundProvider, foundModel, accounts: accounts);
+      return _sourceFor(
+        foundProvider,
+        foundModel,
+        accounts: accounts,
+        includeAccount: includeAccount,
+      );
     }
     return null;
   }
@@ -348,6 +367,7 @@ ImageRunSource? _resolveModelSource(
       same.single.provider,
       same.single.model,
       accounts: accounts,
+      includeAccount: includeAccount,
     );
   }
   return null;

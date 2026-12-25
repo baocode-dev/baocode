@@ -353,7 +353,8 @@ abstract final class ImageTools {
 typedef ImageModel = ({ModelProvider provider, ProviderModel model});
 
 /// Masked subscription account that [provider] will use for [model] (or null
-/// when [provider] does not use subscription accounts or has none).
+/// when [provider] does not use subscription accounts or has no available
+/// account).
 String? maskedImageAccountFor(
   ModelProvider provider,
   ProviderModel model, {
@@ -367,11 +368,16 @@ String? maskedImageAccountFor(
       provider.accounts
           .where(
             (account) =>
-                account.enabled && !service.signedOut(provider.id, account.id),
+                account.enabled &&
+                !service.signedOut(provider.id, account.id) &&
+                service.limitedUntilFor(
+                      provider.id,
+                      account.id,
+                      model: model.id,
+                    ) ==
+                    null,
           )
-          .firstOrNull ??
-      provider.accounts.where((account) => account.enabled).firstOrNull ??
-      provider.accounts.firstOrNull;
+          .firstOrNull;
   final masked = picked?.maskedDisplayName ?? '';
   return masked.isEmpty ? null : masked;
 }

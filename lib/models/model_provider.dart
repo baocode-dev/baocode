@@ -1126,7 +1126,7 @@ String _maskAccountToken(String value) {
   return switch (runes.length) {
     0 => '',
     <= 3 => '${String.fromCharCode(runes.first)}***',
-    4 =>
+    4 || 5 =>
       '${String.fromCharCode(runes.first)}***'
           '${String.fromCharCode(runes.last)}',
     _ =>
