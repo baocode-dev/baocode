@@ -9614,11 +9614,11 @@ abstract class AppLocalizations {
   /// **'Over {title}, which shows again once this closes'**
   String workspaceCovers(String title);
 
-  /// A pane's button that lists the conversations it covers, to show one again.
+  /// Lists all conversations in this pane, including the current one.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{1 conversation under this one} other{{count} conversations under this one}}'**
-  String workspaceCovered(int count);
+  /// **'{count, plural, =1{1 conversation in this pane} other{{count} conversations in this pane}}'**
+  String workspacePaneConversations(int count);
 
   /// No description provided for @workspaceLoadingProjects.
   ///

@@ -1552,7 +1552,7 @@
   "workspaceClosePane": "Đóng ngăn",
   "workspaceCloseBackTo": "Đóng khung, quay lại {title}",
   "workspaceCovers": "Trên {title}, hiển thị lại sau khi quá trình này kết thúc",
-  "workspaceCovered": "{count, plural, =1{1 cuộc trò chuyện con} other{{count} cuộc trò chuyện con}}",
+  "workspacePaneConversations": "{count} cuộc trò chuyện trong khung này",
   "workspaceLoadingProjects": "Đang tải dự án…",
   "workspaceDesktopOnly": "Agent chạy trong ứng dụng máy tính để bàn",
   "workspaceDesktopOnlyDetail": "Claude Code chạy như một tiến trình cục bộ mà trình duyệt không thể khởi động.",

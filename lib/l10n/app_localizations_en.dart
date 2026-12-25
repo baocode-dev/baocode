@@ -5928,12 +5928,12 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String workspaceCovered(int count) {
+  String workspacePaneConversations(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count conversations under this one',
-      one: '1 conversation under this one',
+      other: '$count conversations in this pane',
+      one: '1 conversation in this pane',
     );
     return '$_temp0';
   }

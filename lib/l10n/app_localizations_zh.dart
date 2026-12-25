@@ -5570,13 +5570,8 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String workspaceCovered(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '下面还有 $count 个会话',
-    );
-    return '$_temp0';
+  String workspacePaneConversations(int count) {
+    return '此窗格共 $count 个会话';
   }
 
   @override
