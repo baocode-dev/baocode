@@ -17,6 +17,7 @@ import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../widgets/agent_step.dart' show AgentStep;
 import '../widgets/shell_highlight.dart';
 import '../chat_models.dart' show CommandStatus;
 
@@ -263,9 +264,13 @@ class _TerminalPreviewState extends State<TerminalPreview> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final task = widget.task;
+    final elapsed = DateTime.now().difference(task.startedAt);
     final status = switch (task.status) {
       CommandStatus.running => l10n.stripRunningElapsed(
-        DateTime.now().difference(task.startedAt).inSeconds,
+        AgentStep.formatDuration(
+          elapsed.isNegative ? Duration.zero : elapsed,
+          l10n: l10n,
+        ),
       ),
       CommandStatus.succeeded => l10n.sidePanelTaskCompleted,
       CommandStatus.failed => l10n.sidePanelTaskFailed,

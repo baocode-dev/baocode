@@ -415,14 +415,23 @@ abstract final class AppFonts {
   /// What code falls back on, in order: the families after [mono], then on
   /// Windows [windowsFallbacks]. A family not installed is passed over. On
   /// Linux the rest as loaded, [LinuxCodeFonts.fallbacks] among them, or
-  /// while they are not, by their names.
+  /// while they are not, by their names, followed by any resolved CJK UI
+  /// fallback so Chinese/Japanese/Korean glyphs in code stay readable.
   static List<String> get monoFallbacks => [
     ...(LinuxCodeFonts.resolved.value?.skip(1) ??
         CodeFont.families.value.skip(1)),
     if (AppPlatform.isWindows) ...windowsFallbacks,
     if (AppPlatform.isLinux && LinuxCodeFonts.resolved.value == null)
       ...LinuxCodeFonts.fallbacks,
+    if (AppPlatform.isLinux) ...?LinuxCodeFonts.resolvedUiFallbacks.value,
   ];
+
+  /// What Linux UI text falls back on for CJK glyphs: installed preferred
+  /// families and the Fontconfig-resolved font loaded under a private alias
+  /// once [LinuxCodeFonts.loadUiFallbacks] finishes, or [LinuxCodeFonts.uiFallbacks]
+  /// before then (#1632).
+  static List<String> get linuxFallbacks =>
+      LinuxCodeFonts.resolvedUiFallbacks.value ?? LinuxCodeFonts.uiFallbacks;
 
   /// A style for code drawn at [size], as the code's size is moved (see
   /// [CodeFont.sized]), in [mono] with [monoFallbacks], and with ligatures
@@ -491,6 +500,8 @@ ThemeData buildAppTheme() {
     brightness: brightness,
     fontFamilyFallback: AppPlatform.isWindows
         ? AppFonts.windowsFallbacks
+        : AppPlatform.isLinux
+        ? AppFonts.linuxFallbacks
         : null,
     // The conversation's own color is under it (see Workbench).
     scaffoldBackgroundColor: AppColors.windowCanvas,

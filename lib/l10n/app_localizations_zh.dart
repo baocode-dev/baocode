@@ -3231,8 +3231,8 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String stripRunningElapsed(int seconds) {
-    return '运行中 · $seconds秒';
+  String stripRunningElapsed(String elapsed) {
+    return '运行中 · $elapsed';
   }
 
   @override

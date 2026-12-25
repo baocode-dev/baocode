@@ -947,7 +947,7 @@
   "composerSettingEffort": "推理强度",
   "composerNoResults": "无结果",
   "stripOpen": "打开 {name}",
-  "stripRunningElapsed": "运行中 · {seconds}秒",
+  "stripRunningElapsed": "运行中 · {elapsed}",
   "stripFilesChanged": "{count, plural, other{已更改 {count} 个文件}}",
   "stripAgentsRunning": "{count, plural, other{{count} 个子代理运行中}}",
   "stripTasksRunning": "{count, plural, other{{count} 个后台任务运行中}}",

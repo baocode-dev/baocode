@@ -3363,8 +3363,8 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
-  String stripRunningElapsed(int seconds) {
-    return 'Đang chạy · ${seconds}s';
+  String stripRunningElapsed(String elapsed) {
+    return 'Đang chạy · $elapsed';
   }
 
   @override
