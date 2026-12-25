@@ -517,7 +517,10 @@ void main() {
       expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
       expect(reads, 1);
       // Header refresh button is always visible even without an error.
-      expect(find.byKey(const ValueKey('terminal-preview-refresh')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('terminal-preview-refresh')),
+        findsOneWidget,
+      );
 
       // Right-click -> Clear blanks the terminal screen.
       final terminalRect = tester.getRect(find.byType(TerminalView));
@@ -594,9 +597,7 @@ void main() {
         startedAt: DateTime.now(),
         outputFile: '/tmp/coalesce.output',
       );
-      await tester.pumpWidget(
-        _app(TerminalPreview(task: task, files: files)),
-      );
+      await tester.pumpWidget(_app(TerminalPreview(task: task, files: files)));
       expect(calls, 1);
       await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
       await tester.pump();
