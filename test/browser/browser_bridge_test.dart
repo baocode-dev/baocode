@@ -280,6 +280,11 @@ void main() {
     expect(BrowserSettingsPage.status(l10n, bridge), contains(sandboxed));
   }, skip: !Platform.isLinux);
 
+  test('Linux host folders include Helium', () {
+    final folders = BrowserBridge.linuxHostFolders(home.path);
+    expect(folders, contains(p.join(home.path, '.config', 'net.imput.helium')));
+  });
+
   test('turned off, it lets the browsers go and takes the host away; on, it '
       'listens again', () async {
     await bridge.start();
@@ -642,6 +647,43 @@ void main() {
       expect(p2.profileName, 'Linux 测试');
       expect(p2.profileEmail, 'qa@linux.org');
       expect(p2.displayName, 'Google Chrome (Linux 测试 · qa@linux.org)');
+    }, skip: Platform.isWindows);
+
+    test('resolves Linux Helium User Data profile and display name', () async {
+      BrowserBridge.userDataPlatform = 'linux';
+      final userData = Directory(
+        p.join(home.path, '.config', 'net.imput.helium'),
+      )..createSync(recursive: true);
+      File(p.join(userData.path, 'Local State')).writeAsStringSync(
+        jsonEncode({
+          'profile': {
+            'info_cache': {
+              'Default': {'name': 'Work', 'user_name': 'dev@helium.example'},
+            },
+          },
+        }),
+      );
+
+      const token = 'aaaa1111bbbb2222cccc3333dddd4444';
+      writeFakeProfileToken(userData.path, 'Default', token);
+
+      await bridge.start();
+      final sock = await connect({
+        'browser': 'Chromium',
+        'version': '0.2.1',
+        'profileToken': token,
+      }, path: '/opt/imput/helium/helium');
+      addTearDown(sock.destroy);
+
+      await until(
+        () => bridge.browsers.where((b) => b.profileDir != null).length == 1,
+      );
+      final conn = bridge.browsers.single;
+      expect(conn.browserName, 'Helium');
+      expect(conn.profileDir, 'Default');
+      expect(conn.profileName, 'Work');
+      expect(conn.profileEmail, 'dev@helium.example');
+      expect(conn.displayName, 'Helium (Work · dev@helium.example)');
     }, skip: Platform.isWindows);
 
     test('resolves Windows LocalAppData User Data profiles', () async {
