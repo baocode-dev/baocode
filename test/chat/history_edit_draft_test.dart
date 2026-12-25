@@ -363,4 +363,142 @@ void main() {
       await _disposeChat(tester);
     },
   );
+
+  testWidgets(
+    'switching conversations keeps clean/reverted edits closable on blur and preserves dirty baseline',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final cliA = FakeCli();
+      final cliB = FakeCli();
+      late final KernelDescriptor descA;
+      late final KernelDescriptor descB;
+      descA = KernelDescriptor(
+        id: 'claude-code-a',
+        label: 'Claude Code A',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) =>
+            ClaudeCodeKernel(descA, context, start: (_) async => cliA),
+      );
+      descB = KernelDescriptor(
+        id: 'claude-code-b',
+        label: 'Claude Code B',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) =>
+            ClaudeCodeKernel(descB, context, start: (_) async => cliB),
+      );
+      final sessionA = ChatSession(
+        kernel: descA,
+        kernels: [descA],
+        historyCount: 0,
+      );
+      final sessionB = ChatSession(
+        kernel: descB,
+        kernels: [descB],
+        historyCount: 0,
+      );
+      addTearDown(sessionA.dispose);
+      addTearDown(sessionB.dispose);
+
+      Future<void> pumpSession(ChatSession session) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: ChatScreen(session: session, embedded: true),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpSession(sessionA);
+      sessionA.send(const ComposerMessage(text: _firstMessage));
+      await tester.pump(const Duration(milliseconds: 50));
+      cliA.push({
+        'type': 'assistant',
+        'message': {
+          'id': 'reply-a',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': _replyText},
+          ],
+        },
+      });
+      await tester.pump();
+      sessionA.stop();
+      await tester.pumpAndSettle();
+
+      await pumpSession(sessionB);
+      sessionB.send(const ComposerMessage(text: 'Other session prompt'));
+      await tester.pump(const Duration(milliseconds: 50));
+      cliB.push({
+        'type': 'assistant',
+        'message': {
+          'id': 'reply-b',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Other session reply.'},
+          ],
+        },
+      });
+      await tester.pump();
+      sessionB.stop();
+      await tester.pumpAndSettle();
+
+      // 1) Switch via didUpdateWidget with only caret moved (draft.saved = true).
+      await pumpSession(sessionA);
+      await _openEdit(tester, _firstMessage);
+      final controller1 = _historyEditorController(tester);
+      controller1.selection = const TextSelection.collapsed(offset: 0);
+      await tester.pump();
+      expect(sessionA.editing?.draft.saved, isTrue);
+
+      await pumpSession(sessionB);
+      await pumpSession(sessionA);
+      expect(_historyEditor(), findsOneWidget);
+      await _clickOutside(tester);
+      expect(_historyEditor(), findsNothing);
+
+      // 2) Switch via didUpdateWidget after editing then reverting to original.
+      await _openEdit(tester, _firstMessage);
+      final controller2 = _historyEditorController(tester);
+      controller2.replace(controller2.length, controller2.length, '!');
+      await tester.pump();
+      controller2.replace(controller2.length - 1, controller2.length, '');
+      await tester.pump();
+
+      await pumpSession(sessionB);
+      await pumpSession(sessionA);
+      expect(_historyEditor(), findsOneWidget);
+      await _clickOutside(tester);
+      expect(_historyEditor(), findsNothing);
+
+      // 3) Unmount/dispose & remount while dirty: stays open on blur,
+      //    then closes cleanly once reverted back to original.
+      await _openEdit(tester, _firstMessage);
+      final controller3 = _historyEditorController(tester);
+      controller3.replace(controller3.length, controller3.length, ' draft');
+      await tester.pump();
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      await pumpSession(sessionA);
+      expect(_historyEditor(), findsOneWidget);
+      expect(_historyEditorController(tester).text, '$_firstMessage draft');
+
+      await _clickOutside(tester);
+      expect(_historyEditor(), findsOneWidget);
+
+      final restored = _historyEditorController(tester);
+      restored.replace(restored.length - ' draft'.length, restored.length, '');
+      await tester.pump();
+      await _clickOutside(tester);
+      expect(_historyEditor(), findsNothing);
+
+      await _disposeChat(tester);
+    },
+  );
 }
