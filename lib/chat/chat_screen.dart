@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:bao_editor/textmate/textmate_syntax.dart' show TextMateSyntax;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -24,12 +25,11 @@ import '../orchestrator/orchestrator_events.dart';
 import '../orchestrator/orchestrator_mode.dart'
     show OrchestratorAgentOption, OrchestratorModelOption;
 import '../orchestrator/orchestrator_runtime.dart' show OrchestratorPhase;
-import '../orchestrator/ui/orchestrator_canvas.dart'
-    show OrchestratorDotGridBackdrop;
 import '../orchestrator/ui/orchestrator_design_overlay.dart';
 import '../orchestrator/ui/orchestrator_header_controls.dart';
 import '../orchestrator/ui/orchestrator_member_drawer.dart';
 import '../orchestrator/ui/orchestrator_top_dock.dart';
+import '../orchestrator/ui/orchestrator_transitions.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../remote/remote_location.dart';
@@ -394,6 +394,7 @@ class _ChatScreenState extends State<ChatScreen>
   bool _wasDesigningOrchestrator = false;
   String? _lastActiveOrchestratorModeId;
   ChatRail? _hostRail;
+  double _animatedOrchestratorDockInset = 0.0;
   double _lastReportedRailTopInset = -1;
   bool _lastReportedRailSuppressed = false;
 
@@ -413,20 +414,29 @@ class _ChatScreenState extends State<ChatScreen>
   void _syncHostRail({double? topInset, bool? suppressed}) {
     final rail = _hostRail;
     if (rail == null || !_shown) return;
-    final nextSuppressed = suppressed ?? _session.isDesigningOrchestrator;
-    final embeddedHeaderH = _usesNativeOrchestratorHeader ? 0.0 : 34.0;
+    if (topInset != null) {
+      _animatedOrchestratorDockInset = topInset;
+    }
+    final nextSuppressed =
+        (suppressed ?? false) || _session.isDesigningOrchestrator;
     final nextTop = nextSuppressed
         ? 0.0
-        : (topInset ??
-              (_showOrchestratorTopDock
-                  ? embeddedHeaderH + _orchestratorDockHeight + 12.0
-                  : 0.0));
-    if (nextTop == _lastReportedRailTopInset &&
+        : (topInset ?? _animatedOrchestratorDockInset);
+    if ((nextTop - _lastReportedRailTopInset).abs() < 0.25 &&
         nextSuppressed == _lastReportedRailSuppressed) {
       return;
     }
     _lastReportedRailTopInset = nextTop;
     _lastReportedRailSuppressed = nextSuppressed;
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.idle ||
+        phase == SchedulerPhase.transientCallbacks) {
+      rail.setLayout(
+        topInset: _lastReportedRailTopInset,
+        suppressed: _lastReportedRailSuppressed,
+      );
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_shown) return;
       _hostRail?.setLayout(
@@ -865,6 +875,7 @@ class _ChatScreenState extends State<ChatScreen>
     if (oldWidget.session != widget.session) {
       _focusedOrchestratorMemberId = null;
       _inspectingOrchestratorArchiveId = null;
+      _animatedOrchestratorDockInset = 0.0;
       _wasOrchestratorLive = _isOrchestratorLive;
       _wasDesigningOrchestrator = _session.isDesigningOrchestrator;
       _lastActiveOrchestratorModeId = _session.activeOrchestratorMode?.id;
@@ -1093,50 +1104,105 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
-  Widget? _buildOrchestratorHeaderTitle() {
+  Widget _buildHeaderTitleRow() {
     final runtime = _session.orchestratorOrNull;
-    if (runtime == null || !_hasOrchestratorHeaderControls) return null;
-    final replay = _inspectingOrchestratorArchive;
-    final coord = _orchestratorCoordinatorMeta();
-    final capsule = OrchestratorHeaderTitle(
-      runtime: runtime,
-      designing: _session.isDesigningOrchestrator,
-      isLive: _isOrchestratorLive,
-      expanded: true,
-      replayArchive: replay,
-      coordinatorStreaming: _session.isStreaming,
-      coordinatorAgentId: coord.agentId,
-      coordinatorIconBuilder: coord.iconBuilder,
-      focusedMember: _focusedOrchestratorMember,
-      conversationTitle: widget.title,
-      onRenameMode: _renameOrchestratorMode,
-    );
-    // In Design Mode, show the editable title cleanly on its own.
-    // In Use Mode (Standby / Live / History Replay), place the lightweight
-    // mode label inline in front of the conversation's native title.
-    if (_session.isDesigningOrchestrator) {
-      return Align(
-        alignment: Alignment.centerLeft,
-        child: TitleBarControls(child: capsule),
+    final hasOrch = runtime != null && _hasOrchestratorHeaderControls;
+    final designing = hasOrch && _session.isDesigningOrchestrator;
+    Widget? capsule;
+    if (hasOrch) {
+      final replay = _inspectingOrchestratorArchive;
+      final coord = _orchestratorCoordinatorMeta();
+      capsule = OrchestratorHeaderTitle(
+        runtime: runtime,
+        designing: designing,
+        isLive: _isOrchestratorLive,
+        expanded: true,
+        replayArchive: replay,
+        coordinatorStreaming: _session.isStreaming,
+        coordinatorAgentId: coord.agentId,
+        coordinatorIconBuilder: coord.iconBuilder,
+        focusedMember: _focusedOrchestratorMember,
+        conversationTitle: widget.title,
+        onRenameMode: _renameOrchestratorMode,
       );
     }
-    return Row(
-      children: [
-        TitleBarControls(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 280),
-            child: capsule,
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Text(
-            '·',
-            style: TextStyle(color: AppColors.textFaint, fontSize: 12),
-          ),
-        ),
-        Expanded(child: _buildTitle()),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxCapsuleW = designing
+            ? math.max(120.0, constraints.maxWidth)
+            : math.min(280.0, math.max(0.0, constraints.maxWidth - 24.0));
+        return Row(
+          children: [
+            OrchestratorHeaderSlotReveal(
+              key: const ValueKey('orchestrator-header-title-slot'),
+              visible: hasOrch,
+              axisAlignment: -1.0,
+              slideOffset: -6.0,
+              resetKey: _session,
+              child: hasOrch && capsule != null
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TitleBarControls(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: maxCapsuleW),
+                            child: capsule,
+                          ),
+                        ),
+                        if (!designing)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Text(
+                              '·',
+                              style: TextStyle(
+                                color: AppColors.textFaint,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                      ],
+                    )
+                  : null,
+            ),
+            if (!designing) Expanded(child: _buildTitle()),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildOrchestratorHeaderActionsSlot({required bool trailingGap}) {
+    final actions = _buildOrchestratorHeaderActions();
+    final visible = actions != null;
+    return OrchestratorHeaderSlotReveal(
+      key: const ValueKey('orchestrator-header-actions-slot'),
+      visible: visible,
+      axisAlignment: 1.0,
+      slideOffset: 6.0,
+      resetKey: _session,
+      child: visible
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedSwitcher(
+                  duration: OrchestratorMotion.swapDuration,
+                  switchInCurve: OrchestratorMotion.enterCurve,
+                  switchOutCurve: OrchestratorMotion.enterCurve,
+                  child: KeyedSubtree(
+                    key: ValueKey(
+                      _session.isDesigningOrchestrator
+                          ? 'design-actions'
+                          : (_inspectingOrchestratorArchive != null
+                                ? 'replay-actions'
+                                : 'active-actions'),
+                    ),
+                    child: actions,
+                  ),
+                ),
+                if (trailingGap) const SizedBox(width: 4),
+              ],
+            )
+          : null,
     );
   }
 
@@ -1179,11 +1245,16 @@ class _ChatScreenState extends State<ChatScreen>
     return ListenableBuilder(
       listenable: _session,
       builder: (context, _) {
-        final orchActions = title ? _buildOrchestratorHeaderActions() : null;
-        final buttons = [
-          if (orchActions != null) ...[orchActions, const SizedBox(width: 4)],
+        final trailingWidgets = [
           if (title) ...[?widget.cardLeading, ?widget.cardTrailing],
           ?widget.trailing,
+        ];
+        final buttons = [
+          if (title)
+            _buildOrchestratorHeaderActionsSlot(
+              trailingGap: trailingWidgets.isNotEmpty,
+            ),
+          ...trailingWidgets,
         ];
         final trailing = switch (buttons) {
           [] => null,
@@ -1208,7 +1279,7 @@ class _ChatScreenState extends State<ChatScreen>
                 // (Windows draws none of it: see window_header/). When the title
                 // lives on the card instead, show the centred command center if any.
                 child: title
-                    ? (_buildOrchestratorHeaderTitle() ?? _buildTitle())
+                    ? _buildHeaderTitleRow()
                     : centered
                     ? TitleBarControls(child: widget.titleBarCenter!)
                     : const SizedBox.shrink(),
@@ -1257,19 +1328,25 @@ class _ChatScreenState extends State<ChatScreen>
     final header = ListenableBuilder(
       listenable: _session,
       builder: (context, _) {
-        final orchTitle = _buildOrchestratorHeaderTitle();
-        final orchActions = _buildOrchestratorHeaderActions();
+        final hasOrch =
+            _session.orchestratorOrNull != null &&
+            _hasOrchestratorHeaderControls;
+        final reduced = MediaQuery.disableAnimationsOf(context);
         return TitleBarDoubleClick(
           windowTitleBar: widget.windowTitleBar,
           onDragStart: _renaming ? null : widget.onTitleDragStart,
           child: SizedBox(
             height: ChatScreen.cardHeaderHeight,
-            child: Padding(
+            child: AnimatedPadding(
+              duration: reduced
+                  ? Duration.zero
+                  : OrchestratorMotion.headerEnterDuration,
+              curve: OrchestratorMotion.enterCurve,
               // When the rounded orchestrator capsule leads the card header,
               // give it equal 4px clearance on top, bottom, and left so it
               // sits concentrically inside the card's 16px rounded corner.
               padding: EdgeInsets.only(
-                left: orchTitle != null && leading.isEmpty
+                left: hasOrch && leading.isEmpty
                     ? 4.0
                     : (start && window
                           ? ChatScreen.cardHeaderEnd
@@ -1287,22 +1364,19 @@ class _ChatScreenState extends State<ChatScreen>
                     ),
                     const SizedBox(width: 4),
                   ],
-                  Expanded(child: orchTitle ?? _buildTitle()),
-                  if (orchActions != null || trailing.isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    TitleBarControls(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (orchActions != null) ...[
-                            orchActions,
-                            if (trailing.isNotEmpty) const SizedBox(width: 4),
-                          ],
-                          ...trailing,
-                        ],
-                      ),
+                  Expanded(child: _buildHeaderTitleRow()),
+                  const SizedBox(width: 6),
+                  TitleBarControls(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _buildOrchestratorHeaderActionsSlot(
+                          trailingGap: trailing.isNotEmpty,
+                        ),
+                        ...trailing,
+                      ],
                     ),
-                  ],
+                  ),
                 ],
               ),
             ),
@@ -2108,21 +2182,11 @@ class _ChatScreenState extends State<ChatScreen>
           fit: StackFit.expand,
           children: [
             Positioned.fill(
-              child: IgnorePointer(
-                child: AnimatedOpacity(
-                  opacity: visible ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  child: visible
-                      ? OrchestratorDotGridBackdrop(
-                          camera: _activeOrchestratorCamera,
-                          originOffset: Offset(
-                            0,
-                            headerOffsetY + embeddedOffset,
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
+              child: OrchestratorBackdropReveal(
+                visible: visible,
+                camera: _activeOrchestratorCamera,
+                originOffset: Offset(0, headerOffsetY + embeddedOffset),
+                resetKey: _session,
               ),
             ),
             child!,
@@ -2397,14 +2461,19 @@ class _ChatScreenState extends State<ChatScreen>
         // The start hint, before the first message.
         switch (widget.startHint) {
           _ when _session.itemCount != 0 => const SizedBox.shrink(),
-          final build? when _starting => Align(
+          final build? => Align(
             alignment: Alignment.bottomCenter,
-            child: SingleChildScrollView(
-              // No minimap yet: nothing to scroll.
-              child: _ConversationColumn(
-                maxWidth: _maxContentWidth,
-                minimap: false,
-                child: build(context, const SizedBox.shrink()),
+            child: OrchestratorSoftCollapse(
+              visible: _starting,
+              animate: _session.itemCount == 0,
+              resetKey: _session,
+              child: SingleChildScrollView(
+                // No minimap yet: nothing to scroll.
+                child: _ConversationColumn(
+                  maxWidth: _maxContentWidth,
+                  minimap: false,
+                  child: build(context, const SizedBox.shrink()),
+                ),
               ),
             ),
           ),
@@ -2419,17 +2488,18 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
-  Widget _buildConversationWithTopDock() {
+  Widget _buildConversationStreamWithDock() {
     final runtime = _session.orchestratorOrNull;
-    if (runtime == null) return _buildPrimaryChatHistoryStack();
-    final replay = _inspectingOrchestratorArchive;
-    final focusedMember = _focusedOrchestratorMember;
-    final coord = _orchestratorCoordinatorMeta();
+    final showDock = runtime != null && _showOrchestratorTopDock;
+    final replay = showDock ? _inspectingOrchestratorArchive : null;
+    final focusedMember = showDock ? _focusedOrchestratorMember : null;
+    final coord = showDock ? _orchestratorCoordinatorMeta() : null;
 
-    final focusedWorkerSession = (focusedMember == null || replay != null)
+    final focusedWorkerSession =
+        (runtime == null || focusedMember == null || replay != null)
         ? null
         : runtime.memberSession(focusedMember.id);
-    final boardSource = replay?.board ?? runtime.board;
+    final boardSource = replay?.board ?? runtime?.board ?? const [];
     final focusedBoardPosts = focusedMember == null
         ? const <OrchestratorBoardPost>[]
         : [
@@ -2448,71 +2518,83 @@ class _ChatScreenState extends State<ChatScreen>
             .clamp(160.0, 520.0);
         final dockH = _orchestratorDockHeight.clamp(128.0, maxDockH);
         final embeddedHeaderH = _usesNativeOrchestratorHeader ? 0.0 : 34.0;
-        _syncHostRail(
-          topInset: embeddedHeaderH + dockH + 12.0,
-          suppressed: false,
-        );
+        final totalDockH = embeddedHeaderH + dockH + 12.0;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            OrchestratorTopDock(
-              runtime: runtime,
-              expanded: true,
-              expandedHeight: dockH,
-              isLive: _isOrchestratorLive,
-              showEmbeddedHeader: !_usesNativeOrchestratorHeader,
-              paintLocalBackdrop: false,
-              replayArchive: replay,
-              camera: _orchestratorCamera,
-              coordinatorStreaming: _session.isStreaming,
-              focusedMember: focusedMember,
-              coordinatorAgentId: coord.agentId,
-              coordinatorIconBuilder: coord.iconBuilder,
-              coordinatorModelId: coord.modelId,
-              coordinatorModelLabel: coord.modelLabel,
-              coordinatorEffort: coord.effort,
-              coordinatorModelOptions: coord.modelOptions,
-              coordinatorEffortOptions: coord.effortOptions,
-              onSelectCoordinatorModelAndEffort:
-                  _session.selectCoordinatorModelAndEffort,
-              onResizeDelta: (dy) => setState(() {
-                _orchestratorDockHeight = (_orchestratorDockHeight + dy).clamp(
-                  128.0,
-                  maxDockH,
-                );
-              }),
-              onRenameMode: _renameOrchestratorMode,
-              onSelectFocusNode: _focusOrchestratorNode,
-              onReturnCoordinator: () => _focusOrchestratorNode(null),
-              onEditMode: runtime.activeMode == null
-                  ? null
-                  : () {
-                      _session.startOrchestratorDesign(
-                        existingModeId: runtime.activeMode!.id,
-                      );
-                    },
-              onExitOrchestrator: () => unawaited(_exitOrchestratorMode()),
-              onCloseReplay: _closeOrchestratorReplay,
-              onSelectDecision: (decisionId, option) => unawaited(
-                _session.resolveOrchestratorDecision(
-                  decisionId,
-                  optionId: option.id,
-                  answer: option.label,
-                ),
-              ),
-              onUpdateActiveMode: (mode) =>
-                  unawaited(_session.updateActiveOrchestratorMode(mode)),
-              onDeleteMode: (modeId) =>
-                  unawaited(_deleteOrchestratorMode(modeId)),
-              onStopMember: (memberId) =>
-                  unawaited(_session.stopOrchestratorMember(memberId)),
-              onFallbackMember: (memberId) => unawaited(
-                _session.switchOrchestratorMemberToFallback(memberId),
-              ),
+            OrchestratorDockReveal(
+              key: const ValueKey('orchestrator-top-dock-reveal'),
+              visible: showDock,
+              targetHeight: totalDockH,
+              resetKey: _session,
+              onAnimatedHeightChanged: (h) {
+                if (!_session.isDesigningOrchestrator) {
+                  _syncHostRail(topInset: h, suppressed: false);
+                }
+              },
+              child: showDock && coord != null
+                  ? OrchestratorTopDock(
+                      runtime: runtime,
+                      expanded: true,
+                      expandedHeight: dockH,
+                      isLive: _isOrchestratorLive,
+                      showEmbeddedHeader: !_usesNativeOrchestratorHeader,
+                      paintLocalBackdrop: false,
+                      replayArchive: replay,
+                      camera: _orchestratorCamera,
+                      coordinatorStreaming: _session.isStreaming,
+                      focusedMember: focusedMember,
+                      coordinatorAgentId: coord.agentId,
+                      coordinatorIconBuilder: coord.iconBuilder,
+                      coordinatorModelId: coord.modelId,
+                      coordinatorModelLabel: coord.modelLabel,
+                      coordinatorEffort: coord.effort,
+                      coordinatorModelOptions: coord.modelOptions,
+                      coordinatorEffortOptions: coord.effortOptions,
+                      onSelectCoordinatorModelAndEffort:
+                          _session.selectCoordinatorModelAndEffort,
+                      onResizeDelta: (dy) => setState(() {
+                        _orchestratorDockHeight =
+                            (_orchestratorDockHeight + dy).clamp(
+                              128.0,
+                              maxDockH,
+                            );
+                      }),
+                      onRenameMode: _renameOrchestratorMode,
+                      onSelectFocusNode: _focusOrchestratorNode,
+                      onReturnCoordinator: () => _focusOrchestratorNode(null),
+                      onEditMode: runtime.activeMode == null
+                          ? null
+                          : () {
+                              _session.startOrchestratorDesign(
+                                existingModeId: runtime.activeMode!.id,
+                              );
+                            },
+                      onExitOrchestrator: () =>
+                          unawaited(_exitOrchestratorMode()),
+                      onCloseReplay: _closeOrchestratorReplay,
+                      onSelectDecision: (decisionId, option) => unawaited(
+                        _session.resolveOrchestratorDecision(
+                          decisionId,
+                          optionId: option.id,
+                          answer: option.label,
+                        ),
+                      ),
+                      onUpdateActiveMode: (mode) =>
+                          unawaited(_session.updateActiveOrchestratorMode(mode)),
+                      onDeleteMode: (modeId) =>
+                          unawaited(_deleteOrchestratorMode(modeId)),
+                      onStopMember: (memberId) =>
+                          unawaited(_session.stopOrchestratorMember(memberId)),
+                      onFallbackMember: (memberId) => unawaited(
+                        _session.switchOrchestratorMemberToFallback(memberId),
+                      ),
+                    )
+                  : null,
             ),
             Expanded(
-              child: focusedMember == null
+              child: focusedMember == null || runtime == null
                   ? _buildPrimaryChatHistoryStack()
                   : OrchestratorMemberStreamView(
                       key: ValueKey(
@@ -2541,46 +2623,40 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
-  /// The history (with optional collapsible background-task-style Orchestrator
-  /// Top Dock above it) over the panels and input, or the isolated Design
-  /// Studio overlay while editing/creating a mode template.
+  /// The history (with optional animated Orchestrator Top Dock above it) over
+  /// the panels and input, paired with the smoothly staged Design Studio
+  /// overlay while editing/creating a mode template.
   List<Widget> _buildConversation() {
-    if (_session.isDesigningOrchestrator) {
+    final designing = _session.isDesigningOrchestrator;
+    if (designing) {
       _syncHostRail(suppressed: true);
-      return [Expanded(child: _buildOrchestratorDesignOverlay())];
+    } else if (!_showOrchestratorTopDock &&
+        _animatedOrchestratorDockInset == 0.0) {
+      _syncHostRail(topInset: 0.0, suppressed: false);
     }
-    if (!_showOrchestratorTopDock) {
-      _syncHostRail(topInset: 0, suppressed: false);
-    }
-    return [
-      // Esc goes back from a subagent, member focus, or history replay.
-      Expanded(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            ListenableBuilder(
-              listenable: _session,
-              builder: (context, _) => ConversationLayer(
-                entrance: kAlwaysCompleteAnimation,
-                cover: _layers.firstOrNull?.animation,
-                interactive: _agentShown == null,
-                child: _showOrchestratorTopDock
-                    ? _buildConversationWithTopDock()
-                    : _buildPrimaryChatHistoryStack(),
-              ),
-            ),
-            for (final (i, layer) in _layers.indexed)
-              ConversationLayer(
-                key: ObjectKey(layer),
-                entrance: layer.animation,
-                cover: _layers.elementAtOrNull(i + 1)?.animation,
-                interactive: identical(layer, _agentShown),
-                child: _buildAgentPage(i, layer),
-              ),
-          ],
+    final topArea = Stack(
+      fit: StackFit.expand,
+      children: [
+        ListenableBuilder(
+          listenable: _session,
+          builder: (context, _) => ConversationLayer(
+            entrance: kAlwaysCompleteAnimation,
+            cover: _layers.firstOrNull?.animation,
+            interactive: _agentShown == null,
+            child: _buildConversationStreamWithDock(),
+          ),
         ),
-      ),
-      ListenableBuilder(
+        for (final (i, layer) in _layers.indexed)
+          ConversationLayer(
+            key: ObjectKey(layer),
+            entrance: layer.animation,
+            cover: _layers.elementAtOrNull(i + 1)?.animation,
+            interactive: identical(layer, _agentShown),
+            child: _buildAgentPage(i, layer),
+          ),
+      ],
+    );
+    final bottomArea = ListenableBuilder(
         listenable: _session,
         // In the middle as the history's text is, laid out (not built)
         // for the width: a pane being resized does not build the
@@ -2697,10 +2773,15 @@ class _ChatScreenState extends State<ChatScreen>
                   null => null,
                 },
               ),
-              if (widget.start case final start? when _starting)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: start,
+              if (widget.start case final start?)
+                OrchestratorSoftCollapse(
+                  visible: _starting,
+                  animate: _session.itemCount == 0,
+                  resetKey: _session,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: start,
+                  ),
                 ),
               // Regular subagents are read-only; swarm workers can be messaged
               // directly via the conversation's coordinator (`@<worker>`).
@@ -2730,9 +2811,23 @@ class _ChatScreenState extends State<ChatScreen>
             ],
           ),
         ),
+      );
+    final conversation = OrchestratorStartFlexLayout(
+      starting: _starting,
+      animate: _session.itemCount == 0,
+      resetKey: _session,
+      top: topArea,
+      bottom: bottomArea,
+    );
+    return [
+      Expanded(
+        child: OrchestratorDesignStage(
+          active: designing,
+          resetKey: _session,
+          conversation: conversation,
+          overlay: designing ? _buildOrchestratorDesignOverlay() : null,
+        ),
       ),
-      // As much room under it as over it.
-      if (_wasStarting) const Spacer(),
     ];
   }
 

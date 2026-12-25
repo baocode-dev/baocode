@@ -74,9 +74,50 @@ class _OrchestratorDesignOverlayState extends State<OrchestratorDesignOverlay> {
   final ComposerDraft _localDraft = ComposerDraft();
   final ScrollController _offlineScroll = ScrollController();
   double _streamHeight = 148;
+  ChatSession? _boundDesignSession;
+  Widget? _frozenBody;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.runtime.addListener(_onSourceChanged);
+    _syncDesignSessionListener();
+  }
+
+  @override
+  void didUpdateWidget(covariant OrchestratorDesignOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.runtime != widget.runtime) {
+      oldWidget.runtime.removeListener(_onSourceChanged);
+      widget.runtime.addListener(_onSourceChanged);
+      _frozenBody = null;
+    }
+    if (oldWidget.session != widget.session) {
+      _frozenBody = null;
+    }
+    _syncDesignSessionListener();
+  }
+
+  void _syncDesignSessionListener() {
+    final next = widget.session.orchestratorDesignSession;
+    if (identical(_boundDesignSession, next)) return;
+    _boundDesignSession?.removeListener(_onSourceChanged);
+    _boundDesignSession = next;
+    _boundDesignSession?.addListener(_onSourceChanged);
+  }
+
+  void _onSourceChanged() {
+    // Once Design Mode exits (cancel or save), ignore post-exit runtime clears
+    // so the overlay fades out smoothly without flashing an empty canvas.
+    if (!widget.runtime.isDesigning) return;
+    _syncDesignSessionListener();
+    if (mounted) setState(() {});
+  }
 
   @override
   void dispose() {
+    widget.runtime.removeListener(_onSourceChanged);
+    _boundDesignSession?.removeListener(_onSourceChanged);
     _ownedCamera.dispose();
     _localDraft.dispose();
     _offlineScroll.dispose();
@@ -122,33 +163,30 @@ class _OrchestratorDesignOverlayState extends State<OrchestratorDesignOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    final p = OrchestratorPalette.of(context);
     final runtime = widget.runtime;
+    if (!runtime.isDesigning && _frozenBody != null) {
+      return _frozenBody!;
+    }
+    _syncDesignSessionListener();
+    final p = OrchestratorPalette.of(context);
     final designSession = widget.session.orchestratorDesignSession;
-    final listenable = designSession != null
-        ? Listenable.merge([runtime, designSession])
-        : runtime;
+    final draft = runtime.draft;
+    final hasLiveStream =
+        designSession != null &&
+        (designSession.itemCount > 0 || designSession.isStreaming);
+    final offlineMsgs = runtime.designMessages;
+    // Only show the lower design dialogue pane when the active backend
+    // actually has messages (never draw an empty gap below the divider).
+    final showStream = designSession != null
+        ? hasLiveStream
+        : offlineMsgs.isNotEmpty;
 
-    return ListenableBuilder(
-      listenable: listenable,
-      builder: (context, _) {
-        final draft = runtime.draft;
-        final hasLiveStream =
-            designSession != null &&
-            (designSession.itemCount > 0 || designSession.isStreaming);
-        final offlineMsgs = runtime.designMessages;
-        // Only show the lower design dialogue pane when the active backend
-        // actually has messages (never draw an empty gap below the divider).
-        final showStream = designSession != null
-            ? hasLiveStream
-            : offlineMsgs.isNotEmpty;
-
-        return Material(
-          key: const ValueKey('orchestrator-design-overlay'),
-          color: Colors.transparent,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+    final body = Material(
+      key: const ValueKey('orchestrator-design-overlay'),
+      color: Colors.transparent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
               if (widget.showEmbeddedHeader)
                 Container(
                   height: 36,
@@ -324,7 +362,7 @@ class _OrchestratorDesignOverlayState extends State<OrchestratorDesignOverlay> {
             ],
           ),
         );
-      },
-    );
+    _frozenBody = body;
+    return body;
   }
 }
