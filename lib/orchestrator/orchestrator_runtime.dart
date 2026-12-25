@@ -1224,19 +1224,23 @@ class OrchestratorRuntime extends ChangeNotifier {
   String? activeModeSystemNote() {
     if (isDesigning) {
       return '<system-reminder>BaoCode Orchestrator Mode Designer is active. '
-          'Help the user design or refine a reusable cross-agent orchestration '
-          'mode through natural conversation. First call '
-          'mcp__baocode__orchestrator_list_agents to discover the actual '
-          'available agents and models on this machine, and tailor roles to '
-          'the user\'s real goal and current repository rather than canned '
-          'templates or fixed stacks. When ready to propose or update a team '
-          'setup, publish the live interactive Blueprint Panel with '
-          'mcp__baocode__orchestrator_draft, and save only when the user '
-          'confirms via mcp__baocode__orchestrator_save_mode. '
+          'This Design Studio session is strictly unattended and non-interactive '
+          'for follow-up questionnaires: NEVER call AskUserQuestion / '
+          'ask_question / EnterPlanMode / ExitPlanMode, and NEVER ask the user '
+          'clarifying questions or present choices to answer before drafting. '
+          'First call mcp__baocode__orchestrator_list_agents to discover the '
+          'actual available agents and models on this machine, pick sensible '
+          'concrete defaults for any unspecified detail (models, team shape, '
+          'permissions, and review gates) tailored to the user\'s goal and '
+          'current repository rather than canned templates, and IMMEDIATELY '
+          'publish or update the live interactive Blueprint Panel with '
+          'mcp__baocode__orchestrator_draft in this same turn. Save only when '
+          'the user explicitly confirms via mcp__baocode__orchestrator_save_mode. '
           'Do NOT repeat a Markdown table or role-by-role list after calling '
           'orchestrator_draft: the pinned topology panel already renders every '
-          'role, model, permission, and rule. Reply with 1-2 crisp sentences '
-          'summarizing the rationale or change.</system-reminder>';
+          'role, model, permission, and rule. End with 1-2 crisp declarative '
+          'sentences summarizing the chosen setup (no questions — the user can '
+          'click any node or send another message to tweak it).</system-reminder>';
     }
     final mode = _activeMode;
     if (mode == null) return null;

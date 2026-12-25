@@ -310,6 +310,79 @@ void main() {
       expect(library.images, isEmpty);
       expect(storage.files, isEmpty);
     });
+
+    testWidgets(
+      'HTML pages with inline svg and malformed SVGs are refused and pruned on load',
+      (tester) async {
+        final htmlWithInlineSvg = Uint8List.fromList(
+          utf8.encode('''
+<!DOCTYPE html>
+<html lang="en">
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>
+  <script>return x.replace(/[&<>'"]/g, "");</script>
+</body>
+</html>'''),
+        );
+        final brokenSvg = Uint8List.fromList(
+          utf8.encode('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"'),
+        );
+        final commentedValidSvg = Uint8List.fromList(
+          utf8.encode(
+            '<!-- header comment -->\n'
+            '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">'
+            '<rect width="16" height="16" fill="#fff"/></svg>',
+          ),
+        );
+
+        final storage = MemoryIconStorage();
+        final library = IconLibrary(storage: storage);
+
+        await tester.runAsync(() async {
+          await expectLater(
+            library.add(htmlWithInlineSvg, name: 'example.com'),
+            throwsA(
+              isA<IconUploadException>().having(
+                (e) => e.error,
+                'error',
+                IconUploadError.unsupported,
+              ),
+            ),
+          );
+          await expectLater(
+            library.add(brokenSvg, name: 'broken.example'),
+            throwsA(
+              isA<IconUploadException>().having(
+                (e) => e.error,
+                'error',
+                IconUploadError.unsupported,
+              ),
+            ),
+          );
+          final kept = await library.add(commentedValidSvg, name: 'ok.example');
+          expect(kept.kind, IconImageKind.svg);
+        });
+        expect(library.images, hasLength(1));
+
+        // Seed poisoned legacy cache entries as written by older builds and
+        // confirm load() self-heals by dropping and deleting them.
+        final legacyStorage = MemoryIconStorage()
+          ..index = [
+            {'id': 'htmlpoison', 'kind': 'svg', 'name': 'mariozechner.at'},
+            {'id': 'brokenxml', 'kind': 'svg', 'name': 'bad.svg'},
+            {'id': 'goodicon', 'kind': 'svg', 'name': 'good.example'},
+          ]
+          ..files['htmlpoison.svg'] = htmlWithInlineSvg
+          ..files['brokenxml.svg'] = brokenSvg
+          ..files['goodicon.svg'] = commentedValidSvg;
+
+        final reloaded = IconLibrary(storage: legacyStorage);
+        await tester.runAsync(reloaded.load);
+        expect(reloaded.images.map((i) => i.id), ['goodicon']);
+        expect(legacyStorage.files.keys, {'goodicon.svg'});
+        expect(legacyStorage.index, hasLength(1));
+      },
+    );
   });
 
   group('picker', () {

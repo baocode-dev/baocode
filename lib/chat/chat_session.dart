@@ -156,8 +156,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     OrchestratorRuntime? orchestratorRuntime,
     OrchestratorSessionStore? orchestratorSessionStore,
   }) : kernels = kernels ?? KernelRegistry.all,
-       _openReview =
-           openReview ?? (reviewSupported ? ChangeReview.open : null),
+       _openReview = openReview ?? (reviewSupported ? ChangeReview.open : null),
        _orchestratorStore = orchestratorStore ?? OrchestratorStore.instance,
        _orchestratorSessionStore =
            orchestratorSessionStore ?? OrchestratorSessionStore.instance,
@@ -258,6 +257,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool _replayNotifyDeferred = false;
 
   void _apply(KernelEvent event) {
+    if (_disposed) return;
     _syncOrchestratorBinding();
     if (event case SessionRenamed(:final title, :final automatic)) {
       if (!automatic || _renamed == null || _renamed!.automatic) {
@@ -690,7 +690,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Opens the isolated Design Studio overlay to create a new orchestrator
   /// mode or edit [existingModeId] without polluting this business chat.
-  void startOrchestratorDesign({String? existingModeId, String? initialPrompt}) {
+  void startOrchestratorDesign({
+    String? existingModeId,
+    String? initialPrompt,
+  }) {
     if (isDesigningOrchestrator && _orchestrator?.draft != null) {
       final currentDraftId = _orchestrator!.draft!.mode.id;
       if (existingModeId == null || existingModeId != currentDraftId) {
@@ -1006,7 +1009,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
 
     final shouldRestore =
-        (kernelContext.resume != null || _hasExplicitOrchestratorSessionStore) &&
+        (kernelContext.resume != null ||
+            _hasExplicitOrchestratorSessionStore) &&
         currentId != _restoredOrchestratorSessionId &&
         (runtime == null || !runtime.hasPersistentState);
     if (shouldRestore) {
@@ -1665,7 +1669,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       int? rawAnchor,
     }) {
       int slot;
-      final afterId = entryId == null ? null : _orchestratorEntryAfterIds[entryId];
+      final afterId = entryId == null
+          ? null
+          : _orchestratorEntryAfterIds[entryId];
       if (afterId != null && idToIndex.containsKey(afterId)) {
         slot = idToIndex[afterId]! + 1;
       } else {
@@ -2335,9 +2341,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (isOrchestratorSwarmActive && !trimmed.startsWith('/')) {
       final mention = _orchestrator!.parseUserMention(trimmed);
       if (mention != null && mention.target != '指挥官') {
-        unawaited(
-          sendDirectToOrchestratorMember(mention.target, mention.body),
-        );
+        unawaited(sendDirectToOrchestratorMember(mention.target, mention.body));
         return newTurnId();
       }
     }
@@ -2621,6 +2625,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   void discardChanges() => unawaited(_review?.discard());
 
   bool _disposed = false;
+
+  /// Whether [dispose] has been called on this session.
+  bool get isDisposed => _disposed;
 
   @override
   void dispose() {

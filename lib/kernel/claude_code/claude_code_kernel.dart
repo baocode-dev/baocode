@@ -1082,9 +1082,11 @@ class ClaudeCodeKernel
           instructions: workspace?.instructions,
           ownPrompt: workspace?.ownPrompt ?? false,
           approvesAll: workspace?.approvesAll ?? false,
+          noQuestions: workspace?.noQuestions ?? false,
           tools: workspace?.tools,
           userServers: workspace?.userServers ?? false,
           allowed: workspace?.allowedTools ?? const [],
+          disallowedTools: workspace?.disallowedTools ?? const [],
           models: switch (custom) {
             (final provider, _) => _requestedModels(provider),
             null => const [],
@@ -2532,6 +2534,19 @@ class ClaudeCodeKernel
     final tool = request['tool_name'] as String? ?? 'Tool';
     final input = (request['input'] as Map?)?.cast<String, Object?>() ?? {};
     final suggestions = request['permission_suggestions'] as List? ?? const [];
+    // Tools explicitly disallowed for this workspace (e.g. AskUserQuestion /
+    // EnterPlanMode / ExitPlanMode in unattended Design Studio or orchestrator
+    // workers) are denied immediately with actionable guidance.
+    if (_workspace?.disallowedTools.contains(tool) ?? false) {
+      _control!.respond(requestId, {
+        'behavior': 'deny',
+        'message':
+            tool == 'AskUserQuestion' || (_workspace?.noQuestions ?? false)
+            ? _noQuestions
+            : _toolDisabled,
+      });
+      return;
+    }
     // The plan is put to the user without waiting on them: its card
     // awaits, the turn ends, and their next message starts it (see
     // startBuilding) or says what should change. The CLI stays in Plan.
@@ -2539,6 +2554,13 @@ class ClaudeCodeKernel
       _control!.respond(requestId, {
         'behavior': 'deny',
         'message': ClaudeTranslator.planPresented,
+      });
+      return;
+    }
+    if (tool == 'AskUserQuestion' && (_workspace?.noQuestions ?? false)) {
+      _control!.respond(requestId, {
+        'behavior': 'deny',
+        'message': _noQuestions,
       });
       return;
     }
@@ -3146,6 +3168,10 @@ class ClaudeCodeKernel
   /// link to visit as leave to open it. Asked in any mode, as a question
   /// of the agent's is: it is not an action the approvals cover.
   void _elicitation(String requestId, Map<String, Object?> request) {
+    if (_workspace?.noQuestions ?? false) {
+      _control!.respond(requestId, {'action': 'decline'});
+      return;
+    }
     final server =
         request['display_name'] as String? ??
         request['mcp_server_name'] as String? ??
@@ -5592,6 +5618,19 @@ class ClaudeCodeKernel
       'messages. Ask them in your reply instead, briefly, and wait for '
       'their answer.';
 
+  /// The answer to a question when asking the user is strictly forbidden
+  /// (e.g. Orchestrator Design Studio or unattended background workers).
+  static const _noQuestions =
+      'Questions are disabled in this unattended session: do NOT call '
+      'AskUserQuestion and do NOT ask the user clarifying questions in your '
+      'reply. Proceed immediately with sensible defaults based on the '
+      'available context and tools.';
+
+  /// The answer when a disallowed tool is somehow requested by an external CLI.
+  static const _toolDisabled =
+      'This tool is disabled in this session. Proceed directly without '
+      'calling it.';
+
   /// The answer to what would be asked in Don't ask.
   static const _notAsked =
       'The user is not asked in this mode, and this is not pre-approved.';
@@ -5608,8 +5647,7 @@ class ClaudeCodeKernel
   /// to unless started allowing it: it accepts edits, and what it asks
   /// about otherwise is approved in [_permission]. Plugins do not share
   /// that CLI restriction and receive the real `bypassPermissions` mode.
-  String get _cliApproval =>
-      !_onPlugin && _approval == 'bypassPermissions'
+  String get _cliApproval => !_onPlugin && _approval == 'bypassPermissions'
       ? 'acceptEdits'
       : _approval;
 

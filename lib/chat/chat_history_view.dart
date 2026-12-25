@@ -1420,7 +1420,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _long = _longFeeds[widget.feed] ?? false;
       _noteLeft(oldWidget.feed);
       _shownFirst = null;
-      oldWidget.feed.removeListener(_handleSessionChanged);
+      if (oldWidget.feed case final ChatSession s when s.isDisposed) {
+        // Already disposed before unmount/swap.
+      } else {
+        oldWidget.feed.removeListener(_handleSessionChanged);
+      }
       widget.feed.addListener(_handleSessionChanged);
       _statusIndex = _lastStatusIndex();
       _find.feed = widget.feed;
@@ -1519,7 +1523,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _noteLeft(_feed);
     _steady.dispose();
     _wordsCooldown?.cancel();
-    _feed.removeListener(_handleSessionChanged);
+    if (_feed case final ChatSession s when s.isDisposed) {
+      // Already disposed before unmount.
+    } else {
+      _feed.removeListener(_handleSessionChanged);
+    }
     _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
     _boundOrchestrator = null;
     _find

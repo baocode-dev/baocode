@@ -100,6 +100,7 @@ class DartCoreTransport implements ClaudeCodeTransport {
       },
       // Only the app's servers then, as the CLI's --strict-mcp-config.
       strictMcpConfig: launch.tools != null && !launch.userServers,
+      canAsk: !launch.noQuestions,
       systemPrompt: launch.ownPrompt ? instructions ?? '' : null,
       coreSystemPrompt: customPrompt?.coreOverride,
       appendSystemPrompt: launch.ownPrompt ? null : appendedParts.join('\n\n'),

@@ -24,8 +24,10 @@ abstract final class OrchestratorSkill {
       'BaoCode Cross-Agent Orchestrator (`orchestrator_*` tools): '
       'Use `orchestrator_list_agents`, `orchestrator_draft`, and '
       '`orchestrator_save_mode` when designing or editing reusable '
-      'orchestration modes through conversation (always update the live '
-      'blueprint card with `orchestrator_draft` instead of pasting raw JSON). '
+      'orchestration modes (NEVER call `AskUserQuestion` or ask clarifying '
+      'questions in Design Mode — always pick sensible defaults from available '
+      'agents/models and immediately publish/update the live blueprint card '
+      'with `orchestrator_draft` instead of pasting raw JSON). '
       'When executing in an active Orchestrator Mode, coordinate a low-noise '
       'team war room (explicit mode selection overrides any default solo or '
       'avoid-subagent rule): '
@@ -76,10 +78,10 @@ BaoCode lets users design reusable multi-agent team modes directly in conversati
 
 When the user wants to create or tweak an orchestrator mode:
 
-1. Call `mcp__baocode__orchestrator_list_agents` to discover real available agents/plugins and their configured models on this machine. Never invent unavailable agent IDs.
-2. Tailor roles to the user's actual request and current repository instead of assuming fixed tech stacks or canned templates. Call `mcp__baocode__orchestrator_draft` with a clean pipeline (`leader`, `roles` split across `build` and `verify` stages with `agent`, `model`, `count`, `permission`, `fallback`, and `rules`: `review_gate`, `isolate_branch`, `auto_fallback`, `max_rejects`).
+1. **Never ask clarifying questions in Design Mode**: NEVER call `AskUserQuestion` / `ask_question` and NEVER ask the user to choose options before drafting. Call `mcp__baocode__orchestrator_list_agents` to discover real available agents/plugins and their configured models on this machine. Never invent unavailable agent IDs.
+2. Pick sensible concrete defaults for any unspecified detail (models, role counts, permissions, review gates) tailored to the user's actual request and current repository instead of assuming fixed tech stacks or canned templates, and IMMEDIATELY call `mcp__baocode__orchestrator_draft` in the same turn with a clean pipeline (`leader`, `roles` split across `build` and `verify` stages with `agent`, `model`, `count`, `permission`, `fallback`, and `rules`: `review_gate`, `isolate_branch`, `auto_fallback`, `max_rejects`).
    - This updates BaoCode's pinned live Orchestrator Topology Panel directly at the top of chat; the user can click any node to tweak it or send follow-up natural language to iterate.
-   - Keep prose to 1–2 crisp sentences explaining the rationale or change; NEVER dump raw JSON or repeat a redundant Markdown role table below the panel.
+   - Keep prose to 1–2 crisp declarative sentences explaining the rationale or change (no questions at the end); NEVER dump raw JSON or repeat a redundant Markdown role table below the panel.
 3. Call `mcp__baocode__orchestrator_save_mode` only when the user confirms they want to save it into the bottom-left Mode dropdown.
 
 ## 2. Low-Noise War-Room Execution Rules

@@ -60,9 +60,20 @@ class _PluginAccountPickerState extends State<PluginAccountPicker> {
         !_requested.add(pluginId)) {
       return;
     }
-    unawaited(
-      manager.refreshPluginAccounts(pluginId).catchError((Object _) => null),
-    );
+    // Defer past the active build pass: IoKernelPluginManager synchronously
+    // notifies listeners when marking accounts loading, which would otherwise
+    // trigger setState()/markNeedsBuild() during build across ChatSession and
+    // ChatQuotaBar.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(_requestedFor, manager)) return;
+      if (manager.accountsOf(pluginId) != null ||
+          manager.isLoadingAccounts(pluginId)) {
+        return;
+      }
+      unawaited(
+        manager.refreshPluginAccounts(pluginId).catchError((Object _) => null),
+      );
+    });
   }
 
   String? _accountSummary(
@@ -93,21 +104,28 @@ class _PluginAccountPickerState extends State<PluginAccountPicker> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: KernelPluginManager.currentChanges,
-    builder: (context, _) {
-      final manager = KernelPluginManager.current;
-      if (manager == null) return const SizedBox.shrink();
-      return ListenableBuilder(
-        listenable: Listenable.merge([
-          widget.session,
-          manager,
-          manager.quotaChanges,
-        ]),
-        builder: (context, _) => _buildPicker(context, manager),
-      );
-    },
-  );
+  Widget build(BuildContext context) {
+    if (widget.session.isDisposed) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: KernelPluginManager.currentChanges,
+      builder: (context, _) {
+        if (widget.session.isDisposed) return const SizedBox.shrink();
+        final manager = KernelPluginManager.current;
+        if (manager == null) return const SizedBox.shrink();
+        return ListenableBuilder(
+          listenable: Listenable.merge([
+            widget.session,
+            manager,
+            manager.quotaChanges,
+          ]),
+          builder: (context, _) {
+            if (widget.session.isDisposed) return const SizedBox.shrink();
+            return _buildPicker(context, manager);
+          },
+        );
+      },
+    );
+  }
 
   Widget _buildPicker(BuildContext context, KernelPluginManager manager) {
     final pluginId = _activePluginId(manager);

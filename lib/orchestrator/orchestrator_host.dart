@@ -8,6 +8,13 @@ import '../ide/git/git_checkout.dart' show ideSanitizeBranchName;
 import '../ide/git/git_service.dart';
 import '../kernel/agent_kernel.dart'
     show KernelChoiceKind, KernelDescriptor, SessionRecord;
+import '../kernel/kernel_types.dart'
+    show
+        ApprovalAnswer,
+        ApprovalDecision,
+        ApprovalRequest,
+        QuestionAnswer,
+        QuestionRequest;
 import '../kernel/plugins/kernel_plugin_manager.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
@@ -322,6 +329,14 @@ class WorkspaceOrchestratorHost
   VoidCallback? _coordinatorSessionListener;
   final Map<ChatSession, VoidCallback> _designSessionListeners = {};
 
+  /// Interactive prompt tools stripped from unattended orchestrator sessions
+  /// (Design Studio and background workers have no [InteractionPanel]).
+  static const List<String> _unattendedDisallowedTools = [
+    'AskUserQuestion',
+    'EnterPlanMode',
+    'ExitPlanMode',
+  ];
+
   /// Pattern matching rate-limit / quota / capacity error notices emitted by
   /// Claude Code, Codex, Antigravity, or custom providers.
   static final RegExp rateLimitPattern = RegExp(
@@ -384,6 +399,9 @@ class WorkspaceOrchestratorHost
       project,
       kernel: callerSession?.kernel,
       cwd: (cwd != null && cwd.trim().isNotEmpty) ? cwd : project.path,
+      approvesAll: true,
+      noQuestions: true,
+      disallowedTools: _unattendedDisallowedTools,
     );
     if (callerSession != null) {
       final modelId = callerSession.models?.selected.id ?? '';
@@ -392,17 +410,45 @@ class WorkspaceOrchestratorHost
       if (effortId.isNotEmpty) {
         _selectEffortIfPresent(session, modelId, effortId);
       }
-      final permChoice = session.permissions;
-      final callerPerm = callerSession.selected(KernelChoiceKind.permission);
-      if (permChoice != null && callerPerm != null) {
-        final match = permChoice.options
-            .where((o) => o.id == callerPerm)
-            .firstOrNull;
-        if (match != null) permChoice.onSelected(match);
-      }
+    }
+    // Design Studio runs completely unattended without an InteractionPanel:
+    // always pick full-access permissions so tool calls never pause for approval.
+    final permChoice = session.permissions;
+    if (permChoice != null) {
+      final unattended =
+          permChoice.options
+              .where((o) => o.id == 'bypassPermissions')
+              .firstOrNull ??
+          permChoice.options
+              .where(
+                (o) =>
+                    o.id.toLowerCase().contains('bypass') ||
+                    o.id.toLowerCase().contains('full'),
+              )
+              .firstOrNull;
+      if (unattended != null) permChoice.onSelected(unattended);
     }
     String? boundId;
-    void bindDesignId() {
+    String? lastAutoAnsweredId;
+    void syncDesignSession() {
+      if (session.isDisposed) return;
+      final pending = session.pendingInteraction;
+      if (pending != null && pending.id != lastAutoAnsweredId) {
+        lastAutoAnsweredId = pending.id;
+        final requestId = pending.id;
+        scheduleMicrotask(() {
+          if (session.isDisposed ||
+              session.pendingInteraction?.id != requestId) {
+            return;
+          }
+          switch (pending) {
+            case QuestionRequest():
+              session.answer(const QuestionAnswer([], skipped: true));
+            case ApprovalRequest():
+              session.answer(const ApprovalAnswer(ApprovalDecision.allowOnce));
+          }
+        });
+      }
       final sid = session.sessionId;
       final runtime = _runtime;
       if (runtime == null || sid == null || sid.isEmpty || sid == boundId) {
@@ -413,9 +459,9 @@ class WorkspaceOrchestratorHost
       OrchestratorRuntimeRegistry.bindWorkerSession(runtime, sid);
     }
 
-    session.addListener(bindDesignId);
-    _designSessionListeners[session] = bindDesignId;
-    bindDesignId();
+    session.addListener(syncDesignSession);
+    _designSessionListeners[session] = syncDesignSession;
+    syncDesignSession();
     return session;
   }
 
@@ -477,6 +523,9 @@ class WorkspaceOrchestratorHost
           updatedAt: DateTime.now(),
           cwd: workerCwd,
         ),
+        approvesAll: member.permission != OrchestratorRolePermission.readOnly,
+        noQuestions: true,
+        disallowedTools: _unattendedDisallowedTools,
       );
       _selectModelIfPresent(session, member.model);
       _selectEffortIfPresent(session, member.model, member.effort);
@@ -498,6 +547,9 @@ class WorkspaceOrchestratorHost
       project,
       kernel: _findKernel(member.agentId),
       cwd: workerCwd,
+      approvesAll: member.permission != OrchestratorRolePermission.readOnly,
+      noQuestions: true,
+      disallowedTools: _unattendedDisallowedTools,
     );
     _selectModelIfPresent(session, member.model);
     _selectEffortIfPresent(session, member.model, member.effort);
@@ -730,6 +782,9 @@ class WorkspaceOrchestratorHost
       project,
       kernel: _findKernel(member.agentId),
       cwd: worktreePath ?? project.path,
+      approvesAll: member.permission != OrchestratorRolePermission.readOnly,
+      noQuestions: true,
+      disallowedTools: _unattendedDisallowedTools,
     );
 
     _selectModelIfPresent(session, member.model);
@@ -857,6 +912,15 @@ class WorkspaceOrchestratorHost
   void _inspectMemberSession(String memberId, ChatSession session) {
     final runtime = _runtime;
     if (runtime == null) return;
+    if (session.pendingInteraction case final QuestionRequest question) {
+      final requestId = question.id;
+      scheduleMicrotask(() {
+        if (!session.isDisposed &&
+            session.pendingInteraction?.id == requestId) {
+          session.answer(const QuestionAnswer([], skipped: true));
+        }
+      });
+    }
     _syncWorkerSessionBinding(memberId, session);
     final seen = _seenItemCounts[memberId] ?? 0;
     final count = session.itemCount;
@@ -1099,6 +1163,9 @@ class WorkspaceOrchestratorHost
       project,
       kernel: _findKernel(newAgentId),
       cwd: member.worktreePath ?? project.path,
+      approvesAll: member.permission != OrchestratorRolePermission.readOnly,
+      noQuestions: true,
+      disallowedTools: _unattendedDisallowedTools,
     );
     _selectModelIfPresent(session, newModel);
     _selectPermissionForRole(session, member.permission, caller);

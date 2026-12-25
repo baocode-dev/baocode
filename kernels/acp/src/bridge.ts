@@ -915,6 +915,7 @@ async function probeVersion(
       stderr: "pipe",
       stdin: "ignore",
       env: clean,
+      windowsHide: true,
     });
     const timer = setTimeout(() => {
       try {
@@ -1118,6 +1119,7 @@ function spawnManagedTerminal(
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
   });
 
   const term: ManagedTerminal = {

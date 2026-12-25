@@ -367,7 +367,8 @@ class _ChatScreenState extends State<ChatScreen>
 
   void _widthChanged() => setState(() {});
 
-  late final ChatSession _session = widget.session ?? ChatSession();
+  late ChatSession _session = widget.session ?? ChatSession();
+  late bool _ownsSession = widget.session == null;
   late List<OrchestratorAgentOption> _cachedOrchestratorAgents =
       _session.orchestratorOrNull?.availableAgents ?? const [];
   late OrchestratorChatActions _orchestratorActions = _buildOrchestratorActions(
@@ -873,12 +874,39 @@ class _ChatScreenState extends State<ChatScreen>
   void didUpdateWidget(ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.session != widget.session) {
+      final previous = _session;
+      final ownedPrevious = _ownsSession;
+      if (!previous.isDisposed) {
+        previous.removeListener(_checkStarting);
+        previous.removeListener(_syncOrchestratorActions);
+        previous.removeListener(_followPlan);
+        previous.detach();
+        if (ownedPrevious) previous.dispose();
+      }
+      for (final layer in _layers) {
+        layer.dispose();
+      }
+      _layers.clear();
+      _leftAgents = null;
+      _session = widget.session ?? ChatSession();
+      _ownsSession = widget.session == null;
+      _session.attach();
+      _cachedOrchestratorAgents =
+          _session.orchestratorOrNull?.availableAgents ?? const [];
+      _orchestratorActions = _buildOrchestratorActions(
+        _cachedOrchestratorAgents,
+      );
       _focusedOrchestratorMemberId = null;
       _inspectingOrchestratorArchiveId = null;
       _animatedOrchestratorDockInset = 0.0;
       _wasOrchestratorLive = _isOrchestratorLive;
       _wasDesigningOrchestrator = _session.isDesigningOrchestrator;
       _lastActiveOrchestratorModeId = _session.activeOrchestratorMode?.id;
+      _planShown = _session.plan?.seq;
+      _session.addListener(_checkStarting);
+      _session.addListener(_syncOrchestratorActions);
+      _session.addListener(_followPlan);
+      _restoreAgents();
     }
     _wasStarting = _starting;
   }
@@ -895,9 +923,11 @@ class _ChatScreenState extends State<ChatScreen>
     _backMinimapRoom.dispose();
     _orchestratorCamera.dispose();
     _orchestratorDesignCamera.dispose();
-    _session.removeListener(_checkStarting);
-    _session.removeListener(_syncOrchestratorActions);
-    _session.removeListener(_followPlan);
+    if (!_session.isDisposed) {
+      _session.removeListener(_checkStarting);
+      _session.removeListener(_syncOrchestratorActions);
+      _session.removeListener(_followPlan);
+    }
     ChatWidth.current.removeListener(_widthChanged);
     ChatMinimap.enabled.removeListener(_widthChanged);
     _existence?.dispose();
@@ -906,8 +936,10 @@ class _ChatScreenState extends State<ChatScreen>
     for (final layer in _layers) {
       layer.dispose();
     }
-    _session.detach();
-    if (widget.session == null) _session.dispose();
+    if (!_session.isDisposed) {
+      _session.detach();
+      if (_ownsSession) _session.dispose();
+    }
     super.dispose();
   }
 
@@ -2480,10 +2512,16 @@ class _ChatScreenState extends State<ChatScreen>
           _ => const SizedBox.shrink(),
         },
         // An earlier conversation still being read (from a
-        // remote host it may take a while).
-        _session.loadingHistory && _session.itemCount == 0
-            ? const _HistoryLoading()
-            : const SizedBox.shrink(),
+        // remote host it may take a while). Listen directly to [_session]
+        // outside any LayoutBuilder so the overlay always unmounts as soon as
+        // messages arrive or history loading finishes.
+        ListenableBuilder(
+          listenable: _session,
+          builder: (context, _) =>
+              _session.loadingHistory && _session.itemCount == 0
+              ? const IgnorePointer(child: _HistoryLoading())
+              : const SizedBox.shrink(),
+        ),
       ],
     );
   }
@@ -2511,115 +2549,130 @@ class _ChatScreenState extends State<ChatScreen>
                 post,
           ];
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final maxDockH = math
-            .max(160.0, constraints.maxHeight * 0.62)
-            .clamp(160.0, 520.0);
-        final dockH = _orchestratorDockHeight.clamp(128.0, maxDockH);
-        final embeddedHeaderH = _usesNativeOrchestratorHeader ? 0.0 : 34.0;
-        final totalDockH = embeddedHeaderH + dockH + 12.0;
+    final embeddedHeaderH = _usesNativeOrchestratorHeader ? 0.0 : 34.0;
+    // Keep the stream (including ChatHistoryView's GlobalKey and
+    // _HistoryLoading) outside any LayoutBuilder build scope: only the top
+    // dock itself needs the clamped height from constraints.
+    return CustomMultiChildLayout(
+      delegate: _StreamDockLayout(embeddedHeaderHeight: embeddedHeaderH),
+      children: [
+        LayoutId(
+          id: _StreamDockSlot.dock,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final availableDockH = math.max(
+                0.0,
+                constraints.maxHeight - embeddedHeaderH - 12.0,
+              );
+              final maxDockH = math.min(520.0, math.max(160.0, availableDockH));
+              final dockH = _orchestratorDockHeight
+                  .clamp(
+                    math.min(128.0, availableDockH),
+                    math.min(maxDockH, availableDockH),
+                  )
+                  .toDouble();
+              final totalDockH = embeddedHeaderH + dockH + 12.0;
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            OrchestratorDockReveal(
-              key: const ValueKey('orchestrator-top-dock-reveal'),
-              visible: showDock,
-              targetHeight: totalDockH,
-              resetKey: _session,
-              onAnimatedHeightChanged: (h) {
-                if (!_session.isDesigningOrchestrator) {
-                  _syncHostRail(topInset: h, suppressed: false);
-                }
-              },
-              child: showDock && coord != null
-                  ? OrchestratorTopDock(
-                      runtime: runtime,
-                      expanded: true,
-                      expandedHeight: dockH,
-                      isLive: _isOrchestratorLive,
-                      showEmbeddedHeader: !_usesNativeOrchestratorHeader,
-                      paintLocalBackdrop: false,
-                      replayArchive: replay,
-                      camera: _orchestratorCamera,
-                      coordinatorStreaming: _session.isStreaming,
-                      focusedMember: focusedMember,
-                      coordinatorAgentId: coord.agentId,
-                      coordinatorIconBuilder: coord.iconBuilder,
-                      coordinatorModelId: coord.modelId,
-                      coordinatorModelLabel: coord.modelLabel,
-                      coordinatorEffort: coord.effort,
-                      coordinatorModelOptions: coord.modelOptions,
-                      coordinatorEffortOptions: coord.effortOptions,
-                      onSelectCoordinatorModelAndEffort:
-                          _session.selectCoordinatorModelAndEffort,
-                      onResizeDelta: (dy) => setState(() {
-                        _orchestratorDockHeight =
-                            (_orchestratorDockHeight + dy).clamp(
-                              128.0,
-                              maxDockH,
-                            );
-                      }),
-                      onRenameMode: _renameOrchestratorMode,
-                      onSelectFocusNode: _focusOrchestratorNode,
-                      onReturnCoordinator: () => _focusOrchestratorNode(null),
-                      onEditMode: runtime.activeMode == null
-                          ? null
-                          : () {
-                              _session.startOrchestratorDesign(
-                                existingModeId: runtime.activeMode!.id,
+              return OrchestratorDockReveal(
+                key: const ValueKey('orchestrator-top-dock-reveal'),
+                visible: showDock,
+                targetHeight: totalDockH,
+                resetKey: _session,
+                onAnimatedHeightChanged: (h) {
+                  if (!_session.isDesigningOrchestrator) {
+                    _syncHostRail(topInset: h, suppressed: false);
+                  }
+                },
+                child: showDock && coord != null
+                    ? OrchestratorTopDock(
+                        runtime: runtime,
+                        expanded: true,
+                        expandedHeight: dockH,
+                        isLive: _isOrchestratorLive,
+                        showEmbeddedHeader: !_usesNativeOrchestratorHeader,
+                        paintLocalBackdrop: false,
+                        replayArchive: replay,
+                        camera: _orchestratorCamera,
+                        coordinatorStreaming: _session.isStreaming,
+                        focusedMember: focusedMember,
+                        coordinatorAgentId: coord.agentId,
+                        coordinatorIconBuilder: coord.iconBuilder,
+                        coordinatorModelId: coord.modelId,
+                        coordinatorModelLabel: coord.modelLabel,
+                        coordinatorEffort: coord.effort,
+                        coordinatorModelOptions: coord.modelOptions,
+                        coordinatorEffortOptions: coord.effortOptions,
+                        onSelectCoordinatorModelAndEffort:
+                            _session.selectCoordinatorModelAndEffort,
+                        onResizeDelta: (dy) => setState(() {
+                          _orchestratorDockHeight =
+                              (_orchestratorDockHeight + dy).clamp(
+                                128.0,
+                                maxDockH,
                               );
-                            },
-                      onExitOrchestrator: () =>
-                          unawaited(_exitOrchestratorMode()),
-                      onCloseReplay: _closeOrchestratorReplay,
-                      onSelectDecision: (decisionId, option) => unawaited(
-                        _session.resolveOrchestratorDecision(
-                          decisionId,
-                          optionId: option.id,
-                          answer: option.label,
+                        }),
+                        onRenameMode: _renameOrchestratorMode,
+                        onSelectFocusNode: _focusOrchestratorNode,
+                        onReturnCoordinator: () => _focusOrchestratorNode(null),
+                        onEditMode: runtime.activeMode == null
+                            ? null
+                            : () {
+                                _session.startOrchestratorDesign(
+                                  existingModeId: runtime.activeMode!.id,
+                                );
+                              },
+                        onExitOrchestrator: () =>
+                            unawaited(_exitOrchestratorMode()),
+                        onCloseReplay: _closeOrchestratorReplay,
+                        onSelectDecision: (decisionId, option) => unawaited(
+                          _session.resolveOrchestratorDecision(
+                            decisionId,
+                            optionId: option.id,
+                            answer: option.label,
+                          ),
                         ),
-                      ),
-                      onUpdateActiveMode: (mode) =>
-                          unawaited(_session.updateActiveOrchestratorMode(mode)),
-                      onDeleteMode: (modeId) =>
-                          unawaited(_deleteOrchestratorMode(modeId)),
-                      onStopMember: (memberId) =>
-                          unawaited(_session.stopOrchestratorMember(memberId)),
-                      onFallbackMember: (memberId) => unawaited(
-                        _session.switchOrchestratorMemberToFallback(memberId),
-                      ),
-                    )
-                  : null,
-            ),
-            Expanded(
-              child: focusedMember == null || runtime == null
-                  ? _buildPrimaryChatHistoryStack()
-                  : OrchestratorMemberStreamView(
-                      key: ValueKey(
-                        'orchestrator-focused-stream-${focusedMember.id}',
-                      ),
-                      member: focusedMember,
-                      workerSession: focusedWorkerSession is ChatSession
-                          ? focusedWorkerSession
-                          : null,
-                      orchestratorRuntime: replay == null ? runtime : null,
-                      orchestratorLive:
-                          replay == null &&
-                          runtime.phase != OrchestratorPhase.completed &&
-                          focusedMember.status !=
-                              OrchestratorMemberStatus.killed &&
-                          (_session.isStreaming || runtime.hasRunningMembers),
-                      boardPosts: focusedBoardPosts,
-                      maxContentWidth: _maxContentWidth,
-                      minimap: false,
-                      onOpenFileDiff: _openOrchestratorFileDiff,
-                    ),
-            ),
-          ],
-        );
-      },
+                        onUpdateActiveMode: (mode) => unawaited(
+                          _session.updateActiveOrchestratorMode(mode),
+                        ),
+                        onDeleteMode: (modeId) =>
+                            unawaited(_deleteOrchestratorMode(modeId)),
+                        onStopMember: (memberId) => unawaited(
+                          _session.stopOrchestratorMember(memberId),
+                        ),
+                        onFallbackMember: (memberId) => unawaited(
+                          _session.switchOrchestratorMemberToFallback(memberId),
+                        ),
+                      )
+                    : null,
+              );
+            },
+          ),
+        ),
+        LayoutId(
+          id: _StreamDockSlot.stream,
+          child: focusedMember == null || runtime == null
+              ? _buildPrimaryChatHistoryStack()
+              : OrchestratorMemberStreamView(
+                  key: ValueKey(
+                    'orchestrator-focused-stream-${focusedMember.id}',
+                  ),
+                  member: focusedMember,
+                  workerSession: focusedWorkerSession is ChatSession
+                      ? focusedWorkerSession
+                      : null,
+                  orchestratorRuntime: replay == null ? runtime : null,
+                  orchestratorLive:
+                      replay == null &&
+                      runtime.phase != OrchestratorPhase.completed &&
+                      focusedMember.status != OrchestratorMemberStatus.killed &&
+                      (_session.isStreaming || runtime.hasRunningMembers),
+                  boardPosts: focusedBoardPosts,
+                  maxContentWidth: _maxContentWidth,
+                  minimap: false,
+                  onOpenFileDiff: _openOrchestratorFileDiff,
+                ),
+        ),
+      ],
     );
   }
 
@@ -2657,161 +2710,157 @@ class _ChatScreenState extends State<ChatScreen>
       ],
     );
     final bottomArea = ListenableBuilder(
-        listenable: _session,
-        // In the middle as the history's text is, laid out (not built)
-        // for the width: a pane being resized does not build the
-        // composer anew. The minimap stays beside the history, over
-        // it: no room left for it here.
-        builder: (context, _) => _ConversationColumn(
-          maxWidth: _maxContentWidth,
-          minimap: false,
-          // On a card, as far from its sides as from its foot; the row
-          // under it (the IDE's) closer.
-          inset: _onCard ? Islands.inset : null,
-          bottom: !_onCard
-              ? 12
-              : _footOnCard
-              ? 0
-              : _footer == 0 &&
-                    widget.below != null &&
-                    !IslandFootHosted.of(context)
-              ? 4
-              : Islands.inset,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Builder(
-                builder: (context) {
-                  final location = _session.kernelContext.cwd;
-                  final model = _session.selected(KernelChoiceKind.model);
-                  final pluginSetupController =
-                      RemotePluginSetupCard.resolveController(
-                        location: location,
-                        model: model,
-                      );
-                  Widget buildPanels(BuildContext context) {
-                    final health = _session.health;
-                    final suppressHealth =
-                        RemotePluginSetupCard.suppressesHealthBanner(
-                          health,
-                          pluginSetupController,
-                        );
-                    final showHealthBanner =
-                        HealthBanner.shows(health) && !suppressHealth;
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _PanelSlot(
-                          child: showHealthBanner
-                              ? HealthBanner(
-                                  stateKey: _session,
-                                  health: health,
-                                  kernelName: _session.kernel.label,
-                                  onRetry: _session.restart,
-                                  onSetUpModel: () =>
-                                      unawaited(showModelWelcome(context)),
-                                )
-                              : null,
-                        ),
-                        // A remote project's host out of reach: said once, by
-                        // the banner above when the agent failed on it.
-                        if (!HealthBanner.shows(health))
-                          SshHostBanner(location: location),
-                        // Claude Code being downloaded for this machine, or put
-                        // on a remote project's host.
-                        ClaudeInstallBanner(location: location),
-                        // Remote SSH/WSL plugin setup (confirm install,
-                        // progress, and sign-in). Suppressed while an
-                        // unrelated HealthBanner is shown so the two banners
-                        // never stack.
-                        if (!showHealthBanner)
-                          RemotePluginSetupCard(
-                            location: location,
-                            model: model,
-                            controller: pluginSetupController,
-                            onReady: () {
-                              if (HealthBanner.shows(_session.health)) {
-                                _session.restart();
-                              }
-                            },
-                          ),
-                      ],
+      listenable: _session,
+      // In the middle as the history's text is, laid out (not built)
+      // for the width: a pane being resized does not build the
+      // composer anew. The minimap stays beside the history, over
+      // it: no room left for it here.
+      builder: (context, _) => _ConversationColumn(
+        maxWidth: _maxContentWidth,
+        minimap: false,
+        // On a card, as far from its sides as from its foot; the row
+        // under it (the IDE's) closer.
+        inset: _onCard ? Islands.inset : null,
+        bottom: !_onCard
+            ? 12
+            : _footOnCard
+            ? 0
+            : _footer == 0 &&
+                  widget.below != null &&
+                  !IslandFootHosted.of(context)
+            ? 4
+            : Islands.inset,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Builder(
+              builder: (context) {
+                final location = _session.kernelContext.cwd;
+                final model = _session.selected(KernelChoiceKind.model);
+                final pluginSetupController =
+                    RemotePluginSetupCard.resolveController(
+                      location: location,
+                      model: model,
                     );
-                  }
-
-                  if (pluginSetupController == null) {
-                    return buildPanels(context);
-                  }
-                  return ListenableBuilder(
-                    listenable: pluginSetupController,
-                    builder: (context, _) => buildPanels(context),
+                Widget buildPanels(BuildContext context) {
+                  final health = _session.health;
+                  final suppressHealth =
+                      RemotePluginSetupCard.suppressesHealthBanner(
+                        health,
+                        pluginSetupController,
+                      );
+                  final showHealthBanner =
+                      HealthBanner.shows(health) && !suppressHealth;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _PanelSlot(
+                        child: showHealthBanner
+                            ? HealthBanner(
+                                stateKey: _session,
+                                health: health,
+                                kernelName: _session.kernel.label,
+                                onRetry: _session.restart,
+                                onSetUpModel: () =>
+                                    unawaited(showModelWelcome(context)),
+                              )
+                            : null,
+                      ),
+                      // A remote project's host out of reach: said once, by
+                      // the banner above when the agent failed on it.
+                      if (!HealthBanner.shows(health))
+                        SshHostBanner(location: location),
+                      // Claude Code being downloaded for this machine, or put
+                      // on a remote project's host.
+                      ClaudeInstallBanner(location: location),
+                      // Remote SSH/WSL plugin setup (confirm install,
+                      // progress, and sign-in). Suppressed while an
+                      // unrelated HealthBanner is shown so the two banners
+                      // never stack.
+                      if (!showHealthBanner)
+                        RemotePluginSetupCard(
+                          location: location,
+                          model: model,
+                          controller: pluginSetupController,
+                          onReady: () {
+                            if (HealthBanner.shows(_session.health)) {
+                              _session.restart();
+                            }
+                          },
+                        ),
+                    ],
                   );
-                },
-              ),
-              // Windows: BaoCode Bash recommended to whoever runs commands
-              // in neither it nor Git Bash, for a project on this machine.
-              if (BaoBash.current case final bash?
-                  when !RemoteLocation.isRemote(
-                    _session.kernelContext.cwd ?? '',
-                  ))
-                BaoBashHint(bash: bash),
-              // Reset credits of the model's ChatGPT accounts about to
-              // expire: a plan to use them.
-              ResetCreditsHint(
-                model: _session.selected(KernelChoiceKind.model),
-              ),
-              _PanelSlot(
-                child: switch (_session.pendingInteraction) {
-                  final request? => InteractionPanel(
-                    key: ObjectKey(request),
-                    stateKey: _session,
-                    request: request,
-                    onAnswer: _answer,
-                  ),
-                  null => null,
-                },
-              ),
-              if (widget.start case final start?)
-                OrchestratorSoftCollapse(
-                  visible: _starting,
-                  animate: _session.itemCount == 0,
-                  resetKey: _session,
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: start,
-                  ),
+                }
+
+                if (pluginSetupController == null) {
+                  return buildPanels(context);
+                }
+                return ListenableBuilder(
+                  listenable: pluginSetupController,
+                  builder: (context, _) => buildPanels(context),
+                );
+              },
+            ),
+            // Windows: BaoCode Bash recommended to whoever runs commands
+            // in neither it nor Git Bash, for a project on this machine.
+            if (BaoBash.current case final bash?
+                when !RemoteLocation.isRemote(_session.kernelContext.cwd ?? ''))
+              BaoBashHint(bash: bash),
+            // Reset credits of the model's ChatGPT accounts about to
+            // expire: a plan to use them.
+            ResetCreditsHint(model: _session.selected(KernelChoiceKind.model)),
+            _PanelSlot(
+              child: switch (_session.pendingInteraction) {
+                final request? => InteractionPanel(
+                  key: ObjectKey(request),
+                  stateKey: _session,
+                  request: request,
+                  onAnswer: _answer,
                 ),
-              // Regular subagents are read-only; swarm workers can be messaged
-              // directly via the conversation's coordinator (`@<worker>`).
-              _BottomSwitcher(
-                child: switch (_agentShown) {
-                  null => _buildDock(),
-                  final layer
-                      when ClaudeTranslator.isSwarmWorkerId(
-                        layer.feed.agent?.id,
-                      ) =>
-                    SwarmWorkerComposer(
-                      key: ValueKey(('swarm-composer', layer.feed.agent!.id)),
-                      workerName: layer.feed.agent!.id!.substring(
+                null => null,
+              },
+            ),
+            if (widget.start case final start?)
+              OrchestratorSoftCollapse(
+                visible: _starting,
+                animate: _session.itemCount == 0,
+                resetKey: _session,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: start,
+                ),
+              ),
+            // Regular subagents are read-only; swarm workers can be messaged
+            // directly via the conversation's coordinator (`@<worker>`).
+            _BottomSwitcher(
+              child: switch (_agentShown) {
+                null => _buildDock(),
+                final layer
+                    when ClaudeTranslator.isSwarmWorkerId(
+                      layer.feed.agent?.id,
+                    ) =>
+                  SwarmWorkerComposer(
+                    key: ValueKey(('swarm-composer', layer.feed.agent!.id)),
+                    workerName: layer.feed.agent!.id!.substring(
+                      ClaudeTranslator.swarmWorkerPrefix.length,
+                    ),
+                    canSend: _session.canSend,
+                    onSend: (text) => _sendToSwarmWorker(
+                      layer.feed.agent!.id!.substring(
                         ClaudeTranslator.swarmWorkerPrefix.length,
                       ),
-                      canSend: _session.canSend,
-                      onSend: (text) => _sendToSwarmWorker(
-                        layer.feed.agent!.id!.substring(
-                          ClaudeTranslator.swarmWorkerPrefix.length,
-                        ),
-                        text,
-                      ),
+                      text,
                     ),
-                  _ => const SizedBox.shrink(key: ValueKey('none')),
-                },
-              ),
-            ],
-          ),
+                  ),
+                _ => const SizedBox.shrink(key: ValueKey('none')),
+              },
+            ),
+          ],
         ),
-      );
+      ),
+    );
     final conversation = OrchestratorStartFlexLayout(
       starting: _starting,
       animate: _session.itemCount == 0,
@@ -3029,6 +3078,51 @@ class _ChatScreenState extends State<ChatScreen>
 }
 
 enum _TitleBarSlot { leading, title, trailing }
+
+enum _StreamDockSlot { dock, stream }
+
+/// Lays out the optional top orchestrator dock above the conversation stream
+/// without placing the stream (or its keyed [ChatHistoryView]) inside a
+/// [LayoutBuilder] build scope.
+class _StreamDockLayout extends MultiChildLayoutDelegate {
+  _StreamDockLayout({required this.embeddedHeaderHeight});
+
+  final double embeddedHeaderHeight;
+
+  @override
+  void performLayout(Size size) {
+    final maxDockCanvasH = math
+        .max(160.0, size.height * 0.62)
+        .clamp(160.0, 520.0);
+    final maxDockTotalH = embeddedHeaderHeight + maxDockCanvasH + 12.0;
+    var dockHeight = 0.0;
+    if (hasChild(_StreamDockSlot.dock)) {
+      final dockSize = layoutChild(
+        _StreamDockSlot.dock,
+        BoxConstraints(
+          minWidth: size.width,
+          maxWidth: size.width,
+          minHeight: 0,
+          maxHeight: math.min(size.height, maxDockTotalH),
+        ),
+      );
+      positionChild(_StreamDockSlot.dock, Offset.zero);
+      dockHeight = dockSize.height;
+    }
+    if (hasChild(_StreamDockSlot.stream)) {
+      final streamHeight = math.max(0.0, size.height - dockHeight);
+      layoutChild(
+        _StreamDockSlot.stream,
+        BoxConstraints.tight(Size(size.width, streamHeight)),
+      );
+      positionChild(_StreamDockSlot.stream, Offset(0, dockHeight));
+    }
+  }
+
+  @override
+  bool shouldRelayout(_StreamDockLayout oldDelegate) =>
+      oldDelegate.embeddedHeaderHeight != embeddedHeaderHeight;
+}
 
 /// The width of the conversation's column (the history's text, the
 /// composer) in a screen [width] wide: [chatGutter] in from either side, and
@@ -3355,7 +3449,9 @@ class _HistoryLoadingState extends State<_HistoryLoading> {
   @override
   void initState() {
     super.initState();
-    _timer = Timer(_HistoryLoading.delay, () => setState(() => _shown = true));
+    _timer = Timer(_HistoryLoading.delay, () {
+      if (mounted) setState(() => _shown = true);
+    });
   }
 
   @override

@@ -165,16 +165,32 @@ class _UsagePluginAccountsSectionState
       _fetchedFor = manager;
       _fetched.clear();
     }
+    final toFetch = <String>[];
     for (final plugin in plugins) {
       if (manager.accountsOf(plugin.id) != null ||
           manager.isLoadingAccounts(plugin.id) ||
           !_fetched.add(plugin.id)) {
         continue;
       }
-      unawaited(
-        manager.refreshPluginAccounts(plugin.id).catchError((Object _) => null),
-      );
+      toFetch.add(plugin.id);
     }
+    if (toFetch.isEmpty) return;
+    // Defer past build so synchronous loading notifications never trigger
+    // markNeedsBuild() during the active frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(_fetchedFor, manager)) return;
+      for (final pluginId in toFetch) {
+        if (manager.accountsOf(pluginId) != null ||
+            manager.isLoadingAccounts(pluginId)) {
+          continue;
+        }
+        unawaited(
+          manager
+              .refreshPluginAccounts(pluginId)
+              .catchError((Object _) => null),
+        );
+      }
+    });
   }
 
   Future<void> _refreshAll(

@@ -1437,6 +1437,7 @@ async function runSimpleCommand(
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
@@ -1477,6 +1478,7 @@ async function runVersionCommand(
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;

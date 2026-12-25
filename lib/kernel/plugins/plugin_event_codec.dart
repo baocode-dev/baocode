@@ -69,7 +69,10 @@ abstract final class PluginEventCodec {
     if (workspace.userServers) 'userServers': true,
     if (workspace.allowedTools.isNotEmpty)
       'allowedTools': workspace.allowedTools,
+    if (workspace.disallowedTools.isNotEmpty)
+      'disallowedTools': workspace.disallowedTools,
     if (workspace.approvesAll) 'approvesAll': true,
+    if (workspace.noQuestions) 'noQuestions': true,
     if (workspace.reaches.isNotEmpty) 'reaches': workspace.reaches,
     if (workspace.queuedMessages case final mode?) 'queuedMessages': mode.name,
     if (workspace.queuedInPlace) 'queuedInPlace': true,

@@ -70,12 +70,14 @@ class ClaudeLaunch {
     this.instructions,
     this.ownPrompt = false,
     this.approvesAll = false,
+    this.noQuestions = false,
     this.models = const [],
     this.additionalModels = const [],
     this.sdkServers = const [],
     this.tools,
     this.userServers = false,
     this.allowed = const [],
+    this.disallowedTools = const [],
     this.switches = ExtensionSwitches.none,
   });
 
@@ -106,6 +108,9 @@ class ClaudeLaunch {
   /// say), as the flag settings allow them.
   final List<String> allowed;
 
+  /// Tools denied and hidden from the model via `permissions.deny`.
+  final List<String> disallowedTools;
+
   /// Folders it works in besides [cwd] (a multi-folder workspace's): each
   /// an `--add-dir`, their `CLAUDE.md` read as [cwd]'s is.
   final List<String> directories;
@@ -130,6 +135,11 @@ class ClaudeLaunch {
   /// Whether this session runs unattended (a bot: approvals and interactive
   /// questions are answered automatically without desktop prompts).
   final bool approvesAll;
+
+  /// Whether interactive questions and plan prompts are strictly disabled
+  /// (`canAsk: false` on built-in core; immediate non-blocking deny with
+  /// proceed-with-defaults guidance if invoked).
+  final bool noQuestions;
 
   /// The session id to continue.
   final String? resume;
@@ -261,12 +271,14 @@ class ClaudeLaunch {
     instructions: instructions ?? this.instructions,
     ownPrompt: ownPrompt,
     approvesAll: approvesAll,
+    noQuestions: noQuestions,
     models: models,
     additionalModels: additionalModels,
     sdkServers: sdkServers,
     tools: tools,
     userServers: userServers,
     allowed: allowed,
+    disallowedTools: disallowedTools,
     switches: switches,
   );
 
@@ -319,7 +331,7 @@ class ClaudeLaunch {
     bool whole = false,
   }) {
     final allow = [for (final folder in readable) readRule(folder), ...allowed];
-    final deny = switches.denyRules;
+    final deny = [...switches.denyRules, ...disallowedTools];
     final overrides = switches.skillOverrides;
     return {
       if (whole || allow.isNotEmpty || deny.isNotEmpty)

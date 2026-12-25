@@ -107,7 +107,8 @@ class AcpClient {
       env: cleanEnv(options.env),
       stdin: "pipe",
       stdout: "pipe",
-      stderr: "pipe"
+      stderr: "pipe",
+      windowsHide: true
     });
     if (!this.proc.stdin || typeof this.proc.stdin === "number") {
       throw new Error("Failed to open piped stdin for ACP process");
@@ -1064,7 +1065,8 @@ async function probeVersion(executable, versionArgs, env) {
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",
-      env: clean
+      env: clean,
+      windowsHide: true
     });
     const timer = setTimeout(() => {
       try {
@@ -1201,7 +1203,8 @@ function spawnManagedTerminal(id, params, workspaceRoot, baseEnv) {
     env: envMap,
     stdin: "ignore",
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    windowsHide: true
   });
   const term = {
     id,

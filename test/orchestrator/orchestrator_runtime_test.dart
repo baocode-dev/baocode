@@ -685,10 +685,11 @@ void main() {
 
         expect(runtime.activeModeSystemNote(), isNull);
         runtime.startDesign();
-        expect(
-          runtime.activeModeSystemNote(),
-          contains('Orchestrator Mode Designer'),
-        );
+        final designNote = runtime.activeModeSystemNote()!;
+        expect(designNote, contains('Orchestrator Mode Designer'));
+        expect(designNote, contains('NEVER call AskUserQuestion'));
+        expect(designNote, contains('NEVER ask the user clarifying questions'));
+        expect(designNote, contains('mcp__baocode__orchestrator_draft'));
 
         final noFallbackMode = store
             .byId(OrchestratorStore.customDefaultId)!

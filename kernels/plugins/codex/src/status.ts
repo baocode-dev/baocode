@@ -436,7 +436,12 @@ async function npm(ctx: KernelHostContext, args: string[], signal: AbortSignal):
     { env: ctx.env },
   );
   const proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
-    cwd: ctx.pluginDataDir, env: ctx.env, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    cwd: ctx.pluginDataDir,
+    env: ctx.env,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    windowsHide: true,
   });
   const abort = () => { try { proc.kill("SIGKILL"); } catch { /* already exited */ } };
   signal.addEventListener("abort", abort, { once: true });

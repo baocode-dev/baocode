@@ -1775,6 +1775,7 @@ export class AgyRuntimeManager {
           stdin: "pipe",
           stdout: "pipe",
           stderr: "pipe",
+          windowsHide: true,
         },
       );
     } catch (error) {

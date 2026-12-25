@@ -4267,6 +4267,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     KernelDescriptor? kernel,
     String? cwd,
     SessionRecord? resume,
+    bool approvesAll = false,
+    bool noQuestions = false,
+    List<String> disallowedTools = const [],
   }) {
     final workerCwd = (cwd != null && cwd.trim().isNotEmpty)
         ? cwd.trim()
@@ -4281,10 +4284,38 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final settings = _setUp(project.path, {
       ..._preferredSettingsFor(project.path),
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+      if (noQuestions) KernelChoiceKind.mode.name: 'agent',
+      if (approvesAll) KernelChoiceKind.permission.name: 'bypassPermissions',
     });
     if (resume != null && resume.id.trim().isNotEmpty) {
       markOrchestratorWorkerSession(resume.id);
     }
+    KernelWorkspace? workerWorkspace() {
+      final base = _kernelWorkspace(workerCwd);
+      if (!approvesAll && !noQuestions && disallowedTools.isEmpty) {
+        return base;
+      }
+      final mergedDisallowed = <String>[
+        ...?base?.disallowedTools,
+        for (final tool in disallowedTools)
+          if (!(base?.disallowedTools.contains(tool) ?? false)) tool,
+      ];
+      return KernelWorkspace(
+        folders: base?.folders ?? const [],
+        instructions: base?.instructions ?? '',
+        ownPrompt: base?.ownPrompt ?? false,
+        tools: base?.tools,
+        userServers: base?.userServers ?? false,
+        allowedTools: base?.allowedTools ?? const [],
+        disallowedTools: mergedDisallowed,
+        approvesAll: (base?.approvesAll ?? false) || approvesAll,
+        noQuestions: (base?.noQuestions ?? false) || noQuestions,
+        reaches: base?.reaches ?? const [],
+        queuedMessages: base?.queuedMessages,
+        queuedInPlace: base?.queuedInPlace ?? false,
+      );
+    }
+
     final session = ChatSession(
       kernel: resolvedKernel,
       kernels: kernels,
@@ -4292,7 +4323,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         cwd: workerCwd,
         resume: resume,
         settings: settings,
-        workspace: () => _kernelWorkspace(workerCwd),
+        workspace: workerWorkspace,
       ),
       historyCount: 0,
     );
