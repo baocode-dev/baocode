@@ -9,6 +9,7 @@ import 'package:flutter/material.dart' hide ColorScheme;
 import '../../chat/chat_keys.dart';
 import '../../chat/chat_width.dart';
 import '../../chat/edit_detail.dart';
+import '../../chat/marked_message_hue.dart';
 import '../../chat/message_times.dart';
 import '../../chat/reply_scroll.dart';
 import '../../chat/user_message_style.dart';
@@ -218,6 +219,20 @@ class AppearanceSettingsPage extends StatelessWidget {
         ChatMinimapSide.right => context.l10n.minimapSideRight,
       };
 
+  void _selectMarkedHue(MarkedMessageHue hue) {
+    MarkedMessageHue.current.value = hue;
+    _keep(MarkedMessageHue.settingKey, hue.setting);
+  }
+
+  static String _markedHueName(BuildContext context, MarkedMessageHue hue) =>
+      switch (hue) {
+        MarkedMessageHue.split => context.l10n.markedMessageHueSplit,
+        MarkedMessageHue.complementary =>
+          context.l10n.markedMessageHueComplementary,
+        MarkedMessageHue.triadic => context.l10n.markedMessageHueTriadic,
+        MarkedMessageHue.tetradic => context.l10n.markedMessageHueTetradic,
+      };
+
   void _selectMinimapGlass(double opacity) {
     ChatMinimap.glass.value = opacity;
     _keep(ChatMinimap.glassKey, ChatMinimap.glassSetting(opacity));
@@ -418,6 +433,7 @@ class AppearanceSettingsPage extends StatelessWidget {
         ChatMinimap.glass,
         ChatMinimap.elasticity,
         ChatMinimap.side,
+        MarkedMessageHue.current,
         SidebarTimes.shown,
         WindowBlur.enabled,
         for (final role in PixelLoaderRole.values) ...[role.style, role.speed],
@@ -445,6 +461,10 @@ class AppearanceSettingsPage extends StatelessWidget {
         final minimapSideShown = _minimapSideName(
           context,
           ChatMinimap.side.value,
+        );
+        final markedHueShown = _markedHueName(
+          context,
+          MarkedMessageHue.current.value,
         );
         final glass = ChatMinimap.glass.value;
         final glassShown = '${(glass * 100).round()}%';
@@ -716,6 +736,30 @@ class AppearanceSettingsPage extends StatelessWidget {
                       onChanged: (step) => _selectMinimapElasticity(
                         ChatMinimapElasticity.values[step],
                       ),
+                    ),
+                  ),
+                if (ChatMinimap.enabled.value)
+                  SettingsRow(
+                    label: l10n.appearanceSettingsMarkedMessageHue,
+                    description:
+                        l10n.appearanceSettingsMarkedMessageHueDescription,
+                    trailing: SettingsDropdown(
+                      current: markedHueShown,
+                      width: 220,
+                      semanticLabel: l10n
+                          .appearanceSettingsMarkedMessageHueLabel(
+                            markedHueShown,
+                          ),
+                      entries: () => ideMenuGroups([
+                        [
+                          for (final hue in MarkedMessageHue.values)
+                            IdeMenuAction(
+                              _markedHueName(context, hue),
+                              checked: hue == MarkedMessageHue.current.value,
+                              onSelected: () => _selectMarkedHue(hue),
+                            ),
+                        ],
+                      ]),
                     ),
                   ),
               ],

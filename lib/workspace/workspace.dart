@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show TextSelection;
 import 'package:path/path.dart' as p;
 
+import '../chat/chat_message_marks.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
@@ -5546,6 +5547,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _removed.add(id);
       _forgetDraft(id);
       resumes.remove(id);
+      ChatMessageMarks.removeSession(id);
       final kept = [_pinned.remove(id), _archived.remove(id)];
       final named = _names.remove(id) != null;
       if (save && (named || kept.contains(true))) _save();

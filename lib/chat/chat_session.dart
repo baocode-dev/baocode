@@ -18,6 +18,7 @@ import '../remote/remote_location.dart';
 import '../swarm/swarm_model.dart';
 import 'auto_keep_changes_setting.dart';
 import 'chat_feed.dart';
+import 'chat_message_marks.dart';
 import 'chat_models.dart';
 import 'composer/composer_draft.dart';
 import 'composer/paste_store.dart';
@@ -2214,6 +2215,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         }
       }
       final dropped = _turnsFrom(index);
+      final droppedMarks = ChatMessageMarks.keysFrom(
+        index,
+        _transcript.length,
+        _transcript.itemAt,
+        itemIdAt: _transcript.idAt,
+      );
       // Sent once the agent has gone back: turned down, it would follow
       // all of the conversation.
       unawaited(
@@ -2226,6 +2233,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
             )
             .then((rewound) async {
               if (!rewound || _disposed) return;
+              if (sessionId case final id? when droppedMarks.isNotEmpty) {
+                ChatMessageMarks.removeKeys(id, droppedMarks);
+              }
               if (_activeReview case final review?) {
                 if (revertFiles) {
                   // What a turn stopped just now may still be writing.

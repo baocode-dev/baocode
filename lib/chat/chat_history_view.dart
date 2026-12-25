@@ -51,6 +51,7 @@ import 'selection/chat_selection.dart';
 import 'selection/selected_link.dart';
 import 'chat_find.dart';
 import 'chat_keys.dart';
+import 'chat_message_marks.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
 import 'chat_word_wrap.dart';
@@ -5467,6 +5468,43 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       ]),
                       columnIn: _columnIn,
                       at: ChatMinimap.side.value,
+                      marked: (row, message) {
+                        final session = _session;
+                        final id = session?.sessionId;
+                        if (session == null || id == null) return false;
+                        final itemId = session.itemIdAt(row);
+                        return ChatMessageMarks.isMarked(
+                          id,
+                          message,
+                          itemId: itemId,
+                          occurrence: itemId == null
+                              ? ChatMessageMarks.occurrenceAt(
+                                  row,
+                                  message,
+                                  _feed.itemAt,
+                                )
+                              : 0,
+                        );
+                      },
+                      onToggleMark: (row, message) {
+                        final session = _session;
+                        final id = session?.sessionId;
+                        if (session == null || id == null) return;
+                        final itemId = session.itemIdAt(row);
+                        ChatMessageMarks.toggle(
+                          id,
+                          message,
+                          itemId: itemId,
+                          occurrence: itemId == null
+                              ? ChatMessageMarks.occurrenceAt(
+                                  row,
+                                  message,
+                                  _feed.itemAt,
+                                )
+                              : 0,
+                        );
+                      },
+                      marks: ChatMessageMarks.current,
                       long: _long,
                       scrolling: () =>
                           _scrollController.hasClients && _userScrolling,
