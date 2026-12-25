@@ -314,6 +314,8 @@ export interface AgyReleaseOptions {
   probeTimeoutMs?: number;
   /** Optional proxy URL forwarded to Bun's `fetch` when configured. */
   proxyUrl?: string;
+  /** Optional proxy environment variables (supports per-URL protocol & NO_PROXY). */
+  proxyEnv?: Record<string, string | undefined>;
   /** Default max consecutive download retries (default 5). */
   downloadMaxRetries?: number;
   /** Default base backoff delay in ms for download retries (default 1000). */
@@ -458,9 +460,139 @@ class RetryableDownloadError extends Error {
   }
 }
 
-/** Resolves an HTTP(S) proxy URL from environment variables, matching `findProxyForEnvironment`. */
+function parseIpv4Bytes(text: string): number[] | null {
+  const parts = text.split(".");
+  if (parts.length !== 4) return null;
+  const out: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    out.push(n);
+  }
+  return out;
+}
+
+function parseIpv6Bytes(raw: string): number[] | null {
+  if (!raw.includes(":")) return null;
+  const text = raw.replace(/^\[|\]$/g, "").toLowerCase();
+  const doubleColon = text.indexOf("::");
+  if (doubleColon !== -1 && text.indexOf("::", doubleColon + 2) !== -1) {
+    return null;
+  }
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]!;
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseIpv4Bytes(tok);
+        if (!v4) return null;
+        groups.push((v4[0]! << 8) | v4[1]!, (v4[2]! << 8) | v4[3]!);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        groups.push(Number.parseInt(tok, 16));
+      }
+    }
+    return groups;
+  };
+  let groups: number[];
+  if (doubleColon !== -1) {
+    const left = parseSide(text.slice(0, doubleColon));
+    const right = parseSide(text.slice(doubleColon + 2));
+    if (!left || !right) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    groups = [...left, ...new Array<number>(missing).fill(0), ...right];
+  } else {
+    const full = parseSide(text);
+    if (!full || full.length !== 8) return null;
+    groups = full;
+  }
+  const bytes: number[] = [];
+  for (const g of groups) {
+    bytes.push((g >> 8) & 0xff, g & 0xff);
+  }
+  return bytes;
+}
+
+function parseIpBytes(text: string): number[] | null {
+  return text.includes(":") ? parseIpv6Bytes(text) : parseIpv4Bytes(text);
+}
+
+function hostInCidr(host: string, cidr: string): boolean {
+  const slash = cidr.indexOf("/");
+  if (slash < 0) return false;
+  const prefix = parseIpBytes(cidr.slice(0, slash));
+  const bits = Number.parseInt(cidr.slice(slash + 1), 10);
+  const address = parseIpBytes(host);
+  if (!prefix || !address || prefix.length !== address.length) return false;
+  if (!Number.isInteger(bits) || bits < 0 || bits > prefix.length * 8) {
+    return false;
+  }
+  for (let bit = 0; bit < bits; bit++) {
+    const mask = 0x80 >> (bit % 8);
+    const idx = bit >> 3;
+    if ((prefix[idx]! & mask) !== (address[idx]! & mask)) return false;
+  }
+  return true;
+}
+
+function matchesNoProxyEntry(host: string, entry: string): boolean {
+  let pattern = entry.trim().toLowerCase();
+  if (!pattern) return false;
+  if (pattern === "*") return true;
+  if (pattern.includes("/")) return hostInCidr(host, pattern);
+  if (pattern.startsWith("[") && pattern.includes("]")) {
+    pattern = pattern.slice(1, pattern.indexOf("]"));
+  } else if (pattern.split(":").length === 2) {
+    pattern = pattern.slice(0, pattern.indexOf(":"));
+  }
+  if (pattern.startsWith("*.")) pattern = pattern.slice(1);
+  if (pattern.includes("*")) {
+    const escaped = pattern
+      .split("*")
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join(".*");
+    return new RegExp(`^${escaped}$`).test(host);
+  }
+  if (pattern.startsWith(".")) {
+    return host.endsWith(pattern) || host === pattern.slice(1);
+  }
+  return host === pattern || host.endsWith(`.${pattern}`);
+}
+
+function shouldBypassProxy(hostname: string, noProxyRaw?: string): boolean {
+  let host = hostname.trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) {
+    host = host.slice(1, -1);
+  }
+  if (
+    !host ||
+    host === "localhost" ||
+    host === "::1" ||
+    host === "127.0.0.1" ||
+    host.startsWith("127.")
+  ) {
+    return true;
+  }
+  if (!noProxyRaw) return false;
+  for (const entry of noProxyRaw.split(",")) {
+    if (matchesNoProxyEntry(host, entry)) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves an HTTP(S) proxy URL from environment variables. When `targetUrl` is
+ * supplied, honors loopback bypass, `NO_PROXY` / `no_proxy`, and selects the
+ * protocol-appropriate proxy (`HTTP_PROXY` for `http:`, `HTTPS_PROXY` for `https:`).
+ */
 export function resolveProxyUrl(
   environment: Record<string, string | undefined>,
+  targetUrl?: string,
 ): string | undefined {
   const first = (keys: readonly string[]): string | undefined => {
     for (const key of keys) {
@@ -469,10 +601,32 @@ export function resolveProxyUrl(
     }
     return undefined;
   };
+  let scheme: string | null = null;
+  if (targetUrl) {
+    try {
+      const parsedTarget = new URL(targetUrl);
+      const noProxy = first(["NO_PROXY", "no_proxy"]);
+      if (shouldBypassProxy(parsedTarget.hostname, noProxy)) {
+        return undefined;
+      }
+      scheme = parsedTarget.protocol.toLowerCase();
+    } catch {
+      return undefined;
+    }
+  }
   const httpsProxy = first(["HTTPS_PROXY", "https_proxy"]);
   const httpProxy = first(["HTTP_PROXY", "http_proxy"]);
   const allProxy = first(["ALL_PROXY", "all_proxy"]);
-  const candidate = httpsProxy ?? httpProxy ?? allProxy;
+  let candidate: string | undefined;
+  if (scheme === "http:" || scheme === "ws:") {
+    candidate = httpProxy ?? allProxy;
+  } else if (scheme === "https:" || scheme === "wss:") {
+    candidate = httpsProxy ?? httpProxy ?? allProxy;
+  } else if (scheme !== null) {
+    return undefined;
+  } else {
+    candidate = httpsProxy ?? httpProxy ?? allProxy;
+  }
   if (!candidate) return undefined;
   const withScheme = candidate.includes("://") ? candidate : `http://${candidate}`;
   try {
@@ -510,6 +664,7 @@ export class AgyRelease {
   readonly probeTimeoutMs?: number;
   private readonly fetchFn: FetchLike;
   private readonly proxyUrl?: string;
+  private readonly proxyEnv?: Record<string, string | undefined>;
   private readonly downloadMaxRetries?: number;
   private readonly downloadRetryBaseDelayMs?: number;
   private readonly downloadRetryMaxDelayMs?: number;
@@ -525,6 +680,7 @@ export class AgyRelease {
     this.probeTimeoutMs = options?.probeTimeoutMs;
     this.fetchFn = options?.fetchFn ?? ((input, init) => fetch(input, init));
     this.proxyUrl = options?.proxyUrl;
+    this.proxyEnv = options?.proxyEnv;
     this.downloadMaxRetries = options?.downloadMaxRetries;
     this.downloadRetryBaseDelayMs = options?.downloadRetryBaseDelayMs;
     this.downloadRetryMaxDelayMs = options?.downloadRetryMaxDelayMs;
@@ -1051,8 +1207,11 @@ export class AgyRelease {
             ? { headers: opts.headers }
             : {}),
         };
-        if (this.proxyUrl) {
-          init.proxy = this.proxyUrl;
+        const proxy = this.proxyEnv
+          ? resolveProxyUrl(this.proxyEnv, current)
+          : this.proxyUrl;
+        if (proxy) {
+          init.proxy = proxy;
         }
         response = await this.fetchFn(current, init);
       } catch (error) {

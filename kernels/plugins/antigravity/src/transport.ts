@@ -1668,6 +1668,7 @@ export class AgyTransport implements KernelSession {
   private bgPollTimer: ReturnType<typeof setInterval> | null = null;
   private blockIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingProxyRecycle = false;
   private flushedTextPlannerStep = -1;
   private readonly mainTranscript = new MainTranscriptState();
   private mainTranscriptSync: Promise<void> | null = null;
@@ -5197,8 +5198,47 @@ export class AgyTransport implements KernelSession {
     connection?.close();
   }
 
+  private isSessionIdle(): boolean {
+    return (
+      this.turn === null &&
+      ![...this.calls.values()].some((c) => c.acp.running) &&
+      !this.swarm?.hasActiveWorkers
+    );
+  }
+
+  /**
+   * Drops an idle underlying `agy` connection after a proxy change so the next
+   * turn reconnects with the updated proxy environment; defers until idle when
+   * a turn, tool call, or swarm worker is active.
+   */
+  recycleForProxyChange(): void {
+    if (this.closed || this.connection === null) {
+      this.pendingProxyRecycle = false;
+      return;
+    }
+    if (this.isSessionIdle()) {
+      this.pendingProxyRecycle = false;
+      if (this.idleTimer !== null) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
+      this.dropConnection();
+      return;
+    }
+    this.pendingProxyRecycle = true;
+  }
+
   private idleSoon(): void {
     this.lastUsed = new Date();
+    if (this.pendingProxyRecycle && this.isSessionIdle()) {
+      this.pendingProxyRecycle = false;
+      if (this.idleTimer !== null) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
+      this.dropConnection();
+      return;
+    }
     if (this.connection && this.idleEvictable) {
       this.connection.transport.idle = true;
     }
@@ -5207,14 +5247,11 @@ export class AgyTransport implements KernelSession {
       ? this.timings.botIdleForMs
       : this.timings.idleForMs;
     this.idleTimer = setTimeout(() => {
-      if (
-        this.turn !== null ||
-        [...this.calls.values()].some((c) => c.acp.running) ||
-        Boolean(this.swarm?.hasActiveWorkers)
-      ) {
+      if (!this.isSessionIdle()) {
         this.idleSoon();
         return;
       }
+      this.pendingProxyRecycle = false;
       this.dropConnection();
     }, waitMs);
   }

@@ -236,8 +236,11 @@ class PluginProcess {
 
   Future<void> notifyConfigUpdated(
     Map<String, Object?> config,
-    Map<String, String> secrets,
-  ) async {}
+    Map<String, String> secrets, {
+    Map<String, String>? proxyEnv,
+  }) async {}
+
+  Future<void> notifyProxyUpdated(Map<String, String> proxyEnv) async {}
 
   Future<void> stop({String? reason}) async {}
 

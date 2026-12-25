@@ -1434,5 +1434,62 @@ done
       );
       await client.pluginMcpClose('s1');
     });
+
+    test('forwards extra proxy env from pluginMcpOpen into bridged stdio MCP server', () async {
+      final home = Directory.systemTemp.createTempSync('baocode-mcp-proxy-');
+      addTearDown(() => home.deleteSync(recursive: true));
+      final project = Directory(p.join(home.path, 'repo'))..createSync();
+      final envCapture = File(p.join(home.path, 'captured-proxy.txt'));
+      final script = File(p.join(home.path, 'proxy-mcp.sh'));
+      script.writeAsStringSync('''#!/bin/sh
+printf '%s|%s' "\$HTTPS_PROXY" "\$NO_PROXY" > '${envCapture.path}'
+while IFS= read -r line; do
+  case "\$line" in
+    *'"method":"initialize"'*)
+      id=\$(printf '%s' "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"proxy-mcp","version":"1.0"}}}\\n' "\$id"
+      ;;
+    *'"method":"tools/list"'*)
+      id=\$(printf '%s' "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"Ping"}]}}\\n' "\$id"
+      ;;
+  esac
+done
+''');
+      Process.runSync('chmod', ['755', script.path]);
+      File(p.join(project.path, '.mcp.json')).writeAsStringSync(
+        jsonEncode({
+          'mcpServers': {
+            'proxied': {'command': script.path},
+          },
+        }),
+      );
+
+      final harness = await _PluginHarness.start(
+        env: {'HOME': home.path, 'PATH': Platform.environment['PATH'] ?? ''},
+      );
+      addTearDown(harness.close);
+
+      final opened = await harness.client.pluginMcpOpen(
+        sessionId: 'proxy-1',
+        cwd: project.path,
+        env: {
+          'HTTPS_PROXY': 'http://127.0.0.1:17890',
+          'NO_PROXY': '127.0.0.1,localhost',
+        },
+      );
+      expect(opened?.servers, hasLength(1));
+      final resp = await postMcp(opened!.servers.single, {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/list',
+      });
+      expect(resp.status, HttpStatus.ok);
+      expect(
+        envCapture.readAsStringSync(),
+        'http://127.0.0.1:17890|127.0.0.1,localhost',
+      );
+      await harness.client.pluginMcpClose('proxy-1');
+    });
   });
 }

@@ -20,7 +20,7 @@ import 'package:baocode/kernel/plugins/plugin_tools.dart';
 import 'package:baocode/kernel/plugins/plugin_transport_factory.dart';
 import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/platform/child_process_registry.dart';
-import 'package:flutter/material.dart' show Icons;
+import 'package:flutter/material.dart' show Icons, ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -134,7 +134,11 @@ class _FakeRuntimeAssets implements PluginRuntimeAssets {
 }
 
 class _FakeRemoteBridge implements RemotePluginBridge {
-  _FakeRemoteBridge({required this.channelBuilder, this.customTransport});
+  _FakeRemoteBridge({
+    required this.channelBuilder,
+    this.customTransport,
+    this.proxyEnvBuilder,
+  });
 
   final _MockChannel Function(String host, String pluginId) channelBuilder;
   final ClaudeCodeTransport? Function(
@@ -143,6 +147,7 @@ class _FakeRemoteBridge implements RemotePluginBridge {
     ClaudeLaunch launch,
   )?
   customTransport;
+  final Future<Map<String, String>> Function(String host)? proxyEnvBuilder;
 
   final List<(String host, String pluginId)> opened = [];
   final List<(String host, PluginDownloadAssetRequest req)> downloads = [];
@@ -195,6 +200,10 @@ class _FakeRemoteBridge implements RemotePluginBridge {
   Future<void> closeLoopback(String id) async {
     closedForwards.add(id);
   }
+
+  @override
+  Future<Map<String, String>> proxyEnvironment(String host) async =>
+      await proxyEnvBuilder?.call(host) ?? const {};
 
   @override
   Future<ClaudeCodeTransport?> startTransport(
@@ -2831,4 +2840,126 @@ export default defineKernel({
         .readAsStringSync();
     expect(afterUninstall, isNot(contains('scoped-plugin')));
   });
+
+  test(
+    'IoKernelPluginManager pushes proxyEnv updates to running local and remote plugins',
+    () async {
+      final dataDir = Directory.systemTemp.createTempSync('baocode-proxy-push-');
+      addTearDown(() => dataDir.deleteSync(recursive: true));
+      final kernelsDir = p.join(dataDir.path, 'kernels');
+      final pluginSrc = _writePkg(
+        dataDir,
+        'proxy-demo',
+        {
+          'name': 'proxy-demo',
+          'version': '1.0.0',
+          'baocode': {
+            'type': 'kernel',
+            'apiVersion': 2,
+            'id': 'proxy-demo',
+            'label': 'Proxy Demo',
+            'entry': 'index.ts',
+            'capabilities': ['statusPanel'],
+          },
+        },
+        files: {'index.ts': 'export default { createSession() { return {}; } };'},
+      );
+
+      final localUpdates = <Map<String, Object?>>[];
+      final remoteUpdates = <Map<String, Object?>>[];
+      late _MockChannel localChannel;
+      late _MockChannel remoteChannel;
+
+      _MockChannel makeChannel(List<Map<String, Object?>> bucket) {
+        return _MockChannel(
+          onFrame: (ch, msg) {
+            final method = msg['method'];
+            final id = msg['id']!;
+            if (method == 'initialize') {
+              ch.sendResult(id, {
+                'protocolVersion': 2,
+                'capabilities': ['statusPanel'],
+              });
+            } else if (method == 'plugin/status') {
+              ch.sendResult(id, {'setupStage': 'ready', 'cards': <Object?>[]});
+            } else if (method == 'plugin/configUpdated') {
+              bucket.add(
+                Map<String, Object?>.from(msg['params']! as Map<Object?, Object?>),
+              );
+              ch.sendResult(id, {'ok': true});
+            } else if (method == 'shutdown') {
+              ch.sendResult(id, {'ok': true});
+            }
+          },
+        );
+      }
+
+      var currentLocalProxy = <String, String>{
+        'HTTPS_PROXY': 'http://127.0.0.1:7890',
+      };
+      var currentRemoteProxy = <String, String>{
+        'HTTPS_PROXY': 'http://127.0.0.1:17890',
+      };
+      final routeChanges = ValueNotifier<int>(0);
+      addTearDown(routeChanges.dispose);
+
+      final manager = IoKernelPluginManager(
+        secrets: MemorySecretStore(),
+        kernelsDir: kernelsDir,
+        dataDir: dataDir.path,
+        logsDir: p.join(dataDir.path, 'logs'),
+        runtimeAssets: _FakeRuntimeAssets(),
+        proxyEnvironment: () async => Map.of(currentLocalProxy),
+        proxyRouteChanges: routeChanges,
+        channelFactoryFor: (_) => (_) async {
+          localChannel = makeChannel(localUpdates);
+          return localChannel;
+        },
+      );
+      manager.remoteBridge = _FakeRemoteBridge(
+        channelBuilder: (host, pluginId) {
+          remoteChannel = makeChannel(remoteUpdates);
+          return remoteChannel;
+        },
+        proxyEnvBuilder: (_) async => Map.of(currentRemoteProxy),
+      );
+      addTearDown(() async {
+        await manager.disposeAll();
+        manager.dispose();
+      });
+
+      await manager.initialize();
+      await manager.install(LocalPluginSource(pluginSrc.path));
+
+      // Start both local and remote plugin processes.
+      await manager.refreshPluginStatus('proxy-demo');
+      await manager.refreshPluginStatus('proxy-demo', host: 'dev-host');
+      expect(localUpdates, isEmpty);
+      expect(remoteUpdates, isEmpty);
+
+      // Simulate proxy route change.
+      currentLocalProxy = {
+        'HTTP_PROXY': 'http://127.0.0.1:8888',
+        'HTTPS_PROXY': 'http://127.0.0.1:8888',
+        'NO_PROXY': '127.0.0.1,localhost',
+      };
+      currentRemoteProxy = {
+        'HTTP_PROXY': 'http://127.0.0.1:18888',
+        'HTTPS_PROXY': 'http://127.0.0.1:18888',
+        'NO_PROXY': '127.0.0.1,localhost',
+      };
+      routeChanges.value++;
+
+      for (var i = 0; i < 40 && (localUpdates.isEmpty || remoteUpdates.isEmpty); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      expect(localUpdates, hasLength(1));
+      expect(localUpdates.single, {'proxyEnv': currentLocalProxy});
+      expect(remoteUpdates, hasLength(1));
+      expect(remoteUpdates.single, {'proxyEnv': currentRemoteProxy});
+      expect(localChannel.closed, isFalse);
+      expect(remoteChannel.closed, isFalse);
+    },
+  );
 }

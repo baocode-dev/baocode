@@ -415,11 +415,51 @@ async function main() {
       params.data = data;
     sendNotification("host/log", params);
   }
+  const PROXY_ENV_KEYS = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy"
+  ];
+  const baseEnv = {
+    ...process.env
+  };
+  const appliedProxyKeys = new Set;
   function buildMergedEnv(proxyEnv) {
     return {
-      ...process.env,
+      ...baseEnv,
       ...proxyEnv
     };
+  }
+  function applyProxyEnv(nextProxyEnv, resetManaged) {
+    const keys = Object.keys(nextProxyEnv);
+    if (resetManaged) {
+      for (const k of PROXY_ENV_KEYS) {
+        delete baseEnv[k];
+        delete process.env[k];
+      }
+      for (const k of appliedProxyKeys) {
+        delete baseEnv[k];
+        delete process.env[k];
+      }
+      appliedProxyKeys.clear();
+    }
+    if (resetManaged || keys.length > 0) {
+      for (const [k, v] of Object.entries(nextProxyEnv)) {
+        appliedProxyKeys.add(k);
+        if (v === "") {
+          delete process.env[k];
+        } else {
+          process.env[k] = v;
+        }
+      }
+    }
+    hostCtx.proxyEnv = nextProxyEnv;
+    hostCtx.env = buildMergedEnv(nextProxyEnv);
   }
   const hostCtx = {
     protocolVersion: PROTOCOL_VERSION,
@@ -777,8 +817,7 @@ async function main() {
         }
         hostCtx.config = asRecord(params.config);
         hostCtx.secrets = asStringMap(params.secrets);
-        hostCtx.proxyEnv = asStringMap(params.proxyEnv);
-        hostCtx.env = buildMergedEnv(hostCtx.proxyEnv);
+        applyProxyEnv(asStringMap(params.proxyEnv), false);
         hostCtx.hostInfo = parseHostInfo(params.hostInfo, hostCtx.platform, hostCtx.arch);
         let initResult;
         if (!initialized) {
@@ -818,8 +857,7 @@ async function main() {
         if ("secrets" in params)
           hostCtx.secrets = asStringMap(params.secrets);
         if ("proxyEnv" in params) {
-          hostCtx.proxyEnv = asStringMap(params.proxyEnv);
-          hostCtx.env = buildMergedEnv(hostCtx.proxyEnv);
+          applyProxyEnv(asStringMap(params.proxyEnv), true);
         }
         const update = {
           config: hostCtx.config,

@@ -1507,6 +1507,8 @@ function createAcpKernel(opts) {
     const { emit, host } = ctx;
     let client = null;
     let startPromise = null;
+    let clientProxyKey = null;
+    let pendingProxyRestart = false;
     let resolvedMcp = null;
     let lastMcpServers = null;
     let acpSessionId = ctx.resume?.id ?? null;
@@ -2207,6 +2209,7 @@ function createAcpKernel(opts) {
         emit.health({ status: "starting" });
         const spec = await resolveLaunch(host, workspaceRoot, desiredSettings, "session");
         assertActive();
+        clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
         currentEnv = buildMergedEnv(host, opts, spec.env);
         intentionalClose = false;
         serverModel = null;
@@ -2442,6 +2445,8 @@ function createAcpKernel(opts) {
       startGen++;
       intentionalClose = true;
       startPromise = null;
+      clientProxyKey = null;
+      pendingProxyRestart = false;
       lastMcpServers = null;
       lastSessionCostUsd = null;
       turnCostDeltaUsd = 0;
@@ -2457,6 +2462,27 @@ function createAcpKernel(opts) {
       }
       await closeResolvedMcp();
     }
+    const unsubConfig = typeof host.onConfigUpdated === "function" ? host.onConfigUpdated((update) => {
+      if (disposed)
+        return;
+      const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
+      if (clientProxyKey === null || nextProxyKey === clientProxyKey) {
+        return;
+      }
+      if (!client && !startPromise) {
+        clientProxyKey = null;
+        return;
+      }
+      if (activeTurnId !== null) {
+        pendingProxyRestart = true;
+        return;
+      }
+      pendingProxyRestart = false;
+      stopClient().then(() => {
+        if (!disposed)
+          emit.health({ status: "idle" });
+      }).catch(() => {});
+    }) : null;
     return {
       async prepare() {
         await ensureStarted();
@@ -2617,6 +2643,13 @@ function createAcpKernel(opts) {
             turnCostDeltaUsd = 0;
             turnUpdateUsage = null;
           }
+          if (pendingProxyRestart && !disposed && activeTurnId === null) {
+            pendingProxyRestart = false;
+            stopClient().then(() => {
+              if (!disposed)
+                emit.health({ status: "idle" });
+            }).catch(() => {});
+          }
         }
       },
       async cancel() {
@@ -2681,6 +2714,7 @@ function createAcpKernel(opts) {
       },
       async dispose() {
         disposed = true;
+        unsubConfig?.();
         await stopClient();
       }
     };

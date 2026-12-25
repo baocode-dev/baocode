@@ -79,7 +79,7 @@ const mcpEnv: Record<string, string> = {};
 for (const [k, v] of Object.entries(process.env)) {
   if (k.startsWith("BAOCODE_MCP_") && typeof v === "string") mcpEnv[k] = v;
 }
-appendFileSync(logFile, JSON.stringify({ argv: args, mcpEnv }) + "\\n");
+appendFileSync(logFile, JSON.stringify({ argv: args, mcpEnv, httpsProxy: process.env.HTTPS_PROXY ?? "" }) + "\\n");
 
 function send(msg: unknown) {
   process.stdout.write(JSON.stringify(msg) + "\\n");
@@ -1562,5 +1562,54 @@ while (true) {
       _meta: null,
     });
     expect(log.find((m) => m.id === 8004)?.result).toEqual({ decision: "decline" });
+  });
+
+  test("recycles idle Codex app-server when proxyEnv changes via onConfigUpdated", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "codex-proxy.jsonl");
+    const fake = writeFakeCodex(dir, logFile, { autoCompleteTurns: true });
+
+    const listeners = new Set<(u: { config: Record<string, unknown>; secrets: Record<string, string>; proxyEnv: Record<string, string> }) => void>();
+    const host = makeHost({
+      config: { binaryPath: fake },
+      proxyEnv: { HTTPS_PROXY: "http://127.0.0.1:7890" },
+      env: { ...process.env, HTTPS_PROXY: "http://127.0.0.1:7890" },
+      onConfigUpdated(cb) {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    });
+    const emit = createSessionEmitter(() => {}, () => {});
+    const session = await plugin.createSession({
+      instanceId: "codex-proxy-1",
+      cwd: dir,
+      settings: {},
+      host,
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+
+    await session.send({ id: "t1", text: "hi" }, emit);
+
+    host.proxyEnv = { HTTPS_PROXY: "http://127.0.0.1:9999" };
+    host.env = { ...host.env, HTTPS_PROXY: "http://127.0.0.1:9999" };
+    for (const cb of listeners) {
+      cb({ config: host.config, secrets: host.secrets, proxyEnv: host.proxyEnv });
+    }
+    await new Promise((r) => setTimeout(r, 80));
+
+    await session.send({ id: "t2", text: "hi again" }, emit);
+    await session.dispose!();
+
+    const entries = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { argv?: string[]; httpsProxy?: string })
+      .filter((e) => Array.isArray(e.argv));
+    expect(entries.map((e) => e.httpsProxy)).toEqual([
+      "http://127.0.0.1:7890",
+      "http://127.0.0.1:9999",
+    ]);
   });
 });

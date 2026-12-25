@@ -1122,16 +1122,29 @@ class PluginProcess {
 
   Future<void> notifyConfigUpdated(
     Map<String, Object?> config,
-    Map<String, String> secrets,
-  ) async {
+    Map<String, String> secrets, {
+    Map<String, String>? proxyEnv,
+  }) async {
     if (!isRunning) return;
     try {
       await request('plugin/configUpdated', {
         'config': config,
         'secrets': secrets,
+        'proxyEnv': ?proxyEnv,
       }, const Duration(seconds: 5));
     } on Object catch (error) {
       _appendLog('[warn] plugin/configUpdated failed: $error');
+    }
+  }
+
+  Future<void> notifyProxyUpdated(Map<String, String> proxyEnv) async {
+    if (!isRunning) return;
+    try {
+      await request('plugin/configUpdated', {
+        'proxyEnv': proxyEnv,
+      }, const Duration(seconds: 5));
+    } on Object catch (error) {
+      _appendLog('[warn] plugin/configUpdated (proxy) failed: $error');
     }
   }
 

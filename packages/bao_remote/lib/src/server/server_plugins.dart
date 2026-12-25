@@ -938,11 +938,16 @@ class ServerPlugins {
       args['excludeServers'],
       field: 'excludeServers',
     ).where((s) => s.isNotEmpty).toSet();
+    final extraEnv = _stringMapOf(args['env']);
 
     final base = await _safeBaseEnvironment();
     _checkNotDisposed();
     if (_peer.isClosed) throw const RpcClosed();
-    final env = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+    final env = {
+      ...base,
+      ...extraEnv,
+      ...ClaudeEnvironment.stateDirectory(base),
+    };
     final home = AppPaths.home(env);
     final cwd = _expandHome(rawCwd, home);
     final additional = [

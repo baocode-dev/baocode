@@ -599,6 +599,9 @@ class CodexSession implements KernelSession {
   private readonly edits = new Map<string, Promise<void>>();
   private readonly editHooks = new Set<Promise<void>>();
   private disposed = false;
+  private clientProxyKey: string | null = null;
+  private pendingProxyRelease = false;
+  private unsubConfig: (() => void) | null = null;
   private readonly briefInjectedThreads = new Set<string>();
   private readonly pendingBriefFallbackThreads = new Set<string>();
 
@@ -748,6 +751,29 @@ class CodexSession implements KernelSession {
       accountCodexHome,
     });
     this.emitInitialState(ctx.emit);
+    if (typeof ctx.host.onConfigUpdated === "function") {
+      this.unsubConfig = ctx.host.onConfigUpdated((update) => {
+        if (this.disposed) return;
+        const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
+        if (this.clientProxyKey === null || nextProxyKey === this.clientProxyKey) {
+          return;
+        }
+        if (!this.client && !this.connectPromise && !this.pendingClient) {
+          this.clientProxyKey = null;
+          return;
+        }
+        if (this.running || this.activeTurnId || this.queue.length > 0) {
+          this.pendingProxyRelease = true;
+          return;
+        }
+        this.pendingProxyRelease = false;
+        void this.release()
+          .then(() => {
+            if (!this.disposed) this.currentEmit.health({ status: "idle" });
+          })
+          .catch(() => {});
+      });
+    }
     if (ctx.resume?.id || ctx.sessionId) {
       void this.restoreGoalIfNeeded();
     }
@@ -958,6 +984,14 @@ class CodexSession implements KernelSession {
       }
     } finally {
       this.running = false;
+      if (this.pendingProxyRelease && !this.disposed && this.queue.length === 0) {
+        this.pendingProxyRelease = false;
+        void this.release()
+          .then(() => {
+            if (!this.disposed) this.currentEmit.health({ status: "idle" });
+          })
+          .catch(() => {});
+      }
     }
   }
 
@@ -1976,6 +2010,8 @@ class CodexSession implements KernelSession {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.unsubConfig?.();
+    this.unsubConfig = null;
     this.clearModelRetry();
     await this.stopClient();
   }
@@ -2219,6 +2255,7 @@ class CodexSession implements KernelSession {
     this.clearModelRetry();
     this.clearStallWatchdog();
     this.clearPendingCancelResolvers();
+    this.finishedIds.clear();
     this.pendingInterrupt = null;
     this.threadPromise = null;
     this.skillsRefreshPromise = null;
@@ -2235,6 +2272,7 @@ class CodexSession implements KernelSession {
       this.endTurn(this.activeTurnId, true);
     }
     this.connectPromise = null;
+    this.clientProxyKey = null;
     const client = this.client;
     const pending = this.pendingClient;
     this.client = null;
@@ -2274,6 +2312,8 @@ class CodexSession implements KernelSession {
         this.ctx.host,
         this.ctx.accountId,
       );
+      const launchProxyKey = JSON.stringify(this.ctx.host.proxyEnv ?? {});
+      this.clientProxyKey = launchProxyKey;
       let client!: CodexClient;
       let mcpConfig!: CodexMcpConfig;
       for (let attempt = 0; attempt < 2; attempt++) {

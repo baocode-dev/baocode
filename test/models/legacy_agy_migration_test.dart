@@ -166,6 +166,9 @@ class _FakeRemoteBridge implements RemotePluginBridge {
   Future<void> closeLoopback(String id) async {}
 
   @override
+  Future<Map<String, String>> proxyEnvironment(String host) async => const {};
+
+  @override
   Future<ClaudeCodeTransport?> startTransport(
     String host,
     String pluginId,

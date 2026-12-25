@@ -1666,6 +1666,7 @@ class RemoteClient {
     Map<String, Set<String>> disabledTools = const {},
     Set<String>? deniedRules,
     List<String> excludeServers = const [],
+    Map<String, String>? env,
   }) async {
     try {
       final result = _map(
@@ -1684,6 +1685,7 @@ class RemoteClient {
             },
           if (deniedRules != null) 'deniedRules': deniedRules.toList(),
           if (excludeServers.isNotEmpty) 'excludeServers': excludeServers,
+          if (env != null && env.isNotEmpty) 'env': env,
         }),
       );
       return (

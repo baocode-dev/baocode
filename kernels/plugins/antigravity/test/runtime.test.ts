@@ -76,6 +76,7 @@ import {
   adoptLegacyAgyRoot,
   isAllowedDownloadUrl,
   parseReleaseManifest,
+  resolveProxyUrl,
   targetOf,
   verifySha512,
 } from "../src/release.ts";
@@ -2854,5 +2855,134 @@ await Bun.write(Bun.stdout, encoder.encode("\\n"));
     } finally {
       await runtime.stopAll();
     }
+  });
+});
+
+describe("resolveProxyUrl and NO_PROXY", () => {
+  test("selects protocol-specific proxy and honors loopback + NO_PROXY rules", () => {
+    const env = {
+      HTTP_PROXY: "http://127.0.0.1:8080",
+      HTTPS_PROXY: "http://127.0.0.1:8443",
+      NO_PROXY: "127.0.0.1,localhost,.internal.corp,*.dev.local,100.64.0.0/10,fd7a:115c:a1e0::/48",
+    };
+
+    expect(resolveProxyUrl(env, "http://example.com/v1")).toBe("http://127.0.0.1:8080");
+    expect(resolveProxyUrl(env, "https://example.com/v1")).toBe("http://127.0.0.1:8443");
+    expect(resolveProxyUrl(env, "http://127.0.0.1:9999/v1beta/models")).toBeUndefined();
+    expect(resolveProxyUrl(env, "http://localhost:9999/v1beta/models")).toBeUndefined();
+    expect(resolveProxyUrl(env, "http://[::1]:9999/v1beta/models")).toBeUndefined();
+    expect(resolveProxyUrl(env, "https://api.internal.corp/v1")).toBeUndefined();
+    expect(resolveProxyUrl(env, "https://internal.corp/v1")).toBeUndefined();
+    expect(resolveProxyUrl(env, "https://gw.dev.local/v1")).toBeUndefined();
+    expect(resolveProxyUrl(env, "https://100.100.1.2/v1")).toBeUndefined();
+    expect(resolveProxyUrl(env, "https://[fd7a:115c:a1e0::1]/v1")).toBeUndefined();
+    expect(resolveProxyUrl({ ...env, NO_PROXY: "*" }, "https://example.com")).toBeUndefined();
+  });
+
+  test("AgyRelease evaluates proxyEnv per request URL including redirects", async () => {
+    const dir = makeTempDir();
+    const dest = path.join(dir, "agy.tar.gz");
+    const payload = new TextEncoder().encode("fake-archive-bytes");
+    const sha512 = createHash("sha512").update(payload).digest("hex");
+    const seenProxies: Array<{ url: string; proxy: string | undefined }> = [];
+    const release = new AgyRelease({
+      feed: "https://releases.example/feed",
+      downloadsPrefix: "https://cdn.example/",
+      allowedPrefixes: ["https://cdn.example/", "https://internal.example/"],
+      proxyEnv: {
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        NO_PROXY: "internal.example",
+      },
+      fetchFn: async (input, init) => {
+        const url = String(input);
+        const proxy = (init as RequestInit & { proxy?: string } | undefined)?.proxy;
+        seenProxies.push({ url, proxy });
+        if (url === "https://cdn.example/agy.tar.gz") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://internal.example/agy.tar.gz" },
+          });
+        }
+        return new Response(payload, {
+          status: 200,
+          headers: { "content-length": String(payload.byteLength) },
+        });
+      },
+    });
+
+    await release.download(
+      {
+        version: "1.2.3",
+        target: "linux_amd64",
+        url: "https://cdn.example/agy.tar.gz",
+        sha512,
+      },
+      dest,
+    );
+    expect(seenProxies).toEqual([
+      {
+        url: "https://cdn.example/agy.tar.gz",
+        proxy: "http://127.0.0.1:7890",
+      },
+      {
+        url: "https://internal.example/agy.tar.gz",
+        proxy: undefined,
+      },
+    ]);
+  });
+
+  test("API Key gateway model discovery bypasses proxy for loopback and NO_PROXY hosts", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+    const fakeAgy = path.join(dir, "fake-agy");
+    writeExecutable(
+      fakeAgy,
+      `#!${process.execPath}
+if (process.argv.includes("models")) {
+  console.log("gemini-2.5-pro\\tGemini 2.5 Pro");
+  process.exit(0);
+}
+console.log("antigravity 1.0.0");
+`,
+    );
+
+    const capturedProxyUrls: Array<string | undefined> = [];
+    const runWithBaseUrl = async (apiBaseUrl: string) => {
+      const host = createMockHost({
+        dataDir,
+        homeDir,
+        config: { authMode: "apiKey", apiBaseUrl },
+      });
+      host.ctx.secrets = { apiKey: "test-key" };
+      host.ctx.proxyEnv = {
+        HTTP_PROXY: "http://127.0.0.1:7890",
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        NO_PROXY: "127.0.0.1,localhost,.corp.internal",
+      };
+      const rt = new AgyRuntimeManager(host.ctx, {
+        binaryPath: fakeAgy,
+        autoWarm: false,
+        adoptLegacy: false,
+        probeCredential: async () => null,
+        fetchGatewayModels: async (opts) => {
+          capturedProxyUrls.push(opts.proxyUrl);
+          return ["gemini-2.5-pro"];
+        },
+      });
+      await rt.models({ refresh: true });
+      await rt.stopAll();
+    };
+
+    await runWithBaseUrl("http://127.0.0.1:8088");
+    await runWithBaseUrl("https://llm.corp.internal");
+    await runWithBaseUrl("https://generativelanguage.googleapis.com");
+    expect(capturedProxyUrls).toEqual([
+      undefined,
+      undefined,
+      "http://127.0.0.1:7890",
+    ]);
   });
 });

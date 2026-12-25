@@ -2124,4 +2124,80 @@ await Bun.write(Bun.stdout, encoder.encode("\\n"));
       await client.close();
     }
   });
+
+  test("recycles idle ACP process when proxyEnv updates via onConfigUpdated", async () => {
+    const dir = makeTempDir("baocode-acp-proxy-");
+    const envLog = join(dir, "proxy-env.log");
+    const scriptPath = join(dir, "proxy-agent.ts");
+    writeFileSync(
+      scriptPath,
+      `
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(envLog)}, (process.env.HTTPS_PROXY ?? "") + "\\n");
+const decoder = new TextDecoder();
+let buf = "";
+for await (const chunk of Bun.stdin.stream()) {
+  buf += decoder.decode(chunk, { stream: true });
+  let idx = buf.indexOf("\\n");
+  while (idx !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    idx = buf.indexOf("\\n");
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-proxy" } }) + "\\n");
+    } else if (msg.method === "session/load") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    } else if (msg.method === "session/prompt") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }
+  }
+}
+`,
+    );
+
+    const listeners = new Set<(u: { config: Record<string, unknown>; secrets: Record<string, string>; proxyEnv: Record<string, string> }) => void>();
+    const { ctx: host } = makeHostCtx();
+    host.proxyEnv = { HTTPS_PROXY: "http://127.0.0.1:7890" };
+    host.env = { ...host.env, HTTPS_PROXY: "http://127.0.0.1:7890" };
+    host.onConfigUpdated = (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    };
+
+    const kernel = createAcpKernel({
+      id: "proxy-acp",
+      binary: process.execPath,
+      args: ["run", scriptPath],
+    });
+    const emit = createSessionEmitter(() => {}, () => {});
+    const session = await kernel.createSession({
+      instanceId: "proxy-i1",
+      cwd: dir,
+      settings: {},
+      host,
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    });
+
+    await session.send({ id: "t1", text: "first" }, emit);
+
+    // Update proxyEnv while session is idle: should recycle the underlying client.
+    host.proxyEnv = { HTTPS_PROXY: "http://127.0.0.1:9999" };
+    host.env = { ...host.env, HTTPS_PROXY: "http://127.0.0.1:9999" };
+    for (const cb of listeners) {
+      cb({ config: host.config, secrets: host.secrets, proxyEnv: host.proxyEnv });
+    }
+    await new Promise((r) => setTimeout(r, 60));
+
+    await session.send({ id: "t2", text: "second" }, emit);
+    await session.dispose!();
+
+    const lines = readFileSync(envLog, "utf8").trim().split("\n");
+    expect(lines).toEqual(["http://127.0.0.1:7890", "http://127.0.0.1:9999"]);
+  });
 });
