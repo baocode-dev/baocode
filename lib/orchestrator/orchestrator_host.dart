@@ -708,7 +708,10 @@ class WorkspaceOrchestratorHost
             '${member.filesOwned.isNotEmpty ? 'Owned files: ${member.filesOwned.join(', ')}. Do NOT edit files outside your owned scope. ' : ''}'
             'Use mcp__baocode__orchestrator_post to coordinate with peers '
             '(align, reply, handoff, review_reject, review_pass, blocker, done) '
-            'without filler pleasantries.</system-reminder>',
+            'without filler pleasantries. Always deliver your substantive '
+            'result via mcp__baocode__orchestrator_post (to the target peer '
+            'or "指挥官") before ending your turn so they are woken '
+            'automatically.</system-reminder>',
       ],
     );
 
@@ -936,8 +939,14 @@ class WorkspaceOrchestratorHost
       now: true,
       notes: [
         '<system-reminder>Orchestrator board update routed from '
-            '"${payload.from}". Inspect and coordinate next steps without '
-            'unnecessary chatter.</system-reminder>',
+            '"${payload.from}". Inspect and advance the workflow: if another '
+            'role (e.g. a verify/review role) still needs to act or respond, '
+            'spawn or message them via mcp__baocode__orchestrator_spawn / '
+            'orchestrator_post and end your turn to wait; if all stages are '
+            'complete and verified, present the synthesized final answer to '
+            'the user and close the run with '
+            'mcp__baocode__orchestrator_post(kind: "done", to: "all").'
+            '</system-reminder>',
       ],
     );
   }

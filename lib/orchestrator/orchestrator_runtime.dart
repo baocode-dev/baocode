@@ -840,6 +840,20 @@ class OrchestratorRuntime extends ChangeNotifier {
     _notify();
   }
 
+  /// Returns the coordinator to standby (`idle`) when a main-thread turn
+  /// completes without spawning any teammates, opening a decision, or posting
+  /// to the board, so the top dock never gets stuck on "分析拆活中".
+  void finishCoordinatorTurnIfIdle() {
+    if (isDesigning || _activeMode == null) return;
+    if (_phase != OrchestratorPhase.running) return;
+    if (_members.isNotEmpty || _decisions.isNotEmpty || _board.isNotEmpty) {
+      return;
+    }
+    _phase = OrchestratorPhase.idle;
+    _lastDispatchPrompt = '';
+    _notify();
+  }
+
   // --- Conversational Mode Designer ------------------------------------------
 
   /// Quick-intent templates are intentionally empty: mode recommendations come
@@ -1210,39 +1224,69 @@ class OrchestratorRuntime extends ChangeNotifier {
     final rolesDesc = mode.roles
         .map(
           (r) =>
-              '- ${r.name} [${r.stage.id}, ${r.permission.id}, ${r.countPolicy.id}]: '
-              '${r.agentLabel}/${r.model}'
+              '- id="${r.id}" | ${r.name} [${r.stage.id}, ${r.permission.id}, ${r.countPolicy.id}]: '
+              '${r.agentId} (${r.agentLabel}) / ${r.model}'
               '${r.effort.isNotEmpty ? ' (effort: ${r.effort})' : ''}'
               '${r.fallback != null ? ' (fallback: ${r.fallback!.displayLabel})' : ''}'
               ' — ${r.duty}',
         )
         .join('\n');
+    final activeMembers = _members
+        .where((m) => m.status != OrchestratorMemberStatus.killed)
+        .toList();
+    final activeMembersLine = activeMembers.isEmpty
+        ? 'Active teammates: none yet (cold start — spawn the needed role(s) now).'
+        : 'Active teammates (already alive — message via orchestrator_post instead of spawning duplicates): '
+              '${activeMembers.map((m) => '${m.name} (id="${m.id}", status=${m.status.id})').join(', ')}.';
+    final descLine = mode.description.trim().isNotEmpty
+        ? 'Mode description: ${mode.description.trim()}\n'
+        : '';
     return '<system-reminder>Active BaoCode Orchestrator Mode: "${mode.name}" '
         '(${mode.id}).\n'
+        '$descLine'
         'Leader: ${mode.leader.strategy == OrchestratorLeaderStrategy.inherit ? 'inherit current session' : '${mode.leader.agentLabel}/${mode.leader.model}'}.\n'
         'Roles:\n$rolesDesc\n'
+        '$activeMembersLine\n'
         'Rules: reviewGate=${mode.rules.reviewGate}, '
         'isolateBranch=${mode.rules.isolateBranch}, '
         'autoFallback=${mode.rules.autoFallback}, '
         'maxRejects=${mode.rules.maxRejects}.\n'
-        'You are the Coordinator of this active team. For any task matching '
-        'your configured roles (analysis, coding, writing docs, testing, or '
-        'review), DO NOT execute the whole job solo in the main thread: '
-        'immediately split the work, assign disjoint files_owned scopes for '
-        'parallel writers, and spawn the needed teammates via '
-        'mcp__baocode__orchestrator_spawn using the exact agent, model, and '
-        'effort listed above. Only answer directly without spawning if the '
-        'user is purely asking a quick question with no delegable work. '
-        'Keep board posts structured and concise via orchestrator_post without '
-        'filler pleasantries, treat any [human_intervention] board event as '
-        'authoritative user input entered directly inside a member '
-        'conversation, and surface product ambiguities via '
-        'orchestrator_decide. After spawning or posting to teammates, END your '
-        'turn immediately — NEVER run sleep or Bash polling loops (BaoCode '
-        'automatically wakes you immediately when a teammate posts back). If '
-        'non-killed teammates already exist in orchestrator_status, continue '
-        'communicating with them via orchestrator_post instead of spawning '
-        'duplicate teammates.</system-reminder>';
+        'MANDATORY COORDINATOR PROTOCOL (HIGHEST PRIORITY FOR THIS TURN):\n'
+        '1. The user explicitly switched into this Orchestrator Mode in the UI '
+        'because they want this configured team to run their request. This '
+        'explicit mode selection OVERRIDES any default habit or personal rule '
+        'against spawning subagents/teammates (e.g. "handle solo", "do not '
+        'spawn subagents unless parallel speedup").\n'
+        '2. NEVER answer the user\'s question or complete the task solo in the '
+        'main thread. Even if the user\'s message is a short question, a '
+        'debate/research topic, a brainstorming prompt, or non-coding work, '
+        'you MUST delegate it through the team — your role is coordination '
+        'and final synthesis, NOT direct solo answering. Only reply directly '
+        'without calling orchestrator tools for a content-free greeting '
+        '(e.g. "hi", "在吗") or if the user explicitly says "don\'t use the '
+        'team, answer directly".\n'
+        '3. REQUIRED FIRST ACTION: immediately invoke '
+        'mcp__baocode__orchestrator_spawn using the exact id, agent, model, '
+        'effort, permission, and stage listed above (or '
+        'mcp__baocode__orchestrator_post to continue with already-alive '
+        'teammates listed above). For non-file tasks (research, debate, Q&A, '
+        'analysis, pure review), omit files_owned and set worktree: false. '
+        'Assign disjoint files_owned scopes (and worktree: true when needed) '
+        'only when multiple writers edit repository files in parallel.\n'
+        '4. After spawning or posting to teammates, send 1-2 brief sentences '
+        'noting who was dispatched (do NOT pre-answer the final conclusion '
+        'and do NOT emit reply suggestion buttons while waiting for teammates) '
+        'and END your turn immediately. NEVER run sleep or Bash polling loops '
+        '— BaoCode wakes you automatically whenever a teammate posts back.\n'
+        '5. Keep board posts structured and concise via orchestrator_post '
+        'without filler pleasantries, treat any [human_intervention] board '
+        'event as authoritative user input entered inside a member '
+        'conversation, surface product ambiguities or deadlocks via '
+        'orchestrator_decide, and once all stages complete (including verify '
+        'review_pass when reviewGate=true), present the synthesized final '
+        'answer and close the run with '
+        'mcp__baocode__orchestrator_post(kind: "done", to: "all").'
+        '</system-reminder>';
   }
 
   void updateDraftLeader({

@@ -276,6 +276,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _cache.clear();
       _timeQuiet();
       _reviewEvent(event);
+      if (!loadingHistory && event is TurnEnded) {
+        _orchestrator?.finishCoordinatorTurnIfIdle();
+      }
       if (event is! KernelInfoChanged && loadingHistory) {
         if (!_replayNotifyDeferred) {
           _replayNotifyDeferred = true;
@@ -2252,7 +2255,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       now: now,
       editor: editor,
       from: from,
-      notes: [...notes, ?orchestratorNote],
+      notes: notes,
+      trailingNotes: [?orchestratorNote],
     );
   }
 
@@ -2262,6 +2266,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
+    List<String> trailingNotes = const [],
   }) {
     int? targetIndex;
     final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
@@ -2296,6 +2301,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         ..._placeNotes(from),
         if (editor != null) ..._editorNotes(editor()),
         if (from != null) ..._suggestionNotes(),
+        ...trailingNotes,
       ],
     );
     _kernel.send(turn);

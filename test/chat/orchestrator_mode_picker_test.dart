@@ -175,12 +175,20 @@ class _FakeModeKernel implements AgentKernel, SelectsMode {
   @override
   String? get sessionId => 'fake-orch-session';
 
+  bool autoEndTurn = true;
+
+  void finishTurn(String turnId) {
+    _events.add(TurnEnded(++_seq, turnId));
+  }
+
   @override
   void send(KernelTurn turn) {
     sentTurns.add(turn);
     _events.add(TurnStarted(++_seq, turn.id));
     _events.add(ItemUpserted(++_seq, turn.id, UserMessageItem(text: turn.text)));
-    _events.add(TurnEnded(++_seq, turn.id));
+    if (autoEndTurn) {
+      _events.add(TurnEnded(++_seq, turn.id));
+    }
   }
 
   @override
@@ -502,19 +510,21 @@ void main() {
       );
       expect(find.byType(OrchestratorInfiniteCanvas), findsOneWidget);
 
-      // Sending a normal message attaches strong activeModeSystemNote AND
-      // auto-expands the top dock into Live Mode ("分析拆活中") before any
-      // worker spawns!
+      // Sending a normal message attaches strong activeModeSystemNote as the
+      // final trailing note (right before the user prompt) AND auto-expands
+      // the top dock into Live Mode ("分析拆活中") while the turn runs.
+      env.kernel.autoEndTurn = false;
       await _setComposerText(tester, '给登录页加上手机号登录');
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
       expect(env.kernel.sentTurns, hasLength(1));
       expect(
-        env.kernel.sentTurns.single.notes.join('\n'),
+        env.kernel.sentTurns.single.notes.last,
         contains('Active BaoCode Orchestrator Mode: "自定义编排器"'),
       );
       expect(
-        env.kernel.sentTurns.single.notes.join('\n'),
+        env.kernel.sentTurns.single.notes.last,
         contains('mcp__baocode__orchestrator_spawn'),
       );
       expect(env.session.orchestrator.phase, OrchestratorPhase.running);
@@ -523,6 +533,13 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('分析拆活：给登录页加上手机号登录'), findsWidgets);
+
+      // If a turn finishes without spawning any members, coordinator cleanly
+      // returns to standby instead of staying stuck on "分析拆活中".
+      env.kernel.finishTurn(env.kernel.sentTurns.single.id);
+      await tester.pumpAndSettle();
+      expect(env.session.orchestrator.phase, OrchestratorPhase.idle);
+      env.kernel.autoEndTurn = true;
 
       // Switching back to Ask clears the orchestrator mode AND genuinely exits
       // the top dock back to regular chat!

@@ -283,9 +283,11 @@ abstract final class OrchestratorTools {
       ClaudeSdkTool(
         name: spawn,
         description:
-            'Spawns a team member on the specified agent/kernel and model with '
-            'strict disjoint files_owned locking (parallel writers cannot '
-            'overlap) and optional Git worktree branch isolation.',
+            'Spawns a team member on the specified agent/kernel and model to '
+            'handle coding, review, research, or debate work. Supports '
+            'optional disjoint files_owned locking and Git worktree isolation '
+            'when multiple writers edit repository files in parallel (omit '
+            'files_owned and worktree for non-file tasks).',
         inputSchema: _spawnSchema,
         kind: ToolKind.agent,
         offeredIn: offeredIn,
@@ -744,7 +746,9 @@ abstract final class OrchestratorTools {
       'files_owned': {
         'type': 'array',
         'items': {'type': 'string'},
-        'description': 'Repo-relative file or folder paths exclusively owned by this writer.',
+        'description':
+            'Optional for research/debate/read-only roles; mandatory and '
+            'disjoint when multiple writers edit repository files in parallel.',
       },
       'permission': {
         'type': 'string',

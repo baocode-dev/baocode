@@ -1111,5 +1111,99 @@ void main() {
       expect(restored.activeMode?.leader.effort, 'medium');
       expect(restored.memberByIdOrName('be')!.effort, 'xhigh');
     });
+
+    test(
+      'activeModeSystemNote mandates team delegation even for non-coding questions and reflects active roster',
+      () async {
+        final store = OrchestratorStore(
+          storage: MemoryOrchestratorModeStorage(),
+        );
+        final runtime = OrchestratorRuntime(store: store);
+        addTearDown(runtime.dispose);
+        final debateMode = const OrchestratorMode(
+          id: 'debate-mode',
+          name: '左右脑互博',
+          description: '左搏出招 · 右搏拆招',
+          roles: [
+            OrchestratorRole(
+              id: 'left',
+              stage: OrchestratorRoleStage.build,
+              name: '左搏·出招',
+              duty: '给出论证并反击',
+              agentId: 'claude-code',
+              agentLabel: 'claude-code',
+              model: '@provider/deepseek-v4.1-flash',
+              effort: 'xhigh',
+            ),
+            OrchestratorRole(
+              id: 'right',
+              stage: OrchestratorRoleStage.verify,
+              name: '右搏·拆招',
+              duty: '专职挑刺并决定 review_pass 或 review_reject',
+              agentId: 'claude-code',
+              agentLabel: 'claude-code',
+              model: '@provider/deepseek-v4.1-flash-zy',
+              effort: 'xhigh',
+              permission: OrchestratorRolePermission.readOnly,
+            ),
+          ],
+        );
+        runtime.selectMode(debateMode);
+
+        final coldNote = runtime.activeModeSystemNote()!;
+        expect(coldNote, contains('Active BaoCode Orchestrator Mode: "左右脑互博"'));
+        expect(coldNote, contains('Mode description: 左搏出招 · 右搏拆招'));
+        expect(coldNote, contains('id="left"'));
+        expect(coldNote, contains('id="right"'));
+        expect(coldNote, contains('effort: xhigh'));
+        expect(coldNote, contains('OVERRIDES any default habit or personal rule'));
+        expect(coldNote, contains('NEVER answer the user\'s question'));
+        expect(coldNote, contains('omit files_owned and set worktree: false'));
+        expect(coldNote, contains('Active teammates: none yet'));
+        expect(coldNote, isNot(contains('purely asking a quick question')));
+
+        await runtime.spawnMember(
+          id: 'left',
+          name: '左搏·出招',
+          role: '左搏·出招',
+          agentId: 'claude-code',
+          model: '@provider/deepseek-v4.1-flash',
+          effort: 'xhigh',
+          brief: '论证先有鸡还是先有蛋',
+        );
+        final liveNote = runtime.activeModeSystemNote()!;
+        expect(liveNote, contains('Active teammates (already alive'));
+        expect(liveNote, contains('左搏·出招 (id="left"'));
+      },
+    );
+
+    test(
+      'finishCoordinatorTurnIfIdle resets running coordinator when no member spawned, but preserves running when members exist',
+      () async {
+        final store = OrchestratorStore(
+          storage: MemoryOrchestratorModeStorage(),
+        );
+        final runtime = OrchestratorRuntime(store: store);
+        addTearDown(runtime.dispose);
+        runtime.selectMode(store.byId(OrchestratorStore.customDefaultId)!);
+
+        runtime.beginCoordinatorTurn(prompt: '你好');
+        expect(runtime.phase, OrchestratorPhase.running);
+        runtime.finishCoordinatorTurnIfIdle();
+        expect(runtime.phase, OrchestratorPhase.idle);
+
+        runtime.beginCoordinatorTurn(prompt: '实现登录');
+        await runtime.spawnMember(
+          id: 'dev',
+          name: '开发',
+          role: '开发',
+          agentId: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: '写登录逻辑',
+        );
+        runtime.finishCoordinatorTurnIfIdle();
+        expect(runtime.phase, OrchestratorPhase.running);
+      },
+    );
   });
 }

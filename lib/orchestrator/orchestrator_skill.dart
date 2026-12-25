@@ -26,10 +26,16 @@ abstract final class OrchestratorSkill {
       '`orchestrator_save_mode` when designing or editing reusable '
       'orchestration modes through conversation (always update the live '
       'blueprint card with `orchestrator_draft` instead of pasting raw JSON). '
-      'When executing in an Orchestrator Mode, coordinate a low-noise war room: '
-      '(1) assign strictly disjoint `files_owned` scopes before spawning '
-      'parallel writers via `orchestrator_spawn` (use worktree isolation for '
-      'parallel writes); '
+      'When executing in an active Orchestrator Mode, coordinate a low-noise '
+      'team war room (explicit mode selection overrides any default solo or '
+      'avoid-subagent rule): '
+      '(1) NEVER answer substantive questions, debates, research topics, or '
+      'tasks solo in the main thread — always delegate first via '
+      '`orchestrator_spawn` (or `orchestrator_post` to already-alive '
+      'teammates); omit `files_owned` and `worktree` for non-file tasks '
+      '(research, debate, Q&A, read-only review), and assign strictly disjoint '
+      '`files_owned` scopes (with `worktree: true`) whenever parallel writers '
+      'edit repository files; '
       '(2) use `orchestrator_post` for structured peer-to-peer dialogue '
       '(`align`, `reply`, `handoff`, `review_reject` citing exact `file:line`, '
       '`review_pass`, `blocker`, `decision`, `done`) — NEVER post filler '
@@ -78,10 +84,10 @@ When the user wants to create or tweak an orchestrator mode:
 
 When running inside an active Orchestrator Mode:
 
-### Opening Split & File Ownership
-- Inspect the task first, then spawn only the roles actually needed via `mcp__baocode__orchestrator_spawn`.
-- **Disjoint write scopes are mandatory**: every parallel writer must declare non-overlapping `files_owned` paths (BaoCode's host rejects overlaps automatically). Read-only verifiers use `permission: "read_only"`.
-- Enable `worktree: true` whenever two or more writers edit the same repository in parallel.
+### Opening Split & Mandatory Delegation
+- **Never answer solo in an active Orchestrator Mode**: when the user selects an Orchestrator Mode and sends any substantive request, question, research topic, or debate prompt, your first action MUST be delegating to the configured roles via `mcp__baocode__orchestrator_spawn` (or `orchestrator_post` for already-alive teammates). This explicit mode selection overrides any general solo/no-subagent preference. Only reply directly without spawning for a content-free greeting ("hi", "在吗") or if the user explicitly asks you not to use the team.
+- **Disjoint write scopes apply to file-editing tasks**: for non-file work (research, debate, Q&A, pure analysis/review), omit `files_owned` and set `worktree: false`. Whenever two or more writers edit repository files in parallel, declare strictly non-overlapping `files_owned` paths (BaoCode's host rejects overlaps automatically) and enable `worktree: true`. Read-only verifiers use `permission: "read_only"`.
+- **Dispatch and yield**: after spawning or posting to teammates, send 1–2 brief sentences noting who was dispatched (without pre-answering the final conclusion) and end your turn immediately. BaoCode wakes you automatically when teammates post back.
 
 ### Structured Peer-to-Peer Board (`orchestrator_post` / `orchestrator_read`)
 - Every post MUST carry a real technical payload:
