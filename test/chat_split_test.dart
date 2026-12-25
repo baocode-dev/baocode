@@ -1266,6 +1266,41 @@ void main() {
     },
   );
 
+  testWidgets(
+    'selecting the active tab or layers item of an unfocused pane focuses it',
+    (tester) async {
+      final workspace = await pumpApp(tester);
+      await dropAgent(tester, second, near(gridRect(tester), PaneSide.right));
+      AgentThread agent(String title) =>
+          workspace.threads.firstWhere((thread) => thread.title == title);
+      workspace.openInPlaceOf(agent(second), agent(third));
+      workspace.paneTabs = true;
+      workspace.select(agent(first));
+      await tester.pumpAndSettle();
+
+      final strip = find.byType(PaneTabs);
+      final activeTab = find.descendant(of: strip, matching: find.text(third));
+      expect(workspace.current, agent(first));
+      await tester.tap(activeTab);
+      await tester.pumpAndSettle();
+      expect(workspace.current, agent(third));
+
+      workspace.select(agent(first));
+      await tester.pumpAndSettle();
+      expect(workspace.current, agent(first));
+      await tester.tap(
+        find.descendant(
+          of: pane(third),
+          matching: find.bySemanticsLabel('2 conversations in this pane'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(third).last);
+      await tester.pumpAndSettle();
+      expect(workspace.current, agent(third));
+    },
+  );
+
   testWidgets('a tab\'s Close Others leaves it alone in its pane, whichever '
       'tab showed', (tester) async {
     final workspace = await pumpApp(tester);

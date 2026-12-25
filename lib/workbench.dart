@@ -1608,7 +1608,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   void _selectPaneTab(AgentThread pane, AgentThread tab) {
-    if (!identical(tab, pane)) _workspace.raiseCovered(pane, tab);
+    if (!identical(tab, pane)) {
+      _workspace.raiseCovered(pane, tab);
+    } else if (!identical(tab, _workspace.current)) {
+      _workspace.select(tab);
+    }
     _focusChat(tab);
   }
 

@@ -60,6 +60,7 @@ class _PaneTabsState extends State<PaneTabs> {
 
   void _scheduleReveal() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       if (_shownKey.currentContext case final tab?) TabStripScroll.reveal(tab);
     });
   }
