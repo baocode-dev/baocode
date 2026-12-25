@@ -632,4 +632,95 @@ describe("Antigravity plugin MCP & watchdog stall resilience E2E", () => {
     expect(resB.is_error).toBe(false);
     expect(approvalRuntime.started[0].ended).toBe(false);
   });
+
+  test("running background command suspends watchdog until it finishes, then catches subsequent stall", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "baocode-agy-bg-wait-"));
+    cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+    const sid = "agy-bg-wait-1";
+
+    let fakeAgent: FakeAcpTransport | null = null;
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport((agent, method) => {
+          fakeAgent = agent;
+          if (method === "initialize") return { protocolVersion: 1 };
+          if (method === "session/new") return { sessionId: sid };
+          if (method === "session/set_config_option" || method === "session/set_mode") {
+            return {};
+          }
+          if (method === "session/prompt") {
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-bg-watch",
+              title: "Watch release build",
+              kind: "execute",
+              status: "in_progress",
+              rawInput: {
+                CommandLine: "gh run watch 51732399234",
+                toolSummary: "Watch Release build run 51732399234",
+              },
+              content: [
+                {
+                  type: "content",
+                  content: {
+                    text: `Tool is running as a background task with task id: ${sid}/task-445`,
+                  },
+                },
+              ],
+            });
+            return new Promise(() => {});
+          }
+          return {};
+        }),
+    );
+
+    const ctx = createCtx({ root: dir });
+    const transport = new AgyTransport(ctx.ctx, {
+      runtime,
+      timings: {
+        stallAfterMs: 90,
+        waitingStallAfterMs: 140,
+        backgroundStallAfterMs: 140,
+        checkEveryMs: 20,
+        sleepToleranceMs: 2_000,
+        cancelGraceMs: 40,
+        bgTaskPollIntervalMs: 20,
+      },
+    });
+    cleanup.push(() => transport.end());
+
+    transport.write({
+      type: "user",
+      uuid: "u-watch",
+      message: { role: "user", content: [{ type: "text", text: "watch release" }] },
+    });
+
+    await waitFor(() =>
+      ctx.stream.some(
+        (m) =>
+          m.type === "system" &&
+          m.subtype === "task_started" &&
+          m.task_type === "local_bash",
+      ),
+    );
+
+    // Silent past both stallAfterMs (90ms) and waitingStallAfterMs (140ms):
+    // must NOT false-stall while background command is running.
+    await Bun.sleep(260);
+    expect(ctx.stream.some((m) => m.type === "result")).toBe(false);
+    expect(runtime.started[0].ended).toBe(false);
+
+    // Complete the background command; session/prompt still hangs without ending -> watchdog catches it.
+    fakeAgent!.say(sid, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-bg-watch",
+      status: "completed",
+      content: [{ type: "content", content: { text: "Build succeeded" } }],
+    });
+
+    await waitFor(() => ctx.stream.some((m) => m.type === "result"));
+    const res = ctx.stream.find((m) => m.type === "result")!;
+    expect(res.is_error).toBe(true);
+    expect(res.result).toBe("Antigravity stopped answering, and was restarted.");
+  });
 });

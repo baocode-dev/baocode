@@ -2775,7 +2775,13 @@ export class AgyTransport implements KernelSession {
         now - checkedAt >
         this.timings.checkEveryMs + this.timings.sleepToleranceMs;
       checkedAt = now;
-      if (slept || turn.cancelled || this.asked.size > 0) {
+      if (
+        slept ||
+        turn.cancelled ||
+        this.asked.size > 0 ||
+        this.hasBackgroundWork ||
+        this.hasActiveBackgroundAgents
+      ) {
         turn.heard = new Date(now);
         return;
       }

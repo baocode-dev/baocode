@@ -1755,7 +1755,7 @@ void main() {
     );
 
     test(
-      'background subagent task_progress, streaming open tool_use, and api_retry spam do NOT silence stall watchdog',
+      'streaming open tool_use and api_retry spam do NOT silence stall watchdog',
       () async {
         final transports = <_ControllableTransport>[];
         final kernel = ClaudeCodeKernel(
@@ -1777,21 +1777,14 @@ void main() {
         final transcript = Transcript();
         kernel.events.listen(transcript.apply);
 
-        kernel.send(const KernelTurn(id: 'turn-bg-noise', text: 'parallel'));
+        kernel.send(const KernelTurn(id: 'turn-stream-hang', text: 'parallel'));
         for (var i = 0; i < 30 && transports.isEmpty; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         final t = transports.single;
-        // Register a running background subagent + open streamed ListAgents
-        // without message_stop (reproducing exact bug report state).
-        t.push({
-          'type': 'system',
-          'subtype': 'task_started',
-          'task_id': 'bg-agent-1',
-          'task_type': 'local_agent',
-          'description': 'Background worker',
-          'is_backgrounded': true,
-        });
+        // Open streamed ListAgents without message_stop must NOT count as an
+        // actively executing foreground tool (toolStallAfter), and api_retry
+        // spam must NOT reset the stall clock.
         t.push({
           'type': 'stream_event',
           'parent_tool_use_id': null,
@@ -1819,18 +1812,11 @@ void main() {
           'parent_tool_use_id': null,
           'event': {'type': 'content_block_stop', 'index': 0},
         });
-        // Spam background task_progress + api_retry every 30ms.
+        // Spam api_retry every 30ms.
         var attempt = 0;
         final noise = Timer.periodic(const Duration(milliseconds: 30), (_) {
           if (t.closed) return;
           attempt++;
-          t.push({
-            'type': 'system',
-            'subtype': 'task_progress',
-            'task_id': 'bg-agent-1',
-            'description': 'still working',
-            'usage': {'total_tokens': attempt * 10, 'tool_uses': attempt},
-          });
           t.push({
             'type': 'system',
             'subtype': 'api_retry',
@@ -1850,11 +1836,77 @@ void main() {
         noise.cancel();
 
         // Must have used stallAfter (260ms), NOT toolStallAfter (10s), and NOT
-        // been kept alive by background task_progress or api_retry spam.
+        // been kept alive by api_retry spam.
         expect(transcript.activeTurn, isNull);
         expect(transcript.lastTurnInterrupted, isTrue);
         expect(t.closed, isTrue);
         expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      },
+    );
+
+    test(
+      'running background task suspends stall watchdog until it finishes',
+      () async {
+        final transports = <_ControllableTransport>[];
+        final kernel = ClaudeCodeKernel(
+          KernelRegistry.claudeCode,
+          const KernelContext(cwd: '/tmp'),
+          stallWarnAfter: const Duration(milliseconds: 90),
+          toolStallWarnAfter: const Duration(seconds: 5),
+          stallAfter: const Duration(milliseconds: 220),
+          toolStallAfter: const Duration(seconds: 10),
+          stallCheckEvery: const Duration(milliseconds: 20),
+          start: (_) async {
+            final t = _ControllableTransport();
+            transports.add(t);
+            return t;
+          },
+        );
+        addTearDown(kernel.dispose);
+
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+
+        kernel.send(const KernelTurn(id: 'turn-bg-wait', text: 'watch build'));
+        for (var i = 0; i < 30 && transports.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        final t = transports.single;
+        t.push({
+          'type': 'system',
+          'subtype': 'task_started',
+          'task_id': 'task-445',
+          'task_type': 'local_bash',
+          'description': 'Watch Release build run 51732399234',
+          'is_backgrounded': true,
+        });
+        await pumpEventQueue();
+
+        // Silent past both stallWarnAfter (90ms) and stallAfter (220ms):
+        // must NOT warn or kill while a background task is running.
+        await Future<void>.delayed(const Duration(milliseconds: 340));
+        expect(transcript.activeTurn, 'turn-bg-wait');
+        expect(t.closed, isFalse);
+        expect(transcript.activity?.kind, isNot(KernelActivityKind.stalled));
+        expect(
+          transcript.liveItems.any((e) => e.$1 == 'stall-warn:turn-bg-wait'),
+          isFalse,
+        );
+
+        // Once the background task completes, stall detection resumes cleanly.
+        t.push({
+          'type': 'system',
+          'subtype': 'task_notification',
+          'task_id': 'task-445',
+          'status': 'completed',
+          'summary': 'Build passed',
+        });
+        for (var i = 0; i < 60 && transcript.activeTurn != null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(transcript.activeTurn, isNull);
+        expect(transcript.lastTurnInterrupted, isTrue);
+        expect(t.closed, isTrue);
       },
     );
 

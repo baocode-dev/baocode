@@ -1366,8 +1366,16 @@ class ClaudeCodeKernel
     final slept =
         lastCheck != null &&
         now.difference(lastCheck) > interval + stallSleepTolerance;
-    if (slept || _permissions.isNotEmpty) {
+    if (slept || _permissions.isNotEmpty || _translator.workingInBackground) {
       _lastTurnProgressAt = now;
+      if (_stallWarned && _translator.workingInBackground) {
+        _clearStallWarning();
+        if (_translator.activity?.kind == KernelActivityKind.stalled) {
+          _translator.reportActivity(
+            KernelActivity(KernelActivityKind.waiting, now),
+          );
+        }
+      }
       return;
     }
     final lastProgress = _lastTurnProgressAt ??= now;
