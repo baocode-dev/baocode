@@ -804,6 +804,36 @@ void main() {
       expect(cell('logo'), findsOneWidget);
     });
 
+    testWidgets(
+      'picking a candidate whose file changed uses the new library id',
+      (tester) async {
+        final original = fixture('logo.svg');
+        final updated = fixture('wide.jpg');
+        final storage = MemoryIconStorage(
+          userFiles: {'/tmp/project/logo.svg': original},
+        );
+        final workspace = await pumpApp(tester, storage: storage);
+        ProjectIconPicker.scanFolder = (folder) async =>
+            folder == '/tmp/project' ? ['/tmp/project/logo.svg'] : const [];
+        addTearDown(() {
+          ProjectIconPicker.scanFolder = ProjectIconScanner.scan;
+        });
+        await openPicker(tester);
+        await tester.tap(inPicker(find.text('Custom')));
+        await settle(tester);
+        expect(cell('logo'), findsOneWidget);
+        // Simulate background modification between preview and click.
+        storage.userFiles['/tmp/project/logo.svg'] = updated;
+        await tester.tap(cell('logo'));
+        await settle(tester);
+        expect(picker, findsNothing);
+        final icon = workspace.iconOf(project(workspace))! as LibraryIcon;
+        expect(workspace.icons.images, hasLength(1));
+        expect(icon.id, workspace.icons.images.single.id);
+        expect(workspace.icons[icon.id]?.kind, IconImageKind.png);
+      },
+    );
+
     testWidgets('an image pasted is uploaded; a file too large is refused', (
       tester,
     ) async {

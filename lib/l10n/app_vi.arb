@@ -651,6 +651,7 @@
   "iconPickerUploadHint": "Tải lên, thả hoặc dán hình ảnh: PNG, JPG, WebP, GIF hoặc SVG, tối đa 5 MB",
   "iconPickerDropHere": "Thả hình ảnh vào đây",
   "iconPickerUploaded": "Đã tải lên",
+  "iconPickerFoundInProject": "Tìm thấy trong dự án này",
   "iconPickerDeleteFromLibrary": "Xóa khỏi Thư viện",
   "iconPickerBrands": "Logo",
   "iconPickerSiteIcon": "Sử dụng biểu tượng của trang web",

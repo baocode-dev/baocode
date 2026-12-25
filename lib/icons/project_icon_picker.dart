@@ -630,15 +630,16 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
   /// Keeps the candidate the user picked, from its file again, and the
   /// target takes it; or it says why it could not be read.
   Future<void> _keepFound(_Cell cell) async {
+    if (_uploading) return;
     final path = cell.candidate;
-    final icon = cell.icon;
-    if (path == null || icon is! LibraryIcon) return;
+    if (path == null || cell.icon is! LibraryIcon) return;
     setState(() {
       _uploading = true;
       _error = null;
     });
+    final IconImage kept;
     try {
-      await _library.addFile(path);
+      kept = await _library.addFile(path);
     } on IconUploadException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -652,7 +653,7 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
       return;
     }
     if (!mounted) return;
-    _set(icon);
+    _set(LibraryIcon(kept.id));
     widget.onClose();
   }
 
