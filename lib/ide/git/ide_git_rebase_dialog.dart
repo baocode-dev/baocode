@@ -393,7 +393,10 @@ class _IdeGitRebaseDialogState extends State<IdeGitRebaseDialog> {
             Expanded(
               child: Text(
                 problem ?? '',
-                style: TextStyle(fontSize: 12, color: colors['errorForeground']),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colors['errorForeground'],
+                ),
               ),
             ),
             IdeButton(

@@ -53,6 +53,7 @@ class OpenAIChatResponseTranslator {
   bool _blocksStopped = false;
   bool messageDeltaSent = false;
   bool _messageStarted = false;
+  bool get messageStarted => _messageStarted;
   bool messageStopSent = false;
   final Map<int, int> _toolBlockIndexes = {};
   int _textIndex = -1;

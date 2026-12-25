@@ -41,6 +41,7 @@ import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
@@ -706,33 +707,41 @@ class PluginsViewState extends State<PluginsView> {
     String? actionLabel,
     IconData? actionIcon,
     VoidCallback? onAction,
-  }) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-    decoration: BoxDecoration(
-      color: SettingsColors.card,
-      border: Border(bottom: BorderSide(color: SettingsColors.divider)),
-    ),
-    child: Row(
-      children: [
-        Icon(Codicons.info, size: 13.5, color: SettingsColors.textSecondary),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            l10n.pluginsRemoteOnlyNote,
-            style: SettingsText.description,
+  }) {
+    final style = ThemeSurfaceStyle.current;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      decoration: BoxDecoration(
+        color: style == null ? SettingsColors.card : null,
+        gradient: style?.frostedCardGradient(),
+        border: Border(
+          bottom: BorderSide(
+            color: style?.cardHeaderDividerColor ?? SettingsColors.divider,
           ),
         ),
-        if (actionLabel != null && onAction != null) ...[
-          const SizedBox(width: 12),
-          PluginPillButton(
-            label: actionLabel,
-            icon: actionIcon ?? Codicons.package,
-            onTap: onAction,
+      ),
+      child: Row(
+        children: [
+          Icon(Codicons.info, size: 13.5, color: SettingsColors.textSecondary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              l10n.pluginsRemoteOnlyNote,
+              style: SettingsText.description,
+            ),
           ),
+          if (actionLabel != null && onAction != null) ...[
+            const SizedBox(width: 12),
+            PluginPillButton(
+              label: actionLabel,
+              icon: actionIcon ?? Codicons.package,
+              onTap: onAction,
+            ),
+          ],
         ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   Widget _buildRemoteBody(AppLocalizations l10n) {
     final query = _search.text.trim().toLowerCase();
@@ -1008,7 +1017,10 @@ class _CompactSearchFieldState extends State<CompactSearchField> {
                         ),
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: SettingsColors.stroke),
+                          border: ThemeSurfaceStyle.subtleOutlineBorder(
+                            context,
+                            fallback: SettingsColors.stroke,
+                          ),
                         ),
                         child: Text(
                           '/',
@@ -1035,9 +1047,11 @@ class _RemoteHostBadge extends StatelessWidget {
   final String host;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => OpticalHoverRim.card(
+    borderRadius: BorderRadius.circular(999),
+    frosted: true,
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-    decoration: BoxDecoration(
+    fallbackDecoration: BoxDecoration(
       color: SettingsColors.card,
       borderRadius: BorderRadius.circular(999),
     ),
@@ -1194,7 +1208,10 @@ class _ExtensionDetailState extends State<_ExtensionDetail> {
             decoration: BoxDecoration(
               color: AppColors.code,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: SettingsColors.divider),
+              border: ThemeSurfaceStyle.subtleOutlineBorder(
+                context,
+                fallback: SettingsColors.divider,
+              ),
             ),
             child: SelectableText(body, style: SettingsText.path),
           ),

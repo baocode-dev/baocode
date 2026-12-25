@@ -970,4 +970,41 @@ void main() {
       [pullUrl, 'https://gitlab.com/g/app/-/merge_requests/4'],
     );
   });
+
+  test('folder remotes stay cached past refreshEvery and clear on full sync', () async {
+    var now = DateTime.utc(2026, 12, 24, 10, 0);
+    var calls = 0;
+    http.on('GET', 'https://api.github.com/repos/o/r/issues', (_) => const []);
+    final cached = StashForge(
+      store: store,
+      workspace: Workspace.mock(),
+      accounts: accounts,
+      clock: () => now,
+      remotes: (folder) async {
+        calls++;
+        return folder == '~/code/baocode'
+            ? const ['git@github.com:o/r.git']
+            : const [];
+      },
+    );
+    addTearDown(cached.dispose);
+
+    await cached.sync();
+    final firstCalls = calls;
+    expect(firstCalls, greaterThan(0));
+
+    // After one refreshEvery tick (5 min), cached remotes must still be used.
+    now = now.add(StashForge.refreshEvery);
+    await cached.sync();
+    expect(calls, firstCalls);
+
+    // Explicit full sync refreshes cached remotes.
+    await cached.sync(full: true);
+    expect(calls, firstCalls * 2);
+
+    // Past remotesFresh (30 min), remotes are read again.
+    now = now.add(StashForge.remotesFresh);
+    await cached.sync();
+    expect(calls, firstCalls * 3);
+  });
 }

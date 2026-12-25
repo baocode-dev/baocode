@@ -513,21 +513,27 @@ class SubagentJob {
     task
       ..toolUses = run.toolUses
       ..tokens = run.tokens;
-    final note = await _settleWorktree();
+    String? note;
     final report = result.lastText;
     try {
-      File(task.outputFile).writeAsStringSync(
-        [?note, report.isEmpty ? (result.error ?? '') : report].join('\n\n'),
-      );
-    } on FileSystemException {
-      // The notification carries it all the same.
+      note = await _settleWorktree();
+    } on Object {
+      // Never let git/worktree inspection block finishing the subagent task.
+    } finally {
+      try {
+        File(task.outputFile).writeAsStringSync(
+          [?note, report.isEmpty ? (result.error ?? '') : report].join('\n\n'),
+        );
+      } on FileSystemException {
+        // The notification carries it all the same.
+      }
+      if (!result.ok) task.error = result.error ?? result.reason;
+      session.tasks.finish(task, switch (status) {
+        'completed' => TaskStatus.completed,
+        'stopped' => TaskStatus.killed,
+        _ => TaskStatus.failed,
+      }, result: [?note, report].join('\n\n'));
     }
-    if (!result.ok) task.error = result.error ?? result.reason;
-    session.tasks.finish(task, switch (status) {
-      'completed' => TaskStatus.completed,
-      'stopped' => TaskStatus.killed,
-      _ => TaskStatus.failed,
-    }, result: [?note, report].join('\n\n'));
     return SubagentOutcome(
       result,
       DateTime.now().difference(started),

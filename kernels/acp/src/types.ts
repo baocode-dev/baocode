@@ -52,6 +52,8 @@ export interface AcpKernelOptions {
   skipBriefInjection?: boolean;
   skipMcpServers?: boolean;
   protocolMode?: "events" | "claude-stream";
+  /** Grace window (ms) after `session/cancel` before force-closing a stuck ACP client. */
+  cancelGraceMs?: number;
 }
 
 export type AcpPermissionOptionKind =

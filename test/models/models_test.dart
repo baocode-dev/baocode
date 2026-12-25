@@ -1359,6 +1359,7 @@ void main() {
         // The provider's own extra environment goes last.
         'ANTHROPIC_MODEL': 'override',
         'ANTHROPIC_DEFAULT_OPUS_MODEL': 'big',
+        'ANTHROPIC_DEFAULT_FABLE_MODEL': 'big',
         'ANTHROPIC_DEFAULT_SONNET_MODEL': 'big',
         'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'small',
         'CLAUDE_CODE_SUBAGENT_MODEL': 'sub',
@@ -1519,11 +1520,33 @@ void main() {
       expect(env['ANTHROPIC_BASE_URL'], 'http://127.0.0.1:5000/p/a');
       expect(env.values, isNot(contains('sk-ant')));
       expect(env['ANTHROPIC_DEFAULT_OPUS_MODEL'], '@gw/gpt-5');
+      expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL'], 'claude-opus-4-5');
       // Its own, by its id.
       expect(env['ANTHROPIC_DEFAULT_SONNET_MODEL'], 'claude-opus-4-5');
       expect(env['ANTHROPIC_DEFAULT_HAIKU_MODEL'], '@ds/deepseek-chat');
       expect(env['CLAUDE_CODE_SUBAGENT_MODEL'], '');
       expect(env['CLAUDE_CODE_ALWAYS_ENABLE_EFFORT'], '1');
+    });
+
+    test('Fable tier is mapped, allowed, and cleared from inherited env', () {
+      final env = launchEnvironment(
+        provider: const ModelProvider(
+          id: 'a',
+          name: 'A',
+          baseUrl: 'https://api.anthropic.com',
+        ),
+        model: 'custom-model',
+        key: 'sk-ant',
+      );
+      expect(env[ClaudeModelVariables.fable], 'custom-model');
+      expect(
+        allowedModels(const {'ANTHROPIC_DEFAULT_FABLE_MODEL': 'fable-m'}, []),
+        containsAll(['fable-m', 'fable']),
+      );
+      expect(
+        ClaudeModelVariables.inherited,
+        contains(ClaudeModelVariables.fable),
+      );
     });
 
     test('a model at an endpoint of its own: through the proxy, the '
@@ -1884,6 +1907,109 @@ void main() {
       expect(await keychain.read('provider.gw'), 'sk');
       expect(await file.read('provider.gw'), isNull);
       expect(await store.read('provider.gw'), 'sk');
+    });
+
+    test('Linux without secret-tool keeps the key in the fallback file '
+        'across restarts', () async {
+      final folder = Directory.systemTemp.createTempSync('secrets-linux-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final dir = '${folder.path}/s';
+      Future<ProcessResult> noTool(
+        String executable,
+        List<String> arguments, {
+        String? input,
+      }) async {
+        expect(executable, 'which');
+        expect(arguments, ['secret-tool']);
+        return ProcessResult(0, 1, '', '');
+      }
+
+      final store = FallbackSecretStore(
+        SecretServiceStore(run: noTool),
+        fallback: FileSecretStore(dir),
+      );
+      await store.write('provider.gw', 'sk-linux');
+      expect(File('$dir/provider.gw').existsSync(), isTrue);
+      if (!Platform.isWindows) {
+        final mode = File('$dir/provider.gw').statSync().mode;
+        expect(mode & 0x3f, 0, reason: 'no access for group or others');
+      }
+
+      // Simulated restart with fresh store instances.
+      final restarted = FallbackSecretStore(
+        SecretServiceStore(run: noTool),
+        fallback: FileSecretStore(dir),
+      );
+      expect(await restarted.read('provider.gw'), 'sk-linux');
+      expect(await restarted.read('provider.missing'), isNull);
+
+      await restarted.delete('provider.gw');
+      expect(await restarted.read('provider.gw'), isNull);
+      expect(File('$dir/provider.gw').existsSync(), isFalse);
+    });
+
+    test('Linux with failing secret-tool falls back to the file and surfaces '
+        'read errors when no fallback exists', () async {
+      final folder = Directory.systemTemp.createTempSync('secrets-dbus-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final dir = '${folder.path}/s';
+      var keyringUp = false;
+      final keyring = <String, String>{};
+      Future<ProcessResult> secretTool(
+        String executable,
+        List<String> arguments, {
+        String? input,
+      }) async {
+        if (executable == 'which') {
+          return ProcessResult(0, 0, '/usr/bin/st', '');
+        }
+        if (!keyringUp) {
+          return ProcessResult(0, 1, '', 'Cannot autolaunch D-Bus');
+        }
+        final id = arguments[arguments.indexOf('account') + 1];
+        switch (arguments.first) {
+          case 'store':
+            keyring[id] = input!;
+            return ProcessResult(0, 0, '', '');
+          case 'lookup':
+            final value = keyring[id];
+            return value == null
+                ? ProcessResult(0, 1, '', '')
+                : ProcessResult(0, 0, value, '');
+          case 'clear':
+            keyring.remove(id);
+            return ProcessResult(0, 0, '', '');
+          default:
+            return ProcessResult(0, 1, '', 'unexpected');
+        }
+      }
+
+      // Keyring down: falls back to file and survives restart even while
+      // `lookup` fails with stderr.
+      final store = FallbackSecretStore(
+        SecretServiceStore(run: secretTool),
+        fallback: FileSecretStore(dir),
+      );
+      await store.write('provider.gw', 'sk-fallback');
+      final restarted = FallbackSecretStore(
+        SecretServiceStore(run: secretTool),
+        fallback: FileSecretStore(dir),
+      );
+      expect(await restarted.read('provider.gw'), 'sk-fallback');
+
+      // Keyring comes back: writing clears the fallback file.
+      keyringUp = true;
+      await restarted.write('provider.gw', 'sk-keyring');
+      expect(keyring['provider.gw'], 'sk-keyring');
+      expect(File('$dir/provider.gw').existsSync(), isFalse);
+      expect(await restarted.read('provider.gw'), 'sk-keyring');
+
+      // Keyring locks again with no fallback file: error is surfaced.
+      keyringUp = false;
+      expect(
+        restarted.read('provider.gw'),
+        throwsA(isA<SecretStoreException>()),
+      );
     });
   });
 

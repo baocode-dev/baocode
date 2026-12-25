@@ -220,6 +220,18 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
 
   ChatSession get _session => widget.session;
 
+  @override
+  void didUpdateWidget(covariant SessionModelPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.session, widget.session)) {
+      _menuOpen = false;
+      _viewedRailId = null;
+      _searchQuery = '';
+      _optimisticRailOrder = null;
+      _savedOrderAtReorder = null;
+    }
+  }
+
   /// The model's non-default settings joined by ` · ` (empty when none).
   List<String> _settingLabels(String modelId) => [
     for (final setting in _session.modelSettings(modelId))
@@ -536,6 +548,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
 
     return ComposerPicker(
       key: widget.pickerKey,
+      resetScope: widget.session,
       options: paneOptions,
       selected: model.selected,
       label: pillLabel,

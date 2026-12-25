@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -109,6 +110,9 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   Timer? _poll;
   Timer? _reset;
   bool _hidden = false;
+  final ValueNotifier<bool> _refreshing = ValueNotifier<bool>(false);
+  int _refreshingCount = 0;
+  bool _disposed = false;
 
   @override
   void initState() {
@@ -170,10 +174,12 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
 
   @override
   void dispose() {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _unlisten(widget.session);
     _poll?.cancel();
     _reset?.cancel();
+    _refreshing.dispose();
     super.dispose();
   }
 
@@ -298,22 +304,22 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     }
     if (ask) {
       if (provider != null) {
-        _refreshProvider(provider);
+        unawaited(_refreshProvider(provider));
       } else if (plugin != null) {
         final key = _pluginKeyOf(plugin);
         // Defer out of initState/didUpdateWidget/listener ticks because
         // KernelPluginManager.refreshPluginQuota notifies synchronously.
         scheduleMicrotask(() {
           if (!mounted || _hidden || _pluginKeyOf(_pluginTarget) != key) return;
-          _refreshPlugin(plugin);
+          unawaited(_refreshPlugin(plugin));
         });
       }
     }
     _poll ??= Timer.periodic(CodexService.usageMaxAge, (_) {
       if (_provider case final p?) {
-        _refreshProvider(p);
+        unawaited(_refreshProvider(p));
       } else if (_pluginTarget case final t?) {
-        _refreshPlugin(t);
+        unawaited(_refreshPlugin(t));
       }
     });
     _reset?.cancel();
@@ -380,41 +386,62 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     }
   }
 
-  void _refreshPlugin(_PluginQuotaTarget plugin, {bool force = false}) {
+  Future<void> _refreshPlugin(
+    _PluginQuotaTarget plugin, {
+    bool force = false,
+  }) async {
     if (_pluginUsesAccounts(plugin.manager, plugin.pluginId, plugin.host)) {
-      unawaited(
-        plugin.manager
-            .refreshPluginAccounts(
-              plugin.pluginId,
-              refresh: force,
-              host: plugin.host,
-            )
-            .catchError((Object error) {
-              debugPrint(
-                'Accounts of plugin ${plugin.pluginId} not asked: $error',
-              );
-              return null;
-            }),
-      );
+      await plugin.manager
+          .refreshPluginAccounts(
+            plugin.pluginId,
+            refresh: force,
+            host: plugin.host,
+          )
+          .catchError((Object error) {
+            debugPrint(
+              'Accounts of plugin ${plugin.pluginId} not asked: $error',
+            );
+            return null;
+          });
       return;
     }
-    unawaited(
-      plugin.manager
-          .refreshPluginQuota(plugin.pluginId, force: force, host: plugin.host)
-          .catchError((Object error) {
-            debugPrint('Quota of plugin ${plugin.pluginId} not asked: $error');
-            return null;
-          }),
-    );
+    await plugin.manager
+        .refreshPluginQuota(plugin.pluginId, force: force, host: plugin.host)
+        .catchError((Object error) {
+          debugPrint('Quota of plugin ${plugin.pluginId} not asked: $error');
+          return null;
+        });
   }
 
-  void _refreshProvider(ModelProvider provider, {bool force = false}) {
-    unawaited(
-      _codex.refreshUsage(provider, force: force).catchError((Object error) {
-        // Each account's failure is kept as its error.
-        debugPrint('Quota of ${provider.name} not asked: $error');
-      }),
-    );
+  Future<void> _refreshProvider(
+    ModelProvider provider, {
+    bool force = false,
+  }) async {
+    await _codex.refreshUsage(provider, force: force).catchError((
+      Object error,
+    ) {
+      // Each account's failure is kept as its error.
+      debugPrint('Quota of ${provider.name} not asked: $error');
+    });
+  }
+
+  Future<void> _refreshManual(
+    ModelProvider? provider,
+    _PluginQuotaTarget? plugin,
+  ) async {
+    if (provider == null && plugin == null) return;
+    _refreshingCount++;
+    if (!_disposed) _refreshing.value = true;
+    try {
+      if (provider != null) {
+        await _refreshProvider(provider, force: true);
+      } else if (plugin != null) {
+        await _refreshPlugin(plugin, force: true);
+      }
+    } finally {
+      _refreshingCount--;
+      if (!_disposed) _refreshing.value = _refreshingCount > 0;
+    }
   }
 
   @override
@@ -447,13 +474,8 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
                 model: _model,
                 rawModel: widget.session.selected(KernelChoiceKind.model),
                 sessionOptions: sessionOptions,
-                onRefresh: () {
-                  if (provider != null) {
-                    _refreshProvider(provider, force: true);
-                  } else if (plugin != null) {
-                    _refreshPlugin(plugin, force: true);
-                  }
-                },
+                refreshing: _refreshing,
+                onRefresh: () => _refreshManual(provider, plugin),
               ),
             ),
           ),
@@ -473,6 +495,7 @@ class _QuotaPill extends StatefulWidget {
     required this.model,
     required this.rawModel,
     required this.sessionOptions,
+    required this.refreshing,
     required this.onRefresh,
   });
 
@@ -486,7 +509,8 @@ class _QuotaPill extends StatefulWidget {
   final String? model;
   final String? rawModel;
   final List<KernelOption> sessionOptions;
-  final VoidCallback onRefresh;
+  final ValueListenable<bool> refreshing;
+  final Future<void> Function() onRefresh;
 
   @override
   State<_QuotaPill> createState() => _QuotaPillState();
@@ -810,6 +834,7 @@ class _QuotaPillState extends State<_QuotaPill> {
         model: widget.model,
         rawModel: widget.rawModel,
         sessionOptions: widget.sessionOptions,
+        refreshing: widget.refreshing,
         onRefresh: widget.onRefresh,
       ),
       child: TapRegion(groupId: _tapRegion, child: pill),
@@ -843,6 +868,7 @@ class _QuotaPanel extends StatelessWidget {
     required this.model,
     required this.rawModel,
     required this.sessionOptions,
+    required this.refreshing,
     required this.onRefresh,
   });
 
@@ -853,7 +879,8 @@ class _QuotaPanel extends StatelessWidget {
   final String? model;
   final String? rawModel;
   final List<KernelOption> sessionOptions;
-  final VoidCallback onRefresh;
+  final ValueListenable<bool> refreshing;
+  final Future<void> Function() onRefresh;
 
   @override
   Widget build(BuildContext context) {
@@ -862,8 +889,12 @@ class _QuotaPanel extends StatelessWidget {
         Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
     final plugin = this.plugin;
     final listenable = plugin != null
-        ? Listenable.merge([plugin.manager, plugin.manager.quotaChanges])
-        : codex;
+        ? Listenable.merge([
+            plugin.manager,
+            plugin.manager.quotaChanges,
+            refreshing,
+          ])
+        : Listenable.merge([codex, refreshing]);
     // Its quota as it comes: in the overlay, it is not built again with
     // the pill.
     return ListenableBuilder(
@@ -1022,9 +1053,10 @@ class _QuotaPanel extends StatelessWidget {
           width: panelWidth,
           constraints: const BoxConstraints(maxHeight: 420),
           borderRadius: BorderRadius.circular(8),
-          blurSigma: 18,
           showTopHighlight: false,
           showTopAura: false,
+          enableHoverRim: true,
+          shadows: ThemeSurfaceStyle.current?.menuShadows,
           fallbackDecoration: BoxDecoration(
             color: IdeMenuColors.background,
             borderRadius: BorderRadius.circular(8),
@@ -1055,6 +1087,17 @@ class _QuotaPanel extends StatelessWidget {
                       icon: Codicons.refresh,
                       tooltip: l10n.quotaBarRefresh,
                       iconSize: 14,
+                      spinning:
+                          refreshing.value ||
+                          (plugin != null &&
+                              (plugin.manager.isLoadingAccounts(
+                                    plugin.pluginId,
+                                    host: plugin.host,
+                                  ) ||
+                                  plugin.manager.isLoadingQuota(
+                                    plugin.pluginId,
+                                    host: plugin.host,
+                                  ))),
                       onPressed: onRefresh,
                     ),
                   ],

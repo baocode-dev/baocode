@@ -229,7 +229,11 @@ class AgentEngine {
   late final Future<void> _ready;
   Future<void>? _mcpReady;
 
-  final Map<String, Completer<Map<String, Object?>>> _pending = {};
+  final Map<
+    String,
+    ({Completer<Map<String, Object?>> done, CancelToken? cancel})
+  >
+  _pending = {};
   final List<_Queued> _queue = [];
   _Turn? _turn;
   bool _closed = false;
@@ -307,8 +311,8 @@ class AgentEngine {
     _closed = true;
     _turn?.cancel.cancel('closed');
     for (final pending in _pending.values) {
-      if (!pending.isCompleted) {
-        pending.completeError(const Cancelled('closed'));
+      if (!pending.done.isCompleted) {
+        pending.done.completeError(const Cancelled('closed'));
       }
     }
     _pending.clear();
@@ -347,13 +351,13 @@ class AgentEngine {
         final response = asMap(message['response']);
         final id = asString(response['request_id']);
         final pending = id == null ? null : _pending.remove(id);
-        if (pending == null || pending.isCompleted) return;
+        if (pending == null || pending.done.isCompleted) return;
         if (response['subtype'] == 'error') {
-          pending.completeError(
+          pending.done.completeError(
             StateError('${response['error'] ?? 'refused'}'),
           );
         } else {
-          pending.complete(asMap(response['response']));
+          pending.done.complete(asMap(response['response']));
         }
       case 'control_cancel_request':
         // The host gave up on one of its requests: nothing to stop here.
@@ -364,12 +368,28 @@ class AgentEngine {
   /// Sends the host a request, and waits for its answer.
   Future<Map<String, Object?>> _hostRequest(
     String subtype,
-    Map<String, Object?> fields,
-  ) {
+    Map<String, Object?> fields, {
+    CancelToken? cancel,
+  }) {
     if (_closed) return Future.error(const Cancelled('closed'));
+    if (cancel != null && cancel.isCancelled) {
+      return Future.error(Cancelled(cancel.reason));
+    }
     final id = randomId(16);
     final done = Completer<Map<String, Object?>>();
-    _pending[id] = done;
+    _pending[id] = (done: done, cancel: cancel);
+    if (cancel != null) {
+      unawaited(
+        cancel.whenCancelled.then((_) {
+          final entry = _pending.remove(id);
+          if (entry == null) return;
+          _send({'type': 'control_cancel_request', 'request_id': id});
+          if (!entry.done.isCompleted) {
+            entry.done.completeError(Cancelled(cancel.reason));
+          }
+        }),
+      );
+    }
     _send({
       'type': 'control_request',
       'request_id': id,
@@ -378,12 +398,16 @@ class AgentEngine {
     return done.future;
   }
 
-  /// Tells the host its pending requests are moot (the turn stopped).
+  /// Tells the host pending requests of the interrupted turn are moot,
+  /// leaving requests owned by running background subagents alone.
   void _cancelHostRequests() {
-    for (final MapEntry(key: id, value: done) in [..._pending.entries]) {
+    for (final MapEntry(key: id, value: entry) in [..._pending.entries]) {
+      if (entry.cancel case final cancel? when !cancel.isCancelled) continue;
       _send({'type': 'control_cancel_request', 'request_id': id});
       _pending.remove(id);
-      if (!done.isCompleted) done.completeError(const Cancelled('interrupted'));
+      if (!entry.done.isCompleted) {
+        entry.done.completeError(const Cancelled('interrupted'));
+      }
     }
   }
 
@@ -681,7 +705,11 @@ class AgentEngine {
       'fast_mode_state': 'off',
       'fast_mode_disabled_reason': 'unsupported',
       'session_state': _turn == null ? 'idle' : 'running',
-      'capabilities': const ['interrupt_send_now_v1', 'ui_surface_v1'],
+      'capabilities': const [
+        'interrupt_send_now_v1',
+        'interrupt_spares_background_v1',
+        'ui_surface_v1',
+      ],
     };
   }
 
@@ -832,6 +860,7 @@ class AgentEngine {
       'capabilities': const [
         'msg_lifecycle_v1',
         'interrupt_send_now_v1',
+        'interrupt_spares_background_v1',
         'ui_surface_v1',
       ],
       'analytics_disabled': true,
@@ -1859,7 +1888,7 @@ class AgentEngine {
                       'callback_id': id,
                       'input': input,
                       'tool_use_id': ?input['tool_use_id'],
-                    });
+                    }, cancel: cancel);
                     return HookRunner.parseOutput(event, jsonEncode(answer));
                   },
                 ),

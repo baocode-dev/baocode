@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 
 import '../../chat/widgets/hover_builder.dart';
 import '../../ide/ide_hover.dart';
-import '../../ide/ide_spinning.dart';
 import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
 import '../../l10n/l10n.dart';
@@ -702,15 +701,7 @@ class _PlanUsage extends StatelessWidget {
               IdeActionButton(
                 icon: Codicons.refresh,
                 iconSize: 13,
-                iconWidget: checking
-                    ? IdeSpinning(
-                        Icon(
-                          Codicons.sync,
-                          size: 13,
-                          color: AppColors.textFaint,
-                        ),
-                      )
-                    : null,
+                spinning: checking,
                 tooltip: context.l10n.modelsRefreshQuota,
                 onPressed: checking ? null : refresh,
               ),

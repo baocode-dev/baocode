@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -85,6 +86,11 @@ class _DotMatrixSparkPainter extends CustomPainter {
   final bool still;
 
   static const _periodMicros = 1440000; // 1.44s smooth breathing cycle
+  static final _haloPaint = Paint();
+  static final _dotPaint = Paint()..style = PaintingStyle.fill;
+  static const _stillAlpha = [1.0, 0.78, 0.45];
+  static const _lo = [0.92, 0.28, 0.20];
+  static const _hi = [1.0, 1.0, 0.92];
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -96,46 +102,41 @@ class _DotMatrixSparkPainter extends CustomPainter {
         ? 0.25
         : (clock.time.inMicroseconds % _periodMicros) / _periodMicros;
     final center = Offset(size.width / 2, size.height / 2);
+    final haloRadius = side * 0.46;
 
     // Subtle soft radial halo behind the center core (same-hue transparent stop).
-    canvas.drawCircle(
-      center,
-      side * 0.46,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            style.sparkOuterColor.withValues(alpha: still ? 0.28 : 0.34),
-            style.sparkOuterColor.withValues(alpha: 0.0),
-          ],
-        ).createShader(Rect.fromCircle(center: center, radius: side * 0.46)),
-    );
+    final haloShader = ui.Gradient.radial(center, haloRadius, [
+      style.sparkOuterColor.withValues(alpha: still ? 0.28 : 0.34),
+      style.sparkOuterColor.withValues(alpha: 0.0),
+    ]);
+    _haloPaint.shader = haloShader;
+    try {
+      canvas.drawCircle(center, haloRadius, _haloPaint);
+    } finally {
+      _haloPaint.shader = null;
+      haloShader.dispose();
+    }
 
     final wavePhase = still ? 0.55 : (math.sin(phase * 2 * math.pi) + 1) / 2;
-    final paint = Paint()..style = PaintingStyle.fill;
-    final colors = [
-      style.sparkCoreColor,
-      style.sparkMidColor,
-      style.sparkOuterColor,
-    ];
-    const stillAlpha = [1.0, 0.78, 0.45];
-    const lo = [0.92, 0.28, 0.20];
-    const hi = [1.0, 1.0, 0.92];
+    final radius = Radius.circular(dot * 0.28);
     for (var r = 0; r < 5; r++) {
       for (var c = 0; c < 5; c++) {
         final dist = (r - 2).abs() + (c - 2).abs();
         if (dist > 2) continue;
         final alpha = still
-            ? stillAlpha[dist]
+            ? _stillAlpha[dist]
             : (1.0 - (dist - wavePhase * 2.2).abs() * 0.46).clamp(
-                lo[dist],
-                hi[dist],
+                _lo[dist],
+                _hi[dist],
               );
-        paint.color = colors[dist].withValues(alpha: alpha);
+        final baseColor = switch (dist) {
+          0 => style.sparkCoreColor,
+          1 => style.sparkMidColor,
+          _ => style.sparkOuterColor,
+        };
+        _dotPaint.color = baseColor.withValues(alpha: alpha);
         final rect = Rect.fromLTWH(c * cell + pad, r * cell + pad, dot, dot);
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(rect, Radius.circular(dot * 0.28)),
-          paint,
-        );
+        canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), _dotPaint);
       }
     }
   }

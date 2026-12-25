@@ -487,10 +487,15 @@ class StashEditorState extends State<StashEditor> implements FileDropDelegate {
                   },
                   child: GestureDetector(
                     onTap: () => _acceptRef(i),
-                    child: Container(
+                    child: OpticalControlSurface(
+                      tier: OpticalControlTier.row,
+                      hovered: i == _refHighlighted,
+                      selected: i == _refHighlighted,
+                      showLeftSelectionArc: i == _refHighlighted,
                       height: 28,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
-                      decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(5),
+                      fallbackDecoration: BoxDecoration(
                         color: i == _refHighlighted
                             ? themeColors['editorSuggestWidget.selectedBackground']
                             : Colors.transparent,

@@ -50,6 +50,70 @@ abstract final class IdeListColors {
   static Color get badgeForeground => themeColors['badge.foreground'];
   static Color get errorForeground => themeColors['list.errorForeground'];
 
+  /// Outline for a selected row. When [focused] is false (a resting
+  /// `keepSelectionActive` selection while keyboard focus is elsewhere), dark
+  /// high-contrast ink outlines on light themes are softened to a crisp
+  /// hairline (~1.8:1 over the sidebar) matching hand-tuned light themes like
+  /// Bao Light instead of a permanent dark focus cage.
+  static Color? selectionOutline({required bool focused}) {
+    final colors = themeColors;
+    final contrast = colors.get('contrastActiveBorder');
+    final raw =
+        colors.get('list.focusAndSelectionOutline') ??
+        contrast ??
+        colors.get('list.focusOutline');
+    if (raw == null || focused || colors.highContrast || contrast != null) {
+      return raw;
+    }
+    if (colors.dark) return raw;
+    return _softenLightRestingOutline(raw, colors['sideBar.background']);
+  }
+
+  static Color _softenLightRestingOutline(Color outline, Color sideBarBg) {
+    final bg = sideBarBg.withValues(alpha: 1);
+    final effective = Color.alphaBlend(outline, bg);
+    if (_contrastRatio(effective, bg) <= 2.15) return outline;
+
+    final hsv = HSVColor.fromColor(outline);
+    final Color base;
+    if (hsv.saturation >= 0.65 && hsv.value < 0.88) {
+      // Lift dark saturated ink (e.g. #005FB8) slightly so the hairline reads
+      // as crisp sky blue rather than dusty navy.
+      base = HSVColor.fromAHSV(
+        1,
+        hsv.hue,
+        math.min(hsv.saturation, 0.90),
+        0.88,
+      ).toColor();
+    } else {
+      base = outline.withValues(alpha: 1);
+    }
+
+    var lo = 0.18;
+    var hi = outline.a;
+    for (var i = 0; i < 12; i++) {
+      final mid = (lo + hi) * 0.5;
+      final ratio = _contrastRatio(
+        Color.alphaBlend(base.withValues(alpha: mid), bg),
+        bg,
+      );
+      if (ratio > 1.80) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return base.withValues(alpha: (lo + hi) * 0.5);
+  }
+
+  static double _contrastRatio(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    final hi = la > lb ? la : lb;
+    final lo = la > lb ? lb : la;
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
   /// `workbench.tree.indent`.
   static const indent = 8.0;
   static const rowHeight = 22.0;
@@ -206,6 +270,8 @@ class IdeListRow extends StatefulWidget {
     this.focused = false,
     this.keepSelectionActive = false,
     this.paintSelection = true,
+    this.highlighted = false,
+    this.enableHoverRim = true,
     this.height = IdeListColors.rowHeight,
     this.tooltip,
   });
@@ -230,6 +296,13 @@ class IdeListRow extends StatefulWidget {
   /// Whether this row paints its own selection fill and outline; false while
   /// a list's sliding selection highlight stands in for them.
   final bool paintSelection;
+
+  /// Whether this row keeps its hover highlight even without the pointer over
+  /// it (for example while its context menu is open).
+  final bool highlighted;
+
+  /// Whether this row tracks cursor specular refraction under optical themes.
+  final bool enableHoverRim;
   final double height;
   final String? tooltip;
 
@@ -291,9 +364,7 @@ class _IdeListRowState extends State<IdeListRow> {
         (widget.selected && widget.keepSelectionActive)) {
       if (!widget.paintSelection && widget.selected) return null;
       return widget.selected
-          ? colors.get('list.focusAndSelectionOutline') ??
-                contrast ??
-                colors.get('list.focusOutline')
+          ? IdeListColors.selectionOutline(focused: widget.focused)
           : colors.get('list.focusOutline');
     }
     if (widget.selected) {
@@ -301,12 +372,13 @@ class _IdeListRowState extends State<IdeListRow> {
       return contrast ??
           (focusedItem ? colors.get('list.inactiveFocusOutline') : null);
     }
-    return _hover ? contrast : null;
+    return (_hover || widget.highlighted) ? contrast : null;
   }
 
   @override
   Widget build(BuildContext context) {
     final selected = widget.selected;
+    final active = _hover || widget.highlighted;
     final outline = _outline;
     final style = ThemeSurfaceStyle.current;
     // Rounder where the parts are islands (see [IslandStyle]).
@@ -315,52 +387,38 @@ class _IdeListRowState extends State<IdeListRow> {
     );
     // Paint the outline over the row so the keyboard focus stays visible
     // without changing its layout.
-    final outlineDecoration = outline == null
+    final focusBorder = outline == null
         ? null
-        : BoxDecoration(
-            borderRadius: radius,
-            border: Border.all(color: outline),
+        : ThemeSurfaceStyle.focusOutlineBorder(
+            context,
+            fallback: outline,
+            selected: selected && widget.paintSelection,
           );
+    final outlineDecoration = focusBorder == null
+        ? null
+        : BoxDecoration(borderRadius: radius, border: focusBorder);
     final Widget rowSurface;
     if (style != null) {
       final paintSel = selected && widget.paintSelection;
-      final activeSel =
-          paintSel && (widget.focused || widget.keepSelectionActive);
       final opticalRow = OpticalHoverRim(
         borderRadius: radius,
         selected: paintSel,
+        enabled: widget.enableHoverRim && !themeColors.highContrast,
+        showStaticRim: !paintSel && active,
+        staticRimTopColor: !paintSel && active ? style.hoverRimTop : null,
+        staticRimBottomColor: !paintSel && active ? style.hoverRimBottom : null,
         showLeftSelectionArc: paintSel,
         showLeftSelectionGlow: paintSel,
-        leftSelectionGlowAlphaScale: activeSel ? 1.0 : 0.72,
-        showInnerTopHighlight: !paintSel && _hover,
+        showInnerTopHighlight: false,
         backgroundDuration: const Duration(milliseconds: 150),
         backgroundGradient: paintSel
             ? LinearGradient(
-                colors: [
-                  activeSel
-                      ? style.selectedFillStart
-                      : style.selectedFillStart.withValues(alpha: 0.075),
-                  style.selectedFillEnd,
-                ],
+                colors: [style.selectedFillStart, style.selectedFillEnd],
               )
-            : _hover
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [style.rowHoverTop, style.rowHoverBottom],
-              )
+            : active
+            ? LinearGradient(colors: [style.hoverFillStart, style.hoverFillEnd])
             : null,
-        outsetShadows: paintSel
-            ? style.elev1Shadows
-            : _hover
-            ? const [
-                BoxShadow(
-                  color: Color(0x4D000000),
-                  blurRadius: 3,
-                  offset: Offset(0, 1),
-                ),
-              ]
-            : null,
+        outsetShadows: null,
         child: widget.builder(context, _hover),
       );
       rowSurface = SizedBox(
@@ -389,7 +447,7 @@ class _IdeListRowState extends State<IdeListRow> {
                           ? IdeListColors.activeSelection
                           : IdeListColors.inactiveSelection)
                     : null)
-              : _hover
+              : active
               ? IdeListColors.hover
               : null,
         ),

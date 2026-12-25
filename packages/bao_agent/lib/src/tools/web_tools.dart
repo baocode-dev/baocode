@@ -11,13 +11,20 @@ import '../api/model_client.dart';
 import '../engine/session.dart';
 import '../permissions/decision.dart';
 import '../permissions/rules.dart';
+import '../util/cancel.dart';
 import '../util/html_markdown.dart';
 import '../util/json.dart';
 import 'tool.dart';
 
 /// Fetches a page and has the small model answer [prompt] from it.
 class WebFetchTool extends Tool {
-  WebFetchTool();
+  WebFetchTool({
+    this.fetchTimeout = const Duration(seconds: 60),
+    this.bodyIdleTimeout = const Duration(seconds: 30),
+  });
+
+  final Duration fetchTimeout;
+  final Duration bodyIdleTimeout;
 
   static const maxBytes = 10 * 1024 * 1024;
   static const maxText = 100000;
@@ -248,29 +255,45 @@ class WebFetchTool extends Tool {
   /// another host.
   Future<Object> _fetch(Uri uri, ToolContext context) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 30)
+      ..connectionTimeout = fetchTimeout < const Duration(seconds: 30)
+          ? fetchTimeout
+          : const Duration(seconds: 30)
       ..userAgent =
           'Mozilla/5.0 (compatible; BaoCode-Agent/1.0; +https://baocode.dev)'
       ..findProxy = (url) => HttpClient.findProxyFromEnvironment(
         url,
         environment: context.session.environment,
       );
+    final aborted = context.cancel.whenCancelled.then((_) {
+      client.close(force: true);
+    });
     try {
       var current = uri;
       for (var hops = 0; hops < 10; hops++) {
-        final request = await context.cancel.guard(client.getUrl(current));
+        context.cancel.check();
+        final request = await context.cancel.guard(
+          client.getUrl(current).timeout(fetchTimeout),
+        );
         request.followRedirects = false;
         request.headers.set(
           HttpHeaders.acceptHeader,
           'text/markdown, text/html;q=0.9, */*;q=0.8',
         );
         final response = await context.cancel.guard(
-          request.close().timeout(const Duration(seconds: 60)),
+          request.close().timeout(
+            fetchTimeout,
+            onTimeout: () {
+              request.abort(TimeoutException('WebFetch timed out'));
+              throw TimeoutException('Fetching $current timed out', fetchTimeout);
+            },
+          ),
         );
         if (response.isRedirect ||
             (response.statusCode >= 300 && response.statusCode < 400)) {
           final location = response.headers.value(HttpHeaders.locationHeader);
-          await response.drain<void>();
+          await response
+              .drain<void>()
+              .timeout(const Duration(seconds: 5), onTimeout: () {});
           if (location == null) break;
           final next = current.resolve(location);
           // Another host: the model is to fetch it itself, so the user is
@@ -285,11 +308,11 @@ class WebFetchTool extends Tool {
           current = next;
           continue;
         }
-        final bytes = <int>[];
-        await for (final chunk in response) {
-          bytes.addAll(chunk);
-          if (bytes.length > maxBytes) break;
-        }
+        final bytes = await _readBoundedBody(
+          response,
+          context: context,
+          client: client,
+        );
         final type = response.headers.contentType;
         final charset = type?.charset?.toLowerCase();
         final body = charset == 'iso-8859-1' || charset == 'latin1'
@@ -310,16 +333,87 @@ class WebFetchTool extends Tool {
       }
       throw const ToolFailure('The page redirects more than 10 times');
     } on SocketException catch (error) {
+      if (context.cancel.isCancelled) throw Cancelled(context.cancel.reason);
       throw ToolFailure('Could not fetch $uri: ${error.message}');
     } on HandshakeException catch (error) {
+      if (context.cancel.isCancelled) throw Cancelled(context.cancel.reason);
       throw ToolFailure('Could not fetch $uri: ${error.message}');
     } on TimeoutException {
+      if (context.cancel.isCancelled) throw Cancelled(context.cancel.reason);
       throw ToolFailure('Fetching $uri timed out');
     } on HttpException catch (error) {
+      if (context.cancel.isCancelled) throw Cancelled(context.cancel.reason);
       throw ToolFailure('Could not fetch $uri: ${error.message}');
     } finally {
+      unawaited(aborted);
       client.close(force: true);
     }
+  }
+
+  Future<List<int>> _readBoundedBody(
+    HttpClientResponse response, {
+    required ToolContext context,
+    required HttpClient client,
+  }) {
+    final completer = Completer<List<int>>();
+    final bytes = <int>[];
+    StreamSubscription<List<int>>? sub;
+    Timer? idle;
+    Timer? total;
+
+    void cleanup() {
+      idle?.cancel();
+      total?.cancel();
+    }
+
+    void fail(Object error, [StackTrace? stack]) {
+      cleanup();
+      final active = sub;
+      sub = null;
+      if (active != null) unawaited(active.cancel().catchError((_) {}));
+      if (!completer.isCompleted) completer.completeError(error, stack);
+    }
+
+    void finish() {
+      cleanup();
+      final active = sub;
+      sub = null;
+      if (active != null) unawaited(active.cancel().catchError((_) {}));
+      if (!completer.isCompleted) completer.complete(bytes);
+    }
+
+    void armIdle() {
+      idle?.cancel();
+      idle = Timer(bodyIdleTimeout, () {
+        fail(TimeoutException('WebFetch body stalled', bodyIdleTimeout));
+        client.close(force: true);
+      });
+    }
+
+    if (context.cancel.isCancelled) {
+      return Future.error(Cancelled(context.cancel.reason));
+    }
+    armIdle();
+    total = Timer(fetchTimeout, () {
+      fail(TimeoutException('WebFetch body timed out', fetchTimeout));
+      client.close(force: true);
+    });
+    unawaited(
+      context.cancel.whenCancelled.then((_) {
+        fail(Cancelled(context.cancel.reason));
+      }),
+    );
+    sub = response.listen(
+      (chunk) {
+        if (chunk.isNotEmpty) armIdle();
+        bytes.addAll(chunk);
+        if (bytes.length > maxBytes) finish();
+      },
+      onError: fail,
+      onDone: finish,
+      cancelOnError: true,
+    );
+    return completer.future;
   }
 
   static String _bareHost(String host) => host.toLowerCase().startsWith('www.')

@@ -12,6 +12,7 @@ import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/ide/ide_editor.dart';
 import 'package:baocode/ide/ide_find_widget.dart';
 import 'package:baocode/ide/ide_workspace.dart';
+import 'package:baocode/ide/lsp/language_features.dart';
 import 'package:baocode/ide/lsp/lsp_protocol.dart';
 import 'package:baocode/ide/lsp_ui/language_widgets.dart';
 import 'package:baocode/ide/lsp_ui/lsp_convert.dart';
@@ -726,5 +727,107 @@ void main() {
     await _settle(tester);
     expect(find.byType(IdeRenameInput), findsNothing);
     expect(bench.text, 'int bar = 1;\n');
+  });
+
+  group('formatting context keys', () {
+    test(
+      'knownContextKeys recognizes document and selection formatting keys',
+      () {
+        const docEntry = KeybindingEntry(
+          key: 'alt+g',
+          command: 'editor.action.formatDocument',
+          when:
+              'editorHasDocumentFormattingProvider && editorTextFocus && '
+              '!editorReadonly',
+        );
+        const selectionEntry = KeybindingEntry(
+          key: 'ctrl+k ctrl+f',
+          command: 'editor.action.formatSelection',
+          when:
+              'editorHasDocumentSelectionFormattingProvider && '
+              'editorHasSelection && editorTextFocus && !editorReadonly',
+        );
+        for (final entry in [docEntry, selectionEntry]) {
+          final item = KeybindingItem(
+            entry: entry,
+            source: KeybindingSource.user,
+            platform: KeybindingPlatform.windows,
+          );
+          expect(item.unknownContextKeys(knownContextKeys), isEmpty);
+        }
+      },
+    );
+
+    testWidgets(
+      'Cursor-imported alt+g formatDocument runs when document formatter is available',
+      (tester) async {
+        final fake = FakeLanguageFeatures(supported: {LanguageRequest.format})
+          ..onFormat = (path, range) => [
+            const LspTextEdit(
+              LspRange(LspPosition(0, 0), LspPosition(1, 1)),
+              'int x = 1;\n',
+            ),
+          ];
+        final bench = await _pump(tester, 'int  x=1;\n ', languages: fake);
+        expect(bench.editor.contextKey('editorHasFormattingProvider'), isTrue);
+        expect(
+          bench.editor.contextKey('editorHasDocumentFormattingProvider'),
+          isTrue,
+        );
+        expect(
+          bench.editor.contextKey(
+            'editorHasDocumentSelectionFormattingProvider',
+          ),
+          isFalse,
+        );
+
+        _userKeybindings([
+          const KeybindingEntry(
+            key: 'alt+g',
+            command: 'editor.action.formatDocument',
+            when:
+                'editorHasDocumentFormattingProvider && editorTextFocus && '
+                '!editorReadonly',
+          ),
+        ]);
+        await _press(tester, LogicalKeyboardKey.keyG, alt: true);
+        expect(fake.count('format'), 1);
+        expect(bench.text, 'int x = 1;\n');
+      },
+      variant: _windows,
+    );
+
+    testWidgets(
+      'selection formatting key tracks rangeFormat independently of format',
+      (tester) async {
+        final fake = FakeLanguageFeatures(
+          supported: {LanguageRequest.rangeFormat},
+        );
+        final bench = await _pump(tester, 'int x = 1;\n', languages: fake);
+        expect(
+          bench.editor.contextKey('editorHasDocumentFormattingProvider'),
+          isFalse,
+        );
+        expect(
+          bench.editor.contextKey(
+            'editorHasDocumentSelectionFormattingProvider',
+          ),
+          isTrue,
+        );
+
+        _userKeybindings([
+          const KeybindingEntry(
+            key: 'alt+g',
+            command: 'editor.action.formatDocument',
+            when:
+                'editorHasDocumentFormattingProvider && editorTextFocus && '
+                '!editorReadonly',
+          ),
+        ]);
+        await _press(tester, LogicalKeyboardKey.keyG, alt: true);
+        expect(fake.count('format'), 0);
+      },
+      variant: _windows,
+    );
   });
 }

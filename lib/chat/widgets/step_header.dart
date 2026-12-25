@@ -145,21 +145,32 @@ class StepHeader extends StatelessWidget {
               SizedBox(width: trailingGap),
               trailing,
             ],
-            if (open != null && hovered) ...[
+            if (open != null) ...[
               const SizedBox(width: 2),
+              // Reserved slot so showing the chevron on hover never shifts
+              // or re-ellipsizes the line horizontally.
               ChatUnselectable(
-                child: Icon(
-                  Icons.chevron_right_rounded,
-                  size: 16,
-                  color: AppColors.text,
+                child: Opacity(
+                  opacity: hovered ? 1 : 0,
+                  child: Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: AppColors.text,
+                  ),
                 ),
               ),
             ],
-            if (toggle != null && (hovered || expanded)) ...[
+            if (toggle != null) ...[
               const SizedBox(width: 2),
-              // Comes and goes with the hover: kept out of the selection,
-              // which would otherwise re-resolve its edges each time.
-              ChatUnselectable(child: _chevron(hovered)),
+              // Reserved slot so showing the chevron on hover/expand never
+              // shifts text horizontally; kept out of the selection, which
+              // would otherwise re-resolve its edges each time.
+              ChatUnselectable(
+                child: Opacity(
+                  opacity: hovered || expanded ? 1 : 0,
+                  child: _chevron(hovered),
+                ),
+              ),
             ],
           ],
         ),
@@ -400,7 +411,7 @@ class _StepBodyState extends State<StepBody> {
           showStaticRim: true,
           staticRimTopColor: style.bubbleRimTop,
           staticRimBottomColor: style.bubbleRimBottom,
-          outsetShadows: style.elev1Shadows,
+          outsetShadows: null,
           child: Container(
             width: double.infinity,
             decoration: BoxDecoration(

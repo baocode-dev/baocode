@@ -5,7 +5,9 @@ import 'dart:ui' show FramePhase, FrameTiming, PlatformDispatcher;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import '../base/quiet_view.dart';
 import '../platform/event_log.dart';
+import 'hang_watch.dart';
 import 'jank_sample.dart';
 
 /// Writes to the event log ([appEvent], under `slow`) a frame that held
@@ -25,7 +27,7 @@ import 'jank_sample.dart';
 /// CPU busy): what they took, as [JankWindow] sums them up; on the
 /// desktops, with a sample of the app's stacks then ([JankSampler]), which
 /// names the code they were in.
-class FrameWatch {
+class FrameWatch with WidgetsBindingObserver {
   FrameWatch._(this.slow);
 
   /// Notes on what the app shows, each by what shows it (a conversation's
@@ -45,6 +47,9 @@ class FrameWatch {
     if (_current != null) return;
     final watch = _current = FrameWatch._(slow.inMicroseconds);
     final binding = WidgetsBinding.instance;
+    binding.addObserver(watch);
+    watch._syncPresentActive();
+    QuietView.onCompositeFrame = watch._sceneSubmitted;
     // The dispatcher's frame callbacks are the scheduler's once it asks
     // for a frame: wrapped from the first.
     binding.addPersistentFrameCallback(watch._drawn);
@@ -92,12 +97,95 @@ class FrameWatch {
   }
 
   final JankWindow _jank = JankWindow();
+  final PresentStallTracker _present = PresentStallTracker();
+  final Set<int> _presentViews = {};
+  Timer? _presentTimer;
   int _jankWritten = 0;
   int _lastJankWritten = -1 << 62;
 
   /// At most one `jank` line each [_jankGap], [_jankMost] in a run.
   static const _jankGap = Duration(seconds: 30);
   static const _jankMost = 200;
+
+  bool get _isPresentActive {
+    final binding = WidgetsBinding.instance;
+    if (!binding.framesEnabled) return false;
+    return switch (binding.lifecycleState) {
+      null || AppLifecycleState.resumed => true,
+      AppLifecycleState.inactive ||
+      AppLifecycleState.hidden ||
+      AppLifecycleState.paused ||
+      AppLifecycleState.detached => false,
+    };
+  }
+
+  void _syncPresentActive() {
+    final active = _isPresentActive;
+    _present.setActive(active);
+    if (!active) {
+      _presentTimer?.cancel();
+      _presentTimer = null;
+      _presentViews.clear();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncPresentActive();
+  }
+
+  void _sceneSubmitted(int viewId) {
+    _syncPresentActive();
+    if (!_present.isActive) return;
+    final now = _clock.elapsedMicroseconds;
+    _presentViews.add(viewId);
+    _present.onSceneSubmitted(now);
+    if (_presentTimer != null) return;
+    if (_present.check(now) case final stall?) {
+      _reportPresentStall(stall);
+      return;
+    }
+    final remaining = _present.remainingUntilCheck(now);
+    if (remaining != null) {
+      _presentTimer = Timer(remaining, _checkPresentStall);
+    }
+  }
+
+  void _checkPresentStall() {
+    _presentTimer = null;
+    _syncPresentActive();
+    if (!_present.isActive) return;
+    final now = _clock.elapsedMicroseconds;
+    if (_present.check(now) case final stall?) {
+      _reportPresentStall(stall);
+      return;
+    }
+    final remaining = _present.remainingUntilCheck(now);
+    if (remaining != null) {
+      _presentTimer = Timer(remaining, _checkPresentStall);
+    }
+  }
+
+  void _reportPresentStall(({Duration stalled, int submitted}) stall) {
+    final views = _presentViews.toList()..sort();
+    final seconds = (stall.stalled.inMilliseconds / 1000).toStringAsFixed(1);
+    final state = describeState();
+    appEvent(
+      'present',
+      'no frame timings for $seconds s after ${stall.submitted} submitted '
+          'frames (views $views); $state',
+    );
+    unawaited(
+      reportPresentStall(
+        stalled: stall.stalled,
+        submittedFrames: stall.submitted,
+        viewIds: views,
+      ),
+    );
+    if (_present.canReportMore) {
+      _presentTimer = Timer(_present.cooldown, _checkPresentStall);
+    }
+  }
 
   void _ended() {
     if (_begin < 0) return;
@@ -122,6 +210,19 @@ class FrameWatch {
   }
 
   void _timings(List<FrameTiming> timings) {
+    if (timings.isNotEmpty) {
+      _presentTimer?.cancel();
+      _presentTimer = null;
+      final recovered = _present.onFrameTiming(_clock.elapsedMicroseconds);
+      _presentViews.clear();
+      if (recovered != null) {
+        final seconds = (recovered.inMilliseconds / 1000).toStringAsFixed(1);
+        appEvent(
+          'present',
+          'presenting again after $seconds s; ${describeState()}',
+        );
+      }
+    }
     for (final timing in timings) {
       // The frame's own time, not now: a release build's engine tells of
       // them a second's worth at a time, each batch a "pause" since the
@@ -397,5 +498,114 @@ class JankWindow {
             'build to semantics ${average(_build, _parted)}, '
             'after ${average(_after, _parted)}',
     ].join('; ');
+  }
+}
+
+/// Detects when Dart keeps submitting composited scenes while active
+/// (`resumed` / pre-lifecycle) but the engine stops returning [FrameTiming]
+/// callbacks (for example, a wedged Windows SwapChain or rasterizer thread).
+class PresentStallTracker {
+  PresentStallTracker({
+    this.threshold = const Duration(seconds: 4),
+    this.minSubmitted = 2,
+    this.cooldown = const Duration(seconds: 30),
+    this.maxReports = 20,
+  }) : assert(minSubmitted >= 1);
+
+  final Duration threshold;
+  final int minSubmitted;
+  final Duration cooldown;
+  final int maxReports;
+
+  bool _active = false;
+  int _armedAtMicros = -1;
+  int _submittedSinceAck = 0;
+  bool _stalled = false;
+  int _stalledAtMicros = -1;
+  int _lastReportedMicros = -1 << 62;
+  int _reports = 0;
+
+  bool get isActive => _active;
+  bool get isStalled => _stalled;
+  bool get isArmed => _armedAtMicros >= 0;
+  int get pendingSubmitted => _submittedSinceAck;
+  bool get canReportMore => _reports < maxReports;
+
+  /// Updates whether presentation should be monitored. Leaving active clears
+  /// unacknowledged submissions so unfocused, minimized, or locked periods
+  /// never trigger a false stall.
+  void setActive(bool active) {
+    if (_active == active) return;
+    _active = active;
+    if (!active) {
+      _armedAtMicros = -1;
+      _submittedSinceAck = 0;
+      _stalled = false;
+      _stalledAtMicros = -1;
+    }
+  }
+
+  /// Records a scene submitted to the engine at [nowMicros]. The stall clock
+  /// starts only once [minSubmitted] unacknowledged scenes have arrived, so an
+  /// isolated frame followed much later by a second frame still gives that
+  /// second frame a full [threshold] window to present.
+  void onSceneSubmitted(int nowMicros) {
+    if (!_active) return;
+    _submittedSinceAck++;
+    if (_armedAtMicros < 0 && _submittedSinceAck >= minSubmitted) {
+      _armedAtMicros = nowMicros;
+    }
+  }
+
+  /// Remaining duration until [check] could next report a stall, or null if
+  /// not yet armed or the report cap has been reached.
+  Duration? remainingUntilCheck(int nowMicros) {
+    if (!_active || _armedAtMicros < 0 || !canReportMore) return null;
+    final untilThreshold =
+        _armedAtMicros + threshold.inMicroseconds - nowMicros;
+    final untilCooldown = _reports > 0
+        ? _lastReportedMicros + cooldown.inMicroseconds - nowMicros
+        : 0;
+    final waitMicros = untilThreshold > untilCooldown
+        ? untilThreshold
+        : untilCooldown;
+    return Duration(microseconds: waitMicros > 0 ? waitMicros : 0);
+  }
+
+  /// Checks at [nowMicros] whether submitted scenes have gone unacknowledged
+  /// past [threshold] since arming. Returns details when a stall should be
+  /// reported, else null.
+  ({Duration stalled, int submitted})? check(int nowMicros) {
+    if (!_active || _armedAtMicros < 0) return null;
+    final waited = nowMicros - _armedAtMicros;
+    if (waited < threshold.inMicroseconds) return null;
+    if (!_stalled) {
+      _stalled = true;
+      _stalledAtMicros = _armedAtMicros;
+    }
+    if (!canReportMore) return null;
+    if (_reports > 0 &&
+        nowMicros - _lastReportedMicros < cooldown.inMicroseconds) {
+      return null;
+    }
+    _reports++;
+    _lastReportedMicros = nowMicros;
+    return (
+      stalled: Duration(microseconds: waited),
+      submitted: _submittedSinceAck,
+    );
+  }
+
+  /// Records a [FrameTiming] callback arriving from the engine at [nowMicros].
+  /// Returns the stalled duration if a stall was active and just recovered.
+  Duration? onFrameTiming(int nowMicros) {
+    final recovered = _stalled && _stalledAtMicros >= 0
+        ? Duration(microseconds: nowMicros - _stalledAtMicros)
+        : null;
+    _armedAtMicros = -1;
+    _submittedSinceAck = 0;
+    _stalled = false;
+    _stalledAtMicros = -1;
+    return recovered;
   }
 }

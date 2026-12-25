@@ -30,6 +30,7 @@ import '../../platform/event_log.dart' show appEvent;
 import '../../theme/app_theme.dart';
 import '../../theme/code_font.dart';
 import '../../theme/linux_code_fonts.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/window_blur.dart';
 import '../../theme/workbench_theme.dart'
     show AutoColorThemePreferences, ThemeSettingDefaults;
@@ -944,7 +945,10 @@ class _TerminalFontPreview extends StatelessWidget {
           decoration: BoxDecoration(
             color: colors.background,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppColors.partBorder),
+            border: ThemeSurfaceStyle.subtleOutlineBorder(
+              context,
+              fallback: AppColors.partBorder,
+            ),
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1024,7 +1028,10 @@ if (add(p, q).x >= 0 && p !== q) {
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppColors.partBorder),
+          border: ThemeSurfaceStyle.subtleOutlineBorder(
+            context,
+            fallback: AppColors.partBorder,
+          ),
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(8),

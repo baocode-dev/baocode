@@ -98,7 +98,7 @@ class IdeSpeedSearchField extends StatelessWidget {
     return OpticalHoverRim(
       borderRadius: radius,
       selected: true,
-      enabled: !themeColors.highContrast,
+      enabled: false,
       showStaticRim: true,
       staticRimTopColor: none
           ? tint.withValues(alpha: 0.56)
@@ -106,19 +106,18 @@ class IdeSpeedSearchField extends StatelessWidget {
       staticRimBottomColor: none
           ? tint.withValues(alpha: 0.24)
           : style.focusedRingBottomColor,
-      showInnerTopHighlight: true,
-      innerTopHighlightColor: none
-          ? tint.withValues(alpha: 0.18)
-          : style.composerFocusedInnerHighlight,
+      showInnerTopHighlight: false,
       semanticTint: tint,
-      outsetShadows: [
-        ...style.elev1Shadows,
-        BoxShadow(
-          color: tint.withValues(alpha: none ? 0.22 : 0.20),
-          blurRadius: 10,
-          spreadRadius: -3,
-        ),
-      ],
+      outsetShadows: themeColors.highContrast
+          ? null
+          : [
+              ...style.elev2Shadows,
+              BoxShadow(
+                color: tint.withValues(alpha: none ? 0.18 : 0.16),
+                blurRadius: 10,
+                spreadRadius: -3,
+              ),
+            ],
       child: box,
     );
   }

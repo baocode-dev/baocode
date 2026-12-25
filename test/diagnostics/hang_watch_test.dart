@@ -74,4 +74,51 @@ void main() {
       throwsA(isA<MissingPluginException>()),
     );
   });
+
+  testWidgets('reportPresentStall invokes baocode/logs only on Windows', (
+    tester,
+  ) async {
+    final calls = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(logsChannel, (call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(logsChannel, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    expect(
+      await reportPresentStall(
+        stalled: const Duration(milliseconds: 4500),
+        submittedFrames: 12,
+        viewIds: const [0],
+      ),
+      isFalse,
+    );
+    expect(calls, isEmpty);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      expect(
+        await reportPresentStall(
+          stalled: const Duration(milliseconds: 4500),
+          submittedFrames: 12,
+          viewIds: const [0],
+        ),
+        isTrue,
+      );
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+    expect(calls, hasLength(1));
+    expect(calls.single.method, 'presentStall');
+    expect(calls.single.arguments, {
+      'seconds': 4.5,
+      'frames': 12,
+      'views': [0],
+    });
+  });
 }

@@ -1619,7 +1619,7 @@ void main() {
         ..devicePixelRatio = 1
         ..physicalSize = const Size(900, 700);
       addTearDown(tester.view.reset);
-    addTearDown(ChatWordWrap.reset);
+      addTearDown(ChatWordWrap.reset);
       final longLine = List.generate(30, (i) => 'segment_$i').join(' + ');
       final feed = _Feed([
         const UserMessageItem(text: 'Show wide code'),
@@ -1685,7 +1685,7 @@ void main() {
         ..devicePixelRatio = 1
         ..physicalSize = const Size(900, 700);
       addTearDown(tester.view.reset);
-    addTearDown(ChatWordWrap.reset);
+      addTearDown(ChatWordWrap.reset);
       final feed = _Feed([
         const UserMessageItem(text: 'Run command'),
         TerminalItem(
@@ -2042,6 +2042,113 @@ void main() {
     );
     await drag.up();
     await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('selection bubble and context menu offer Open when a URL is '
+      'selected, and hide it for non-URL selections', (tester) async {
+    final opened = <Uri>[];
+    const line = "fetch('https://models.dev/logos/' + p)";
+    final feed = _Feed([
+      const UserMessageItem(text: 'Show the fetch line'),
+      const AssistantTextItem('```js\n$line\n```'),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: ChatHistoryView(
+            feed: feed,
+            onQuote: (_) {},
+            onOpenLink: opened.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText && widget.text.toPlainText().contains(line),
+      ),
+    );
+    final plain = paragraph.text.toPlainText();
+    final urlStart = plain.indexOf('https://models.dev/logos');
+    final urlEnd = urlStart + 'https://models.dev/logos'.length;
+    final lineEnd = plain.indexOf(line) + line.length;
+
+    Offset atChar(int index, {required bool leftEdge}) {
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: index, extentOffset: index + 1),
+      );
+      final box = boxes.first;
+      return paragraph.localToGlobal(
+        Offset(
+          leftEdge ? box.left + 0.5 : box.right - 0.5,
+          (box.top + box.bottom) / 2,
+        ),
+      );
+    }
+
+    final openButton = find.descendant(
+      of: find.byType(SelectionBubble),
+      matching: find.text('Open'),
+    );
+
+    // Drag across only "fetch" first: bubble shows without Open.
+    final drag = await tester.startGesture(
+      atChar(urlStart, leftEdge: true),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await drag.moveTo(atChar(urlStart + 4, leftEdge: false));
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectionBubble), findsOneWidget);
+    expect(openButton, findsNothing);
+
+    // Continue dragging to the end of the URL: Open is deferred during active
+    // drag, then appears once the drag holds still.
+    await drag.moveTo(atChar(urlEnd - 1, leftEdge: false));
+    await tester.pump();
+    expect(openButton, findsNothing);
+    await tester.pump(const Duration(milliseconds: 160));
+    await tester.pumpAndSettle();
+    expect(openButton, findsOneWidget);
+
+    // Extend past the URL into JS code: Open disappears immediately.
+    await drag.moveTo(atChar(lineEnd - 1, leftEdge: false));
+    await tester.pumpAndSettle();
+    expect(openButton, findsNothing);
+
+    // Drag back to the URL and release: Open returns immediately on pointer up.
+    await drag.moveTo(atChar(urlEnd - 1, leftEdge: false));
+    await tester.pump();
+    expect(openButton, findsNothing);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(openButton, findsOneWidget);
+
+    // Tapping Open in the selection bubble opens the parsed URI and hides the bar.
+    await tester.tap(openButton);
+    await tester.pumpAndSettle();
+    expect(opened, [Uri.parse('https://models.dev/logos')]);
+    expect(find.byType(SelectionBubble), findsNothing);
+
+    // Right-clicking the selected URL shows Open in the context menu too.
+    await tester.tapAt(
+      atChar(urlStart + 8, leftEdge: true),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Open'), findsOneWidget);
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(opened, [
+      Uri.parse('https://models.dev/logos'),
+      Uri.parse('https://models.dev/logos'),
+    ]);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 }
 

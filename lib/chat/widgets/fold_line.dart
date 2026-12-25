@@ -29,6 +29,7 @@ class StepsFoldLine extends StatelessWidget {
     required this.expanded,
     required this.onToggle,
     this.images = const [],
+    this.imageFiles = const [],
     this.webIcons = const [],
   });
 
@@ -38,6 +39,9 @@ class StepsFoldLine extends StatelessWidget {
 
   /// The steps' pictures (see [foldImages]), small after the line.
   final List<ChatImage> images;
+
+  /// On-disk image paths for steps without inline image bytes.
+  final List<String> imageFiles;
 
   /// The steps' web icons (see [foldWebIcons]), stacked before [images].
   final List<FoldWebIcon> webIcons;
@@ -60,6 +64,7 @@ class StepsFoldLine extends StatelessWidget {
               StepAction.run => l10n.stepsRan(count),
               StepAction.browse => l10n.stepsBrowsed(count),
               StepAction.use => l10n.stepsUsed(count),
+              StepAction.message => l10n.stepsMessaged(count),
             },
             count,
           ),
@@ -105,6 +110,7 @@ class StepsFoldLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final verbStyle = TextStyle(color: AppColors.text);
     final count = TextStyle(color: AppColors.text, fontWeight: FontWeight.w600);
     final faint = TextStyle(color: AppColors.textFaint);
     final actions = _actions(tally, l10n);
@@ -120,33 +126,57 @@ class StepsFoldLine extends StatelessWidget {
           context,
           webIcons: webIcons,
           images: images,
+          imageFiles: imageFiles,
           expanded: expanded,
         ),
         spans: [
           for (final (i, (phrase, n)) in actions.indexed) ...[
             if (i > 0) TextSpan(text: l10n.stepsSeparator),
-            ..._withCount(phrase, n, count),
+            ..._withCount(
+              phrase,
+              n,
+              count,
+              leadingVerbStyle: i == 0 ? verbStyle : null,
+            ),
           ],
           if (_thought(tally, l10n) case final thought?)
-            TextSpan(text: ' · $thought', style: faint),
+            if (actions.isEmpty)
+              ..._withLeadingWord(thought, verbStyle)
+            else
+              TextSpan(text: ' · $thought', style: faint),
         ],
       ),
     );
   }
 
-  /// [phrase] with its [count] in [style].
+  /// [phrase] with its [count] in [style], optionally highlighting the leading
+  /// verb before [count] (matching `StepHeader`'s `AppColors.text` verb tone).
   static List<InlineSpan> _withCount(
     String phrase,
     int count,
-    TextStyle style,
-  ) {
+    TextStyle style, {
+    TextStyle? leadingVerbStyle,
+  }) {
     final digits = '$count';
     final at = phrase.indexOf(digits);
-    if (at < 0) return [TextSpan(text: phrase)];
+    if (at < 0) {
+      return [
+        TextSpan(text: phrase, style: leadingVerbStyle),
+      ];
+    }
     return [
-      TextSpan(text: phrase.substring(0, at)),
+      TextSpan(text: phrase.substring(0, at), style: leadingVerbStyle),
       TextSpan(text: digits, style: style),
       TextSpan(text: phrase.substring(at + digits.length)),
+    ];
+  }
+
+  static List<InlineSpan> _withLeadingWord(String text, TextStyle verbStyle) {
+    final space = text.indexOf(' ');
+    if (space <= 0) return [TextSpan(text: text, style: verbStyle)];
+    return [
+      TextSpan(text: text.substring(0, space), style: verbStyle),
+      TextSpan(text: text.substring(space)),
     ];
   }
 }
@@ -163,6 +193,7 @@ class WorkFoldLine extends StatelessWidget {
     required this.onToggle,
     this.tally,
     this.images = const [],
+    this.imageFiles = const [],
     this.webIcons = const [],
     this.stopped = false,
   });
@@ -181,6 +212,9 @@ class WorkFoldLine extends StatelessWidget {
 
   /// The turn's pictures (see [foldImages]), small after the line.
   final List<ChatImage> images;
+
+  /// On-disk image paths for steps without inline image bytes.
+  final List<String> imageFiles;
 
   /// The turn's web and browser icons (see [foldWebIcons]), stacked before
   /// [images].
@@ -220,9 +254,26 @@ class WorkFoldLine extends StatelessWidget {
     return stopped ? l10n.turnStopped(duration) : l10n.turnWorked(duration);
   }
 
+  static List<InlineSpan> _workedSpans(
+    AppLocalizations l10n,
+    Duration worked, {
+    required bool stopped,
+    required TextStyle verbStyle,
+  }) {
+    final duration = AgentStep.formatDuration(worked, l10n: l10n);
+    final full = stopped ? l10n.turnStopped(duration) : l10n.turnWorked(duration);
+    final at = full.indexOf(duration);
+    if (at <= 0) return [TextSpan(text: full, style: verbStyle)];
+    return [
+      TextSpan(text: full.substring(0, at), style: verbStyle),
+      TextSpan(text: full.substring(at)),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final verbStyle = TextStyle(color: AppColors.text);
     final faint = TextStyle(color: AppColors.textFaint);
     final stepCount = TextStyle(
       color: AppColors.text,
@@ -251,10 +302,16 @@ class WorkFoldLine extends StatelessWidget {
         context,
         webIcons: webIcons,
         images: images,
+        imageFiles: imageFiles,
         expanded: expanded,
       ),
       spans: [
-        TextSpan(text: _worked(l10n, worked, stopped: stopped)),
+        ..._workedSpans(
+          l10n,
+          worked,
+          stopped: stopped,
+          verbStyle: verbStyle,
+        ),
         if (edits.files > 0) ...[
           TextSpan(text: ' · ${l10n.turnFiles(edits.files)}', style: faint),
           if (edits.added > 0)
@@ -298,6 +355,7 @@ class FoldSummary {
     required this.tally,
     required this.edits,
     required this.images,
+    this.imageFiles = const [],
     required this.webIcons,
   });
 
@@ -305,6 +363,7 @@ class FoldSummary {
     tally: StepTally(),
     edits: (files: 0, added: 0, removed: 0),
     images: const [],
+    imageFiles: const [],
     webIcons: const [],
   );
 
@@ -320,6 +379,7 @@ class FoldSummary {
     var added = 0;
     var removed = 0;
     final images = <ChatImage>[];
+    final imageFiles = <String>[];
     final webCollector = FoldWebIconCollector();
     for (var i = start; i < end; i++) {
       final item = itemAt(i);
@@ -331,6 +391,11 @@ class FoldSummary {
       } else if (item is ToolCallItem && !standsOutOfWork(item)) {
         if (item.images.isNotEmpty) {
           images.addAll(toolImages(item));
+        } else if (item.status != ToolStatus.failed) {
+          for (final file
+              in imageFilesOf(item.kind, item.path, item.imageFiles)) {
+            if (isToolImagePath(file)) imageFiles.add(file);
+          }
         }
         webCollector.add(item);
       }
@@ -339,6 +404,7 @@ class FoldSummary {
       tally: tally,
       edits: (files: files.length, added: added, removed: removed),
       images: images,
+      imageFiles: imageFiles,
       webIcons: webCollector.icons,
     );
   }
@@ -346,6 +412,7 @@ class FoldSummary {
   final StepTally tally;
   final TurnEdits edits;
   final List<ChatImage> images;
+  final List<String> imageFiles;
   final List<FoldWebIcon> webIcons;
 }
 
@@ -355,9 +422,15 @@ Widget? _foldTrailing(
   BuildContext context, {
   required List<FoldWebIcon> webIcons,
   required List<ChatImage> images,
+  List<String> imageFiles = const [],
   required bool expanded,
 }) {
-  final thumbs = _thumbnails(context, images, expanded: expanded);
+  final thumbs = _thumbnails(
+    context,
+    images,
+    imageFiles: imageFiles,
+    expanded: expanded,
+  );
   if (webIcons.isEmpty) return thumbs;
   final badges = StepWebIcons(icons: webIcons, shown: !expanded);
   if (thumbs == null) return badges;
@@ -369,15 +442,27 @@ Widget? _foldTrailing(
 Widget? _thumbnails(
   BuildContext context,
   List<ChatImage> images, {
+  List<String> imageFiles = const [],
   required bool expanded,
-}) => images.isEmpty
-    ? null
-    : StepThumbnails(
-        images: images,
-        shown: !expanded,
-        max: 4,
-        onOpen: (index) => showChatImages(context, images, index),
-      );
+}) {
+  if (images.isNotEmpty) {
+    return StepThumbnails(
+      images: images,
+      shown: !expanded,
+      max: 4,
+      onOpen: (index) => showChatImages(context, images, index),
+    );
+  }
+  if (imageFiles.isNotEmpty) {
+    return StepFileThumbnails(
+      files: imageFiles,
+      shown: !expanded,
+      max: 4,
+      allowOpen: true,
+    );
+  }
+  return null;
+}
 
 /// The pictures among [items] (a screenshot, an image file read), in
 /// order: what their fold shows, small, so they are not hidden in it.

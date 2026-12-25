@@ -156,17 +156,20 @@ class _CommandLineSettingsState extends State<CommandLineSettings> {
                 ),
                 null => l10n.baoBashInstall,
               },
+              spinning: bash.installing,
               onPressed: bash.busy ? null : () => unawaited(bash.install()),
             )
           else ...[
             if (bash.updateAvailable)
               IdeButton(
                 label: l10n.baoBashUpdate,
+                spinning: bash.installing,
                 onPressed: bash.busy ? null : () => unawaited(bash.install()),
               ),
             IdeButton(
               label: l10n.baoBashUninstall,
               secondary: true,
+              spinning: bash.uninstalling,
               onPressed: bash.busy ? null : () => unawaited(bash.uninstall()),
             ),
           ],

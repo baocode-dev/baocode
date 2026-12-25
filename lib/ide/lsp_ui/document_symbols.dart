@@ -6,6 +6,7 @@ import '../../base/smooth_scroll.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart';
 import '../ide_fuzzy.dart';
 import '../ide_quick_input.dart';
@@ -381,14 +382,21 @@ class _OutlineRowState extends State<_OutlineRow> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: _hover,
+          selected: widget.selected,
+          showLeftSelectionArc: widget.selected,
           height: 22,
-          color: widget.selected
-              ? colors['list.inactiveSelectionBackground']
-              : _hover
-              ? colors['list.hoverBackground']
-              : null,
           padding: EdgeInsets.only(left: 8.0 + widget.depth * 12),
+          borderRadius: BorderRadius.circular(4),
+          fallbackDecoration: BoxDecoration(
+            color: widget.selected
+                ? colors['list.inactiveSelectionBackground']
+                : _hover
+                ? colors['list.hoverBackground']
+                : null,
+          ),
           child: Row(
             children: [
               SizedBox(

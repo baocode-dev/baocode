@@ -14,6 +14,7 @@ import 'package:bao_remote/server.dart' show ServerClaude;
 import 'package:baocode/chat/panels/health_banner.dart';
 import 'package:baocode/ide/git/git_model.dart' show IdeGitGroup;
 import 'package:baocode/ide/ide_status_bar.dart';
+import 'package:baocode/ide/terminal/links/terminal_link_parsing.dart';
 import 'package:baocode/ide/lsp/lsp_manager.dart';
 import 'package:baocode/ide/lsp/language_features.dart';
 import 'package:baocode/ide/lsp/lsp_server_definition.dart';
@@ -499,6 +500,27 @@ void main() {
       await git.stage(null);
       final staged = (await git.status())!;
       expect(staged.resources.single.group, IdeGitGroup.staged);
+    });
+
+    test('a terminal there: its links use the host\'s paths; stat tells a '
+        'file from a folder', () async {
+      final host = hosts['dev'];
+      await host.ready;
+      final backend = remoteTerminalBackend(host);
+      expect(
+        backend.os!(),
+        Platform.isWindows
+            ? OperatingSystem.windows
+            : Platform.isMacOS
+            ? OperatingSystem.macintosh
+            : OperatingSystem.linux,
+      );
+      expect(backend.userHome!(), host.home);
+      File(at('a.txt')).writeAsStringSync('x');
+      Directory(at('src')).createSync();
+      expect(await backend.linkStat!(at('a.txt')), isFalse);
+      expect(await backend.linkStat!(at('src')), isTrue);
+      expect(await backend.linkStat!(at('missing')), isNull);
     });
 
     test('a terminal there: its shell, its size, its nonce', () async {

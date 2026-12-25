@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show FileSystemException;
 import 'dart:ui' show AppExitType;
 
 import 'package:flutter/material.dart';
@@ -73,30 +72,34 @@ class DataDirectoryPage extends StatefulWidget {
 }
 
 class _DataDirectoryPageState extends State<DataDirectoryPage> {
-  late final DataDirectoryService _service =
-      widget.service ?? DataDirectoryService();
-
-  /// What is under way: checking, copying.
-  String? _busy;
-  double? _progress;
-  String? _error;
-
-  /// Where the next start keeps the data, when it is to move.
-  late String? _pending = _service.pendingPath;
-
-  /// The folder picked, checked, and not yet saved.
-  DataDirectoryTarget? _draft;
+  late DataDirectoryService _service = widget.service ?? DataDirectoryService();
+  late bool _ownsService = widget.service == null;
 
   static bool get _canReveal => DataDirectoryPage.canReveal;
 
   /// What the checkpoints take up; null while measured.
   int? _checkpoints;
-  bool _clearing = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(_measure());
+  }
+
+  @override
+  void didUpdateWidget(DataDirectoryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.service, widget.service)) {
+      if (_ownsService) _service.dispose();
+      _service = widget.service ?? DataDirectoryService();
+      _ownsService = widget.service == null;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_ownsService) _service.dispose();
+    super.dispose();
   }
 
   Future<void> _measure() async {
@@ -110,6 +113,7 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
   }
 
   Future<void> _clearCheckpoints() async {
+    if (_service.clearingCheckpoints) return;
     final l10n = context.l10n;
     final chosen = await showIdeDialog(
       context,
@@ -118,13 +122,10 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
       buttons: [l10n.checkpointsClear],
     );
     if (chosen != 0 || !mounted) return;
-    setState(() => _clearing = true);
-    try {
-      await (widget.clearCheckpoints ?? review.clearCheckpoints)();
-    } finally {
-      if (mounted) setState(() => _clearing = false);
-    }
-    await _measure();
+    await _service.runClearCheckpoints(
+      widget.clearCheckpoints ?? review.clearCheckpoints,
+    );
+    if (mounted) await _measure();
   }
 
   Future<void> _reveal(String path) async {
@@ -155,83 +156,16 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
 
   /// Checks [path] and, when it can be used, shows it with Cancel and
   /// Save; nothing moves until Save.
-  Future<void> _propose(String path, {bool toDefault = false}) async {
-    final l10n = context.l10n;
-    setState(() {
-      _busy = l10n.dataDirChecking;
-      _progress = null;
-      _error = null;
-      _draft = null;
-    });
-    try {
-      final target = await _service.check(path, create: toDefault);
-      if (!mounted) return;
-      setState(() {
-        _error = target.localizedError(l10n);
-        if (target.ok) _draft = target;
-      });
-    } on Object catch (error) {
-      if (mounted) {
-        setState(() => _error = l10n.dataDirMoveFailed('$error'));
-      }
-    } finally {
-      if (mounted) setState(() => _busy = null);
-    }
-  }
+  Future<void> _propose(String path, {bool toDefault = false}) =>
+      _service.propose(path, create: toDefault);
 
-  void _cancel() => setState(() => _draft = null);
+  void _cancel() => _service.cancelDraft();
 
   /// Copies the data to the folder chosen (or uses the data already
   /// there), then offers to restart.
   Future<void> _save() async {
-    final target = _draft;
-    if (target == null) return;
-    final l10n = context.l10n;
-    setState(() {
-      _busy = l10n.dataDirCopying;
-      _progress = null;
-      _error = null;
-    });
-    try {
-      if (target.contents == DataDirectoryContents.baocodeData) {
-        await _service.useAsIs(target.path);
-      } else {
-        await _service.migrate(
-          target.path,
-          onProgress: (done, total) {
-            if (!mounted) return;
-            setState(() {
-              _busy = l10n.dataDirCopyingProgress(done, total);
-              _progress = total == 0 ? null : done / total;
-            });
-          },
-        );
-      }
-      if (!mounted) return;
-      setState(() {
-        _busy = null;
-        _draft = null;
-        _pending = _service.pendingPath;
-      });
-      await _offerRestart();
-    } on Object catch (error) {
-      if (mounted) {
-        setState(
-          () => _error = switch (error) {
-            FileSystemException(:final path?) when isFileInUse(error) =>
-              l10n.dataDirMoveInUse(path),
-            _ => l10n.dataDirMoveFailed('$error'),
-          },
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = null;
-          _progress = null;
-        });
-      }
-    }
+    final ok = await _service.applyDraft();
+    if (ok && mounted) await _offerRestart();
   }
 
   Future<void> _offerRestart() async {
@@ -241,7 +175,7 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
       message: l10n.dataDirRestartTitle,
       detail: l10n.dataDirRestartDetail(
         _service.current.path,
-        _pending ?? l10n.dataDirTheNewFolder,
+        _service.pendingPath ?? l10n.dataDirTheNewFolder,
       ),
       buttons: [l10n.dataDirQuitNow],
       cancel: l10n.dataDirLater,
@@ -251,12 +185,31 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _service,
+    builder: (context, _) => _buildPage(context),
+  );
+
+  Widget _buildPage(BuildContext context) {
     final service = _service;
     final current = service.current;
     final fromEnvironment = service.setByEnvironment;
-    final busy = _busy != null;
+    final busy = service.busy;
+    final pending = service.pendingPath;
     final l10n = context.l10n;
+    final busyText = switch (service.busyKind) {
+      null => null,
+      DataDirectoryBusyKind.checking => l10n.dataDirChecking,
+      DataDirectoryBusyKind.copying => switch ((
+        service.copyDone,
+        service.copyTotal,
+      )) {
+        (final done?, final total?) => l10n.dataDirCopyingProgress(done, total),
+        _ => l10n.dataDirCopying,
+      },
+    };
+    final errorText = service.localizedError(l10n);
+    final clearing = service.clearingCheckpoints;
     final source = switch (current.source) {
       DataDirectorySource.environment => l10n.dataDirSetByEnv(
         DataDirectory.environmentVariable,
@@ -267,9 +220,9 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
         service.pointerFile,
       ),
     };
-    final draft = _draft;
+    final draft = service.draft;
     final reset =
-        busy || fromEnvironment || (service.usesDefault && _pending == null)
+        busy || fromEnvironment || (service.usesDefault && pending == null)
         ? null
         : () => _propose(service.defaultPath, toDefault: true);
     return SettingsPage(
@@ -306,7 +259,7 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
                       l10n.dataDirEnvDecides(DataDirectory.environmentVariable),
                       style: SettingsText.description,
                     ),
-                  if (_pending case final pending?)
+                  if (pending != null)
                     Wrap(
                       spacing: 8,
                       runSpacing: 4,
@@ -320,19 +273,19 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
                       ],
                     ),
                 ],
-                if (_busy case final busy?) ...[
-                  Text(busy, style: SettingsText.description),
+                if (busyText case final text?) ...[
+                  Text(text, style: SettingsText.description),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(2),
                     child: LinearProgressIndicator(
-                      value: _progress,
+                      value: service.copyProgress,
                       minHeight: 2,
                       color: themeColors['progressBar.background'],
                       backgroundColor: Colors.transparent,
                     ),
                   ),
                 ],
-                if (_error case final error?)
+                if (errorText case final error?)
                   Text(
                     error,
                     style: SettingsText.description.copyWith(
@@ -350,6 +303,7 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
                         ),
                         IdeButton(
                           label: l10n.commonSave,
+                          spinning: busy,
                           onPressed: busy ? null : _save,
                         ),
                       ]
@@ -381,7 +335,7 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
           description: l10n.checkpointsDescription,
           children: [
             SettingsRow(
-              label: _clearing
+              label: clearing
                   ? l10n.checkpointsClearing
                   : switch (_checkpoints) {
                       final size? => l10n.checkpointsSize(
@@ -395,7 +349,8 @@ class _DataDirectoryPageState extends State<DataDirectoryPage> {
                   IdeButton(
                     label: l10n.checkpointsClear,
                     secondary: true,
-                    onPressed: _clearing || (_checkpoints ?? 0) == 0
+                    spinning: clearing,
+                    onPressed: clearing || (_checkpoints ?? 0) == 0
                         ? null
                         : () => unawaited(_clearCheckpoints()),
                   ),

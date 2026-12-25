@@ -26,7 +26,10 @@ class ServerClaude {
          managed: managed,
          platform: platform,
          named: _named,
+         requireChannelWithUserCli: true,
        ) {
+    peer.handlers[RemoteProtocol.claudeUpdate] = (params, _) =>
+        _update(paramsOf(params));
     peer.handlers[RemoteProtocol.claudeInstall] = (_, _) => _install();
     peer.handlers[RemoteProtocol.claudeUpload] = (params, _) =>
         _upload(paramsOf(params));
@@ -116,14 +119,13 @@ class ServerClaude {
   /// it, and sends it where the host cannot download it.
   Future<ClaudeCli> locate() => _runtime.locate();
 
-  /// Where the `claude` of the build installed here is, for the terminals'
-  /// PATH: only when it is the one run, the user having none of their own.
+  /// Resolve the same CLI as a chat, without installing it or checking for
+  /// updates just because a terminal was opened.
   Future<String?> commandDirectory() async {
+    if (managed.installed == null) return null;
     try {
-      final environment = await ClaudeEnvironment.of();
-      if (_named(environment) != null) return null;
-      if (CliLocator.installed(environment).isNotEmpty) return null;
-      return managed.command();
+      final cli = await _runtime.locate(checkUpdates: false);
+      return _runtime.isInstalled(cli) ? managed.command() : null;
     } on Object {
       return null;
     }
@@ -170,6 +172,31 @@ class ServerClaude {
       return uid?.group(1) == '0';
     } on FileSystemException {
       return false;
+    }
+  }
+
+  // Reading the settings must not trigger a download or change a user's CLI.
+  Future<Map<String, Object?>> _update(Map<String, Object?> args) async {
+    if (_named(await ClaudeEnvironment.of()) != null) return {};
+    try {
+      final cli = await _runtime.locate(checkUpdates: false);
+      final active = await _runtime.versionOf(cli);
+      if (active == null) return {};
+      if (args['check'] == true) {
+        await _runtime.checkUpdate(
+          latest: args['latest'] as bool?,
+          activeVersion: active,
+        );
+      }
+      final selected = args['check'] == true
+          ? await _runtime.locate(checkUpdates: false)
+          : cli;
+      return {
+        'latest': _runtime.useLatest,
+        'version': await _runtime.versionOf(selected),
+      };
+    } on ClaudeNotInstalled {
+      return {};
     }
   }
 

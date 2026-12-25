@@ -616,44 +616,75 @@ class IdeTabStrip extends StatelessWidget {
   /// A [flat] strip's height: a segment's, inset at the top.
   static const flatHeight = IslandSegment.height + flatInset;
 
+  /// A compact [flat] strip's height for small tabs inside a rounded island
+  /// card (4px top/bottom breathing room around 24px pill tabs).
+  static const compactFlatHeight = 32.0;
+
   /// `editorGroupHeader.tabsBorder`, none by default.
   static Color? get border => themeColors.get('editorGroupHeader.tabsBorder');
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: flat
-        ? flatHeight
-        : small
-        ? smallHeight
-        : height,
-    // Over a card (see [HeadedIsland]): on the window's color, the card's
-    // outline under it.
-    child: IslandSurface.colorOf(context) != null
-        ? child
-        // Not a Container: its border would inset the tabs.
-        // On the card, its tabs segments (see [IdeEditorTab]), as a
-        // panel's views: no strip of its own, no line under it.
-        : flat
-        ? Padding(
-            padding: const EdgeInsets.fromLTRB(
-              flatInset,
-              flatInset,
-              flatInset,
-              0,
-            ),
-            child: _FlatTabs(child: child),
+  Widget build(BuildContext context) {
+    final compactFlat = flat && small;
+    final style = ThemeSurfaceStyle.current;
+    final dividerWidth = style != null
+        ? style.rimStrokeWidthFor(
+            MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0,
           )
-        : DecoratedBox(
-            decoration: BoxDecoration(
-              color: themeColors['editorGroupHeader.tabsBackground'],
-              border: switch (border ?? line) {
-                final color? => Border(bottom: BorderSide(color: color)),
-                null => null,
-              },
+        : 1.0;
+    return SizedBox(
+      height: compactFlat
+          ? compactFlatHeight
+          : flat
+          ? flatHeight
+          : small
+          ? smallHeight
+          : height,
+      // Over a card (see [HeadedIsland]): on the window's color, the card's
+      // outline under it.
+      child: IslandSurface.colorOf(context) != null
+          ? child
+          // Not a Container: its border would inset the tabs.
+          // On the card, its tabs segments (see [IdeEditorTab]), as a
+          // panel's views: no strip of its own, optional subtle divider under
+          // compact card-embedded strips.
+          : compactFlat
+          ? DecoratedBox(
+              decoration: BoxDecoration(
+                border: switch (line) {
+                  final color? => Border(
+                    bottom: BorderSide(color: color, width: dividerWidth),
+                  ),
+                  null => null,
+                },
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 4, 8, 4),
+                child: _FlatTabs(child: child),
+              ),
+            )
+          : flat
+          ? Padding(
+              padding: const EdgeInsets.fromLTRB(
+                flatInset,
+                flatInset,
+                flatInset,
+                0,
+              ),
+              child: _FlatTabs(child: child),
+            )
+          : DecoratedBox(
+              decoration: BoxDecoration(
+                color: themeColors['editorGroupHeader.tabsBackground'],
+                border: switch (border ?? line) {
+                  final color? => Border(bottom: BorderSide(color: color)),
+                  null => null,
+                },
+              ),
+              child: child,
             ),
-            child: child,
-          ),
-  );
+    );
+  }
 
   /// Between two tabs over a card: a line where neither is in front.
   static Widget? separator(BuildContext context, {required bool shown}) =>
@@ -806,7 +837,8 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
     final labelStyle = small
         ? IdeEditorTab.labelStyleBase.copyWith(fontSize: 12)
         : IdeEditorTab.labelStyleBase;
-    final closeSize = small ? 18.0 : 22.0;
+    final compactClose = small || (flat && style != null);
+    final closeSize = compactClose ? 18.0 : 22.0;
     Widget tab = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
@@ -828,52 +860,21 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
               minWidth: widget.minWidth,
               maxWidth: 260,
             ),
-            // In a card's flat strip, a segment: a gap after it.
-            margin: flat
-                ? const EdgeInsets.only(right: IdeTabStrip.flatGap)
-                : null,
             padding: EdgeInsets.only(
               left: padding,
-              right: onClose == null ? padding : (small ? 3 : 5),
+              right: onClose == null ? padding : (compactClose ? 3 : 5),
             ),
-            decoration: island != null
+            decoration: island != null || (flat && style != null)
                 ? null
                 // As a panel's views ([IslandSegment]).
                 : flat
-                ? style != null
-                      ? BoxDecoration(
-                          gradient: active
-                              ? LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    style.activeTabTop,
-                                    style.activeTabBottom,
-                                  ],
-                                )
-                              : hovered
-                              ? LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    style.rowHoverTop,
-                                    style.rowHoverBottom,
-                                  ],
-                                )
-                              : null,
-                          borderRadius: BorderRadius.circular(
-                            Islands.controlRadius,
-                          ),
-                        )
-                      : BoxDecoration(
-                          color: Islands.segmentFill(
-                            selected: active,
-                            hovered: hovered,
-                          ),
-                          borderRadius: BorderRadius.circular(
-                            Islands.controlRadius,
-                          ),
-                        )
+                ? BoxDecoration(
+                    color: Islands.segmentFill(
+                      selected: active,
+                      hovered: hovered,
+                    ),
+                    borderRadius: BorderRadius.circular(Islands.controlRadius),
+                  )
                 : BoxDecoration(
                     // The active tab in the editor's own color (by default),
                     // merging with it.
@@ -976,7 +977,7 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
                                   // The tab's color (`inherit`).
                                   child: Icon(
                                     Codicons.close,
-                                    size: small ? 12 : 14,
+                                    size: compactClose ? 12 : 14,
                                     color: foreground,
                                   ),
                                 ),
@@ -993,13 +994,18 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
       ),
     );
     if (flat && style != null) {
-      tab = OpticalHoverRim(
-        scale: SpecularScale.compact,
+      tab = OpticalControlSurface.tab(
         borderRadius: BorderRadius.circular(Islands.controlRadius),
         selected: active,
-        showStaticRim: active,
-        showInnerTopHighlight: active || hovered,
-        outsetShadows: active ? style.elev1Shadows : null,
+        hovered: hovered,
+        child: tab,
+      );
+    }
+    if (flat) {
+      // In a card's flat strip, a segment: a gap after it, outside any hover
+      // rim so the rim tracks the tab's own edge rather than the trailing gap.
+      tab = Padding(
+        padding: const EdgeInsets.only(right: IdeTabStrip.flatGap),
         child: tab,
       );
     }

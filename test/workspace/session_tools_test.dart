@@ -17,6 +17,7 @@ import 'package:path/path.dart' as p;
 void main() {
   final launches = <ClaudeLaunch>[];
   late KernelDescriptor kernel;
+  final written = <Map<String, Object?>>[];
   kernel = KernelDescriptor(
     id: 'claude-code',
     label: 'Claude Code',
@@ -30,6 +31,7 @@ void main() {
         return _OwnSession(
           await MockClaudeCodeTransport.start(launch),
           launch.resume ?? 'session-${launches.length}',
+          written: written,
         );
       },
     ),
@@ -40,6 +42,7 @@ void main() {
 
   setUp(() {
     launches.clear();
+    written.clear();
     on = true;
     SessionToolsSetting.current = () => on;
     // As Git spells it (macOS's temp folder is a link).
@@ -508,71 +511,268 @@ void main() {
     );
   });
 
-  test(
-    'session_new nests child under caller (same or cross-project, one level '
-    'deep) and persists once its id arrives',
-    () async {
-      final otherRoot = Directory.systemTemp
-          .createTempSync('session-tools-other')
-          .resolveSymbolicLinksSync();
-      addTearDown(() => Directory(otherRoot).deleteSync(recursive: true));
-      final otherDir = p.join(otherRoot, 'other');
-      Directory(otherDir).createSync();
-      await workspace.openFolder(otherDir);
-      final other = workspace.projectAt(otherDir);
+  test('session_new nests child under caller (same or cross-project, one level '
+      'deep) and persists once its id arrives', () async {
+    final otherRoot = Directory.systemTemp
+        .createTempSync('session-tools-other')
+        .resolveSymbolicLinksSync();
+    addTearDown(() => Directory(otherRoot).deleteSync(recursive: true));
+    final otherDir = p.join(otherRoot, 'other');
+    Directory(otherDir).createSync();
+    await workspace.openFolder(otherDir);
+    final other = workspace.projectAt(otherDir);
 
-      final boss = await lead();
-      final childAnswer = await call('session_new', {
-        'text': 'child task (quick)',
-        'title': 'Child',
-      }, from: boss.id);
-      final child = started(childAnswer);
-      // Nested immediately, even before its session id is assigned.
-      expect(workspace.parentOf(child), same(boss));
-      expect(workspace.asidesOf(boss), contains(same(child)));
-      expect(workspace.asidesAt(boss), isEmpty);
+    final boss = await lead();
+    final childAnswer = await call('session_new', {
+      'text': 'child task (quick)',
+      'title': 'Child',
+    }, from: boss.id);
+    final child = started(childAnswer);
+    // Nested immediately, even before its session id is assigned.
+    expect(workspace.parentOf(child), same(boss));
+    expect(workspace.asidesOf(boss), contains(same(child)));
+    expect(workspace.asidesAt(boss), isEmpty);
 
-      await until(() => child.id != null);
-      expect(workspace.parentOf(child), same(boss));
-      expect(workspace.asidesByParent[boss], contains(same(child)));
+    await until(() => child.id != null);
+    expect(workspace.parentOf(child), same(boss));
+    expect(workspace.asidesByParent[boss], contains(same(child)));
 
-      // Cross-project child also nests under the same parent.
-      final crossAnswer = await call('session_new', {
-        'text': 'cross project task (quick)',
-        'project': 'other',
-        'title': 'Cross',
-      }, from: boss.id);
-      final cross = started(crossAnswer);
-      expect(cross.project, other);
-      expect(workspace.parentOf(cross), same(boss));
+    // Cross-project child also nests under the same parent.
+    final crossAnswer = await call('session_new', {
+      'text': 'cross project task (quick)',
+      'project': 'other',
+      'title': 'Cross',
+    }, from: boss.id);
+    final cross = started(crossAnswer);
+    expect(cross.project, other);
+    expect(workspace.parentOf(cross), same(boss));
 
-      // Child started by a child stays one level deep under the root parent.
-      final grandAnswer = await call('session_new', {
-        'text': 'grandchild task (quick)',
-        'title': 'Grand',
-      }, from: child.id);
-      final grand = started(grandAnswer);
-      expect(workspace.parentOf(grand), same(boss));
-      expect(workspace.asidesOf(boss), [same(child), same(cross), same(grand)]);
+    // Child started by a child stays one level deep under the root parent.
+    final grandAnswer = await call('session_new', {
+      'text': 'grandchild task (quick)',
+      'title': 'Grand',
+    }, from: child.id);
+    final grand = started(grandAnswer);
+    expect(workspace.parentOf(grand), same(boss));
+    expect(workspace.asidesOf(boss), [same(child), same(cross), same(grand)]);
 
-      // Detaching promotes it back to a top-level conversation.
-      workspace.detach(cross);
-      expect(workspace.parentOf(cross), isNull);
-      expect(workspace.asidesOf(boss), [same(child), same(grand)]);
-    },
-  );
+    // Detaching promotes it back to a top-level conversation.
+    workspace.detach(cross);
+    expect(workspace.parentOf(cross), isNull);
+    expect(workspace.asidesOf(boss), [same(child), same(grand)]);
+  });
+
+  test('plain non-orchestrator mode keeps default auto-report SessionTools instructions', () async {
+    final init = await ClaudeSdkTools.handle({
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'initialize',
+      'params': const <String, Object?>{},
+    }, ClaudeSdkCall(cwd: app));
+    final instructions = (init['result'] as Map)['instructions'] as String;
+    expect(instructions, contains('reports back by itself'));
+    expect(
+      instructions,
+      isNot(contains('BaoCode Orchestrator Mode is active')),
+    );
+  });
+
+  test('session_send accepts optional effort with or without model', () async {
+    final boss = await lead();
+    final worker = started(
+      await call('session_new', {
+        'text': 'a look (quick)',
+        'model': 'sonnet',
+        'effort': 'high',
+      }, from: boss.id),
+    );
+    await until(() => fromAgents(boss).isNotEmpty);
+    await settle(worker);
+    expect(
+      worker.session
+          .modelSettings('sonnet')
+          .firstWhere((s) => s.kind == KernelChoiceKind.effort)
+          .selected
+          ?.id,
+      'high',
+    );
+
+    // Effort only (keeps current model).
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(worker),
+        'text': 'quick check (quick)',
+        'effort': 'low',
+      }, from: boss.id),
+      startsWith('Sent'),
+    );
+    expect(worker.session.selected(KernelChoiceKind.model), 'sonnet');
+    expect(
+      worker.session
+          .modelSettings('sonnet')
+          .firstWhere((s) => s.kind == KernelChoiceKind.effort)
+          .selected
+          ?.id,
+      'low',
+    );
+
+    // Model + effort together.
+    await until(() => fromAgents(boss).length >= 2);
+    await settle(worker);
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(worker),
+        'text': 'deep check (quick)',
+        'model': 'opus',
+        'effort': 'xhigh',
+      }, from: boss.id),
+      startsWith('Sent'),
+    );
+    expect(worker.session.selected(KernelChoiceKind.model), 'opus');
+    expect(
+      worker.session
+          .modelSettings('opus')
+          .firstWhere((s) => s.kind == KernelChoiceKind.effort)
+          .selected
+          ?.id,
+      'xhigh',
+    );
+  });
+
+  test('session_new and session_send forward /goal unwrapped while keeping attribution in notes', () async {
+    final boss = await lead();
+
+    List<Map<String, Object?>> lastUserBlocks(String sessionId) {
+      final msg = written.lastWhere(
+        (m) => m['type'] == 'user' && m['session_id'] == sessionId,
+      );
+      return ((msg['message'] as Map)['content'] as List)
+          .cast<Map<String, Object?>>();
+    }
+
+    // session_new with /goal.
+    final createdAnswer = await call('session_new', {
+      'text': '/goal all unit tests pass (quick)',
+      'title': 'GoalWorker',
+    }, from: boss.id);
+    expect(createdAnswer, contains('Forwarded /goal directly'));
+    final worker = started(createdAnswer);
+    await until(() => worker.session.sessionId != null);
+    final workerId = worker.session.sessionId!;
+    await until(
+      () => written.any(
+        (m) => m['type'] == 'user' && m['session_id'] == workerId,
+      ),
+    );
+    final firstBlocks = lastUserBlocks(workerId);
+    expect(firstBlocks.last['text'], '/goal all unit tests pass (quick)');
+    expect(
+      firstBlocks.any(
+        (b) =>
+            '${b['text']}'.contains('<system-reminder>') &&
+            '${b['text']}'.contains('Lead'),
+      ),
+      isTrue,
+    );
+    await settle(worker);
+
+    // session_send with /goal clear.
+    final sendGoalAnswer = await call('session_send', {
+      'session': SessionTools.idOf(worker),
+      'text': '/goal clear (quick)',
+    }, from: boss.id);
+    expect(sendGoalAnswer, contains('Forwarded /goal directly'));
+    await until(
+      () =>
+          written
+              .where((m) => m['type'] == 'user' && m['session_id'] == workerId)
+              .length >=
+          2,
+    );
+    final secondBlocks = lastUserBlocks(workerId);
+    expect(secondBlocks.last['text'], '/goal clear (quick)');
+    await settle(worker);
+
+    // Non-/goal slash-prefixed text remains wrapped in <agent-message>.
+    final normalAnswer = await call('session_send', {
+      'session': SessionTools.idOf(worker),
+      'text': '/goals list (quick)',
+    }, from: boss.id);
+    expect(normalAnswer, isNot(contains('Forwarded /goal directly')));
+    await until(
+      () =>
+          written
+              .where((m) => m['type'] == 'user' && m['session_id'] == workerId)
+              .length >=
+          3,
+    );
+    final thirdBlocks = lastUserBlocks(workerId);
+    expect(
+      thirdBlocks.last['text'],
+      allOf(
+        startsWith('<agent-message'),
+        endsWith('/goals list (quick)</agent-message>'),
+      ),
+    );
+    await settle(worker);
+
+    // session_new with worktree + /goal keeps /goal as last block and moves worktree note to notes.
+    Future<void> git(List<String> arguments) async {
+      final result = await Process.run('git', arguments, workingDirectory: app);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+
+    await git(['init', '-q']);
+    await git([
+      '-c',
+      'user.name=t',
+      '-c',
+      'user.email=t@t',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'first',
+    ]);
+    final worktree = '$app-feat-goal';
+    addTearDown(() {
+      if (Directory(worktree).existsSync()) {
+        Directory(worktree).deleteSync(recursive: true);
+      }
+    });
+    final wtAnswer = await call('session_new', {
+      'text': '/goal ship feature (quick)',
+      'worktree': 'feat/goal',
+    }, from: boss.id);
+    expect(wtAnswer, contains('Forwarded /goal directly'));
+    final wtWorker = started(wtAnswer);
+    await until(() => wtWorker.session.sessionId != null);
+    final wtWorkerId = wtWorker.session.sessionId!;
+    await until(
+      () => written.any(
+        (m) => m['type'] == 'user' && m['session_id'] == wtWorkerId,
+      ),
+    );
+    final wtBlocks = lastUserBlocks(wtWorkerId);
+    expect(wtBlocks.last['text'], '/goal ship feature (quick)');
+    expect(
+      wtBlocks.any((b) => '${b['text']}'.contains('Work in $worktree')),
+      isTrue,
+    );
+  });
 }
 
 /// The mock's, each launch under a session id of its own. A message with
 /// "(quick)" in it is answered at once, [_quickReply]; one with "(ask)",
 /// with a question for the user at once: not the mock's long run.
 class _OwnSession implements ClaudeCodeTransport {
-  _OwnSession(this._inner, this._id) {
+  _OwnSession(this._inner, this._id, {this.written}) {
     _inner.messages.listen(_out.add, onDone: _out.close);
   }
 
   final ClaudeCodeTransport _inner;
   final String _id;
+  final List<Map<String, Object?>>? written;
   final _out = StreamController<Map<String, Object?>>.broadcast();
 
   /// A quick turn under way.
@@ -592,6 +792,7 @@ class _OwnSession implements ClaudeCodeTransport {
 
   @override
   void write(Map<String, Object?> message) {
+    written?.add({...message, 'session_id': _id});
     final text = switch (message) {
       {'type': 'user', 'message': {'content': final List<Object?> content}} =>
         content.whereType<Map<Object?, Object?>>().map((b) => b['text']).join(),

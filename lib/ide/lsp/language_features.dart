@@ -293,3 +293,24 @@ abstract interface class LanguageDocumentSync {
   /// documents are ignored.
   Future<void> shutdown();
 }
+
+/// Optional lifecycle controls implemented by [LspManager] so the workbench
+/// and workspace can hibernate background/hidden language servers, pause
+/// recursive file watchers while hidden, and prioritize the active document.
+abstract interface class LanguageLifecycle {
+  /// Whether this workspace's IDE view is currently visible.
+  void setVisible(bool visible);
+
+  /// Whether the desktop application is currently in the foreground.
+  void setAppForeground(bool foreground);
+
+  /// The currently active document path in the editor (null when none).
+  void setActiveDocument(String? path);
+
+  /// Updates the folders of a multi-root workspace so secondary folders are
+  /// treated as in-workspace roots.
+  void setWorkspaceRoots(Iterable<String> roots);
+
+  /// Gracefully stops running servers while preserving open document state.
+  Future<void> hibernate();
+}

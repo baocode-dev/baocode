@@ -123,11 +123,14 @@ enum TerminalBuiltinLinkType {
 /// 'userHome'>`. Remote terminals are not supported, so there is no
 /// `remoteAuthority`; the user's home is the resolver's.
 class TerminalLinkProcessInfo {
-  TerminalLinkProcessInfo({this.initialCwd = '', this.os});
+  TerminalLinkProcessInfo({this.initialCwd = '', this._os, this._osOf});
 
   /// The directory relative links resolve against; empty when unknown.
   String initialCwd;
 
+  final OperatingSystem? _os;
+  final OperatingSystem? Function()? _osOf;
+
   /// The process's operating system; the host's when null.
-  OperatingSystem? os;
+  OperatingSystem? get os => _osOf?.call() ?? _os;
 }

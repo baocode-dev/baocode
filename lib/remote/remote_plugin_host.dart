@@ -803,6 +803,13 @@ class RemotePluginHost implements RemotePluginBridge {
     await entry?.bridge.close();
   }
 
+  @override
+  Future<Map<String, String>> proxyEnvironment(String hostName) async {
+    final client = _hosts[hostName].client;
+    if (client == null || client.peer.isClosed) return const {};
+    return _proxyEnvironment(client);
+  }
+
   /// Creates the remote-workspace session bridge for a plugin running on
   /// [hostName]'s workspace described by [remoteLaunch].
   ///
@@ -1047,6 +1054,12 @@ class RemotePluginHost implements RemotePluginBridge {
                 }
               }
               final openVersion = switchesVersion;
+              final proxyEnv = await _proxyEnvironment(client);
+              if (transportClosed ||
+                  _disposalGeneration(hostName) != openGeneration ||
+                  client.peer.isClosed) {
+                return const <Map<String, Object?>>[];
+              }
               final opened = await client.pluginMcpOpen(
                 sessionId: mcpToken,
                 cwd: cwd,
@@ -1057,6 +1070,7 @@ class RemotePluginHost implements RemotePluginBridge {
                 disabledTools: disabledTools,
                 deniedRules: deniedRules,
                 excludeServers: excludeServers,
+                env: proxyEnv.isEmpty ? null : proxyEnv,
               );
               if (opened == null) {
                 mcpUnsupportedClient = client;

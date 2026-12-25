@@ -1714,27 +1714,31 @@ class _LineRow extends StatelessWidget {
             bottom: 0,
             child: AnimatedBuilder(
               animation: sideways,
-              builder: (context, child) => Transform.translate(
-                offset: Offset(sideways.hasClients ? sideways.offset : 0, 0),
-                child: child,
-              ),
+              builder: (context, child) {
+                final dx = sideways.hasClients ? sideways.offset : 0.0;
+                final surface = ThemeSurfaceStyle.current;
+                final gutterBg = surface != null && Islands.on(context)
+                    ? (dx > 0.5 ? surface.cardSurfaceMid : Colors.transparent)
+                    : AppColors.code;
+                return Transform.translate(
+                  offset: Offset(dx, 0),
+                  child: ColoredBox(color: gutterBg, child: child),
+                );
+              },
               // Keep the line numbers visible while the source scrolls
               // underneath them.
-              child: ColoredBox(
-                color: AppColors.code,
-                child: SelectionContainer.disabled(
-                  child: SizedBox(
-                    width: gutter + 20,
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 20),
-                      child: Text(
-                        '$number',
-                        textAlign: TextAlign.right,
-                        style: style.copyWith(
-                          color: marked
-                              ? themeColors['editorLineNumber.activeForeground']
-                              : themeColors['editorLineNumber.foreground'],
-                        ),
+              child: SelectionContainer.disabled(
+                child: SizedBox(
+                  width: gutter + 20,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 20),
+                    child: Text(
+                      '$number',
+                      textAlign: TextAlign.right,
+                      style: style.copyWith(
+                        color: marked
+                            ? themeColors['editorLineNumber.activeForeground']
+                            : themeColors['editorLineNumber.foreground'],
                       ),
                     ),
                   ),

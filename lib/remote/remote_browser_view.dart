@@ -24,6 +24,7 @@ import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
 import '../theme/finder_icons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 import '../workspace/window_controls.dart';
@@ -669,7 +670,8 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
           IdeActionButton(
             icon: Codicons.refresh,
             tooltip: l10n.remoteBrowserRefresh,
-            onPressed: () => unawaited(_model.refresh()),
+            spinning: _model.reading,
+            onPressed: _model.refresh,
           ),
           Builder(
             builder: (context) => IdeActionButton(
@@ -704,9 +706,9 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
                 _filterFocus.requestFocus();
               },
               shortcuts: _keys,
-                  ),
-                ),
-              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1398,9 +1400,14 @@ class _EntryRowState extends State<_EntryRow> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: _hover,
+            selected: selected,
+            showLeftSelectionArc: selected,
             padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(Islands.rowRadius),
+            fallbackDecoration: BoxDecoration(
               color: selected
                   ? colors.get('list.activeSelectionBackground')
                   : _hover

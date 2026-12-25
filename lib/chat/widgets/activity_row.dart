@@ -8,6 +8,7 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
+import 'fade_curve.dart';
 import 'markdown_view.dart';
 import 'step_header.dart';
 import 'thinking_spark.dart';
@@ -380,12 +381,9 @@ class _MusingState extends State<_Musing> {
       });
       return;
     }
-    final opticalShimmer = ThemeSurfaceStyle.current != null && !_still;
-    if (!opticalShimmer) {
-      final look = _lookAt(t);
-      if (listEquals(look, _look)) return;
-      _look = look;
-    }
+    final look = _lookAt(t);
+    if (listEquals(look, _look)) return;
+    _look = look;
     _drawnAt = t;
     _redraw.ping();
   }
@@ -519,7 +517,7 @@ class _MusingState extends State<_Musing> {
       builder: (context, constraints) {
         final text = '$_phrase$_dots';
         _layOut(text, style, scaler, constraints.maxWidth);
-        return AnimatedBuilder(
+        Widget textLayer = AnimatedBuilder(
           animation: _redraw,
           builder: (context, _) {
             final t = math.min(_drawnAt, _cycle.toDouble());
@@ -544,30 +542,40 @@ class _MusingState extends State<_Musing> {
                   ),
                 ),
             ];
-            Widget richText = Text.rich(
+            return Text.rich(
               TextSpan(children: spans),
               style: style,
               textScaler: scaler,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             );
-            if (surfaceStyle != null) {
-              // srcATop preserves per-glyph typing/dot alpha while sweeping
-              // the indigo-to-white optical shimmer across the live label.
-              richText = ShaderMask(
-                blendMode: BlendMode.srcATop,
-                shaderCallback: (bounds) => surfaceStyle
-                    .shimmerGradient(_clock.time, base: baseColor, still: false)
-                    .createShader(bounds),
-                child: richText,
-              );
-            }
+          },
+        );
+        if (surfaceStyle != null) {
+          // srcATop preserves per-glyph typing/dot alpha while sweeping the
+          // indigo-to-white optical shimmer across the live label without
+          // rebuilding TextSpans or re-laying out glyphs at 30Hz.
+          textLayer = OpticalShimmerMask(
+            repaint: _clock,
+            blendMode: BlendMode.srcATop,
+            shaderBuilder: (bounds) => surfaceStyle
+                .shimmerGradient(_clock.time, base: baseColor, still: false)
+                .createShader(bounds),
+            child: RepaintBoundary(child: textLayer),
+          );
+        }
+        final stack = AnimatedBuilder(
+          animation: _redraw,
+          child: textLayer,
+          builder: (context, child) {
+            final t = math.min(_drawnAt, _cycle.toDouble());
             return Stack(
               clipBehavior: Clip.none,
-              children: [richText, if (_caretShown(t)) _caret(t, surfaceStyle)],
+              children: [child!, if (_caretShown(t)) _caret(t, surfaceStyle)],
             );
           },
         );
+        return RepaintBoundary(child: stack);
       },
     );
   }
@@ -607,5 +615,8 @@ String localizedActivityLabel(String label, AppLocalizations l10n) =>
     switch (label) {
       'Compacting conversation' => l10n.activityCompacting,
       'Planning next move' => l10n.activityPlanning,
+      'Retrying request' => l10n.activityRetrying,
+      'Running tool' => l10n.activityRunningTool,
+      'Waiting for subagent' => l10n.activityWaitingSubagent,
       _ => label,
     };

@@ -52,13 +52,13 @@
       "actions",
       "statusPanel"
     ],
-    "version": "0.2.8",
+    "version": "0.2.9",
     "protocolMode": "events"
   },
   {
     "id": "antigravity",
     "name": "@baocode/kernel-antigravity",
-    "version": "0.1.4",
+    "version": "0.1.6",
     "label": "Antigravity",
     "description": {
       "en": "Google's official Antigravity CLI coding agent over ACP with managed updates, quota tracking, swarm, and remote support",

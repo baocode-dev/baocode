@@ -6,10 +6,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/data_dir.dart';
+import '../platform/shell_command_io.dart' show windowsPowerShell;
 
 /// What [error] was: Dart's own message says only that the handshake
 /// failed, its reason in the OS error it carries ("CERTIFICATE_VERIFY_FAILED:
@@ -85,12 +87,12 @@ Future<String> _macOsCertificates() async {
   for (final keychain in keychains) {
     if (!File(keychain).existsSync()) continue;
     try {
-      final result = await Process.run('/usr/bin/security', [
+      final result = await runCommandOnProcessIsolate('/usr/bin/security', [
         'find-certificate',
         '-a',
         '-p',
         keychain,
-      ]).timeout(const Duration(seconds: 5));
+      ], timeout: const Duration(seconds: 5));
       if (result.exitCode == 0) pem.write(result.stdout);
     } on Object catch (error) {
       // Locked, or slow: the others' still are.
@@ -112,12 +114,12 @@ Future<String> _windowsCertificates() async {
       r'ForEach-Object { "-----BEGIN CERTIFICATE-----"; '
       r'[Convert]::ToBase64String($_.RawData, "InsertLineBreaks"); '
       r'"-----END CERTIFICATE-----" }';
-  final result = await Process.run('powershell.exe', [
+  final result = await runCommandOnProcessIsolate(windowsPowerShell, [
     '-NoProfile',
     '-NonInteractive',
     '-Command',
     script,
-  ]).timeout(const Duration(seconds: 10));
+  ], timeout: const Duration(seconds: 10));
   return result.exitCode == 0 ? '${result.stdout}' : '';
 }
 

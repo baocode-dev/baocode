@@ -355,10 +355,7 @@ bool isStep(ChatItem item) => switch (item) {
   _ => false,
 };
 
-/// Whether a step is open unless opened or closed by hand: a thought while
-/// it streams. Tool calls stay closed (opening and closing as they start
-/// and end would flicker): a picture's shows small after its line.
-bool defaultExpanded(ChatItem item) => switch (item) {
-  ThinkingItem(:final streaming) => streaming,
-  _ => false,
-};
+/// Whether a step is open unless opened or closed by hand. Thoughts and tool
+/// calls alike stay closed by default so the stream stays steady as they run;
+/// the user can tap any step to inspect it.
+bool defaultExpanded(ChatItem item) => false;

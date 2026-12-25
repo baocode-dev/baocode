@@ -13,10 +13,14 @@ class ApiConfig {
     this.baseUrl = defaultBaseUrl,
     this.apiKey,
     this.authToken,
+    this.resolveApiKey,
     this.headers = const {},
     this.environment = const {},
     this.maxRetries = 10,
-    this.idleTimeout = const Duration(minutes: 5),
+    this.maxTimeoutRetries = 3,
+    this.connectTimeout = const Duration(seconds: 30),
+    this.headerTimeout,
+    this.idleTimeout = const Duration(seconds: 180),
     this.userAgent = 'baocode-agent',
     this.userId,
     this.deviceId,
@@ -32,6 +36,10 @@ class ApiConfig {
   /// Sent as `Authorization: Bearer`.
   final String? authToken;
 
+  /// Resolves `x-api-key` asynchronously (e.g. `apiKeyHelper`) so slow or
+  /// stuck helpers never block the isolate synchronously.
+  final Future<String?> Function()? resolveApiKey;
+
   /// More headers for every request (`ANTHROPIC_CUSTOM_HEADERS`).
   final Map<String, String> headers;
 
@@ -40,10 +48,22 @@ class ApiConfig {
   final Map<String, String> environment;
   final int maxRetries;
 
-  /// How long a streamed answer may go quiet before it is given up on and
-  /// asked for again.
+  /// Caps retries caused by network/stream timeouts so a stalled upstream
+  /// fails promptly instead of retrying for tens of minutes.
+  final int maxTimeoutRetries;
+
+  /// TCP connection timeout.
+  final Duration connectTimeout;
+
+  /// Max wait for HTTP response headers (TTFB); defaults to [idleTimeout].
+  final Duration? headerTimeout;
+
+  /// How long a streamed answer may go without a meaningful protocol event
+  /// (ignoring `ping` keep-alives) before it is given up on and retried.
   final Duration idleTimeout;
   final String userAgent;
+
+  Duration get effectiveHeaderTimeout => headerTimeout ?? idleTimeout;
 
   /// Sent as every request's `metadata.user_id`: the session, by which a
   /// proxy or gateway keeps a conversation on the upstream (and the
@@ -54,7 +74,9 @@ class ApiConfig {
   final String? deviceId;
 
   bool get hasCredentials =>
-      (apiKey?.isNotEmpty ?? false) || (authToken?.isNotEmpty ?? false);
+      (apiKey?.isNotEmpty ?? false) ||
+      (authToken?.isNotEmpty ?? false) ||
+      resolveApiKey != null;
 
   /// Whether this is Anthropic's own API (or, with
   /// `BAOCODE_FIRST_PARTY_API`, a server that speaks all of it).
@@ -119,9 +141,7 @@ class AnthropicClient implements ModelClient {
   bool get firstParty => config.firstParty;
 
   HttpClient _client() {
-    final client = _newClient()
-      ..connectionTimeout = const Duration(seconds: 30)
-      ..idleTimeout = const Duration(seconds: 15);
+    final client = _newClient()..connectionTimeout = config.connectTimeout;
     if (config.environment.isNotEmpty) {
       client.findProxy = (uri) => HttpClient.findProxyFromEnvironment(
         uri,
@@ -140,13 +160,15 @@ class AnthropicClient implements ModelClient {
   };
 
   Map<String, String> _headers({
+    String? apiKey,
     List<String> betas = const [],
     Map<String, String> extra = const {},
   }) => {
     'content-type': 'application/json',
     'anthropic-version': apiVersion,
     'user-agent': config.userAgent,
-    if (config.apiKey case final key? when key.isNotEmpty) 'x-api-key': key,
+    if (apiKey ?? config.apiKey case final key? when key.isNotEmpty)
+      'x-api-key': key,
     if (config.authToken case final token? when token.isNotEmpty)
       'authorization': 'Bearer $token',
     if (betas.isNotEmpty) 'anthropic-beta': betas.join(','),
@@ -162,6 +184,7 @@ class AnthropicClient implements ModelClient {
   }) async* {
     cancel ??= CancelToken();
     var attempt = 0;
+    var timeoutAttempts = 0;
     var started = false;
     while (true) {
       cancel.check();
@@ -174,13 +197,22 @@ class AnthropicClient implements ModelClient {
       } on Cancelled {
         rethrow;
       } on ApiError catch (error) {
-        if (!error.retryable || attempt >= config.maxRetries) rethrow;
+        final isTimeout = error.type == 'timeout_error';
+        if (!error.retryable ||
+            attempt >= config.maxRetries ||
+            (isTimeout && timeoutAttempts >= config.maxTimeoutRetries)) {
+          rethrow;
+        }
         attempt++;
+        if (isTimeout) timeoutAttempts++;
+        final maxRetries = isTimeout
+            ? math.min(config.maxRetries, config.maxTimeoutRetries)
+            : config.maxRetries;
         final delay = _delay(attempt, error.retryAfter);
         onRetry?.call(
           RetryInfo(
             attempt: attempt,
-            maxRetries: config.maxRetries,
+            maxRetries: maxRetries,
             delay: delay,
             status: error.status,
             message: error.message,
@@ -207,10 +239,28 @@ class AnthropicClient implements ModelClient {
     return Duration(milliseconds: capped + jitter);
   }
 
+  Future<String?> _resolveApiKey(CancelToken? cancel) async {
+    if (config.apiKey case final key? when key.isNotEmpty) return key;
+    if (config.authToken case final token? when token.isNotEmpty) return null;
+    final resolver = config.resolveApiKey;
+    if (resolver == null) return null;
+    final future = resolver();
+    final key = cancel == null ? await future : await cancel.guard(future);
+    if (key == null || key.isEmpty) {
+      throw const ApiError(
+        'API key helper returned no key',
+        status: 401,
+        type: 'authentication_error',
+      );
+    }
+    return key;
+  }
+
   Stream<Map<String, Object?>> _once(
     ModelRequest request,
     CancelToken cancel,
   ) async* {
+    final resolvedKey = await _resolveApiKey(cancel);
     final client = _client();
     HttpClientRequest? http;
     final aborted = cancel.whenCancelled.then((_) {
@@ -218,26 +268,65 @@ class AnthropicClient implements ModelClient {
       client.close(force: true);
     });
     try {
+      final endpoint = config.endpoint('/v1/messages');
+      final uri = config.firstParty
+          ? endpoint.replace(queryParameters: {'beta': 'true'})
+          : endpoint;
+      final headerTimeout = config.effectiveHeaderTimeout;
       final HttpClientResponse response;
       try {
-        final endpoint = config.endpoint('/v1/messages');
-        http = await client.postUrl(
-          config.firstParty
-              ? endpoint.replace(queryParameters: {'beta': 'true'})
-              : endpoint,
+        final watch = Stopwatch()..start();
+        final req = await cancel.guard(
+          client
+              .postUrl(uri)
+              .timeout(
+                headerTimeout,
+                onTimeout: () {
+                  client.close(force: true);
+                  throw TimeoutException(
+                    'Timed out connecting to ${uri.host}',
+                    headerTimeout,
+                  );
+                },
+              ),
         );
+        http = req;
+        cancel.check();
         _headers(
+          apiKey: resolvedKey,
           betas: request.betas,
           extra: request.headers,
-        ).forEach(http.headers.set);
-        http.add(utf8.encode(jsonEncode(_body(request.body))));
-        response = await http.close();
+        ).forEach(req.headers.set);
+        req.add(utf8.encode(jsonEncode(_body(request.body))));
+        final remaining = headerTimeout - watch.elapsed;
+        response = await cancel.guard(
+          req.close().timeout(
+            remaining > Duration.zero
+                ? remaining
+                : const Duration(milliseconds: 1),
+            onTimeout: () {
+              req.abort(TimeoutException('Response header timed out'));
+              client.close(force: true);
+              throw TimeoutException(
+                'Timed out waiting for response headers from ${uri.host}',
+                headerTimeout,
+              );
+            },
+          ),
+        );
       } on Cancelled {
         rethrow;
+      } on TimeoutException {
+        if (cancel.isCancelled) throw Cancelled(cancel.reason);
+        throw ApiError(
+          'Timed out waiting for response from ${uri.host}',
+          type: 'timeout_error',
+          retryable: true,
+        );
       } on Object catch (error) {
         if (cancel.isCancelled) throw Cancelled(cancel.reason);
         throw ApiError(
-          'Could not reach ${config.endpoint('/v1/messages').host}: $error',
+          'Could not reach ${uri.host}: $error',
           retryable: true,
         );
       }
@@ -246,24 +335,17 @@ class AnthropicClient implements ModelClient {
         final body = await _readBody(response);
         throw _error(response.statusCode, body, response.headers, requestId);
       }
-      final events = response
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .transform(const SseDecoder())
-          .timeout(
-            config.idleTimeout,
-            onTimeout: (sink) => sink.addError(
-              const ApiError(
-                'The answer stopped coming: no data for too long',
-                retryable: true,
-              ),
-            ),
-          );
+      final events = _watchProgressEvents(
+        response
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .transform(const SseDecoder()),
+        idleTimeout: config.idleTimeout,
+        initialTimeout: config.effectiveHeaderTimeout,
+        onTimeout: () => client.close(force: true),
+      );
       try {
-        await for (final event in events) {
-          final json = event.json;
-          if (json == null) continue;
-          final type = json['type'] ?? event.event;
-          if (type == 'ping') continue;
+        await for (final json in events) {
+          final type = json['type'];
           if (type == 'error') {
             final error = json['error'];
             final kind = error is Map ? '${error['type']}' : 'error';
@@ -303,6 +385,123 @@ class AnthropicClient implements ModelClient {
       unawaited(aborted);
       client.close(force: true);
     }
+  }
+
+  /// Filters out non-JSON and `ping` keep-alive events BEFORE applying
+  /// [idleTimeout] so an upstream/proxy sending only `ping` or empty delta
+  /// frames cannot keep a stalled response alive forever.
+  ///
+  /// Uses [initialTimeout] (when provided) before the first meaningful content
+  /// or terminal event arrives, then switches to [idleTimeout].
+  static Stream<Map<String, Object?>> _watchProgressEvents(
+    Stream<SseEvent> source, {
+    required Duration idleTimeout,
+    Duration? initialTimeout,
+    required void Function() onTimeout,
+  }) {
+    StreamSubscription<SseEvent>? subscription;
+    Timer? timer;
+    var sawProgress = false;
+    final progressWatch = Stopwatch()..start();
+    late final StreamController<Map<String, Object?>> controller;
+
+    Duration currentLimit() =>
+        sawProgress ? idleTimeout : (initialTimeout ?? idleTimeout);
+
+    void stopTimer() {
+      timer?.cancel();
+      timer = null;
+    }
+
+    void arm() {
+      timer?.cancel();
+      final remaining = currentLimit() - progressWatch.elapsed;
+      final delay = remaining > Duration.zero
+          ? remaining
+          : const Duration(milliseconds: 1);
+      timer = Timer(delay, () {
+        final sub = subscription;
+        subscription = null;
+        if (sub != null) unawaited(sub.cancel().catchError((_) {}));
+        onTimeout();
+        if (!controller.isClosed) {
+          controller
+            ..addError(
+              const ApiError(
+                'The answer stopped coming: no data for too long',
+                type: 'timeout_error',
+                retryable: true,
+              ),
+            )
+            ..close();
+        }
+      });
+    }
+
+    bool isMeaningfulProgress(Object? type, Map<String, Object?> json) {
+      if (type == 'message_start') return false;
+      if (type == 'content_block_delta') {
+        final delta = json['delta'];
+        if (delta is Map) {
+          final text =
+              delta['text'] ??
+              delta['thinking'] ??
+              delta['partial_json'] ??
+              delta['signature'];
+          return text is String && text.isNotEmpty;
+        }
+        return false;
+      }
+      return true;
+    }
+
+    controller = StreamController<Map<String, Object?>>(
+      onListen: () {
+        progressWatch.reset();
+        arm();
+        subscription = source.listen(
+          (event) {
+            final json = event.json;
+            if (json == null) return;
+            final type = json['type'] ?? event.event;
+            if (type == 'ping') return;
+            if (isMeaningfulProgress(type, json)) {
+              sawProgress = true;
+              progressWatch.reset();
+              arm();
+            }
+            final normalized = json.containsKey('type') || type == null
+                ? json
+                : {...json, 'type': type};
+            if (!controller.isClosed) controller.add(normalized);
+          },
+          onError: (Object error, StackTrace stack) {
+            stopTimer();
+            if (!controller.isClosed) controller.addError(error, stack);
+          },
+          onDone: () {
+            stopTimer();
+            if (!controller.isClosed) controller.close();
+          },
+          cancelOnError: true,
+        );
+      },
+      onPause: () {
+        stopTimer();
+        subscription?.pause();
+      },
+      onResume: () {
+        if (subscription != null && !controller.isClosed) arm();
+        subscription?.resume();
+      },
+      onCancel: () {
+        stopTimer();
+        final sub = subscription;
+        subscription = null;
+        return sub?.cancel();
+      },
+    );
+    return controller.stream;
   }
 
   /// [body] as sent: the conversation, the system prompt and the tools
@@ -391,19 +590,28 @@ class AnthropicClient implements ModelClient {
   Future<List<Map<String, Object?>>?> models() async {
     final client = _client();
     try {
+      final resolvedKey = await _resolveApiKey(null);
       final models = <Map<String, Object?>>[];
       String? after;
       for (var page = 0; page < 5; page++) {
         final uri = config
             .endpoint('/v1/models')
             .replace(queryParameters: {'limit': '100', 'after_id': ?after});
-        final request = await client.getUrl(uri);
-        _headers().forEach(request.headers.set);
+        final request = await client
+            .getUrl(uri)
+            .timeout(const Duration(seconds: 15));
+        _headers(apiKey: resolvedKey).forEach(request.headers.set);
         final response = await request.close().timeout(
           const Duration(seconds: 15),
+          onTimeout: () {
+            request.abort(TimeoutException('models request timed out'));
+            throw TimeoutException('models request timed out');
+          },
         );
         if (response.statusCode != 200) {
-          await response.drain<void>();
+          await response
+              .drain<void>()
+              .timeout(const Duration(seconds: 5), onTimeout: () {});
           return models.isEmpty ? null : models;
         }
         final json = jsonDecode(await _readBody(response));

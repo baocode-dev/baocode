@@ -10,6 +10,7 @@ import '../../l10n/l10n.dart';
 import '../../models/model_icons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../usage_ledger.dart';
 import '../usage_prices.dart';
 import '../usage_record.dart';
@@ -137,7 +138,7 @@ class _UsageCallsListState extends State<UsageCallsList> {
   static const _wideWidth = 680.0;
 
   /// Wide enough for its bar a column of its own (else under the model).
-  static const _barColumnWidth = 900.0;
+  static const _barColumnWidth = 960.0;
 
   Widget _list(
     BuildContext context,
@@ -267,10 +268,14 @@ abstract final class _Columns {
   static const number = 50.0;
 
   /// A time's, a speed's: shorter numbers.
-  static const time2 = 44.0;
+  static const time2 = 50.0;
   static const speed = 40.0;
   static const total = 52.0;
   static const cost = 56.0;
+
+  /// Horizontal gap before each right-aligned numeric column so adjacent
+  /// values (e.g. `4,733` and `2m 17s`) never run together.
+  static const gap = 8.0;
 }
 
 class _CallHeader extends StatelessWidget {
@@ -281,9 +286,12 @@ class _CallHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    Widget number(String label, [double width = _Columns.number]) => SizedBox(
-      width: width,
-      child: Text(label, textAlign: TextAlign.right, style: UsageText.faint),
+    Widget number(String label, [double width = _Columns.number]) => Padding(
+      padding: const EdgeInsets.only(left: _Columns.gap),
+      child: SizedBox(
+        width: width,
+        child: Text(label, textAlign: TextAlign.right, style: UsageText.faint),
+      ),
     );
     return Container(
       padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
@@ -425,14 +433,17 @@ class _CallRow extends StatelessWidget {
   /// A call a row: its numbers in the header's columns.
   Widget _wide(BuildContext context, bool hovered) {
     final number = UsageText.tabular.copyWith(color: AppColors.textMuted);
-    Widget cell(String text, [double width = _Columns.number]) => SizedBox(
-      width: width,
-      child: Text(
-        text,
-        textAlign: TextAlign.right,
-        maxLines: 1,
-        overflow: TextOverflow.clip,
-        style: number,
+    Widget cell(String text, [double width = _Columns.number]) => Padding(
+      padding: const EdgeInsets.only(left: _Columns.gap),
+      child: SizedBox(
+        width: width,
+        child: Text(
+          text,
+          textAlign: TextAlign.right,
+          maxLines: 1,
+          overflow: TextOverflow.clip,
+          style: number,
+        ),
       ),
     );
     String count(int n) => n == 0 ? '—' : UsageFormat.tokens(n);
@@ -472,10 +483,14 @@ class _CallRow extends StatelessWidget {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
     );
-    return Container(
+    return OpticalControlSurface(
+      tier: OpticalControlTier.row,
+      hovered: hovered,
+      selected: open,
+      enabled: !underway,
       height: 28,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
+      fallbackDecoration: BoxDecoration(
         color: open || hovered ? AppColors.hover : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
       ),
@@ -543,22 +558,28 @@ class _CallRow extends StatelessWidget {
               child: _marks(context),
             ),
           ),
-          SizedBox(
-            width: _Columns.total,
-            child: Text(
-              UsageFormat.tokens(call.total),
-              textAlign: TextAlign.right,
-              style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
+          Padding(
+            padding: const EdgeInsets.only(left: _Columns.gap),
+            child: SizedBox(
+              width: _Columns.total,
+              child: Text(
+                UsageFormat.tokens(call.total),
+                textAlign: TextAlign.right,
+                style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
+              ),
             ),
           ),
-          SizedBox(
-            width: _Columns.cost,
-            child: Text(
-              (underway ? null : _cost) ?? '—',
-              textAlign: TextAlign.right,
-              maxLines: 1,
-              overflow: TextOverflow.clip,
-              style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
+          Padding(
+            padding: const EdgeInsets.only(left: _Columns.gap),
+            child: SizedBox(
+              width: _Columns.cost,
+              child: Text(
+                (underway ? null : _cost) ?? '—',
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.clip,
+                style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
+              ),
             ),
           ),
         ],
@@ -618,9 +639,13 @@ class _CallRow extends StatelessWidget {
           builder: (context, hovered) => GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.row,
+              hovered: hovered,
+              selected: open,
+              enabled: !underway,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
+              fallbackDecoration: BoxDecoration(
                 color: open || hovered ? AppColors.hover : Colors.transparent,
                 borderRadius: BorderRadius.circular(6),
               ),

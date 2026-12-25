@@ -595,6 +595,10 @@ class MasonServerProvider implements LspServerProvider {
   /// On Windows a bare name only matches with a `PATHEXT` extension, as in
   /// `cmd.exe`: Node installs (nvm-windows among them) put a Bash script
   /// `npm` beside `npm.cmd`, and Windows cannot start that script.
+  ///
+  /// Rustup proxies (such as `~/.cargo/bin/rust-analyzer`) exist on PATH even
+  /// when the component is missing from the active toolchain; those are
+  /// skipped when `rustup which` reports them unavailable.
   Future<String?> which(String command, Map<String, String> environment) async {
     final path = environment['PATH'] ?? environment['Path'] ?? '';
     final extensions = platform.isWindows && p.extension(command).isEmpty
@@ -603,14 +607,132 @@ class MasonServerProvider implements LspServerProvider {
               .where((extension) => extension.isNotEmpty)
               .toList()
         : const [''];
+    final seen = <String>{};
     for (final directory in path.split(platform.isWindows ? ';' : ':')) {
-      if (directory.isEmpty) continue;
+      if (directory.isEmpty || !seen.add(directory)) continue;
       for (final extension in extensions) {
         final candidate = p.join(directory, '$command$extension');
-        if (await _isExecutable(candidate)) return candidate;
+        if (!await _isExecutable(candidate)) continue;
+        if (await _isUninstalledRustupProxy(candidate, command, environment)) {
+          continue;
+        }
+        return candidate;
       }
     }
     return null;
+  }
+
+  /// Whether [candidate] is a rustup proxy whose target binary is not
+  /// installed in the active toolchain.
+  Future<bool> _isUninstalledRustupProxy(
+    String candidate,
+    String command,
+    Map<String, String> environment,
+  ) async {
+    final rustup = await _rustupForProxy(candidate);
+    if (rustup == null) return false;
+    final tool = platform.isWindows && command.toLowerCase().endsWith('.exe')
+        ? command.substring(0, command.length - 4)
+        : command;
+    try {
+      final result = await _runner.run(
+        rustup,
+        ['which', tool],
+        environment: {...environment, 'RUSTUP_AUTO_INSTALL': '0'},
+      );
+      return result.exitCode != 0 || result.stdout.trim().isEmpty;
+    } on Object {
+      return true;
+    }
+  }
+
+  /// Returns the `rustup` binary if [candidate] is a rustup proxy (a symlink
+  /// to `rustup`, or a hard link / copy of the sibling `rustup` binary).
+  Future<String?> _rustupForProxy(String candidate) async {
+    final rustupName = platform.isWindows ? 'rustup.exe' : 'rustup';
+    bool isRustupName(String name) => platform.isWindows
+        ? name.toLowerCase() == rustupName
+        : name == rustupName;
+    if (isRustupName(p.basename(candidate))) return null;
+
+    // Modern Unix rustup creates proxies as symlinks to `rustup`.
+    try {
+      final resolved = await File(candidate).resolveSymbolicLinks();
+      if (isRustupName(p.basename(resolved))) return resolved;
+    } on FileSystemException {
+      // Fall through to sibling check.
+    }
+
+    // Older Unix rustup and Windows rustup hard-link or copy the sibling
+    // `rustup` binary.
+    final sibling = p.join(p.dirname(candidate), rustupName);
+    final siblingStat = await FileStat.stat(sibling);
+    if (siblingStat.type != FileSystemEntityType.file ||
+        (!platform.isWindows && siblingStat.mode & 0x49 == 0)) {
+      return null;
+    }
+    try {
+      final resolvedCandidate = await File(candidate).resolveSymbolicLinks();
+      final resolvedSibling = await File(sibling).resolveSymbolicLinks();
+      final sameTarget = platform.isWindows
+          ? resolvedCandidate.toLowerCase() == resolvedSibling.toLowerCase()
+          : resolvedCandidate == resolvedSibling;
+      if (sameTarget) return sibling;
+    } on FileSystemException {
+      // Fall through to content comparison.
+    }
+
+    final candidateStat = await FileStat.stat(candidate);
+    if (candidateStat.size > 0 &&
+        candidateStat.size == siblingStat.size &&
+        await _sameFileContents(candidate, sibling, candidateStat.size)) {
+      return sibling;
+    }
+    return null;
+  }
+
+  /// Compares head and tail samples of two same-sized files to tell a hard
+  /// link or copy of `rustup` apart from an independent binary in the same
+  /// directory.
+  static Future<bool> _sameFileContents(String a, String b, int size) async {
+    const sampleSize = 8192;
+    RandomAccessFile? fileA;
+    RandomAccessFile? fileB;
+    try {
+      fileA = await File(a).open();
+      fileB = await File(b).open();
+      final headA = await fileA.read(sampleSize);
+      final headB = await fileB.read(sampleSize);
+      if (!_bytesEqual(headA, headB)) return false;
+      if (size <= sampleSize) return true;
+      final tailOffset = size - sampleSize;
+      await fileA.setPosition(tailOffset);
+      await fileB.setPosition(tailOffset);
+      final tailA = await fileA.read(sampleSize);
+      final tailB = await fileB.read(sampleSize);
+      return _bytesEqual(tailA, tailB);
+    } on FileSystemException {
+      return false;
+    } finally {
+      try {
+        await fileA?.close();
+      } on FileSystemException {
+        // Ignore close errors.
+      }
+      try {
+        await fileB?.close();
+      } on FileSystemException {
+        // Ignore close errors.
+      }
+    }
+  }
+
+  static bool _bytesEqual(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   Future<bool> _isExecutable(String path) async {

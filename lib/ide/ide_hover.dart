@@ -22,6 +22,7 @@
 // with a pointer does not flip to the other side (they sit at the window's
 // edges: the activity bar, the status bar). No actions or status bar row.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -31,6 +32,7 @@ import '../theme/app_theme.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
+import 'ide_spinning.dart';
 
 /// The workbench hover's colors, in the color theme.
 abstract final class IdeHoverColors {
@@ -112,7 +114,6 @@ class IdeHoverBox extends StatelessWidget {
     ),
     child: OpticalDialogSurface.wrap(
       borderRadius: BorderRadius.circular(radius),
-      blurSigma: 14,
       showTopHighlight: false,
       showTopAura: false,
       enableHoverRim: false,
@@ -380,6 +381,8 @@ class IdeActionButton extends StatefulWidget {
     this.iconSize = 16,
     this.color,
     this.checked = false,
+    this.spinning = false,
+    this.spinOnTap,
     this.hoverPosition = IdeHoverPosition.below,
     this.iconWidget,
   });
@@ -389,7 +392,7 @@ class IdeActionButton extends StatefulWidget {
   /// Drawn instead of [icon] (an extension's image).
   final Widget? iconWidget;
   final String tooltip;
-  final VoidCallback? onPressed;
+  final FutureOr<void> Function()? onPressed;
   final double size;
 
   /// [size] when null; narrower for a dropdown's chevron beside its
@@ -402,6 +405,14 @@ class IdeActionButton extends StatefulWidget {
 
   /// Shown pressed (`.action-item.active`), as while its menu is open.
   final bool checked;
+
+  /// Whether the icon rotates to show work in progress.
+  final bool spinning;
+
+  /// Whether tapping spins the icon while an async [onPressed] runs (and for
+  /// at least one smooth turn on fast or synchronous refreshes). Defaults to
+  /// true for refresh glyphs.
+  final bool? spinOnTap;
   final IdeHoverPosition hoverPosition;
 
   static Color get hoverBackground => themeColors['toolbar.hoverBackground'];
@@ -414,14 +425,77 @@ class IdeActionButton extends StatefulWidget {
 
 class _IdeActionButtonState extends State<IdeActionButton> {
   bool _hover = false;
+  bool _running = false;
+  int _spinTrigger = 0;
+  bool _hasSpun = false;
+
+  bool get _spinOnTap =>
+      widget.spinOnTap ?? IdeRefreshSpin.isRefreshIcon(widget.icon);
+
+  void _handleTap() {
+    final handler = widget.onPressed;
+    if (handler == null || _running) return;
+    if (!_spinOnTap) {
+      final result = handler();
+      if (result is Future<void>) unawaited(result);
+      return;
+    }
+    final result = handler();
+    if (!mounted) return;
+    if (result is Future<void>) {
+      setState(() {
+        _running = true;
+        _hasSpun = true;
+        _spinTrigger++;
+      });
+      unawaited(_track(result));
+    } else {
+      setState(() {
+        _hasSpun = true;
+        _spinTrigger++;
+      });
+    }
+  }
+
+  Future<void> _track(Future<void> future) async {
+    try {
+      await future;
+    } finally {
+      if (mounted) {
+        setState(() => _running = false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final enabled = widget.onPressed != null;
+    final spinning = widget.spinning || _running;
+    if (spinning) _hasSpun = true;
+    final enabled = widget.onPressed != null && !_running;
     // High contrast themes outline it on hover (dashed upstream).
     final outline = enabled && _hover
         ? themeColors.get('toolbar.hoverOutline')
         : null;
+    final rawIcon =
+        widget.iconWidget ??
+        Icon(
+          widget.icon,
+          size: widget.iconSize,
+          color:
+              widget.color ??
+              (ThemeSurfaceStyle.current != null &&
+                      enabled &&
+                      (widget.checked || _hover)
+                  ? AppColors.textPrimary
+                  : IdeActionButton.foreground),
+        );
+    final childIcon = (_spinOnTap || _hasSpun) && widget.iconWidget == null
+        ? IdeRefreshSpin(
+            spinning: spinning,
+            trigger: _spinTrigger,
+            child: rawIcon,
+          )
+        : rawIcon;
     return IdeHover(
       message: widget.tooltip,
       position: widget.hoverPosition,
@@ -435,7 +509,7 @@ class _IdeActionButtonState extends State<IdeActionButton> {
           onExit: (_) => setState(() => _hover = false),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: widget.onPressed,
+            onTap: enabled ? _handleTap : null,
             child: OpticalControlSurface(
               tier: OpticalControlTier.ghost,
               hovered: _hover,
@@ -457,20 +531,8 @@ class _IdeActionButtonState extends State<IdeActionButton> {
                 borderRadius: BorderRadius.circular(5),
               ),
               child: Opacity(
-                opacity: enabled ? 1 : 0.4,
-                child:
-                    widget.iconWidget ??
-                    Icon(
-                      widget.icon,
-                      size: widget.iconSize,
-                      color:
-                          widget.color ??
-                          (ThemeSurfaceStyle.current != null &&
-                                  enabled &&
-                                  (widget.checked || _hover)
-                              ? AppColors.textPrimary
-                              : IdeActionButton.foreground),
-                    ),
+                opacity: enabled || spinning ? 1 : 0.4,
+                child: childIcon,
               ),
             ),
           ),

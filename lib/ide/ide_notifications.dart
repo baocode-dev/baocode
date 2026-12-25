@@ -465,9 +465,10 @@ class _Toast extends StatelessWidget {
       child: OpticalDialogSurface.wrap(
         width: width,
         borderRadius: BorderRadius.circular(10),
-        blurSigma: 18,
         showTopHighlight: false,
         showTopAura: false,
+        enableHoverRim: true,
+        shadows: ThemeSurfaceStyle.current?.elev2Shadows,
         fallbackDecoration: BoxDecoration(
           color: IdeNotificationColors.background,
           border: border == null ? null : Border.all(color: border),
@@ -563,8 +564,9 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
                 maxHeight: math.max(120, constraints.maxHeight),
               ),
               borderRadius: BorderRadius.circular(10),
-              blurSigma: 18,
               showTopAura: false,
+              enableHoverRim: true,
+              shadows: ThemeSurfaceStyle.current?.menuShadows,
               fallbackDecoration: BoxDecoration(
                 color: IdeNotificationColors.background,
                 border: Border.all(color: IdeNotificationColors.centerBorder),

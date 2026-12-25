@@ -5,6 +5,7 @@
 // registry's package the app sends.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:bao_remote/client.dart';
 
@@ -13,6 +14,7 @@ import '../ide/lsp/install/mason_registry.dart';
 import '../ide/lsp/install/mason_server_provider.dart';
 import '../ide/lsp/lsp_manager.dart';
 import '../ide/lsp/lsp_server_definition.dart';
+import '../ide/lsp/lsp_workspace_resolver.dart' show lspMaxManifestBytes;
 import 'remote_location.dart';
 import 'remote_services.dart';
 import 'ssh_host.dart';
@@ -99,11 +101,25 @@ class RemoteLspManager extends LspManager {
             return const [];
           }
         },
+        readFile: (path) async {
+          try {
+            final range = await (await host.ready).readRange(
+              path,
+              0,
+              lspMaxManifestBytes,
+            );
+            return utf8.decode(range.bytes, allowMalformed: true);
+          } on Object {
+            return null;
+          }
+        },
         paths: RemoteLocation.pathsFor(root),
         processId: () => host.hello?.pid,
       ) {
     // What ran over a lost connection is gone with it: started again.
     _reconnected = host.reconnected.listen((_) => restartServers());
+    host.addListener(_hostStateChanged);
+    _hostStateChanged();
   }
 
   factory RemoteLspManager(SshHost host, String root) {
@@ -128,6 +144,13 @@ class RemoteLspManager extends LspManager {
   final SshHost host;
   late final StreamSubscription<RemoteClient> _reconnected;
 
+  void _hostStateChanged() {
+    setTransportSuspended(
+      host.state == SshHostState.reconnecting ||
+          host.state == SshHostState.failed,
+    );
+  }
+
   static MasonRegistry _registryOf(StandardLsp lsp) => switch (lsp.provider) {
     final MasonServerProvider provider => provider.registry,
     _ => MasonRegistry(const []),
@@ -135,6 +158,7 @@ class RemoteLspManager extends LspManager {
 
   @override
   Future<void> shutdown() {
+    host.removeListener(_hostStateChanged);
     unawaited(_reconnected.cancel());
     return super.shutdown();
   }

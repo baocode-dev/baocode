@@ -478,4 +478,261 @@ void main() {
     },
     skip: Platform.isWindows ? 'POSIX directory permissions only' : false,
   );
+
+  test('projects excludes internal orchestrator worker, handover, and design studio sessions while findFile locates them for resume', () async {
+    final temp = await Directory.systemTemp.createTemp('baocode-orch-filter-');
+    addTearDown(() async {
+      if (temp.existsSync()) await temp.delete(recursive: true);
+    });
+    final projectDir = Directory(p.join(temp.path, 'workspace'))
+      ..createSync(recursive: true);
+    final sessionsDir = Directory(p.join(temp.path, 'projects', '-workspace'))
+      ..createSync(recursive: true);
+
+    void writeLines(String id, List<Map<String, Object?>> lines) {
+      File(p.join(sessionsDir.path, '$id.jsonl'))
+          .writeAsStringSync('${lines.map(jsonEncode).join('\n')}\n');
+    }
+
+    // 1. Formal coordinator conversation -> MUST be listed.
+    writeLines('coord-session', [
+      {
+        'type': 'user',
+        'uuid': 'u1',
+        'sessionId': 'coord-session',
+        'cwd': projectDir.path,
+        'timestamp': '2026-12-24T13:30:00.000Z',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'text',
+              'text': '<system-reminder>Active BaoCode Orchestrator Mode: "左右脑互博" (mode-1).</system-reminder>',
+            },
+            {'type': 'text', 'text': '先有鸡还是先有蛋'},
+          ],
+        },
+      },
+    ]);
+
+    // 2. Normal user conversation -> MUST be listed.
+    writeLines('normal-session', [
+      {
+        'type': 'user',
+        'uuid': 'u2',
+        'sessionId': 'normal-session',
+        'cwd': projectDir.path,
+        'timestamp': '2026-12-24T13:29:00.000Z',
+        'message': {'role': 'user', 'content': '修一下登录页'},
+      },
+    ]);
+
+    // 3. Legacy leaked worker session WITH ai-title -> MUST be excluded.
+    writeLines('worker-legacy', [
+      {
+        'type': 'user',
+        'uuid': 'u3',
+        'sessionId': 'worker-legacy',
+        'cwd': projectDir.path,
+        'timestamp': '2026-12-24T13:31:00.000Z',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'text',
+              'text': '<system-reminder>You are "右搏·拆招" (右搏·拆招) in a BaoCode cross-agent orchestration team. Permission: write.</system-reminder>',
+            },
+            {'type': 'text', 'text': '任务：攻击先有蛋结论'},
+          ],
+        },
+      },
+      {'type': 'ai-title', 'aiTitle': '攻击先有蛋结论'},
+    ]);
+
+    // 4. Legacy handover worker -> MUST be excluded.
+    writeLines('worker-handover', [
+      {
+        'type': 'user',
+        'uuid': 'u4',
+        'sessionId': 'worker-handover',
+        'cwd': projectDir.path,
+        'timestamp': '2026-12-24T13:31:30.000Z',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'text',
+              'text': '<system-reminder>Seamless auto-heal handover for role "左搏·出招". Continue directly.</system-reminder>',
+            },
+            {'type': 'text', 'text': 'Continue task'},
+          ],
+        },
+      },
+    ]);
+
+    // 5. Design Studio session -> MUST be excluded.
+    writeLines('design-studio', [
+      {
+        'type': 'user',
+        'uuid': 'u5',
+        'sessionId': 'design-studio',
+        'cwd': projectDir.path,
+        'timestamp': '2026-12-24T13:32:00.000Z',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'text',
+              'text': '<system-reminder>BaoCode Orchestrator Mode Designer is active.</system-reminder>',
+            },
+            {'type': 'text', 'text': '创建一个公司 ds 模型无限互博模式'},
+          ],
+        },
+      },
+    ]);
+
+    // 6. Explicit internal marker session -> MUST be excluded.
+    writeLines('worker-tagged', [
+      {
+        'type': 'user',
+        'uuid': 'u6',
+        'sessionId': 'worker-tagged',
+        'cwd': projectDir.path,
+        'timestamp': '2026-12-24T13:33:00.000Z',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'text',
+              'text': '<system-reminder><baocode-orchestrator-internal/>Internal task</system-reminder>',
+            },
+            {'type': 'text', 'text': 'Run checks'},
+          ],
+        },
+      },
+    ]);
+
+    final sessions = ClaudeSessions(
+      cacheFile: p.join(temp.path, 'cache.json'),
+      configDir: temp.path,
+    );
+    final listed = await sessions.projects();
+    expect(listed, hasLength(1));
+    expect(
+      [for (final s in listed.single.sessions) s.id],
+      ['coord-session', 'normal-session'],
+    );
+
+    // Re-reading from cache preserves the hidden exclusion.
+    final listedAgain = await sessions.projects();
+    expect(
+      [for (final s in listedAgain.single.sessions) s.id],
+      ['coord-session', 'normal-session'],
+    );
+
+    // Hidden worker file can still be located directly for post-restart resume.
+    final found = await ClaudeSessions.findFile(
+      'worker-legacy',
+      cwd: projectDir.path,
+      configDir: temp.path,
+    );
+    expect(found, p.join(sessionsDir.path, 'worker-legacy.jsonl'));
+  });
+
+  test('extracts lastPrompt skipping tool results, compaction summaries, meta, and agent handoffs', () async {
+    final cwd = temp.path;
+    final file = writeSession('last-prompt', [
+      {...user('u1', null, 'Initial prompt'), 'cwd': cwd},
+      assistant('a1', 'u1', 'Answer 1'),
+      {
+        'type': 'user',
+        'uuid': 'u2',
+        'parentUuid': 'a1',
+        'cwd': cwd,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': '[Image #1]'},
+            {'type': 'text', 'text': '[Image #1] First line\nSecond line'},
+          ],
+        },
+      },
+      // Non-user-typed lines after u2 must be ignored.
+      {
+        'type': 'user',
+        'uuid': 'tr1',
+        'parentUuid': 'u2',
+        'cwd': cwd,
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'tool_result',
+              'tool_use_id': 't1',
+              'content': 'Tool output',
+            },
+          ],
+        },
+      },
+      {
+        'type': 'user',
+        'uuid': 'cmp1',
+        'parentUuid': 'tr1',
+        'cwd': cwd,
+        'isCompactSummary': true,
+        'message': {
+          'role': 'user',
+          'content':
+              'This session is being continued from a previous conversation',
+        },
+      },
+      {
+        'type': 'user',
+        'uuid': 'meta1',
+        'parentUuid': 'cmp1',
+        'cwd': cwd,
+        'isMeta': true,
+        'message': {'role': 'user', 'content': 'Meta injection'},
+      },
+      {
+        'type': 'user',
+        'uuid': 'agent1',
+        'parentUuid': 'meta1',
+        'cwd': cwd,
+        'message': {
+          'role': 'user',
+          'content': '<agent-message from="worker">Done</agent-message>',
+        },
+      },
+      {
+        'type': 'user',
+        'uuid': 'cmd1',
+        'parentUuid': 'agent1',
+        'cwd': cwd,
+        'message': {
+          'role': 'user',
+          'content': '<command-name>/compact</command-name>',
+        },
+      },
+    ]);
+
+    final sessions = ClaudeSessions(
+      cacheFile: p.join(temp.path, 'cache.json'),
+      configDir: temp.path,
+    );
+    final first = (await sessions.projects()).single.sessions.single;
+    expect(first.lastPrompt, 'First line Second line');
+
+    // Reading from cache preserves lastPrompt.
+    final cached = (await sessions.projects()).single.sessions.single;
+    expect(cached.lastPrompt, 'First line Second line');
+
+    // Incremental append updates lastPrompt.
+    file.writeAsStringSync(
+      '\n${jsonEncode({...user('u3', 'cmd1', 'Follow up question'), 'cwd': cwd})}',
+      mode: FileMode.append,
+    );
+    final updated = (await sessions.projects()).single.sessions.single;
+    expect(updated.lastPrompt, 'Follow up question');
+  });
 }

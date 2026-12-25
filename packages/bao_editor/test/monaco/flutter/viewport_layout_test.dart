@@ -875,6 +875,85 @@ void main() {
     });
   });
 
+  group('large documents wrap without shaping every line', () {
+    test('past 5,000 lines wrap as the same lines do on a small document', () {
+      final head = [
+        'WW WW WW WW WW WW WW WW',
+        '中😀中😀中😀 mix a\tb\tc',
+        'a\tb\tc\td\te\tf',
+        '',
+        List.filled(30, 'word').join(' '),
+        'x',
+      ].join('\n');
+      final filler = List.filled(5000, 'x').join('\n');
+      for (final scaler in [
+        TextScaler.noScaling,
+        const TextScaler.linear(2),
+      ]) {
+        for (final size in const [Size(40, 200), Size(60, 200), Size(200, 200)]) {
+          final small = ViewportLayout(
+            snapshot: DocumentSnapshot(head),
+            style: style,
+            textScaler: scaler,
+            viewportSize: size,
+            wrap: true,
+            tabSize: 4,
+          );
+          final big = ViewportLayout(
+            snapshot: DocumentSnapshot('$head\n$filler'),
+            style: style,
+            textScaler: scaler,
+            viewportSize: size,
+            wrap: true,
+            tabSize: 4,
+          );
+          addTearDown(small.dispose);
+          addTearDown(big.dispose);
+          expect(big.rows.length, greaterThan(5000));
+          // The 5,000 one-row filler lines were counted, not shaped.
+          expect(big.shapedLineCount, lessThanOrEqualTo(20));
+          for (var line = 1; line <= 6; line++) {
+            expect(
+              big.lineTop(line),
+              closeTo(small.lineTop(line), 1e-9),
+              reason: 'line $line top, $scaler, $size',
+            );
+            expect(
+              big.lineRowsHeight(line),
+              closeTo(small.lineRowsHeight(line), 1e-9),
+              reason: 'line $line height, $scaler, $size',
+            );
+          }
+          for (var i = 0; i < small.rows.length; i++) {
+            final a = small.rows[i];
+            final b = big.rows[i];
+            expect(b.lineNumber, a.lineNumber);
+            expect(b.startOffset, a.startOffset);
+            expect(b.endOffset, a.endOffset);
+            expect(b.top, closeTo(a.top, 1e-9));
+            expect(b.height, closeTo(a.height, 1e-9));
+            expect(b.left, closeTo(a.left, 1e-9));
+            expect(b.width, closeTo(a.width, 1e-9));
+          }
+          expect(
+            big.lineTop(5006),
+            closeTo(small.contentHeight + 4999 * small.lineHeight, 1e-9),
+          );
+          final row = small.rows[small.rows.length ~/ 2];
+          final at = Offset(1, row.top + row.height / 2);
+          expect(big.hitTest(at), small.hitTest(at));
+          for (var offset = 0; offset < small.snapshot.text.length; offset += 7) {
+            expect(
+              big.caretRect(offset).top,
+              closeTo(small.caretRect(offset).top, 1e-9),
+              reason: 'caret at $offset, $scaler, $size',
+            );
+          }
+        }
+      }
+    });
+  });
+
   group('device pixel snapping', () {
     test('snaps line height and every line top onto whole device pixels', () {
       for (final dpr in [0.9, 1.125, 1.25, 1.5]) {

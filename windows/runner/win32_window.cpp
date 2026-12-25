@@ -2,17 +2,33 @@
 
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
+#include <cwchar>
 #include <string>
 
 #include "log_folder.h"
 #include "resource.h"
 
+#ifndef WM_DWMCOMPOSITIONCHANGED
+#define WM_DWMCOMPOSITIONCHANGED 0x031E
+#endif
+
 namespace {
+
+// GUID_CONSOLE_DISPLAY_STATE ({6FE69556-704A-47A0-8F24-C28D936FDA47}):
+// notifies on monitor off (0) / on (1) / dimmed (2) — including Modern
+// Standby (S0ix) wakes where Windows does not send PBT_APMRESUME*.
+constexpr GUID kConsoleDisplayStateGuid = {
+    0x6fe69556,
+    0x704a,
+    0x47a0,
+    {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
 
 // The longest the engine blocks waiting for a frame of the content's new
 // size (kWindowResizeTimeout in flutter_windows_view.cc): a move of the
@@ -398,6 +414,12 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
   AskForSystemFrame(window);
+  wts_registered_ =
+      ::WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) !=
+      FALSE;
+  display_power_state_.reset();
+  power_notify_ = ::RegisterPowerSettingNotification(
+      window, &kConsoleDisplayStateGuid, DEVICE_NOTIFY_WINDOW_HANDLE);
 
   return OnCreate();
 }
@@ -433,6 +455,16 @@ Win32Window::MessageHandler(HWND hwnd,
                             LPARAM const lparam) noexcept {
   switch (message) {
     case WM_DESTROY:
+      if (power_notify_ != nullptr) {
+        ::UnregisterPowerSettingNotification(power_notify_);
+        power_notify_ = nullptr;
+      }
+      display_power_state_.reset();
+      if (wts_registered_) {
+        ::WTSUnRegisterSessionNotification(hwnd);
+        wts_registered_ = false;
+      }
+      ::KillTimer(hwnd, kResyncTimer);
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -458,8 +490,10 @@ Win32Window::MessageHandler(HWND hwnd,
       if (child_content_ != nullptr) {
         SetFocus(child_content_);
       }
-      // Back in front: a resync that gave up tries again.
-      if (LOWORD(wparam) != WA_INACTIVE && resync_pending_) {
+      // Back in front: a resync that gave up tries again (skip hidden windows
+      // activated only to host the system tray menu).
+      if (LOWORD(wparam) != WA_INACTIVE && resync_pending_ &&
+          ::IsWindowVisible(hwnd)) {
         resync_attempts_ = 0;
         ScheduleResync(kResyncDelayMilliseconds);
       }
@@ -473,12 +507,45 @@ Win32Window::MessageHandler(HWND hwnd,
       break;
 
     case WM_DISPLAYCHANGE:
-      // Monitors changed or woke up: a resync that gave up while asleep tries
-      // again even if the window stayed in front.
-      if (resync_pending_) {
-        resync_attempts_ = 0;
-        ScheduleResync(kResyncDelayMilliseconds);
+      // Monitors changed or woke up: even without a WM_SIZE, a display
+      // transition can leave the ANGLE/D3D11 SwapChain stale.
+      RequestResync("display change");
+      break;
+
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+        RequestResync("power resume");
+      } else if (wparam == PBT_POWERSETTINGCHANGE && lparam != 0) {
+        const auto* setting =
+            reinterpret_cast<const POWERBROADCAST_SETTING*>(lparam);
+        if (std::memcmp(&setting->PowerSetting, &kConsoleDisplayStateGuid,
+                        sizeof(GUID)) == 0 &&
+            setting->DataLength >= sizeof(DWORD)) {
+          DWORD state = 0;
+          std::memcpy(&state, setting->Data, sizeof(state));
+          // RegisterPowerSettingNotification delivers the initial state right
+          // away; only resync on a real off (0) -> on (1) display wake.
+          if (display_power_state_.has_value() && *display_power_state_ == 0 &&
+              state == 1) {
+            RequestResync("display power on");
+          }
+          display_power_state_ = state;
+        }
       }
+      break;
+
+    case WM_WTSSESSION_CHANGE:
+      if (wparam == WTS_SESSION_UNLOCK) {
+        RequestResync("session unlock");
+      } else if (wparam == WTS_CONSOLE_CONNECT) {
+        RequestResync("console connect");
+      } else if (wparam == WTS_REMOTE_CONNECT) {
+        RequestResync("remote connect");
+      }
+      break;
+
+    case WM_DWMCOMPOSITIONCHANGED:
+      RequestResync("dwm composition changed");
       break;
 
     case WM_ENTERSIZEMOVE:
@@ -645,6 +712,7 @@ void Win32Window::SizeContent() {
   // Pending, a quick move clears nothing: back to the size of the engine's
   // surface, the engine does not wait at all.
   if (resync_pending_) {
+    ++resync_gen_;
     resync_attempts_ = 0;
     ScheduleResync(kResyncDelayMilliseconds);
   }
@@ -666,6 +734,45 @@ Win32Window::MoveResult Win32Window::MoveContent(const RECT& rect) {
   return {waited, reentered};
 }
 
+void Win32Window::RequestResync(const char* reason) {
+  if (child_content_ == nullptr || window_handle_ == nullptr) {
+    return;
+  }
+  ++resync_gen_;
+  if (!resync_pending_) {
+    const RECT client = GetClientArea();
+    LogContent("%p: content %ldx%ld resync requested (%s)", window_handle_,
+               WidthOf(client), HeightOf(client),
+               reason != nullptr ? reason : "unknown");
+    resync_pending_ = true;
+  }
+  resync_attempts_ = 0;
+  if (!sizing_ && ::IsWindowVisible(window_handle_) &&
+      !::IsIconic(window_handle_)) {
+    ScheduleResync(kResyncDelayMilliseconds);
+  }
+}
+
+void Win32Window::RequestResyncAllVisible(const char* reason) {
+  ::EnumThreadWindows(
+      ::GetCurrentThreadId(),
+      [](HWND hwnd, LPARAM lparam) -> BOOL {
+        if (!::IsWindowVisible(hwnd) || ::IsIconic(hwnd)) {
+          return TRUE;
+        }
+        wchar_t class_name[64] = {};
+        if (::GetClassNameW(hwnd, class_name, ARRAYSIZE(class_name)) == 0 ||
+            std::wcscmp(class_name, kWindowClassName) != 0) {
+          return TRUE;
+        }
+        if (Win32Window* window = GetThisFromHandle(hwnd)) {
+          window->RequestResync(reinterpret_cast<const char*>(lparam));
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(reason));
+}
+
 void Win32Window::ScheduleResync(UINT milliseconds) {
   if (window_handle_ != nullptr) {
     ::SetTimer(window_handle_, kResyncTimer, milliseconds, nullptr);
@@ -683,6 +790,7 @@ void Win32Window::ResyncContent() {
       ::IsIconic(window_handle_)) {
     return;
   }
+  const uint64_t gen = resync_gen_;
   const RECT client = GetClientArea();
   if (HeightOf(client) <= 2) {
     resync_pending_ = false;
@@ -760,6 +868,14 @@ void Win32Window::ResyncContent() {
       ScheduleResync((std::min)(kMaxResyncDelayMilliseconds,
                                 kResyncDelayMilliseconds << resync_attempts_));
     }
+    return;
+  }
+  if (resync_gen_ != gen) {
+    resync_pending_ = true;
+    resync_attempts_ = 0;
+    ScheduleResync(kResyncDelayMilliseconds);
+    LogContent("%p: resync superseded while completing %ldx%ld: retrying",
+               window_handle_, WidthOf(client), HeightOf(client));
     return;
   }
   resync_pending_ = false;

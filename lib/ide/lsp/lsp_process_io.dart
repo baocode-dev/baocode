@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart'
+    show WatchChange, stopProcessTree, watchRecursively;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -8,6 +11,7 @@ import '../../kernel/claude_code/claude_environment.dart';
 import '../../platform/data_dir.dart';
 import '../../platform/child_process_registry.dart';
 import 'lsp_process.dart';
+import 'lsp_workspace_resolver.dart';
 
 /// A language server as a child process.
 class _IoLspProcess implements LspProcess {
@@ -64,31 +68,24 @@ class _IoLspProcess implements LspProcess {
   void kill({bool force = false}) {
     _stopRequested = true;
     unawaited(closeStdin());
-    if (Platform.isWindows) {
-      unawaited(_killTree());
-      return;
-    }
-    _process.kill(force ? ProcessSignal.sigkill : ProcessSignal.sigterm);
-  }
-
-  /// Windows ends a killed process alone: a server started by its `.cmd`
-  /// (npm's) would go on running node under the `cmd.exe` killed.
-  Future<void> _killTree() async {
-    try {
-      await Process.run('taskkill', ['/pid', '${_process.pid}', '/T', '/F']);
-    } on ProcessException {
-      _process.kill();
-    }
+    unawaited(
+      stopProcessTree(
+        _process.pid,
+        exited: _process.exitCode.then<void>((_) {}),
+        timeout: const Duration(milliseconds: 1500),
+        force: force,
+      ),
+    );
   }
 
   Future<void> _stop(Duration timeout) async {
-    kill();
-    try {
-      await _process.exitCode.timeout(timeout);
-    } on TimeoutException {
-      kill(force: true);
-      await _process.exitCode.timeout(timeout, onTimeout: () => 0);
-    }
+    _stopRequested = true;
+    await closeStdin();
+    await stopProcessTree(
+      _process.pid,
+      exited: _process.exitCode.then<void>((_) {}),
+      timeout: timeout,
+    );
   }
 }
 
@@ -152,6 +149,24 @@ abstract final class LspProcesses {
 
   static Stream<LspFileEvent> watch(String root) {
     if (!FileSystemEntity.isWatchSupported) return const Stream.empty();
+    if (Platform.isLinux) {
+      // Linux watches one directory per inotify descriptor: skip build
+      // artifacts, caches and dependency trees before attaching watches.
+      return watchRecursively(
+        root,
+        skip: (dir) => shouldSkipWatchDirectory(
+          dir,
+          paths: p.context,
+          existsSync: exists,
+        ),
+      ).map(
+        (event) => LspFileEvent(event.path, switch (event.change) {
+          WatchChange.created => LspFileChangeType.created,
+          WatchChange.modified => LspFileChangeType.changed,
+          WatchChange.deleted => LspFileChangeType.deleted,
+        }),
+      );
+    }
     return Directory(root)
         .watch(recursive: true)
         .expand(
@@ -172,6 +187,7 @@ abstract final class LspProcesses {
             ],
           },
         )
+        .where((event) => !isLspWatchExcluded(event.path, paths: p.context))
         .handleError((Object _) {});
   }
 
@@ -186,6 +202,22 @@ abstract final class LspProcesses {
       ];
     } on FileSystemException {
       return const [];
+    }
+  }
+
+  static String? readFile(String path, {int maxBytes = 65536}) {
+    try {
+      final file = File(path);
+      if (!file.existsSync()) return null;
+      final raf = file.openSync();
+      try {
+        final bytes = raf.readSync(maxBytes);
+        return utf8.decode(bytes, allowMalformed: true);
+      } finally {
+        raf.closeSync();
+      }
+    } on FileSystemException {
+      return null;
     }
   }
 

@@ -75,10 +75,19 @@ class StepFolds {
 
   /// Folds the [count] items given by [itemAt]. While [live], the last turn
   /// is under way: it does not fold yet.
+  ///
+  /// When [mergeAgentMessages] is true (a conversation participating in an
+  /// active/archived orchestration), peer `UserMessageItem(fromAgent: ...)`
+  /// handoffs stay inside the surrounding turn instead of splitting it into
+  /// separate finished turns with intermediate [TurnFooter]s. When
+  /// [orchestrationLive] is true, the trailing orchestration turn stays
+  /// unfolded even if an intermediate reply already carries `finalReply`.
   factory StepFolds.of(
     int count,
     ChatItem Function(int index) itemAt, {
     required bool live,
+    bool mergeAgentMessages = false,
+    bool orchestrationLive = false,
   }) {
     final items = [for (var i = 0; i < count; i++) itemAt(i)];
     final steps = List<StepFold?>.filled(count, null);
@@ -88,10 +97,21 @@ class StepFolds {
     final thoughtOf = List<int?>.filled(count, null);
     final supersededTodos = <int>{};
 
+    final firstHumanPrompt = items.indexWhere(
+      (item) =>
+          item is UserMessageItem && !item.queued && item.fromAgent == null,
+    );
     final prompts = [
       for (var i = 0; i < count; i++)
-        if (items[i] case UserMessageItem(queued: false)) i,
+        if (items[i] case UserMessageItem(queued: false, :final fromAgent)
+            when fromAgent == null ||
+                firstHumanPrompt < 0 ||
+                i < firstHumanPrompt)
+          i,
     ];
+    final promptSet = prompts.toSet();
+    bool isFoldableStep(int i) =>
+        !promptSet.contains(i) && isQuickStep(items[i]);
 
     // Within each turn (and before the first prompt, if any), the todo-list
     // calls but the latest are superseded: shown as a light milestone, so
@@ -138,13 +158,13 @@ class StepFolds {
     }
 
     for (var start = 0; start < count;) {
-      if (!isQuickStep(items[start])) {
+      if (!isFoldableStep(start)) {
         start++;
         continue;
       }
       var end = start;
       var actions = 0;
-      while (end < count && isQuickStep(items[end])) {
+      while (end < count && isFoldableStep(end)) {
         if (items[end] is! ThinkingItem) actions++;
         end++;
       }
@@ -158,23 +178,45 @@ class StepFolds {
     for (var t = 0; t < prompts.length; t++) {
       final prompt = prompts[t];
       final message = items[prompt] as UserMessageItem;
-      final worked = message.worked;
       var last = t + 1 < prompts.length ? prompts[t + 1] - 1 : count - 1;
       while (last > prompt &&
-          (items[last] is UserMessageItem ||
-              items[last] is LiveStatusItem ||
-              _isDivider(items[last]))) {
+          switch (items[last]) {
+            LiveStatusItem() ||
+            UserMessageItem(queued: true) ||
+            UserMessageItem(fromAgent: null) => true,
+            final item => _isDivider(item),
+          }) {
         last--;
       }
       // If a finished reply was already delivered to the user before later
       // unprompted work (e.g. a queued teammate message or background task
       // notification), end this turn at that reply so later work never folds
       // the completed summary back into the turn's work.
-      final replyEnd = _firstFinalReplyEnd(items, prompt, last);
+      final replyEnd = _firstFinalReplyEnd(
+        items,
+        prompt,
+        last,
+        mergeAgentMessages: mergeAgentMessages,
+      );
+      // While the orchestration itself has not stopped, keep its trailing
+      // turn completely open — no work summary fold and no turn footer.
+      if (orchestrationLive && t == prompts.length - 1) break;
       // The turn under way, and any queued after it, are not done — unless
       // its own finished reply already landed and later unprompted work is
       // what is currently live.
       if (live && t == prompts.length - 1 && replyEnd == null) break;
+      Duration? worked = message.worked;
+      if (message.fromAgent == null || mergeAgentMessages) {
+        for (var i = prompt + 1; i <= last; i++) {
+          if (items[i] case UserMessageItem(
+            queued: false,
+            fromAgent: != null,
+            worked: final extra?,
+          )) {
+            worked = (worked ?? Duration.zero) + extra;
+          }
+        }
+      }
       if (worked == null) continue;
       if (replyEnd != null) last = replyEnd;
       // Ending in thoughts, it ends at the row they show in.
@@ -212,11 +254,10 @@ class StepFolds {
           break;
         }
       }
-      final shown = items
+      final hasWork = items
           .sublist(start, answer)
-          .where((item) => item is! ThinkingItem)
-          .length;
-      if (shown < 2) continue;
+          .any((item) => !standsOutOfWork(item));
+      if (!hasWork) continue;
       final fold = StepFold(
         StepFoldKind.work,
         start,
@@ -351,11 +392,11 @@ bool hasTodoList(ChatItem item) {
 final _taskLinePattern = RegExp(r'^#\S+ \[\w+\] .+', multiLine: true);
 
 /// Whether [item] is a quick step, folded with others like it: a thought,
-/// or a tool call that only looks around or runs something. Not an edit
-/// (shown on its own), a subagent, a message to another agent, a question
-/// to the user (with what they answered), a goal proposed, pictures made,
-/// a todo list snapshot (shown as a card or milestone), a refused call, nor
-/// a command left running in the background.
+/// a tool call that looks around, runs something, or coordinates teammates/
+/// swarm boards, or an intra-turn peer agent message. Not an edit (shown on
+/// its own), a subagent card ([AgentItem]), a question to the user, a goal
+/// proposed, pictures made, a todo list snapshot (shown as a card or
+/// milestone), a refused call, nor a command left running in the background.
 bool isQuickStep(ChatItem item) => switch (item) {
   ThinkingItem() => true,
   ToolCallItem(:final kind, :final status) =>
@@ -363,14 +404,13 @@ bool isQuickStep(ChatItem item) => switch (item) {
         !hasTodoList(item) &&
         switch (kind) {
           ToolKind.edit ||
-          ToolKind.agent ||
-          ToolKind.message ||
           ToolKind.question ||
           ToolKind.goal ||
           ToolKind.image => false,
           _ => true,
         },
   TerminalItem(:final background) => !background,
+  UserMessageItem(queued: false, fromAgent: != null) => true,
   _ => false,
 };
 
@@ -380,24 +420,48 @@ bool isQuickStep(ChatItem item) => switch (item) {
 /// Consecutive assistant text items (with only thoughts between them) remain
 /// part of that reply; any intervening step (tool call, subagent, edit, etc.)
 /// ends it so later unprompted work does not fold the finished reply.
-int? _firstFinalReplyEnd(List<ChatItem> items, int prompt, int last) {
-  int? first;
-  for (var i = prompt + 1; i <= last; i++) {
-    if (items[i] case AssistantTextItem(finalReply: true)) {
-      first = i;
-      break;
+int? _firstFinalReplyEnd(
+  List<ChatItem> items,
+  int prompt,
+  int last, {
+  bool mergeAgentMessages = false,
+}) {
+  var cursor = prompt + 1;
+  while (cursor <= last) {
+    int? first;
+    for (var i = cursor; i <= last; i++) {
+      if (items[i] case AssistantTextItem(finalReply: true)) {
+        first = i;
+        break;
+      }
     }
-  }
-  if (first == null) return null;
-  var end = first;
-  for (var i = first + 1; i <= last; i++) {
-    if (items[i] case AssistantTextItem(worked: null)) {
-      end = i;
-    } else if (items[i] is! ThinkingItem) {
-      break;
+    if (first == null) return null;
+    var end = first;
+    for (var i = first + 1; i <= last; i++) {
+      if (items[i] case AssistantTextItem(worked: null)) {
+        end = i;
+      } else if (items[i] is! ThinkingItem) {
+        break;
+      }
     }
+    // An intermediate coordinator status message ("左搏已出动...") or worker
+    // round followed by further orchestrator steps or peer messages belongs
+    // to the same ongoing turn — do not terminate the turn early or render a
+    // duplicate TurnFooter there.
+    var continuesOrchestration = false;
+    for (var i = end + 1; i <= last; i++) {
+      final after = items[i];
+      if (mergeAgentMessages &&
+          after is UserMessageItem &&
+          after.fromAgent != null) {
+        continuesOrchestration = true;
+        break;
+      }
+    }
+    if (!continuesOrchestration) return end;
+    cursor = end + 1;
   }
-  return end;
+  return null;
 }
 
 /// Whether [item] is a conversation divider (a kernel handoff or compaction
@@ -412,8 +476,14 @@ bool _isDivider(ChatItem item) => switch (item) {
 /// answered, and what they said.
 bool standsOutOfWork(ChatItem item) => switch (item) {
   KernelSwitchItem() || NoticeItem(kind: NoticeKind.compaction) => true,
-  ToolCallItem(kind: ToolKind.image, :final status, :final images) =>
-    status == ToolStatus.succeeded && images.isNotEmpty,
+  ToolCallItem(
+    kind: ToolKind.image,
+    :final status,
+    :final images,
+    :final imageFiles,
+  ) =>
+    status == ToolStatus.succeeded &&
+        (images.isNotEmpty || imageFiles.isNotEmpty),
   ToolCallItem(kind: ToolKind.question, :final status) =>
     status == ToolStatus.succeeded,
   _ => false,
@@ -449,7 +519,7 @@ ThinkingItem mergeThoughts(List<ThinkingItem> thoughts) {
 }
 
 /// What a quick step did, as a run's line counts it.
-enum StepAction { read, search, list, fetch, run, browse, use }
+enum StepAction { read, search, list, fetch, run, browse, use, message }
 
 /// The steps of a run, counted by what they did.
 class StepTally {
@@ -463,16 +533,19 @@ class StepTally {
   void add(ChatItem item) {
     if (!isQuickStep(item)) return;
     final action = switch (item) {
-      ToolCallItem(:final kind) => switch (kind) {
+      ToolCallItem(:final kind, :final tool) => switch (kind) {
+        ToolKind.read when tool == 'board_read' => StepAction.use,
         ToolKind.read => StepAction.read,
         ToolKind.grep || ToolKind.search => StepAction.search,
         ToolKind.listDir => StepAction.list,
         ToolKind.web => StepAction.fetch,
         ToolKind.command => StepAction.run,
         ToolKind.browser => StepAction.browse,
+        ToolKind.message when tool != 'SwarmBoard' => StepAction.message,
         _ => StepAction.use,
       },
       TerminalItem(:final command) => commandAction(command),
+      UserMessageItem(queued: false, fromAgent: != null) => StepAction.message,
       _ => null,
     };
     if (action != null) counts[action] = (counts[action] ?? 0) + 1;

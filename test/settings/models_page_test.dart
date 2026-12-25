@@ -6,7 +6,6 @@ import 'package:baocode/icons/project_icon.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_button.dart';
 import 'package:baocode/ide/ide_back_button.dart';
-import 'package:baocode/ide/ide_spinning.dart';
 import 'package:baocode/models/featured_upstreams.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
@@ -1455,7 +1454,7 @@ void main() {
       await tester.pump();
       final busy = tester.widget<IdeActionButton>(refresh('a@example.com'));
       expect(busy.onPressed, isNull);
-      expect(busy.iconWidget, isA<IdeSpinning>());
+      expect(busy.spinning, isTrue);
       expect(
         tester.widget<IdeActionButton>(refresh('b@example.com')).onPressed,
         isNotNull,
@@ -1479,8 +1478,8 @@ void main() {
         isNotNull,
       );
       expect(
-        tester.widget<IdeActionButton>(refresh('a@example.com')).iconWidget,
-        isNull,
+        tester.widget<IdeActionButton>(refresh('a@example.com')).spinning,
+        isFalse,
       );
       expect(tester.widget<IdeButton>(refreshAll()).onPressed, isNotNull);
     });

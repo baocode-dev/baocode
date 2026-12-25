@@ -38,6 +38,7 @@ class EditorService extends ChangeNotifier
     required this._history,
     required this._focusWorkbench,
     this.onShowEditor,
+    this.isPageShown,
     this.onViewChanged,
     this.revealInExplorer,
     this.storage,
@@ -57,6 +58,9 @@ class EditorService extends ChangeNotifier
   /// An editor brought to the front (another tab, an extension's page,
   /// goes behind it).
   final VoidCallback? onShowEditor;
+
+  /// Whether another page (an extension's) sits in front of the editors.
+  final bool Function()? isPageShown;
 
   /// The text editor scrolled, or its caret moved.
   final VoidCallback? onViewChanged;
@@ -398,18 +402,27 @@ class EditorService extends ChangeNotifier
     }
   });
 
-  /// Brings the open [doc] to the front.
-  Future<void> select(IdeDocument doc) => _whileBusy(() async {
-    onShowEditor?.call();
-    _ws.select(doc.key);
-  });
+  /// Brings the open [doc] to the front, with the keyboard where
+  /// [focusEditor].
+  Future<void> select(IdeDocument doc, {bool focusEditor = false}) =>
+      _whileBusy(() async {
+        onShowEditor?.call();
+        _ws.select(doc.key);
+        if (!focusEditor || host.context == null) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (host.context == null) return;
+          if (!identical(_ws.active, doc)) return;
+          if (isPageShown?.call() ?? false) return;
+          focus();
+        });
+      });
 
   /// The editor [delta] tabs on from the active one, around the ends.
   void cycle(int delta) {
     final docs = _ws.documents;
     if (docs.length < 2) return;
     final index = docs.indexOf(_ws.active ?? docs.first);
-    unawaited(select(docs[(index + delta) % docs.length]));
+    unawaited(select(docs[(index + delta) % docs.length], focusEditor: true));
   }
 
   /// The editor at [index] (the last for -1, or past the end).
@@ -419,6 +432,7 @@ class EditorService extends ChangeNotifier
     unawaited(
       select(
         docs[index < 0 ? docs.length - 1 : math.min(index, docs.length - 1)],
+        focusEditor: true,
       ),
     );
   }
@@ -531,7 +545,7 @@ class EditorService extends ChangeNotifier
   }
 
   /// New Text File: an untitled one, its editor focused.
-  void newUntitled() => unawaited(select(_ws.newUntitled()));
+  void newUntitled() => unawaited(select(_ws.newUntitled(), focusEditor: true));
 
   @override
   void dispose() {

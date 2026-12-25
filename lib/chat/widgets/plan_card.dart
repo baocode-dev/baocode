@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
@@ -282,13 +284,29 @@ class _RenderFadedBody extends RenderProxyBox {
 
   bool _overflows = false;
   final _maskLayer = LayerHandle<ShaderMaskLayer>();
+  ui.Shader? _cachedShader;
+  Rect? _cachedFadeRect;
+
+  void _releaseShader() {
+    retireShader(_cachedShader);
+    _cachedShader = null;
+    _cachedFadeRect = null;
+  }
 
   @override
   bool get alwaysNeedsCompositing => _overflows;
 
   @override
+  void detach() {
+    _maskLayer.layer = null;
+    _releaseShader();
+    super.detach();
+  }
+
+  @override
   void dispose() {
     _maskLayer.layer = null;
+    _releaseShader();
     super.dispose();
   }
 
@@ -314,6 +332,7 @@ class _RenderFadedBody extends RenderProxyBox {
     final child = this.child!;
     if (!_overflows) {
       _maskLayer.layer = null;
+      _releaseShader();
       context.paintChild(child, offset);
       return;
     }
@@ -323,17 +342,13 @@ class _RenderFadedBody extends RenderProxyBox {
       size.width,
       size.height - _fadeOffset,
     );
-    final samples = easedFade().toList().reversed;
+    if (_cachedShader == null || _cachedFadeRect != fade) {
+      _releaseShader();
+      _cachedFadeRect = fade;
+      _cachedShader = createBottomFadeShader(fade);
+    }
     _maskLayer.layer = (_maskLayer.layer ?? ShaderMaskLayer())
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          for (final (_, opacity) in samples)
-            Color.fromRGBO(255, 255, 255, opacity),
-        ],
-        stops: [for (final (t, _) in samples) 1 - t],
-      ).createShader(fade)
+      ..shader = _cachedShader
       ..maskRect = offset & size
       ..blendMode = BlendMode.dstIn;
     context.pushLayer(

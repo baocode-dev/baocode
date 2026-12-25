@@ -21,6 +21,10 @@ abstract final class UsageHeaders {
   /// session Claude Code's process gave itself.
   static const session = 'x-baocode-session';
 
+  /// BaoCode's own: coordinator session id that a child worker's usage rolls up
+  /// into.
+  static const parentSession = 'x-baocode-parent-session';
+
   /// Claude Code's variable that has it send them to a gateway (what the
   /// proxy is to it).
   static const gatewayHintsVariable = 'CLAUDE_CODE_GATEWAY_HINT_HEADERS';
@@ -35,6 +39,7 @@ abstract final class UsageHeaders {
     contextCompacted,
     toolDurations,
     session,
+    parentSession,
   };
 }
 
@@ -533,6 +538,7 @@ class UsageMeter {
     this.fast = false,
     this.stream = true,
     this.session,
+    this.parentSessionId,
     this.requestBytes = 0,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now {
@@ -548,6 +554,7 @@ class UsageMeter {
   final bool fast;
   final bool stream;
   final String? session;
+  final String? parentSessionId;
   final UsageRequestInfo info;
   final int requestBytes;
   final DateTime Function() _clock;
@@ -817,6 +824,7 @@ class UsageMeter {
       serverTools: _serverToolsRun,
       stream: stream,
       session: session,
+      parentSessionId: parentSessionId,
       requestClass: info.requestClass,
       agentId: info.agentId,
       parentAgentId: info.parentAgentId,

@@ -26,9 +26,36 @@ class SshPasswords {
   final SecretStore? _secrets;
   SecretStore get secrets => _secrets ?? SecretStore.instance;
 
-  /// Shows the user the question: the open window's (see Workbench); null
-  /// when there is none, so that nothing is answered.
-  SshPasswordAsk? ask;
+  /// Registered window prompt handlers, ordered oldest to newest; the last
+  /// entry receives interactive prompts so closing one window restores the
+  /// previous live window.
+  final List<SshPasswordAsk> _askHandlers = [];
+
+  /// Shows the user the question: the top registered window's (see
+  /// Workbench); null when there is none, so that nothing is answered.
+  SshPasswordAsk? get ask => _askHandlers.isEmpty ? null : _askHandlers.last;
+
+  /// Replaces registered handlers with [handler], or clears them for null.
+  set ask(SshPasswordAsk? handler) {
+    _askHandlers.clear();
+    if (handler != null) _askHandlers.add(handler);
+  }
+
+  /// Registers [handler] on top of the active prompt handler stack.
+  ///
+  /// If [handler] is already registered, it is moved to the top so closing it
+  /// restores the previous remaining handler.
+  void addAskHandler(SshPasswordAsk handler) {
+    _askHandlers
+      ..remove(handler)
+      ..add(handler);
+  }
+
+  /// Unregisters [handler], restoring the previous live handler when the top
+  /// handler is removed.
+  void removeAskHandler(SshPasswordAsk handler) {
+    _askHandlers.remove(handler);
+  }
 
   /// Answers of this run, by id.
   final Map<String, String> _answers = {};

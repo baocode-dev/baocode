@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bao_editor/monaco/vs/editor/common/core/position.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +28,7 @@ void main() {
   late WorkbenchServices services;
   var shown = 0;
   var workbenchFocused = 0;
+  var pageShown = false;
 
   Future<void> setUpEditors(WidgetTester tester) async {
     workspace = IdeWorkspace(
@@ -40,6 +43,7 @@ void main() {
     panes = EditorPaneRegistry();
     shown = 0;
     workbenchFocused = 0;
+    pageShown = false;
     history = NavigationHistoryService(
       workspace: workspace,
       caret: () => editors.position,
@@ -54,6 +58,7 @@ void main() {
       history: () => history,
       focusWorkbench: () => workbenchFocused++,
       onShowEditor: () => shown++,
+      isPageShown: () => pageShown,
     );
     services = WorkbenchServices()
       ..add(StatusbarService())
@@ -140,6 +145,81 @@ void main() {
     editors.focus();
     expect(control.calls.last, 'focus');
   });
+
+  testWidgets(
+    'select focuses only when not busy, still active, and not hidden',
+    (tester) async {
+      await setUpEditors(tester);
+      final controls = <String, _Control>{};
+      panes.register(
+        EditorPane(
+          id: 'test',
+          accepts: (_) => true,
+          build: (_, _) => const SizedBox(),
+          control: (doc) => controls.putIfAbsent(doc.key, _Control.new),
+        ),
+      );
+      await editors.open(inRoot('a.txt'));
+      await editors.open(inRoot('b.txt'));
+      final docA = workspace.documents.firstWhere((d) => d.name == 'a.txt');
+      final docB = workspace.documents.firstWhere((d) => d.name == 'b.txt');
+
+      // Focuses when focusEditor is true and doc stays active.
+      await editors.select(docA, focusEditor: true);
+      tester.binding.scheduleFrame();
+      await tester.pump();
+      expect(controls[docA.key]?.calls, ['focus']);
+
+      // Does not focus when busy (select returns without switching).
+      final gate = Completer<void>();
+      final pending = editors.openWith(() => gate.future);
+      await editors.select(docB, focusEditor: true);
+      tester.binding.scheduleFrame();
+      await tester.pump();
+      expect(workspace.active, same(docA));
+      expect(controls[docA.key]?.calls, ['focus']);
+      expect(controls[docB.key]?.calls, isNull);
+      gate.complete();
+      await pending;
+
+      // Does not focus if another document became active before the frame.
+      await editors.select(docB, focusEditor: true);
+      workspace.select(docA.key);
+      tester.binding.scheduleFrame();
+      await tester.pump();
+      expect(controls[docB.key]?.calls, isNull);
+      expect(controls[docA.key]?.calls, ['focus']);
+
+      // Does not focus if an extension page became shown before the frame.
+      await editors.select(docB, focusEditor: true);
+      pageShown = true;
+      tester.binding.scheduleFrame();
+      await tester.pump();
+      expect(controls[docB.key]?.calls, isNull);
+      pageShown = false;
+
+      // cycle, openAt and newUntitled focus the target editor.
+      editors.cycle(1);
+      tester.binding.scheduleFrame();
+      await tester.pump();
+      expect(workspace.active, same(docA));
+      expect(controls[docA.key]?.calls, ['focus', 'focus']);
+
+      editors.openAt(1);
+      tester.binding.scheduleFrame();
+      await tester.pump();
+      expect(workspace.active, same(docB));
+      expect(controls[docB.key]?.calls, ['focus']);
+
+      editors.newUntitled();
+      await tester.pump();
+      final untitled = workspace.active!;
+      tester.binding.scheduleFrame();
+      await tester.pump();
+      expect(untitled.isUntitled, isTrue);
+      expect(controls[untitled.key]?.calls, ['focus']);
+    },
+  );
 
   testWidgets('the caret: the status bar\'s line and column', (tester) async {
     await setUpEditors(tester);

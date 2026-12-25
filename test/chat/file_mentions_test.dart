@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:baocode/chat/composer/composer_mock_data.dart';
 import 'package:baocode/chat/composer/file_mentions.dart';
 import 'package:baocode/ide/file_service.dart';
@@ -323,6 +325,127 @@ void main() {
       expect(slash.map((s) => s.value), [r'pages\order\list.vue']);
     },
   );
+
+  test(
+    'finds empty and gitignored root folders and files by plain name (#1441)',
+    () async {
+      final allFiles = TreeFiles({
+        '$app/lib/builder.dart': '',
+        '$app/build/app.js': '',
+        '$app/.env': '',
+      })..folders.add('$app/empty');
+      final index = IdeFileIndex(
+        allFiles,
+        app,
+        pathContext: paths,
+        // Simulate git ls-files excluding build/, .env, and empty folders.
+        lister: (_, _) async => IdeFileListing(['$app/lib/builder.dart']),
+      );
+      addTearDown(index.dispose);
+      final mention = FileMentions(
+        files: allFiles,
+        paths: paths,
+        index: index,
+        home: () => '/home/me',
+      );
+
+      final empty = await mention.suggest('empty', root: app);
+      expect(empty.map((s) => (s.kind, s.label, s.detail, s.value)), [
+        (SuggestionKind.folder, 'empty', '', 'empty'),
+      ]);
+
+      // Ignored root folder still ranks ahead of indexed prefix matches.
+      final build = await mention.suggest('build', root: app);
+      expect(build.first.kind, SuggestionKind.folder);
+      expect(build.first.label, 'build');
+      expect(build.first.value, 'build');
+      expect(build.map((s) => s.value), contains('lib/builder.dart'));
+
+      // Hidden root entries appear only when the query starts with '.'.
+      expect(await mention.suggest('env', root: app), isEmpty);
+      final env = await mention.suggest('.env', root: app);
+      expect(env.map((s) => (s.kind, s.value)), [
+        (SuggestionKind.file, '.env'),
+      ]);
+    },
+  );
+
+  test(
+    'caches directory listings across keystrokes, coalesces concurrent calls, '
+    'expires past TTL, and retries after failures (#1441)',
+    () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final flakyFiles = _CountingFiles(paths, {
+        '$app/notes/alpha.md',
+        '$app/notes/alpine.md',
+      });
+      final index = IdeFileIndex(
+        flakyFiles,
+        app,
+        pathContext: paths,
+        lister: (_, _) async => IdeFileListing(const []),
+      );
+      addTearDown(index.dispose);
+      final mention = FileMentions(
+        files: flakyFiles,
+        paths: paths,
+        index: index,
+        home: () => '/home/me',
+        now: () => now,
+      );
+
+      // Consecutive keystrokes share a single directory list call.
+      await mention.suggest('./no', root: app);
+      await mention.suggest('./not', root: app);
+      await mention.suggest('./note', root: app);
+      expect(flakyFiles.listCalls, 1);
+
+      // Concurrent requests while in flight also share one call.
+      final gate = Completer<void>();
+      flakyFiles.gate = gate.future;
+      final sub = mention.suggest('notes/a', root: app);
+      final sub2 = mention.suggest('notes/al', root: app);
+      await Future<void>.delayed(Duration.zero);
+      expect(flakyFiles.listCalls, 2);
+      gate.complete();
+      flakyFiles.gate = null;
+      expect((await sub).map((s) => s.label), ['alpha.md', 'alpine.md']);
+      expect((await sub2).map((s) => s.label), ['alpha.md', 'alpine.md']);
+      expect(flakyFiles.listCalls, 2);
+
+      // Past TTL, the directory is listed again.
+      now = now.add(const Duration(seconds: 6));
+      await mention.suggest('./no', root: app);
+      expect(flakyFiles.listCalls, 3);
+
+      // Failures are not cached so the next attempt retries.
+      flakyFiles.failNext = true;
+      now = now.add(const Duration(seconds: 6));
+      expect(await mention.suggest('./no', root: app), isEmpty);
+      expect(flakyFiles.listCalls, 4);
+      final recovered = await mention.suggest('./no', root: app);
+      expect(recovered.map((s) => s.label), ['notes']);
+      expect(flakyFiles.listCalls, 5);
+    },
+  );
+}
+
+class _CountingFiles extends _PathContextFiles {
+  _CountingFiles(super.paths, super.files);
+
+  Future<void>? gate;
+  bool failNext = false;
+
+  @override
+  Future<List<IdeFile>> list(String directory) async {
+    listCalls++;
+    if (gate case final wait?) await wait;
+    if (failNext) {
+      failNext = false;
+      throw StateError('transient ssh failure');
+    }
+    return super.list(directory);
+  }
 }
 
 class _PathContextFiles extends TreeFiles {

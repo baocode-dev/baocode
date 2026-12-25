@@ -456,10 +456,10 @@ const MODES: KernelOption[] = [
 ];
 
 const PERMISSIONS: KernelOption[] = [
-  { id: "default", label: "Use configured approvals" },
+  { id: "default", label: "Ask on request" },
   { id: "acceptEdits", label: "Allow workspace edits" },
   { id: "dontAsk", label: "Reject requests for extra access" },
-  { id: "bypassPermissions", label: "No prompts within the configured sandbox", caution: true },
+  { id: "bypassPermissions", label: "Full access without prompts", caution: true },
 ];
 
 interface QueuedTurn {
@@ -488,28 +488,10 @@ const COMMANDS: KernelCommand[] = [
 ];
 const BUILTIN_COMMAND_NAMES = new Set(COMMANDS.map((c) => c.name.toLowerCase()));
 
-function configuredString(config: Record<string, unknown>, key: string): string | undefined {
-  const value = config[key];
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
-
-function configuredSandboxMode(config: Record<string, unknown>): SandboxMode {
-  const raw = configuredString(config, "sandboxMode");
-  if (raw === "read-only" || raw === "workspace-write" || raw === "danger-full-access") {
-    return raw;
-  }
-  return "workspace-write";
-}
-
-function configuredApprovalPolicy(config: Record<string, unknown>): ApprovalPolicy {
-  const raw = configuredString(config, "approvalPolicy");
-  if (raw === "untrusted" || raw === "on-request" || raw === "never") {
-    return raw;
-  }
-  return "on-request";
-}
-
-function toSandboxPolicy(mode: SandboxMode): Record<string, unknown> {
+function toSandboxPolicy(
+  mode: SandboxMode,
+  writableRoots: readonly string[] = [],
+): Record<string, unknown> {
   if (mode === "read-only") {
     return { type: "readOnly", networkAccess: false };
   }
@@ -518,7 +500,7 @@ function toSandboxPolicy(mode: SandboxMode): Record<string, unknown> {
   }
   return {
     type: "workspaceWrite",
-    writableRoots: [],
+    writableRoots: [...writableRoots],
     networkAccess: false,
     excludeTmpdirEnvVar: false,
     excludeSlashTmp: false,
@@ -620,6 +602,9 @@ class CodexSession implements KernelSession {
   private readonly edits = new Map<string, Promise<void>>();
   private readonly editHooks = new Set<Promise<void>>();
   private disposed = false;
+  private clientProxyKey: string | null = null;
+  private pendingProxyRelease = false;
+  private unsubConfig: (() => void) | null = null;
   private readonly briefInjectedThreads = new Set<string>();
   private readonly pendingBriefFallbackThreads = new Set<string>();
 
@@ -649,6 +634,7 @@ class CodexSession implements KernelSession {
   private activeTurnId: string | null = null;
   private serverTurnId: string | null = null;
   private turnStartedAt: number | null = null;
+  private pendingInterrupt: Promise<void> | null = null;
   private subTurnResolver: ((interrupted: boolean) => void) | null = null;
   private lastTotalUsage: CodexTokenBreakdown | null = null;
   private turnBaselineTotal: CodexTokenBreakdown | null = null;
@@ -657,6 +643,7 @@ class CodexSession implements KernelSession {
   private turnPrevTotalKey: string | null = null;
   private readonly sentTurns = new Set<string>();
   private readonly cancelledTurns = new Set<string>();
+  private readonly pendingCancelResolvers = new Map<string, () => void>();
 
   private localSkills: CodexSkillEntry[] = [];
   private serverSkills: CodexSkillEntry[] | null = null;
@@ -765,6 +752,29 @@ class CodexSession implements KernelSession {
       accountCodexHome,
     });
     this.emitInitialState(ctx.emit);
+    if (typeof ctx.host.onConfigUpdated === "function") {
+      this.unsubConfig = ctx.host.onConfigUpdated((update) => {
+        if (this.disposed) return;
+        const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
+        if (this.clientProxyKey === null || nextProxyKey === this.clientProxyKey) {
+          return;
+        }
+        if (!this.client && !this.connectPromise && !this.pendingClient) {
+          this.clientProxyKey = null;
+          return;
+        }
+        if (this.running || this.activeTurnId || this.queue.length > 0) {
+          this.pendingProxyRelease = true;
+          return;
+        }
+        this.pendingProxyRelease = false;
+        void this.release()
+          .then(() => {
+            if (!this.disposed) this.currentEmit.health({ status: "idle" });
+          })
+          .catch(() => {});
+      });
+    }
     if (ctx.resume?.id || ctx.sessionId) {
       void this.restoreGoalIfNeeded();
     }
@@ -914,15 +924,12 @@ class CodexSession implements KernelSession {
     sandbox: SandboxMode;
     approvalPolicy: CodexApprovalPolicy;
   } {
-    const config = this.ctx.host.config;
-    const configured = configuredSandboxMode(config);
     const sandbox: SandboxMode =
       forceReadOnly || this.selectedMode !== "agent" || this.disablesBuiltinTools
         ? "read-only"
-        : (this.selectedPermission === "acceptEdits" || this.selectedPermission === "dontAsk") &&
-            configured !== "read-only"
-          ? "workspace-write"
-          : configured;
+        : this.selectedPermission === "bypassPermissions"
+          ? "danger-full-access"
+          : "workspace-write";
     if (this.selectedPermission === "dontAsk") {
       return { sandbox, approvalPolicy: "never" };
     }
@@ -939,7 +946,7 @@ class CodexSession implements KernelSession {
     const approvalPolicy: CodexApprovalPolicy =
       sandbox === "read-only" || this.selectedPermission === "bypassPermissions"
         ? "never"
-        : configuredApprovalPolicy(config);
+        : "on-request";
     return { sandbox, approvalPolicy };
   }
 
@@ -978,6 +985,14 @@ class CodexSession implements KernelSession {
       }
     } finally {
       this.running = false;
+      if (this.pendingProxyRelease && !this.disposed && this.queue.length === 0) {
+        this.pendingProxyRelease = false;
+        void this.release()
+          .then(() => {
+            if (!this.disposed) this.currentEmit.health({ status: "idle" });
+          })
+          .catch(() => {});
+      }
     }
   }
 
@@ -1417,6 +1432,11 @@ class CodexSession implements KernelSession {
         }
       }
 
+      if (this.pendingInterrupt) {
+        await this.pendingInterrupt;
+        if (this.activeTurnId !== turn.id) return;
+      }
+
       const client = await this.ensureConnected(emit);
       if (this.activeTurnId !== turn.id) return;
       const threadId = await this.ensureThread(emit);
@@ -1523,12 +1543,20 @@ class CodexSession implements KernelSession {
             : (this.effortByModel[this.selectedModel] ?? this.selectedEffort);
         this.readOnlyTurn ||= sandbox === "read-only";
         const requestedModel = this.requestModel();
+        const writableRoots = [
+          ...(this.resolveBrief()?.directories ?? []),
+          ...(this.ctx.workspace?.folders ?? []),
+          ...(this.ctx.workspace?.reaches ?? []),
+        ].filter((d, i, arr) => d.length > 0 && arr.indexOf(d) === i);
         const params: Record<string, unknown> = {
           threadId,
           input: built.input,
           model: requestedModel,
           approvalPolicy,
-          sandboxPolicy: toSandboxPolicy(this.readOnlyTurn ? "read-only" : sandbox),
+          sandboxPolicy: toSandboxPolicy(
+            this.readOnlyTurn ? "read-only" : sandbox,
+            writableRoots,
+          ),
           clientUserMessageId: iteration === 0 ? turn.id : `${turn.id}:goal:${iteration}`,
         };
         if (this.ctx.cwd) params.cwd = this.ctx.cwd;
@@ -1561,7 +1589,6 @@ class CodexSession implements KernelSession {
         this.threadHasRollout = true;
         this.inPlanMode = plan && !!requestedModel;
         this.acceptTurnId(turn.id, started.turn?.id);
-
         const subInterrupted = await subTurnDone;
         if (this.activeTurnId !== turn.id) return;
 
@@ -1660,7 +1687,12 @@ class CodexSession implements KernelSession {
   private acceptTurnId(id: string, serverId?: string): void {
     if (!serverId) return;
     if (this.activeTurnId !== id) {
-      if (this.cancelledTurns.delete(id)) this.sendInterrupt(serverId);
+      if (this.cancelledTurns.delete(id)) {
+        const settlePending = this.pendingCancelResolvers.get(id);
+        this.pendingCancelResolvers.delete(id);
+        settlePending?.();
+        this.sendInterrupt(serverId);
+      }
       this.finishedIds.add(serverId);
       return;
     }
@@ -1672,13 +1704,61 @@ class CodexSession implements KernelSession {
   async cancel(): Promise<void> {
     const turnId = this.activeTurnId;
     if (!turnId) return;
+    const wasGoalChecking = this.goalCheckAbort !== null;
     this.goalCheckAbort?.abort(new DOMException("Codex goal check cancelled", "AbortError"));
-    if (!this.serverTurnId) {
-      this.cancelledTurns.add(turnId);
-      if (this.cancelledTurns.size > 32)
-        this.cancelledTurns.delete(this.cancelledTurns.values().next().value!);
+    const client = this.client;
+    const serverTurnId = this.serverTurnId;
+    if (!serverTurnId) {
+      if (!wasGoalChecking) {
+        this.cancelledTurns.add(turnId);
+        if (this.cancelledTurns.size > 32) {
+          const oldest = this.cancelledTurns.values().next().value!;
+          this.cancelledTurns.delete(oldest);
+          const settleOldest = this.pendingCancelResolvers.get(oldest);
+          this.pendingCancelResolvers.delete(oldest);
+          settleOldest?.();
+        }
+        if (client && !client.isClosed) {
+          const graceMs = activeCodexSessionTimings.cancelGraceMs;
+          if (graceMs > 0) {
+            this.trackPendingInterrupt(
+              new Promise<void>((resolve) => {
+                let settled = false;
+                const finish = (): void => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  this.pendingCancelResolvers.delete(turnId);
+                  resolve();
+                };
+                const timer = setTimeout(() => {
+                  this.pendingCancelResolvers.delete(turnId);
+                  if (
+                    this.cancelledTurns.has(turnId) &&
+                    this.client === client &&
+                    !this.disposed
+                  ) {
+                    this.cancelledTurns.delete(turnId);
+                    void this.recycleHungClient(client).finally(() => {
+                      if (!settled) {
+                        settled = true;
+                        resolve();
+                      }
+                    });
+                    return;
+                  }
+                  finish();
+                }, graceMs);
+                timer.unref?.();
+                this.pendingCancelResolvers.set(turnId, finish);
+              }),
+            );
+          }
+        }
+      }
+    } else {
+      this.sendInterrupt(serverTurnId);
     }
-    this.sendInterrupt();
     this.endTurn(turnId, true);
   }
 
@@ -1925,6 +2005,8 @@ class CodexSession implements KernelSession {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.unsubConfig?.();
+    this.unsubConfig = null;
     this.clearModelRetry();
     await this.stopClient();
   }
@@ -2156,9 +2238,19 @@ class CodexSession implements KernelSession {
     }
   }
 
+  private clearPendingCancelResolvers(): void {
+    for (const settle of [...this.pendingCancelResolvers.values()]) {
+      settle();
+    }
+    this.pendingCancelResolvers.clear();
+  }
+
   private async stopClient(): Promise<void> {
     ++this.generation;
     this.clearModelRetry();
+    this.clearPendingCancelResolvers();
+    this.finishedIds.clear();
+    this.pendingInterrupt = null;
     this.threadPromise = null;
     this.skillsRefreshPromise = null;
     this.serverRejectsSkillInput = false;
@@ -2174,6 +2266,7 @@ class CodexSession implements KernelSession {
       this.endTurn(this.activeTurnId, true);
     }
     this.connectPromise = null;
+    this.clientProxyKey = null;
     const client = this.client;
     const pending = this.pendingClient;
     this.client = null;
@@ -2213,12 +2306,17 @@ class CodexSession implements KernelSession {
         this.ctx.host,
         this.ctx.accountId,
       );
+      const launchProxyKey = JSON.stringify(this.ctx.host.proxyEnv ?? {});
+      this.clientProxyKey = launchProxyKey;
       let client!: CodexClient;
       let mcpConfig!: CodexMcpConfig;
       for (let attempt = 0; attempt < 2; attempt++) {
         const approveRemoteTools =
           this.disablesBuiltinTools && !this.serverRejectsRemoteApprovalMode;
-        const attemptMcpConfig = prepareCodexMcpConfig(this.ctx, { approveRemoteTools });
+        const attemptMcpConfig = prepareCodexMcpConfig(this.ctx, {
+          approveRemoteTools,
+          codexHome: accountCodexHome,
+        });
         let initializing = true;
         let attemptClient: CodexClient;
         try {
@@ -2900,16 +2998,69 @@ class CodexSession implements KernelSession {
     return id;
   }
 
+  private trackPendingInterrupt(promise: Promise<void>): void {
+    const prev = this.pendingInterrupt;
+    const chained = (prev ? prev.then(() => promise, () => promise) : promise).finally(() => {
+      if (this.pendingInterrupt === chained) {
+        this.pendingInterrupt = null;
+      }
+    });
+    this.pendingInterrupt = chained;
+  }
+
+  private async recycleHungClient(target: CodexClient): Promise<void> {
+    if (this.client !== target) return;
+    ++this.generation;
+    this.clearModelRetry();
+    this.threadId = null;
+    this.threadPromise = null;
+    this.connectPromise = null;
+    this.skillsRefreshPromise = null;
+    this.serverRejectsServiceTier = false;
+    this.serverRejectsGranularApproval = false;
+    this.serverRejectsSkillInput = false;
+    this.appliedContextWindow = null;
+    this.appliedServiceTier = undefined;
+    this.lastTotalUsage = null;
+    this.dropTerminals();
+    this.mcpStatus?.dispose();
+    this.mcpStatus = undefined;
+    this.interactions?.clear();
+    this.interactions = undefined;
+    this.abortAuxThreads(new Error("Codex app-server restarted after timeout"));
+    this.client = null;
+    try {
+      await target.close();
+    } finally {
+      await this.closeMcpConfig();
+    }
+  }
+
   private sendInterrupt(turnId = this.serverTurnId): void {
-    if (!turnId || !this.threadId || !this.client) return;
-    void this.client
-      .request("turn/interrupt", {
-        threadId: this.threadId,
-        turnId,
-      })
-      .catch(() => {
-        // Ignore interrupt failures if the turn already finished.
-      });
+    const client = this.client;
+    const threadId = this.threadId;
+    if (!turnId || !threadId || !client) return;
+    const graceMs = activeCodexSessionTimings.cancelGraceMs;
+    const task = client
+      .request(
+        "turn/interrupt",
+        {
+          threadId,
+          turnId,
+        },
+        graceMs > 0 ? graceMs : undefined,
+      )
+      .then(
+        () => undefined,
+        async (err) => {
+          // A live server returning a JSON-RPC error (e.g. turn already finished)
+          // is still responsive; only recycle when the transport/timeout fails.
+          if (err instanceof CodexRpcError) return;
+          if (this.disposed || this.client !== client) return;
+          await this.recycleHungClient(client);
+        },
+      );
+    this.trackPendingInterrupt(task);
   }
 
   private handleProcessExit(client: CodexClient, code: number | null, stderrTail: string): void {
@@ -3602,7 +3753,18 @@ class CodexSession implements KernelSession {
     this.interactions?.clear();
   }
 
+  private recordFinishedServerTurn(): void {
+    const serverId = this.serverTurnId;
+    this.serverTurnId = null;
+    if (!serverId) return;
+    this.finishedIds.add(serverId);
+    if (this.finishedIds.size > 128) {
+      this.finishedIds.delete(this.finishedIds.values().next().value!);
+    }
+  }
+
   private completeSubTurn(interrupted: boolean): void {
+    this.recordFinishedServerTurn();
     this.flushSubTurnItems(interrupted);
     const resolve = this.subTurnResolver;
     this.subTurnResolver = null;
@@ -3611,6 +3773,7 @@ class CodexSession implements KernelSession {
 
   private endTurn(turnId: string, interrupted: boolean): void {
     if (this.activeTurnId !== turnId) return;
+    this.recordFinishedServerTurn();
     this.activeTurnId = null;
     this.diffTurn = false;
     this.flushSubTurnItems(interrupted);
@@ -3668,6 +3831,26 @@ class CodexSession implements KernelSession {
     }
     return usage;
   }
+}
+
+export interface CodexSessionTimings {
+  /** Grace window (ms) for `turn/interrupt` before recycling a hung app-server. */
+  cancelGraceMs?: number;
+}
+
+export const DEFAULT_CODEX_SESSION_TIMINGS: Required<CodexSessionTimings> = Object.freeze({
+  cancelGraceMs: 8_000,
+});
+
+let activeCodexSessionTimings: Required<CodexSessionTimings> = {
+  ...DEFAULT_CODEX_SESSION_TIMINGS,
+};
+
+/** Test hook to override Codex cancel grace timings. */
+export function setCodexSessionTimingsForTest(overrides?: CodexSessionTimings): void {
+  activeCodexSessionTimings = overrides
+    ? { ...DEFAULT_CODEX_SESSION_TIMINGS, ...overrides }
+    : { ...DEFAULT_CODEX_SESSION_TIMINGS };
 }
 
 export default defineKernel({

@@ -17,7 +17,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PromptInputOptions } from "@baocode/kernel-sdk";
-import { usesFileTokenStorage } from "./credentials.ts";
+import { ensurePrimaryFileToken, usesFileTokenStorage } from "./credentials.ts";
 import {
   AGY_EFFORTS,
   AgyUnavailable,
@@ -283,6 +283,7 @@ export async function withAgyGeminiHome<T>(opts: {
   let geminiLink: string | null = null;
   try {
     await mkdir(target, { recursive: true });
+    if (!baseEnv.GEMINI_API_KEY) ensurePrimaryFileToken(target, win);
     tempHome = await mkdtemp(path.join(tmpdir(), "baocode-agy-home-"));
     geminiLink = path.join(tempHome, ".gemini");
     await symlink(target, geminiLink, win ? "junction" : undefined);
@@ -340,6 +341,7 @@ async function execCli(opts: {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
     });
   } catch (error) {
     throw new AgyUnavailable("Antigravity could not start", {
@@ -1586,6 +1588,7 @@ export function killProcessBestEffort(
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
+        windowsHide: true,
       });
     } else {
       proc.kill("SIGTERM");
@@ -1681,6 +1684,7 @@ export async function runHeadlessRemoteSignIn(
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",
+        windowsHide: true,
       },
     );
   } catch (error) {

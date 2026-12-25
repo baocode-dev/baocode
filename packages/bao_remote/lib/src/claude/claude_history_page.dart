@@ -1,16 +1,31 @@
 /// Some of a kept session's conversation, along the branch it ended on:
 /// its last turns, or those before others already read.
 class ClaudeHistoryPage {
-  const ClaudeHistoryPage(this.entries, {this.earlier});
+  const ClaudeHistoryPage(
+    this.entries, {
+    this.earlier,
+    this.toolResultTokens,
+  });
 
   /// The whole of it: nothing before.
-  const ClaudeHistoryPage.whole(this.entries) : earlier = null;
+  const ClaudeHistoryPage.whole(this.entries, {this.toolResultTokens})
+    : earlier = null;
 
   factory ClaudeHistoryPage.fromJson(Map<String, Object?> json) =>
-      ClaudeHistoryPage([
-        for (final entry in json['entries'] as List)
-          (entry as Map).cast<String, Object?>(),
-      ], earlier: json['earlier'] as String?);
+      ClaudeHistoryPage(
+        [
+          for (final entry in json['entries'] as List)
+            (entry as Map).cast<String, Object?>(),
+        ],
+        earlier: json['earlier'] as String?,
+        toolResultTokens: switch (json['toolResultTokens']) {
+          final Map<Object?, Object?> raw => {
+            for (final MapEntry(:key, :value) in raw.entries)
+              if (key is String && value is num) key: value.toInt(),
+          },
+          _ => null,
+        },
+      );
 
   /// Its lines, oldest first.
   final List<Map<String, Object?>> entries;
@@ -19,7 +34,16 @@ class ClaudeHistoryPage {
   /// the conversation.
   final String? earlier;
 
-  Map<String, Object?> toJson() => {'entries': entries, 'earlier': earlier};
+  /// Estimated tokens of tool results in the active branch after the last
+  /// compaction, summed by tool name (computed from the session index on page
+  /// 1 so the caller does not need to re-read the entire `.jsonl`).
+  final Map<String, int>? toolResultTokens;
+
+  Map<String, Object?> toJson() => {
+    'entries': entries,
+    'earlier': earlier,
+    if (toolResultTokens != null) 'toolResultTokens': toolResultTokens,
+  };
 }
 
 /// A match found inside an unloaded earlier turn of a session's index.

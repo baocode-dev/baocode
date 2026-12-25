@@ -117,6 +117,7 @@ class UsageStatTile extends StatelessWidget {
     borderRadius: const BorderRadius.all(Radius.circular(12)),
     frosted: true,
     showInnerTopHighlight: true,
+    enabled: true,
     padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
     fallbackDecoration: BoxDecoration(
       color: UsageCard.background,
@@ -1417,9 +1418,14 @@ class _RankRow extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: hovered && onTap != null,
+        selected: selected,
+        enabled: onTap != null,
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(6),
+        fallbackDecoration: BoxDecoration(
           color: selected
               ? AppColors.accent.withValues(alpha: 0.10)
               : hovered && onTap != null
@@ -1732,13 +1738,18 @@ class _UsageStackBarState extends State<UsageStackBar> {
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: widget._taps(i) ? () => widget.onTap!(i) : null,
-                        child: Container(
+                        child: OpticalControlSurface(
+                          tier: OpticalControlTier.row,
+                          hovered: _hovered == i && widget._taps(i),
+                          selected: widget.selected.contains(i),
+                          enabled: widget._taps(i),
                           width: width,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 4,
                             vertical: 3,
                           ),
-                          decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(4),
+                          fallbackDecoration: BoxDecoration(
                             color: widget.selected.contains(i)
                                 ? AppColors.accent.withValues(alpha: 0.14)
                                 : _hovered == i && widget._taps(i)

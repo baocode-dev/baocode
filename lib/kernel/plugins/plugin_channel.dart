@@ -97,6 +97,11 @@ abstract interface class RemotePluginBridge {
   /// Closes a previously opened loopback forward [id].
   Future<void> closeLoopback(String id);
 
+  /// Resolves the current proxy environment variables for processes running on
+  /// [host] (reverse-forwarding local loopback proxies when needed). Returns
+  /// empty when [host] is not connected or no proxy applies.
+  Future<Map<String, String>> proxyEnvironment(String host);
+
   /// Optionally creates a [ClaudeCodeTransport] for [pluginId] running on
   /// [host] (for example backed by the remote host's `SessionStore` and
   /// `ForeignBrief`). Returning `null` falls back to `PluginClaudeTransport`

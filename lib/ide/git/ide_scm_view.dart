@@ -898,7 +898,7 @@ class IdeScmViewState extends State<IdeScmView>
               IdePaneAction(
                 icon: Codicons.refresh,
                 tooltip: l10n.commonRefresh,
-                onPressed: () => unawaited(_refreshRepositories()),
+                onPressed: _refreshRepositories,
               ),
               IdeMenuButton(
                 icon: Codicons.ellipsis,
@@ -930,7 +930,7 @@ class IdeScmViewState extends State<IdeScmView>
                 IdePaneAction(
                   icon: Codicons.refresh,
                   tooltip: l10n.commonRefresh,
-                  onPressed: () => unawaited(git.refresh()),
+                  onPressed: git.refresh,
                 ),
               ],
               body: _graphList(git),
@@ -2331,7 +2331,7 @@ class IdeScmViewState extends State<IdeScmView>
             _InlineAction(
               icon: Codicons.refresh,
               tooltip: l10n.commonRefresh,
-              onPressed: () => unawaited(_run(git.refresh)),
+              onPressed: () => _run(git.refresh),
             ),
             _InlineAction(
               icon: Codicons.ellipsis,
@@ -3334,14 +3334,21 @@ class IdeGitGraph extends StatelessWidget {
           // What is behind the circles: the row's list color over the side
           // bar (media/scm.css).
           final colors = themeColors;
+          final style = ThemeSurfaceStyle.current;
           final background = Color.alphaBlend(
-            selected
-                ? colors[controller.focusNode.hasFocus
-                      ? 'list.activeSelectionBackground'
-                      : 'list.inactiveSelectionBackground']
-                : hovered
-                ? colors['list.hoverBackground']
-                : Colors.transparent,
+            style != null
+                ? (selected
+                      ? style.selectedFillStart
+                      : hovered
+                      ? style.hoverFillStart
+                      : Colors.transparent)
+                : (selected
+                      ? colors[controller.focusNode.hasFocus
+                            ? 'list.activeSelectionBackground'
+                            : 'list.inactiveSelectionBackground']
+                      : hovered
+                      ? colors['list.hoverBackground']
+                      : Colors.transparent),
             this.background ??
                 IslandSurface.colorOf(context) ??
                 AppColors.background,
@@ -3489,7 +3496,7 @@ class _InlineAction extends StatelessWidget {
 
   final IconData icon;
   final String tooltip;
-  final VoidCallback onPressed;
+  final FutureOr<void> Function() onPressed;
 
   @override
   Widget build(BuildContext context) => IdeActionButton(

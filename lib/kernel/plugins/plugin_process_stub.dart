@@ -90,6 +90,24 @@ class PluginProcess {
 
   static const protocolVersion = 2;
 
+  static List<String> buildRunnerArgs(
+    KernelHostRuntimePaths runtime, {
+    required String pluginDir,
+    required String entryPath,
+  }) => [
+    'run',
+    '--smol',
+    runtime.runnerPath,
+    '--plugin',
+    pluginDir,
+    '--entry',
+    entryPath,
+    '--sdk',
+    runtime.sdkPath,
+    '--acp',
+    runtime.acpPath,
+  ];
+
   static bool isValidSecretKey(String key) =>
       key.isNotEmpty &&
       key.length <= 256 &&
@@ -236,8 +254,11 @@ class PluginProcess {
 
   Future<void> notifyConfigUpdated(
     Map<String, Object?> config,
-    Map<String, String> secrets,
-  ) async {}
+    Map<String, String> secrets, {
+    Map<String, String>? proxyEnv,
+  }) async {}
+
+  Future<void> notifyProxyUpdated(Map<String, String> proxyEnv) async {}
 
   Future<void> stop({String? reason}) async {}
 

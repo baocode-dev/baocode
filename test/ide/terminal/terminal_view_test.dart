@@ -30,6 +30,7 @@ import 'fake_terminal.dart';
 Future<({TerminalInstance terminal, FakePty pty})> _show(
   WidgetTester tester, {
   List<ShortcutActivator> skipShell = const [],
+  VoidCallback? onRefresh,
   VoidCallback? onKill,
   ValueChanged<TerminalLink>? onOpenLink,
   Map<String, bool> files = const {},
@@ -66,6 +67,7 @@ Future<({TerminalInstance terminal, FakePty pty})> _show(
                 child: TerminalView(
                   terminal,
                   skipShell: skipShell,
+                  onRefresh: onRefresh,
                   onKill: onKill,
                   onOpenLink: onOpenLink,
                   mirror: mirror,
@@ -668,6 +670,29 @@ void main() {
 
     await menu('Kill Terminal');
     expect(kills, 1);
+  });
+
+  testWidgets('context menu shows Refresh only when onRefresh is provided', (
+    tester,
+  ) async {
+    var refreshes = 0;
+    await _show(tester);
+    final grid =
+        tester.getTopLeft(find.byType(TerminalWidget)) + const Offset(40, 40);
+    await tester.tapAt(grid, buttons: kSecondaryButton);
+    await _settle(tester);
+    expect(find.text('Refresh'), findsNothing);
+    // Dismiss menu.
+    await tester.tapAt(const Offset(5, 5));
+    await _settle(tester);
+
+    await _show(tester, onRefresh: () => refreshes++);
+    await tester.tapAt(grid, buttons: kSecondaryButton);
+    await _settle(tester);
+    expect(find.text('Refresh'), findsOneWidget);
+    await tester.tap(find.text('Refresh'));
+    await _settle(tester);
+    expect(refreshes, 1);
   });
 
   testWidgets(

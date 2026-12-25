@@ -102,7 +102,6 @@ class IdeLineChangePopup extends StatelessWidget {
     final was = originalOf(change, original);
     return OpticalDialogSurface.wrap(
       borderRadius: BorderRadius.circular(8),
-      blurSigma: 16,
       showTopHighlight: false,
       showTopAura: false,
       withMaterial: true,

@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:baocode/bash_exe/bao_bash.dart';
 import 'package:baocode/bash_exe/bao_bash_io.dart';
 import 'package:baocode/bash_exe/bao_bash_view.dart';
+import 'package:baocode/ide/ide_button.dart';
 import 'package:baocode/tips/feature_tip.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/material.dart';
@@ -466,5 +467,48 @@ void main() {
         'https://github.com/baocode-dev/bash-exe',
       );
     });
+
+    testWidgets(
+      'Command Line preserves BaoCode Bash update progress and spinning button across unmount and remount',
+      (tester) async {
+        final host = _Host(latest: _latest('0.2.0'))
+          ..kept = (
+            version: '0.1.0',
+            executable: r'C:\data\tools\bash-exe\0.1.0\bash.exe',
+          )
+          ..downloading = Completer<void>();
+        final bash = BaoBash(host: host, settings: _Settings());
+        addTearDown(bash.dispose);
+        await bash.check(force: true);
+
+        await pump(
+          tester,
+          SizedBox(width: 900, child: CommandLineSettings(bash: bash)),
+        );
+        await tester.pump();
+        await tester.tap(find.widgetWithText(IdeButton, 'Update'));
+        await tester.pump();
+        expect(find.text('Downloading… 50%'), findsOneWidget);
+
+        // Leave Settings → General and come back.
+        await pump(tester, const SizedBox.shrink());
+        await pump(
+          tester,
+          SizedBox(width: 900, child: CommandLineSettings(bash: bash)),
+        );
+        await tester.pump();
+
+        expect(find.text('Downloading… 50%'), findsOneWidget);
+        final updateBtn = tester.widget<IdeButton>(
+          find.widgetWithText(IdeButton, 'Update'),
+        );
+        expect(updateBtn.spinning, isTrue);
+        expect(updateBtn.onPressed, isNull);
+
+        host.downloading!.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('Version 0.2.0 installed.'), findsOneWidget);
+      },
+    );
   });
 }

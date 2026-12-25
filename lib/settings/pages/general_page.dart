@@ -62,6 +62,7 @@ class GeneralSettingsPage extends StatelessWidget {
     this.tips,
     this.claudeStatus,
     this.bash,
+    this.installActions,
   });
 
   /// settings.json; none under test, where choices are not kept.
@@ -76,6 +77,10 @@ class GeneralSettingsPage extends StatelessWidget {
 
   /// The feature tips: those not on yet are listed first.
   final FeatureTipsController? tips;
+
+  /// Persisted state for install/uninstall actions on this page (`code` shell
+  /// command and system context menu) across settings section switches.
+  final GeneralInstallActionsController? installActions;
 
   static String attributionName(BuildContext context, CommitAttribution value) {
     final l10n = context.l10n;
@@ -700,9 +705,13 @@ class GeneralSettingsPage extends StatelessWidget {
               ],
             ),
             if (ShellCommand.supported)
-              const SettingsCard(children: [_ShellCommandSetting()]),
+              SettingsCard(
+                children: [_ShellCommandSetting(controller: installActions)],
+              ),
             if (ContextMenu.supported)
-              const SettingsCard(children: [_ContextMenuSetting()]),
+              SettingsCard(
+                children: [_ContextMenuSetting(controller: installActions)],
+              ),
           ],
         );
       },
@@ -710,213 +719,318 @@ class GeneralSettingsPage extends StatelessWidget {
   }
 }
 
+/// Persists in-flight status and last outcome for Settings → General system
+/// integration install actions (`code` CLI command and Finder/Explorer context
+/// menu) across Settings tab switches.
+class GeneralInstallActionsController extends ChangeNotifier {
+  ShellCommandStatus? shellStatus;
+  bool shellInstalling = false;
+  bool shellUninstalling = false;
+  ShellCommandOutcome? shellOutcome;
+
+  ContextMenuStatus? contextMenuStatus;
+  bool contextMenuInstalling = false;
+  bool contextMenuUninstalling = false;
+  String? contextMenuError;
+
+  bool _disposed = false;
+
+  bool get shellBusy => shellInstalling || shellUninstalling;
+  bool get contextMenuBusy => contextMenuInstalling || contextMenuUninstalling;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  Future<void> refreshShellStatus() async {
+    final status = await ShellCommand.status();
+    shellStatus = status;
+    _notify();
+  }
+
+  Future<void> runShellCommand(
+    BuildContext context,
+    Future<ShellCommandOutcome?> Function(BuildContext) action, {
+    required bool installing,
+  }) async {
+    if (shellBusy) return;
+    shellInstalling = installing;
+    shellUninstalling = !installing;
+    shellOutcome = null;
+    _notify();
+    try {
+      shellOutcome = await action(context);
+    } finally {
+      shellInstalling = false;
+      shellUninstalling = false;
+      _notify();
+    }
+    await refreshShellStatus();
+  }
+
+  Future<void> refreshContextMenuStatus() async {
+    ContextMenuStatus status;
+    try {
+      status = await ContextMenu.status();
+    } on ContextMenuException catch (error) {
+      status = ContextMenuStatus.off;
+      contextMenuError = error.message;
+    }
+    contextMenuStatus = status;
+    _notify();
+  }
+
+  Future<void> runContextMenu(
+    Future<void> Function() action, {
+    required bool installing,
+  }) async {
+    if (contextMenuBusy) return;
+    contextMenuInstalling = installing;
+    contextMenuUninstalling = !installing;
+    contextMenuError = null;
+    _notify();
+    try {
+      await action();
+    } on ContextMenuException catch (failure) {
+      contextMenuError = failure.message;
+    } on Object catch (failure) {
+      contextMenuError = '$failure';
+    } finally {
+      contextMenuInstalling = false;
+      contextMenuUninstalling = false;
+      _notify();
+    }
+    await refreshContextMenuStatus();
+  }
+}
+
 /// Whether the `code` command is installed, and the buttons to install or
 /// remove it; what that came to, under them.
 class _ShellCommandSetting extends StatefulWidget {
-  const _ShellCommandSetting();
+  const _ShellCommandSetting({this.controller});
+
+  final GeneralInstallActionsController? controller;
 
   @override
   State<_ShellCommandSetting> createState() => _ShellCommandSettingState();
 }
 
 class _ShellCommandSettingState extends State<_ShellCommandSetting> {
-  ShellCommandStatus? _status;
-  bool _busy = false;
-  ShellCommandOutcome? _outcome;
+  late GeneralInstallActionsController _controller =
+      widget.controller ?? GeneralInstallActionsController();
+  late bool _ownsController = widget.controller == null;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_read());
-  }
-
-  Future<void> _read() async {
-    final status = await ShellCommand.status();
-    if (mounted) setState(() => _status = status);
-  }
-
-  Future<void> _run(
-    Future<ShellCommandOutcome?> Function(BuildContext) action,
-  ) async {
-    setState(() {
-      _busy = true;
-      _outcome = null;
-    });
-    final outcome = await action(context);
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _outcome = outcome;
-    });
-    await _read();
+    unawaited(_controller.refreshShellStatus());
   }
 
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final status = _status;
-    final outcome = _outcome;
-    return SettingsRow(
-      label: l10n.generalSettingsShellCommand,
-      description: l10n.generalSettingsShellCommandDescription(
-        ShellCommand.location,
-      ),
-      below: [
-        if (status != null)
-          Text(switch (status) {
-            ShellCommandStatus.installed =>
-              l10n.generalSettingsShellCommandInstalled,
-            ShellCommandStatus.occupied =>
-              l10n.generalSettingsShellCommandOccupied,
-            _ => l10n.generalSettingsShellCommandNotInstalled,
-          }, style: SettingsText.description),
-        if (outcome != null)
-          SelectableText(
-            outcome.message,
-            style: outcome.severity == IdeSeverity.error
-                ? SettingsText.description.copyWith(
-                    color: themeColors['errorForeground'],
-                  )
-                : SettingsText.description,
-          ),
-      ],
-      trailing: SettingsButtons(
-        children: [
-          IdeButton(
-            label: l10n.generalSettingsShellCommandInstall,
-            onPressed: _busy || status == null
-                ? null
-                : () => unawaited(_run(installShellCommand)),
-          ),
-          IdeButton(
-            label: l10n.generalSettingsShellCommandUninstall,
-            secondary: true,
-            onPressed: _busy || status != ShellCommandStatus.installed
-                ? null
-                : () => unawaited(_run(uninstallShellCommand)),
-          ),
-        ],
-      ),
-    );
+  void didUpdateWidget(_ShellCommandSetting oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      if (_ownsController) _controller.dispose();
+      _controller = widget.controller ?? GeneralInstallActionsController();
+      _ownsController = widget.controller == null;
+      unawaited(_controller.refreshShellStatus());
+    }
   }
+
+  @override
+  void dispose() {
+    if (_ownsController) _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _controller,
+    builder: (context, _) {
+      final l10n = context.l10n;
+      final status = _controller.shellStatus;
+      final outcome = _controller.shellOutcome;
+      final busy = _controller.shellBusy;
+      return SettingsRow(
+        label: l10n.generalSettingsShellCommand,
+        description: l10n.generalSettingsShellCommandDescription(
+          ShellCommand.location,
+        ),
+        below: [
+          if (status != null)
+            Text(switch (status) {
+              ShellCommandStatus.installed =>
+                l10n.generalSettingsShellCommandInstalled,
+              ShellCommandStatus.occupied =>
+                l10n.generalSettingsShellCommandOccupied,
+              _ => l10n.generalSettingsShellCommandNotInstalled,
+            }, style: SettingsText.description),
+          if (outcome != null)
+            SelectableText(
+              outcome.message,
+              style: outcome.severity == IdeSeverity.error
+                  ? SettingsText.description.copyWith(
+                      color: themeColors['errorForeground'],
+                    )
+                  : SettingsText.description,
+            ),
+        ],
+        trailing: SettingsButtons(
+          children: [
+            IdeButton(
+              label: l10n.generalSettingsShellCommandInstall,
+              spinning: _controller.shellInstalling,
+              onPressed: busy || status == null
+                  ? null
+                  : () => unawaited(
+                      _controller.runShellCommand(
+                        context,
+                        installShellCommand,
+                        installing: true,
+                      ),
+                    ),
+            ),
+            IdeButton(
+              label: l10n.generalSettingsShellCommandUninstall,
+              secondary: true,
+              spinning: _controller.shellUninstalling,
+              onPressed: busy || status != ShellCommandStatus.installed
+                  ? null
+                  : () => unawaited(
+                      _controller.runShellCommand(
+                        context,
+                        uninstallShellCommand,
+                        installing: false,
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 /// Whether Open with BaoCode and Open with Fast Ide are in the system's
 /// context menu (see ContextMenu), and the buttons to turn them on or off
 /// (and, on macOS, System Settings' extensions); what failed, under them.
 class _ContextMenuSetting extends StatefulWidget {
-  const _ContextMenuSetting();
+  const _ContextMenuSetting({this.controller});
+
+  final GeneralInstallActionsController? controller;
 
   @override
   State<_ContextMenuSetting> createState() => _ContextMenuSettingState();
 }
 
 class _ContextMenuSettingState extends State<_ContextMenuSetting> {
-  ContextMenuStatus? _status;
-  bool _busy = false;
-  String? _error;
+  late GeneralInstallActionsController _controller =
+      widget.controller ?? GeneralInstallActionsController();
+  late bool _ownsController = widget.controller == null;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_read());
-  }
-
-  Future<void> _read() async {
-    ContextMenuStatus status;
-    try {
-      status = await ContextMenu.status();
-    } on ContextMenuException catch (error) {
-      status = ContextMenuStatus.off;
-      _error = error.message;
-    }
-    if (mounted) setState(() => _status = status);
-  }
-
-  Future<void> _run(Future<void> Function() action) async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    String? error;
-    try {
-      await action();
-    } on ContextMenuException catch (failure) {
-      error = failure.message;
-    } on Object catch (failure) {
-      error = '$failure';
-    }
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _error = error;
-    });
-    await _read();
+    unawaited(_controller.refreshContextMenuStatus());
   }
 
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final status = _status;
-    final error = _error;
-    final openSystemSettings = ContextMenu.openSystemSettings;
-    final ready = !_busy && status != null;
-    return SettingsRow(
-      label: AppPlatform.isMacOS
-          ? l10n.generalSettingsContextMenuFinder
-          : l10n.generalSettingsContextMenuExplorer,
-      description: [
-        l10n.generalSettingsContextMenuDescription,
-        if (AppPlatform.isMacOS) l10n.generalSettingsContextMenuMacNote,
-      ].join(' '),
-      below: [
-        if (status != null)
-          Text(switch (status) {
-            ContextMenuStatus.on => l10n.generalSettingsContextMenuOn,
-            ContextMenuStatus.off => l10n.generalSettingsContextMenuOff,
-            ContextMenuStatus.unsupported =>
-              l10n.generalSettingsContextMenuUnsupported,
-          }, style: SettingsText.description),
-        if (error != null)
-          SelectableText(
-            l10n.generalSettingsContextMenuFailed(error),
-            style: SettingsText.description.copyWith(
-              color: themeColors['errorForeground'],
-            ),
-          ),
-      ],
-      trailing: SettingsButtons(
-        children: [
-          IdeButton(
-            label: l10n.generalSettingsContextMenuTurnOn,
-            onPressed: ready && status == ContextMenuStatus.off
-                ? () => unawaited(
-                    _run(
-                      () => ContextMenu.install((
-                        agent: l10n.contextMenuOpenWith('BaoCode'),
-                        ide: l10n.contextMenuOpenWith('Fast Ide'),
-                      )),
-                    ),
-                  )
-                : null,
-          ),
-          IdeButton(
-            label: l10n.generalSettingsContextMenuTurnOff,
-            secondary: true,
-            onPressed: ready && status == ContextMenuStatus.on
-                ? () => unawaited(_run(ContextMenu.uninstall))
-                : null,
-          ),
-          if (openSystemSettings != null)
-            IdeButton(
-              label: l10n.generalSettingsContextMenuSystemSettings,
-              secondary: true,
-              onPressed: () => unawaited(openSystemSettings()),
+  void didUpdateWidget(_ContextMenuSetting oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      if (_ownsController) _controller.dispose();
+      _controller = widget.controller ?? GeneralInstallActionsController();
+      _ownsController = widget.controller == null;
+      unawaited(_controller.refreshContextMenuStatus());
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_ownsController) _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _controller,
+    builder: (context, _) {
+      final l10n = context.l10n;
+      final status = _controller.contextMenuStatus;
+      final error = _controller.contextMenuError;
+      final openSystemSettings = ContextMenu.openSystemSettings;
+      final ready = !_controller.contextMenuBusy && status != null;
+      return SettingsRow(
+        label: AppPlatform.isMacOS
+            ? l10n.generalSettingsContextMenuFinder
+            : l10n.generalSettingsContextMenuExplorer,
+        description: [
+          l10n.generalSettingsContextMenuDescription,
+          if (AppPlatform.isMacOS) l10n.generalSettingsContextMenuMacNote,
+        ].join(' '),
+        below: [
+          if (status != null)
+            Text(switch (status) {
+              ContextMenuStatus.on => l10n.generalSettingsContextMenuOn,
+              ContextMenuStatus.off => l10n.generalSettingsContextMenuOff,
+              ContextMenuStatus.unsupported =>
+                l10n.generalSettingsContextMenuUnsupported,
+            }, style: SettingsText.description),
+          if (error != null)
+            SelectableText(
+              l10n.generalSettingsContextMenuFailed(error),
+              style: SettingsText.description.copyWith(
+                color: themeColors['errorForeground'],
+              ),
             ),
         ],
-      ),
-    );
-  }
+        trailing: SettingsButtons(
+          children: [
+            IdeButton(
+              label: l10n.generalSettingsContextMenuTurnOn,
+              spinning: _controller.contextMenuInstalling,
+              onPressed: ready && status == ContextMenuStatus.off
+                  ? () => unawaited(
+                      _controller.runContextMenu(
+                        () => ContextMenu.install((
+                          agent: l10n.contextMenuOpenWith('BaoCode'),
+                          ide: l10n.contextMenuOpenWith('Fast Ide'),
+                        )),
+                        installing: true,
+                      ),
+                    )
+                  : null,
+            ),
+            IdeButton(
+              label: l10n.generalSettingsContextMenuTurnOff,
+              secondary: true,
+              spinning: _controller.contextMenuUninstalling,
+              onPressed: ready && status == ContextMenuStatus.on
+                  ? () => unawaited(
+                      _controller.runContextMenu(
+                        ContextMenu.uninstall,
+                        installing: false,
+                      ),
+                    )
+                  : null,
+            ),
+            if (openSystemSettings != null)
+              IdeButton(
+                label: l10n.generalSettingsContextMenuSystemSettings,
+                secondary: true,
+                onPressed: () => unawaited(openSystemSettings()),
+              ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 /// The Claude Code to run: the path set (none for the newest found), and

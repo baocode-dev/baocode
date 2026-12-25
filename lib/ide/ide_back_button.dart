@@ -5,6 +5,7 @@ import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
+import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
 /// The way back out of a page: "← Back" atop the settings' sidebar,
@@ -200,16 +201,17 @@ class _CompactState extends State<_Compact> {
       scale: SpecularScale.compact,
       borderRadius: BorderRadius.circular(6),
       selected: _focused,
-      showStaticRim: _focused,
-      staticRimTopColor: style.focusedRingTopColor,
-      staticRimBottomColor: style.focusedRingBottomColor,
-      showInnerTopHighlight: lit,
+      enabled: !themeColors.highContrast,
+      showStaticRim: _focused || lit,
+      staticRimTopColor: _focused
+          ? style.focusedRingTopColor
+          : (lit ? style.hoverRimTop : null),
+      staticRimBottomColor: _focused
+          ? style.focusedRingBottomColor
+          : (lit ? style.hoverRimBottom : null),
+      showInnerTopHighlight: false,
       backgroundGradient: lit
-          ? LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [style.rowHoverTop, style.rowHoverBottom],
-            )
+          ? LinearGradient(colors: [style.hoverFillStart, style.hoverFillEnd])
           : null,
       child: pill,
     );

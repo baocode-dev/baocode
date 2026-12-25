@@ -322,6 +322,50 @@ void main() {
       );
       expect(ReplySuggestions.of(raw), ['继续', '检查 [dependence] 联动']);
     });
+
+    test('bare empty [next-button] tokens do not break adjacent suggestions '
+        '(#1580)', () {
+      // Exact #1580 layout: bare token between valid tail suggestions.
+      final raw =
+          '……正文……\n\n'
+          '${_btn('选项甲')} [$_b] ${_btn('选项乙')} ${_btn('选项丙')}';
+      expect(ReplySuggestions.strip(raw), '……正文……');
+      expect(ReplySuggestions.of(raw), ['选项甲', '选项乙', '选项丙']);
+
+      // At start, middle, end, and mixed with empty [next-button:].
+      final mixed =
+          'ok\n[$_b] ${_btn('a')} ${_btn('')} [$_b] ${_btn('b')} [$_b]';
+      expect(ReplySuggestions.strip(mixed), 'ok');
+      expect(ReplySuggestions.of(mixed), ['a', 'b']);
+
+      // Standalone mid-text line with prose after.
+      final mid = '前文\n\n${_btn('选项甲')} [$_b] ${_btn('选项乙')}\n\n后文';
+      expect(ReplySuggestions.strip(mid), '前文\n\n后文');
+      expect(ReplySuggestions.of(mid), ['选项甲', '选项乙']);
+
+      // Alone on the last line or after an earlier mid-text block.
+      expect(ReplySuggestions.strip('正文\n\n[$_b]'), '正文');
+      expect(ReplySuggestions.of('正文\n\n[$_b]'), isEmpty);
+      expect(
+        ReplySuggestions.strip('前文\n\n${_btn('旧建议')}\n\n后文\n\n[$_b]'),
+        '前文\n\n后文',
+      );
+      expect(ReplySuggestions.of('前文\n\n${_btn('旧建议')}\n\n后文\n\n[$_b]'), [
+        '旧建议',
+      ]);
+
+      // Bare token in prose, inline code, fenced code, or lookalike names stay.
+      for (final intact in [
+        '正文中写 [$_b] 接着说。',
+        '格式是 `[$_b]`',
+        '```\n[$_b]\n```',
+        'ok\n[${_b}s:a]',
+        'ok\n[$_b-x]',
+      ]) {
+        expect(ReplySuggestions.strip(intact), intact);
+        expect(ReplySuggestions.of(intact), isEmpty);
+      }
+    });
   });
 
   group('in the text (legacy XML tag compatibility)', () {

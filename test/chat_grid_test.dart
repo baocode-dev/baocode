@@ -477,4 +477,55 @@ void main() {
     expect(grid.neighbor('C', PaneSide.left), 'A');
     expect(grid.neighbor('B', PaneSide.right), isNull);
   });
+
+  test('detaching a tab pulls it out of its pane to split or cover another', () {
+    final grid = ChatGrid<String>()
+      ..show('A')
+      ..split('A', PaneSide.right, 'B')
+      ..cover('B', 'C')
+      ..cover('C', 'D');
+    expect(grid.ownerOf('B'), 'D');
+    expect(grid.ownerOf('C'), 'D');
+    expect(grid.ownerOf('D'), 'D');
+    expect(grid.ownerOf('A'), 'A');
+    expect(grid.ownerOf('gone'), isNull);
+    expect(grid.canDetach('A'), isFalse);
+    expect(grid.canDetach('B'), isTrue);
+    expect(grid.canDetach('D'), isTrue);
+
+    // No-op: pane with no tabs under it, center of own pane, missing tab/target.
+    expect(grid.detach('A', 'D', side: PaneSide.right), isFalse);
+    expect(grid.detach('B', 'D'), isFalse);
+    expect(grid.detach('D', 'D'), isFalse);
+    expect(grid.detach('gone', 'A', side: PaneSide.right), isFalse);
+    expect(grid.detach('B', 'gone', side: PaneSide.right), isFalse);
+    expect(shape(grid), 'A | D');
+
+    // Detaching the active tab onto an edge of its own pane uncovers the next
+    // tab behind it and splits beside it.
+    expect(grid.detach('D', 'D', side: PaneSide.right), isTrue);
+    expect(shape(grid), 'A | C | D');
+    expect(grid.under('C'), ['B']);
+    expect(grid.under('D'), isEmpty);
+
+    // Detaching a covered tab onto an edge of its own pane leaves the shown
+    // tab in place.
+    expect(grid.detach('B', 'C', side: PaneSide.bottom), isTrue);
+    expect(shape(grid), 'A | C/B | D');
+    expect(grid.under('C'), isEmpty);
+
+    // Detaching an active tab onto the center of another pane covers that pane
+    // while leaving the next covered tab behind.
+    grid.cover('C', 'E');
+    expect(grid.detach('E', 'A'), isTrue);
+    expect(shape(grid), 'E | C/B | D');
+    expect(grid.under('E'), ['A']);
+    expect(grid.under('C'), isEmpty);
+
+    // Detaching a covered tab onto the center of another pane moves it there.
+    expect(grid.detach('A', 'D'), isTrue);
+    expect(shape(grid), 'E | C/B | A');
+    expect(grid.under('E'), isEmpty);
+    expect(grid.under('A'), ['D']);
+  });
 }

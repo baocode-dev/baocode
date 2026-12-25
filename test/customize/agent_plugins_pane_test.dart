@@ -1690,4 +1690,179 @@ void main() {
       expect(find.byType(Tooltip), findsNothing);
     },
   );
+
+  testWidgets(
+    'preserves running plugin CLI update action, progress, and outcome when leaving detail or unmounting pane',
+    (tester) async {
+      final updateGate = Completer<PluginActionResult>();
+      var cancelled = false;
+      final panel = const PluginStatusPanel(
+        setupStage: PluginSetupStage.ready,
+        cards: [
+          PluginStatusCard(
+            id: 'cli',
+            title: LocalizedText.plain('Antigravity CLI'),
+            rows: [
+              PluginStatusRow(
+                label: LocalizedText.plain('Version'),
+                value: LocalizedText.plain('1.6.3'),
+                monospace: true,
+              ),
+            ],
+            actions: [
+              PluginActionSpec(
+                id: 'update',
+                label: LocalizedText.plain('Update'),
+                busyLabel: LocalizedText.plain('Updating…'),
+                icon: 'cloud-download',
+                style: PluginActionStyle.primary,
+              ),
+            ],
+          ),
+        ],
+      );
+      final manager = _FakeKernelPluginManager(
+        installed: [
+          _record(
+            id: 'antigravity',
+            label: 'Antigravity',
+            capabilities: const {
+              KernelCapability.statusPanel,
+              KernelCapability.actions,
+            },
+          ),
+          _record(id: 'codex', label: 'Codex'),
+        ],
+      );
+      manager.statuses['antigravity'] = panel;
+      manager.onRunAction = (id, actionId, cancel) async {
+        cancel?.then((_) => cancelled = true);
+        return updateGate.future;
+      };
+
+      await pumpPane(tester, manager: manager, selectedPluginId: 'antigravity');
+      await tester.tap(find.widgetWithText(IdeButton, 'Update'));
+      await tester.pump();
+      manager.emitActionProgress(
+        'antigravity',
+        'update',
+        const PluginActionProgress(
+          actionId: 'update',
+          progress: 0.45,
+          message: LocalizedText.plain('Downloading… 45%'),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Downloading… 45%'), findsOneWidget);
+      expect(find.widgetWithText(IdeButton, 'Cancel'), findsOneWidget);
+
+      // Navigate back to browse grid: must NOT cancel the running update.
+      await tester.tap(find.bySemanticsLabel('Back'));
+      await tester.pump();
+      expect(cancelled, isFalse);
+
+      // Completely unmount AgentPluginsPane (user switched to chat).
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pump();
+      expect(cancelled, isFalse);
+
+      // Update progresses while user is away.
+      manager.emitActionProgress(
+        'antigravity',
+        'update',
+        const PluginActionProgress(
+          actionId: 'update',
+          progress: 0.72,
+          message: LocalizedText.plain('Downloading… 72%'),
+        ),
+      );
+
+      // Return to Antigravity detail: live progress and Cancel button are intact.
+      await pumpPane(tester, manager: manager, selectedPluginId: 'antigravity');
+      expect(find.text('Downloading… 72%'), findsOneWidget);
+      expect(find.widgetWithText(IdeButton, 'Cancel'), findsOneWidget);
+      expect(_buttonByLabel(tester, 'Updating…').onPressed, isNull);
+      expect(manager.runActionCalls, [('antigravity', 'update')]);
+
+      // Leave again and let the update finish while away.
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pump();
+      updateGate.complete(
+        const PluginActionResult(
+          ok: true,
+          message: LocalizedText.plain('Updated Antigravity to 1.6.4.'),
+          refreshStatus: true,
+        ),
+      );
+      await tester.pump();
+
+      // Return after completion: result banner persists and can be dismissed.
+      await pumpPane(tester, manager: manager, selectedPluginId: 'antigravity');
+      expect(find.text('Updated Antigravity to 1.6.4.'), findsOneWidget);
+      expect(find.widgetWithText(IdeButton, 'Cancel'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'preserves plugin package update and catalog install progress across pane unmount and remount',
+    (tester) async {
+      final updateGate = Completer<void>();
+      final installGate = Completer<void>();
+      final manager = _FakeKernelPluginManager(
+        installed: [_record(id: 'antigravity', label: 'Antigravity')],
+        catalog: const [
+          CatalogEntry(
+            id: 'pi',
+            name: '@baocode/kernel-pi',
+            label: 'Pi',
+            description: 'Pi agent',
+            source: 'bundled:pi',
+            bundled: true,
+          ),
+        ],
+        onInstall: (_, onProgress) async {
+          onProgress?.call('dependencies', 0.5);
+          await installGate.future;
+        },
+      );
+      manager.onUpdate = (_, onProgress) async {
+        onProgress?.call('fetching', 0.35);
+        await updateGate.future;
+      };
+
+      // Start catalog install from browse grid.
+      await pumpPane(tester, manager: manager);
+      await tester.tap(find.bySemanticsLabel('Install Pi'));
+      await tester.pump();
+      expect(manager.catalogInstallOf('pi')?.stage, 'dependencies');
+
+      // Open Antigravity detail and start package update via overflow menu.
+      await tester.tap(find.text('Antigravity'));
+      await tester.pump();
+      await tester.tap(find.byIcon(Codicons.ellipsis));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Update'));
+      await tester.pump();
+      expect(find.text('Downloading plugin…'), findsOneWidget);
+
+      // Unmount the whole pane (user leaves PluginsView).
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pump();
+
+      // Remount into Antigravity detail: package update progress is preserved.
+      await pumpPane(tester, manager: manager, selectedPluginId: 'antigravity');
+      expect(find.text('Downloading plugin…'), findsOneWidget);
+      expect(manager.updateCalls, ['antigravity']);
+
+      // Remount into Pi catalog detail: install progress is preserved and
+      // Install button stays disabled.
+      await pumpPane(tester, manager: manager, selectedPluginId: 'pi');
+      expect(find.text('Installing dependencies…'), findsOneWidget);
+      expect(manager.installCalls, [const BundledPluginSource('pi')]);
+
+      updateGate.complete();
+      installGate.complete();
+      await tester.pumpAndSettle();
+    },
+  );
 }

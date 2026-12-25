@@ -5,7 +5,14 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart'
-    show AgentPaths, ForeignBrief, McpBridge, SessionStore, newUuid;
+    show
+        AgentPaths,
+        ForeignBrief,
+        Hunk,
+        McpBridge,
+        SessionStore,
+        newUuid,
+        patchJson;
 import 'package:bao_remote/acp.dart'
     show
         ControlChannel,
@@ -14,12 +21,14 @@ import 'package:bao_remote/acp.dart'
         McpHttpServer,
         handoffReminder,
         handoffTranscript;
-import 'package:bao_remote/local.dart' show ClaudeEnvironment;
+import 'package:bao_remote/local.dart'
+    show ClaudeEnvironment, SessionIndexStore;
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_transport.dart';
+import '../claude_code/claude_storage_io.dart' show ClaudeStorage;
 import '../extension_switches.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
@@ -263,6 +272,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     required this.pluginId,
     required this.label,
     required this._store,
+    this._pendingStoreFile,
+    ({String? remoteSessionId, String? syncedUuid})? initialSync,
     required this._createKernel,
     this.protocolMode = KernelPluginManifest.defaultProtocolMode,
     this.legacyKernelIds = const [],
@@ -275,6 +286,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     Future<List<Map<String, Object?>>> Function()? mcpServersLoader,
     FutureOr<void> Function(Map<String, Object?> settings)?
     onFlagSettingsChanged,
+    this.cancelGrace = const Duration(seconds: 10),
     this._environment,
   }) : _mode = launch.permissionMode ?? 'default',
        _prePlanMode = (launch.permissionMode ?? 'default') == 'plan'
@@ -320,7 +332,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ),
       );
     }
-    _loadSyncState();
+    if (initialSync != null) {
+      _remoteSessionId = initialSync.remoteSessionId;
+      _syncedUuid = initialSync.syncedUuid;
+    } else if (_pendingStoreFile == null) {
+      _loadSyncState();
+    }
   }
 
   /// Note entry `type` recorded beside the conversation JSONL.
@@ -346,6 +363,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     Future<List<Map<String, Object?>>> Function()? mcpServersLoader,
     FutureOr<void> Function(Map<String, Object?> settings)?
     onFlagSettingsChanged,
+    Duration cancelGrace = const Duration(seconds: 10),
     Map<String, String>? environment,
     bool isRemote = false,
     RemoteWorkspaceConfig? remoteWorkspace,
@@ -353,19 +371,34 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (store == null && !isRemote && !Directory(launch.cwd).existsSync()) {
       throw ClaudeFolderGone(launch.cwd);
     }
-    final resolvedStore =
-        store ??
-        (isRemote
-            ? SessionStore(
-                sessionId: launch.resume ?? newUuid(),
-                cwd: launch.cwd,
-              )
-            : await _openStore(launch, environment: environment));
+    final SessionStore resolvedStore;
+    String? pendingStoreFile;
+    ({String? remoteSessionId, String? syncedUuid})? initialSync;
+    if (store != null) {
+      resolvedStore = store;
+    } else if (isRemote) {
+      resolvedStore = SessionStore(
+        sessionId: launch.resume ?? newUuid(),
+        cwd: launch.cwd,
+      );
+    } else {
+      final opened = await _openStoreLazy(
+        launch,
+        pluginId: pluginId,
+        legacyKernelIds: legacyKernelIds,
+        environment: environment,
+      );
+      resolvedStore = opened.store;
+      pendingStoreFile = opened.pendingFile;
+      initialSync = opened.sync;
+    }
     return PluginClaudeTransport._(
       launch: launch,
       pluginId: pluginId,
       label: label,
       store: resolvedStore,
+      pendingStoreFile: pendingStoreFile,
+      initialSync: initialSync,
       createKernel: createKernel,
       protocolMode: protocolMode,
       legacyKernelIds: legacyKernelIds,
@@ -377,12 +410,27 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       briefLoader: briefLoader,
       mcpServersLoader: mcpServersLoader,
       onFlagSettingsChanged: onFlagSettingsChanged,
+      cancelGrace: cancelGrace,
       environment: environment,
     );
   }
 
-  static Future<SessionStore> _openStore(
+  /// Opens a lightweight [SessionStore] handle for local resumed sessions
+  /// without eagerly decoding multi-MB `.jsonl` history during `prepare()`.
+  /// Only the latest sync marker is resolved (via the binary `SessionIndex`
+  /// sidecar when cached, or an off-isolate line scan otherwise); the full
+  /// chain is hydrated lazily on the first turn, rewind, or handoff.
+  static Future<
+    ({
+      SessionStore store,
+      String? pendingFile,
+      ({String? remoteSessionId, String? syncedUuid})? sync,
+    })
+  >
+  _openStoreLazy(
     ClaudeLaunch launch, {
+    required String pluginId,
+    required List<String> legacyKernelIds,
     Map<String, String>? environment,
   }) async {
     final base = environment ?? await ClaudeEnvironment.of();
@@ -392,19 +440,25 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     final file =
         (launch.resume != null ? paths.findSession(id) : null) ??
         paths.sessionFile(launch.cwd, id);
-    if (launch.resume != null && File(file).existsSync()) {
-      return SessionStore.resumeAsync(
-        sessionId: id,
-        cwd: launch.cwd,
-        file: file,
-        persist: launch.persist,
-      );
-    }
-    return SessionStore(
+    final store = SessionStore(
       sessionId: id,
       cwd: launch.cwd,
       file: launch.persist ? file : null,
     );
+    if (launch.resume == null || !File(file).existsSync()) {
+      return (store: store, pendingFile: null, sync: null);
+    }
+    final indexDir = ClaudeStorage.indexCacheDir;
+    final legacyIds = List<String>.of(legacyKernelIds);
+    final sync = await Isolate.run(
+      () => _readLatestSyncMarker(
+        file,
+        pluginId: pluginId,
+        legacyKernelIds: legacyIds,
+        indexDir: indexDir,
+      ),
+    );
+    return (store: store, pendingFile: file, sync: sync);
   }
 
   final ClaudeLaunch launch;
@@ -415,7 +469,34 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final bool isRemote;
   final RemoteWorkspaceConfig? _remoteWorkspace;
   McpHandler? _remoteMcpHandler;
-  final SessionStore _store;
+  SessionStore _store;
+  String? _pendingStoreFile;
+  Future<void>? _hydratingStore;
+  final List<Map<String, Object?>> _preHydrateNotes = [];
+
+  /// Hydrates [_store] from [_pendingStoreFile] off the UI isolate on first
+  /// access to the conversation chain (turn send, rewind, or handoff).
+  Future<void> _ensureStoreLoaded() {
+    final file = _pendingStoreFile;
+    if (file == null) return Future.value();
+    return _hydratingStore ??= () async {
+      final loaded = await SessionStore.resumeAsync(
+        sessionId: _store.sessionId,
+        cwd: _store.cwd,
+        file: file,
+        persist: launch.persist,
+      );
+      if (!launch.persist && _preHydrateNotes.isNotEmpty) {
+        for (final note in _preHydrateNotes) {
+          loaded.extras.add(note);
+        }
+      }
+      _preHydrateNotes.clear();
+      _store = loaded;
+      _pendingStoreFile = null;
+    }().whenComplete(() => _hydratingStore = null);
+  }
+
   final PluginKernelFactory _createKernel;
   final String? handoffDir;
   final PluginModelsCallback? onModelsChanged;
@@ -424,6 +505,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final Future<List<Map<String, Object?>>> Function()? _mcpServersLoader;
   final FutureOr<void> Function(Map<String, Object?> settings)?
   _onFlagSettingsChanged;
+  final Duration cancelGrace;
   final Map<String, String>? _environment;
 
   String? get _remoteServerName {
@@ -824,7 +906,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           _refuse(id, 'A title is required');
           return;
         }
-        _store.note({'type': 'custom-title', 'customTitle': title});
+        final note = {'type': 'custom-title', 'customTitle': title};
+        _store.note(note);
+        if (!launch.persist && _pendingStoreFile != null) {
+          _preHydrateNotes.add({...note, 'sessionId': _store.sessionId});
+        }
         final plugin = _plugin;
         if (plugin case final RenamesSession r
             when _hasCapability(plugin, KernelCapability.rename)) {
@@ -999,6 +1085,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   Future<Map<String, Object?>> _rewind(Map<String, Object?> request) async {
     final target = request['target_message_uuid'] as String?;
     if (target == null) return const {'rewound': false, 'error': 'No message'};
+    await _ensureStoreLoaded();
+    if (_closed) return const {'rewound': false, 'error': 'Closed'};
     if (_turn case final turn?) {
       if (request['interrupt_if_running'] != true) {
         return const {'rewound': false, 'error': 'A turn is running'};
@@ -1032,7 +1120,18 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
   void _interrupt() {
     final turn = _turn;
-    if (turn != null) turn.cancelled = true;
+    if (turn != null) {
+      final wasCancelled = turn.cancelled;
+      turn.cancelled = true;
+      if (!wasCancelled && !turn.done.isCompleted) {
+        turn.cancelTimer?.cancel();
+        turn.cancelTimer = Timer(cancelGrace, () {
+          if (_closed || _turn != turn || turn.done.isCompleted) return;
+          _disposePlugin();
+          turn.done.complete(TurnEnded(0, turn.id, interrupted: true));
+        });
+      }
+    }
     _cancelRemoteWorkspace();
     _plugin?.cancel();
   }
@@ -1105,6 +1204,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       'state': 'running',
     });
 
+    await _ensureStoreLoaded();
+    if (_closed) {
+      _turn = null;
+      return;
+    }
+
     final before = List<Map<String, Object?>>.of(_store.chain);
     _takeUp(uuid, content);
 
@@ -1157,7 +1262,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ended = await turn.done.future;
       } on Object catch (error) {
         turn.error ??= _cleanError(error);
+      } finally {
+        turn.cancelTimer?.cancel();
+        turn.cancelTimer = null;
       }
+    } else {
+      turn.cancelTimer?.cancel();
+      turn.cancelTimer = null;
     }
 
     if (_closed) {
@@ -1825,7 +1936,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       case ActivityReported(:final activity):
         final status = switch (activity?.kind) {
           KernelActivityKind.compacting => 'compacting',
-          KernelActivityKind.waiting => 'requesting',
+          KernelActivityKind.waiting ||
+          KernelActivityKind.retrying ||
+          KernelActivityKind.runningTool ||
+          KernelActivityKind.waitingSubagent => 'requesting',
           null => null,
         };
         _emit({'type': 'system', 'subtype': 'status', 'status': status});
@@ -1887,6 +2001,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       case TurnEnded():
         final turn = _turn;
         if (turn != null && turn.id == event.turnId && !turn.done.isCompleted) {
+          turn.cancelTimer?.cancel();
+          turn.cancelTimer = null;
           turn.done.complete(event);
         }
       case SwarmReported(:final swarm):
@@ -2592,8 +2708,60 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         'filePath': item.path,
         'oldString': oldLines,
         'newString': newLines,
+        if (item.lines.isNotEmpty)
+          'structuredPatch': patchJson(_diffHunks(item.lines)),
       },
     );
+  }
+
+  // Plugins number removals in the old file and all other lines in the new
+  // file. A gap on either side skips unchanged lines in both files.
+  static List<Hunk> _diffHunks(List<DiffLine> lines) {
+    final hunks = <Hunk>[];
+    var oldLine = 1;
+    var newLine = 1;
+    var oldStart = 1;
+    var newStart = 1;
+    var body = <String>[];
+    void flush() {
+      if (body.isEmpty) return;
+      hunks.add(
+        Hunk(
+          oldStart: oldStart == oldLine ? oldStart - 1 : oldStart,
+          oldLines: oldLine - oldStart,
+          newStart: newStart == newLine ? newStart - 1 : newStart,
+          newLines: newLine - newStart,
+          lines: body,
+        ),
+      );
+      body = <String>[];
+    }
+
+    for (final line in lines) {
+      final expected = line.type == DiffLineType.removed ? oldLine : newLine;
+      if (line.lineNumber > 0 && line.lineNumber != expected) {
+        flush();
+        final gap = line.lineNumber - expected;
+        oldLine += gap;
+        newLine += gap;
+        oldStart = oldLine;
+        newStart = newLine;
+      }
+      switch (line.type) {
+        case DiffLineType.added:
+          body.add('+${line.text}');
+          newLine++;
+        case DiffLineType.removed:
+          body.add('-${line.text}');
+          oldLine++;
+        case DiffLineType.context:
+          body.add(' ${line.text}');
+          oldLine++;
+          newLine++;
+      }
+    }
+    flush();
+    return hunks;
   }
 
   void _handleAgentItem(
@@ -3626,16 +3794,19 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     'ai-title',
   };
 
-  Future<PluginStoreChainSnapshot> _readStoreChain() async => (
-    chain: List<Map<String, Object?>>.of(_store.chain),
-    extras: [
-      for (final entry in _store.extras)
-        if (_forwardedExtraTypes.contains(entry['type'])) entry,
-    ],
-    file: _remoteWorkspace != null ? null : _store.file,
-    sessionId: _store.sessionId,
-    leaf: _store.leaf,
-  );
+  Future<PluginStoreChainSnapshot> _readStoreChain() async {
+    await _ensureStoreLoaded();
+    return (
+      chain: List<Map<String, Object?>>.of(_store.chain),
+      extras: [
+        for (final entry in _store.extras)
+          if (_forwardedExtraTypes.contains(entry['type'])) entry,
+      ],
+      file: _remoteWorkspace != null ? null : _store.file,
+      sessionId: _store.sessionId,
+      leaf: _store.leaf,
+    );
+  }
 
   void _handleStoreNote(String op, Map<String, Object?> entry) {
     if (op == 'rewindTo') {
@@ -3794,6 +3965,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       await _rawMessageChain.catchError((_) {});
       if (_closed) return;
     }
+    if (subtype == 'rewind_conversation') {
+      await _ensureStoreLoaded();
+      if (_closed) return;
+    }
     if (_plugin == null) {
       if (subtype == 'interrupt') {
         _respond(id);
@@ -3873,6 +4048,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
   void _enqueueRawUserMessage(Map<String, Object?> message) {
     _rawMessageChain = _rawMessageChain.then((_) async {
+      if (_closed) return;
+      await _ensureStoreLoaded();
       if (_closed) return;
       final before = List<Map<String, Object?>>.of(_store.chain);
       final transcriptFile = await _writeHandoffTranscript(before);
@@ -4968,8 +5145,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       unawaited(mcpServer.close().catchError((Object _) {}));
     }
     final turn = _turn;
-    if (turn != null && !turn.done.isCompleted) {
-      turn.done.complete(null);
+    if (turn != null) {
+      turn.cancelTimer?.cancel();
+      turn.cancelTimer = null;
+      if (!turn.done.isCompleted) {
+        turn.done.complete(null);
+      }
     }
     _disposePlugin();
     final rw = _remoteWorkspace;
@@ -5007,6 +5188,7 @@ class _ActiveTurn {
   double startCostUsd;
   bool statsCostUpdated = false;
   bool cancelled = false;
+  Timer? cancelTimer;
   String? error;
 }
 
@@ -5110,4 +5292,114 @@ class _EditWatchBridge implements EditWatch {
 
   @override
   Future<void> afterEdit(String path) => _notify('PostToolUse', path);
+}
+
+/// Resolves only the latest plugin sync marker (`kernel-session` or legacy
+/// `antigravity-session`) for [filePath] off the UI isolate, using the binary
+/// `SessionIndex` sidecar when fresh to avoid reading multi-MB `.jsonl` files.
+({String? remoteSessionId, String? syncedUuid}) _readLatestSyncMarker(
+  String filePath, {
+  required String pluginId,
+  required List<String> legacyKernelIds,
+  String? indexDir,
+}) {
+  final acceptsLegacyAgy =
+      pluginId == 'antigravity' || legacyKernelIds.contains('antigravity-acp');
+  bool matchesKernel(Object? id) =>
+      id == pluginId || (id is String && legacyKernelIds.contains(id));
+
+  ({String? remoteSessionId, String? syncedUuid})? extract(
+    Map<Object?, Object?> entry,
+  ) {
+    final type = entry['type'];
+    if (type == PluginClaudeTransport.syncType &&
+        matchesKernel(entry['kernelId'])) {
+      final remote = entry['remoteSessionId'];
+      if (remote is! String || remote.isEmpty) {
+        return const (remoteSessionId: null, syncedUuid: null);
+      }
+      final synced = entry['syncedUuid'];
+      return (
+        remoteSessionId: remote,
+        syncedUuid: synced is String && synced.isNotEmpty ? synced : null,
+      );
+    }
+    if (acceptsLegacyAgy && type == PluginClaudeTransport.legacyAgySyncType) {
+      final remote = entry['agySessionId'];
+      if (remote is! String || remote.isEmpty) {
+        return const (remoteSessionId: null, syncedUuid: null);
+      }
+      final synced = entry['syncedUuid'];
+      return (
+        remoteSessionId: remote,
+        syncedUuid: synced is String && synced.isNotEmpty ? synced : null,
+      );
+    }
+    return null;
+  }
+
+  final file = File(filePath);
+  if (!file.existsSync()) {
+    return const (remoteSessionId: null, syncedUuid: null);
+  }
+
+  // Fast path: binary `.idx` already knows the exact byte offset of the latest
+  // active sync marker for each canonical kernel id.
+  if (indexDir != null && indexDir.isNotEmpty) {
+    try {
+      final stat = file.statSync();
+      final idx = SessionIndexStore(cacheDir: indexDir)
+          .loadDisk(filePath, includeTexts: false);
+      if (idx != null &&
+          idx.size == stat.size &&
+          idx.modified == stat.modified.microsecondsSinceEpoch) {
+        final keys = <String>{
+          pluginId == 'antigravity-acp' ? 'antigravity' : pluginId,
+          for (final legacy in legacyKernelIds)
+            legacy == 'antigravity-acp' ? 'antigravity' : legacy,
+        };
+        int? latestRow;
+        for (final key in keys) {
+          final row = idx.syncMarkers[key];
+          if (row != null && (latestRow == null || row > latestRow)) {
+            latestRow = row;
+          }
+        }
+        if (latestRow == null) {
+          return const (remoteSessionId: null, syncedUuid: null);
+        }
+        final raf = file.openSync();
+        try {
+          final entry = idx.entry(raf, latestRow);
+          return extract(entry) ??
+              const (remoteSessionId: null, syncedUuid: null);
+        } finally {
+          raf.closeSync();
+        }
+      }
+    } on Object {
+      // Fall through to filtered line scan.
+    }
+  }
+
+  // Fallback when `.idx` is absent or stale: pre-filter lines before jsonDecode.
+  try {
+    final text = utf8.decode(file.readAsBytesSync(), allowMalformed: true);
+    final lines = const LineSplitter().convert(text);
+    for (var i = lines.length - 1; i >= 0; i--) {
+      final line = lines[i];
+      if (!line.contains('"${PluginClaudeTransport.syncType}"') &&
+          !(acceptsLegacyAgy &&
+              line.contains('"${PluginClaudeTransport.legacyAgySyncType}"'))) {
+        continue;
+      }
+      final decoded = jsonDecode(line);
+      if (decoded is Map<Object?, Object?>) {
+        if (extract(decoded) case final found?) return found;
+      }
+    }
+  } on Object {
+    // Ignore unreadable/truncated tail; full history will be handed off.
+  }
+  return const (remoteSessionId: null, syncedUuid: null);
 }

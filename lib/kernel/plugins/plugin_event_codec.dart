@@ -8,6 +8,7 @@ import '../../chat/reply_suggestions.dart';
 import '../../icons/brand_logos.dart';
 import '../../swarm/swarm_model.dart' show SwarmSnapshot;
 import '../agent_kernel.dart';
+import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import 'plugin_manifest.dart';
@@ -57,6 +58,7 @@ abstract final class PluginEventCodec {
     'updatedAt': record.updatedAt.millisecondsSinceEpoch,
     'cwd': record.cwd,
     'path': ?record.path,
+    'lastUserMessage': ?record.lastUserMessage,
   };
 
   static Map<String, Object?> encodeWorkspace(KernelWorkspace workspace) => {
@@ -68,7 +70,10 @@ abstract final class PluginEventCodec {
     if (workspace.userServers) 'userServers': true,
     if (workspace.allowedTools.isNotEmpty)
       'allowedTools': workspace.allowedTools,
+    if (workspace.disallowedTools.isNotEmpty)
+      'disallowedTools': workspace.disallowedTools,
     if (workspace.approvesAll) 'approvesAll': true,
+    if (workspace.noQuestions) 'noQuestions': true,
     if (workspace.reaches.isNotEmpty) 'reaches': workspace.reaches,
     if (workspace.queuedMessages case final mode?) 'queuedMessages': mode.name,
     if (workspace.queuedInPlace) 'queuedInPlace': true,
@@ -86,6 +91,7 @@ abstract final class PluginEventCodec {
           _time(map['updatedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0),
       cwd: _text(map, 'cwd'),
       path: _optional(map, 'path'),
+      lastUserMessage: _optional(map, 'lastUserMessage'),
     );
   }
 
@@ -272,23 +278,34 @@ abstract final class PluginEventCodec {
     };
   }
 
+  static UserMessageItem _decodeUserMessage(Map<Object?, Object?> map) {
+    final rawText = _text(map, 'text');
+    final explicitFrom =
+        _optional(map, 'fromAgent') ?? _optional(map, 'agent');
+    final explicitSession =
+        _optional(map, 'fromSession') ?? _optional(map, 'agentSession');
+    final parsed = explicitFrom == null
+        ? ClaudeTranslator.agentMessage(rawText)
+        : null;
+    return UserMessageItem(
+      text: parsed?.text ?? rawText,
+      queued: map['queued'] == true,
+      images: _decodeImages(map['images']),
+      worked: _duration(map['workedMs'] ?? map['worked']),
+      usage: _decodeTurnUsage(map['usage']),
+      stopped: map['stopped'] == true,
+      sentAt: _time(map['sentAt'] ?? map['at']),
+      finishedAt: _time(map['finishedAt']),
+      fromAgent: explicitFrom ?? parsed?.from,
+      fromSession: explicitSession ?? parsed?.session,
+    );
+  }
+
   static ChatItem? decodeChatItem(Object? raw) {
     final map = _map(raw);
     if (map == null) return null;
     return switch (map['t'] ?? map['type']) {
-      'user' => UserMessageItem(
-        text: _text(map, 'text'),
-        queued: map['queued'] == true,
-        images: _decodeImages(map['images']),
-        worked: _duration(map['workedMs'] ?? map['worked']),
-        usage: _decodeTurnUsage(map['usage']),
-        stopped: map['stopped'] == true,
-        sentAt: _time(map['sentAt'] ?? map['at']),
-        finishedAt: _time(map['finishedAt']),
-        fromAgent: _optional(map, 'fromAgent') ?? _optional(map, 'agent'),
-        fromSession:
-            _optional(map, 'fromSession') ?? _optional(map, 'agentSession'),
-      ),
+      'user' => _decodeUserMessage(map),
       'text' => AssistantTextItem(
         switch (_stringList(map['suggest'])) {
           final suggestions when suggestions.isNotEmpty =>
