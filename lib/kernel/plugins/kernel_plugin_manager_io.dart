@@ -2131,6 +2131,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     _statusErrors.removeWhere((k, _) => matches(k));
     _loadingStatuses.removeWhere(matches);
     _actionProgress.removeWhere((k, _) => matches(k));
+    clearPluginTaskState(canonicalId);
   }
 
   Future<void> _ensureLocalRuntimeIfNeeded(String pluginId) async {

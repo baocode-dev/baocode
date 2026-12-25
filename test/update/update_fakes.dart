@@ -68,6 +68,7 @@ class FakeBackend implements UpdateBackend {
 class FakeInstaller implements UpdateInstaller {
   Object? prepareError;
   Object? launchError;
+  Completer<void>? prepareGate;
   final List<String> prepared = [];
   int launches = 0;
 
@@ -77,6 +78,7 @@ class FakeInstaller implements UpdateInstaller {
   @override
   Future<PreparedUpdate> prepare(String file, UpdateRelease release) async {
     prepared.add(file);
+    await prepareGate?.future;
     if (prepareError case final error?) throw error;
     return _FakeUpdate(this);
   }

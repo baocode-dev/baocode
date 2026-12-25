@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/plugin_account_picker.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart';
@@ -987,4 +989,86 @@ void main() {
       expect(accountRowRect.height, lessThan(140.0));
     },
   );
+
+  testWidgets(
+    'UsagePluginAccountsSection preserves refresh spinning state across unmount and remount',
+    (tester) async {
+      final gate = Completer<PluginAccountActionResult>();
+      final manager = _BlockingRefreshAccountsManager(
+        installed: [_multiRecord('antigravity', 'Antigravity')],
+        accounts: {'antigravity': _antigravitySnapshot()},
+        onRefreshQuota: () => gate.future,
+      );
+
+      Widget buildUsage() => MaterialApp(
+        theme: buildAppTheme(),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: UsagePluginAccountsSection(manager: manager)),
+      );
+
+      await tester.pumpWidget(buildUsage());
+      await tester.pump();
+
+      final refreshFinder = find.byWidgetPredicate(
+        (w) => w is IdeActionButton && w.icon == Codicons.refresh,
+      );
+      await tester.tap(refreshFinder);
+      await tester.pump();
+      expect(tester.widget<IdeActionButton>(refreshFinder).spinning, isTrue);
+
+      // Unmount and remount Settings → Usage while refresh is still running.
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      await tester.pump();
+      await tester.pumpWidget(buildUsage());
+      await tester.pump();
+
+      final remountedBtn = tester.widget<IdeActionButton>(refreshFinder);
+      expect(remountedBtn.spinning, isTrue);
+      expect(remountedBtn.onPressed, isNull);
+
+      gate.complete(const PluginAccountActionResult(ok: true));
+      await tester.pumpAndSettle();
+      expect(tester.widget<IdeActionButton>(refreshFinder).spinning, isFalse);
+    },
+  );
+}
+
+class _BlockingRefreshAccountsManager extends _FakeMultiAccountPluginManager {
+  _BlockingRefreshAccountsManager({
+    required super.installed,
+    super.accounts,
+    required this.onRefreshQuota,
+  });
+
+  final Future<PluginAccountActionResult> Function() onRefreshQuota;
+
+  @override
+  Future<PluginAccountActionResult> runPluginAccountAction(
+    String id, {
+    required String action,
+    String? accountId,
+    bool? enabled,
+    String? label,
+    List<String>? order,
+    String? strategy,
+    Map<String, Object?> params = const {},
+    String? host,
+    Future<void>? cancel,
+  }) {
+    if (action == 'refreshQuota') return onRefreshQuota();
+    return super.runPluginAccountAction(
+      id,
+      action: action,
+      accountId: accountId,
+      enabled: enabled,
+      label: label,
+      order: order,
+      strategy: strategy,
+      params: params,
+      host: host,
+      cancel: cancel,
+    );
+  }
 }

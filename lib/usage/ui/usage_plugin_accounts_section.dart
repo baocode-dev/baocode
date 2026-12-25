@@ -155,7 +155,6 @@ class UsagePluginAccountsSection extends StatefulWidget {
 class _UsagePluginAccountsSectionState
     extends State<UsagePluginAccountsSection> {
   final Set<String> _fetched = {};
-  final Set<String> _refreshing = {};
   KernelPluginManager? _fetchedFor;
 
   void _ensureLoaded(
@@ -182,20 +181,16 @@ class _UsagePluginAccountsSectionState
     KernelPluginManager manager,
     List<InstalledPluginRecord> plugins,
   ) async {
-    final ids = [for (final p in plugins) p.id];
-    setState(() => _refreshing.addAll(ids));
-    try {
-      await Future.wait([
-        for (final id in ids)
-          manager
-              .runPluginAccountAction(id, action: 'refreshQuota')
-              .catchError(
-                (Object _) => const PluginAccountActionResult(ok: false),
-              ),
-      ]);
-    } finally {
-      if (mounted) setState(() => _refreshing.removeAll(ids));
-    }
+    await Future.wait([
+      for (final plugin in plugins)
+        manager
+            .startPluginAccountAction(
+              plugin.id,
+              action: 'refreshQuota',
+              recordOutcome: false,
+            )
+            .catchError((Object _) => null),
+    ]);
   }
 
   @override
@@ -234,7 +229,12 @@ class _UsagePluginAccountsSectionState
     final locale =
         Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
     final now = DateTime.now();
-    final isRefreshing = _refreshing.isNotEmpty;
+    final isRefreshing = withAccounts.any(
+      (entry) =>
+          manager.runningActionOf(entry.record.id)?.trackingId ==
+              'account:refreshQuota' ||
+          manager.isLoadingAccounts(entry.record.id),
+    );
 
     return UsageCard(
       title: l10n.modelsAccounts,
