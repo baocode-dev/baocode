@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../platform/data_dir.dart';
@@ -23,7 +23,7 @@ SecretStore systemSecretStore() {
   } else if (Platform.isWindows) {
     system = DpapiSecretStore(directory);
   } else {
-    system = SecretServiceStore(fallback: file);
+    system = SecretServiceStore();
   }
   return FallbackSecretStore(system, fallback: file);
 }
@@ -57,7 +57,8 @@ class FallbackSecretStore implements SecretStore {
   Future<void> write(String id, String value) async {
     try {
       await primary.write(id, value);
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Key of $id kept in fallback file: $error');
       await fallback.write(id, value);
       return;
     }
@@ -249,15 +250,11 @@ class DpapiSecretStore implements SecretStore {
   }
 }
 
-/// The Secret Service (GNOME Keyring, KWallet), through `secret-tool`;
-/// [fallback] where it is not installed.
+/// The Secret Service (GNOME Keyring, KWallet), through `secret-tool`.
 class SecretServiceStore implements SecretStore {
-  SecretServiceStore({
-    required this.fallback,
-    @visibleForTesting SecretCommand? run,
-  }) : _command = run ?? _run;
+  SecretServiceStore({@visibleForTesting SecretCommand? run})
+    : _command = run ?? _run;
 
-  final SecretStore fallback;
   final SecretCommand _command;
 
   Future<bool>? _available;
@@ -270,14 +267,14 @@ class SecretServiceStore implements SecretStore {
 
   @override
   Future<String?> read(String id) async {
-    if (!await _hasTool) return fallback.read(id);
+    if (!await _hasTool) return null;
     final result = await _command('secret-tool', [
       'lookup',
       ..._attributes(id),
     ]);
     // Not found: exit 1 and nothing said.
     if (result.exitCode != 0) {
-      if ('${result.stderr}'.trim().isEmpty) return fallback.read(id);
+      if ('${result.stderr}'.trim().isEmpty) return null;
       throw _failed('read', result);
     }
     final value = '${result.stdout}';
@@ -286,22 +283,23 @@ class SecretServiceStore implements SecretStore {
 
   @override
   Future<void> write(String id, String value) async {
-    if (!await _hasTool) return fallback.write(id, value);
+    if (!await _hasTool) {
+      throw const SecretStoreException(
+        'The key could not be kept: secret-tool is not installed',
+      );
+    }
     final result = await _command('secret-tool', [
       'store',
       '--label=BaoCode: $id',
       ..._attributes(id),
     ], input: value);
     if (result.exitCode != 0) throw _failed('kept', result);
-    await fallback.delete(id);
   }
 
   @override
   Future<void> delete(String id) async {
-    if (await _hasTool) {
-      await _command('secret-tool', ['clear', ..._attributes(id)]);
-    }
-    await fallback.delete(id);
+    if (!await _hasTool) return;
+    await _command('secret-tool', ['clear', ..._attributes(id)]);
   }
 }
 
