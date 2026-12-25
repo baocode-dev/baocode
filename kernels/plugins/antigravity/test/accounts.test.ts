@@ -1191,4 +1191,57 @@ process.stdin.on("data", (chunk) => {
 
     await rt.stopAll();
   });
+
+  test("syncActiveToVault refuses to overwrite active slot on identity mismatch and returns token to owning slot", () => {
+    const dir = makeTempDir();
+    const root = path.join(dir, "antigravity");
+    const home = path.join(root, "home");
+    const store = new AgyAccountStore(root);
+
+    const srcA = path.join(dir, "srcA");
+    const srcB = path.join(dir, "srcB");
+    writeToken(srcA, "alpha@gmail.com", "rt-alpha-1");
+    writeToken(srcB, "beta@corp.com", "rt-beta-1");
+    const slotA = store.upsertFromGeminiDir(srcA, { makeActive: true })!;
+    const slotB = store.upsertFromGeminiDir(srcB, { makeActive: true })!;
+    expect(store.activeAccountId).toBe(slotB.id);
+
+    // Simulate a stale live process for A refreshing A's token into shared `home`.
+    writeToken(home, "alpha@gmail.com", "rt-alpha-refreshed");
+    const synced = store.syncActiveToVault(home);
+    expect(synced).toBe(false);
+
+    // B's slot stays untouched; A's slot receives its refreshed token.
+    const alphaId = readGeminiDirTokenIdentity(store.slotGeminiDir(slotA.id))!;
+    const betaId = readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!;
+    expect(betaId.email).toBe("beta@corp.com");
+    expect(betaId.fingerprint).toBe(slotB.fingerprint!);
+    expect(alphaId.email).toBe("alpha@gmail.com");
+    expect(alphaId.fingerprint).not.toBe(slotB.fingerprint!);
+    expect(store.find(slotA.id)!.fingerprint).toBe(alphaId.fingerprint);
+
+    // Unknown third account in `home` also refuses to overwrite B.
+    writeToken(home, "stranger@other.com", "rt-stranger");
+    expect(store.syncActiveToVault(home)).toBe(false);
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
+      "beta@corp.com",
+    );
+
+    // `activate` back to A must not corrupt B either when `home` still has A's token.
+    writeToken(home, "alpha@gmail.com", "rt-alpha-refreshed-2");
+    store.activate(slotA.id, home);
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotB.id))!.email).toBe(
+      "beta@corp.com",
+    );
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotA.id))!.email).toBe(
+      "alpha@gmail.com",
+    );
+
+    // Matching email with different casing still syncs normally.
+    writeToken(home, "ALPHA@GMAIL.COM", "rt-alpha-3");
+    expect(store.syncActiveToVault(home)).toBe(true);
+    expect(store.find(slotA.id)!.fingerprint).toBe(
+      readGeminiDirTokenIdentity(home)!.fingerprint,
+    );
+  });
 });

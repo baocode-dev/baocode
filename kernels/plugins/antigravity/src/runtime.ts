@@ -77,6 +77,7 @@ import {
 } from "./credentials.ts";
 import {
   AGY_HELLO,
+  AGY_VERSION_PATTERN,
   type AgyBuild,
   AgyRelease,
   AgyUnavailable,
@@ -846,6 +847,7 @@ export class AgyRuntimeManager {
   readonly accountStore: AgyAccountStore;
 
   private readonly live = new Set<AgyProcessTransport>();
+  private readonly liveVersions = new Map<AgyProcessTransport, string>();
   private spare: AgyProcessTransport | null = null;
   private spareTimer: ReturnType<typeof setTimeout> | null = null;
   private spareGeneration = 0;
@@ -1655,9 +1657,10 @@ export class AgyRuntimeManager {
       }
 
       await this.managed.installArchive(build, partPath, {
-        prunePrevious: this.live.size === 0,
+        prunePrevious: false,
       });
       this.dropSpare();
+      await this.pruneOldManagedVersions();
       this._latestVersion = build.version;
       this._cliError = null;
       await this.version();
@@ -1716,6 +1719,37 @@ export class AgyRuntimeManager {
     return transport;
   }
 
+  private managedVersionFromExecutable(executable: string): string | null {
+    const resolvedBin = path.resolve(this.managed.binDir);
+    const versionDir = path.dirname(path.resolve(executable));
+    const parent = path.dirname(versionDir);
+    const sameParent = this.isWindows
+      ? parent.toLowerCase() === resolvedBin.toLowerCase()
+      : parent === resolvedBin;
+    if (!sameParent) return null;
+    const version = path.basename(versionDir);
+    return AGY_VERSION_PATTERN.test(version) ? version : null;
+  }
+
+  private activeManagedVersions(): Set<string> {
+    const versions = new Set<string>();
+    for (const [transport, version] of this.liveVersions) {
+      if (!transport.ended) versions.add(version);
+    }
+    return versions;
+  }
+
+  private pruneOldManagedVersions(opts?: {
+    keepPartPath?: string;
+    includeParts?: boolean;
+  }): Promise<string[]> {
+    return this.managed.pruneOldVersions({
+      keepVersions: this.activeManagedVersions(),
+      keepPartPath: opts?.keepPartPath,
+      includeParts: opts?.includeParts,
+    });
+  }
+
   private evictIfNeeded(): void {
     const limit = this.maxLiveProcesses;
     if (limit <= 0) return;
@@ -1754,6 +1788,7 @@ export class AgyRuntimeManager {
       );
     }
     const executable = await this.resolveExecutable(resolvedEnv);
+    const launchedVersion = this.managedVersionFromExecutable(executable);
     const geminiDir = opts?.geminiDir ?? this.home;
     await mkdir(geminiDir, { recursive: true });
     await this.syncProviderSettings(geminiDir);
@@ -1787,6 +1822,8 @@ export class AgyRuntimeManager {
     const transport = new AgyProcessTransport(proc, {
       onExit: () => {
         this.live.delete(transport);
+        const exitedVersion = this.liveVersions.get(transport) ?? null;
+        this.liveVersions.delete(transport);
         if (this.spare === transport) {
           this.spare = null;
           if (this.spareTimer) {
@@ -1794,9 +1831,17 @@ export class AgyRuntimeManager {
             this.spareTimer = null;
           }
         }
+        if (
+          exitedVersion &&
+          !this.installInFlight &&
+          exitedVersion !== this.managed.versionSync()
+        ) {
+          void this.pruneOldManagedVersions({ includeParts: false });
+        }
       },
     });
     this.live.add(transport);
+    if (launchedVersion) this.liveVersions.set(transport, launchedVersion);
     return transport;
   }
 

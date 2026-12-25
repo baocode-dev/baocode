@@ -1269,6 +1269,53 @@ while (true) {
     }
   });
 
+  test("prepareCodexMcpConfig skips MCP servers that already exist in effective CODEX_HOME/config.toml", async () => {
+    const codexHome = makeTempDir();
+    writeFileSync(
+      join(codexHome, "config.toml"),
+      [
+        "[mcp_servers.blender]",
+        'command = "uvx"',
+        'args = ["mcp-for-blender"]',
+        "",
+        "[mcp_servers.my_server]",
+        'command = "node"',
+        'args = ["server.js"]',
+        "",
+        "[mcp_servers]",
+        'inline_srv = { command = "python3", args = ["m.py"] }',
+      ].join("\n"),
+    );
+
+    const cfg = prepareCodexMcpConfig(
+      {
+        instanceId: "inst-codex-collision",
+        host: makeHost({ env: { ...process.env, CODEX_HOME: codexHome } }),
+        sdkServers: [],
+        mcpServers: [
+          { name: "blender", type: "http", url: "http://127.0.0.1:45610/mcp/tok/blender" },
+          { name: "my.server", type: "http", url: "http://127.0.0.1:45611/mcp/tok/my" },
+          { name: "inline_srv", type: "http", url: "http://127.0.0.1:45612/mcp/tok/inline" },
+          { name: "fresh", type: "http", url: "http://127.0.0.1:45613/mcp" },
+        ],
+      },
+      { codexHome },
+    );
+    try {
+      expect(cfg.serverKeys.has("blender")).toBe(false);
+      expect(cfg.serverKeys.has("my.server")).toBe(false);
+      expect(cfg.serverKeys.has("inline_srv")).toBe(false);
+      expect(cfg.serverKeys.get("fresh")).toBe("fresh");
+      expect(cfg.args.some((a) => a.includes("mcp_servers.blender="))).toBe(false);
+      expect(cfg.args.some((a) => a.includes("mcp_servers.my_server="))).toBe(false);
+      expect(cfg.args.some((a) => a.includes("mcp_servers.inline_srv="))).toBe(false);
+      expect(cfg.args.some((a) => a.startsWith("mcp_servers.fresh="))).toBe(true);
+      expect(Object.keys(cfg.env)).toHaveLength(0);
+    } finally {
+      await cfg.close();
+    }
+  });
+
   test("falls back silently when older Codex CLI rejects default_tools_approval_mode on startup and granular approvalPolicy on RPC", async () => {
     const dir = makeTempDir();
     const logFile = join(dir, "codex-legacy.jsonl");
