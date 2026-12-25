@@ -1168,7 +1168,7 @@ export class SwarmWatcher {
 
   private static readonly defaultPollIntervalMs = 1200;
   private static readonly defaultFsDebounceMs = 50;
-  private static readonly maxCachedSwarms = 16;
+  static readonly maxCachedSwarms = 4;
   private static readonly maxEmittedUsageKeys = 20000;
 
   private static readonly diskCache = new Map<string, SwarmDiskState>();
@@ -1544,22 +1544,26 @@ export class SwarmWatcher {
 
     const allowUnwrittenWorking =
       activeSinceMs === null || membersMtime.getTime() >= activeSinceMs;
-    const effectiveBoard = this.disk.board.cloneWithTrailingLine(
+    const { snapshot, usageEvents } = this.disk.board.withTrailingLine(
       this.disk.boardReader.trailingLine,
       this.disk.mentionIndex,
+      (effectiveBoard) => {
+        const snap = buildSwarmSnapshotFromParsed({
+          swarmId: this.swarmId,
+          title: this.disk.title,
+          rawRoster,
+          board: effectiveBoard,
+          brainDir: this.brainDir,
+          plan: this.disk.plan,
+          overview: this.disk.overview,
+          transcripts,
+          stoppedMembers,
+          allowUnwrittenWorking,
+        });
+        const events = this.collectWorkerUsageEvents(rawRoster, effectiveBoard);
+        return { snapshot: snap, usageEvents: events };
+      },
     );
-    const snapshot = buildSwarmSnapshotFromParsed({
-      swarmId: this.swarmId,
-      title: this.disk.title,
-      rawRoster,
-      board: effectiveBoard,
-      brainDir: this.brainDir,
-      plan: this.disk.plan,
-      overview: this.disk.overview,
-      transcripts,
-      stoppedMembers,
-      allowUnwrittenWorking,
-    });
 
     // Clear stop overrides once a member has woken up again past its cutoff.
     for (const m of snapshot.members) {
@@ -1570,7 +1574,9 @@ export class SwarmWatcher {
 
     // Flush incremental worker usage even when the visual snapshot signature
     // does not change (e.g., cached tokens or resumed watcher state).
-    this.flushWorkerUsage(rawRoster, effectiveBoard);
+    if (usageEvents.length > 0 && this.onWorkerUsage && !this.disposed) {
+      this.onWorkerUsage(usageEvents);
+    }
 
     const sig = JSON.stringify({
       title: snapshot.title,
@@ -1599,12 +1605,11 @@ export class SwarmWatcher {
     this.onSnapshot(snapshot);
   }
 
-  private flushWorkerUsage(
+  private collectWorkerUsageEvents(
     rawRoster: Readonly<Record<string, unknown>>,
     board: SwarmBoardAccumulator,
-  ): void {
-    const callback = this.onWorkerUsage;
-    if (!callback || this.disposed) return;
+  ): SwarmWorkerUsageEvent[] {
+    if (!this.onWorkerUsage || this.disposed) return [];
     const cutoffMs =
       this.recordUsageSince === null ? null : this.recordUsageSince.getTime();
     const events: SwarmWorkerUsageEvent[] = [];
@@ -1624,15 +1629,12 @@ export class SwarmWatcher {
       const cached = this.disk.workers.get(convId);
       if (!cached || !cached.reader.exists) continue;
 
-      const committed = cached.accumulator.usageEntries;
-      let start = this.reportedUsageCount.get(convId) ?? 0;
-      if (start > committed.length) start = 0;
+      const start = this.reportedUsageCount.get(convId) ?? 0;
+      const { entries: committedPending, nextCursor } =
+        cached.accumulator.usageSince(start);
+      this.reportedUsageCount.set(convId, nextCursor);
 
-      const pending: WorkerUsageEntry[] = [];
-      for (let i = start; i < committed.length; i++) {
-        pending.push(committed[i]!);
-      }
-      this.reportedUsageCount.set(convId, committed.length);
+      const pending: WorkerUsageEntry[] = [...committedPending];
 
       const trailing = cached.reader.trailingLine;
       if (trailing !== null && trailing.trim().length > 0) {
@@ -1672,9 +1674,7 @@ export class SwarmWatcher {
       }
     }
 
-    if (events.length > 0) {
-      callback(events);
-    }
+    return events;
   }
 
   /** Stops all timers and filesystem watchers cleanly. */
