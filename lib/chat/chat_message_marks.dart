@@ -105,19 +105,17 @@ abstract final class ChatMessageMarks {
 
   static int _imageHash(ImageAttachment image) {
     if (_imageHashes[image] case final cached?) return cached;
-    var h = _mixInt(_fnvOffset, image.number ?? -1);
-    h = _mixString(h, image.mediaType);
-    h = _mixString(h, image.name ?? '');
+    var h = _mixString(_fnvOffset, image.mediaType);
     h = _mixInt(h, _hashImageBytes(image.bytes));
     _imageHashes[image] = h;
     return h;
   }
 
-  /// A collision-resistant content fingerprint for [message], covering its
-  /// text, image attachments, and sender metadata.
+  /// A collision-resistant content fingerprint for [message], covering only
+  /// fields that stay stable across live send, CLI echo, and session replay:
+  /// trimmed text, sender session, and image media types and bytes.
   static int fingerprintOf(UserMessageItem message) {
-    var hash = _mixString(_fnvOffset, message.text);
-    hash = _mixString(hash, message.fromAgent ?? '');
+    var hash = _mixString(_fnvOffset, message.text.trim());
     hash = _mixString(hash, message.fromSession ?? '');
     hash = _mixInt(hash, message.images.length);
     for (final image in message.images) {
@@ -126,32 +124,32 @@ abstract final class ChatMessageMarks {
     return hash;
   }
 
-  /// A stable key for [message] within its conversation: when it was sent,
-  /// a content fingerprint (text, images, and sender metadata), and an
-  /// optional [occurrence] index separating repeated identical messages.
+  /// A stable key for [message] within its conversation: its content
+  /// fingerprint plus an optional [occurrence] index separating repeated
+  /// identical messages. Excludes volatile fields (`sentAt`,
+  /// `ImageAttachment.name`, `ImageAttachment.number`, and `fromAgent`) so
+  /// marks survive CLI echo replacement and session replay.
   static String keyOf(UserMessageItem message, {int occurrence = 0}) {
-    final at = message.sentAt?.microsecondsSinceEpoch ?? 0;
     final hex = fingerprintOf(message).toUnsigned(64).toRadixString(16);
-    return occurrence == 0 ? '$at:$hex' : '$at:$hex#$occurrence';
+    return occurrence == 0 ? hex : '$hex#$occurrence';
   }
 
   /// How many earlier [UserMessageItem]s before [index] share [message]'s
-  /// timestamp and content fingerprint.
+  /// stable content fingerprint.
   static int occurrenceAt(
     int index,
     UserMessageItem message,
     ChatItem Function(int i) itemAt,
   ) {
+    final trimmed = message.text.trim();
     final fp = fingerprintOf(message);
     var seen = 0;
     for (var i = 0; i < index; i++) {
       final item = itemAt(i);
       if (item is UserMessageItem &&
-          item.sentAt == message.sentAt &&
-          item.text == message.text &&
           item.images.length == message.images.length &&
-          item.fromAgent == message.fromAgent &&
           item.fromSession == message.fromSession &&
+          item.text.trim() == trimmed &&
           fingerprintOf(item) == fp) {
         seen++;
       }
@@ -167,19 +165,17 @@ abstract final class ChatMessageMarks {
     ChatItem Function(int i) itemAt,
   ) {
     if (startIndex < 0 || startIndex >= length) return const {};
-    final seen = <(int, int), int>{};
+    final seen = <int, int>{};
     final dropped = <String>{};
     for (var i = 0; i < length; i++) {
       final item = itemAt(i);
       if (item is! UserMessageItem) continue;
-      final at = item.sentAt?.microsecondsSinceEpoch ?? 0;
       final fp = fingerprintOf(item);
-      final bucket = (at, fp);
-      final occurrence = seen[bucket] ?? 0;
-      seen[bucket] = occurrence + 1;
+      final occurrence = seen[fp] ?? 0;
+      seen[fp] = occurrence + 1;
       if (i >= startIndex) {
         final hex = fp.toUnsigned(64).toRadixString(16);
-        dropped.add(occurrence == 0 ? '$at:$hex' : '$at:$hex#$occurrence');
+        dropped.add(occurrence == 0 ? hex : '$hex#$occurrence');
       }
     }
     return dropped;

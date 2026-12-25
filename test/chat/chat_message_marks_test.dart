@@ -94,13 +94,13 @@ void main() {
     expect(ChatMessageMarks.current.value, isEmpty);
   });
 
-  test('a message key changes with its text, time, images, or sender', () {
+  test('a message key depends on stable content, not volatile metadata', () {
     final at = DateTime.utc(2026, 12, 24);
     final a = UserMessageItem(text: 'one', sentAt: at);
     final b = UserMessageItem(text: 'two', sentAt: at);
-    final c = UserMessageItem(
-      text: 'one',
-      sentAt: at.add(const Duration(seconds: 1)),
+    final later = UserMessageItem(
+      text: '  one\n',
+      sentAt: at.add(const Duration(seconds: 5)),
     );
     final fromAgent = UserMessageItem(
       text: 'one',
@@ -113,8 +113,8 @@ void main() {
       fromSession: 'other',
     );
     expect(ChatMessageMarks.keyOf(a), isNot(ChatMessageMarks.keyOf(b)));
-    expect(ChatMessageMarks.keyOf(a), isNot(ChatMessageMarks.keyOf(c)));
-    expect(ChatMessageMarks.keyOf(a), isNot(ChatMessageMarks.keyOf(fromAgent)));
+    expect(ChatMessageMarks.keyOf(a), ChatMessageMarks.keyOf(later));
+    expect(ChatMessageMarks.keyOf(a), ChatMessageMarks.keyOf(fromAgent));
     expect(
       ChatMessageMarks.keyOf(a),
       isNot(ChatMessageMarks.keyOf(fromSession)),
@@ -144,13 +144,23 @@ void main() {
         ),
       ],
     );
-    final named = UserMessageItem(
+    final renamed = UserMessageItem(
       text: '',
       images: [
         ImageAttachment(
           bytes: Uint8List.fromList([1, 2, 3, 4]),
           mediaType: 'image/png',
           name: 'shot.png',
+          number: 3,
+        ),
+      ],
+    );
+    final webp = UserMessageItem(
+      text: '',
+      images: [
+        ImageAttachment(
+          bytes: Uint8List.fromList([1, 2, 3, 4]),
+          mediaType: 'image/webp',
         ),
       ],
     );
@@ -158,7 +168,187 @@ void main() {
       ChatMessageMarks.keyOf(first),
       isNot(ChatMessageMarks.keyOf(second)),
     );
-    expect(ChatMessageMarks.keyOf(first), isNot(ChatMessageMarks.keyOf(named)));
+    expect(ChatMessageMarks.keyOf(first), ChatMessageMarks.keyOf(renamed));
+    expect(ChatMessageMarks.keyOf(first), isNot(ChatMessageMarks.keyOf(webp)));
+  });
+
+  test('marks survive live/queued send -> CLI echo -> restart replay and '
+      'rewind cleanup', () {
+    final imageBytes = Uint8List.fromList([10, 20, 30, 40, 50]);
+    final tLive = DateTime.utc(2026, 12, 25, 10, 0, 0);
+    final tEcho = DateTime.utc(2026, 12, 25, 10, 0, 3, 123456);
+    final tReplay = DateTime.utc(2026, 12, 25, 10, 0, 4, 654321);
+
+    // 1. Live / queued message with local sentAt, untrimmed text, named &
+    // numbered image, and raw agent id.
+    final liveItems = <ChatItem>[
+      UserMessageItem(
+        text: '  check this screenshot \n',
+        sentAt: tLive,
+        queued: true,
+        images: [
+          ImageAttachment(
+            bytes: imageBytes,
+            mediaType: 'image/png',
+            name: 'bug.png',
+            number: 1,
+          ),
+        ],
+      ),
+      const AssistantTextItem('looking'),
+      UserMessageItem(
+        text: ' follow up ',
+        sentAt: tLive.add(const Duration(seconds: 1)),
+        fromAgent: 'agent-123',
+        fromSession: 'peer-1',
+      ),
+    ];
+    ChatMessageMarks.toggle(
+      's1',
+      liveItems[0] as UserMessageItem,
+      occurrence: ChatMessageMarks.occurrenceAt(
+        0,
+        liveItems[0] as UserMessageItem,
+        (i) => liveItems[i],
+      ),
+    );
+    ChatMessageMarks.toggle(
+      's1',
+      liveItems[2] as UserMessageItem,
+      occurrence: ChatMessageMarks.occurrenceAt(
+        2,
+        liveItems[2] as UserMessageItem,
+        (i) => liveItems[i],
+      ),
+    );
+    // Simulate settings.json round-trip.
+    final saved = ChatMessageMarks.setting(ChatMessageMarks.current.value);
+    ChatMessageMarks.current.value = ChatMessageMarks.parse(saved);
+
+    // 2. CLI echo replaces items with CLI timestamp, trimmed text, stripped
+    // image name/number, and resolved agent description.
+    final echoItems = <ChatItem>[
+      UserMessageItem(
+        text: 'check this screenshot',
+        sentAt: tEcho,
+        images: [
+          ImageAttachment(
+            bytes: Uint8List.fromList(imageBytes),
+            mediaType: 'image/png',
+          ),
+        ],
+      ),
+      const AssistantTextItem('looking'),
+      UserMessageItem(
+        text: 'follow up',
+        sentAt: tEcho.add(const Duration(seconds: 2)),
+        fromAgent: 'Worker description',
+        fromSession: 'peer-1',
+      ),
+    ];
+    for (final idx in [0, 2]) {
+      final msg = echoItems[idx] as UserMessageItem;
+      expect(
+        ChatMessageMarks.isMarked(
+          's1',
+          msg,
+          occurrence: ChatMessageMarks.occurrenceAt(
+            idx,
+            msg,
+            (i) => echoItems[i],
+          ),
+        ),
+        isTrue,
+        reason: 'echo item $idx should stay marked',
+      );
+    }
+
+    // 3. Restart replay rebuilds items with a fresh timestamp and occurrence
+    // order, including a repeated identical message.
+    final replayItems = <ChatItem>[
+      UserMessageItem(
+        text: 'check this screenshot',
+        sentAt: tReplay,
+        images: [
+          ImageAttachment(
+            bytes: Uint8List.fromList(imageBytes),
+            mediaType: 'image/png',
+          ),
+        ],
+      ),
+      const AssistantTextItem('looking'),
+      UserMessageItem(
+        text: 'follow up',
+        sentAt: tReplay.add(const Duration(seconds: 5)),
+        fromAgent: 'Worker description',
+        fromSession: 'peer-1',
+      ),
+      const AssistantTextItem('done'),
+      UserMessageItem(
+        text: 'check this screenshot',
+        sentAt: tReplay.add(const Duration(seconds: 9)),
+        images: [
+          ImageAttachment(
+            bytes: Uint8List.fromList(imageBytes),
+            mediaType: 'image/png',
+          ),
+        ],
+      ),
+    ];
+    expect(
+      ChatMessageMarks.isMarked(
+        's1',
+        replayItems[0] as UserMessageItem,
+        occurrence: ChatMessageMarks.occurrenceAt(
+          0,
+          replayItems[0] as UserMessageItem,
+          (i) => replayItems[i],
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      ChatMessageMarks.isMarked(
+        's1',
+        replayItems[2] as UserMessageItem,
+        occurrence: ChatMessageMarks.occurrenceAt(
+          2,
+          replayItems[2] as UserMessageItem,
+          (i) => replayItems[i],
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      ChatMessageMarks.isMarked(
+        's1',
+        replayItems[4] as UserMessageItem,
+        occurrence: ChatMessageMarks.occurrenceAt(
+          4,
+          replayItems[4] as UserMessageItem,
+          (i) => replayItems[i],
+        ),
+      ),
+      isFalse,
+    );
+
+    // 4. Rewind from index 2 removes the follow-up mark cleanly while keeping
+    // the first mark intact.
+    final dropped = ChatMessageMarks.keysFrom(
+      2,
+      replayItems.length,
+      (i) => replayItems[i],
+    );
+    ChatMessageMarks.removeKeys('s1', dropped);
+    expect(
+      ChatMessageMarks.isMarked('s1', replayItems[0] as UserMessageItem),
+      isTrue,
+    );
+    expect(
+      ChatMessageMarks.isMarked('s1', replayItems[2] as UserMessageItem),
+      isFalse,
+    );
+    expect(ChatMessageMarks.current.value['s1'], hasLength(1));
   });
 
   test('large image attachments distinguish middle-byte differences', () {
