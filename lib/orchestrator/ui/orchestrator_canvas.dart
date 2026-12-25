@@ -3610,7 +3610,7 @@ class _FloatSelectFieldState<T> extends State<_FloatSelectField<T>> {
   }
 }
 
-/// Minimal bottom-right zoom percentage indicator + center-reset button
+/// Borderless bottom-right zoom percentage indicator + center-reset button
 /// floating unobtrusively over [OrchestratorInfiniteCanvas].
 class _CanvasZoomControls extends StatelessWidget {
   const _CanvasZoomControls({
@@ -3626,81 +3626,52 @@ class _CanvasZoomControls extends StatelessWidget {
     final p = OrchestratorPalette.of(context);
     final percent = '${(scale * 100).round()}%';
 
-    return HoverBuilder(
-      builder: (context, hovered) {
-        final bg = p.isDark
-            ? Colors.white.withValues(alpha: hovered ? 0.065 : 0.035)
-            : Colors.black.withValues(alpha: hovered ? 0.055 : 0.03);
-        final border = p.border.withValues(alpha: hovered ? 0.9 : 0.6);
-
-        return AnimatedContainer(
-          key: const ValueKey('canvas-zoom-controls'),
-          duration: const Duration(milliseconds: 120),
-          height: 24,
-          padding: const EdgeInsets.only(left: 8, right: 4),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: border, width: 1),
+    return Row(
+      key: const ValueKey('canvas-zoom-controls'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          percent,
+          key: const ValueKey('canvas-zoom-percent'),
+          style: TextStyle(
+            color: p.textFaint,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                percent,
-                key: const ValueKey('canvas-zoom-percent'),
-                style: TextStyle(
-                  color: hovered ? p.textPrimary : p.textMuted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-              Container(
-                width: 1,
-                height: 11,
-                margin: const EdgeInsets.symmetric(horizontal: 6),
-                color: p.border.withValues(alpha: 0.75),
-              ),
-              HoverBuilder(
-                cursor: SystemMouseCursors.click,
-                builder: (context, resetHovered) => GestureDetector(
-                  key: const ValueKey('canvas-zoom-reset-btn'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onReset,
-                  child: Container(
-                    height: 18,
-                    padding: const EdgeInsets.symmetric(horizontal: 5),
-                    decoration: BoxDecoration(
-                      color: resetHovered ? p.hoverBg : Colors.transparent,
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.filter_center_focus_rounded,
-                          size: 12,
-                          color: resetHovered ? p.textPrimary : p.textMuted,
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          '复位',
-                          style: TextStyle(
-                            color: resetHovered ? p.textPrimary : p.textMuted,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
+        ),
+        const SizedBox(width: 10),
+        HoverBuilder(
+          cursor: SystemMouseCursors.click,
+          builder: (context, hovered) => GestureDetector(
+            key: const ValueKey('canvas-zoom-reset-btn'),
+            behavior: HitTestBehavior.opaque,
+            onTap: onReset,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.filter_center_focus_rounded,
+                    size: 12,
+                    color: hovered ? p.textPrimary : p.textMuted,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    '复位',
+                    style: TextStyle(
+                      color: hovered ? p.textPrimary : p.textMuted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
-        );
-      },
+        ),
+      ],
     );
   }
 }
