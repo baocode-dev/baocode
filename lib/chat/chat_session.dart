@@ -258,6 +258,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _applyQueuedReplaced(event.replacements);
       return;
     }
+    if (event is QueueReordered) {
+      final changed = _transcript.apply(event);
+      final orderChanged = _applyKernelQueueOrder(event.ids);
+      if (changed || orderChanged) {
+        _cache.clear();
+        notifyListeners();
+      }
+      return;
+    }
     if (event is KernelInfoChanged || _transcript.apply(event)) {
       switch (event) {
         case TurnStarted(:final turnId):
@@ -268,8 +277,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
           if (item is! UserMessageItem || !item.queued) {
             _queueOrder.remove(id);
           }
-        case QueueReordered(:final ids):
-          _applyKernelQueueOrder(ids);
         default:
       }
       _syncQueueOrder();
@@ -1896,11 +1903,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       final oldId = entry.key;
       final newId = entry.value;
       if (oldId == newId) continue;
+      if (_heldQueued.containsKey(oldId) || _heldQueued.containsKey(newId)) {
+        continue;
+      }
       final at = _queueOrder.indexOf(oldId);
       if (at >= 0) _queueOrder[at] = newId;
       if (_queuedMeta.remove(oldId) case final meta?) {
         _queuedMeta[newId] = meta;
       }
+      if (_holdingIds.remove(oldId)) _holdingIds.add(newId);
       _pendingQueuedIds.remove(oldId);
       _pendingQueuedIds.add(newId);
       _queuedIdAliases.updateAll(
@@ -1932,17 +1943,22 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _queuedIdAliases.removeWhere((_, target) => !keep.contains(target));
   }
 
-  void _applyKernelQueueOrder(List<String> ids) {
+  bool _applyKernelQueueOrder(List<String> ids) {
     _syncQueueOrder();
     final idSet = ids.toSet();
     final positions = <int>[
       for (var i = 0; i < _queueOrder.length; i++)
         if (idSet.contains(_queueOrder[i])) i,
     ];
-    if (positions.length != ids.length) return;
+    if (positions.length != ids.length) return false;
+    var changed = false;
     for (var i = 0; i < ids.length; i++) {
-      _queueOrder[positions[i]] = ids[i];
+      if (_queueOrder[positions[i]] != ids[i]) {
+        _queueOrder[positions[i]] = ids[i];
+        changed = true;
+      }
     }
+    return changed;
   }
 
   /// The messages sent while the agent works, waiting their turn (and any held
@@ -1995,6 +2011,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         try {
           final cancelled = await kernel.cancelQueued(id);
           if (!cancelled || _disposed) return null;
+          final currentId = _resolveQueuedId(id);
+          if (_heldQueued.containsKey(currentId)) return currentId;
+          if (currentId != id &&
+              _transcript.queued.any((entry) => entry.$1 == currentId)) {
+            return null;
+          }
           final meta = _queuedMeta[id];
           _heldQueued[id] = _HeldQueuedMessage(
             id: id,
@@ -2009,7 +2031,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
           notifyListeners();
           return id;
         } finally {
-          _holdingIds.remove(id);
+          _holdingIds
+            ..remove(id)
+            ..remove(_resolveQueuedId(id));
           _syncQueueOrder();
         }
       }
@@ -2040,6 +2064,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (newId == null) return null;
     _heldQueued.remove(id);
     _queuedMeta.remove(id);
+    _queuedIdAliases[id] = newId;
     _cache.clear();
     notifyListeners();
     return newId;
@@ -2109,9 +2134,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     id = _resolveQueuedId(id);
     if (_heldQueued[id] case final entry?) {
       if (!canSend || entry.message.isEmpty) return;
+      final wasBusy = isStreaming;
       final newId = _sendInternal(
         entry.message,
-        now: isStreaming,
+        now: false,
         from: entry.from,
         notes: entry.notes,
         restoreEditSlot: false,
@@ -2120,6 +2146,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _heldQueued.remove(id);
       _queueOrder.remove(id);
       _queuedMeta.remove(id);
+      _queuedIdAliases[id] = newId;
+      if (wasBusy) {
+        if (_kernel case final QueuesMessages kernel) {
+          kernel.sendQueuedNow(newId);
+        }
+      }
       _cache.clear();
       notifyListeners();
       return;

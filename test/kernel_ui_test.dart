@@ -639,6 +639,95 @@ void main() {
     },
   );
 
+  testWidgets(
+    'sendQueuedNow on a held item interrupts and jumps ahead of active items '
+    'in afterTurn mode',
+    (tester) async {
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        ),
+      );
+      session
+        ..send(const ComposerMessage(text: 'active A'))
+        ..send(const ComposerMessage(text: 'held B'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idA = session.queued[0].$1;
+      final idB = session.queued[1].$1;
+      expect(await session.setQueuedHeld(idB, held: true), idB);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('active A', false), ('held B', true)],
+      );
+
+      final interruptsBefore = cli.requests('interrupt').length;
+      session.sendQueuedNow(idB);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // active A must be cancelled from the CLI, the running turn interrupted,
+      // and held B sent ahead of active A instead of waiting behind it.
+      expect(
+        cli.requests('cancel_async_message').map((r) => r['message_uuid']),
+        contains(idA),
+      );
+      expect(cli.requests('interrupt').length, interruptsBefore + 1);
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('held B', false), ('active A', false)],
+      );
+      final lastContent =
+          ((cli.users.last['message'] as Map)['content'] as List)
+              .whereType<Map>()
+              .map((part) => part['text'] as String? ?? '')
+              .join('\n');
+      expect(lastContent, contains('held B'));
+
+      // Old held id resolves via alias to the resent live item.
+      expect(await session.setQueuedHeld(idB, held: true), isNotNull);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(session.queued[0].$2.text, 'held B');
+      expect(session.queued[0].$2.held, isTrue);
+    },
+  );
+
+  testWidgets(
+    'partial cancel failure during resend keeps session.queued aligned with '
+    'kernel order',
+    (tester) async {
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': false},
+          },
+        ),
+      );
+      session
+        ..send(const ComposerMessage(text: 'stuck A'))
+        ..send(const ComposerMessage(text: 'movable B'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idA = session.queued[0].$1;
+      final idB = session.queued[1].$1;
+
+      // Attempt to move B ahead of A: A fails to cancel in the CLI so only B
+      // is cancelled/resent (turns.length == 1). QueueReordered must emit the
+      // full kernel order [idA, newIdB] and roll back the optimistic swap.
+      session.moveQueued(idB, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        [for (final (id, item) in session.queued) (id == idA, item.text)],
+        [(true, 'stuck A'), (false, 'movable B')],
+      );
+    },
+  );
+
   testWidgets('sendQueuedNow keeps a held message when canSend is false', (
     tester,
   ) async {
@@ -689,6 +778,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(cli.users.length, greaterThan(sentBefore));
     expect(session.queued.every((e) => e.$1 != id && !e.$2.held), isTrue);
+    await tester.pump(const Duration(milliseconds: 300));
   });
 
   testWidgets('an earlier conversation says it is loading until it is read', (

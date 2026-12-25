@@ -1137,7 +1137,8 @@ class LinkSessionUpdate {
   final Map<String, Object?>? quota;
 
   /// The messages waiting in the desktop's queue for this session: each
-  /// `{"id", "item"}` (`item` a `UserMessageItem` encoded by `chat_codec.dart`),
+  /// `{"id", "item", "held"?: true}` (`item` a `UserMessageItem` encoded by
+  /// `chat_codec.dart`; `'held': true` when paused from auto-sending),
   /// the next first. Present (empty when none wait) when the desktop and this
   /// session's kernel support server-side queueing; null when they do not.
   final List<Map<String, Object?>>? queued;

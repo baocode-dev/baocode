@@ -2040,8 +2040,8 @@ class ClaudeCodeKernel
         for (final turn in turns) {
           send(turn);
         }
-        if (turns.length > 1) {
-          emit(QueueReordered(nextSeq, [for (final t in turns) t.id]));
+        if (turns.isNotEmpty) {
+          emit(QueueReordered(nextSeq, [..._queued]));
         }
       } finally {
         for (final id in batch) {
