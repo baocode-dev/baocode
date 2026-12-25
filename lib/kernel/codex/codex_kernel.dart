@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../chat/chat_models.dart';
 import '../agent_kernel.dart';
+import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import 'codex_transport.dart';
@@ -159,14 +160,17 @@ class CodexKernel
     _turn = turn.id;
     _turnStarted = DateTime.now();
     emit(TurnStarted(nextSeq, turn.id));
+    final fromAgent = ClaudeTranslator.agentMessage(turn.text);
     emit(
       ItemUpserted(
         nextSeq,
         turn.id,
         UserMessageItem(
-          text: turn.text,
+          text: fromAgent?.text ?? turn.text,
           images: turn.images,
           sentAt: _turnStarted,
+          fromAgent: fromAgent?.from,
+          fromSession: fromAgent?.session,
         ),
       ),
     );

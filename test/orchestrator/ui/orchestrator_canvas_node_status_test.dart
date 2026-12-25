@@ -2,7 +2,6 @@ import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/orchestrator/orchestrator_events.dart';
 import 'package:baocode/orchestrator/orchestrator_mode.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
-import 'package:baocode/orchestrator/orchestrator_store.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_canvas.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
@@ -67,7 +66,6 @@ void main() {
       addTearDown(tester.view.reset);
 
       final runtime = OrchestratorRuntime(
-        store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
         host: const NoopOrchestratorHostDelegate(),
       );
       addTearDown(runtime.dispose);
@@ -451,7 +449,6 @@ void main() {
     addTearDown(tester.view.reset);
 
     final runtime = OrchestratorRuntime(
-      store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
       host: const NoopOrchestratorHostDelegate(),
     );
     addTearDown(runtime.dispose);

@@ -8,7 +8,7 @@ import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_events.dart';
-import 'package:baocode/orchestrator/orchestrator_store.dart';
+import 'package:baocode/orchestrator/scheduler_file.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -170,26 +170,28 @@ void main() {
       final kernel = _FakeBackgroundKernel(
         interruptStopsBackgroundTasks: false,
       );
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      final schedulerFile = SchedulerFile(
+        storage: MemorySchedulerFileStorage(),
+      );
       final session = ChatSession(
         kernel: kernel.descriptor,
         kernels: [kernel.descriptor],
-        orchestratorStore: store,
+        schedulerFile: schedulerFile,
         historyCount: 0,
       );
       addTearDown(session.dispose);
 
-      session.selectOrchestratorMode(
-        store.byId(OrchestratorStore.customDefaultId)!,
-      );
-      await session.orchestrator.spawnMember(
-        id: 'm1',
-        name: '左搏',
-        role: '出招',
-        agentId: 'test',
-        model: 'test-model',
-        brief: '任务1',
-        isolateBranch: false,
+      session.enterOrchestratorMode();
+      session.orchestrator.registerSpawnedNode(
+        const OrchestratorNodeState(
+          name: '后端',
+          roleName: '后端',
+          agentId: 'test',
+          agentLabel: 'Test',
+          model: 'test-model',
+          sessionId: 'worker-1',
+          status: OrchestratorMemberStatus.working,
+        ),
       );
       expect(session.isStreaming, isFalse);
       expect(session.runningOrchestratorMemberCount, 1);
@@ -212,7 +214,7 @@ void main() {
       expect(await second, isTrue);
       expect(session.hasRunningOrchestratorMembers, isFalse);
       expect(
-        session.orchestrator.memberByIdOrName('m1')!.status,
+        session.orchestrator.nodeByNameOrSession('后端')!.status,
         OrchestratorMemberStatus.waiting,
       );
       // Idle coordinator kernel was not unnecessarily cancelled.

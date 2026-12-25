@@ -1605,6 +1605,7 @@ class AppLocalizationsZh extends AppLocalizations {
       'changes': '查看了改动',
       'list': '列出了对话',
       'models': '看了可用模型',
+      'merge': '合并了',
       'other': '统筹了',
     });
     return '$_temp0';
@@ -1621,6 +1622,7 @@ class AppLocalizationsZh extends AppLocalizations {
       'changes': '正在查看改动',
       'list': '正在列出对话',
       'models': '正在看可用模型',
+      'merge': '正在合并',
       'other': '正在统筹',
     });
     return '$_temp0';

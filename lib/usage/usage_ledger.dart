@@ -206,7 +206,9 @@ class UsageClearSpec {
       (until == null || call.at.isBefore(until!)) &&
       (providers.isEmpty || providers.contains(call.provider)) &&
       (models.isEmpty || models.contains(call.model)) &&
-      (session == null || call.session == session);
+      (session == null ||
+          call.session == session ||
+          call.parentSessionId == session);
 }
 
 /// How much is kept: the calls', and of it the traces' ([traceBytes],
@@ -235,6 +237,43 @@ class UsageLedger extends ChangeNotifier {
   /// gone.
   static String? Function(String session)? titleOf;
   static String? Function(String session)? projectOf;
+
+  /// Optional dynamic lookup returning the coordinator (parent) session id
+  /// that a child session's usage rolls up into.
+  static String? Function(String session)? parentSessionOf;
+
+  /// Explicit child-session -> coordinator-session roll-up links registered by
+  /// [Workspace] as orchestrator workers are started or restored.
+  static final Map<String, String> _parentSessions = {};
+  static const _maxParentSessions = 4000;
+
+  /// Registers [childSessionId] so its recorded usage rolls up into
+  /// [parentSessionId].
+  static void registerParentSession(
+    String childSessionId,
+    String parentSessionId,
+  ) {
+    final child = childSessionId.trim();
+    final parent = parentSessionId.trim();
+    if (child.isEmpty || parent.isEmpty || child == parent) return;
+    _parentSessions[child] = parent;
+    while (_parentSessions.length > _maxParentSessions) {
+      _parentSessions.remove(_parentSessions.keys.first);
+    }
+  }
+
+  /// Clears explicit child -> parent session mappings (primarily for tests).
+  @visibleForTesting
+  static void clearParentSessions() => _parentSessions.clear();
+
+  /// Resolves the coordinator session id for [session], if any.
+  static String? resolveParentSession(String session) {
+    final parent = parentSessionOf?.call(session) ?? _parentSessions[session];
+    if (parent == null) return null;
+    final trimmed = parent.trim();
+    if (trimmed.isEmpty || trimmed == session) return null;
+    return trimmed;
+  }
 
   final UsageStorage storage;
   final DateTime Function() _clock;
@@ -485,10 +524,19 @@ class UsageLedger extends ChangeNotifier {
     }
     var kept = detailed ? call : call.brief;
     final session = call.session;
+    final parentSession = switch (call.parentSessionId) {
+      final String parent when parent.trim().isNotEmpty && parent != session =>
+        parent.trim(),
+      _ => session == null ? null : resolveParentSession(session),
+    };
     String? title, project, task;
     if (session != null) {
       final key = '$day/$session';
-      if (_labeled.add(key)) project = projectOf?.call(session);
+      if (_labeled.add(key)) {
+        project =
+            projectOf?.call(session) ??
+            (parentSession == null ? null : projectOf?.call(parentSession));
+      }
       // A new conversation's first requests come before its title does,
       // and it may be renamed: labeled again once named, and as renamed.
       if (titleOf?.call(session) case final now? when _titles[key] != now) {
@@ -502,6 +550,7 @@ class UsageLedger extends ChangeNotifier {
       sessionTitle: title ?? kept.sessionTitle,
       project: project ?? kept.project,
       task: task,
+      parentSessionId: parentSession,
     );
     final lines = _unwritten[day] ??= [];
     String? encodedShape;
@@ -519,30 +568,36 @@ class UsageLedger extends ChangeNotifier {
     lines.add(encodedCall);
     (_live[day] ??= []).add(kept);
     _decoded.remove(day);
-    if (session != null) {
-      final days = (_index ??= {})[session] ??= {};
+    final targets = <String>[
+      ?session,
+      if (parentSession != null && parentSession != session) parentSession,
+    ];
+    for (final target in targets) {
+      final days = (_index ??= {})[target] ??= {};
       if (days.add(day)) _indexChanged = true;
       if (storage is SessionUsageStorage) {
         final bySession = _unwrittenBySession[day] ??= {};
-        final bucket = bySession[session] ??= (
+        final bucket = bySession[target] ??= (
           lines: <String>[],
           calls: <UsageCall>[],
         );
         if (shapeId != null &&
             encodedShape != null &&
-            _sessionShapesEmitted.add('$session/$shapeId')) {
+            _sessionShapesEmitted.add('$target/$shapeId')) {
           bucket.lines.add(encodedShape);
         }
         bucket.lines.add(encodedCall);
         bucket.calls.add(kept);
       }
-      _sessionCalls[session]?.add(kept);
-      _sessionCosts[session]?.add(kept);
-      _sessionInflight[session]?.add(kept);
+      _sessionCalls[target]?.add(kept);
+      _sessionCosts[target]?.add(kept);
+      _sessionInflight[target]?.add(kept);
     }
     _flush ??= Timer(const Duration(milliseconds: 600), flush);
     _changed();
-    if (session != null) _sessionVersions[session] = _version;
+    for (final target in targets) {
+      _sessionVersions[target] = _version;
+    }
   }
 
   void _changed() {
@@ -647,7 +702,11 @@ class UsageLedger extends ChangeNotifier {
   List<UsageCall> underway([String? session]) => [
     for (final progress in _underway.values)
       if (progress() case final call
-          when session == null || call.session == session)
+          when session == null ||
+              call.session == session ||
+              call.parentSessionId == session ||
+              (call.session != null &&
+                  resolveParentSession(call.session!) == session))
         call,
   ]..sort((a, b) => a.at.compareTo(b.at));
 
@@ -800,7 +859,7 @@ class UsageLedger extends ChangeNotifier {
     final calls = await _readDays(days..sort());
     return [
       for (final call in calls)
-        if (call.session == session) call,
+        if (call.session == session || call.parentSessionId == session) call,
     ]..sort((a, b) => a.at.compareTo(b.at));
   }
 
@@ -961,6 +1020,13 @@ class UsageLedger extends ChangeNotifier {
     if (storage case final SessionUsageStorage sharded) {
       if (spec.session != null) {
         await sharded.invalidateSessions(session: spec.session);
+        if (touchedDays.isNotEmpty) {
+          for (final entry in _parentSessions.entries) {
+            if (entry.value == spec.session) {
+              await sharded.invalidateSessions(session: entry.key);
+            }
+          }
+        }
       } else if (spec.from == null &&
           spec.until == null &&
           spec.providers.isEmpty &&
@@ -971,10 +1037,17 @@ class UsageLedger extends ChangeNotifier {
       }
     }
     if (spec.session case final session?) {
-      _sessionCalls.remove(session);
-      _sessionCosts.remove(session);
-      _sessionInflight.remove(session);
-      _sessionShapesEmitted.removeWhere((k) => k.startsWith('$session/'));
+      final cleared = <String>{
+        session,
+        for (final entry in _parentSessions.entries)
+          if (entry.value == session) entry.key,
+      };
+      for (final target in cleared) {
+        _sessionCalls.remove(target);
+        _sessionCosts.remove(target);
+        _sessionInflight.remove(target);
+        _sessionShapesEmitted.removeWhere((k) => k.startsWith('$target/'));
+      }
     } else {
       _sessionCalls.clear();
       _sessionCosts.clear();
@@ -982,14 +1055,21 @@ class UsageLedger extends ChangeNotifier {
       _sessionShapesEmitted.clear();
     }
     _shapeLinesByDay.clear();
-    // A conversation's own calls all gone: none of it is kept.
+    // A conversation's own calls (and its rolled-up children's) all gone:
+    // none of them are kept.
     if (spec.session case final session?
         when spec.providers.isEmpty &&
             spec.models.isEmpty &&
             spec.from == null &&
-            spec.until == null &&
-            _index?.remove(session) != null) {
-      _indexChanged = true;
+            spec.until == null) {
+      final cleared = <String>{
+        session,
+        for (final entry in _parentSessions.entries)
+          if (entry.value == session) entry.key,
+      };
+      for (final target in cleared) {
+        if (_index?.remove(target) != null) _indexChanged = true;
+      }
     }
     flush();
     _labeled.clear();

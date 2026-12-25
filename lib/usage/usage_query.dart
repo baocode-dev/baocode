@@ -33,7 +33,9 @@ class UsageFilter {
       (providers.isEmpty || providers.contains(call.provider)) &&
       (models.isEmpty || models.contains(call.model)) &&
       (classes.isEmpty || classes.contains(call.requestClass)) &&
-      (session == null || call.session == session) &&
+      (session == null ||
+          call.session == session ||
+          call.parentSessionId == session) &&
       (agents.isEmpty || agents.contains(call.agentKey)) &&
       (!failedOnly || call.failed);
 
@@ -393,12 +395,16 @@ class UsageSummary {
         price,
         cacheReported,
       );
-      if (call.session case final session?) {
+      if ((call.parentSessionId ?? call.session) case final session?) {
         final group = summary.bySession[session] ??= UsageGroup(session);
         // As last named: it may have been renamed, or named only after
         // its first requests (kept as 'New Chat' by older versions).
-        if (call.sessionTitle case final title? when title != 'New Chat') {
-          group.label = title;
+        // Do not let a rolled-up child worker's title overwrite the
+        // coordinator conversation's title.
+        if (call.parentSessionId == null &&
+            call.sessionTitle != null &&
+            call.sessionTitle != 'New Chat') {
+          group.label = call.sessionTitle;
         }
         group.detail ??= call.project;
         group.totals.add(call, price, cacheReported);

@@ -1643,6 +1643,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'changes': 'Checked the changes of',
       'list': 'Listed the conversations',
       'models': 'Checked the models',
+      'merge': 'Merged',
       'other': 'Coordinated',
     });
     return '$_temp0';
@@ -1659,6 +1660,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'changes': 'Checking the changes of',
       'list': 'Listing the conversations',
       'models': 'Checking the models',
+      'merge': 'Merging',
       'other': 'Coordinating',
     });
     return '$_temp0';

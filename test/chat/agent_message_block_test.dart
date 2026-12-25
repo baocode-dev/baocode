@@ -16,8 +16,6 @@ import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/orchestrator/orchestrator_events.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
-import 'package:baocode/orchestrator/orchestrator_session_store.dart';
-import 'package:baocode/orchestrator/orchestrator_store.dart';
 import 'package:baocode/orchestrator/ui/peer_message_card.dart';
 
 void main() {
@@ -207,58 +205,33 @@ void main() {
   );
 
   testWidgets(
-    'ChatSession coalesces consecutive peer posts into OrchestratorPeerMessageGroup (Scheme B)',
+    'OrchestratorPeerMessageGroup collapses consecutive peer posts into a single expandable row',
     (tester) async {
-      late final KernelDescriptor descriptor;
-      descriptor = KernelDescriptor(
-        id: 'claude-code',
-        label: 'Claude Code',
-        icon: Icons.auto_awesome_rounded,
-        description: '',
-        create: (_) => _DummyKernel(descriptor),
-      );
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      final session = ChatSession(
-        kernel: descriptor,
-        kernels: [descriptor],
-        kernelContext: const KernelContext(cwd: '/workspace/baocode'),
-        historyCount: 0,
-        orchestratorStore: store,
-        orchestratorSessionStore: OrchestratorSessionStore(
-          storage: MemoryOrchestratorSessionStorage(),
+      final posts = [
+        OrchestratorBoardPost(
+          seq: 1,
+          from: '指挥官',
+          fromAgent: 'claude-code',
+          fromModel: 'claude-opus-4-6',
+          to: '右搏',
+          kind: OrchestratorBoardPostKind.align,
+          body: '第一条指令',
+          timestamp: DateTime(2026, 12, 24, 19, 42),
         ),
-        orchestratorHost: const NoopOrchestratorHostDelegate(),
-      );
-      addTearDown(() {
-        session.dispose();
-        store.dispose();
-      });
-
-      final mode = store.byId(OrchestratorStore.customDefaultId)!;
-      session.orchestrator.selectMode(mode);
-      session.orchestrator.postMessage(
-        from: '指挥官',
-        to: '右搏',
-        kind: OrchestratorBoardPostKind.align,
-        body: '第一条指令',
-      );
-      session.orchestrator.postMessage(
-        from: '右搏',
-        to: '指挥官',
-        kind: OrchestratorBoardPostKind.reply,
-        body: '收到并回复',
-      );
-
-      final items = [
-        for (var i = 0; i < session.itemCount; i++) session.itemAt(i),
+        OrchestratorBoardPost(
+          seq: 2,
+          from: '右搏',
+          fromAgent: 'codex',
+          fromModel: 'gpt-5.4-codex',
+          to: '指挥官',
+          kind: OrchestratorBoardPostKind.reply,
+          body: '收到并回复',
+          timestamp: DateTime(2026, 12, 24, 19, 43),
+        ),
       ];
-      final groups = items.whereType<OrchestratorPeerMessageGroupChatItem>();
-      expect(groups, hasLength(1));
-      expect(groups.single.posts, hasLength(2));
+      final groupItem = OrchestratorPeerMessageGroupChatItem(posts);
 
-      await tester.pumpWidget(
-        wrap(ChatItemView(item: groups.single)),
-      );
+      await tester.pumpWidget(wrap(ChatItemView(item: groupItem)));
       // Collapsed by default to one "团队通信 2 条 · 右搏" line.
       expect(find.textContaining('团队通信'), findsOneWidget);
       expect(find.text('第一条指令'), findsNothing);
@@ -267,9 +240,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('第一条指令'), findsOneWidget);
       expect(find.text('收到并回复'), findsOneWidget);
-
-      // Flush the 120ms orchestrator persistence debounce timer before teardown.
-      await tester.pump(const Duration(milliseconds: 200));
     },
   );
 
@@ -303,7 +273,7 @@ void main() {
   );
 
   test(
-    'ChatSession hides non-prefixed orchestrator_post tool calls when timeline projects peer card',
+    'ChatSession streams native transcript items directly without hidden projection drift',
     () async {
       late _DummyKernel kernel;
       late final KernelDescriptor descriptor;
@@ -314,70 +284,42 @@ void main() {
         description: '',
         create: (_) => kernel = _DummyKernel(descriptor),
       );
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
       final session = ChatSession(
         kernel: descriptor,
         kernels: [descriptor],
         kernelContext: const KernelContext(cwd: '/workspace/baocode'),
         historyCount: 0,
-        orchestratorStore: store,
-        orchestratorSessionStore: OrchestratorSessionStore(
-          storage: MemoryOrchestratorSessionStorage(),
-        ),
         orchestratorHost: const NoopOrchestratorHostDelegate(),
       );
-      addTearDown(() {
-        session.dispose();
-        store.dispose();
-      });
+      addTearDown(session.dispose);
 
-      final mode = store.byId(OrchestratorStore.customDefaultId)!;
-      session.orchestrator.selectMode(mode);
+      session.enterOrchestratorMode();
 
       kernel.emitItem(
-        'tool-post-1',
-        const ToolCallItem(
-          kind: ToolKind.message,
-          tool: 'orchestrator_post',
-          target: 'align → all',
-          input: {'to': 'all', 'kind': 'align', 'body': '同步进度'},
+        'agent-msg-1',
+        const UserMessageItem(
+          text: '已完成接口核对',
+          fromAgent: '后端',
+          fromSession: 'worker-be-1',
         ),
       );
       await Future<void>.delayed(Duration.zero);
-      session.orchestrator.postMessage(
-        from: '指挥官',
-        to: 'all',
-        kind: OrchestratorBoardPostKind.align,
-        body: '同步进度',
-      );
 
       final items = [
         for (var i = 0; i < session.itemCount; i++) session.itemAt(i),
       ];
-      expect(
-        items
-            .whereType<ToolCallItem>()
-            .where((t) => t.tool == 'orchestrator_post'),
-        isEmpty,
-      );
-      expect(
-        items.whereType<OrchestratorTimelineChatItem>().where(
-          (i) => i.entry is OrchestratorPeerMessageItem,
-        ),
-        hasLength(1),
-      );
+      expect(items.whereType<UserMessageItem>(), hasLength(1));
+      expect(items.whereType<UserMessageItem>().single.fromAgent, '后端');
     },
   );
 
   test(
     'OrchestratorRuntimeRegistry resolves bound worker memberId by live sessionId',
     () {
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      final runtime = OrchestratorRuntime(store: store);
+      final runtime = OrchestratorRuntime();
       addTearDown(() {
         OrchestratorRuntimeRegistry.unregister(runtime);
         runtime.dispose();
-        store.dispose();
       });
 
       OrchestratorRuntimeRegistry.bindWorkerSession(

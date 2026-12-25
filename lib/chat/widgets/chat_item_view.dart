@@ -161,6 +161,12 @@ class ChatItemView extends StatelessWidget {
         onStop: onStop,
         onMoveToBackground: onMoveToBackground,
       ),
+      final SchedulerItem scheduler => SchedulerCanvasCard(
+        path: scheduler.path,
+        writes: scheduler.writes,
+        fallbackText: scheduler.rawText,
+        round: scheduler.round,
+      ),
       final OrchestratorChatItem orchestrator =>
         _buildOrchestrator(orchestrator),
       final NoticeItem notice => NoticeRow(item: notice),
@@ -421,6 +427,11 @@ String chatItemPlainText(
             output,
       ].join('\n'),
     final AgentItem agent => AgentStep.plainText(agent, l10n: strings),
+    final SchedulerItem scheduler => SchedulerCanvasCard.plainText(
+      scheduler.path,
+      text: scheduler.rawText,
+      round: scheduler.round,
+    ),
     NoticeItem(:final text) => text,
     final KernelSwitchItem switched => KernelSwitchBlock.plainText(
       switched,

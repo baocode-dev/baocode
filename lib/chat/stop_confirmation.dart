@@ -2,7 +2,6 @@ import 'package:flutter/widgets.dart';
 
 import '../ide/ide_dialog.dart';
 import '../l10n/l10n.dart';
-import '../orchestrator/orchestrator_mode.dart';
 import 'chat_session.dart';
 
 /// Stops [session]'s turn and/or running orchestrator members, asking for
@@ -51,23 +50,4 @@ Future<bool> stopTurn(BuildContext context, ChatSession session) async {
   }
   session.stop();
   return true;
-}
-
-/// Asks for confirmation before deleting a saved [OrchestratorMode].
-/// Returns true if the mode was deleted.
-Future<bool> confirmDeleteOrchestratorMode(
-  BuildContext context,
-  ChatSession session,
-  OrchestratorMode mode,
-) async {
-  final l10n = context.l10n;
-  final choice = await showIdeDialog(
-    context,
-    message: l10n.orchestratorDeleteModeConfirm(mode.name),
-    detail: l10n.orchestratorDeleteModeDetail,
-    buttons: [l10n.commonDelete],
-    type: IdeDialogType.warning,
-  );
-  if (choice != 0) return false;
-  return session.deleteOrchestratorMode(mode.id);
 }

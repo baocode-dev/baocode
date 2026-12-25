@@ -15,7 +15,7 @@ import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
-import '../../orchestrator/orchestrator_mode.dart';
+import '../../orchestrator/orchestrator_runtime.dart' show OrchestratorPhase;
 import '../../orchestrator/ui/orchestrator_card_primitives.dart'
     show OrchestratorPalette;
 import '../../remote/remote_location.dart';
@@ -98,7 +98,6 @@ class ChatComposer extends StatefulWidget {
   const ChatComposer({
     super.key,
     required this.session,
-    this.modeSession,
     this.contextPanelOpen = false,
     this.onToggleContextPanel,
     this.initialText,
@@ -110,16 +109,9 @@ class ChatComposer extends StatefulWidget {
     this.draft,
     this.openEditor,
     this.hostFiles,
-    this.placeholderOverride,
-    this.bypassCoordinatorStreaming = false,
   });
 
   final ChatSession session;
-
-  /// Optional session that owns the mode / orchestrator picker when [session]
-  /// is an isolated auxiliary session (such as the Design Studio conversation).
-  /// Defaults to [session].
-  final ChatSession? modeSession;
   final bool contextPanelOpen;
   final VoidCallback? onToggleContextPanel;
 
@@ -146,15 +138,6 @@ class ChatComposer extends StatefulWidget {
 
   /// The file open in the editor beside the chat (see [ChatSession.send]).
   final OpenEditor? Function()? openEditor;
-
-  /// Optional override for the input placeholder (e.g. when talking directly
-  /// to a focused orchestrator member selected on the live canvas).
-  final String? placeholderOverride;
-
-  /// Allows submitting immediately even while the main coordinator [session]
-  /// is streaming (e.g. when the user clicked a live worker node to message
-  /// that worker directly).
-  final bool bypassCoordinatorStreaming;
 
   /// A remote project's host's files, where files of this machine's put
   /// in (let go from another app, pasted, picked) are copied first, for its
@@ -432,8 +415,6 @@ class ChatComposerState extends State<ChatComposer>
     return highest + 1;
   }
 
-  ChatSession get _modeSession => widget.modeSession ?? widget.session;
-
   @override
   void initState() {
     super.initState();
@@ -443,10 +424,6 @@ class ChatComposerState extends State<ChatComposer>
     _controller.addListener(_handleEditorChanged);
     _focusNode.addListener(_handleFocusChanged);
     widget.draft?.addListener(_handleDraftChanged);
-    if (widget.modeSession case final modeSession?
-        when !identical(modeSession, widget.session)) {
-      modeSession.addListener(_handleSettingsChanged);
-    }
     ComposerPolishSetting.changes?.addListener(_handleSettingsChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -468,20 +445,6 @@ class ChatComposerState extends State<ChatComposer>
       oldWidget.draft?.removeListener(_handleDraftChanged);
       widget.draft?.addListener(_handleDraftChanged);
     }
-    final oldModeSession =
-        oldWidget.modeSession != null &&
-            !identical(oldWidget.modeSession, oldWidget.session)
-        ? oldWidget.modeSession
-        : null;
-    final newModeSession =
-        widget.modeSession != null &&
-            !identical(widget.modeSession, widget.session)
-        ? widget.modeSession
-        : null;
-    if (!identical(oldModeSession, newModeSession)) {
-      oldModeSession?.removeListener(_handleSettingsChanged);
-      newModeSession?.addListener(_handleSettingsChanged);
-    }
   }
 
   /// Settings → General's Polish button, turned on or off.
@@ -493,10 +456,6 @@ class ChatComposerState extends State<ChatComposer>
   void dispose() {
     _stopPolish();
     widget.draft?.removeListener(_handleDraftChanged);
-    if (widget.modeSession case final modeSession?
-        when !identical(modeSession, widget.session)) {
-      modeSession.removeListener(_handleSettingsChanged);
-    }
     ComposerPolishSetting.changes?.removeListener(_handleSettingsChanged);
     FloatingRegistry.closePopover(_menuOwner);
     _clickWindow?.cancel();
@@ -1401,12 +1360,25 @@ class ChatComposerState extends State<ChatComposer>
   @override
   bool get chatComposing => _isComposing;
 
-  /// Picks the mode after the one picked, back to the first after the
-  /// last.
+  /// Picks the mode after the one picked, cycling built-in modes plus
+  /// Orchestrator in the main dock composer.
   void _nextMode(KernelChoice modes) {
     final options = modes.options;
+    if (widget.onSubmit != null) {
+      final at = options.indexWhere((o) => o.id == modes.selected.id);
+      modes.onSelected(options[(at + 1) % options.length]);
+      return;
+    }
+    if (widget.session.isOrchestratorMode) {
+      modes.onSelected(options.first);
+      return;
+    }
     final at = options.indexWhere((o) => o.id == modes.selected.id);
-    modes.onSelected(options[(at + 1) % options.length]);
+    if (at >= 0 && at == options.length - 1) {
+      widget.session.enterOrchestratorMode();
+    } else {
+      modes.onSelected(options[(at + 1) % options.length]);
+    }
   }
 
   /// Asks for files (the system's open panel) and puts them in at the
@@ -1745,36 +1717,15 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
-  /// Whether the composer currently addresses a specific active orchestrator
-  /// member (`@member message`), which routes directly without waiting for the
-  /// coordinator's running turn.
-  bool get _isDirectOrchestratorMention {
-    final session = widget.session;
-    if (!session.isOrchestratorSwarmActive) return false;
-    final runtime = session.orchestratorOrNull;
-    if (runtime == null) return false;
-    final mention = runtime.parseUserMention(
-      composerPlainText(_controller.text),
-    );
-    return mention != null && mention.target != '指挥官';
-  }
-
   /// The dock's composer shows a stop button while a turn runs or while
   /// orchestrator team members are still running after the coordinator turn has
   /// gone idle; an editing composer can always submit (resending stops the
-  /// running turn). Direct `@member` war-room messages, focused member
-  /// conversations, and local orchestrator design messages bypass coordinator
-  /// blocking.
+  /// running turn).
   bool get _showsStop {
-    if (widget.onSubmit != null ||
-        widget.bypassCoordinatorStreaming ||
-        widget.session.isDesigningOrchestrator) {
-      return false;
-    }
+    if (widget.onSubmit != null) return false;
     final session = widget.session;
     if (session.isStreaming) {
-      return !(session.canQueue && _canSend) &&
-          !(_canSend && _isDirectOrchestratorMention);
+      return !(session.canQueue && _canSend);
     }
     return session.hasRunningOrchestratorMembers && !_canSend;
   }
@@ -1785,8 +1736,6 @@ class ChatComposerState extends State<ChatComposer>
   /// orchestrator (with confirmation) at any time.
   bool get _showsCompanionOrchestratorStop =>
       widget.onSubmit == null &&
-      !widget.bypassCoordinatorStreaming &&
-      !widget.session.isDesigningOrchestrator &&
       !_showsStop &&
       widget.session.hasRunningOrchestratorMembers;
 
@@ -1805,7 +1754,6 @@ class ChatComposerState extends State<ChatComposer>
     // Empty while a turn runs, messages queued behind it: the first of them
     // taken up now, as its Send Now.
     if (widget.onSubmit == null &&
-        !widget.bypassCoordinatorStreaming &&
         widget.session.isStreaming &&
         !_canSend) {
       if (widget.session.queued.firstOrNull case (final id, _)) {
@@ -1936,10 +1884,8 @@ class ChatComposerState extends State<ChatComposer>
       ),
     );
     final model = session.models;
-    final modeSession = _modeSession;
     return [
       session,
-      modeSession,
       _localPluginProject(session),
       widget.onSubmit == null,
       widget.tapRegionGroupId,
@@ -1961,17 +1907,15 @@ class ChatComposerState extends State<ChatComposer>
       session.context?.fraction,
       for (final choice in [
         session.kernelChoice,
-        modeSession.modes,
+        session.modes,
         session.permissions,
         model,
       ]) ...[choice?.options, choice?.selected],
       session.fallbackModel,
-      modeSession.activeOrchestratorMode,
-      modeSession.isDesigningOrchestrator,
+      session.isOrchestratorMode,
+      session.orchestratorPhase,
       session.isOrchestratorSwarmActive,
       session.runningOrchestratorMemberCount,
-      modeSession.orchestratorOrNull?.draft != null,
-      Object.hashAll(modeSession.orchestratorModes),
       // What the model's label says of its settings (see
       // SessionModelPicker): their lists are made anew each time.
       if (model != null)
@@ -2024,8 +1968,6 @@ class ChatComposerState extends State<ChatComposer>
     const radius = BorderRadius.all(Radius.circular(12));
     final running =
         widget.onSubmit == null &&
-        !widget.bypassCoordinatorStreaming &&
-        !widget.session.isDesigningOrchestrator &&
         (widget.session.isStreaming ||
             widget.session.hasRunningOrchestratorMembers);
     return OpticalRunningBorder(
@@ -2287,22 +2229,19 @@ class ChatComposerState extends State<ChatComposer>
 
   String _resolvePlaceholder(BuildContext context) {
     final l10n = context.l10n;
-    if (widget.onSubmit == null) {
-      if (widget.placeholderOverride case final override?
-          when override.isNotEmpty) {
-        return override;
-      }
-      if (widget.session.isDesigningOrchestrator) {
-        return widget.session.orchestratorOrNull?.draft == null
-            ? l10n.orchestratorDesignPlaceholderEmpty
-            : l10n.orchestratorDesignPlaceholderRefine;
-      }
-      if (widget.session.isOrchestratorSwarmActive) {
-        return l10n.orchestratorWarRoomPlaceholder;
-      }
-      if (widget.session.activeOrchestratorMode case final mode?) {
-        return '给「${mode.name}」派发任务，回车即拉起团队开工…';
-      }
+    if (widget.onSubmit == null && widget.session.isOrchestratorMode) {
+      final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
+      return switch (widget.session.orchestratorPhase) {
+        OrchestratorPhase.running => l10n.orchestratorWarRoomPlaceholder,
+        OrchestratorPhase.drafting =>
+          isZh
+              ? '继续调整编排方案，或点击上方「开始执行」…'
+              : 'Refine the scheduler plan, or click Start Execution above…',
+        _ =>
+          isZh
+              ? '描述你的目标，AI 将为你编写多智能体编排方案…'
+              : 'Describe your goal to draft a multi-agent scheduler…',
+      };
     }
     return l10n.composerPlaceholder;
   }
@@ -2347,10 +2286,9 @@ class ChatComposerState extends State<ChatComposer>
 
   Widget _buildToolbar() {
     final session = widget.session;
-    final modeSession = _modeSession;
     // Only the dock's composer picks the kernel, and only until it starts.
     final kernel = widget.onSubmit == null ? session.kernelChoice : null;
-    final mode = modeSession.modes;
+    final mode = session.modes;
     final permission = session.permissions;
     final model = session.models;
     final context = session.context;
@@ -2400,7 +2338,7 @@ class ChatComposerState extends State<ChatComposer>
                           const SizedBox(width: 2),
                         ],
                         if (mode != null) ...[
-                          _buildModePicker(modeSession, mode, l10n),
+                          _buildModePicker(session, mode, l10n),
                           const SizedBox(width: 2),
                         ],
                         if (permission != null) ...[
@@ -2499,6 +2437,20 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
+  static const _orchestratorModeId = '__orchestrator__';
+
+  KernelOption _orchestratorModeOption(BuildContext context) {
+    final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
+    return KernelOption(
+      _orchestratorModeId,
+      'Orchestrator',
+      Codicons.typeHierarchySub,
+      isZh
+          ? '多智能体协作编排，画布确认后并行执行'
+          : 'Multi-agent orchestration with inline scheduler',
+    );
+  }
+
   Widget _buildModePicker(
     ChatSession session,
     KernelChoice mode,
@@ -2518,92 +2470,28 @@ class ChatComposerState extends State<ChatComposer>
       );
     }
     final palette = OrchestratorPalette.of(context);
-    final savedModes = session.orchestratorModes;
-    final activeOrch = session.activeOrchestratorMode;
-    final designing = session.isDesigningOrchestrator;
-    final showOrchPill = designing || activeOrch != null;
-
-    final KernelOption selectedOption;
-    if (designing) {
-      selectedOption = KernelOption(
-        '__orchestrator_design__',
-        l10n.orchestratorDesigningMode,
-        Codicons.typeHierarchySub,
-        '',
-      );
-    } else if (activeOrch != null) {
-      selectedOption = KernelOption(
-        '__orchestrator__:${activeOrch.id}',
-        activeOrch.name,
-        Codicons.typeHierarchySub,
-        activeOrch.description,
-      );
-    } else {
-      selectedOption = mode.selected;
-    }
+    final inOrch = session.isOrchestratorMode;
+    final orchOption = _orchestratorModeOption(context);
+    final options = [...mode.options, orchOption];
+    final selectedOption = inOrch ? orchOption : mode.selected;
 
     return ComposerPicker(
       key: _modePickerKey,
-      options: mode.options,
+      options: options,
       selected: selectedOption,
       emphasized: true,
-      pillAccent: showOrchPill ? palette.accent : null,
-      menuWidth: 312,
+      pillAccent: inOrch ? palette.accent : null,
       tooltip: _hovers.mode,
       tapRegionGroupId: widget.tapRegionGroupId,
       focusNode: _focusNode,
-      onSelected: mode.onSelected,
-      extraSections: [
-        if (savedModes.isNotEmpty)
-          ComposerPickerSection(
-            title: l10n.orchestratorSavedModesHeading,
-            trailing: l10n.orchestratorSavedModesCount(savedModes.length),
-            items: [
-              for (final OrchestratorMode saved in savedModes)
-                ComposerPickerSectionItem(
-                  option: KernelOption(
-                    'orchestrator:${saved.id}',
-                    saved.name,
-                    Codicons.typeHierarchySub,
-                    saved.description,
-                  ),
-                  selected: !designing && activeOrch?.id == saved.id,
-                  onSelected: () => session.selectOrchestratorMode(saved),
-                  actions: [
-                    ComposerPickerRowAction(
-                      label: l10n.orchestratorEditModeAction,
-                      tooltip: l10n.orchestratorEditModeTooltip,
-                      onTap: () {
-                        session.startOrchestratorDesign(
-                          existingModeId: saved.id,
-                        );
-                        _focusNode.requestFocus();
-                      },
-                    ),
-                    ComposerPickerRowAction(
-                      label: l10n.commonDelete,
-                      tooltip: l10n.orchestratorDeleteModeTooltip,
-                      danger: true,
-                      onTap: () => unawaited(
-                        confirmDeleteOrchestratorMode(context, session, saved),
-                      ),
-                    ),
-                  ],
-                ),
-            ],
-          ),
-      ],
-      showFooterDivider: true,
-      actionFooters: [
-        ComposerPickerActionFooter(
-          label: l10n.orchestratorCreateModeAction,
-          icon: Icons.add_rounded,
-          onTap: () {
-            session.startOrchestratorDesign();
-            _focusNode.requestFocus();
-          },
-        ),
-      ],
+      onSelected: (option) {
+        if (option.id == _orchestratorModeId) {
+          session.enterOrchestratorMode();
+          _focusNode.requestFocus();
+          return;
+        }
+        mode.onSelected(option);
+      },
     );
   }
 }

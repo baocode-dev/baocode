@@ -345,7 +345,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   StepRow _rowAt(int index) {
     final item = _shownAt(index);
     final row = _folds.rowAt(index, item, _isFoldOpen);
-    if (item is OrchestratorChatItem) {
+    if (item is OrchestratorChatItem || item is SchedulerItem) {
       return (work: row.work, steps: row.steps, item: true);
     }
     if (!_isLive(index) || !isQuickStep(item) || row.work != null) return row;
@@ -528,37 +528,41 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       return true;
     }
     final runtime = _resolveOrchestratorRuntime();
-    if (runtime == null || runtime.isDesigning) return false;
+    if (runtime == null) return false;
     final session = _session;
     if (session != null && identical(runtime, session.orchestratorOrNull)) {
-      return runtime.activeMode != null || runtime.members.isNotEmpty;
+      return runtime.isV2Enabled ||
+          runtime.nodes.isNotEmpty ||
+          runtime.members.isNotEmpty;
     }
     return true;
   }
 
   /// Whether the orchestration owning this conversation has not stopped yet
-  /// (either running members, or coordinator/team still live).
+  /// (either running members/nodes, or coordinator/team still live).
   bool get _isOrchestrationActive {
     if (widget.orchestratorLive) return true;
     final runtime = _resolveOrchestratorRuntime();
-    if (runtime == null || runtime.isDesigning) return false;
+    if (runtime == null) return false;
     if (runtime.phase == OrchestratorPhase.completed) return false;
     final session = _session;
     if (session != null && identical(runtime, session.orchestratorOrNull)) {
       if (!session.isOrchestratorSwarmActive) return false;
-      return runtime.hasRunningMembers;
+      return runtime.runningNodeCount > 0 || runtime.hasRunningMembers;
     }
     // Worker session participating in an orchestration: once this member has
     // been explicitly killed, treat its own conversation as stopped.
     final memberId = OrchestratorRuntimeRegistry.resolveWorkerMemberId(
       session?.sessionId,
     );
-    if (memberId != null &&
-        runtime.memberByIdOrName(memberId)?.status ==
-            OrchestratorMemberStatus.killed) {
-      return false;
+    if (memberId != null) {
+      final nodeStatus = runtime.nodeByNameOrSession(memberId)?.status ??
+          runtime.memberByIdOrName(memberId)?.status;
+      if (nodeStatus == OrchestratorMemberStatus.killed) {
+        return false;
+      }
     }
-    return runtime.hasRunningMembers;
+    return runtime.runningNodeCount > 0 || runtime.hasRunningMembers;
   }
 
   /// Whether [index] is part of the trailing (most recent) human turn in the
@@ -676,6 +680,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       final next = _feed.itemAt(i);
       if (next is ThinkingItem || next is LiveStatusItem) continue;
       if (next is OrchestratorChatItem ||
+          next is SchedulerItem ||
           (mergePeers && next is UserMessageItem && next.fromAgent != null)) {
         // Intermediate commentary before another orchestrator step or peer
         // message is part of the same ongoing team turn — suppress duplicate

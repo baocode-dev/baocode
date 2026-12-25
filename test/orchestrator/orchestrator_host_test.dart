@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
@@ -8,8 +9,9 @@ import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/orchestrator/orchestrator_events.dart';
 import 'package:baocode/orchestrator/orchestrator_host.dart';
+import 'package:baocode/orchestrator/orchestrator_mode.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
-import 'package:baocode/orchestrator/orchestrator_store.dart';
+import 'package:baocode/orchestrator/scheduler_file.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -369,7 +371,6 @@ void main() {
         cwd: '/tmp/demo-orch-queue',
       );
       final runtime = OrchestratorRuntime(
-        store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
         host: host,
         sessionId: coordThread.id,
         cwd: '/tmp/demo-orch-queue',
@@ -435,7 +436,6 @@ void main() {
         isUserDirect: true,
       );
       await host.stopMember(member, force: true);
-      await workerKernel.stopped;
       workerKernel.finishLastTurn();
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(workerKernel.receivedTurns.length, 2);
@@ -477,7 +477,6 @@ void main() {
         cwd: project.path,
       );
       final runtime = OrchestratorRuntime(
-        store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
         host: host,
         sessionId: coordThread.id,
         cwd: project.path,
@@ -498,15 +497,19 @@ void main() {
         isolateBranch: false,
       );
 
-      // Formal workspace list must be completely untouched: no new thread,
-      // no sidebar aside attachment, and the blank user thread is NOT hijacked.
-      expect(workspace.threads, hasLength(2));
+      // Worker threads stay hidden from sidebar & asides while remaining
+      // reachable in workspace.threads for native 1-on-1 chat, and the blank
+      // user thread is NOT hijacked.
+      expect(
+        workspace.threads.where((t) => workspace.listsInSidebar(t)).toList(),
+        [coordThread],
+      );
       expect(workspace.asidesByParent, isEmpty);
       expect(blankUserThread.session.itemCount, 0);
       expect(member.threadId, isNotNull);
       expect(workspace.isOrchestratorWorkerSessionId(member.threadId!), isTrue);
 
-      // Handover to fallback also stays completely out of formal threads.
+      // Handover to fallback also stays completely hidden from the sidebar.
       final replacementId = await host.handoverMember(
         member: member,
         newAgentId: 'fake-isolated',
@@ -514,7 +517,10 @@ void main() {
         newModel: 'fallback-model',
         handoverBrief: 'Continue API work',
       );
-      expect(workspace.threads, hasLength(2));
+      expect(
+        workspace.threads.where((t) => workspace.listsInSidebar(t)).toList(),
+        [coordThread],
+      );
       expect(workspace.asidesByParent, isEmpty);
       expect(replacementId, isNotNull);
       expect(workspace.isOrchestratorWorkerSessionId(replacementId!), isTrue);
@@ -681,7 +687,6 @@ void main() {
         cwd: project.path,
       );
       final runtime = OrchestratorRuntime(
-        store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
         host: host,
         sessionId: coordThread.id,
         cwd: project.path,
@@ -769,7 +774,6 @@ void main() {
         cwd: project.path,
       );
       final runtime1 = OrchestratorRuntime(
-        store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
         host: host1,
         sessionId: 'coord-uuid-1',
         cwd: project.path,
@@ -823,7 +827,6 @@ void main() {
         cwd: project.path,
       );
       final runtime2 = OrchestratorRuntime(
-        store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
         host: host2,
         sessionId: 'coord-uuid-1',
         cwd: project.path,
@@ -855,7 +858,10 @@ void main() {
         runtime2.memberByIdOrName('left')!.status,
         OrchestratorMemberStatus.working,
       );
-      expect(workspace.threads, hasLength(1));
+      expect(
+        workspace.threads.where((t) => workspace.listsInSidebar(t)),
+        hasLength(1),
+      );
     });
 
     test('revives legacy pre-fix placeholder member in-place instead of dropping messages', () async {
@@ -892,7 +898,6 @@ void main() {
         cwd: project.path,
       );
       final runtime = OrchestratorRuntime(
-        store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
         host: host,
         sessionId: coordThread.id,
         cwd: project.path,
@@ -980,7 +985,6 @@ void main() {
           cwd: project.path,
         );
         final runtime = OrchestratorRuntime(
-          store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
           host: host,
           sessionId: coordThread.id,
           cwd: project.path,
@@ -1055,6 +1059,381 @@ void main() {
       },
     );
   });
+
+  group('Orchestrator v2 fallback: "auto" rate-limit handover', () {
+    test('selectAutoFallbackTarget prefers coordinator kernel/model on distinct upstream, and skips coordinator when sharing rate-limited upstream', () {
+      const catalog = [
+        OrchestratorAgentOption(
+          id: 'claude-code',
+          label: 'Claude Code',
+          models: [
+            OrchestratorModelOption(
+              id: 'claude-opus-4-6',
+              label: 'Claude Opus 4.6',
+              groupId: 'anthropic',
+            ),
+            OrchestratorModelOption(
+              id: '@relay/deepseek-v4',
+              label: 'DeepSeek V4',
+              groupId: 'relay',
+            ),
+          ],
+        ),
+        OrchestratorAgentOption(
+          id: 'codex',
+          label: 'Codex',
+          models: [
+            OrchestratorModelOption(
+              id: 'gpt-5.4-codex',
+              label: 'GPT-5.4 Codex',
+            ),
+          ],
+        ),
+        OrchestratorAgentOption(
+          id: 'antigravity',
+          label: 'Antigravity',
+          models: [
+            OrchestratorModelOption(
+              id: 'gemini-4-neon-high',
+              label: 'Gemini 4 Neon',
+            ),
+          ],
+        ),
+      ];
+
+      // 1. Codex hits rate limit; coordinator is on Claude Code / claude-opus-4-6 (distinct upstream) -> picks coordinator!
+      final pick1 = WorkspaceOrchestratorHost.selectAutoFallbackTarget(
+        failedAgentId: 'codex',
+        failedModel: 'gpt-5.4-codex',
+        catalog: catalog,
+        coordinatorAgentId: 'claude-code',
+        coordinatorAgentLabel: 'Claude Code',
+        coordinatorModel: 'claude-opus-4-6',
+      );
+      expect(pick1, isNotNull);
+      expect(pick1!.agentId, 'claude-code');
+      expect(pick1.model, 'claude-opus-4-6');
+
+      // 2. Worker on @relay/deepseek-v4 hits rate limit while coordinator is ALSO on @relay/other-model (same provider upstream!) -> skips coordinator and picks next distinct upstream!
+      final pick2 = WorkspaceOrchestratorHost.selectAutoFallbackTarget(
+        failedAgentId: 'claude-code',
+        failedModel: '@relay/deepseek-v4',
+        catalog: catalog,
+        coordinatorAgentId: 'claude-code',
+        coordinatorAgentLabel: 'Claude Code',
+        coordinatorModel: '@relay/deepseek-v4-mini',
+      );
+      expect(pick2, isNotNull);
+      expect(pick2!.model, isNot(startsWith('@relay/')));
+      expect(pick2.model, 'claude-opus-4-6');
+
+      // 3. Coordinator's own upstream (anthropic) hit rate limit -> skips coordinator and picks another upstream!
+      final pick3 = WorkspaceOrchestratorHost.selectAutoFallbackTarget(
+        failedAgentId: 'claude-code',
+        failedModel: 'claude-opus-4-6',
+        catalog: catalog,
+        coordinatorAgentId: 'claude-code',
+        coordinatorAgentLabel: 'Claude Code',
+        coordinatorModel: 'claude-opus-4-6',
+      );
+      expect(pick3, isNotNull);
+      expect(pick3!.model, '@relay/deepseek-v4');
+    });
+
+    test('automatically hands over rate-limited v2 worker in same worktree via Workspace.startAgent, keeping short name and recording [限流接力]', () async {
+      final createdKernels = <_RateLimitFakeKernel>[];
+      final createdCwds = <String>[];
+
+      late final KernelDescriptor claudeDesc;
+      claudeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: 'Fake Claude',
+        create: (ctx) {
+          createdCwds.add(ctx.cwd ?? '');
+          final k = _RateLimitFakeKernel(
+            claudeDesc,
+            sessionId: 'claude-sid-${createdKernels.length + 1}',
+            selectedModel: 'claude-opus-4-6',
+            modelOptions: const [
+              KernelOption('claude-opus-4-6', 'Claude Opus 4.6', Icons.bolt_rounded, ''),
+            ],
+          );
+          createdKernels.add(k);
+          return k;
+        },
+      );
+
+      late final KernelDescriptor codexDesc;
+      codexDesc = KernelDescriptor(
+        id: 'codex',
+        label: 'Codex',
+        icon: Icons.smart_toy,
+        description: 'Fake Codex',
+        create: (ctx) {
+          createdCwds.add(ctx.cwd ?? '');
+          final k = _RateLimitFakeKernel(
+            codexDesc,
+            sessionId: 'codex-sid-${createdKernels.length + 1}',
+            selectedModel: 'gpt-5.4-codex',
+            modelOptions: const [
+              KernelOption('gpt-5.4-codex', 'GPT-5.4 Codex', Icons.smart_toy, ''),
+            ],
+          );
+          createdKernels.add(k);
+          return k;
+        },
+      );
+
+      const project = Project('demo', '/tmp/demo-auto-fallback');
+      final workspace = Workspace(
+        projects: const [project],
+        kernels: [claudeDesc, codexDesc],
+      );
+      addTearDown(workspace.dispose);
+
+      // Coordinator runs on Claude Code / claude-opus-4-6.
+      final coordThread = workspace.create(project: project);
+      final coordSid = coordThread.session.sessionId!;
+      final coordKernel = createdKernels.first;
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: workspace,
+        coordinatorSessionId: coordSid,
+        cwd: project.path,
+      );
+      final runtime = OrchestratorRuntime(
+        schedulerFile: SchedulerFile(storage: MemorySchedulerFileStorage()),
+        host: host,
+        sessionId: coordSid,
+        cwd: project.path,
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+
+      runtime.enterOrchestratorMode();
+      await runtime.updateFrameFromCanvas(
+        const SchedulerFrame(
+          title: '自动限流接力',
+          roles: [
+            OrchestratorRole(
+              id: 'be',
+              stage: OrchestratorRoleStage.build,
+              name: '后端',
+              duty: '实现认证服务',
+              agentId: 'codex',
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+            ),
+          ],
+        ),
+      );
+      runtime.confirmScheduler();
+      // Consume one-shot started reminder (simulating coordinator's kickoff turn).
+      expect(runtime.buildCoordinatorReminder(), contains('session_new'));
+
+      // Spawn initial Codex worker thread inside a worktree and send its
+      // initial task via session.send (without pre-setting node.brief, matching
+      // real SessionTools -> onWorkerSpawned flow!).
+      const worktreeDir = '/tmp/demo-auto-fallback-wt-be';
+      final workerThread = workspace.startAgent(
+        project,
+        kernel: codexDesc,
+        cwd: worktreeDir,
+        approvesAll: true,
+        noQuestions: true,
+        hideFromSidebar: true,
+        parentSessionId: coordSid,
+      );
+      workspace.rename(workerThread, '后端');
+      final workerSid = workerThread.session.sessionId!;
+      final workerKernel = createdKernels.last;
+
+      runtime.registerSpawnedNode(
+        OrchestratorNodeState(
+          name: '后端',
+          roleName: '后端',
+          roleId: 'be',
+          stage: OrchestratorRoleStage.build,
+          agentId: 'codex',
+          agentLabel: 'Codex',
+          model: 'gpt-5.4-codex',
+          sessionId: workerSid,
+          status: OrchestratorMemberStatus.working,
+          worktreeBranch: 'orch/be',
+          worktreePath: worktreeDir,
+        ),
+      );
+      host.attachWorkerThread('后端', workerThread, worktreePath: worktreeDir);
+      workerThread.session.send(
+        const ComposerMessage(
+          text:
+              '<agent-message from="指挥官" session="coord">实现短信认证与限频</agent-message>',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      // Simulate rate limit error notice emitted by the Codex worker!
+      workerKernel.emitError('HTTP 429 Too Many Requests: quota exhausted');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Handover created replacement via Workspace.startAgent in the EXACT same worktree,
+      // carrying the captured original brief and coordinator session tag!
+      expect(createdKernels, hasLength(3));
+      final replacementKernel = createdKernels.last;
+      expect(replacementKernel.descriptor.id, 'claude-code');
+      expect(createdCwds.last, worktreeDir);
+      expect(replacementKernel.receivedTurns, hasLength(1));
+      expect(
+        replacementKernel.receivedTurns.single.text,
+        contains('session="$coordSid"'),
+      );
+      expect(replacementKernel.receivedTurns.single.text, contains('限流自动接力'));
+      expect(replacementKernel.receivedTurns.single.text, contains('实现短信认证与限频'));
+
+      // Node retains the exact same short name, updated agent/model/sessionId, incremented fallbackCount!
+      final healedNode = runtime.nodeByNameOrSession('后端')!;
+      expect(healedNode.name, '后端');
+      expect(healedNode.brief, contains('实现短信认证与限频'));
+      expect(healedNode.agentId, 'claude-code');
+      expect(healedNode.model, 'claude-opus-4-6');
+      expect(healedNode.fallbackCount, 1);
+      expect(healedNode.failedOverFrom, 'gpt-5.4-codex');
+      expect(healedNode.sessionId, replacementKernel.sessionId);
+      expect(healedNode.worktreePath, worktreeDir);
+
+      // Replacement thread stays hidden from sidebar and titled "后端".
+      final replacementThread = host.threadForNode('后端')!;
+      expect(replacementThread.title, '后端');
+      expect(workspace.listsInSidebar(replacementThread), isFalse);
+
+      // [限流接力] recorded in runtime.pendingEvents!
+      expect(
+        runtime.pendingEvents,
+        contains(
+          allOf(
+            contains('[限流接力]'),
+            contains('后端'),
+            contains('claude-opus-4-6'),
+          ),
+        ),
+      );
+
+      // When replacement finishes its turn, its final reply MUST be delivered
+      // back to the coordinator automatically with <agent-message from="后端" session="...">
+      // AND refreshed coordinator reminder!
+      replacementKernel.emitAssistantReply('已完成短信认证与限频接力实现');
+      replacementKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(coordKernel.receivedTurns, hasLength(1));
+      final reportTurn = coordKernel.receivedTurns.single;
+      expect(
+        reportTurn.text,
+        contains(
+          '<agent-message from="后端" session="${replacementKernel.sessionId}">',
+        ),
+      );
+      expect(reportTurn.text, contains('已完成短信认证与限频接力实现'));
+      expect(reportTurn.notes.join('\n'), contains('[限流接力]'));
+      expect(
+        runtime.nodeByNameOrSession('后端')!.status,
+        OrchestratorMemberStatus.waiting,
+      );
+
+      // If replacement ALSO hits rate limit while another untried model exists
+      // in the catalog, auto-handover chains cleanly onto the next distinct model.
+      replacementKernel.emitError('HTTP 429 Too Many Requests: exhausted too');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(runtime.nodeByNameOrSession('后端')!.fallbackCount, 2);
+
+      // Once all catalog targets are exhausted (target == null), handover marks
+      // rateLimited, records the notice, and clears in-flight lock cleanly.
+      for (var i = 0; i < 6; i++) {
+        if (runtime.nodeByNameOrSession('后端')!.status ==
+            OrchestratorMemberStatus.rateLimited) {
+          break;
+        }
+        createdKernels.last.emitError('HTTP 429 Too Many Requests: pass $i');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(
+        runtime.nodeByNameOrSession('后端')!.status,
+        OrchestratorMemberStatus.rateLimited,
+      );
+      expect(
+        runtime.pendingEvents.any((e) => e.contains('没有可用的替补')),
+        isTrue,
+      );
+    });
+  });
+}
+
+class _RateLimitFakeKernel extends _NonQueuingFakeKernel
+    implements SelectsModel {
+  _RateLimitFakeKernel(
+    super.descriptor, {
+    required super.sessionId,
+    required String selectedModel,
+    required List<KernelOption> modelOptions,
+  }) : _model = _MutableChoiceSource(
+         options: modelOptions,
+         selected: selectedModel,
+       );
+
+  final _MutableChoiceSource _model;
+
+  @override
+  KernelChoiceSource get model => _model;
+
+  @override
+  void send(KernelTurn turn) {
+    receivedTurns.add(turn);
+    _events.add(
+      ItemUpserted(++_seq, turn.id, UserMessageItem(text: turn.text)),
+    );
+    _events.add(TurnStarted(++_seq, turn.id));
+  }
+
+  void emitError(String message) {
+    final n = ++_seq;
+    _events.add(
+      ItemUpserted(
+        n,
+        'err-$n',
+        NoticeItem(NoticeKind.error, message),
+      ),
+    );
+  }
+
+  void emitAssistantReply(String text) {
+    final n = ++_seq;
+    _events.add(
+      ItemUpserted(
+        n,
+        'reply-$n',
+        AssistantTextItem(text, finalReply: true),
+      ),
+    );
+  }
+}
+
+class _MutableChoiceSource implements KernelChoiceSource {
+  _MutableChoiceSource({required this.options, required this.selected});
+
+  @override
+  final List<KernelOption> options;
+
+  @override
+  String? selected;
+
+  @override
+  void select(String id) {
+    selected = id;
+  }
 }
 
 class _InteractionTrackingKernel extends _NonQueuingFakeKernel {

@@ -1670,6 +1670,7 @@ class AppLocalizationsVi extends AppLocalizations {
       'changes': 'Đã kiểm tra thay đổi của',
       'list': 'Đã liệt kê các cuộc trò chuyện',
       'models': 'Đã kiểm tra các mô hình',
+      'merge': 'Đã hợp nhất',
       'other': 'Đã điều phối',
     });
     return '$_temp0';
@@ -1686,6 +1687,7 @@ class AppLocalizationsVi extends AppLocalizations {
       'changes': 'Đang kiểm tra thay đổi của',
       'list': 'Đang liệt kê các cuộc trò chuyện',
       'models': 'Đang kiểm tra các mô hình',
+      'merge': 'Đang hợp nhất',
       'other': 'Đang điều phối',
     });
     return '$_temp0';

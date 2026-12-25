@@ -6,6 +6,6 @@ export 'member_activity_row.dart';
 export 'orchestrator_canvas.dart';
 export 'orchestrator_card_primitives.dart';
 export 'orchestrator_chat_actions.dart';
-export 'orchestrator_member_drawer.dart';
-export 'orchestrator_panel.dart';
+export 'orchestrator_run_dock.dart';
 export 'peer_message_card.dart';
+export 'scheduler_canvas_card.dart';

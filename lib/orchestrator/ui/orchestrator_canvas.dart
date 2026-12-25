@@ -82,6 +82,8 @@ class OrchestratorInfiniteCanvas extends StatefulWidget {
     required this.runtime,
     this.camera,
     this.paintLocalBackdrop = true,
+    this.modeOverride,
+    this.editable,
     this.replayArchive,
     this.liveOverride,
     this.showTopRightButtons = true,
@@ -122,12 +124,21 @@ class OrchestratorInfiniteCanvas extends StatefulWidget {
   /// dot-grid behind the header, canvas, stream, and composer.
   final bool paintLocalBackdrop;
 
+  /// Optional explicit blueprint mode (e.g. projected from a v2 `.scheduler`
+  /// [SchedulerFrame]) overriding [runtime]'s active/draft mode.
+  final OrchestratorMode? modeOverride;
+
+  /// Optional explicit edit lock (`true` while drafting `.scheduler`, `false`
+  /// once locked in `running` / `completed`). When null, falls back to
+  /// legacy design/standby editability.
+  final bool? editable;
+
   /// Optional archived completed run to render in read-only history replay mode
   /// (`历史回看`) without mutating [runtime]'s active state.
   final OrchestratorRunArchive? replayArchive;
 
-  /// Optional explicit live/standby switch from the hosting [OrchestratorTopDock]
-  /// so Standby blueprints never mix stale pre-restart completed members.
+  /// Optional explicit live/standby switch so inline `.scheduler` cards stay
+  /// in blueprint mode rather than switching to live member tiles.
   final bool? liveOverride;
 
   /// Whether to draw floating top-right `取消 / 保存并启用` or `× 退出编排`
@@ -217,8 +228,15 @@ class _OrchestratorInfiniteCanvasState
               (widget.coordinatorStreaming ||
                   _effectiveMembers.isNotEmpty ||
                   _effectivePhase == OrchestratorPhase.running ||
-                  _effectivePhase == OrchestratorPhase.awaitingDecision ||
                   _effectivePhase == OrchestratorPhase.completed)));
+
+  bool get _canEditBlueprint =>
+      !_isReplay && (widget.editable ?? (_isDesigning || !_isLiveCanvas));
+
+  bool get _canEditStructure =>
+      !_isReplay &&
+      (widget.editable == true || _isDesigning) &&
+      (widget.onUpdateDraft != null || widget.onUpdateActiveMode != null);
 
   double get _nodeWidth =>
       _isLiveCanvas ? _liveNodeWidth : _blueprintNodeWidth;
@@ -321,11 +339,15 @@ class _OrchestratorInfiniteCanvasState
 
   OrchestratorRuntime get _runtime => widget.runtime;
 
-  OrchestratorMode? get _activeMode => _isReplay
-      ? widget.replayArchive?.mode
-      : (_isDesigning
-            ? _runtime.draft?.mode
-            : (_runtime.activeMode ?? _runtime.draft?.mode));
+  OrchestratorMode? get _activeMode =>
+      widget.modeOverride ??
+      (_isReplay
+          ? widget.replayArchive?.mode
+          : (_isDesigning
+                ? _runtime.draft?.mode
+                : (_runtime.frame?.toOrchestratorMode() ??
+                      _runtime.activeMode ??
+                      _runtime.draft?.mode)));
 
   List<OrchestratorAgentOption> get _agents {
     final fromDraft = _runtime.draft?.availableAgents ?? const [];
@@ -348,7 +370,10 @@ class _OrchestratorInfiniteCanvasState
       _transform.addListener(_onCameraChanged);
     }
     final mode = _activeMode;
-    if (!_runtime.isDesigning && _editingNodeId != null) {
+    if (!_canEditBlueprint && _editingNodeId != null) {
+      _editingNodeId = null;
+      _inlineNotice = null;
+    } else if (!_runtime.isDesigning && _editingNodeId != null) {
       if (_editingNodeId != 'leader' &&
           !(mode?.roles.any((r) => r.id == _editingNodeId) ?? false) &&
           _runtime.memberByIdOrName(_editingNodeId!) == null) {
@@ -800,7 +825,6 @@ class _OrchestratorInfiniteCanvasState
     String? model,
     String? effort,
     OrchestratorCountPolicy? countPolicy,
-    OrchestratorRolePermission? permission,
   }) {
     final mode = _activeMode;
     if (mode == null) return;
@@ -825,16 +849,19 @@ class _OrchestratorInfiniteCanvasState
                 currentEffort: existing.effort,
               )
             : existing.effort);
+    final nextStage = stage ?? existing.stage;
     roles[idx] = existing.copyWith(
       name: name,
       duty: duty,
-      stage: stage,
+      stage: nextStage,
       agentId: nextAgentId,
       agentLabel: nextAgentLabel,
       model: nextModel,
       effort: nextEffort,
       countPolicy: countPolicy,
-      permission: permission,
+      permission: nextStage == OrchestratorRoleStage.verify
+          ? OrchestratorRolePermission.readOnly
+          : OrchestratorRolePermission.write,
     );
     _emitMode(mode.copyWith(roles: roles));
   }
@@ -909,14 +936,15 @@ class _OrchestratorInfiniteCanvasState
   void _openCanvasContextMenu(Offset globalPosition) {
     final mode = _activeMode;
     final designing = _runtime.isDesigning;
+    final canStructure = _canEditStructure && mode != null;
     final entries = <IdeMenuEntry>[
-      if (designing && mode != null && widget.onUpdateDraft != null)
+      if (canStructure)
         IdeMenuAction(
           '添加角色',
           icon: const Icon(Codicons.add),
           onSelected: _addRole,
         ),
-      if (designing && mode != null && widget.onUpdateDraft != null)
+      if (canStructure)
         IdeMenuAction(
           '协作规则',
           submenu: [
@@ -931,12 +959,6 @@ class _OrchestratorInfiniteCanvasState
               checked: mode.rules.isolateBranch,
               onSelected: () =>
                   _toggleRule(isolateBranch: !mode.rules.isolateBranch),
-            ),
-            IdeMenuAction(
-              '撞限流自动换替补',
-              checked: mode.rules.autoFallback,
-              onSelected: () =>
-                  _toggleRule(autoFallback: !mode.rules.autoFallback),
             ),
             IdeMenuAction(
               '最多打回 ${mode.rules.maxRejects} 轮（点此+1）',
@@ -1631,11 +1653,11 @@ class _OrchestratorInfiniteCanvasState
             } else {
               widget.onOpenMember?.call(spec.member!.id);
             }
-          } else {
+          } else if (_canEditBlueprint) {
             _openNodeFloatEditor(spec.id);
           }
-        } else {
-          // Standby blueprint mode: clicking any node (leader or role) opens
+        } else if (_canEditBlueprint) {
+          // Drafting / standby blueprint mode: clicking any node opens
           // FloatDOM to edit kernel / model / thinking effort in place.
           _openNodeFloatEditor(spec.id);
         }
@@ -1690,7 +1712,7 @@ class _OrchestratorInfiniteCanvasState
         .where((m) => m.status == OrchestratorMemberStatus.working)
         .length;
     final (statusText, statusColor) = switch (_effectivePhase) {
-      OrchestratorPhase.awaitingDecision => ('待拍板', p.warnText),
+      _ when pendingDecision != null => ('待拍板', p.warnText),
       OrchestratorPhase.completed => ('已完成', p.pass),
       OrchestratorPhase.running => (
         aliveMembers.isEmpty
@@ -1721,8 +1743,7 @@ class _OrchestratorInfiniteCanvasState
     final coordinatorActive = !_isReplay && widget.coordinatorStreaming;
     final IconData? trailingStatusIcon = coordinatorActive
         ? null
-        : (pendingDecision != null ||
-              _effectivePhase == OrchestratorPhase.awaitingDecision)
+        : pendingDecision != null
         ? Codicons.warning
         : _effectivePhase == OrchestratorPhase.completed
         ? Codicons.check
@@ -1858,7 +1879,6 @@ class _OrchestratorInfiniteCanvasState
         ? (inherit ? '主对话' : '固定主对话')
         : switch (_runtime.phase) {
             OrchestratorPhase.running => '调度中',
-            OrchestratorPhase.awaitingDecision => '待拍板',
             OrchestratorPhase.completed => '已完成',
             _ => '主对话',
           };
@@ -1925,8 +1945,9 @@ class _OrchestratorInfiniteCanvasState
       role.model,
       fallback: role.agentLabel.isEmpty ? '默认模型' : role.agentLabel,
     );
-    final tag =
-        '${role.countPolicy.compactLabel} · ${role.permission.defaultLabel}';
+    final stageLabel =
+        role.stage == OrchestratorRoleStage.verify ? '审查' : '执行';
+    final tag = '${role.countPolicy.compactLabel} · $stageLabel';
 
     return Opacity(
       opacity: dimmed ? 0.58 : 1.0,
@@ -2510,7 +2531,7 @@ class _OrchestratorInfiniteCanvasState
                 ),
               ),
             ),
-            if (_runtime.isDesigning) ...[
+            if (_canEditStructure) ...[
               OrchestratorCompactButton(
                 key: ValueKey('float-remove-${role.id}'),
                 label: '移除',
@@ -2596,40 +2617,18 @@ class _OrchestratorInfiniteCanvasState
           ],
         ),
         const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: _FloatSelectField<OrchestratorCountPolicy>(
-                fieldKey: ValueKey('float-role-count-${role.id}'),
-                label: '人数',
-                value: role.countPolicy,
-                options: [
-                  for (final policy in OrchestratorCountPolicy.values)
-                    _FloatMenuOption(value: policy, label: policy.defaultLabel),
-                ],
-                onMenuVisibilityChanged: _trackSubmenu,
-                onChanged: (value) {
-                  if (value != null) _updateRole(role.id, countPolicy: value);
-                },
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _FloatSelectField<OrchestratorRolePermission>(
-                fieldKey: ValueKey('float-role-perm-${role.id}'),
-                label: '权限',
-                value: role.permission,
-                options: [
-                  for (final perm in OrchestratorRolePermission.values)
-                    _FloatMenuOption(value: perm, label: perm.defaultLabel),
-                ],
-                onMenuVisibilityChanged: _trackSubmenu,
-                onChanged: (value) {
-                  if (value != null) _updateRole(role.id, permission: value);
-                },
-              ),
-            ),
+        _FloatSelectField<OrchestratorCountPolicy>(
+          fieldKey: ValueKey('float-role-count-${role.id}'),
+          label: '人数',
+          value: role.countPolicy,
+          options: [
+            for (final policy in OrchestratorCountPolicy.values)
+              _FloatMenuOption(value: policy, label: policy.defaultLabel),
           ],
+          onMenuVisibilityChanged: _trackSubmenu,
+          onChanged: (value) {
+            if (value != null) _updateRole(role.id, countPolicy: value);
+          },
         ),
         const SizedBox(height: 8),
         _FloatTextField(

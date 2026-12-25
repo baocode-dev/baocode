@@ -530,6 +530,7 @@ List<UsageCall> _syncAndReadSession(
   final shardFile = File('$base.jsonl');
   final costFile = File('$base.cost');
   final sidNeedle = '"sid":${jsonEncode(session)}';
+  final psidNeedle = '"psid":${jsonEncode(session)}';
 
   final meta = _readMeta(metaFile, expectedSession: session);
   var needsRebuild =
@@ -588,9 +589,12 @@ List<UsageCall> _syncAndReadSession(
           }
           continue;
         }
-        if (!line.contains(sidNeedle)) continue;
+        if (!line.contains(sidNeedle) && !line.contains(psidNeedle)) continue;
         final parsed = _tryDecodeMap(line);
-        if (parsed == null || parsed['sid'] != session) continue;
+        if (parsed == null ||
+            (parsed['sid'] != session && parsed['psid'] != session)) {
+          continue;
+        }
         final shapeId = switch (parsed['cx']) {
           {'sh': final String id} => id,
           _ => null,
@@ -683,9 +687,12 @@ List<UsageCall> _syncAndReadSession(
         }
         continue;
       }
-      if (!line.contains(sidNeedle)) continue;
+      if (!line.contains(sidNeedle) && !line.contains(psidNeedle)) continue;
       final decoded = _tryDecodeMap(line);
-      if (decoded == null || decoded['sid'] != session) continue;
+      if (decoded == null ||
+          (decoded['sid'] != session && decoded['psid'] != session)) {
+        continue;
+      }
       if (decoded['cx'] case {'sh': final String id}) {
         if (rawShapes[id] case final rawShape?) {
           if (emittedShapes.add(id)) {
@@ -766,7 +773,7 @@ List<UsageCall>? _readShardJsonl(File file, String session) {
     final calls = decodeUsageLines(const LineSplitter().convert(text));
     return [
       for (final call in calls)
-        if (call.session == session) call,
+        if (call.session == session || call.parentSessionId == session) call,
     ];
   } on Object {
     return null;
@@ -984,13 +991,12 @@ List<UsageCall>? _readCostFile(File file, String session) {
 
 class _CostWriter {
   final BytesBuilder _out = BytesBuilder(copy: false);
-  final ByteData _scratch = ByteData(8);
 
   void writeByte(int value) => _out.addByte(value);
 
   void writeFloat64(double value) {
-    _scratch.setFloat64(0, value, Endian.big);
-    _out.add(_scratch.buffer.asUint8List(0, 8));
+    final buf = ByteData(8)..setFloat64(0, value, Endian.big);
+    _out.add(buf.buffer.asUint8List());
   }
 
   void writeVarUint(int value) {

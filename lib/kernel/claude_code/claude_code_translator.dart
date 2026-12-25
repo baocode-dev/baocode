@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import '../../chat/chat_models.dart';
 import '../../chat/compaction_text.dart';
 import '../../l10n/l10n.dart';
+import '../../orchestrator/scheduler_file.dart' show SchedulerFile;
 import '../../platform/native_path.dart' show fileUriToPath;
 import '../../swarm/swarm_model.dart';
 import '../kernel_event.dart';
@@ -669,6 +670,72 @@ class ClaudeTranslator {
     if (at < 0) return null;
     final feedback = text.substring(at + said.length).trim();
     return feedback.isEmpty ? null : feedback;
+  }
+
+  // --- Orchestrator `.scheduler` file detection -----------------------------
+
+  /// Active inline card id per normalized `.scheduler` file path so repeated
+  /// `Write` / `Edit` / `MultiEdit` calls update the same inline canvas card.
+  final Map<String, String> _schedulerCards = {};
+  int _schedulerRounds = 0;
+
+  /// Each `.scheduler` inline card item, by its card id.
+  final Map<String, SchedulerItem> _schedulers = {};
+
+  /// Last full `.scheduler` JSON text seen for each card id, when known.
+  final Map<String, String> _schedulerTexts = {};
+
+  /// Tool call id -> `.scheduler` card id.
+  final Map<String, String> _schedulerCalls = {};
+
+  static String _schedulerKey(String path) => path.replaceAll('\\', '/').trim();
+
+  bool _isSchedulerCall(String name, Map<String, Object?> input) =>
+      switch (name) {
+        'Edit' || 'MultiEdit' || 'Write' => SchedulerFile.isSchedulerPath(
+          _string(input['file_path']) ?? '',
+        ),
+        _ => false,
+      };
+
+  void _schedulerCall(String id, String name, Map<String, Object?> input) {
+    final path = _string(input['file_path']) ?? '';
+    final key = _schedulerKey(path);
+    final known = _schedulerCalls[id];
+    final card = known ?? _schedulerCards[key] ?? id;
+    var item =
+        _schedulers[card] ??
+        SchedulerItem(path: path, round: ++_schedulerRounds);
+    var text = name == 'Write' ? _string(input['content']) : null;
+    if (known == null) {
+      _schedulerCalls[id] = card;
+      if (key.isNotEmpty) _schedulerCards[key] = card;
+      item = item.copyWith(writes: item.writes + 1);
+      if (name == 'Edit' || name == 'MultiEdit') {
+        text = _planEdited(_schedulerTexts[card], input);
+      }
+      // Collapse raw tool row into the single inline scheduler card.
+      if (card != id) emit(ItemRemoved(nextSeq(), id));
+    }
+    if (text != null) _schedulerTexts[card] = text;
+    item = item.copyWith(
+      path: path.isNotEmpty ? path : null,
+      text: text,
+    );
+    _schedulers[card] = item;
+    _put(card, item);
+  }
+
+  void _schedulerResult(String card, _Outcome outcome) {
+    if (outcome != _Outcome.done) return;
+    final item = _schedulers[card];
+    if (item == null) return;
+    // Bump revision once the file write/edit completes on disk so the inline
+    // canvas reloads the freshly committed `.scheduler` JSON (never emit
+    // PlanWritten or FileEdited).
+    final updated = item.copyWith(writes: item.writes + 1);
+    _schedulers[card] = updated;
+    _put(card, updated);
   }
 
   void translate(Map<String, Object?> message) {
@@ -1657,6 +1724,9 @@ class ClaudeTranslator {
     if (allowPlan && tool.parent == null && _isPlanCall(name, input)) {
       return _planCall(id, name, input);
     }
+    if (tool.parent == null && _isSchedulerCall(name, input)) {
+      return _schedulerCall(id, name, input);
+    }
     if (known == null && !replaying) _unanswered.add(id);
     switch (name) {
       case 'Agent' || 'Task':
@@ -2331,6 +2401,9 @@ class ClaudeTranslator {
     if (_planCalls[id] case final card?) {
       return _planResult(card, tool, outcome, text);
     }
+    if (_schedulerCalls[id] case final card?) {
+      return _schedulerResult(card, outcome);
+    }
     switch (tool.name) {
       case 'Agent' || 'Task':
         final agent = _agents[id];
@@ -2422,7 +2495,8 @@ class ClaudeTranslator {
       // A subagent's: its result has no patch, the input says what it did.
       case 'Edit' || 'MultiEdit' || 'Write' || 'NotebookEdit'
           when outcome == _Outcome.done && !replaying:
-        if (_editOf(tool) case final change?) {
+        if (_editOf(tool) case final change?
+            when !SchedulerFile.isSchedulerPath(change.path)) {
           emit(
             FileEdited(
               nextSeq(),
@@ -2868,8 +2942,10 @@ class ClaudeTranslator {
         final tool = id == null ? null : _tools[id];
         if (id == null || tool == null) return;
         _denied.add(id);
-        // A round of planning's card says what became of it.
-        if (_planCalls.containsKey(id)) return;
+        // A round of planning or scheduler drafting card says what became of it.
+        if (_planCalls.containsKey(id) || _schedulerCalls.containsKey(id)) {
+          return;
+        }
         _put(id, _toolItem(tool, _Outcome.denied), parent: tool.parent);
       case 'thinking_tokens':
         final estimate = claudeInt(message['estimated_tokens']);

@@ -6,15 +6,22 @@ import '../bots/bot_tools.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../ide/git/git_checkout.dart' show ideSanitizeBranchName;
+import '../ide/git/git_model.dart' show ideWorktreeOf;
 import '../ide/git/git_service.dart';
-import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../ide/git/git_service_stub.dart'
+    if (dart.library.io) '../ide/git/git_service_io.dart'
+    as git_platform;
+import '../kernel/agent_kernel.dart' show KernelChoiceKind, KernelDescriptor;
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/kernel_types.dart';
+import '../models/model_provider.dart' show parseModelRef;
 import '../remote/project_host.dart';
 import '../remote/remote_services.dart' show remoteGitService;
 import '../remote/ssh_host.dart' show SshHost;
+import '../usage/usage_ledger.dart';
 import 'agent_work_path.dart';
 import 'chat_branch_bar.dart' show ideNewWorktreePath;
+import 'orchestrator_session_bridge.dart';
 import 'workspace.dart';
 
 /// Whether a project's agents may see the user's other conversations and
@@ -69,6 +76,7 @@ abstract final class SessionTools {
     'session_stop',
     'session_rename',
     'session_changes',
+    'session_merge',
   ];
 
   /// What the agent is told of them, as the server's instructions.
@@ -78,12 +86,13 @@ abstract final class SessionTools {
       "Coordinating the user's other agent conversations, when they ask "
       'you to (session_* tools): session_new starts one on a task, in a '
       'project of theirs (worktree: on a branch of its own, for work beside '
-      'others in one repository); session_send hands one more work. Each '
-      'you start or write to reports back by itself, in a message to you, '
-      'once it is done, fails or waits on the user, with its whole reply: '
-      'hand out the work, go on with your own, and take up each report as '
-      'it comes rather than waiting (session_wait only when there is '
-      'nothing else to do). Only the user answers what one waits on them '
+      'others in one repository); session_send hands one more work; '
+      'session_merge merges a finished worktree branch back into the current '
+      'branch. Each you start or write to reports back by itself, in a '
+      'message to you, once it is done, fails or waits on the user, with its '
+      'whole reply: hand out the work, go on with your own, and take up each '
+      'report as it comes rather than waiting (session_wait only when there '
+      'is nothing else to do). Only the user answers what one waits on them '
       'for: tell them. session_changes lists the files one edited, to '
       'check its work; session_rename updates a conversation\'s title '
       'without waking or interrupting it; session_models, the models one '
@@ -92,16 +101,42 @@ abstract final class SessionTools {
   /// What was sent lately, by whom to whom: the same task not sent twice.
   static final Map<(String?, String), (String, DateTime)> _sent = {};
 
+  /// Worktrees created via `session_new`, by thread, for `session_merge`.
+  static final Map<AgentThread, ({String path, String branch})> _worktrees =
+      Map.identity();
+
   static const _resendAfter = Duration(minutes: 10);
 
   /// A reply read whole: long enough for an agent's report.
   static const _whole = 20000;
 
+  static Workspace? _workspace;
+
   static _Reports? _reports;
 
   static SessionToolsBots? _bots;
 
+  /// Decoupled orchestrator runtime bridge wired by `OrchestratorTools`.
+  static OrchestratorSessionBridge? orchestratorBridge;
+
+  static void _onWorkerDirectMessage(String workerSessionId, String text) {
+    orchestratorBridge?.onUserDirectMessageInWorker(
+      workerSessionId: workerSessionId,
+      text: text,
+    );
+  }
+
+  static String? _resolveParentForUsage(String session) =>
+      orchestratorBridge?.parentSessionIdOf(session) ??
+      _workspace?.orchestratorParentSessionIdOf(session);
+
   static void register(Workspace workspace, {SessionToolsBots? bots}) {
+    if (_workspace?.onOrchestratorWorkerUserMessage == _onWorkerDirectMessage) {
+      _workspace!.onOrchestratorWorkerUserMessage = null;
+    }
+    _workspace = workspace;
+    workspace.onOrchestratorWorkerUserMessage = _onWorkerDirectMessage;
+    UsageLedger.parentSessionOf ??= _resolveParentForUsage;
     _reports?.dispose();
     _reports = _Reports(workspace);
     _bots = bots;
@@ -119,10 +154,18 @@ abstract final class SessionTools {
       ClaudeSdkTools.unregister(name);
     }
     ClaudeSdkTools.instruct(_feature, null);
+    if (_workspace?.onOrchestratorWorkerUserMessage == _onWorkerDirectMessage) {
+      _workspace!.onOrchestratorWorkerUserMessage = null;
+    }
+    if (identical(UsageLedger.parentSessionOf, _resolveParentForUsage)) {
+      UsageLedger.parentSessionOf = null;
+    }
+    _workspace = null;
     _reports?.dispose();
     _reports = null;
     _bots = null;
     _sent.clear();
+    _worktrees.clear();
   }
 
   /// A project's agent's with the setting on; a bot's whatever it says
@@ -141,26 +184,104 @@ abstract final class SessionTools {
   static List<ClaudeSdkTool> _tools(Workspace workspace) {
     bool offeredIn(String cwd) => _offeredIn(workspace, cwd);
 
+    bool isSameOrchestrationThread(String? callerId, AgentThread thread) {
+      final bridge = orchestratorBridge;
+      if (bridge == null || callerId == null) return false;
+      final tid = thread.id;
+      if (tid != null && bridge.isSameOrchestration(callerId, tid)) {
+        return true;
+      }
+      final fallbackId = BotTools.idOf(thread);
+      if (fallbackId != tid &&
+          bridge.isSameOrchestration(callerId, fallbackId)) {
+        return true;
+      }
+      return false;
+    }
+
     /// The conversations listed, but the one asking.
-    List<AgentThread> chats(ClaudeSdkCall call) => [
-      for (final thread in workspace.threads)
-        if (!thread.archived &&
-            !workspace.isAppFolder(thread.project.path) &&
-            workspace.listsInSidebar(thread) &&
-            !_isCaller(thread, call))
-          thread,
-    ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    List<AgentThread> chats(ClaudeSdkCall call) {
+      final bridge = orchestratorBridge;
+      final inOrchestration =
+          bridge != null && bridge.isOrchestratorMember(call.sessionId);
+      return [
+        for (final thread in workspace.threads)
+          if (!thread.archived &&
+              !workspace.isAppFolder(thread.project.path) &&
+              !_isCaller(thread, call) &&
+              (inOrchestration
+                  ? isSameOrchestrationThread(call.sessionId, thread)
+                  : workspace.listsInSidebar(thread)))
+            thread,
+      ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    }
+
+    AgentThread? findThreadById(String candidate) {
+      for (final thread in workspace.threads) {
+        if (thread.id == candidate || BotTools.idOf(thread) == candidate) {
+          return thread;
+        }
+      }
+      return null;
+    }
 
     AgentThread chat(Object? id, ClaudeSdkCall call) {
-      for (final thread in workspace.threads) {
-        if (thread.id != id && BotTools.idOf(thread) != id) continue;
-        if (_isCaller(thread, call)) {
-          throw ArgumentError('That is this conversation.');
+      final bridge = orchestratorBridge;
+      final callerId = call.sessionId;
+      final inOrchestration =
+          bridge != null && bridge.isOrchestratorMember(callerId);
+      final raw = id is String ? id.trim() : null;
+      final resolved = (bridge != null && raw != null && raw.isNotEmpty)
+          ? bridge.resolveMemberSessionId(callerId, raw)
+          : null;
+
+      AgentThread? found;
+      if (resolved != null) {
+        found = findThreadById(resolved);
+        if (found == null) {
+          final desc =
+              bridge?.workerDescriptor(resolved) ??
+              (raw != null ? bridge?.workerDescriptor(raw) : null);
+          if (desc != null) {
+            final projectPath = desc.projectPath ?? desc.cwd;
+            final project = (projectPath != null && projectPath.isNotEmpty)
+                ? workspace.projectAt(projectPath)
+                : (_callerOf(workspace, call)?.project ??
+                      workspace.projectAt(call.cwd));
+            final targetKernel = desc.agentId == null
+                ? null
+                : kernelNamed(workspace, desc.agentId!);
+            found = workspace.ensureOrchestratorWorkerThread(
+              project,
+              sessionId: desc.sessionId,
+              title: desc.title,
+              kernel: targetKernel,
+              cwd: desc.cwd,
+              parentSessionId: desc.parentSessionId,
+            );
+          }
         }
-        if (workspace.isAppFolder(thread.project.path)) break;
-        return thread;
       }
-      throw StateError('No session $id. List them with session_list.');
+      if (found == null && id is String) {
+        found = findThreadById(id);
+      }
+      if (found == null) {
+        throw StateError('No session $id. List them with session_list.');
+      }
+      if (_isCaller(found, call)) {
+        throw ArgumentError('That is this conversation.');
+      }
+      if (workspace.isAppFolder(found.project.path)) {
+        throw StateError('No session $id. List them with session_list.');
+      }
+      if (inOrchestration) {
+        if (!isSameOrchestrationThread(callerId, found)) {
+          throw StateError('Session $id is outside this orchestration.');
+        }
+      } else if (workspace.isOrchestratorWorkerThread(found)) {
+        throw StateError('No session $id. List them with session_list.');
+      }
+      return found;
     }
 
     /// Those the agent asking started or wrote to.
@@ -266,7 +387,7 @@ abstract final class SessionTools {
                   (query == null ||
                       thread.title.toLowerCase().contains(query)) &&
                   (!onlyMine || yours.contains(thread)))
-                '${idOf(thread)} | ${thread.project.name} | '
+                '${_displayIdOf(call.sessionId, thread)} | ${thread.project.name} | '
                     '${thread.title} | ${BotTools.statusOf(thread)} | '
                     '${BotTools.ago(thread.updatedAt)}'
                     '${switch (_modelOf(thread)) {
@@ -373,29 +494,177 @@ abstract final class SessionTools {
                 "the repository's folder: for work beside others in one "
                 'repository.',
           },
+          'role': {
+            'type': 'string',
+            'description':
+                'Orchestrator role name defined in the active .scheduler '
+                'blueprint (inherits agent, model, effort, and branch rules).',
+          },
+          'agent': {
+            'type': 'string',
+            'description':
+                'Optional kernel/agent id override (e.g. claude-code, codex, '
+                'antigravity).',
+          },
+          'effort': {
+            'type': 'string',
+            'description': 'Optional reasoning effort level id.',
+          },
+          'files_owned': {
+            'type': 'array',
+            'items': {'type': 'string'},
+            'description':
+                'Exclusive files or directory globs owned by this worker so '
+                'parallel workers do not edit overlapping paths.',
+          },
         },
         (input, call) async {
           final text = (input['text'] as String? ?? '').trim();
           if (text.isEmpty) throw ArgumentError('text is empty');
           final project = projectNamed(input['project'], call);
           final caller = _callerOf(workspace, call);
+          final roleName = switch (input['role']) {
+            final String value when value.trim().isNotEmpty => value.trim(),
+            _ => null,
+          };
+          final requestedAgent = switch (input['agent']) {
+            final String value when value.trim().isNotEmpty => value.trim(),
+            _ => null,
+          };
+          final requestedModel = switch (input['model']) {
+            final String value when value.trim().isNotEmpty => value.trim(),
+            _ => null,
+          };
+          final requestedEffort = switch (input['effort']) {
+            final String value when value.trim().isNotEmpty => value.trim(),
+            _ => null,
+          };
+          final requestedWorktree = switch (input['worktree']) {
+            final String value when value.trim().isNotEmpty => value.trim(),
+            _ => null,
+          };
+          final filesOwned = switch (input['files_owned']) {
+            final List<Object?> items => [
+              for (final item in items)
+                if (item is String && item.trim().isNotEmpty) item.trim(),
+            ],
+            _ => const <String>[],
+          };
+
+          final bridge = orchestratorBridge;
+          final plan =
+              (bridge != null && (call.sessionId != null || roleName != null))
+              ? await bridge.prepareSpawn(
+                  callerSessionId: call.sessionId ?? '',
+                  callerCwd: call.cwd,
+                  roleName: roleName,
+                  filesOwned: filesOwned,
+                  requestedAgent: requestedAgent,
+                  requestedModel: requestedModel,
+                  requestedEffort: requestedEffort,
+                  requestedWorktree: requestedWorktree,
+                )
+              : null;
+
+          if (plan != null) {
+            final worktree = switch (plan.worktreeBranch) {
+              final String branch when branch.trim().isNotEmpty =>
+                await _newWorktree(workspace, project, branch.trim()),
+              _ => null,
+            };
+            final targetKernel = kernelNamed(workspace, plan.agentId);
+            final thread = workspace.startAgent(
+              project,
+              kernel: targetKernel,
+              cwd: worktree?.path,
+              approvesAll: true,
+              noQuestions: true,
+              disallowedTools: const [
+                'AskUserQuestion',
+                'EnterPlanMode',
+                'ExitPlanMode',
+              ],
+              hideFromSidebar: true,
+              parentSessionId: plan.parentSessionId,
+            );
+            if (worktree != null) _worktrees[thread] = worktree;
+            final session = thread.session;
+            if (plan.model case final String model when model.trim().isNotEmpty) {
+              _selectModelIfPresent(session, model.trim());
+            }
+            if (plan.effort case final String effort
+                when effort.trim().isNotEmpty) {
+              _selectEffortIfPresent(session, plan.model ?? '', effort.trim());
+            }
+            workspace.rename(thread, plan.assignedName);
+            bridge!.onWorkerSpawned(
+              callerSessionId: call.sessionId ?? plan.parentSessionId,
+              plan: plan,
+              thread: thread,
+              worktreePath: worktree?.path,
+            );
+            _hand(
+              workspace,
+              call,
+              thread,
+              switch (worktree) {
+                (:final path, :final branch) =>
+                  'Work in $path (branch $branch, a worktree made for this '
+                      'task): read and edit the files and run the commands '
+                      'there.\n\n$text',
+                null => text,
+              },
+              replaceSystemNote: plan.workerSystemNote,
+            );
+            return [
+              'Started: ${plan.assignedName} in ${project.name}'
+                  '${switch (_modelOf(thread)) {
+                    final model? => ', on $model',
+                    null => '',
+                  }}.',
+              if (worktree case (:final path, :final branch))
+                'It works in $path, on the new branch $branch.',
+              _toldOf(call.cwd),
+            ].join(' ');
+          }
+
           // Checked before anything is made.
-          final model = switch (input['model']) {
-            final String name when name.trim().isNotEmpty => _modelNamed(
+          final model = switch (requestedModel) {
+            final String name => _modelNamed(
               caller?.session.models?.options ?? const [],
-              name.trim(),
+              name,
             ),
-            _ => null,
+            null => null,
           };
-          final worktree = switch (input['worktree']) {
-            final String branch when branch.trim().isNotEmpty =>
-              await _newWorktree(workspace, project, branch.trim()),
-            _ => null,
+          final worktree = switch (requestedWorktree) {
+            final String branch => await _newWorktree(
+              workspace,
+              project,
+              branch,
+            ),
+            null => null,
           };
-          final thread = workspace.startAgent(project);
+          final targetKernel = requestedAgent == null
+              ? null
+              : kernelNamed(workspace, requestedAgent);
+          final thread = targetKernel != null || worktree != null
+              ? workspace.startAgent(
+                  project,
+                  kernel: targetKernel,
+                  cwd: worktree?.path,
+                )
+              : workspace.startAgent(project);
+          if (worktree != null) _worktrees[thread] = worktree;
           final session = thread.session;
           if (model != null) {
             _select(session.models, model.id);
+          }
+          if (requestedEffort != null) {
+            _selectEffortIfPresent(
+              session,
+              model?.id ?? '',
+              requestedEffort,
+            );
           }
           // A bot's leave (all, with no one at the computer) not passed on:
           // the user's default for new conversations.
@@ -431,7 +700,8 @@ abstract final class SessionTools {
           ].join(' ');
         },
         required: ['text'],
-        summary: (input, _) => '${input['title'] ?? input['project'] ?? ''}',
+        summary: (input, _) =>
+            '${input['role'] ?? input['title'] ?? input['project'] ?? ''}',
       ),
       tool(
         'session_send',
@@ -457,12 +727,22 @@ abstract final class SessionTools {
           final thread = chat(input['session'], call);
           final text = (input['text'] as String? ?? '').trim();
           if (text.isEmpty) throw ArgumentError('text is empty');
+          final target = idOf(thread);
+          final bridge = orchestratorBridge;
+          final callerId = call.sessionId;
+          if (bridge != null &&
+              callerId != null &&
+              bridge.isOrchestratorMember(callerId)) {
+            bridge.validateSend(
+              callerSessionId: callerId,
+              targetSessionId: target,
+            );
+          }
           final session = await _opened(thread);
           if (_waitsFor(session) case final asked?) {
             return 'Not delivered: it waits on the user. $asked Only they '
                 'can answer it: tell them.';
           }
-          final target = idOf(thread);
           final key = (call.sessionId, target);
           final now = DateTime.now();
           if (_sent[key] case (final last, final at)
@@ -488,8 +768,23 @@ abstract final class SessionTools {
             }
             _select(session.models, model.id);
           }
-          _hand(workspace, call, thread, text);
+          final followUp = (bridge != null &&
+                  callerId != null &&
+                  bridge.isOrchestratorMember(callerId))
+              ? bridge.followUpNote(
+                  callerSessionId: callerId,
+                  targetSessionId: target,
+                )
+              : null;
+          final suppressAutoReport = _suppressAutoReport(call, thread);
+          _hand(workspace, call, thread, text, extraNote: followUp);
           _sent[key] = (text, now);
+          if (suppressAutoReport) {
+            return working
+                ? 'Queued: it is at work, and takes this up once its turn '
+                      'ends.'
+                : 'Sent: it is on it.';
+          }
           return working
               ? 'Queued: it is at work, and takes this up once its turn '
                     'ends. ${_toldOf(call.cwd)}'
@@ -580,14 +875,19 @@ abstract final class SessionTools {
           final done = stopped();
           final working = [
             for (final thread in threads)
-              if (!done.contains(thread)) idOf(thread),
+              if (!done.contains(thread)) _displayIdOf(call.sessionId, thread),
           ];
           if (done.isEmpty) {
             return 'Still working after $seconds seconds: '
                 '${working.join(', ')}.';
           }
           return [
-            for (final thread in done) _standing(thread, await _opened(thread)),
+            for (final thread in done)
+              _standing(
+                thread,
+                await _opened(thread),
+                callerSessionId: call.sessionId,
+              ),
             if (working.isNotEmpty) 'Still working: ${working.join(', ')}.',
           ].join('\n\n');
         },
@@ -681,50 +981,283 @@ abstract final class SessionTools {
         required: ['session'],
         summary: titled,
       ),
+      tool(
+        'session_merge',
+        "Merges another conversation's isolated worktree branch into its "
+            "project's current branch and removes the worktree when clean. "
+            'In orchestrator mode, only the main coordinator may merge '
+            'branches.',
+        {
+          'session': sessionId,
+          'force': {
+            'type': 'boolean',
+            'description':
+                'Bypass review-gate or dirty-worktree checks (merges committed '
+                'commits only without deleting a dirty worktree).',
+          },
+        },
+        (input, call) async {
+          final bridge = orchestratorBridge;
+          final callerId = call.sessionId;
+          final callerInOrch =
+              bridge != null &&
+              callerId != null &&
+              bridge.isOrchestratorMember(callerId);
+          if (callerInOrch && !bridge.isOrchestratorCoordinator(callerId)) {
+            throw StateError(
+              'Only the main coordinator can merge branches. Finish your work '
+              'and report back to the coordinator instead of calling '
+              'session_merge.',
+            );
+          }
+          final thread = chat(input['session'], call);
+          final targetId = idOf(thread);
+          final force = input['force'] == true;
+          if (callerInOrch) {
+            bridge.validateMerge(
+              callerSessionId: callerId,
+              targetSessionId: targetId,
+              force: force,
+            );
+          }
+          final project = thread.project;
+          if (workspace.multiRootAt(project.path) != null) {
+            throw StateError(
+              '${project.name} is a workspace of several folders: cannot '
+              'automatically merge worktrees.',
+            );
+          }
+          final host = ProjectHost.of(project.path);
+          final git = switch (host) {
+            final SshHost host => remoteGitService(host, project.root),
+            _ => IdeGitService(project.root),
+          };
+          final worktrees = await git.worktrees();
+          final fromBridge = bridge?.worktreeForSession(callerId, targetId);
+          final recorded = _worktrees[thread];
+          var branch = fromBridge?.branch ?? recorded?.branch;
+          var worktreePath = fromBridge?.path ?? recorded?.path;
+
+          if (worktreePath == null && branch != null && branch.isNotEmpty) {
+            worktreePath = worktrees
+                .where((w) => !w.main && w.branch == branch)
+                .firstOrNull
+                ?.path;
+          }
+          if (branch == null || branch.isEmpty) {
+            final candidatePath =
+                worktreePath ??
+                (thread.isOpen
+                    ? thread.session.kernelContext.cwd
+                    : thread.record?.cwd) ??
+                agentWorkPathOf(await _opened(thread));
+            if (candidatePath != null && candidatePath.isNotEmpty) {
+              final wt = ideWorktreeOf(candidatePath, worktrees, host.paths);
+              if (wt != null && !wt.main) {
+                worktreePath ??= wt.path;
+                branch = wt.branch;
+              }
+            }
+          }
+          final label = _displayIdOf(callerId, thread);
+          if (branch == null || branch.trim().isEmpty) {
+            throw StateError(
+              '$label has no isolated worktree branch to merge.',
+            );
+          }
+          final trimmedBranch = branch.trim();
+          var worktreeClean = true;
+          if (worktreePath != null && worktreePath.isNotEmpty) {
+            final wtGit = switch (host) {
+              final SshHost h => remoteGitService(h, worktreePath),
+              _ => IdeGitService(worktreePath),
+            };
+            final status = await wtGit.status();
+            if (status != null && status.resources.isNotEmpty) {
+              worktreeClean = false;
+              if (!force) {
+                throw StateError(
+                  'Worktree $worktreePath (branch $trimmedBranch) has '
+                  '${status.resources.length} uncommitted change(s). Commit '
+                  'them before merging, or pass force: true to merge '
+                  'committed history only.',
+                );
+              }
+            }
+          }
+          await git.merge(trimmedBranch);
+          var removedWorktree = false;
+          if (worktreePath != null &&
+              worktreePath.isNotEmpty &&
+              worktreeClean &&
+              host is! SshHost) {
+            try {
+              final removed = await git_platform.runGit(
+                ['worktree', 'remove', '--', worktreePath],
+                workingDirectory: project.root,
+              );
+              if (removed.exitCode == 0) {
+                removedWorktree = true;
+                _worktrees.remove(thread);
+                try {
+                  await git.deleteBranch(trimmedBranch);
+                } on Object {
+                  // Best-effort branch cleanup after successful merge.
+                }
+              }
+            } on Object {
+              // Keep the successful merge even if worktree removal fails.
+            }
+          }
+          if (callerInOrch) {
+            bridge.onWorkerMerged(
+              callerSessionId: callerId,
+              targetSessionId: targetId,
+            );
+          }
+          return [
+            'Merged $label (branch $trimmedBranch) into ${project.name}.',
+            if (removedWorktree) 'Removed worktree $worktreePath.',
+          ].join(' ');
+        },
+        required: ['session'],
+        summary: titled,
+      ),
     ];
+  }
+
+  static bool _isCoordinatorThread(
+    OrchestratorSessionBridge bridge,
+    AgentThread thread,
+  ) {
+    final tid = thread.id;
+    if (tid != null && bridge.isOrchestratorCoordinator(tid)) return true;
+    final fallbackId = BotTools.idOf(thread);
+    return fallbackId != tid && bridge.isOrchestratorCoordinator(fallbackId);
+  }
+
+  /// Whether auto-report follow-up is suppressed for [call] -> [thread]:
+  /// non-coordinator orchestrator workers never register `_Reports.follow`
+  /// (neither for peer workers nor for the coordinator) so neither P2P chats
+  /// nor coordinator replies can trigger ping-pong echo loops. Only
+  /// coordinator -> worker dispatches auto-report back via `_Reports`.
+  static bool _suppressAutoReport(ClaudeSdkCall call, AgentThread thread) {
+    final bridge = orchestratorBridge;
+    final callerId = call.sessionId;
+    if (bridge == null || callerId == null) return false;
+    return bridge.isOrchestratorMember(callerId) &&
+        !bridge.isOrchestratorCoordinator(callerId);
+  }
+
+  static String _wrapReminder(String note) {
+    final trimmed = note.trim();
+    if (trimmed.startsWith('<system-reminder>')) return trimmed;
+    return '<system-reminder>$trimmed</system-reminder>';
+  }
+
+  static String _displayIdOf(String? callerSessionId, AgentThread thread) {
+    final raw = idOf(thread);
+    final bridge = orchestratorBridge;
+    if (bridge == null) return raw;
+    return bridge.displayNameForSession(callerSessionId, raw) ??
+        (thread.id != null && thread.id != raw
+            ? bridge.displayNameForSession(callerSessionId, thread.id!)
+            : null) ??
+        raw;
   }
 
   /// [text] to [thread] from the agent asking: as another agent's message,
   /// shown as such, with what the agent there should know of it. The one
-  /// asking is told when it is done ([_Reports]).
+  /// asking is told when it is done ([_Reports]), unless suppressed by the
+  /// worker-to-worker P2P anti-echo guard.
   static void _hand(
     Workspace workspace,
     ClaudeSdkCall call,
     AgentThread thread,
-    String text,
-  ) {
+    String text, {
+    String? replaceSystemNote,
+    String? extraNote,
+  }) {
     final bot = _botAt(call.cwd);
     final from = _callerOf(workspace, call);
+    final bridge = orchestratorBridge;
+    final callerId = call.sessionId;
+    final callerInOrch =
+        bridge != null &&
+        callerId != null &&
+        bridge.isOrchestratorMember(callerId);
+    final suppressAutoReport = _suppressAutoReport(call, thread);
     if (bot != null) {
       _bots!.handed(call.cwd, thread);
-    } else if (call.sessionId case final by?) {
-      _reports?.follow(by, thread);
+    } else if (callerId != null && !suppressAutoReport) {
+      _reports?.follow(callerId, thread);
+    }
+    final targetId = idOf(thread);
+    final fromLabel =
+        bot ??
+        (callerInOrch
+            ? bridge.displayNameForSession(targetId, callerId)
+            : null) ??
+        from?.title ??
+        'Another conversation';
+    final notes = <String>[];
+    if (replaceSystemNote != null && replaceSystemNote.trim().isNotEmpty) {
+      notes.add(_wrapReminder(replaceSystemNote));
+    } else if (bot != null) {
+      notes.add(
+        '<system-reminder>This message comes from $bot, the user\'s '
+        'bot looking after their agents for them on their phone: take '
+        'it up as their request. Your reply, once your turn ends, '
+        'reaches it by itself: no need to write to it.'
+        '</system-reminder>',
+      );
+    } else if (callerInOrch) {
+      if (suppressAutoReport) {
+        if (_isCoordinatorThread(bridge, thread)) {
+          notes.add(
+            '<system-reminder>This message comes from worker "$fromLabel" in '
+            'your orchestration team. Reply via session_send("$fromLabel", '
+            '...) if a follow-up is needed.</system-reminder>',
+          );
+        } else {
+          notes.add(
+            '<system-reminder>This peer message comes from teammate '
+            '"$fromLabel" in your orchestration team. Respond via '
+            'session_send("$fromLabel", ...) if a reply is needed, and record '
+            'shared decisions on the consensus board via board_write.'
+            '</system-reminder>',
+          );
+        }
+      } else {
+        notes.add(
+          '<system-reminder>This message comes from "$fromLabel" in your '
+          'orchestration team: take it up and carry it out. Your reply, once '
+          'your turn ends, is reported back automatically.'
+          '</system-reminder>',
+        );
+      }
+    } else {
+      notes.add(
+        '<system-reminder>This message comes from another of the user\'s '
+        'agent conversations'
+        '${from == null ? '' : ' ("${from.title}" in ${from.project.name}, session ${idOf(from)})'}'
+        ', which the user has coordinating their conversations: take it '
+        'up as their request. Your reply, once your turn ends, goes back '
+        'to it by itself: no need to write to it.</system-reminder>',
+      );
+    }
+    if (extraNote != null && extraNote.trim().isNotEmpty) {
+      notes.add(_wrapReminder(extraNote));
     }
     thread.session.send(
       ComposerMessage(
-        text: thread.kernel.id == 'claude-code'
-            ? agentMessage(
-                bot ?? from?.title ?? 'Another conversation',
-                text,
-                session: from == null || bot != null ? null : idOf(from),
-              )
-            : text,
+        text: agentMessage(
+          fromLabel,
+          text,
+          session: from == null || bot != null ? null : idOf(from),
+        ),
       ),
-      notes: [
-        if (bot != null)
-          '<system-reminder>This message comes from $bot, the user\'s '
-              'bot looking after their agents for them on their phone: take '
-              'it up as their request. Your reply, once your turn ends, '
-              'reaches it by itself: no need to write to it.'
-              '</system-reminder>'
-        else
-          '<system-reminder>This message comes from another of the user\'s '
-              'agent conversations'
-              '${from == null ? '' : ' ("${from.title}" in ${from.project.name}, session ${idOf(from)})'}'
-              ', which the user has coordinating their conversations: take it '
-              'up as their request. Your reply, once your turn ends, goes back '
-              'to it by itself: no need to write to it.</system-reminder>',
-      ],
+      notes: notes,
     );
   }
 
@@ -755,11 +1288,24 @@ abstract final class SessionTools {
   /// from run to run), else the one it goes by until then.
   static String idOf(AgentThread thread) => thread.id ?? BotTools.idOf(thread);
 
-  /// The conversation [id] names ([idOf], or the one it went by before its
-  /// session started); null for none.
+  /// The conversation [id] names ([idOf], the one it went by before its
+  /// session started, or an orchestrator short name); null for none.
   static AgentThread? threadOf(Workspace workspace, String id) {
     for (final thread in workspace.threads) {
       if (thread.id == id || BotTools.idOf(thread) == id) return thread;
+    }
+    final bridge = orchestratorBridge;
+    if (bridge != null) {
+      final resolved =
+          bridge.resolveMemberSessionId(workspace.current?.id, id) ??
+          bridge.resolveMemberSessionId(null, id);
+      if (resolved != null && resolved != id) {
+        for (final thread in workspace.threads) {
+          if (thread.id == resolved || BotTools.idOf(thread) == resolved) {
+            return thread;
+          }
+        }
+      }
     }
     return null;
   }
@@ -811,6 +1357,66 @@ abstract final class SessionTools {
     if (choice.options.where((o) => o.id == id).firstOrNull
         case final option?) {
       choice.onSelected(option);
+    }
+  }
+
+  /// Resolves a workspace kernel by id or common alias (`claude`,
+  /// `claude_code`, `agy`).
+  static KernelDescriptor? kernelNamed(Workspace workspace, String agentId) {
+    final normalized = agentId.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    final canonical = switch (normalized) {
+      'claude' || 'claude_code' || 'claudecode' => 'claude-code',
+      'agy' => 'antigravity',
+      _ => normalized,
+    };
+    for (final kernel in workspace.kernels) {
+      final kid = kernel.id.toLowerCase();
+      if (kid == normalized || kid == canonical) return kernel;
+    }
+    return null;
+  }
+
+  static void _selectModelIfPresent(ChatSession session, String model) {
+    final choice = session.models;
+    if (choice == null || model.trim().isEmpty) return;
+    final wanted = model.trim().toLowerCase();
+    final match =
+        choice.options.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
+        choice.options
+            .where((o) => o.label.toLowerCase() == wanted)
+            .firstOrNull ??
+        choice.options
+            .where((o) => parseModelRef(o.id)?.model.toLowerCase() == wanted)
+            .firstOrNull;
+    if (match != null && choice.selected.id != match.id) {
+      choice.onSelected(match);
+    }
+  }
+
+  static void _selectEffortIfPresent(
+    ChatSession session,
+    String model,
+    String effort,
+  ) {
+    final wanted = effort.trim().toLowerCase();
+    if (wanted.isEmpty) return;
+    final modelId = session.models?.selected.id ?? model.trim();
+    if (modelId.isEmpty) return;
+    final setting = session
+        .modelSettings(modelId)
+        .where((s) => s.kind == KernelChoiceKind.effort)
+        .firstOrNull;
+    if (setting == null) return;
+    final match =
+        setting.options
+            .where((o) => o.id.toLowerCase() == wanted)
+            .firstOrNull ??
+        setting.options
+            .where((o) => o.label.toLowerCase() == wanted)
+            .firstOrNull;
+    if (match != null && setting.selected?.id != match.id) {
+      setting.onSelected(match);
     }
   }
 
@@ -874,8 +1480,16 @@ abstract final class SessionTools {
 
   /// Where [thread] stands, for the agent that handed it work: with its
   /// whole reply once it stopped.
-  static String _standing(AgentThread thread, ChatSession session) {
-    final name = '${idOf(thread)} ("${thread.title}")';
+  static String _standing(
+    AgentThread thread,
+    ChatSession session, {
+    String? callerSessionId,
+  }) {
+    final shortName = orchestratorBridge?.displayNameForSession(
+      callerSessionId,
+      idOf(thread),
+    );
+    final name = shortName ?? '${idOf(thread)} ("${thread.title}")';
     String reply() => switch (session.lastTurnReply) {
       final reply? => '\nIts reply:\n\n${_clip(reply, _whole)}',
       null => '\nIt said nothing since it was last written to.',
@@ -897,9 +1511,14 @@ abstract final class SessionTools {
   /// agent, how it stands.
   static ({String text, String note}) _report(
     AgentThread thread,
-    ChatSession session,
-  ) {
-    final name = '${idOf(thread)} ("${thread.title}")';
+    ChatSession session, {
+    String? recipientSessionId,
+  }) {
+    final shortName = orchestratorBridge?.displayNameForSession(
+      recipientSessionId,
+      idOf(thread),
+    );
+    final name = shortName ?? '${idOf(thread)} ("${thread.title}")';
     final reply = switch (session.lastTurnReply) {
       final reply? => _clip(reply, _whole),
       null => null,
@@ -1113,7 +1732,6 @@ class _Reports {
         _ => false,
       };
       if (!tell) continue;
-      final report = SessionTools._report(thread, thread.session);
       for (final by in [...told]) {
         // Told it once: until written to again; but what it waits on the
         // user for, it goes on from.
@@ -1121,7 +1739,14 @@ class _Reports {
         final waited = _waits.any(
           (wait) => wait.$1 == by && wait.$2.contains(thread),
         );
-        if (!waited) _undelivered.add((by, thread, report));
+        if (!waited) {
+          final report = SessionTools._report(
+            thread,
+            thread.session,
+            recipientSessionId: by,
+          );
+          _undelivered.add((by, thread, report));
+        }
       }
       if (told.isEmpty) _forget(thread);
     }
@@ -1144,12 +1769,19 @@ class _Reports {
         continue;
       }
       _undelivered.remove(report);
+      final fromId = SessionTools.idOf(from);
+      final bridge = SessionTools.orchestratorBridge;
+      final displayName =
+          bridge?.displayNameForSession(to, fromId) ?? from.title;
+      final followUp = bridge != null && bridge.isOrchestratorMember(to)
+          ? bridge.followUpNote(callerSessionId: fromId, targetSessionId: to)
+          : null;
       session.send(
         ComposerMessage(
           text: SessionTools.agentMessage(
-            from.title,
+            displayName,
             text,
-            session: SessionTools.idOf(from),
+            session: fromId,
           ),
         ),
         notes: [
@@ -1157,6 +1789,8 @@ class _Reports {
               'to (session_new or session_send), sent by the app, not by the '
               'user: $note Go on with the coordinating as it needs, and tell '
               'the user what they should know.</system-reminder>',
+          if (followUp != null && followUp.trim().isNotEmpty)
+            SessionTools._wrapReminder(followUp),
         ],
       );
     }

@@ -21,6 +21,7 @@ import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
 import '../../models/plugin_quota_windows.dart'
     show isPluginQuotaEmpty, maskPluginAccount, pluginQuotaToLimits;
+import '../../orchestrator/scheduler_file.dart' show SchedulerFile;
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
@@ -2887,11 +2888,12 @@ class ClaudeCodeKernel
     final tool = (input?['tool_input'] as Map?)?.cast<String, Object?>();
     final path = tool?['file_path'] ?? tool?['notebook_path'];
     final watch = _editWatch;
-    // A plan is not a change to review.
+    // A plan or `.scheduler` file is not a change to review.
     if (watch != null &&
         path is String &&
         path.isNotEmpty &&
-        !ClaudeTranslator.isPlanPath(path)) {
+        !ClaudeTranslator.isPlanPath(path) &&
+        !SchedulerFile.isSchedulerPath(path)) {
       final told = switch (request['callback_id']) {
         _beforeEdit => watch.beforeEdit(path),
         _afterEdit => watch.afterEdit(path),

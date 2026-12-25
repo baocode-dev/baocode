@@ -85,10 +85,17 @@ bool isSessionTool(String? tool) => tool != null && tool.startsWith('session_');
 /// The conversations a `session_*` step is about, by their ids: the one it
 /// started, else those it names.
 List<String> sessionIdsOf(ToolCallItem item) => [
-  if (item.tool == 'session_new') ?_started.firstMatch(item.output ?? '')?[1],
+  if (item.tool == 'session_new') ?_startedIdOf(item.output),
   if (item.input['session'] case final String id when id.isNotEmpty) id,
   if (item.input['sessions'] case final List<Object?> ids)
     ...ids.whereType<String>(),
 ];
 
+String? _startedIdOf(String? output) {
+  if (output == null || output.isEmpty) return null;
+  return _startedInProject.firstMatch(output)?[1]?.trim() ??
+      _started.firstMatch(output)?[1];
+}
+
+final _startedInProject = RegExp(r'^Started: (.+?) in ');
 final _started = RegExp(r'^Started: (\S+)');

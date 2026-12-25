@@ -9,7 +9,6 @@ import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_session_store.dart';
-import 'package:baocode/orchestrator/orchestrator_store.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -88,8 +87,7 @@ class _HistoryStubKernel implements AgentKernel, LoadsHistory {
   }
 }
 
-(ChatSession, _HistoryStubKernel) _makeSession(
-  OrchestratorStore store, {
+(ChatSession, _HistoryStubKernel) _makeSession({
   bool loadingHistory = false,
 }) {
   late final _HistoryStubKernel kernel;
@@ -107,7 +105,6 @@ class _HistoryStubKernel implements AgentKernel, LoadsHistory {
     kernels: [descriptor],
     kernelContext: const KernelContext(cwd: '/workspace/reg'),
     historyCount: 0,
-    orchestratorStore: store,
     orchestratorSessionStore: OrchestratorSessionStore(
       storage: MemoryOrchestratorSessionStorage(),
     ),
@@ -123,9 +120,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
 
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      addTearDown(store.dispose);
-      final (session, kernel) = _makeSession(store, loadingHistory: true);
+      final (session, kernel) = _makeSession(loadingHistory: true);
       addTearDown(() {
         if (!session.isDisposed) session.dispose();
       });
@@ -178,10 +173,8 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
 
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      addTearDown(store.dispose);
-      final (first, firstKernel) = _makeSession(store);
-      final (second, secondKernel) = _makeSession(store);
+      final (first, firstKernel) = _makeSession();
+      final (second, secondKernel) = _makeSession();
       addTearDown(() {
         if (!first.isDisposed) first.dispose();
         if (!second.isDisposed) second.dispose();

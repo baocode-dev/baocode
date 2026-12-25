@@ -1,13 +1,22 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/orchestrator/orchestrator_events.dart';
+import 'package:baocode/orchestrator/orchestrator_mode.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/orchestrator_skill.dart';
-import 'package:baocode/orchestrator/orchestrator_store.dart';
 import 'package:baocode/orchestrator/orchestrator_tools.dart';
+import 'package:baocode/orchestrator/scheduler_file.dart';
+import 'package:baocode/workspace/session_tools.dart';
+import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'dart:async';
 
 Future<({Map<String, Object?> json, bool isError, String rawText})> _callTool(
   String name,
@@ -32,23 +41,70 @@ Future<({Map<String, Object?> json, bool isError, String rawText})> _callTool(
   return (json: decoded, isError: isError, rawText: text);
 }
 
+class _BridgeFakeKernel implements AgentKernel {
+  _BridgeFakeKernel(this.descriptor, {required this.sessionId});
+
+  @override
+  final KernelDescriptor descriptor;
+
+  @override
+  final String? sessionId;
+
+  final _events = StreamController<KernelEvent>.broadcast();
+  final _stopped = Completer<void>();
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {}
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release() {}
+
+  @override
+  void dispose() {
+    if (!_stopped.isCompleted) _stopped.complete();
+    unawaited(_events.close());
+  }
+
+  @override
+  Future<void> get stopped => _stopped.future;
+}
+
 void main() {
-  late OrchestratorStore store;
+  late MemorySchedulerFileStorage memStorage;
+  late SchedulerFile schedulerFile;
   late OrchestratorRuntime runtime;
 
   setUp(() {
     OrchestratorRuntimeRegistry.clear();
-    store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+    memStorage = MemorySchedulerFileStorage();
+    schedulerFile = SchedulerFile(
+      storage: memStorage,
+      clock: () => DateTime(2026, 12, 25, 10, 30, 0),
+    );
     runtime = OrchestratorRuntime(
-      store: store,
+      schedulerFile: schedulerFile,
       sessionId: 'coord-1',
       cwd: '/tmp/project',
     );
-    OrchestratorTools.register(
-      store: store,
-      runtimeResolver: (_) => runtime,
-      agentsResolver: () => NoopOrchestratorHostDelegate.defaultAgents(),
-    );
+    OrchestratorTools.register(runtimeResolver: (_) => runtime);
   });
 
   tearDown(() {
@@ -57,305 +113,504 @@ void main() {
     OrchestratorRuntimeRegistry.clear();
   });
 
-  test(
-    'initialize includes instructions and tools/list exposes all 9 tools',
-    () async {
-      final init = await ClaudeSdkTools.handle({
-        'jsonrpc': '2.0',
-        'id': 1,
-        'method': 'initialize',
-        'params': {},
-      }, const ClaudeSdkCall(cwd: '/tmp/project', sessionId: 'coord-1'));
-      final instructions =
-          ((init['result'] as Map)['instructions'] as String?) ?? '';
-      expect(instructions, contains('orchestrator_spawn'));
-      expect(instructions, contains('files_owned'));
+  test('exposes ONLY 2 slim tools (board_write, orchestrator_mark) and retires all 9 legacy tools', () async {
+    final init = await ClaudeSdkTools.handle({
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'initialize',
+      'params': {},
+    }, const ClaudeSdkCall(cwd: '/tmp/project', sessionId: 'coord-1'));
+    final instructions =
+        ((init['result'] as Map)['instructions'] as String?) ?? '';
+    expect(instructions, contains('board_write'));
+    expect(instructions, contains('orchestrator_mark'));
+    expect(instructions, contains('session_new'));
+    expect(instructions, isNot(contains('orchestrator_spawn')));
 
-      final listed = await ClaudeSdkTools.handle({
-        'jsonrpc': '2.0',
-        'id': 2,
-        'method': 'tools/list',
-        'params': {},
-      }, const ClaudeSdkCall(cwd: '/tmp/project', sessionId: 'coord-1'));
-      final tools = ((listed['result'] as Map)['tools'] as List)
-          .map((e) => (e as Map)['name'])
-          .toSet();
-      for (final name in OrchestratorTools.names) {
-        expect(tools, contains(name));
-      }
-    },
-  );
+    final listed = await ClaudeSdkTools.handle({
+      'jsonrpc': '2.0',
+      'id': 2,
+      'method': 'tools/list',
+      'params': {},
+    }, const ClaudeSdkCall(cwd: '/tmp/project', sessionId: 'coord-1'));
+    final tools = ((listed['result'] as Map)['tools'] as List)
+        .map((e) => (e as Map)['name'])
+        .toSet();
 
-  test(
-    'design tools: list_agents, draft, and save_mode work end-to-end',
-    () async {
-      final agentsRes = await _callTool(OrchestratorTools.listAgents, {});
-      expect(agentsRes.isError, isFalse);
-      final agents = agentsRes.json['agents'] as List;
-      expect(agents.length, 3);
-
-      // Invalid empty roles returns isError.
-      final badDraft = await _callTool(OrchestratorTools.draft, {
-        'name': '空模式',
-        'roles': <Object?>[],
-      });
-      expect(badDraft.isError, isTrue);
-
-      // Valid draft publishes live blueprint card.
-      final draftRes = await _callTool(OrchestratorTools.draft, {
-        'name': '全栈双审',
-        'commentary': '已生成双审方案',
-        'roles': [
-          {
-            'id': 'dev',
-            'stage': 'build',
-            'name': '开发',
-            'duty': '写实现与单测',
-            'agent': 'Codex',
-            'model': 'gpt-5.4-codex',
-            'count': 'up_to_2',
-            'permission': 'write',
-            'fallback': 'Claude Code / claude-sonnet-4-6',
-          },
-          {
-            'id': 'rev',
-            'stage': 'verify',
-            'name': '审查',
-            'duty': '只读查 diff',
-            'agent': 'Antigravity',
-            'model': 'gemini-4-neon-high',
-            'count': 'fixed_1',
-            'permission': 'read_only',
-          },
-        ],
-        'rules': {
-          'review_gate': true,
-          'isolate_branch': true,
-          'auto_fallback': true,
-          'max_rejects': 3,
-        },
-      });
-      expect(draftRes.isError, isFalse);
-      expect(runtime.draft?.mode.name, '全栈双审');
-
-      // Save draft into OrchestratorStore.
-      final saveRes = await _callTool(OrchestratorTools.saveMode, {});
-      expect(saveRes.isError, isFalse);
-      expect(saveRes.json['saved'], isTrue);
-      expect(store.modes.any((m) => m.name == '全栈双审'), isTrue);
-    },
-  );
-
-  test('execution tools: spawn overlap lock, post, read, status, decide, control, done', () async {
-    // Spawn frontend member.
-    final s1 = await _callTool(OrchestratorTools.spawn, {
-      'id': 'fe',
-      'name': '前端开发',
-      'agent': 'Claude Code',
-      'model': 'claude-sonnet-4-6',
-      'brief': 'Build login view',
-      'files_owned': ['lib/auth/login_phone_view.dart'],
-      'worktree': true,
-    });
-    expect(s1.isError, isFalse);
-    expect(runtime.contract?.entries.length, 1);
-
-    // Overlapping spawn returns isError naming 前端开发.
-    final sOverlap = await _callTool(OrchestratorTools.spawn, {
-      'id': 'be-bad',
-      'name': '冲突开发',
-      'agent': 'Codex',
-      'model': 'gpt-5.4-codex',
-      'brief': 'Overlap attempt',
-      'files_owned': ['lib/auth/'],
-    });
-    expect(sOverlap.isError, isTrue);
-    expect(sOverlap.rawText, contains('前端开发'));
-
-    // Spawn disjoint backend + read-only reviewer.
-    final s2 = await _callTool(OrchestratorTools.spawn, {
-      'id': 'be',
-      'name': '后端开发',
-      'agent': 'Codex',
-      'model': 'gpt-5.4-codex',
-      'brief': 'Build sms service',
-      'files_owned': ['lib/auth/sms_service.dart'],
-      'worktree': true,
-    });
-    expect(s2.isError, isFalse);
-    expect(runtime.contract?.entries.length, 2);
-
-    // Post structured peer messages (including auto-detecting `from` from worker sessionId).
-    final beThreadId = runtime.memberByIdOrName('be')!.threadId!;
-    final p1 = await _callTool(OrchestratorTools.post, {
-      'from': '前端开发',
-      'to': '后端开发',
-      'kind': 'align',
-      'body': '请确认 RATE_LIMITED 返回字段',
-    });
-    expect(p1.isError, isFalse);
-    expect(p1.json['seq'], 1);
-
-    final p2 = await _callTool(OrchestratorTools.post, {
-      'to': '前端开发',
-      'kind': 'reply',
-      'body': '返回 retry_after 秒数',
-      'refs': [1],
-      'files': [
-        {'path': 'lib/auth/sms_contract.dart', 'added': 28, 'removed': 0},
-      ],
-    }, sessionId: beThreadId);
-    expect(p2.isError, isFalse);
-    expect(p2.json['seq'], 2);
-    expect((p2.json['post'] as Map)['from'], '后端开发');
-
-    // Read board with summary_only & seqs filter.
-    final r1 = await _callTool(OrchestratorTools.read, {
-      'summary_only': true,
-      'seqs': [2],
-    });
-    expect(r1.isError, isFalse);
-    expect(r1.json['matched'], 1);
-    expect((r1.json['posts'] as List).first['seq'], 2);
-
-    // Surface decision card.
-    final dec = await _callTool(OrchestratorTools.decide, {
-      'title': '需要你拍板',
-      'topic': '短信防刷策略',
-      'question': '是否叠加同 IP 每分钟 10 次限流？',
-      'waiting_members': ['后端开发'],
-      'options': [
-        {'id': 'both', 'label': '手机号 60s + 同 IP 10次/分', 'recommended': true},
-        {'id': 'phone_only', 'label': '仅手机号 60s'},
-      ],
-    });
-    expect(dec.isError, isFalse);
-    expect(runtime.pendingDecision?.topic, '短信防刷策略');
-
-    // Status reflects pending decision and 2 members.
-    final st = await _callTool(OrchestratorTools.status, {});
-    expect(st.isError, isFalse);
-    expect(st.json['phase'], 'awaitingDecision');
-    expect((st.json['members'] as List).length, 2);
-
-    // Control: switch_target and kill guard.
-    final sw = await _callTool(OrchestratorTools.control, {
-      'member': 'be',
-      'action': 'switch_target',
-      'agent': 'Claude Code',
-      'model': 'claude-sonnet-4-6',
-    });
-    expect(sw.isError, isFalse);
-    expect(runtime.memberByIdOrName('be')!.model, 'claude-sonnet-4-6');
-
-    runtime.updateMemberActivity('be', hasUnmergedCommits: true);
-    final blockedKill = await _callTool(OrchestratorTools.control, {
-      'member': 'be',
-      'action': 'kill',
-    });
-    expect(blockedKill.isError, isTrue);
-    expect(blockedKill.rawText, contains('unmerged'));
-
-    final merged = await _callTool(OrchestratorTools.control, {
-      'member': 'be',
-      'action': 'merge',
-    });
-    expect(merged.isError, isFalse);
-
-    final cleanKill = await _callTool(OrchestratorTools.control, {
-      'member': 'be',
-      'action': 'kill',
-    });
-    expect(cleanKill.isError, isFalse);
-
-    // Final done post with delivery metadata emits delivery card.
-    final done = await _callTool(OrchestratorTools.post, {
-      'from': '指挥官',
-      'to': 'all',
-      'kind': 'done',
-      'body': '全部完成并合并',
-      'files': [
-        {'path': 'lib/auth/sms_service.dart', 'added': 94, 'removed': 12},
-      ],
-      'delivery': {
-        'headline': '已完成并合并到当前分支',
-        'highlights': ['前端完成倒计时', '后端完成原子频控'],
-        'tests_passed': 28,
-        'tests_total': 28,
-      },
-    });
-    expect(done.isError, isFalse);
-    expect(runtime.delivery?.testsPassed, 28);
-    expect(runtime.phase, OrchestratorPhase.completed);
+    expect(tools, containsAll([OrchestratorTools.boardWrite, OrchestratorTools.orchestratorMark]));
+    expect(OrchestratorTools.names, [
+      OrchestratorTools.boardWrite,
+      OrchestratorTools.orchestratorMark,
+    ]);
+    for (final legacy in const [
+      'orchestrator_list_agents',
+      'orchestrator_draft',
+      'orchestrator_save_mode',
+      'orchestrator_spawn',
+      'orchestrator_post',
+      'orchestrator_read',
+      'orchestrator_status',
+      'orchestrator_control',
+      'orchestrator_decide',
+    ]) {
+      expect(tools, isNot(contains(legacy)));
+    }
+    expect(SessionTools.orchestratorBridge, isNotNull);
   });
 
-  test(
-    'installSkill writes, updates managed SKILL.md, and respects user edits',
-    () async {
-      final tempDir = await Directory.systemTemp.createTemp('orch-skill-test-');
-      addTearDown(() => tempDir.delete(recursive: true));
-
-      await OrchestratorTools.installSkill(configDir: tempDir.path);
-      final skillFile = File(
-        p.join(tempDir.path, 'skills', OrchestratorSkill.name, 'SKILL.md'),
-      );
-      expect(skillFile.existsSync(), isTrue);
-      final initial = await skillFile.readAsString();
-      expect(initial, contains(OrchestratorSkill.marker));
-      expect(initial, contains('mcp__baocode__orchestrator_spawn'));
-
-      // Stale managed file gets refreshed.
-      await skillFile.writeAsString('${OrchestratorSkill.marker}\nold content');
-      await OrchestratorTools.installSkill(configDir: tempDir.path);
-      expect(await skillFile.readAsString(), initial);
-
-      // File with marker removed is preserved untouched.
-      const custom = '# My Custom Orchestrator Skill\nDo not overwrite.';
-      await skillFile.writeAsString(custom);
-      await OrchestratorTools.installSkill(configDir: tempDir.path);
-      expect(await skillFile.readAsString(), custom);
-    },
-  );
-
-  test('guards reject agent-forged human_intervention, prevent worker premature completeRun, and attach async nextAction hints', () async {
-    final spawned = await _callTool(OrchestratorTools.spawn, {
-      'id': 'left',
-      'name': '左搏·出招',
-      'agent': 'claude-code',
-      'model': '@provider/deepseek-v4.1-flash',
-      'brief': '给出论证',
-    });
-    expect(spawned.isError, isFalse);
-    expect(spawned.json['status'], 'running_async');
-    expect(
-      spawned.json['nextAction'],
-      allOf(contains('end your turn immediately'), contains('do NOT answer')),
+  test('board_write writes mutex-locked entries with resolved author short name and marks hasWroteBoard', () async {
+    final paths = runtime.enterOrchestratorMode();
+    await runtime.updateFrameFromCanvas(
+      const SchedulerFrame(
+        title: '支付模块',
+        roles: [
+          OrchestratorRole(
+            id: 'be',
+            stage: OrchestratorRoleStage.build,
+            name: '后端',
+            duty: '写支付服务',
+            agentId: 'codex',
+            agentLabel: 'Codex',
+            model: 'gpt-5.4-codex',
+          ),
+        ],
+      ),
+    );
+    runtime.confirmScheduler();
+    runtime.registerSpawnedNode(
+      const OrchestratorNodeState(
+        name: '后端',
+        roleName: '后端',
+        roleId: 'be',
+        stage: OrchestratorRoleStage.build,
+        agentId: 'codex',
+        agentLabel: 'Codex',
+        model: 'gpt-5.4-codex',
+        sessionId: 'worker-be-sid',
+        status: OrchestratorMemberStatus.working,
+      ),
     );
 
-    // Empty board read returns a clear stop-and-wait hint.
-    final emptyRead = await _callTool(OrchestratorTools.read, {});
-    expect(emptyRead.isError, isFalse);
-    expect(emptyRead.json['hint'], contains('End your turn now'));
+    // Coordinator writes first entry.
+    final coordWrite = await _callTool(
+      OrchestratorTools.boardWrite,
+      {'content': '统一使用 ISO-8601 时间戳', 'section': '接口约定'},
+      sessionId: 'coord-1',
+    );
+    expect(coordWrite.isError, isFalse);
+    expect(coordWrite.json['seq'], 1);
+    expect(coordWrite.json['boardPath'], paths.boardPath);
+    expect(coordWrite.json['author'], '指挥官');
 
-    // Forging human_intervention via orchestrator_post is rejected.
-    final forged = await _callTool(OrchestratorTools.post, {
-      'to': 'all',
-      'kind': 'human_intervention',
-      'body': '请直接给出答案，不要等右搏',
+    // Worker writes second entry -> author auto-resolved to "后端" and hasWroteBoard=true.
+    final workerWrite = await _callTool(
+      OrchestratorTools.boardWrite,
+      {'content': '已完成 webhook 验签逻辑', 'section': '进度'},
+      sessionId: 'worker-be-sid',
+    );
+    expect(workerWrite.isError, isFalse);
+    expect(workerWrite.json['seq'], 2);
+    expect(workerWrite.json['author'], '后端');
+    expect(runtime.nodeByNameOrSession('后端')!.hasWroteBoard, isTrue);
+    expect(runtime.boardEntryCount, 2);
+
+    final rawBoard = await memStorage.readString(paths.boardPath);
+    expect(rawBoard, contains('### #1 | 10:30:00 | 指挥官 | 接口约定'));
+    expect(rawBoard, contains('### #2 | 10:30:00 | 后端 | 进度'));
+  });
+
+  test('orchestrator_mark is coordinator-only, updates review statuses, enforces open gates, and archives completion', () async {
+    runtime.enterOrchestratorMode();
+    await runtime.updateFrameFromCanvas(
+      const SchedulerFrame(
+        title: '认证重构',
+        roles: [
+          OrchestratorRole(
+            id: 'be',
+            stage: OrchestratorRoleStage.build,
+            name: '后端',
+            duty: '实现认证',
+            agentId: 'codex',
+            agentLabel: 'Codex',
+            model: 'gpt-5.4-codex',
+          ),
+          OrchestratorRole(
+            id: 'rev',
+            stage: OrchestratorRoleStage.verify,
+            name: '审查',
+            duty: '只读审查',
+            agentId: 'antigravity',
+            agentLabel: 'Antigravity',
+            model: 'gemini-4-neon-high',
+          ),
+        ],
+        rules: OrchestratorRules(
+          reviewGate: true,
+          isolateBranch: true,
+          maxRejects: 2,
+        ),
+      ),
+    );
+    runtime.confirmScheduler();
+    runtime.registerSpawnedNode(
+      const OrchestratorNodeState(
+        name: '后端',
+        roleName: '后端',
+        roleId: 'be',
+        stage: OrchestratorRoleStage.build,
+        agentId: 'codex',
+        agentLabel: 'Codex',
+        model: 'gpt-5.4-codex',
+        sessionId: 'worker-be-sid',
+        status: OrchestratorMemberStatus.working,
+        worktreeBranch: 'orch/be',
+      ),
+    );
+
+    // Worker calling orchestrator_mark must be blocked!
+    final workerBlocked = await _callTool(
+      OrchestratorTools.orchestratorMark,
+      {'complete': true},
+      sessionId: 'worker-be-sid',
+    );
+    expect(workerBlocked.isError, isTrue);
+    expect(workerBlocked.rawText, contains('coordinator-only'));
+
+    // Coordinator attempting premature complete is blocked with all open gates listed.
+    final earlyComplete = await _callTool(
+      OrchestratorTools.orchestratorMark,
+      {'complete': true},
+      sessionId: 'coord-1',
+    );
+    expect(earlyComplete.isError, isTrue);
+    expect(earlyComplete.rawText, contains('运行中节点'));
+    expect(earlyComplete.rawText, contains('未通过审查'));
+    expect(earlyComplete.rawText, contains('未合并的 worktree 分支'));
+
+    // Reject once -> rejectCount increments to 1.
+    final rej1 = await _callTool(OrchestratorTools.orchestratorMark, {
+      'review_updates': [
+        {'target': '后端', 'status': 'rejected', 'note': '缺少 token 过期校验'},
+      ],
     });
-    expect(forged.isError, isTrue);
-    expect(forged.rawText, contains('system-only'));
+    expect(rej1.isError, isFalse);
+    expect(runtime.nodeByNameOrSession('后端')!.reviewStatus, OrchestratorReviewStatus.rejected);
+    expect(runtime.nodeByNameOrSession('后端')!.rejectCount, 1);
 
-    // A worker posting kind="done" with delivery metadata must NOT close the whole run.
-    runtime.bindMemberThreadId('left', 'worker-left-sid');
-    final workerDone = await _callTool(OrchestratorTools.post, {
-      'to': '指挥官',
-      'kind': 'done',
-      'body': '我这边写完了',
-      'headline': '试图提前结案',
-    }, sessionId: 'worker-left-sid');
-    expect(workerDone.isError, isFalse);
-    expect(workerDone.json['delivery'], isNull);
-    expect(runtime.phase, isNot(OrchestratorPhase.completed));
+    // Mark review passed, stop running, and merge branch -> complete succeeds!
+    final pass = await _callTool(OrchestratorTools.orchestratorMark, {
+      'review_updates': [
+        {'target': '后端', 'status': 'passed', 'note': '全部单测通过'},
+      ],
+    });
+    expect(pass.isError, isFalse);
+    expect(runtime.nodeByNameOrSession('后端')!.reviewStatus, OrchestratorReviewStatus.passed);
+
+    runtime.markNodeMerged('后端');
+    final completed = await _callTool(OrchestratorTools.orchestratorMark, {
+      'complete': true,
+      'delivery': {
+        'headline': '认证模块重构完成并合并',
+        'highlights': ['补齐 JWT 过期校验', '单测全绿'],
+        'tests_passed': 42,
+        'tests_total': 42,
+      },
+    });
+    expect(completed.isError, isFalse);
+    expect(completed.json['phase'], 'completed');
+    expect(runtime.phase, OrchestratorPhase.completed);
+    expect(runtime.delivery?.testsPassed, 42);
+    expect(runtime.archivedRuns, isNotEmpty);
+  });
+
+  test('RuntimeOrchestratorSessionBridge enforces gates, resolves short names, builds notes, and exposes workerDescriptor', () async {
+    var kernelCount = 0;
+    late final KernelDescriptor fakeDesc;
+    fakeDesc = KernelDescriptor(
+      id: 'codex',
+      label: 'Codex',
+      icon: Icons.smart_toy,
+      description: 'Fake codex',
+      create: (_) => _BridgeFakeKernel(
+        fakeDesc,
+        sessionId: 'real-worker-${++kernelCount}',
+      ),
+    );
+    const project = Project('demo', '/tmp/project');
+    final workspace = Workspace(
+      projects: const [project],
+      kernels: [fakeDesc],
+    );
+    addTearDown(workspace.dispose);
+
+    final bridge = SessionTools.orchestratorBridge!;
+    runtime.enterOrchestratorMode();
+    await runtime.updateFrameFromCanvas(
+      const SchedulerFrame(
+        title: 'Bridge 测试',
+        roles: [
+          OrchestratorRole(
+            id: 'fe',
+            stage: OrchestratorRoleStage.build,
+            name: '前端',
+            duty: 'UI 页面',
+            agentId: 'codex',
+            agentLabel: 'Codex',
+            model: 'gpt-5.4-codex',
+            effort: 'high',
+            countPolicy: OrchestratorCountPolicy.upToTwo,
+          ),
+          OrchestratorRole(
+            id: 'rev',
+            stage: OrchestratorRoleStage.verify,
+            name: '审查',
+            duty: '代码审查',
+            agentId: 'codex',
+            agentLabel: 'Codex',
+            model: 'gpt-5.4-codex',
+            countPolicy: OrchestratorCountPolicy.fixedOne,
+          ),
+        ],
+        rules: OrchestratorRules(
+          reviewGate: true,
+          isolateBranch: true,
+          maxRejects: 2,
+        ),
+      ),
+    );
+
+    // Phase drafting blocks prepareSpawn!
+    await expectLater(
+      bridge.prepareSpawn(
+        callerSessionId: 'coord-1',
+        callerCwd: '/tmp/project',
+        roleName: '前端',
+      ),
+      throwsA(isA<OrchestratorGateException>()),
+    );
+
+    runtime.confirmScheduler();
+    // Consume one-shot started note before checking running followUpNote.
+    expect(runtime.buildCoordinatorReminder(), contains('session_new'));
+
+    final plan1 = await bridge.prepareSpawn(
+      callerSessionId: 'coord-1',
+      callerCwd: '/tmp/project',
+      roleName: '前端',
+      filesOwned: const ['lib/ui/login.dart'],
+    );
+    expect(plan1, isNotNull);
+    expect(plan1!.assignedName, '前端');
+    expect(plan1.agentId, 'codex');
+    expect(plan1.model, 'gpt-5.4-codex');
+    expect(plan1.effort, 'high');
+    expect(plan1.worktreeBranch, 'orch/fe');
+    expect(plan1.workerSystemNote, contains('无人关注、静默完全权限'));
+    expect(plan1.workerSystemNote, contains('board_write'));
+
+    final workerThread1 = workspace.startAgent(
+      project,
+      kernel: fakeDesc,
+      hideFromSidebar: true,
+      parentSessionId: 'coord-1',
+    );
+    // Touch session to instantiate fake kernel with sessionId.
+    final workerSid1 = workerThread1.session.sessionId!;
+    bridge.onWorkerSpawned(
+      callerSessionId: 'coord-1',
+      plan: plan1,
+      thread: workerThread1,
+      worktreePath: '/tmp/wt-fe',
+    );
+
+    // Short-name resolution & display names & scope predicates.
+    expect(bridge.resolveMemberSessionId('coord-1', '前端'), workerSid1);
+    expect(bridge.resolveMemberSessionId(workerSid1, '指挥官'), 'coord-1');
+    expect(bridge.displayNameForSession('coord-1', workerSid1), '前端');
+    expect(bridge.displayNameForSession(workerSid1, 'coord-1'), '指挥官');
+    expect(bridge.isOrchestratorMember('coord-1'), isTrue);
+    expect(bridge.isOrchestratorMember(workerSid1), isTrue);
+    expect(bridge.isOrchestratorCoordinator('coord-1'), isTrue);
+    expect(bridge.isOrchestratorCoordinator(workerSid1), isFalse);
+    expect(bridge.isSameOrchestration('coord-1', workerSid1), isTrue);
+    expect(bridge.isSameOrchestration('coord-1', 'unrelated-sid'), isFalse);
+    expect(bridge.parentSessionIdOf(workerSid1), 'coord-1');
+    expect(bridge.worktreeForSession('coord-1', workerSid1)?.branch, 'orch/fe');
+
+    final desc = bridge.workerDescriptor(workerSid1);
+    expect(desc, isNotNull);
+    expect(desc!.title, '前端');
+    expect(desc.cwd, '/tmp/wt-fe');
+    expect(desc.parentSessionId, 'coord-1');
+
+    // Worker calling session_new via prepareSpawn must be blocked (coordinator-only).
+    await expectLater(
+      bridge.prepareSpawn(
+        callerSessionId: workerSid1,
+        callerCwd: '/tmp/project',
+        roleName: '前端',
+        filesOwned: const ['lib/ui/other.dart'],
+      ),
+      throwsA(
+        isA<OrchestratorGateException>().having(
+          (e) => e.code,
+          'code',
+          'coordinator_only',
+        ),
+      ),
+    );
+
+    // Second instance gets "前端-2" and a distinct worktree branch "orch/fe-2" when filesOwned is disjoint.
+    final plan2 = await bridge.prepareSpawn(
+      callerSessionId: 'coord-1',
+      callerCwd: '/tmp/project',
+      roleName: '前端',
+      filesOwned: const ['lib/ui/register.dart'],
+    );
+    expect(plan2!.assignedName, '前端-2');
+    expect(plan2.worktreeBranch, 'orch/fe-2');
+
+    // Overlapping filesOwned is blocked.
+    await expectLater(
+      bridge.prepareSpawn(
+        callerSessionId: 'coord-1',
+        callerCwd: '/tmp/project',
+        roleName: '前端',
+        filesOwned: const ['lib/ui/'],
+      ),
+      throwsA(isA<OrchestratorOwnershipConflictException>()),
+    );
+
+    // validateMerge blocked before review passed; allowed after passed.
+    expect(
+      () => bridge.validateMerge(
+        callerSessionId: 'coord-1',
+        targetSessionId: workerSid1,
+        force: false,
+      ),
+      throwsA(isA<OrchestratorGateException>()),
+    );
+    runtime.applyReviewUpdates([
+      (target: '前端', status: OrchestratorReviewStatus.passed, note: 'LGTM'),
+    ]);
+    bridge.validateMerge(
+      callerSessionId: 'coord-1',
+      targetSessionId: workerSid1,
+      force: false,
+    );
+    bridge.onWorkerMerged(
+      callerSessionId: 'coord-1',
+      targetSessionId: workerSid1,
+    );
+    expect(runtime.nodeByNameOrSession('前端')!.merged, isTrue);
+
+    // Direct user message in worker records [人工介入] and surfaces in coordinator followUpNote!
+    bridge.onUserDirectMessageInWorker(
+      workerSessionId: workerSid1,
+      text: '按钮改用蓝色主题',
+    );
+    final coordFollowUp = bridge.followUpNote(
+      callerSessionId: workerSid1,
+      targetSessionId: 'coord-1',
+    );
+    expect(coordFollowUp, isNotNull);
+    expect(coordFollowUp, contains('[人工介入]'));
+    expect(coordFollowUp, contains('按钮改用蓝色主题'));
+    expect(coordFollowUp, isNot(contains(workerSid1)));
+
+    // Worker followUpNote reminds about board_write.
+    final workerFollowUp = bridge.followUpNote(
+      callerSessionId: 'coord-1',
+      targetSessionId: workerSid1,
+    );
+    expect(workerFollowUp, contains('board_write'));
+  });
+
+  test('plain sibling conversation in same cwd does not eagerly allocate OrchestratorRuntime or get hijacked by active orchestrator chat', () async {
+    var count = 0;
+    late final KernelDescriptor desc;
+    desc = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.bolt_rounded,
+      description: 'Fake Claude',
+      create: (_) => _BridgeFakeKernel(desc, sessionId: 'sib-sid-${++count}'),
+    );
+    const project = Project('shared', '/tmp/shared-repo');
+    final workspace = Workspace(projects: const [project], kernels: [desc]);
+    addTearDown(workspace.dispose);
+
+    // Chat 1 enters Orchestrator v2 mode in `/tmp/shared-repo`.
+    final orchThread = workspace.create(project: project);
+    final orchSid = orchThread.session.sessionId!;
+    final orchRt = orchThread.session.orchestrator;
+    orchRt.bindSession(sessionId: orchSid, cwd: project.path);
+    orchRt.enterOrchestratorMode();
+
+    // Chat 2 is a separate plain conversation in the EXACT SAME `/tmp/shared-repo`.
+    final plainThread = workspace.startAgent(project);
+    final plainSid = plainThread.session.sessionId!;
+    expect(plainSid, isNot(orchSid));
+    expect(plainThread.session.orchestratorOrNull, isNull);
+
+    // Use a real workspace-backed bridge with NO custom runtimeResolver.
+    final realBridge = RuntimeOrchestratorSessionBridge(workspace: workspace);
+
+    // Plain conversation must NOT be treated as an orchestrator member, must
+    // return null from prepareSpawn, and must NOT eagerly allocate a runtime!
+    expect(realBridge.isOrchestratorMember(plainSid), isFalse);
+    expect(realBridge.isOrchestratorCoordinator(plainSid), isFalse);
+    expect(realBridge.isSameOrchestration(orchSid, plainSid), isFalse);
+    final plan = await realBridge.prepareSpawn(
+      callerSessionId: plainSid,
+      callerCwd: project.path,
+    );
+    expect(plan, isNull);
+    expect(plainThread.session.orchestratorOrNull, isNull);
+
+    // Meanwhile the orchestrator conversation resolves cleanly and enforces gates.
+    expect(realBridge.isOrchestratorMember(orchSid), isTrue);
+    expect(realBridge.isOrchestratorCoordinator(orchSid), isTrue);
+    await expectLater(
+      realBridge.prepareSpawn(
+        callerSessionId: orchSid,
+        callerCwd: project.path,
+      ),
+      throwsA(
+        isA<OrchestratorGateException>().having(
+          (e) => e.code,
+          'code',
+          'phase_not_running',
+        ),
+      ),
+    );
+  });
+
+  test('installSkill writes, updates managed v2 SKILL.md, and respects user edits', () async {
+    final tempDir = await Directory.systemTemp.createTemp('orch-skill-test-');
+    addTearDown(() => tempDir.delete(recursive: true));
+
+    await OrchestratorTools.installSkill(configDir: tempDir.path);
+    final skillFile = File(
+      p.join(tempDir.path, 'skills', OrchestratorSkill.name, 'SKILL.md'),
+    );
+    expect(skillFile.existsSync(), isTrue);
+    final initial = await skillFile.readAsString();
+    expect(initial, contains(OrchestratorSkill.marker));
+    expect(initial, contains('board_write'));
+    expect(initial, contains('orchestrator_mark'));
+    expect(initial, contains('`count`'));
+    expect(initial, isNot(contains('count_policy')));
+
+    // Stale managed file gets refreshed.
+    await skillFile.writeAsString('${OrchestratorSkill.marker}\nold content');
+    await OrchestratorTools.installSkill(configDir: tempDir.path);
+    expect(await skillFile.readAsString(), initial);
+
+    // File with marker removed is preserved untouched.
+    const custom = '# My Custom Orchestrator Skill\nDo not overwrite.';
+    await skillFile.writeAsString(custom);
+    await OrchestratorTools.installSkill(configDir: tempDir.path);
+    expect(await skillFile.readAsString(), custom);
   });
 }

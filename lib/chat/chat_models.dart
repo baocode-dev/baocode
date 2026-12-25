@@ -603,6 +603,54 @@ class NoticeItem extends ChatItem {
   final CompactionNote? compaction;
 }
 
+/// Inline interactive `.scheduler` canvas card emitted whenever the agent
+/// writes or edits a `.scheduler` blueprint file in Orchestrator mode.
+///
+/// Extends [NoticeItem] so unrelated exhaustive switches on [ChatItem]
+/// (minimap, remote codec, bot tools, plugin transport) retain a readable
+/// plain-text summary without modification.
+class SchedulerItem extends NoticeItem {
+  SchedulerItem({
+    required this.path,
+    this.round = 1,
+    this.writes = 0,
+    String? text,
+  }) : rawText = text,
+       super(
+         NoticeKind.info,
+         text ?? path.split(RegExp(r'[/\\]')).last,
+       );
+
+  /// Path to the `.scheduler` JSON file on disk.
+  final String path;
+
+  /// Which round of `.scheduler` drafting this card represents, from 1.
+  final int round;
+
+  /// Monotonic revision count bumped on every `Write` / `Edit` / `MultiEdit`
+  /// and completion so the inline canvas card reloads cleanly from disk.
+  final int writes;
+
+  /// Inline `.scheduler` JSON text when known (e.g. from `Write` or reconstructed
+  /// edits); null when only partial diffs exist and the canvas reads from disk.
+  final String? rawText;
+
+  /// Short filename derived from [path].
+  String get name => path.split(RegExp(r'[/\\]')).last;
+
+  SchedulerItem copyWith({
+    String? path,
+    int? round,
+    int? writes,
+    String? text,
+  }) => SchedulerItem(
+    path: path ?? this.path,
+    round: round ?? this.round,
+    writes: writes ?? this.writes,
+    text: text ?? rawText,
+  );
+}
+
 /// Structured in-chat card for BaoCode's Orchestrator Mode (conversational
 /// blueprint designer + war-room collaboration stream).
 ///

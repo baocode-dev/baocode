@@ -10,11 +10,10 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/prompt_suggestions.dart';
 import '../kernel/transcript.dart';
-import '../orchestrator/orchestrator_events.dart';
 import '../orchestrator/orchestrator_mode.dart';
 import '../orchestrator/orchestrator_runtime.dart';
 import '../orchestrator/orchestrator_session_store.dart';
-import '../orchestrator/orchestrator_store.dart';
+import '../orchestrator/scheduler_file.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
 import '../swarm/swarm_model.dart';
@@ -151,13 +150,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     ContextUsage? usage,
     this.quietAfterText = const Duration(seconds: 5),
     ChangeReviewOpener? openReview,
-    OrchestratorStore? orchestratorStore,
     OrchestratorHostDelegate? orchestratorHost,
     OrchestratorRuntime? orchestratorRuntime,
     OrchestratorSessionStore? orchestratorSessionStore,
+    this.schedulerFile,
   }) : kernels = kernels ?? KernelRegistry.all,
        _openReview = openReview ?? (reviewSupported ? ChangeReview.open : null),
-       _orchestratorStore = orchestratorStore ?? OrchestratorStore.instance,
        _orchestratorSessionStore =
            orchestratorSessionStore ?? OrchestratorSessionStore.instance,
        _hasExplicitOrchestratorSessionStore = orchestratorSessionStore != null,
@@ -176,7 +174,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     draft.addListener(_draftChanged);
     AutoKeepChangesSetting.changes?.addListener(_autoKeepChanged);
-    _orchestratorStore.addListener(_orchestratorStoreChanged);
     _orchestrator?.addListener(_orchestratorChanged);
     _connect(kernel ?? this.kernels.first);
     final restoreId =
@@ -187,22 +184,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
   }
 
-  final OrchestratorStore _orchestratorStore;
   final OrchestratorSessionStore _orchestratorSessionStore;
   final bool _hasExplicitOrchestratorSessionStore;
   final OrchestratorHostDelegate? _customOrchestratorHost;
+  final SchedulerFile? schedulerFile;
   OrchestratorRuntime? _orchestrator;
   final bool _ownsOrchestrator;
-  ChatSession? _orchestratorDesignSession;
   String? _boundOrchestratorSessionId;
   String? _restoredOrchestratorSessionId;
   bool _orchestratorRestoring = false;
   Timer? _orchestratorPersistTimer;
-  int _lastOrchestratorPrepended = 0;
-  final List<({DateTime timestamp, int anchor, UserMessageItem item})>
-  _orchestratorDirectMessages = [];
-  final Map<String, int> _orchestratorEntryAnchors = {};
-  final Map<String, String> _orchestratorEntryAfterIds = {};
 
   /// Whether its messages sent while the agent works show where they
   /// were sent ([KernelWorkspace.queuedInPlace]).
@@ -267,17 +258,22 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       return;
     }
     if (event is KernelInfoChanged || _transcript.apply(event)) {
-      _shiftOrchestratorAnchorsForPrependedHistory();
       if (AutoKeepChangesSetting.current()) {
         _keptSeq = _transcript.lastSeq;
         _keptPaths.clear();
       }
-      _projectedFeedCache = null;
       _cache.clear();
       _timeQuiet();
       _reviewEvent(event);
-      if (!loadingHistory && event is TurnEnded) {
-        _orchestrator?.finishCoordinatorTurnIfIdle();
+      if (!loadingHistory) {
+        if (event case ItemUpserted(item: final SchedulerItem schedulerItem)) {
+          final runtime = _orchestrator;
+          if (runtime != null &&
+              (runtime.phase == OrchestratorPhase.idle ||
+                  runtime.phase == OrchestratorPhase.drafting)) {
+            unawaited(runtime.onSchedulerFileUpdated(schedulerItem.path));
+          }
+        }
       }
       if (event is! KernelInfoChanged && loadingHistory) {
         if (!_replayNotifyDeferred) {
@@ -561,34 +557,22 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         orElse: () => options.first,
       ),
       onSelected: (option) {
-        if (_orchestrator != null && _orchestrator!.isActive) {
-          if (isDesigningOrchestrator && _orchestrator!.draft != null) {
-            unawaited(_orchestrator!.saveDraft(activate: false));
-          }
-          _disposeOrchestratorDesignSession();
-          _orchestrator!.clearMode();
-          unawaited(_persistOrchestratorSessionNow());
+        if (isOrchestratorMode) {
+          exitOrchestratorMode();
         }
         source.select(option.id);
       },
     );
   }
 
-  // --- Reusable Cross-Agent Orchestrator Mode --------------------------------
-
-  /// Store backing the saved reusable orchestrator modes in this session's
-  /// mode dropdown.
-  OrchestratorStore get orchestratorStore => _orchestratorStore;
-
-  /// All saved reusable orchestrator modes available in the mode picker.
-  List<OrchestratorMode> get orchestratorModes => _orchestratorStore.modes;
+  // --- Orchestrator v2 (.scheduler + .board.md) ------------------------------
 
   /// Lazily initialized per-session [OrchestratorRuntime].
   OrchestratorRuntime get orchestrator {
     final existing = _orchestrator;
     if (existing != null) return existing;
     final runtime = OrchestratorRuntime(
-      store: _orchestratorStore,
+      schedulerFile: schedulerFile,
       host: _customOrchestratorHost,
       sessionId: sessionId,
       cwd: kernelContext.cwd,
@@ -601,305 +585,117 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// The session's [OrchestratorRuntime] if it has been created, or null.
   OrchestratorRuntime? get orchestratorOrNull => _orchestrator;
 
-  /// The currently selected saved [OrchestratorMode], or null when using a
-  /// built-in kernel mode (`Agent`, `Ask`, `Plan`).
-  OrchestratorMode? get activeOrchestratorMode => _orchestrator?.activeMode;
+  /// Whether Orchestrator v2 mode is currently enabled on this conversation.
+  bool get isOrchestratorMode => _orchestrator?.isV2Enabled ?? false;
 
-  /// Whether conversational mode design (inside the isolated Design Studio
-  /// overlay) is active.
-  bool get isDesigningOrchestrator => _orchestrator?.isDesigning ?? false;
+  /// Current v2 [OrchestratorPhase], or null if orchestrator has not been
+  /// initialized on this conversation.
+  OrchestratorPhase? get orchestratorPhase => _orchestrator?.phase;
 
-  /// Ephemeral isolated [ChatSession] backing the Design Studio overlay when
-  /// hosted on a live workspace (invisible in sidebar, zero pollution to this
-  /// business conversation). Null in offline/test harnesses without a workspace.
-  ChatSession? get orchestratorDesignSession => _orchestratorDesignSession;
-
-  /// Whether an orchestration swarm is actively running or has live working
-  /// members under an active orchestrator mode. Always false once the user exits
-  /// orchestrator mode (`activeOrchestratorMode == null`), after completion, or
-  /// for pre-restart idle members.
-  bool get isOrchestratorSwarmActive =>
-      !isDesigningOrchestrator &&
-      _orchestrator != null &&
-      _orchestrator!.activeMode != null &&
-      _orchestrator!.phase != OrchestratorPhase.completed &&
-      (_orchestrator!.isRunning ||
-          _orchestrator!.members.any(
-            (m) => m.status == OrchestratorMemberStatus.working,
-          ));
-
-  /// Number of actively running orchestrator team members under the active
-  /// mode, regardless of whether the main coordinator turn is currently
-  /// streaming.
-  int get runningOrchestratorMemberCount {
-    if (isDesigningOrchestrator) return 0;
+  /// Whether a v2 orchestration run is actively executing right now.
+  bool get isOrchestratorSwarmActive {
     final runtime = _orchestrator;
-    if (runtime == null ||
-        runtime.activeMode == null ||
-        runtime.phase == OrchestratorPhase.completed) {
-      return 0;
-    }
-    return runtime.runningMemberCount;
+    return runtime != null &&
+        runtime.isV2Enabled &&
+        runtime.phase == OrchestratorPhase.running;
   }
 
-  /// Whether the active orchestrator mode currently has running team members
-  /// (even after the main coordinator conversation has gone idle).
+  /// Number of actively running orchestrator nodes under this session,
+  /// regardless of whether the main coordinator turn is currently streaming.
+  int get runningOrchestratorMemberCount {
+    final runtime = _orchestrator;
+    if (runtime == null || runtime.phase == OrchestratorPhase.completed) {
+      return 0;
+    }
+    return math.max(runtime.runningNodeCount, runtime.runningMemberCount);
+  }
+
+  /// Whether this session currently has running orchestrator worker nodes
+  /// (even after the main coordinator turn has gone idle).
   bool get hasRunningOrchestratorMembers => runningOrchestratorMemberCount > 0;
 
-  /// Stops all running orchestrator members immediately without cancelling an
+  /// Stops all running orchestrator workers immediately without cancelling an
   /// idle coordinator kernel.
   void stopOrchestratorMembers() {
     _orchestrator?.stopAllMembers();
     unawaited(_persistOrchestratorSessionNow());
   }
 
-  /// Direct user messages routed to a specific orchestrator member without
-  /// blocking on the coordinator.
-  List<({DateTime timestamp, UserMessageItem item})>
-  get orchestratorDirectMessages => List.unmodifiable([
-    for (final entry in _orchestratorDirectMessages)
-      (timestamp: entry.timestamp, item: entry.item),
-  ]);
-
-  /// Selects a saved [OrchestratorMode] (keeping the underlying kernel in
-  /// executable `Agent` mode and applying fixed leader agent/model when
-  /// configured), or clears it when [mode] is null.
-  ///
-  /// When switching away from an active Design Studio session that already has
-  /// a draft, the draft is saved automatically before switching to [mode].
-  void selectOrchestratorMode(OrchestratorMode? mode) {
-    var target = mode;
-    if (isDesigningOrchestrator && _orchestrator?.draft != null) {
-      final draftMode = _orchestrator!.draft!.mode;
-      unawaited(_orchestrator!.saveDraft(activate: false));
-      if (target != null && target.id == draftMode.id) {
-        target = _orchestratorStore.byId(draftMode.id) ?? draftMode;
-      }
-    }
-    _disposeOrchestratorDesignSession();
-    if (target == null) {
-      _orchestrator?.clearMode();
-      unawaited(_persistOrchestratorSessionNow());
-      return;
-    }
-    _applyFixedLeader(target);
-    _ensureAgentKernelMode();
-    orchestrator.selectMode(target);
-    unawaited(_persistOrchestratorSessionNow());
-  }
-
-  /// Opens the isolated Design Studio overlay to create a new orchestrator
-  /// mode or edit [existingModeId] without polluting this business chat.
-  void startOrchestratorDesign({
-    String? existingModeId,
-    String? initialPrompt,
+  /// Enters Orchestrator v2 mode (keeping the underlying kernel in executable
+  /// `Agent` mode), allocating `<rand>.scheduler` & `<rand>.board.md` and
+  /// watching the `.scheduler` file for live updates.
+  ({String schedulerPath, String boardPath}) enterOrchestratorMode({
+    bool? autoConfirm,
+    String? existingSchedulerPath,
   }) {
-    if (isDesigningOrchestrator && _orchestrator?.draft != null) {
-      final currentDraftId = _orchestrator!.draft!.mode.id;
-      if (existingModeId == null || existingModeId != currentDraftId) {
-        unawaited(_orchestrator!.saveDraft(activate: false));
-      }
-    }
-    _disposeOrchestratorDesignSession();
     _ensureAgentKernelMode();
-    orchestrator.startDesign(
-      existingModeId: existingModeId,
-      initialPrompt: initialPrompt,
+    final pair = orchestrator.enterOrchestratorMode(
+      autoConfirm: autoConfirm,
+      existingSchedulerPath: existingSchedulerPath,
     );
-    _ensureOrchestratorDesignSession();
-  }
-
-  /// Exits the isolated Design Studio without saving.
-  void cancelOrchestratorDesign() {
-    _disposeOrchestratorDesignSession();
-    _orchestrator?.cancelDesign();
-  }
-
-  /// Sends a prompt inside the isolated Design Studio overlay so mode-design
-  /// turns never enter the user's business conversation transcript.
-  String? sendOrchestratorDesignMessage(
-    ComposerMessage message, {
-    bool now = false,
-    OpenEditor? Function()? editor,
-    UserPlace? from,
-  }) {
-    if (message.isEmpty || !isDesigningOrchestrator) return null;
-    final trimmed = message.text.trim();
-    if (_orchestratorDesignSession case final designSession?) {
-      if (!designSession.canSend && !now) return null;
-      return designSession.send(
-        message,
-        now: now,
-        editor: editor,
-        from: from,
-        notes: [
-          '<system-reminder>$orchestratorInternalSessionMarker</system-reminder>',
-          ?orchestrator.activeModeSystemNote(),
-        ],
-      );
-    }
-    if (orchestrator.host is! NoopOrchestratorHostDelegate && canSend) {
-      return _sendToKernel(
-        message,
-        now: now,
-        editor: editor,
-        from: from,
-        notes: [?orchestrator.activeModeSystemNote()],
-      );
-    }
-    orchestrator.refineDraftFromPrompt(trimmed);
-    return newTurnId();
-  }
-
-  void _ensureOrchestratorDesignSession() {
-    if (_orchestratorDesignSession != null) return;
-    final host = _orchestrator?.host;
-    if (host case final OrchestratorDesignSessionHost designHost) {
-      final created = designHost.createDesignSession(cwd: kernelContext.cwd);
-      if (created is ChatSession) {
-        _orchestratorDesignSession = created;
-        notifyListeners();
-      }
-    }
-  }
-
-  void _disposeOrchestratorDesignSession() {
-    final design = _orchestratorDesignSession;
-    if (design == null) return;
-    _orchestratorDesignSession = null;
-    final host = _orchestrator?.host;
-    if (host case final OrchestratorDesignSessionHost designHost) {
-      designHost.disposeDesignSession(design);
-    } else {
-      if (design.isStreaming) design.stop();
-      design.dispose();
-    }
-  }
-
-  /// Deletes a saved [OrchestratorMode] from [orchestratorStore].
-  Future<bool> deleteOrchestratorMode(String modeId) async {
-    final removed = await _orchestratorStore.delete(modeId);
-    if (removed) {
-      final editingDeleted = _orchestrator?.draft?.mode.id == modeId;
-      final activeDeleted = _orchestrator?.activeMode?.id == modeId;
-      if (editingDeleted) {
-        _disposeOrchestratorDesignSession();
-        _orchestrator!.cancelDesign();
-      }
-      if (activeDeleted) {
-        if (_orchestrator!.hasRunningMembers) {
-          _orchestrator!.stopAllMembers();
-        }
-        _orchestrator!.clearMode();
-      }
-      unawaited(_persistOrchestratorSessionNow());
-    }
-    return removed;
-  }
-
-  /// Saves the active conversational design draft into [orchestratorStore] and
-  /// selects it as the active mode.
-  Future<OrchestratorMode?> saveOrchestratorDraft() async {
-    final saved = await orchestrator.saveDraft();
-    if (saved != null) _applyFixedLeader(saved);
     unawaited(_persistOrchestratorSessionNow());
-    return saved;
+    return pair;
   }
 
-  /// Exits design mode and activates the saved orchestrator mode immediately.
-  void startWithSavedOrchestratorMode() {
-    _disposeOrchestratorDesignSession();
-    final target = _orchestrator?.activeMode ?? _orchestrator?.draft?.mode;
-    if (target != null) _applyFixedLeader(target);
+  /// Exits Orchestrator v2 mode and returns to regular single-agent mode.
+  void exitOrchestratorMode() {
+    _orchestrator?.exitOrchestratorMode();
+    unawaited(_persistOrchestratorSessionNow());
+  }
+
+  /// Toggles `autoConfirm`. If turned on while a valid `.scheduler` is in
+  /// `drafting`, locks it immediately and starts execution.
+  void setOrchestratorAutoConfirm(bool value) {
+    final runtime = orchestrator;
+    final wasDrafting =
+        runtime.phase == OrchestratorPhase.drafting && runtime.frame != null;
+    runtime.setAutoConfirm(value);
+    unawaited(_persistOrchestratorSessionNow());
+    if (wasDrafting &&
+        value &&
+        runtime.phase == OrchestratorPhase.running &&
+        canSend) {
+      if (runtime.frame case final f?) {
+        _applyFixedLeader(f.toOrchestratorMode());
+      }
+      _ensureAgentKernelMode();
+      send(const ComposerMessage(text: '方案已确认，请按编排开始执行。'));
+    }
+  }
+
+  /// Whether a drafted `.scheduler` can be confirmed now (mirrors [canStartPlan]).
+  bool get canConfirmScheduler {
+    final runtime = _orchestrator;
+    return runtime != null &&
+        runtime.isV2Enabled &&
+        runtime.phase == OrchestratorPhase.drafting &&
+        runtime.frame != null &&
+        !isStreaming;
+  }
+
+  /// Locks the drafted `.scheduler`, transitions to `running`, and sends the
+  /// kickoff turn with the one-shot `started` unlock reminder (mirroring
+  /// [startPlan]).
+  void confirmScheduler([String? message]) {
+    final runtime = _orchestrator;
+    if (runtime == null || runtime.frame == null) return;
+    if (runtime.phase != OrchestratorPhase.running) {
+      runtime.confirmScheduler();
+    }
+    _applyFixedLeader(runtime.frame!.toOrchestratorMode());
     _ensureAgentKernelMode();
-    orchestrator.startWithSavedMode();
     unawaited(_persistOrchestratorSessionNow());
-  }
-
-  /// Routes a direct user message straight to an active team member without
-  /// blocking on the coordinator, while objectively logging the intervention
-  /// on the shared board so the coordinator and teammates stay aligned.
-  Future<void> sendDirectToOrchestratorMember(
-    String memberIdOrName,
-    String text,
-  ) async {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return;
-    final runtime = orchestrator;
-    await runtime.recordHumanIntervention(
-      memberIdOrName: memberIdOrName,
-      message: trimmed,
-      deliveredDirectly: false,
-    );
-    unawaited(_persistOrchestratorSessionNow());
-  }
-
-  /// Sends a direct human takeover message inside a member's independent
-  /// conversation drawer, forwarding straight to the member's live
-  /// [ChatSession] (when attached) and objectively recording the intervention
-  /// onto the shared board for the coordinator and team.
-  Future<void> recordOrchestratorHumanIntervention({
-    required String memberId,
-    required ComposerMessage message,
-  }) async {
-    final trimmed = message.text.trim();
-    if (trimmed.isEmpty && message.images.isEmpty) return;
-    final runtime = orchestrator;
-    final workerSession = runtime.ensureMemberSession(memberId);
-    var deliveredDirectly = false;
-    if (workerSession is ChatSession) {
-      final sentId = workerSession.send(
-        message,
-        now: true,
-        from: UserPlace.computer,
-      );
-      deliveredDirectly = sentId != null;
+    if (canSend) {
+      final text = (message != null && message.trim().isNotEmpty)
+          ? message.trim()
+          : '方案已确认，请按编排开始执行。';
+      send(ComposerMessage(text: text));
     }
-    await runtime.recordHumanIntervention(
-      memberIdOrName: memberId,
-      message: trimmed.isEmpty ? '[图片附件]' : trimmed,
-      deliveredDirectly: deliveredDirectly,
-    );
-    unawaited(_persistOrchestratorSessionNow());
-  }
-
-  /// Stops an active team member immediately from the workspace panel or
-  /// member drawer.
-  Future<void> stopOrchestratorMember(String memberId) async {
-    final runtime = _orchestrator;
-    if (runtime == null) return;
-    await runtime.controlMember(
-      memberId: memberId,
-      action: OrchestratorControlAction.kill,
-      force: true,
-    );
-    unawaited(_persistOrchestratorSessionNow());
-  }
-
-  /// Manually hands an active team member over to its configured fallback
-  /// agent/model from the workspace panel or member drawer.
-  Future<void> switchOrchestratorMemberToFallback(String memberId) async {
-    final runtime = _orchestrator;
-    if (runtime == null) return;
-    await runtime.handleMemberRateLimit(
-      memberId,
-      reason: '用户手动切换替补模型',
-      forceFallback: true,
-    );
-    unawaited(_persistOrchestratorSessionNow());
-  }
-
-  /// Updates the currently selected [activeOrchestratorMode] in place (e.g.
-  /// tweaking model or thinking effort directly from a canvas node's FloatDOM
-  /// popover) and persists the update to [orchestratorStore] when saved.
-  Future<void> updateActiveOrchestratorMode(OrchestratorMode mode) async {
-    await orchestrator.updateActiveMode(mode);
-    _applyFixedLeader(mode);
-    unawaited(_persistOrchestratorSessionNow());
   }
 
   /// Selects [modelId] and/or [effortId] on this main coordinator session
-  /// directly (used when editing an `inherit` leader node on the canvas).
+  /// directly (used when editing an `inherit` leader node on the inline
+  /// scheduler canvas).
   void selectCoordinatorModelAndEffort({String? modelId, String? effortId}) {
     String? resolvedModelId;
     var modelChanged = false;
@@ -969,20 +765,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     );
   }
 
-  /// Records a human decision on [decisionId] and resumes waiting team members.
-  Future<void> resolveOrchestratorDecision(
-    String decisionId, {
-    String? optionId,
-    required String answer,
-  }) async {
-    await orchestrator.resolveDecision(
-      decisionId,
-      optionId: optionId,
-      answer: answer,
-    );
-    unawaited(_persistOrchestratorSessionNow());
-  }
-
   void _ensureAgentKernelMode() {
     if (_kernel case final SelectsMode kernel) {
       final agent = kernel.mode.options
@@ -1002,8 +784,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (runtime != null && currentId != _boundOrchestratorSessionId) {
       _boundOrchestratorSessionId = currentId;
       runtime.bindSession(sessionId: currentId, cwd: kernelContext.cwd);
-      if (runtime.hasPersistentState ||
-          _orchestratorDirectMessages.isNotEmpty) {
+      if (runtime.hasPersistentState) {
         unawaited(_persistOrchestratorSessionNow());
       }
     }
@@ -1018,85 +799,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
   }
 
-  void _shiftOrchestratorAnchorsForPrependedHistory() {
-    final prepended = _transcript.prepended;
-    if (prepended <= _lastOrchestratorPrepended) return;
-    final delta = prepended - _lastOrchestratorPrepended;
-    _lastOrchestratorPrepended = prepended;
-    if (_orchestratorEntryAnchors.isEmpty &&
-        _orchestratorDirectMessages.isEmpty) {
-      return;
-    }
-    _orchestratorEntryAnchors.updateAll((_, anchor) => anchor + delta);
-    for (var i = 0; i < _orchestratorDirectMessages.length; i++) {
-      final dm = _orchestratorDirectMessages[i];
-      _orchestratorDirectMessages[i] = (
-        timestamp: dm.timestamp,
-        anchor: dm.anchor + delta,
-        item: dm.item,
-      );
-    }
-    _scheduleOrchestratorPersist();
-  }
-
   void _orchestratorChanged() {
     if (_disposed) return;
-    _captureOrchestratorAnchors();
-    _projectedFeedCache = null;
     _cache.clear();
     if (!_orchestratorRestoring) {
       _scheduleOrchestratorPersist();
     }
     notifyListeners();
-  }
-
-  /// Locks each newly emitted orchestrator timeline entry to the exact
-  /// [_transcript.length] (and stable preceding transcript item id) where it
-  /// occurred so later conversation turns stay strictly below earlier
-  /// orchestrator cards in natural chronological order.
-  void _captureOrchestratorAnchors() {
-    final runtime = _orchestrator;
-    if (runtime == null) return;
-    final currentLen = _transcript.length;
-    final lastId = currentLen > 0 ? _transcript.idAt(currentLen - 1) : null;
-    for (final entry in runtime.timeline) {
-      if (!_orchestratorEntryAnchors.containsKey(entry.id)) {
-        _orchestratorEntryAnchors[entry.id] = currentLen;
-        if (lastId != null && lastId.isNotEmpty) {
-          _orchestratorEntryAfterIds[entry.id] = lastId;
-        }
-      }
-    }
-  }
-
-  /// Clamps restored integer anchors down to the current transcript length
-  /// right before a brand-new user turn is sent, preventing stale oversized
-  /// pre-restart indices from drifting below newly sent messages.
-  void _clampOversizedOrchestratorAnchors() {
-    final len = _transcript.length;
-    var changed = false;
-    _orchestratorEntryAnchors.updateAll((_, anchor) {
-      if (anchor > len) {
-        changed = true;
-        return len;
-      }
-      return anchor;
-    });
-    for (var i = 0; i < _orchestratorDirectMessages.length; i++) {
-      final dm = _orchestratorDirectMessages[i];
-      if (dm.anchor > len) {
-        changed = true;
-        _orchestratorDirectMessages[i] = (
-          timestamp: dm.timestamp,
-          anchor: len,
-          item: dm.item,
-        );
-      }
-    }
-    if (changed) {
-      _projectedFeedCache = null;
-      _cache.clear();
-    }
   }
 
   String? get _orchestratorPersistenceKey {
@@ -1112,8 +821,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     final key = _orchestratorPersistenceKey;
     if (key == null) return;
     final runtime = _orchestrator;
-    if (runtime == null ||
-        (!runtime.hasPersistentState && _orchestratorDirectMessages.isEmpty)) {
+    if (runtime == null || !runtime.hasPersistentState) {
       return;
     }
     _orchestratorPersistTimer?.cancel();
@@ -1129,101 +837,32 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (_orchestratorRestoring) return;
     final key = _orchestratorPersistenceKey;
     final runtime = _orchestrator;
-    if (key == null || runtime == null) return;
-    if (!runtime.hasPersistentState && _orchestratorDirectMessages.isEmpty) {
+    if (key == null || runtime == null || !runtime.hasPersistentState) {
       return;
     }
-    _captureOrchestratorAnchors();
-    final payload = <String, Object?>{
-      'version': 1,
-      'runtime': runtime.toSnapshotJson(),
-      'entryAnchors': Map<String, int>.of(_orchestratorEntryAnchors),
-      if (_orchestratorEntryAfterIds.isNotEmpty)
-        'entryAfterIds': Map<String, String>.of(_orchestratorEntryAfterIds),
-      if (_orchestratorDirectMessages.isNotEmpty)
-        'directMessages': [
-          for (final dm in _orchestratorDirectMessages)
-            {
-              'timestamp': dm.timestamp.toIso8601String(),
-              'anchor': dm.anchor,
-              'text': dm.item.text,
-            },
-        ],
-    };
-    await _orchestratorSessionStore.save(key, payload);
+    await _orchestratorSessionStore.saveSnapshot(key, runtime.toV2Snapshot());
   }
 
   Future<void> _restoreOrchestratorSession(String targetSessionId) async {
     if (_disposed || _restoredOrchestratorSessionId == targetSessionId) return;
     _restoredOrchestratorSessionId = targetSessionId;
-    final snapshot = await _orchestratorSessionStore.load(targetSessionId);
+    final snapshot = await _orchestratorSessionStore.loadSnapshot(
+      targetSessionId,
+    );
     if (_disposed || snapshot == null) return;
     if (_orchestrator != null && _orchestrator!.hasPersistentState) return;
 
-    final rawRuntime = snapshot['runtime'];
-    if (rawRuntime is! Map) return;
-
     _orchestratorRestoring = true;
     try {
-      if (snapshot['entryAnchors'] is Map) {
-        for (final MapEntry(:key, :value)
-            in (snapshot['entryAnchors'] as Map).entries) {
-          if (key is String && value is num) {
-            _orchestratorEntryAnchors[key] = value.toInt();
-          }
-        }
-      }
-      if (snapshot['entryAfterIds'] is Map) {
-        for (final MapEntry(:key, :value)
-            in (snapshot['entryAfterIds'] as Map).entries) {
-          if (key is String && value is String && value.isNotEmpty) {
-            _orchestratorEntryAfterIds[key] = value;
-          }
-        }
-      }
-      if (snapshot['directMessages'] is List) {
-        _orchestratorDirectMessages.clear();
-        for (final raw in snapshot['directMessages'] as List) {
-          if (raw is! Map) continue;
-          final text = (raw['text'] as String?) ?? '';
-          if (text.isEmpty) continue;
-          final ts =
-              DateTime.tryParse('${raw['timestamp'] ?? ''}') ?? DateTime.now();
-          final anchor = (raw['anchor'] as num?)?.toInt() ?? 0;
-          _orchestratorDirectMessages.add((
-            timestamp: ts,
-            anchor: anchor,
-            item: UserMessageItem(text: text, sentAt: ts),
-          ));
-        }
-      }
       final runtime = orchestrator;
       runtime.bindSession(sessionId: targetSessionId, cwd: kernelContext.cwd);
       _boundOrchestratorSessionId = targetSessionId;
-      runtime.restoreSnapshotJson(rawRuntime);
+      runtime.restoreV2Snapshot(snapshot);
     } finally {
       _orchestratorRestoring = false;
     }
-    _projectedFeedCache = null;
     _cache.clear();
     if (!_disposed) notifyListeners();
-  }
-
-  void _orchestratorStoreChanged() {
-    if (_disposed) return;
-    final active = _orchestrator?.activeMode;
-    if (active != null) {
-      final latest = _orchestratorStore.byId(active.id);
-      if (latest == null) {
-        _orchestrator!.clearMode();
-        return;
-      }
-      if (latest != active) {
-        _orchestrator!.selectMode(latest);
-        return;
-      }
-    }
-    notifyListeners();
   }
 
   KernelChoice? get permissions => switch (_kernel) {
@@ -1449,9 +1088,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// which has no id.
   ({String? before})? forkCutAfter(int index) {
     if (!canFork) return null;
-    final transcriptIndex = _transcriptIndexAt(index);
-    if (transcriptIndex == null) return null;
-    for (var i = transcriptIndex + 1; i < _transcript.length; i++) {
+    if (index < 0 || index >= _transcript.length) return null;
+    for (var i = index + 1; i < _transcript.length; i++) {
       if (_transcript.itemAt(i) is! UserMessageItem) continue;
       return switch (_transcript.idAt(i)) {
         final id? => (before: id),
@@ -1474,10 +1112,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// The id of the item at [index], as its kernel gave it; null for one
   /// of an earlier history read whole (see [Transcript.history]).
-  String? itemIdAt(int index) => switch (_transcriptIndexAt(index)) {
-    final ti? => _transcript.idAt(ti),
-    null => null,
-  };
+  String? itemIdAt(int index) =>
+      index >= 0 && index < _transcript.length ? _transcript.idAt(index) : null;
 
   // --- Projections ------------------------------------------------------------
 
@@ -1586,238 +1222,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// e.g. about a background subagent's report.
   bool get lastTurnUnprompted => _transcript.lastTurnUnprompted;
 
-  /// Whether a raw [_transcript] item is internal orchestrator plumbing
-  /// already rendered as structured in-chat cards (hidden unless it failed).
-  static bool _isHiddenOrchestratorPlumbing(ChatItem item) {
-    if (item case UserMessageItem(:final fromSession)
-        when fromSession == orchestratorInternalSessionTag) {
-      return true;
-    }
-    if (item case ToolCallItem(:final tool, :final status)
-        when tool != null &&
-            (tool.startsWith('mcp__baocode__orchestrator_') ||
-                tool.startsWith('orchestrator_')) &&
-            status != ToolStatus.failed) {
-      return true;
-    }
-    return false;
-  }
-
-  /// Unified chronological feed interleaving visible [_transcript] items with
-  /// anchored orchestrator cards (design blueprint, split contract, peer
-  /// dialogue, auto-heal, human decision, delivery) and pinning the live
-  /// member activity stack at the bottom while active.
-  ///
-  /// Null when no orchestrator is active on this session (zero overhead fast
-  /// path directly indexing [_transcript]).
-  List<({ChatItem item, int? transcriptIndex})>? get _projectedFeed {
-    final runtime = _orchestrator;
-    if (runtime == null) return null;
-    final hasAnyOrchestrator =
-        runtime.isDesigning ||
-        runtime.timeline.isNotEmpty ||
-        runtime.members.isNotEmpty ||
-        _orchestratorDirectMessages.isNotEmpty ||
-        runtime.isActive;
-    if (!hasAnyOrchestrator) return null;
-
-    final cached = _projectedFeedCache;
-    if (cached != null) return cached;
-
-    _captureOrchestratorAnchors();
-
-    final transcriptLen = _transcript.length;
-
-    // Pre-index stable transcript item IDs and turn-start timestamps so every
-    // orchestrator card stays in strict natural chronological order even after
-    // session restarts, history reloads, or legacy oversized anchors.
-    final idToIndex = <String, int>{};
-    final turnBoundaries = <({int index, DateTime timestamp})>[];
-    int? openTurnIndex;
-    bool openTurnTimestamped = false;
-    for (var i = 0; i < transcriptLen; i++) {
-      final id = _transcript.idAt(i);
-      if (id != null && id.isNotEmpty) idToIndex[id] = i;
-      final item = _transcript.itemAt(i);
-      if (item is UserMessageItem &&
-          item.fromSession != orchestratorInternalSessionTag) {
-        openTurnIndex = i;
-        if (item.sentAt case final sentAt?) {
-          turnBoundaries.add((index: i, timestamp: sentAt));
-          openTurnTimestamped = true;
-        } else {
-          openTurnTimestamped = false;
-        }
-      } else if (openTurnIndex != null && !openTurnTimestamped) {
-        final ts = switch (item) {
-          AssistantTextItem(:final at) => at,
-          TerminalItem(:final startedAt) => startedAt,
-          ThinkingItem(:final startedAt) => startedAt,
-          AgentItem(:final startedAt) => startedAt,
-          _ => null,
-        };
-        if (ts != null) {
-          turnBoundaries.add((index: openTurnIndex, timestamp: ts));
-          openTurnTimestamped = true;
-        }
-      }
-    }
-
-    int resolveSlot({
-      String? entryId,
-      required DateTime timestamp,
-      int? rawAnchor,
-    }) {
-      int slot;
-      final afterId = entryId == null
-          ? null
-          : _orchestratorEntryAfterIds[entryId];
-      if (afterId != null && idToIndex.containsKey(afterId)) {
-        slot = idToIndex[afterId]! + 1;
-      } else {
-        slot = (rawAnchor ?? transcriptLen).clamp(0, transcriptLen);
-      }
-      // Natural chronological guard: never let an earlier orchestrator card
-      // drift below a strictly later user turn.
-      final cutoff = timestamp.add(const Duration(seconds: 2));
-      for (final turn in turnBoundaries) {
-        if (turn.timestamp.isAfter(cutoff)) {
-          if (slot > turn.index) slot = turn.index;
-          break;
-        }
-      }
-      return slot.clamp(0, transcriptLen);
-    }
-
-    final anchored =
-        <int, List<({DateTime timestamp, int order, ChatItem item})>>{};
-    var order = 0;
-
-    void addAt(int slot, DateTime timestamp, ChatItem item) {
-      (anchored[slot] ??= []).add((
-        timestamp: timestamp,
-        order: order++,
-        item: item,
-      ));
-    }
-
-    // Render all high-signal chronological orchestrator stream events
-    // (contracts, peer dialogue, objective human interventions, auto-heal,
-    // decisions, delivery). Design-studio items stay strictly isolated inside
-    // the Design Studio overlay and never pollute the business chat stream.
-    for (final entry in runtime.timeline) {
-      if (entry is OrchestratorBlueprintItem ||
-          entry is OrchestratorDesignUserItem ||
-          entry is OrchestratorDesignGreetingItem) {
-        continue;
-      }
-      final slot = resolveSlot(
-        entryId: entry.id,
-        timestamp: entry.timestamp,
-        rawAnchor: _orchestratorEntryAnchors[entry.id],
-      );
-      addAt(slot, entry.timestamp, OrchestratorTimelineChatItem(entry));
-    }
-    for (final direct in _orchestratorDirectMessages) {
-      final slot = resolveSlot(
-        timestamp: direct.timestamp,
-        rawAnchor: direct.anchor,
-      );
-      addAt(slot, direct.timestamp, direct.item);
-    }
-
-    final result = <({ChatItem item, int? transcriptIndex})>[];
-
-    void emitSlot(int slot) {
-      final bucket = anchored[slot];
-      if (bucket == null || bucket.isEmpty) return;
-      bucket.sort((a, b) {
-        final cmp = a.timestamp.compareTo(b.timestamp);
-        return cmp != 0 ? cmp : a.order.compareTo(b.order);
-      });
-      for (final entry in bucket) {
-        result.add((item: entry.item, transcriptIndex: null));
-      }
-    }
-
-    for (var i = 0; i < transcriptLen; i++) {
-      emitSlot(i);
-      final raw = _transcript.itemAt(i);
-      if (!_isHiddenOrchestratorPlumbing(raw)) {
-        result.add((item: raw, transcriptIndex: i));
-      }
-    }
-    emitSlot(transcriptLen);
-
-    // Scheme B: coalesce runs of 2+ consecutive peer messages into one
-    // collapsible "团队通信 N 条" row while preserving single isolated posts
-    // directly as one-line plain-text steps.
-    final coalesced = <({ChatItem item, int? transcriptIndex})>[];
-    for (var i = 0; i < result.length;) {
-      if (result[i].item case OrchestratorTimelineChatItem(
-        entry: final OrchestratorPeerMessageItem first,
-      )) {
-        final posts = <OrchestratorBoardPost>[first.post];
-        var j = i + 1;
-        while (j < result.length) {
-          if (result[j].item case OrchestratorTimelineChatItem(
-            entry: final OrchestratorPeerMessageItem next,
-          )) {
-            posts.add(next.post);
-            j++;
-          } else {
-            break;
-          }
-        }
-        if (posts.length >= 2) {
-          coalesced.add((
-            item: OrchestratorPeerMessageGroupChatItem(
-              List.unmodifiable(posts),
-            ),
-            transcriptIndex: null,
-          ));
-        } else {
-          coalesced.add(result[i]);
-        }
-        i = j;
-      } else {
-        coalesced.add(result[i]);
-        i++;
-      }
-    }
-
-    return _projectedFeedCache = List.unmodifiable(coalesced);
-  }
-
-  List<({ChatItem item, int? transcriptIndex})>? _projectedFeedCache;
-
-  int? _transcriptIndexAt(int feedIndex) {
-    if (feedIndex < 0) return null;
-    final projected = _projectedFeed;
-    if (projected == null) {
-      return feedIndex < _transcript.length ? feedIndex : null;
-    }
-    return feedIndex < projected.length
-        ? projected[feedIndex].transcriptIndex
-        : null;
-  }
-
-  /// The history, projected orchestrator items (if any), and a status row at
-  /// the end while a turn runs: the agent is live. Hidden (but there, to come
-  /// and go smoothly) where something else says so, or it would only flash.
+  /// The history and a status row at the end while a turn runs: the agent is
+  /// live. Hidden (but there, to come and go smoothly) where something else
+  /// says so, or it would only flash.
   @override
-  int get itemCount {
-    final projected = _projectedFeed;
-    final base = projected?.length ?? _transcript.length;
-    return base + (isStreaming ? 1 : 0);
-  }
+  int get itemCount => _transcript.length + (isStreaming ? 1 : 0);
 
   @override
   ChatItem itemAt(int index) {
-    final projected = _projectedFeed;
-    if (projected != null) {
-      if (index < projected.length) return projected[index].item;
-    } else if (index < _transcript.length) {
+    if (index < _transcript.length) {
       return _transcript.itemAt(index);
     }
     // Waiting on its model unless its kernel says otherwise.
@@ -1933,10 +1346,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// running in the foreground.
   @override
   VoidCallback? moveToBackgroundAt(int index) =>
-      switch (_transcriptIndexAt(index)) {
-        final ti? => moveToBackgroundOf(_transcript.idAt(ti)),
-        null => null,
-      };
+      index >= 0 && index < _transcript.length
+      ? moveToBackgroundOf(_transcript.idAt(index))
+      : null;
 
   /// As [moveToBackgroundAt], for what the tool call [id] runs, wherever it
   /// shows (e.g. in a subagent).
@@ -2001,10 +1413,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Stops the subagent at [index]; null unless it runs as a task.
   @override
-  VoidCallback? stopAt(int index) => switch (_transcriptIndexAt(index)) {
-    final ti? => stopOf(_transcript.idAt(ti)),
-    null => null,
-  };
+  VoidCallback? stopAt(int index) =>
+      index >= 0 && index < _transcript.length
+      ? stopOf(_transcript.idAt(index))
+      : null;
 
   /// Stops what the tool call [id] runs, e.g. a subagent; null unless it
   /// runs as a task the kernel can stop.
@@ -2322,33 +1734,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     List<String> notes = const [],
   }) {
     if (message.isEmpty) return null;
-    final trimmed = message.text.trim();
-    if (isDesigningOrchestrator && !trimmed.startsWith('/')) {
-      return sendOrchestratorDesignMessage(
-        message,
-        now: now,
-        editor: editor,
-        from: from,
-      );
-    }
-    if (isOrchestratorSwarmActive && !trimmed.startsWith('/')) {
-      final mention = _orchestrator!.parseUserMention(trimmed);
-      if (mention != null && mention.target != '指挥官') {
-        unawaited(sendDirectToOrchestratorMember(mention.target, mention.body));
-        return newTurnId();
-      }
-    }
     if (!canSend) return null;
-    if (_orchestrator != null) {
-      _clampOversizedOrchestratorAnchors();
-    }
-    if (activeOrchestratorMode != null &&
-        !isDesigningOrchestrator &&
-        !trimmed.startsWith('/')) {
-      _orchestrator!.beginCoordinatorTurn(prompt: trimmed);
-    }
-    final orchestratorNote =
-        _orchestrator?.activeModeSystemNote() ?? _orchestrator?.takeExitNote();
+    final trimmed = message.text.trim();
+    final isAgentMsg = trimmed.startsWith('<agent-message');
+    final hasCoordinatorNote = notes.any(
+      (n) => n.contains('BaoCode Orchestrator'),
+    );
+    final orchestratorNote = (isAgentMsg && hasCoordinatorNote)
+        ? null
+        : (_orchestrator?.buildCoordinatorReminder() ??
+              _orchestrator?.takeExitNote());
     return _sendToKernel(
       message,
       now: now,
@@ -2513,28 +1908,28 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     UserPlace? from,
     bool revertFiles = false,
   }) {
-    final ti = _transcriptIndexAt(index);
     if (_kernel case final RewindsConversation kernel
-        when ti != null &&
+        when index >= 0 &&
+            index < _transcript.length &&
             !message.isEmpty &&
-            _transcript.itemAt(ti) is UserMessageItem) {
+            _transcript.itemAt(index) is UserMessageItem) {
       stop();
       var turns = 0;
       String? lastSeen;
-      for (var i = ti; i < _transcript.length; i++) {
+      for (var i = index; i < _transcript.length; i++) {
         if (_transcript.itemAt(i) case UserMessageItem(:final queued)) {
           turns++;
           if (!queued) lastSeen = _transcript.idAt(i) ?? lastSeen;
         }
       }
-      final dropped = _turnsFrom(ti);
+      final dropped = _turnsFrom(index);
       // Sent once the agent has gone back: turned down, it would follow
       // all of the conversation.
       unawaited(
         kernel
             .rewind(
-              itemId: _transcript.idAt(ti) ?? '$ti',
-              index: ti,
+              itemId: _transcript.idAt(index) ?? '$index',
+              index: index,
               turns: turns,
               lastSeen: lastSeen,
             )
@@ -2566,14 +1961,14 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// files the turns from it on changed: empty when nothing.
   Future<List<RewindFile>> rewindPlanAt(int index) async {
     final review = _activeReview;
-    final ti = _transcriptIndexAt(index);
     if (review == null ||
         _kernel is! RewindsConversation ||
-        ti == null ||
-        _transcript.itemAt(ti) is! UserMessageItem) {
+        index < 0 ||
+        index >= _transcript.length ||
+        _transcript.itemAt(index) is! UserMessageItem) {
       return const [];
     }
-    final turns = _turnsFrom(ti);
+    final turns = _turnsFrom(index);
     if (!review.changedIn(turns)) return const [];
     return review.planRewind(turns);
   }
@@ -2627,10 +2022,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     unawaited(_persistOrchestratorSessionNow());
     _orchestratorPersistTimer?.cancel();
     _disposed = true;
-    _disposeOrchestratorDesignSession();
     draft.removeListener(_draftChanged);
     AutoKeepChangesSetting.changes?.removeListener(_autoKeepChanged);
-    _orchestratorStore.removeListener(_orchestratorStoreChanged);
     final runtime = _orchestrator;
     if (runtime != null) {
       runtime.removeListener(_orchestratorChanged);

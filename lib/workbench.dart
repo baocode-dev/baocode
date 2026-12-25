@@ -17,7 +17,6 @@ import 'browser/browser_tools.dart';
 import 'browser/browser_welcome.dart';
 import 'images/image_tools.dart';
 import 'kernel/plugins/plugin_tools.dart';
-import 'orchestrator/orchestrator_store.dart';
 import 'orchestrator/orchestrator_tools.dart';
 import 'usage/usage_tools.dart';
 import 'channel/channel_setup.dart';
@@ -163,6 +162,7 @@ import 'stash/stash_welcome.dart' show showStashWelcome;
 import 'workspace/agent_work_path.dart';
 import 'workspace/aside_card.dart';
 import 'workspace/chat_branch_bar.dart';
+import 'workspace/session_tools.dart';
 import 'workspace/chat_quota_bar.dart';
 import 'workspace/chat_drag.dart';
 import 'workspace/chat_grid.dart' show PaneSide;
@@ -745,8 +745,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       UsageTools.start();
       // Agent plugins: skill and management tools, for agents.
       PluginTools.start();
-      // Cross-agent orchestrator modes: store, skill, and MCP tools.
-      unawaited(OrchestratorStore.instance.load());
+      // Cross-agent orchestrator v2: skill, session bridge, and MCP tools.
       OrchestratorTools.start(workspace: _workspace);
       // Agents on SSH hosts acting on this machine, and the ports
       // forwarded for them.
@@ -5765,7 +5764,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             label: parent.localizedTitle(context.l10n),
             onBack: () => _showAside(parent, embedded: embedded),
           ),
-          null => null,
+          null => switch (resolveOrchestratorParentThread(_workspace, thread)) {
+            final coordinator? => (
+              label: coordinator.localizedTitle(context.l10n),
+              onBack: () => embedded
+                  ? _showAside(coordinator, embedded: true)
+                  : _openAgent(coordinator),
+            ),
+            null => null,
+          },
         },
       ),
     );
@@ -6679,4 +6686,32 @@ class _CenteredTitleBarDelegate extends MultiChildLayoutDelegate {
   bool shouldRelayout(_CenteredTitleBarDelegate oldDelegate) =>
       oldDelegate.leftInset != leftInset ||
       oldDelegate.rightInset != rightInset;
+}
+
+/// Resolves the coordinator [AgentThread] owning a sidebar-hidden orchestrator
+/// worker [thread] via [SessionTools.orchestratorBridge] or [Workspace]'s
+/// persisted parent-session mapping (used for `ChatScreen.back` so worker
+/// 1-on-1 conversations show the native `SubagentHeader` back button,
+/// mouse-back, and Esc without eagerly opening closed sidebar threads).
+AgentThread? resolveOrchestratorParentThread(
+  Workspace workspace,
+  AgentThread thread,
+) {
+  final bridge = SessionTools.orchestratorBridge;
+  final sid = SessionTools.idOf(thread);
+  final parentId =
+      bridge?.parentSessionIdOf(sid) ??
+      bridge?.parentSessionIdOf(thread.id) ??
+      workspace.orchestratorParentSessionIdOfThread(thread);
+  if (parentId == null || parentId.trim().isEmpty) return null;
+  final trimmed = parentId.trim();
+  for (final candidate in workspace.threads) {
+    if (identical(candidate, thread)) continue;
+    if (candidate.id == trimmed ||
+        SessionTools.idOf(candidate) == trimmed ||
+        (candidate.isOpen && candidate.session.sessionId == trimmed)) {
+      return candidate;
+    }
+  }
+  return null;
 }

@@ -117,6 +117,28 @@ enum OrchestratorCountPolicy {
   }
 }
 
+/// Generates a deterministic, filename- and JSON-safe role id from [name],
+/// optionally deduplicating against [taken].
+String generateOrchestratorRoleId(
+  String name, {
+  int fallbackIndex = 0,
+  Set<String>? taken,
+}) {
+  final cleaned = name
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}_-]+', unicode: true), '_')
+      .replaceAll(RegExp(r'_+'), '_')
+      .replaceAll(RegExp(r'^_+|_+$'), '');
+  final base = cleaned.isEmpty ? 'r${fallbackIndex + 1}' : cleaned;
+  if (taken == null || !taken.contains(base)) return base;
+  var suffix = 2;
+  while (taken.contains('${base}_$suffix')) {
+    suffix++;
+  }
+  return '${base}_$suffix';
+}
+
 /// Normalizes an agent/kernel display label to its canonical kernel/plugin id.
 String canonicalOrchestratorAgentId(String raw) {
   final value = raw.trim().toLowerCase();
@@ -448,6 +470,16 @@ class OrchestratorLeader {
     if (effort.isNotEmpty) 'effort': effort,
   };
 
+  /// Minimal v2 `.scheduler` JSON representation of the coordinator leader.
+  Map<String, Object?> toSchedulerJson() => {
+    'strategy': strategy.id,
+    if (strategy == OrchestratorLeaderStrategy.fixed) ...{
+      'agent': agentId,
+      'model': model,
+      if (effort.isNotEmpty) 'effort': effort,
+    },
+  };
+
   factory OrchestratorLeader.fromJson(Map<Object?, Object?> json) {
     final strategy = OrchestratorLeaderStrategy.parse(
       json['strategy'] ?? json['mode'],
@@ -557,26 +589,51 @@ class OrchestratorRole {
     if (fallback != null) 'fallback': fallback!.toJson(),
   };
 
+  /// Clean v2 `.scheduler` JSON representation (strips per-role `permission`
+  /// and per-role `fallback`; top-level `fallback` is fixed to `"auto"`).
+  Map<String, Object?> toSchedulerJson() => {
+    'id': id,
+    'name': name,
+    'stage': stage.id,
+    'agent': agentId,
+    'model': model,
+    if (effort.isNotEmpty) 'effort': effort,
+    'count': countPolicy.id,
+    'duty': duty,
+  };
+
   factory OrchestratorRole.fromJson(
     Map<Object?, Object?> json, {
     int fallbackIndex = 0,
   }) {
     final rawId = '${json['id'] ?? ''}'.trim();
+    final explicitLabel = '${json['agentLabel'] ?? ''}'.trim();
     final rawAgent = '${json['agentId'] ?? json['agent'] ?? ''}'.trim();
-    final rawLabel = '${json['agentLabel'] ?? json['agent'] ?? ''}'.trim();
     final agentId = canonicalOrchestratorAgentId(
-      rawAgent.isNotEmpty ? rawAgent : rawLabel,
+      rawAgent.isNotEmpty ? rawAgent : explicitLabel,
     );
-    final agentLabel = rawLabel.isNotEmpty
-        ? rawLabel
-        : defaultOrchestratorAgentLabel(agentId);
+    final defaultLabel = defaultOrchestratorAgentLabel(agentId);
+    final agentLabel = explicitLabel.isNotEmpty
+        ? explicitLabel
+        : (rawAgent.isEmpty ||
+                  rawAgent.toLowerCase() == agentId ||
+                  defaultLabel.toLowerCase() != agentId
+              ? defaultLabel
+              : rawAgent);
     final name = '${json['name'] ?? ''}'.trim();
     final model = '${json['model'] ?? ''}'.trim();
     final effort = '${json['effort'] ?? json['thinking'] ?? ''}'.trim();
+    final stage = OrchestratorRoleStage.parse(json['stage']);
+    final hasExplicitPermission =
+        json['permission'] != null || json['perm'] != null;
+    final resolvedName = name.isEmpty ? '角色 ${fallbackIndex + 1}' : name;
+    final resolvedId = rawId.isEmpty
+        ? generateOrchestratorRoleId(resolvedName, fallbackIndex: fallbackIndex)
+        : rawId;
     return OrchestratorRole(
-      id: rawId.isEmpty ? 'r${fallbackIndex + 1}' : rawId,
-      stage: OrchestratorRoleStage.parse(json['stage']),
-      name: name.isEmpty ? '角色 ${fallbackIndex + 1}' : name,
+      id: resolvedId,
+      stage: stage,
+      name: resolvedName,
       duty: '${json['duty'] ?? ''}'.trim(),
       agentId: agentId,
       agentLabel: agentLabel,
@@ -585,9 +642,11 @@ class OrchestratorRole {
       countPolicy: OrchestratorCountPolicy.parse(
         json['countPolicy'] ?? json['count_policy'] ?? json['count'],
       ),
-      permission: OrchestratorRolePermission.parse(
-        json['permission'] ?? json['perm'],
-      ),
+      permission: hasExplicitPermission
+          ? OrchestratorRolePermission.parse(json['permission'] ?? json['perm'])
+          : (stage == OrchestratorRoleStage.verify
+                ? OrchestratorRolePermission.readOnly
+                : OrchestratorRolePermission.write),
       fallback: OrchestratorFallback.parse(json['fallback']),
     );
   }
@@ -662,6 +721,14 @@ class OrchestratorRules {
     'isolateBranch': isolateBranch,
     'autoFallback': autoFallback,
     'maxRejects': maxRejects,
+  };
+
+  /// Clean v2 `.scheduler` JSON representation (`snake_case`, no `auto_fallback`
+  /// since top-level `"fallback": "auto"` governs failover).
+  Map<String, Object?> toSchedulerJson() => {
+    'review_gate': reviewGate,
+    'isolate_branch': isolateBranch,
+    'max_rejects': maxRejects,
   };
 
   factory OrchestratorRules.fromJson(Map<Object?, Object?> json) {

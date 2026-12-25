@@ -1,26 +1,27 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import 'orchestrator_events.dart';
 import 'orchestrator_mode.dart';
-import 'orchestrator_store.dart';
+import 'orchestrator_session_store.dart';
+import 'scheduler_file.dart';
 
-/// Lifecycle phase of an [OrchestratorRuntime] attached to a chat session.
+/// 4-phase lifecycle of an [OrchestratorRuntime] attached to a chat session:
+/// `idle` -> `drafting` -> `running` -> `completed`.
 enum OrchestratorPhase {
-  /// No orchestration run or mode design is active.
+  /// Orchestrator mode standby / no `.scheduler` written yet.
   idle,
 
-  /// Conversational mode design with a live interactive Blueprint Card.
-  designing,
+  /// `.scheduler` file exists on disk; editable incrementally by agent `Edit`
+  /// or interactively on the canvas until confirmed (or `autoConfirm`).
+  drafting,
 
-  /// Live war-room team execution in progress.
+  /// `.scheduler` is locked and live multi-agent execution is in progress.
   running,
 
-  /// Execution paused/blocked on an unresolved [OrchestratorDecisionRequest].
-  awaitingDecision,
-
-  /// Team delivered and merged its work; [OrchestratorRuntime.delivery] is set.
+  /// All open gates passed and coordinator finalized the run.
   completed,
 }
 
@@ -50,9 +51,28 @@ enum OrchestratorControlAction {
   }
 }
 
+/// Actionable gatekeeper error thrown when an orchestration constraint blocks
+/// `session_new`, `session_send`, `session_merge`, or `orchestrator_mark`.
+class OrchestratorGateException implements Exception {
+  const OrchestratorGateException({
+    required this.code,
+    required this.message,
+    this.nextAction = '',
+  });
+
+  final String code;
+  final String message;
+  final String nextAction;
+
+  @override
+  String toString() =>
+      nextAction.isEmpty ? message : '$message Next step: $nextAction';
+}
+
 /// Thrown when spawning a parallel writer whose `files_owned` overlaps another
 /// active writer's owned scope.
-class OrchestratorOwnershipConflictException implements Exception {
+class OrchestratorOwnershipConflictException
+    implements OrchestratorGateException {
   const OrchestratorOwnershipConflictException({
     required this.requestedPath,
     required this.conflictingOwnerId,
@@ -66,11 +86,452 @@ class OrchestratorOwnershipConflictException implements Exception {
   final String conflictingPath;
 
   @override
-  String toString() =>
+  String get code => 'files_owned_overlap';
+
+  @override
+  String get message =>
       'Ownership conflict on "$requestedPath": overlaps "$conflictingPath" '
-      'already owned by $conflictingOwnerName ($conflictingOwnerId). '
+      'already owned by $conflictingOwnerName ($conflictingOwnerId).';
+
+  @override
+  String get nextAction =>
       'Assign non-overlapping files_owned paths or wait until '
       '$conflictingOwnerName finishes.';
+
+  @override
+  String toString() => '$message $nextAction';
+}
+
+/// Hard execution gatekeeper for Orchestrator v2 (`session_new`, `session_send`,
+/// `session_merge`, and `orchestrator_mark(complete: true)`). Every failure
+/// raises an actionable [OrchestratorGateException] telling the agent the exact
+/// next step.
+abstract final class OrchestratorGatekeeper {
+  /// Guards `session_new` inside an orchestrator session:
+  /// 1. Phase MUST be `running` (`.scheduler` confirmed/locked).
+  /// 2. Role active count MUST NOT exceed `countPolicy.maxCount`.
+  /// 3. `files_owned` MUST NOT overlap any active writer's `files_owned`.
+  static void validateSpawn(
+    OrchestratorRuntime runtime, {
+    String? callerSessionId,
+    String? roleName,
+    List<String> filesOwned = const [],
+  }) {
+    if (callerSessionId != null &&
+        callerSessionId.isNotEmpty &&
+        (runtime.isWorkerSessionId(callerSessionId) ||
+            OrchestratorRuntimeRegistry.isWorkerSession(callerSessionId))) {
+      throw const OrchestratorGateException(
+        code: 'coordinator_only',
+        message:
+            'Blocked session_new: only the main coordinator may spawn '
+            'orchestrator workers.',
+        nextAction:
+            'Send a request to 指挥官 via session_send if additional help or '
+            'another role instance is needed.',
+      );
+    }
+
+    if (runtime.phase != OrchestratorPhase.running) {
+      final pathHint = runtime.schedulerPath ?? '<schedulerPath>';
+      final detail = switch (runtime.phase) {
+        OrchestratorPhase.idle =>
+          'Blocked session_new: orchestrator is in idle phase (no confirmed '
+              '.scheduler yet).',
+        OrchestratorPhase.drafting =>
+          'Blocked session_new: orchestrator is still in drafting phase '
+              '(scheduler not yet confirmed by the user).',
+        OrchestratorPhase.completed =>
+          'Blocked session_new: current orchestration run is already completed.',
+        _ =>
+          'Blocked session_new: orchestrator phase is ${runtime.phase.name}, '
+              'not running.',
+      };
+      final next = switch (runtime.phase) {
+        OrchestratorPhase.idle =>
+          'Use native Write to create $pathHint and wait for user confirmation '
+              'before spawning workers.',
+        OrchestratorPhase.drafting =>
+          'Wait for the user to confirm $pathHint (or apply requested tweaks '
+              'with Edit); do NOT call session_new before confirmation.',
+        _ =>
+          'Confirm a fresh or updated .scheduler plan before calling session_new.',
+      };
+      throw OrchestratorGateException(
+        code: 'phase_not_running',
+        message: detail,
+        nextAction: next,
+      );
+    }
+
+    final frame = runtime.frame;
+    if (frame != null && roleName != null && roleName.trim().isNotEmpty) {
+      final role = frame.roleByNameOrId(roleName);
+      if (role == null) {
+        final available = frame.roles.map((r) => r.name).join(', ');
+        throw OrchestratorGateException(
+          code: 'unknown_role',
+          message:
+              'Blocked session_new: role "$roleName" is not defined in the '
+              'locked .scheduler.',
+          nextAction: 'Use one of the configured roles: $available.',
+        );
+      }
+      final activeCount = runtime.activeCountForRole(role);
+      if (activeCount >= role.countPolicy.maxCount) {
+        final activeNames = runtime.nodes
+            .where(
+              (n) =>
+                  !n.status.isTerminal &&
+                  (n.roleName == role.name || n.roleId == role.id),
+            )
+            .map((n) => n.name)
+            .join(', ');
+        throw OrchestratorGateException(
+          code: 'role_count_limit',
+          message:
+              'Blocked session_new: role "${role.name}" has reached its active '
+              'instance cap (${role.countPolicy.maxCount}; active: $activeNames).',
+          nextAction:
+              'Continue working with an existing node via session_send instead '
+              'of spawning a duplicate, or wait for an active instance to finish.',
+        );
+      }
+    }
+
+    final normalizedFiles = [
+      for (final f in filesOwned)
+        if (OrchestratorRuntime.normalizeScopePath(f).isNotEmpty)
+          OrchestratorRuntime.normalizeScopePath(f),
+    ];
+    if (normalizedFiles.isNotEmpty) {
+      for (final active in runtime.nodes) {
+        if (!active.holdsWriteLock) continue;
+        for (final req in normalizedFiles) {
+          for (final owned in active.filesOwned) {
+            if (OrchestratorRuntime.pathsOverlap(req, owned)) {
+              throw OrchestratorOwnershipConflictException(
+                requestedPath: req,
+                conflictingOwnerId: active.name,
+                conflictingOwnerName: active.name,
+                conflictingPath: owned,
+              );
+            }
+          }
+        }
+      }
+      for (final active in runtime.members) {
+        if (!active.holdsWriteLock) continue;
+        // Skip mirrored entries already checked in runtime.nodes.
+        if (runtime.nodeByNameOrSession(active.id) != null) continue;
+        for (final req in normalizedFiles) {
+          for (final owned in active.filesOwned) {
+            if (OrchestratorRuntime.pathsOverlap(req, owned)) {
+              throw OrchestratorOwnershipConflictException(
+                requestedPath: req,
+                conflictingOwnerId: active.id,
+                conflictingOwnerName: active.name,
+                conflictingPath: owned,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /// Guards coordinator `session_send` calls against retrying a worker that
+  /// already hit `rules.maxRejects` without user approval.
+  static void validateSend(
+    OrchestratorRuntime runtime, {
+    required String callerSessionId,
+    required String targetSessionId,
+  }) {
+    if (runtime.isWorkerSessionId(callerSessionId)) return;
+    final target = runtime.nodeByNameOrSession(targetSessionId);
+    if (target == null) return;
+    final maxRejects = runtime.rules.maxRejects;
+    if (target.rejectCount >= maxRejects && !target.rejectOverrideApproved) {
+      throw OrchestratorGateException(
+        code: 'max_rejects_reached',
+        message:
+            'Blocked session_send to "${target.name}": review rejection count '
+            'reached limit (${target.rejectCount}/$maxRejects).',
+        nextAction:
+            'Escalate the deadlock to the user in the main conversation and '
+            'wait for user approval before sending another revision turn to '
+            '"${target.name}".',
+      );
+    }
+  }
+
+  /// Guards `session_merge` when `review_gate == true` and the node has not
+  /// passed review yet (unless `force == true`).
+  static void validateMerge(
+    OrchestratorRuntime runtime, {
+    required String target,
+    required bool force,
+  }) {
+    if (force || !runtime.rules.reviewGate) return;
+    final node = runtime.nodeByNameOrSession(target);
+    if (node == null) return;
+    if (node.stage == OrchestratorRoleStage.build &&
+        node.reviewStatus != OrchestratorReviewStatus.passed) {
+      throw OrchestratorGateException(
+        code: 'review_gate_blocked',
+        message:
+            'Blocked session_merge for "${node.name}": review_gate is enabled '
+            'and current reviewStatus is "${node.reviewStatus.id}" (not passed).',
+        nextAction:
+            'Have a verify role review "${node.name}", record '
+            'orchestrator_mark(review_updates: [{target: "${node.name}", '
+            'status: "passed"}]), and then retry session_merge (or pass '
+            'force: true to override).',
+      );
+    }
+  }
+
+  /// Guards `orchestrator_mark(complete: true)` against completing while any
+  /// open gates remain.
+  static void validateComplete(OrchestratorRuntime runtime) {
+    final gates = runtime.computeOpenGates();
+    if (gates.isEmpty) return;
+    final list = gates.map((g) => '- $g').join('\n');
+    throw OrchestratorGateException(
+      code: 'open_gates_remaining',
+      message:
+          'Blocked orchestrator_mark(complete: true): ${gates.length} open '
+          'gate(s) remain:\n$list',
+      nextAction:
+          'Resolve every open gate listed above and call '
+          'orchestrator_mark(complete: true) again.',
+    );
+  }
+}
+
+/// Context Constraint Engine producing compact (~150-220 token)
+/// `<system-reminder>` notes across all Orchestrator v2 phases and worker
+/// sessions.
+abstract final class ContextReminderBuilder {
+  /// Compact `idle` phase reminder: gives allocated `<schedulerPath>`, locally
+  /// available `agent / model(efforts)`, exact minimal `.scheduler` schema, and
+  /// tells the coordinator to inspect the repo and use native `Write` only.
+  static String idleNote({
+    required String schedulerPath,
+    required List<OrchestratorAgentOption> availableAgents,
+  }) {
+    final agentLines = _formatAgentCatalog(availableAgents);
+    return '<system-reminder>BaoCode Orchestrator Mode (phase: idle).\n'
+        'Scheduler path: $schedulerPath\n'
+        'Local agents & models:\n$agentLines\n'
+        'Minimal .scheduler JSON schema (top-level fallback="auto"; NO "permission" field):\n'
+        '{"version":1,"title":"...","leader":{"strategy":"inherit"},"fallback":"auto",'
+        '"roles":[{"id":"...","name":"...","stage":"build|verify","agent":"...",'
+        '"model":"...","effort":"...","count":"fixed_1|up_to_2|up_to_3|up_to_4","duty":"..."}],'
+        '"rules":{"review_gate":true,"isolate_branch":true,"max_rejects":3}}\n'
+        'Rules: Inspect the repo as needed, then use native Write to create '
+        '$schedulerPath using only agents/models listed above. Keep prose brief '
+        'and wait for user confirmation. Do NOT call session_new or edit repo '
+        'source files yet.</system-reminder>';
+  }
+
+  /// Compact `drafting` phase reminder: summarizes current `.scheduler` roles,
+  /// includes any canvas manual diffs from [pendingEvents], and instructs the
+  /// coordinator to use native `Edit` for incremental changes.
+  static String draftingNote({
+    required String schedulerPath,
+    required SchedulerFrame frame,
+    List<String> pendingEvents = const [],
+  }) {
+    final rolesLine = frame.roles
+        .map(
+          (r) =>
+              '${r.name}[${r.stage.id}] ${r.agentId}/${r.model.isEmpty ? 'default' : r.model}'
+              '${r.effort.isNotEmpty ? '(${r.effort})' : ''}(${r.countPolicy.compactLabel})',
+        )
+        .join('; ');
+    final eventsBlock = pendingEvents.isEmpty
+        ? ''
+        : '\nEvents Since Last Turn:\n${pendingEvents.map((e) => '- $e').join('\n')}';
+    return '<system-reminder>BaoCode Orchestrator Mode (phase: drafting).\n'
+        'Scheduler file: $schedulerPath\n'
+        'Current plan "${frame.title}": $rolesLine | rules: '
+        'review_gate=${frame.rules.reviewGate}, '
+        'isolate_branch=${frame.rules.isolateBranch}, '
+        'max_rejects=${frame.rules.maxRejects}$eventsBlock\n'
+        'Rules: Use native Edit on $schedulerPath for incremental edits '
+        '(avoid rewriting the whole file). Do NOT call session_new or edit '
+        'repo source files until the user confirms the scheduler.</system-reminder>';
+  }
+
+  /// One-shot `started` unlock reminder (mirroring `planStartedNote`): locks
+  /// `.scheduler`, unlocks `session_new`, dynamically builds ONE live minimal
+  /// `session_new` example from `frame.roles.first` (never hardcoded!), names
+  /// `<boardPath>` and `board_write`, and enforces coordinator-only wrap-up.
+  static String startedNote({
+    required String schedulerPath,
+    required String boardPath,
+    required SchedulerFrame frame,
+  }) {
+    final roleSummary = frame.roles
+        .map(
+          (r) =>
+              '${r.name}[${r.stage.id}]: ${r.agentId}/${r.model.isEmpty ? 'default' : r.model}'
+              '${r.effort.isNotEmpty ? '(${r.effort})' : ''} (${r.countPolicy.id})',
+        )
+        .join('; ');
+    final exampleSection = frame.roles.isEmpty
+        ? 'Use session_new with the configured roles (其余参数以工具 schema 为准).'
+        : _buildDynamicSpawnExample(frame);
+    return '<system-reminder>The user confirmed the orchestrator scheduler '
+        '($schedulerPath): drafting is over, the scheduler is locked, and '
+        'session_new is now unlocked. Earlier drafting restrictions no longer apply.\n'
+        'Locked roles: $roleSummary\n'
+        '$exampleSection\n'
+        'Consensus board: $boardPath — use board_write for shared decisions & progress.\n'
+        'Coordinator-only wrap-up: ONLY you may merge branches (session_merge) '
+        'and mark reviews/completion (orchestrator_mark). Dispatch workers now.</system-reminder>';
+  }
+
+  /// Refreshed every turn / `_Reports` wakeup during `running` phase:
+  /// Todo-style progress board using ONLY readable short names (ZERO UUIDs!),
+  /// consensus board count & highlights, `Events Since Last Turn`, and
+  /// `Open Gates Before Complete`.
+  static String runningNote({
+    required String boardPath,
+    required SchedulerFrame frame,
+    required List<OrchestratorNodeState> nodes,
+    required int boardEntryCount,
+    required String recentBoardSummary,
+    List<String> pendingEvents = const [],
+    List<String> openGates = const [],
+  }) {
+    final todoLines = nodes.isEmpty
+        ? '- [ ] 尚未派发任何节点（可调用 session_new 启动角色）'
+        : nodes.map((n) {
+            final box = switch (n.status) {
+              OrchestratorMemberStatus.done => '[x]',
+              OrchestratorMemberStatus.killed => '[-]',
+              OrchestratorMemberStatus.working ||
+              OrchestratorMemberStatus.rateLimited => '[~]',
+              _ => '[ ]',
+            };
+            final modelDesc = formatOrchestratorModelAndEffort(
+              n.model,
+              n.effort,
+            );
+            final branchPart = n.merged
+                ? 'merged'
+                : (n.worktreeBranch != null && n.worktreeBranch!.isNotEmpty
+                      ? 'branch:${n.worktreeBranch}'
+                      : 'no-branch');
+            final reviewPart = n.stage == OrchestratorRoleStage.build
+                ? 'review:${n.reviewStatus.id}'
+                      '${n.rejectCount > 0 ? '(rej:${n.rejectCount})' : ''}'
+                : 'verify';
+            final boardPart = n.hasWroteBoard ? 'board:yes' : 'board:no';
+            return '- $box ${n.name} (${n.agentId}${modelDesc.isEmpty ? '' : '/$modelDesc'}) | '
+                '${n.status.id} | $reviewPart | $branchPart | $boardPart';
+          }).join('\n');
+
+    final eventsBlock = pendingEvents.isEmpty
+        ? ''
+        : '\nEvents Since Last Turn:\n${pendingEvents.map((e) => '- $e').join('\n')}';
+
+    final gatesBlock = openGates.isEmpty
+        ? '- None (ready for orchestrator_mark(complete: true))'
+        : openGates.map((g) => '- $g').join('\n');
+
+    return '<system-reminder>BaoCode Orchestrator Progress (phase: running · ${frame.title}):\n'
+        '$todoLines\n'
+        'Consensus Board ($boardPath, $boardEntryCount entries):\n'
+        '$recentBoardSummary$eventsBlock\n'
+        'Open Gates Before Complete:\n$gatesBlock\n'
+        'Address teammates by short name via session_send; update review '
+        'results and finalize via orchestrator_mark (coordinator-only).</system-reminder>';
+  }
+
+  /// Worker identity & environment reminder injected into spawned child
+  /// sessions.
+  static String workerIdentityNote({
+    required String assignedName,
+    required OrchestratorRole role,
+    required String boardPath,
+    required List<String> peerRoster,
+    List<String> filesOwned = const [],
+    String? worktreePath,
+    String? worktreeBranch,
+  }) {
+    final roster = peerRoster.isEmpty ? '指挥官' : peerRoster.join('、');
+    final scopeParts = <String>[
+      if (filesOwned.isNotEmpty) 'Owned files: ${filesOwned.join(', ')}',
+      if (worktreePath != null && worktreePath.isNotEmpty)
+        'Worktree: $worktreePath${worktreeBranch != null ? ' ($worktreeBranch)' : ''}',
+    ];
+    final scopeLine = scopeParts.isEmpty ? '' : '\n${scopeParts.join(' | ')}';
+    final verifyConstraint = role.stage == OrchestratorRoleStage.verify
+        ? '\n只读审查约束（verify）：严禁修改业务源码，仅读取代码与运行测试/检查命令，发现问题请给出精确 file:line 并反馈给队友/指挥官。'
+        : '';
+    return '<system-reminder>$orchestratorInternalSessionMarker'
+        '你是协作节点「$assignedName」（角色：${role.name}，阶段：${role.stage.id}）。\n'
+        '职责：${role.duty.isEmpty ? role.name : role.duty}$scopeLine\n'
+        '团队花名册（均可通过 session_send 使用短名称点对点直接发消息，无需 UUID）：$roster。\n'
+        '共享共识板：$boardPath —— 强制规则：关键接口约定、阶段进度、审查结论或风险必须调用 board_write 写入共识板。\n'
+        '你处于无人关注、静默完全权限的后台协作环境，严禁向用户提问或等待确认，遇分歧或阻塞直接发消息给队友或指挥官并写共识板。'
+        '$verifyConstraint\n'
+        '严禁自行合并主分支（session_merge）或宣告整体完成（orchestrator_mark），合并与最终结案收尾仅由指挥官负责。</system-reminder>';
+  }
+
+  /// Compact follow-up reminder attached to subsequent messages routed to an
+  /// existing worker session.
+  static String workerFollowUpNote({
+    required String assignedName,
+    required String boardPath,
+    required List<String> peerRoster,
+    required bool hasWroteBoard,
+    bool isVerify = false,
+  }) {
+    final roster = peerRoster.isEmpty ? '指挥官' : peerRoster.join('、');
+    final boardReminder = hasWroteBoard
+        ? '如有新共识或结论变化，请同步调用 board_write 更新 $boardPath。'
+        : '你尚未写入共享共识板（$boardPath），完成后请务必调用 board_write 记录关键结论。';
+    final verifyReminder = isVerify ? ' 保持只读审查约束，不修改业务源码。' : '';
+    return '<system-reminder>节点「$assignedName」续办提醒：团队成员 [$roster] 可直接用短名称通过 session_send P2P 沟通。'
+        '$boardReminder 你处于无人关注、静默完全权限的后台协作环境，严禁向用户提问或等待确认，且严禁自行合并主分支或宣告整体完成。'
+        '$verifyReminder</system-reminder>';
+  }
+
+  static String _buildDynamicSpawnExample(SchedulerFrame frame) {
+    final first = frame.roles.first;
+    final payload = <String, Object?>{
+      'role': first.name,
+      'agent': first.agentId,
+      if (first.model.isNotEmpty) 'model': first.model,
+      if (first.effort.isNotEmpty) 'effort': first.effort,
+      'text': '<明确任务与验收标准>',
+    };
+    return 'Live session_new example (${first.name}): '
+        '${jsonEncode(payload)} （其余参数以工具 schema 为准）';
+  }
+
+  static String _formatAgentCatalog(List<OrchestratorAgentOption> agents) {
+    if (agents.isEmpty) return '- (none discovered)';
+    final lines = <String>[];
+    for (final agent in agents) {
+      if (!agent.available) continue;
+      final models = agent.models.take(5).map((m) {
+        final efforts = m.efforts.isEmpty
+            ? ''
+            : '(${m.efforts.take(4).join(',')})';
+        return '${m.id}$efforts';
+      }).join(', ');
+      final suffix = agent.models.length > 5
+          ? ' +${agent.models.length - 5} more'
+          : '';
+      lines.add('- ${agent.id}: ${models.isEmpty ? 'default' : models}$suffix');
+    }
+    return lines.isEmpty ? '- (none available)' : lines.join('\n');
+  }
 }
 
 /// Thrown when killing a member whose worktree still has unmerged commits
@@ -321,7 +782,28 @@ abstract final class OrchestratorRuntimeRegistry {
   static final List<OrchestratorRuntime> _all = [];
 
   static bool _isBusy(OrchestratorRuntime runtime) =>
-      runtime.isActive || runtime.isDesigning || runtime.isRunning;
+      runtime.isV2Enabled ||
+      runtime.isActive ||
+      runtime.isDesigning ||
+      runtime.isRunning;
+
+  /// All currently registered runtimes (newest last).
+  static Iterable<OrchestratorRuntime> get allRuntimes =>
+      List.unmodifiable(_all);
+
+  /// Whether [sessionId] is registered as the coordinator of an orchestration.
+  static bool isCoordinatorSession(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return false;
+    final rt = _bySession[sessionId];
+    return rt != null && _isBusy(rt);
+  }
+
+  /// Returns the coordinator session id owning [workerSessionId], if known.
+  static String? coordinatorSessionIdForWorker(String? workerSessionId) {
+    if (workerSessionId == null || workerSessionId.isEmpty) return null;
+    final rt = _byWorkerSession[workerSessionId];
+    return rt?.sessionId;
+  }
 
   static void register(
     OrchestratorRuntime runtime, {
@@ -448,13 +930,13 @@ abstract final class OrchestratorRuntimeRegistry {
 class OrchestratorRuntime extends ChangeNotifier {
   OrchestratorRuntime({
     String? runtimeId,
-    OrchestratorStore? store,
+    SchedulerFile? schedulerFile,
     OrchestratorHostDelegate? host,
     String? sessionId,
     String? cwd,
     DateTime Function()? clock,
   }) : runtimeId = runtimeId ?? 'orch-${++_nextRuntimeId}',
-       store = store ?? OrchestratorStore.instance,
+       schedulerFile = schedulerFile ?? SchedulerFile.instance,
        host =
            host ??
            defaultHostBuilder?.call(sessionId: sessionId, cwd: cwd) ??
@@ -476,7 +958,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   static int _nextRuntimeId = 0;
 
   final String runtimeId;
-  final OrchestratorStore store;
+  final SchedulerFile schedulerFile;
   final OrchestratorHostDelegate host;
   final DateTime Function() _clock;
 
@@ -489,6 +971,21 @@ class OrchestratorRuntime extends ChangeNotifier {
   OrchestratorMode? _activeMode;
   OrchestratorDraft? _draft;
   List<OrchestratorAgentOption> _availableAgents = const [];
+
+  // --- Orchestrator v2 (.scheduler + .board.md) State ------------------------
+  bool _v2Enabled = false;
+  String? _schedulerPath;
+  String? _boardPath;
+  bool _autoConfirm = false;
+  SchedulerFrame? _frame;
+  String? _schedulerError;
+  final List<OrchestratorNodeState> _nodes = [];
+  final List<String> _pendingEvents = [];
+  bool _pendingStartedNote = false;
+  int _boardEntryCount = 0;
+  List<BoardEntry> _recentBoardEntries = const [];
+  VoidCallback? _cancelSchedulerWatch;
+  String? _lastWrittenSchedulerJson;
 
   OrchestratorContract? _contract;
   final List<OrchestratorBoardPost> _board = [];
@@ -565,7 +1062,19 @@ class OrchestratorRuntime extends ChangeNotifier {
         changed = true;
       }
     }
-    if (_phase == OrchestratorPhase.running) {
+    for (var i = 0; i < _nodes.length; i++) {
+      final node = _nodes[i];
+      if (node.status == OrchestratorMemberStatus.working ||
+          node.status == OrchestratorMemberStatus.rateLimited) {
+        _nodes[i] = node.copyWith(
+          status: OrchestratorMemberStatus.waiting,
+          lastActivity: '已停止，等待继续',
+          elapsed: _elapsedForNode(node, now),
+        );
+        changed = true;
+      }
+    }
+    if (!_v2Enabled && _phase == OrchestratorPhase.running) {
       _phase = OrchestratorPhase.idle;
       _lastDispatchPrompt = '';
       changed = true;
@@ -596,6 +1105,10 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Whether this runtime holds any mode, draft, timeline card, or execution
   /// state worth persisting across conversation switches or app restarts.
   bool get hasPersistentState =>
+      _v2Enabled ||
+      _schedulerPath != null ||
+      _frame != null ||
+      _nodes.isNotEmpty ||
       _activeMode != null ||
       _draft != null ||
       _timeline.isNotEmpty ||
@@ -606,6 +1119,929 @@ class OrchestratorRuntime extends ChangeNotifier {
       _decisions.isNotEmpty ||
       _delivery != null ||
       isDesigning;
+
+  // --- Orchestrator v2 Public Getters & Lifecycle ----------------------------
+
+  /// Whether Orchestrator v2 (`.scheduler` + `.board.md`) mode is active.
+  bool get isV2Enabled => _v2Enabled;
+
+  /// Whether either v2 or legacy orchestrator mode is active on this session.
+  bool get isOrchestratorEnabled => _v2Enabled || isActive;
+
+  String? get schedulerPath => _schedulerPath;
+  String? get boardPath => _boardPath;
+  bool get autoConfirm => _autoConfirm;
+  SchedulerFrame? get frame => _frame;
+  String? get schedulerError => _schedulerError;
+
+  /// Active guardrails from the v2 `.scheduler` frame (or legacy mode).
+  OrchestratorRules get rules =>
+      _frame?.rules ?? _activeMode?.rules ?? const OrchestratorRules();
+
+  /// Live v2 bound nodes spawned in the current orchestration run.
+  List<OrchestratorNodeState> get nodes => List.unmodifiable(_nodes);
+
+  /// Unconsumed event strings queued for the next coordinator reminder.
+  List<String> get pendingEvents => List.unmodifiable(_pendingEvents);
+
+  /// Cached entry count in `<rand>.board.md` for reminders & the runtime dock.
+  int get boardEntryCount => _boardEntryCount;
+
+  /// Recent parsed entries from `<rand>.board.md`.
+  List<BoardEntry> get recentBoardEntries =>
+      List.unmodifiable(_recentBoardEntries);
+
+  /// Compact summary of recent consensus board entries (up to 6).
+  String get recentBoardSummary =>
+      SchedulerFile.formatRecentBoardSummary(_recentBoardEntries, maxEntries: 6);
+
+  /// Whether the one-shot `started` unlock reminder is queued for the next turn.
+  bool get hasPendingStartedNote => _pendingStartedNote;
+
+  /// Number of v2 nodes currently running (`working` or `rateLimited`).
+  int get runningNodeCount => _nodes
+      .where(
+        (n) =>
+            n.status == OrchestratorMemberStatus.working ||
+            n.status == OrchestratorMemberStatus.rateLimited,
+      )
+      .length;
+
+  /// Enters Orchestrator v2 mode, allocating a fresh `<rand>.scheduler` and
+  /// `<rand>.board.md` pair (unless already allocated in an unfinished run) and
+  /// watching `<schedulerPath>` for agent native `Write`/`Edit` updates.
+  ({String schedulerPath, String boardPath}) enterOrchestratorMode({
+    bool? autoConfirm,
+    String? existingSchedulerPath,
+  }) {
+    _availableAgents = List.unmodifiable(host.listAvailableAgents());
+    _pendingExitNote = false;
+    if (autoConfirm != null) _autoConfirm = autoConfirm;
+
+    final reuseExisting =
+        existingSchedulerPath == null &&
+        _v2Enabled &&
+        _schedulerPath != null &&
+        _boardPath != null &&
+        _phase != OrchestratorPhase.completed;
+
+    if (!reuseExisting) {
+      if (existingSchedulerPath != null &&
+          existingSchedulerPath.trim().isNotEmpty) {
+        _schedulerPath = existingSchedulerPath.trim();
+        _boardPath = SchedulerFile.boardPathFor(_schedulerPath!);
+      } else {
+        final pair = schedulerFile.allocatePaths();
+        _schedulerPath = pair.schedulerPath;
+        _boardPath = pair.boardPath;
+      }
+      _frame = null;
+      _schedulerError = null;
+      _nodes.clear();
+      _pendingEvents.clear();
+      _pendingStartedNote = false;
+      _boardEntryCount = 0;
+      _recentBoardEntries = const [];
+      _phase = OrchestratorPhase.idle;
+      _syncLegacyMembersFromNodes();
+    }
+
+    _v2Enabled = true;
+    _attachSchedulerWatcher();
+    OrchestratorRuntimeRegistry.promote(this);
+    _notify();
+    return (schedulerPath: _schedulerPath!, boardPath: _boardPath!);
+  }
+
+  /// Exits Orchestrator v2 mode and returns to regular single-agent mode.
+  void exitOrchestratorMode() {
+    final wasActive = _v2Enabled || isActive;
+    _detachSchedulerWatcher();
+    _v2Enabled = false;
+    _pendingStartedNote = false;
+    _pendingEvents.clear();
+    _phase = OrchestratorPhase.idle;
+    if (wasActive) _pendingExitNote = true;
+    _notify();
+  }
+
+  /// Toggles `autoConfirm`. If enabled while in `drafting` with a valid frame,
+  /// immediately locks the scheduler and enters `running`.
+  void setAutoConfirm(bool value) {
+    if (_autoConfirm == value) return;
+    _autoConfirm = value;
+    if (value && _phase == OrchestratorPhase.drafting && _frame != null) {
+      confirmScheduler();
+      return;
+    }
+    _notify();
+  }
+
+  /// Reloads `<schedulerPath>` from disk, parses & validates it, and advances
+  /// `idle -> drafting` (or directly to `running` when `autoConfirm == true`).
+  Future<SchedulerFrame?> reloadSchedulerFromDisk() async {
+    final path = _schedulerPath;
+    if (path == null || path.isEmpty) return null;
+    final res = await schedulerFile.tryReadScheduler(path);
+    if (_disposed) return null;
+    if (res.rawText == null) return _frame;
+    if (_lastWrittenSchedulerJson != null &&
+        res.rawText == _lastWrittenSchedulerJson) {
+      _lastWrittenSchedulerJson = null;
+      return _frame;
+    }
+    _lastWrittenSchedulerJson = null;
+    if (res.error != null) {
+      _schedulerError = res.error;
+      _notify();
+      return null;
+    }
+    final parsed = res.frame;
+    if (parsed == null) return _frame;
+    _schedulerError = null;
+    _frame = parsed;
+    _v2Enabled = true;
+
+    if (_phase == OrchestratorPhase.idle ||
+        _phase == OrchestratorPhase.completed) {
+      if (_autoConfirm) {
+        _phase = OrchestratorPhase.running;
+        _pendingStartedNote = true;
+      } else {
+        _phase = OrchestratorPhase.drafting;
+      }
+    } else if (_phase == OrchestratorPhase.drafting && _autoConfirm) {
+      _phase = OrchestratorPhase.running;
+      _pendingStartedNote = true;
+    }
+    OrchestratorRuntimeRegistry.promote(this);
+    _notify();
+    return parsed;
+  }
+
+  /// Hook called when a kernel translator or file watcher observes a native
+  /// `Write`/`Edit` on a `.scheduler` file path.
+  Future<SchedulerFrame?> onSchedulerFileUpdated(String path) async {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty || !SchedulerFile.isSchedulerPath(trimmed)) {
+      return null;
+    }
+    if (_schedulerPath == null || _schedulerPath!.isEmpty) {
+      _schedulerPath = trimmed;
+      _boardPath = SchedulerFile.boardPathFor(trimmed);
+      _v2Enabled = true;
+      _attachSchedulerWatcher();
+    } else if (_schedulerPath != trimmed) {
+      _schedulerPath = trimmed;
+      _boardPath = SchedulerFile.boardPathFor(trimmed);
+      _attachSchedulerWatcher();
+    }
+    _lastWrittenSchedulerJson = null;
+    return reloadSchedulerFromDisk();
+  }
+
+  /// Writes canvas edits atomically back to `<schedulerPath>` and records a
+  /// concise `[画布修改]` event in [pendingEvents] for the next coordinator turn.
+  Future<void> updateFrameFromCanvas(
+    SchedulerFrame updated, {
+    String? diffSummary,
+  }) async {
+    if (_schedulerPath == null || _schedulerPath!.isEmpty) {
+      final pair = schedulerFile.allocatePaths();
+      _schedulerPath = pair.schedulerPath;
+      _boardPath = pair.boardPath;
+      _v2Enabled = true;
+      _attachSchedulerWatcher();
+    }
+    final previous = _frame;
+    final normalized = updated.copyWith(fallback: SchedulerFrame.defaultFallback);
+    final pretty = normalized.toPrettyJson();
+    _lastWrittenSchedulerJson = pretty;
+    await schedulerFile.writeScheduler(_schedulerPath!, normalized);
+    if (_disposed) return;
+
+    _frame = normalized;
+    _schedulerError = null;
+    if (_phase == OrchestratorPhase.idle) {
+      _phase = _autoConfirm
+          ? OrchestratorPhase.running
+          : OrchestratorPhase.drafting;
+      if (_phase == OrchestratorPhase.running) _pendingStartedNote = true;
+    }
+
+    final summary = (diffSummary != null && diffSummary.trim().isNotEmpty)
+        ? diffSummary.trim()
+        : _describeFrameDiff(previous, normalized);
+    if (summary.isNotEmpty) {
+      recordPendingEvent('[画布修改] $summary');
+    }
+    _notify();
+  }
+
+  /// Locks the drafted `.scheduler`, transitions to `running`, and queues the
+  /// one-shot `started` reminder unlocking `session_new`.
+  void confirmScheduler() {
+    if (_frame == null) {
+      throw const OrchestratorGateException(
+        code: 'missing_scheduler',
+        message: 'Cannot confirm orchestrator: no valid .scheduler frame loaded.',
+        nextAction: 'Write a valid .scheduler file first.',
+      );
+    }
+    if (_phase == OrchestratorPhase.running) return;
+    _phase = OrchestratorPhase.running;
+    _pendingStartedNote = true;
+    _pendingEvents.clear();
+    OrchestratorRuntimeRegistry.promote(this);
+    _notify();
+  }
+
+  /// Appends an event line (`[画布修改]`, `[限流接力]`, `[人工介入]`, etc.) to
+  /// the single-consumption coordinator buffer.
+  void recordPendingEvent(String event) {
+    final trimmed = event.trim();
+    if (trimmed.isEmpty) return;
+    _pendingEvents.add(trimmed);
+    _notify();
+  }
+
+  /// Consumes and clears all buffered [pendingEvents].
+  List<String> consumePendingEvents() {
+    if (_pendingEvents.isEmpty) return const [];
+    final copy = List<String>.unmodifiable(_pendingEvents);
+    _pendingEvents.clear();
+    return copy;
+  }
+
+  /// Builds the phase-appropriate `<system-reminder>` for the coordinator turn.
+  /// Consumes one-shot flags (`_pendingStartedNote`) and [pendingEvents] when
+  /// [consumeEvents] is `true`.
+  String? buildCoordinatorReminder({bool consumeEvents = true}) {
+    if (!_v2Enabled) return null;
+    switch (_phase) {
+      case OrchestratorPhase.idle:
+        final path = _schedulerPath;
+        if (path == null || path.isEmpty) return null;
+        return ContextReminderBuilder.idleNote(
+          schedulerPath: path,
+          availableAgents: _availableAgents,
+        );
+      case OrchestratorPhase.drafting:
+        final path = _schedulerPath;
+        final currentFrame = _frame;
+        if (path == null || currentFrame == null) return null;
+        final events = consumeEvents
+            ? consumePendingEvents()
+            : List<String>.unmodifiable(_pendingEvents);
+        return ContextReminderBuilder.draftingNote(
+          schedulerPath: path,
+          frame: currentFrame,
+          pendingEvents: events,
+        );
+      case OrchestratorPhase.running:
+        final currentFrame = _frame;
+        final schedPath = _schedulerPath ?? '';
+        final bPath = _boardPath ?? SchedulerFile.boardPathFor(schedPath);
+        if (currentFrame == null) return null;
+        if (_pendingStartedNote) {
+          if (consumeEvents) {
+            _pendingStartedNote = false;
+            _pendingEvents.clear();
+          }
+          return ContextReminderBuilder.startedNote(
+            schedulerPath: schedPath,
+            boardPath: bPath,
+            frame: currentFrame,
+          );
+        }
+        final events = consumeEvents
+            ? consumePendingEvents()
+            : List<String>.unmodifiable(_pendingEvents);
+        return ContextReminderBuilder.runningNote(
+          boardPath: bPath,
+          frame: currentFrame,
+          nodes: _nodes,
+          boardEntryCount: _boardEntryCount,
+          recentBoardSummary: recentBoardSummary,
+          pendingEvents: events,
+          openGates: computeOpenGates(),
+        );
+      case OrchestratorPhase.completed:
+        return null;
+    }
+  }
+
+  /// Allocates the next unique readable short name for [roleName]:
+  /// first instance gets `"前端"`, second `"前端-2"`, third `"前端-3"`, etc.
+  String allocateNodeShortName(String roleName) {
+    final base = roleName.trim().isEmpty ? '成员' : roleName.trim();
+    final existing = {for (final n in _nodes) n.name};
+    if (!existing.contains(base)) return base;
+    var index = 2;
+    while (existing.contains('$base-$index')) {
+      index++;
+    }
+    return '$base-$index';
+  }
+
+  /// Returns the readable team roster (`指挥官` + all active node short names
+  /// and configured role names without duplicates).
+  List<String> peerRosterNames({String? includeName}) {
+    final names = <String>['指挥官'];
+    final seen = <String>{'指挥官'};
+    void addUnique(String raw) {
+      final t = raw.trim();
+      if (t.isNotEmpty && seen.add(t)) names.add(t);
+    }
+
+    for (final node in _nodes) {
+      if (node.status != OrchestratorMemberStatus.killed) {
+        addUnique(node.name);
+      }
+    }
+    if (includeName != null) addUnique(includeName);
+    if (_frame case final current?) {
+      for (final role in current.roles) {
+        addUnique(role.name);
+      }
+    }
+    return List.unmodifiable(names);
+  }
+
+  /// Looks up a v2 bound node by exact short [name], exact [sessionId],
+  /// case-insensitive name, or unambiguous role name.
+  OrchestratorNodeState? nodeByNameOrSession(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return null;
+    for (final node in _nodes) {
+      if (node.name == trimmed || node.sessionId == trimmed) return node;
+    }
+    final lower = trimmed.toLowerCase();
+    for (final node in _nodes) {
+      if (node.name.toLowerCase() == lower ||
+          (node.sessionId?.toLowerCase() == lower)) {
+        return node;
+      }
+    }
+    final byRole = _nodes
+        .where(
+          (n) =>
+              n.status != OrchestratorMemberStatus.killed &&
+              (n.roleName.toLowerCase() == lower ||
+                  n.roleId.toLowerCase() == lower),
+        )
+        .toList();
+    return byRole.length == 1 ? byRole.first : null;
+  }
+
+  OrchestratorNodeState? nodeBySessionId(String? sessionId) {
+    if (sessionId == null || sessionId.trim().isEmpty) return null;
+    final target = sessionId.trim();
+    for (final node in _nodes) {
+      if (node.sessionId == target) return node;
+    }
+    return null;
+  }
+
+  /// Whether [sessionId] belongs to a worker node of this runtime.
+  bool isWorkerSessionId(String? sessionId) {
+    if (sessionId == null || sessionId.trim().isEmpty) return false;
+    final sid = sessionId.trim();
+    if (nodeBySessionId(sid) != null) return true;
+    for (final m in _members) {
+      if (m.threadId == sid) return true;
+    }
+    return false;
+  }
+
+  /// Number of live (non-terminal) nodes spawned for [role].
+  int activeCountForRole(OrchestratorRole role) => _nodes
+      .where(
+        (n) =>
+            !n.status.isTerminal &&
+            (n.roleName == role.name ||
+                (role.id.isNotEmpty && n.roleId == role.id)),
+      )
+      .length;
+
+  /// Computes all open gates blocking `orchestrator_mark(complete: true)`:
+  /// - running nodes (`working` / `rateLimited`)
+  /// - unreviewed build nodes when `review_gate == true`
+  /// - unmerged worktree branches
+  /// - max-reject escalations without user approval
+  List<String> computeOpenGates() {
+    final gates = <String>[];
+    final currentRules = rules;
+
+    final runningNames = [
+      for (final n in _nodes)
+        if (n.status == OrchestratorMemberStatus.working ||
+            n.status == OrchestratorMemberStatus.rateLimited)
+          n.name,
+    ];
+    if (runningNames.isNotEmpty) {
+      gates.add(
+        '运行中节点未结束: ${runningNames.join('、')}（请等待其完成或停止后再结案）',
+      );
+    }
+
+    if (currentRules.reviewGate) {
+      final unreviewed = [
+        for (final n in _nodes)
+          if (n.status != OrchestratorMemberStatus.killed &&
+              n.stage == OrchestratorRoleStage.build &&
+              n.reviewStatus != OrchestratorReviewStatus.passed)
+            '${n.name}(${n.reviewStatus.id})',
+      ];
+      if (unreviewed.isNotEmpty) {
+        gates.add(
+          '未通过审查的开发节点: ${unreviewed.join('、')}（请审查后调用 orchestrator_mark 更新 review_updates 为 passed）',
+        );
+      }
+    }
+
+    final unmerged = [
+      for (final n in _nodes)
+        if (n.hasOpenWorktree)
+          '${n.name}${n.worktreeBranch != null ? '(${n.worktreeBranch})' : ''}',
+    ];
+    if (unmerged.isNotEmpty) {
+      gates.add(
+        '未合并的 worktree 分支: ${unmerged.join('、')}（请先调用 session_merge 合并到主分支）',
+      );
+    }
+
+    final escalated = [
+      for (final n in _nodes)
+        if (n.status != OrchestratorMemberStatus.killed &&
+            n.rejectCount >= currentRules.maxRejects &&
+            !n.rejectOverrideApproved)
+          '${n.name}(${n.rejectCount}/${currentRules.maxRejects})',
+    ];
+    if (escalated.isNotEmpty) {
+      gates.add(
+        '打回次数已达上限的节点: ${escalated.join('、')}（需用户确认后再继续或结案）',
+      );
+    }
+
+    return List.unmodifiable(gates);
+  }
+
+  /// Registers a newly spawned v2 worker node, binds its session in
+  /// [OrchestratorRuntimeRegistry], and mirrors into [_members].
+  OrchestratorNodeState registerSpawnedNode(OrchestratorNodeState node) {
+    _nodes.removeWhere((n) => n.name == node.name);
+    final withStart = node.startedAt == null
+        ? node.copyWith(startedAt: _clock())
+        : node;
+    _nodes.add(withStart);
+    if (withStart.sessionId case final sid? when sid.isNotEmpty) {
+      OrchestratorRuntimeRegistry.bindWorkerSession(
+        this,
+        sid,
+        memberId: withStart.name,
+        worktreePath: withStart.worktreePath,
+      );
+    }
+    _syncLegacyMembersFromNodes();
+    OrchestratorRuntimeRegistry.promote(this);
+    _notify();
+    return withStart;
+  }
+
+  /// Updates a bound v2 node's real kernel [sessionId] once known.
+  void bindNodeSessionId(String nodeName, String sessionId) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return;
+    final idx = _nodes.indexWhere((n) => n.name == nodeName);
+    if (idx < 0) return;
+    final node = _nodes[idx];
+    if (node.sessionId == trimmed) return;
+    _nodes[idx] = node.copyWith(sessionId: trimmed);
+    OrchestratorRuntimeRegistry.bindWorkerSession(
+      this,
+      trimmed,
+      memberId: node.name,
+      worktreePath: node.worktreePath,
+    );
+    _syncLegacyMembersFromNodes();
+    _notify();
+  }
+
+  /// Updates live progress fields on a v2 node (resolved by short name or
+  /// session id).
+  void updateNodeActivity(
+    String nodeNameOrSession, {
+    OrchestratorMemberStatus? status,
+    String? lastActivity,
+    int? editedFilesCount,
+    bool? hasUnmergedCommits,
+    Duration? elapsed,
+    String? brief,
+    OrchestratorTraceEntry? trace,
+  }) {
+    final existing = nodeByNameOrSession(nodeNameOrSession);
+    if (existing == null) return;
+    final idx = _nodes.indexWhere((n) => n.name == existing.name);
+    if (idx < 0) return;
+    final now = _clock();
+    var traces = existing.traces;
+    if (trace != null) {
+      final next = [...traces, trace];
+      traces = next.length > _maxTracesPerMember
+          ? next.sublist(next.length - _maxTracesPerMember)
+          : next;
+    }
+    _nodes[idx] = existing.copyWith(
+      status: status,
+      lastActivity: lastActivity,
+      editedFilesCount: editedFilesCount,
+      hasUnmergedCommits: hasUnmergedCommits,
+      elapsed: elapsed ?? _elapsedForNode(existing, now),
+      brief: brief,
+      traces: traces,
+    );
+    _syncLegacyMembersFromNodes();
+    _notify();
+  }
+
+  /// Appends an entry to `<rand>.board.md` via the mutex-protected
+  /// [SchedulerFile.appendBoardEntry], updates [boardEntryCount] &
+  /// [recentBoardEntries], and marks `hasWroteBoard = true` when written by a
+  /// bound node.
+  Future<BoardEntry> writeBoardEntry({
+    required String authorShortName,
+    required String content,
+    String section = '共识',
+    String? authorNodeName,
+  }) async {
+    if (_boardPath == null || _boardPath!.isEmpty) {
+      final pair = schedulerFile.allocatePaths();
+      _schedulerPath ??= pair.schedulerPath;
+      _boardPath = pair.boardPath;
+    }
+    final entry = await schedulerFile.appendBoardEntry(
+      boardPath: _boardPath!,
+      authorShortName: authorShortName,
+      content: content,
+      section: section,
+    );
+    if (_disposed) return entry;
+
+    final entries = await schedulerFile.readBoardEntries(_boardPath!);
+    _boardEntryCount = entries.length;
+    _recentBoardEntries = entries.length > 6
+        ? List.unmodifiable(entries.sublist(entries.length - 6))
+        : entries;
+
+    final lookupKey = authorNodeName ?? authorShortName;
+    final node = nodeByNameOrSession(lookupKey);
+    if (node != null) {
+      final idx = _nodes.indexWhere((n) => n.name == node.name);
+      if (idx >= 0) {
+        _nodes[idx] = _nodes[idx].copyWith(hasWroteBoard: true);
+        _syncLegacyMembersFromNodes();
+      }
+    }
+    _notify();
+    return entry;
+  }
+
+  /// Reloads consensus board entry count & recent summary from `<boardPath>`
+  /// when the file exists on disk.
+  Future<void> syncBoardFromDisk() async {
+    final path = _boardPath;
+    if (path == null || path.isEmpty) return;
+    if (!await schedulerFile.storage.exists(path)) return;
+    final entries = await schedulerFile.readBoardEntries(path);
+    if (_disposed) return;
+    _boardEntryCount = entries.length;
+    _recentBoardEntries = entries.length > 6
+        ? List.unmodifiable(entries.sublist(entries.length - 6))
+        : entries;
+    _notify();
+  }
+
+  /// Marks a v2 node's worktree branch as merged.
+  void markNodeMerged(String nodeNameOrSession) {
+    final node = nodeByNameOrSession(nodeNameOrSession);
+    if (node == null) return;
+    final idx = _nodes.indexWhere((n) => n.name == node.name);
+    if (idx < 0) return;
+    final now = _clock();
+    _nodes[idx] = _nodes[idx].copyWith(
+      merged: true,
+      hasUnmergedCommits: false,
+      status: _nodes[idx].status == OrchestratorMemberStatus.killed
+          ? OrchestratorMemberStatus.killed
+          : OrchestratorMemberStatus.done,
+      elapsed: _elapsedForNode(_nodes[idx], now),
+    );
+    _syncLegacyMembersFromNodes();
+    _notify();
+  }
+
+  /// Records a direct user message sent inside a worker's native conversation
+  /// into [pendingEvents] (`[人工介入] ...`).
+  void recordHumanInterventionV2({
+    required String nodeNameOrSession,
+    required String text,
+  }) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final node = nodeByNameOrSession(nodeNameOrSession);
+    final label = node?.name ?? nodeNameOrSession.trim();
+    final excerpt = trimmed.length > 140
+        ? '${trimmed.substring(0, 140)}…'
+        : trimmed;
+    if (node != null) {
+      final idx = _nodes.indexWhere((n) => n.name == node.name);
+      if (idx >= 0) {
+        _nodes[idx] = _nodes[idx].copyWith(
+          status: _nodes[idx].status == OrchestratorMemberStatus.killed
+              ? OrchestratorMemberStatus.killed
+              : OrchestratorMemberStatus.working,
+          lastActivity: '处理用户介入：$excerpt',
+        );
+        _syncLegacyMembersFromNodes();
+      }
+    }
+    recordPendingEvent('[人工介入] 用户在「$label」独立对话中直接发送：$excerpt');
+  }
+
+  /// Records a `fallback: "auto"` rate-limit handover on a v2 node while
+  /// preserving its exact short name and worktree.
+  void recordNodeRateLimitHandover({
+    required String nodeName,
+    required String fromAgentLabel,
+    required String fromModel,
+    required String toAgentId,
+    required String toAgentLabel,
+    required String toModel,
+    required String reason,
+    String? newSessionId,
+  }) {
+    final idx = _nodes.indexWhere((n) => n.name == nodeName);
+    if (idx < 0) return;
+    final current = _nodes[idx];
+    final now = _clock();
+    final updated = current.copyWith(
+      agentId: canonicalOrchestratorAgentId(toAgentId),
+      agentLabel: toAgentLabel,
+      model: toModel,
+      sessionId: newSessionId ?? current.sessionId,
+      status: OrchestratorMemberStatus.working,
+      fallbackCount: current.fallbackCount + 1,
+      failedOverFrom: current.failedOverFrom ?? fromModel,
+      lastActivity: '限流自动接力：$toAgentLabel/$toModel',
+      elapsed: _elapsedForNode(current, now),
+    );
+    _nodes[idx] = updated;
+    if (newSessionId != null && newSessionId.isNotEmpty) {
+      OrchestratorRuntimeRegistry.bindWorkerSession(
+        this,
+        newSessionId,
+        memberId: updated.name,
+        worktreePath: updated.worktreePath,
+      );
+    }
+    _syncLegacyMembersFromNodes();
+    recordPendingEvent(
+      '[限流接力] 「$nodeName」因限流（$reason）已自动从 '
+      '$fromAgentLabel/$fromModel 切换至 $toAgentLabel/$toModel（保持原工作树与短名称）',
+    );
+  }
+
+  /// Approves continuing work on a node that reached `maxRejects`.
+  void approveRejectOverride(String nodeNameOrSession) {
+    final node = nodeByNameOrSession(nodeNameOrSession);
+    if (node == null) return;
+    final idx = _nodes.indexWhere((n) => n.name == node.name);
+    if (idx < 0) return;
+    _nodes[idx] = _nodes[idx].copyWith(rejectOverrideApproved: true);
+    _syncLegacyMembersFromNodes();
+    recordPendingEvent('[人工介入] 用户批准继续修改「${node.name}」（已放行打回上限）');
+  }
+
+  /// Applies review status updates from `orchestrator_mark(review_updates: ...)`.
+  List<OrchestratorNodeState> applyReviewUpdates(
+    List<({String target, OrchestratorReviewStatus status, String? note})>
+    updates,
+  ) {
+    final touched = <OrchestratorNodeState>[];
+    final maxRejects = rules.maxRejects;
+    for (final update in updates) {
+      final node = nodeByNameOrSession(update.target);
+      if (node == null) {
+        final known = _nodes.map((n) => n.name).join(', ');
+        throw OrchestratorGateException(
+          code: 'unknown_node',
+          message: 'Unknown review target "${update.target}".',
+          nextAction: known.isEmpty
+              ? 'No nodes have been spawned yet.'
+              : 'Use one of the active node short names: $known.',
+        );
+      }
+      final idx = _nodes.indexWhere((n) => n.name == node.name);
+      if (idx < 0) continue;
+      final isReject = update.status == OrchestratorReviewStatus.rejected;
+      final nextRejects = isReject ? node.rejectCount + 1 : node.rejectCount;
+      final updated = node.copyWith(
+        reviewStatus: update.status,
+        reviewNote: update.note?.trim(),
+        rejectCount: nextRejects,
+        rejectOverrideApproved: isReject ? false : node.rejectOverrideApproved,
+      );
+      _nodes[idx] = updated;
+      touched.add(updated);
+      if (isReject && nextRejects >= maxRejects) {
+        _pendingEvents.add(
+          '[审查升级] 「${updated.name}」已被打回 $nextRejects/$maxRejects 次，需用户拍板后方可继续派发修改',
+        );
+      }
+    }
+    if (touched.isNotEmpty) {
+      _syncLegacyMembersFromNodes();
+      _notify();
+    }
+    return List.unmodifiable(touched);
+  }
+
+  /// Validates all open gates via [OrchestratorGatekeeper.validateComplete],
+  /// archives the v2 run, and transitions phase to `completed`.
+  OrchestratorDeliverySummary completeRunV2({
+    String? headline,
+    List<String> highlights = const [],
+    List<OrchestratorFileRef> files = const [],
+    int? testsPassed,
+    int? testsTotal,
+    bool branchesCleaned = true,
+  }) {
+    OrchestratorGatekeeper.validateComplete(this);
+    final now = _clock();
+    for (var i = 0; i < _nodes.length; i++) {
+      final node = _nodes[i];
+      if (!node.status.isTerminal) {
+        _nodes[i] = node.copyWith(
+          status: OrchestratorMemberStatus.done,
+          elapsed: node.elapsed > Duration.zero
+              ? node.elapsed
+              : _elapsedForNode(node, now),
+        );
+      }
+    }
+    _syncLegacyMembersFromNodes();
+    final ledger = [
+      for (final node in _nodes)
+        OrchestratorRoleLedgerEntry(
+          memberName: node.name,
+          modelSummary: node.failedOverFrom != null
+              ? '${node.failedOverFrom}→${node.model}'
+              : node.model,
+          duration: node.elapsed > Duration.zero
+              ? node.elapsed
+              : _elapsedForNode(node, now),
+        ),
+    ];
+    final summary = OrchestratorDeliverySummary(
+      id: _nextItemId('delivery'),
+      headline: (headline != null && headline.trim().isNotEmpty)
+          ? headline.trim()
+          : '${_frame?.title ?? '编排任务'} 已完成',
+      highlights: List.unmodifiable(highlights),
+      files: List.unmodifiable(files),
+      ledger: List.unmodifiable(ledger),
+      timestamp: now,
+      testsPassed: testsPassed,
+      testsTotal: testsTotal,
+      branchesCleaned: branchesCleaned,
+    );
+    _delivery = summary;
+    _phase = OrchestratorPhase.completed;
+    _pendingStartedNote = false;
+    _archivedRuns[summary.id] = OrchestratorRunArchive(
+      id: summary.id,
+      modeName: _frame?.title ?? _activeMode?.name ?? '编排任务',
+      mode: _frame?.toOrchestratorMode() ?? _activeMode,
+      headline: summary.headline,
+      contract: _contract,
+      members: List.unmodifiable([for (final n in _nodes) n.toMemberState()]),
+      board: List.unmodifiable(_board),
+      completedAt: now,
+    );
+    _notify();
+    return summary;
+  }
+
+  /// Builds a typed v2 cold-start snapshot for [OrchestratorSessionStore].
+  OrchestratorSessionSnapshot toV2Snapshot() => OrchestratorSessionSnapshot(
+    version: 2,
+    v2Enabled: _v2Enabled,
+    schedulerPath: _schedulerPath,
+    boardPath: _boardPath,
+    phase: _phase.name,
+    autoConfirm: _autoConfirm,
+    frame: _frame,
+    nodes: List.unmodifiable(_nodes),
+    boardEntryCount: _boardEntryCount,
+    delivery: _delivery,
+    archivedRuns: List.unmodifiable(_archivedRuns.values),
+  );
+
+  /// Restores v2 state from an [OrchestratorSessionSnapshot] on cold start.
+  bool restoreV2Snapshot(OrchestratorSessionSnapshot snapshot) =>
+      restoreSnapshotJson(snapshot.toJson());
+
+  void _attachSchedulerWatcher() {
+    _detachSchedulerWatcher();
+    final path = _schedulerPath;
+    if (path == null || path.isEmpty) return;
+    _cancelSchedulerWatch = schedulerFile.watchScheduler(path, () {
+      if (!_disposed) {
+        unawaited(reloadSchedulerFromDisk());
+      }
+    });
+  }
+
+  void _detachSchedulerWatcher() {
+    _cancelSchedulerWatch?.call();
+    _cancelSchedulerWatch = null;
+  }
+
+  void _syncLegacyMembersFromNodes() {
+    if (!_v2Enabled && _nodes.isEmpty) return;
+    _members
+      ..clear()
+      ..addAll(_nodes.map((n) => n.toMemberState()));
+  }
+
+  Duration _elapsedForNode(OrchestratorNodeState node, DateTime now) {
+    final started = node.startedAt;
+    if (started == null) return node.elapsed;
+    final diff = now.difference(started);
+    return diff.isNegative ? node.elapsed : diff;
+  }
+
+  static String _describeFrameDiff(
+    SchedulerFrame? previous,
+    SchedulerFrame next,
+  ) {
+    if (previous == null) {
+      return '初始化方案「${next.title}」（${next.roles.length} 个角色）';
+    }
+    final parts = <String>[];
+    if (previous.title != next.title) {
+      parts.add('标题改为「${next.title}」');
+    }
+    final prevById = {for (final r in previous.roles) r.id: r};
+    final nextById = {for (final r in next.roles) r.id: r};
+    for (final role in next.roles) {
+      final old = prevById[role.id];
+      if (old == null) {
+        parts.add(
+          '新增角色「${role.name}」(${role.agentId}/${role.model.isEmpty ? 'default' : role.model})',
+        );
+        continue;
+      }
+      final roleChanges = <String>[];
+      if (old.name != role.name) roleChanges.add('改名「${role.name}」');
+      if (old.agentId != role.agentId || old.model != role.model) {
+        roleChanges.add(
+          '模型 ${old.agentId}/${old.model}→${role.agentId}/${role.model}',
+        );
+      }
+      if (old.effort != role.effort) {
+        roleChanges.add('思考强度→${role.effort.isEmpty ? '默认' : role.effort}');
+      }
+      if (old.countPolicy != role.countPolicy) {
+        roleChanges.add('并发→${role.countPolicy.id}');
+      }
+      if (old.stage != role.stage) {
+        roleChanges.add('阶段→${role.stage.id}');
+      }
+      if (old.duty != role.duty) {
+        roleChanges.add('更新职责');
+      }
+      if (roleChanges.isNotEmpty) {
+        parts.add('角色「${role.name}」${roleChanges.join('、')}');
+      }
+    }
+    for (final old in previous.roles) {
+      if (!nextById.containsKey(old.id)) {
+        parts.add('移除角色「${old.name}」');
+      }
+    }
+    if (previous.rules.reviewGate != next.rules.reviewGate) {
+      parts.add('review_gate=${next.rules.reviewGate}');
+    }
+    if (previous.rules.isolateBranch != next.rules.isolateBranch) {
+      parts.add('isolate_branch=${next.rules.isolateBranch}');
+    }
+    if (previous.rules.maxRejects != next.rules.maxRejects) {
+      parts.add('max_rejects=${next.rules.maxRejects}');
+    }
+    return parts.isEmpty ? '更新了编排画布配置' : parts.join('；');
+  }
 
   /// Re-binds this runtime to a live [sessionId] and/or [cwd] once known.
   void bindSession({String? sessionId, String? cwd}) {
@@ -632,11 +2068,9 @@ class OrchestratorRuntime extends ChangeNotifier {
   List<OrchestratorAgentOption> get availableAgents =>
       List.unmodifiable(_availableAgents);
 
-  bool get isDesigning => _phase == OrchestratorPhase.designing;
+  bool get isDesigning => _phase == OrchestratorPhase.drafting;
   bool get isActive => _activeMode != null || isDesigning;
-  bool get isRunning =>
-      _phase == OrchestratorPhase.running ||
-      _phase == OrchestratorPhase.awaitingDecision;
+  bool get isRunning => _phase == OrchestratorPhase.running;
 
   /// Number of team members currently executing (working or waiting on a rate
   /// limit fallback).
@@ -783,7 +2217,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       }
       _activeMode = mode;
       _pendingExitNote = false;
-      if (_phase == OrchestratorPhase.designing ||
+      if (_phase == OrchestratorPhase.drafting ||
           _phase == OrchestratorPhase.completed) {
         _phase = OrchestratorPhase.idle;
       }
@@ -813,12 +2247,14 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// was exited so subsequent regular `Agent` turns do not keep posting to the
   /// orchestrator board. Consumed once on the next normal turn.
   String? takeExitNote() {
-    if (!_pendingExitNote || _activeMode != null || isDesigning) return null;
+    if (!_pendingExitNote || _v2Enabled || _activeMode != null || isDesigning) {
+      return null;
+    }
     _pendingExitNote = false;
     return '<system-reminder>The user exited BaoCode Orchestrator Mode and '
         'returned to regular single-agent mode. Answer directly without '
-        'calling mcp__baocode__orchestrator_* tools unless the user selects '
-        'an orchestrator mode again.</system-reminder>';
+        'calling orchestrator tools unless the user re-enters Orchestrator Mode.'
+        '</system-reminder>';
   }
 
   /// Marks the active orchestrator mode as live immediately when the user
@@ -900,46 +2336,43 @@ class OrchestratorRuntime extends ChangeNotifier {
     _notify();
   }
 
-  void startDesign({String? existingModeId, String? initialPrompt}) {
+  void startDesign({OrchestratorMode? existingMode, String? initialPrompt}) {
     _availableAgents = List.unmodifiable(host.listAvailableAgents());
     _pendingExitNote = false;
     _pendingDesignName = '';
-    _phase = OrchestratorPhase.designing;
+    _phase = OrchestratorPhase.drafting;
     _activeDesignBlueprintId = null;
     _designMessages.clear();
     OrchestratorRuntimeRegistry.promote(this);
 
-    if (existingModeId != null) {
-      final existing = store.byId(existingModeId);
-      if (existing != null) {
-        _draft = OrchestratorDraft(
-          mode: existing,
-          isSaved: false,
-          isEditingExisting: true,
-          availableAgents: _availableAgents,
-          validationWarnings: _validateMode(existing),
-        );
-        final itemId = _nextItemId('bp');
-        _activeDesignBlueprintId = itemId;
-        final openingNote = '已载入「${existing.name}」，点上方节点悬浮改模型或直接发话重排：';
-        _designMessages.add(
-          OrchestratorDesignMessage(
-            isUser: false,
-            text: openingNote,
-            timestamp: _clock(),
-          ),
-        );
-        _timeline.add(
-          OrchestratorBlueprintItem(
-            id: itemId,
-            timestamp: _clock(),
-            draft: _draft!,
-            commentary: openingNote,
-          ),
-        );
-        _notify();
-        return;
-      }
+    if (existingMode case final existing?) {
+      _draft = OrchestratorDraft(
+        mode: existing,
+        isSaved: false,
+        isEditingExisting: true,
+        availableAgents: _availableAgents,
+        validationWarnings: _validateMode(existing),
+      );
+      final itemId = _nextItemId('bp');
+      _activeDesignBlueprintId = itemId;
+      final openingNote = '已载入「${existing.name}」，点上方节点悬浮改模型或直接发话重排：';
+      _designMessages.add(
+        OrchestratorDesignMessage(
+          isUser: false,
+          text: openingNote,
+          timestamp: _clock(),
+        ),
+      );
+      _timeline.add(
+        OrchestratorBlueprintItem(
+          id: itemId,
+          timestamp: _clock(),
+          draft: _draft!,
+          commentary: openingNote,
+        ),
+      );
+      _notify();
+      return;
     }
 
     _draft = null;
@@ -952,7 +2385,7 @@ class OrchestratorRuntime extends ChangeNotifier {
 
   /// Exits conversational mode design without saving.
   void cancelDesign() {
-    if (_phase != OrchestratorPhase.designing) return;
+    if (_phase != OrchestratorPhase.drafting) return;
     _draft = null;
     _activeDesignBlueprintId = null;
     _pendingDesignName = '';
@@ -965,15 +2398,14 @@ class OrchestratorRuntime extends ChangeNotifier {
     _notify();
   }
 
-  /// Publishes or updates the live interactive Blueprint Card from [mode]
-  /// (invoked by `mcp__baocode__orchestrator_draft` or local design helpers).
+  /// Publishes or updates the live interactive Blueprint Card from [mode].
   OrchestratorDraft applyDraft(
     OrchestratorMode mode, {
     String? commentary,
     String? highlightedNodeId,
   }) {
     _availableAgents = List.unmodifiable(host.listAvailableAgents());
-    _phase = OrchestratorPhase.designing;
+    _phase = OrchestratorPhase.drafting;
     OrchestratorRuntimeRegistry.promote(this);
     final effectiveMode =
         (_draft == null && _pendingDesignName.trim().isNotEmpty)
@@ -982,8 +2414,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     final nextDraft = OrchestratorDraft(
       mode: effectiveMode,
       isSaved: false,
-      isEditingExisting:
-          _draft?.isEditingExisting ?? (store.byId(effectiveMode.id) != null),
+      isEditingExisting: _draft?.isEditingExisting ?? false,
       editingNodeId: _draft?.editingNodeId,
       highlightedNodeId: highlightedNodeId,
       availableAgents: _availableAgents,
@@ -1196,7 +2627,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       if (_timeline[i] case final OrchestratorBlueprintItem existing
           when existing.draft.mode.id == mode.id) {
         _activeDesignBlueprintId = existing.id;
-        _phase = OrchestratorPhase.designing;
+        _phase = OrchestratorPhase.drafting;
         OrchestratorRuntimeRegistry.promote(this);
         _draft = existing.draft.copyWith(
           mode: mode,
@@ -1222,6 +2653,9 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// to coordinate via `mcp__baocode__orchestrator_*` tools. Returns null when
   /// inactive.
   String? activeModeSystemNote() {
+    if (_v2Enabled) {
+      return buildCoordinatorReminder();
+    }
     if (isDesigning) {
       return '<system-reminder>BaoCode Orchestrator Mode Designer is active. '
           'This Design Studio session is strictly unattended and non-interactive '
@@ -1462,10 +2896,9 @@ class OrchestratorRuntime extends ChangeNotifier {
   Future<OrchestratorMode?> saveDraft({bool activate = true}) async {
     final current = _draft;
     if (current == null) return null;
-    final toSave = current.mode.copyWith(
+    final saved = current.mode.copyWith(
       description: current.mode.autoDescription,
     );
-    final saved = await store.save(toSave);
     if (!activate) return saved;
     _activeMode = saved;
     _draft = current.copyWith(
@@ -1501,7 +2934,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   void publishContract(OrchestratorContract contract) {
     _contract = contract;
     if (_phase == OrchestratorPhase.idle ||
-        _phase == OrchestratorPhase.designing) {
+        _phase == OrchestratorPhase.drafting) {
       _phase = OrchestratorPhase.running;
     }
     OrchestratorRuntimeRegistry.promote(this);
@@ -1577,12 +3010,6 @@ class OrchestratorRuntime extends ChangeNotifier {
     _activeMode = normalized;
     OrchestratorRuntimeRegistry.promote(this);
     _notify();
-    if (store.byId(normalized.id) != null) {
-      final saved = await store.save(normalized);
-      _activeMode = saved;
-      _notify();
-      return saved;
-    }
     return normalized;
   }
 
@@ -1687,7 +3114,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
 
     if (_phase == OrchestratorPhase.idle ||
-        _phase == OrchestratorPhase.designing) {
+        _phase == OrchestratorPhase.drafting) {
       _phase = OrchestratorPhase.running;
     }
     OrchestratorRuntimeRegistry.promote(this);
@@ -2237,8 +3664,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       );
     }
 
-    if (pendingDecision == null &&
-        _phase == OrchestratorPhase.awaitingDecision) {
+    if (pendingDecision == null && _phase == OrchestratorPhase.idle) {
       _phase = OrchestratorPhase.running;
     }
 
@@ -2542,8 +3968,22 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Serializes all durable UI and runtime state so design blueprints and
   /// war-room cards survive conversation switches, reloads, and app restarts.
   Map<String, Object?> toSnapshotJson() => {
-    'version': 1,
+    'version': _v2Enabled || _schedulerPath != null || _frame != null || _nodes.isNotEmpty
+        ? 2
+        : 1,
     'phase': _phase.name,
+    if (_v2Enabled ||
+        _schedulerPath != null ||
+        _boardPath != null ||
+        _frame != null ||
+        _nodes.isNotEmpty)
+      'v2Enabled': _v2Enabled,
+    if (_schedulerPath != null) 'schedulerPath': _schedulerPath,
+    if (_boardPath != null) 'boardPath': _boardPath,
+    if (_autoConfirm) 'autoConfirm': true,
+    if (_frame != null) 'frame': _frame!.toJson(),
+    if (_nodes.isNotEmpty) 'nodes': [for (final node in _nodes) node.toJson()],
+    if (_boardEntryCount > 0 || _v2Enabled) 'boardEntryCount': _boardEntryCount,
     if (_activeMode != null) 'activeMode': _activeMode!.toJson(),
     if (_draft != null) 'draft': _draft!.toJson(),
     if (_activeDesignBlueprintId != null)
@@ -2570,8 +4010,49 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Restores state previously produced by [toSnapshotJson].
   ///
   /// Any members that were `working` before restart are normalized to `idle`
-  /// because their old background processes are no longer live.
+  /// (or `waiting` for v2 bound nodes) because their old background processes
+  /// are no longer live.
   bool restoreSnapshotJson(Map<Object?, Object?> json) {
+    final restoredSchedulerPath = json['schedulerPath'] as String?;
+    final restoredBoardPath =
+        (json['boardPath'] as String?) ??
+        (restoredSchedulerPath != null
+            ? SchedulerFile.boardPathFor(restoredSchedulerPath)
+            : null);
+    final restoredAutoConfirm = json['autoConfirm'] == true;
+    SchedulerFrame? restoredFrame;
+    if (json['frame'] is Map) {
+      try {
+        restoredFrame = SchedulerFrame.fromJson(
+          json['frame'] as Map<Object?, Object?>,
+        );
+      } on FormatException {
+        restoredFrame = null;
+      }
+    }
+    final restoredNodes = <OrchestratorNodeState>[];
+    if (json['nodes'] is List) {
+      for (final raw in json['nodes'] as List) {
+        if (raw is Map) {
+          final node = OrchestratorNodeState.fromJson(raw);
+          restoredNodes.add(
+            node.status == OrchestratorMemberStatus.working ||
+                    node.status == OrchestratorMemberStatus.rateLimited
+                ? node.copyWith(status: OrchestratorMemberStatus.waiting)
+                : node,
+          );
+        }
+      }
+    }
+    final restoredBoardEntryCount =
+        (json['boardEntryCount'] as num?)?.toInt() ?? 0;
+    final hasV2State =
+        json['v2Enabled'] == true ||
+        restoredSchedulerPath != null ||
+        restoredBoardPath != null ||
+        restoredFrame != null ||
+        restoredNodes.isNotEmpty;
+
     final restoredTimeline = <OrchestratorTimelineItem>[];
     if (json['timeline'] is List) {
       for (final raw in json['timeline'] as List) {
@@ -2584,8 +4065,9 @@ class OrchestratorRuntime extends ChangeNotifier {
 
     OrchestratorMode? restoredActiveMode;
     if (json['activeMode'] is Map) {
-      final parsed = OrchestratorMode.fromJson(json['activeMode'] as Map);
-      restoredActiveMode = store.byId(parsed.id) ?? parsed;
+      restoredActiveMode = OrchestratorMode.fromJson(
+        json['activeMode'] as Map,
+      );
     }
 
     OrchestratorDraft? restoredDraft;
@@ -2674,14 +4156,19 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (restoredDelivery != null &&
         !restoredArchives.containsKey(restoredDelivery.id) &&
         (restoredMembers.isNotEmpty ||
+            restoredNodes.isNotEmpty ||
             restoredActiveMode != null ||
+            restoredFrame != null ||
             restoredContract != null ||
             restoredBoard.isNotEmpty)) {
       restoredArchives[restoredDelivery.id] = OrchestratorRunArchive(
         id: restoredDelivery.id,
         modeName:
-            restoredActiveMode?.name ?? restoredContract?.modeName ?? '编排模式',
-        mode: restoredActiveMode,
+            restoredFrame?.title ??
+            restoredActiveMode?.name ??
+            restoredContract?.modeName ??
+            '编排模式',
+        mode: restoredFrame?.toOrchestratorMode() ?? restoredActiveMode,
         headline: restoredDelivery.headline,
         contract: restoredContract,
         members: List.unmodifiable([
@@ -2697,20 +4184,31 @@ class OrchestratorRuntime extends ChangeNotifier {
 
     var restoredPhase = OrchestratorPhase.idle;
     final rawPhase = json['phase'] as String?;
-    for (final candidate in OrchestratorPhase.values) {
-      if (candidate.name == rawPhase) {
-        restoredPhase = candidate;
-        break;
+    if (rawPhase == 'designing') {
+      restoredPhase = hasV2State && restoredFrame != null
+          ? OrchestratorPhase.drafting
+          : OrchestratorPhase.idle;
+    } else if (rawPhase == 'awaitingDecision') {
+      restoredPhase = OrchestratorPhase.running;
+    } else {
+      for (final candidate in OrchestratorPhase.values) {
+        if (candidate.name == rawPhase) {
+          restoredPhase = candidate;
+          break;
+        }
       }
     }
-    // Never resume a dead running loop or ambush a reopened business thread
-    // with an abandoned Design Studio overlay after app restart.
-    if (restoredPhase == OrchestratorPhase.running ||
-        restoredPhase == OrchestratorPhase.designing) {
-      restoredPhase = OrchestratorPhase.idle;
+    if (!hasV2State) {
+      // Legacy v1 behavior: never resume a dead running loop or abandoned draft
+      // after app restart.
+      if (restoredPhase == OrchestratorPhase.running ||
+          restoredPhase == OrchestratorPhase.drafting) {
+        restoredPhase = OrchestratorPhase.idle;
+      }
     }
 
     final hasAnything =
+        hasV2State ||
         restoredActiveMode != null ||
         restoredDraft != null ||
         restoredTimeline.isNotEmpty ||
@@ -2720,8 +4218,42 @@ class OrchestratorRuntime extends ChangeNotifier {
         restoredBoard.isNotEmpty ||
         restoredDecisions.isNotEmpty ||
         restoredDelivery != null ||
-        restoredPhase == OrchestratorPhase.designing;
+        restoredPhase == OrchestratorPhase.drafting;
     if (!hasAnything) return false;
+
+    final restoredV2Enabled = json.containsKey('v2Enabled')
+        ? json['v2Enabled'] == true
+        : hasV2State;
+
+    _v2Enabled = restoredV2Enabled;
+    _schedulerPath = restoredSchedulerPath;
+    _boardPath = restoredBoardPath;
+    _autoConfirm = restoredAutoConfirm;
+    _frame = restoredFrame;
+    _boardEntryCount = restoredBoardEntryCount;
+    _nodes
+      ..clear()
+      ..addAll(restoredNodes);
+    for (final node in _nodes) {
+      final sid = node.sessionId?.trim() ?? '';
+      if (sid.isNotEmpty) {
+        OrchestratorRuntimeRegistry.bindWorkerSession(
+          this,
+          sid,
+          memberId: node.name,
+          worktreePath: node.worktreePath,
+        );
+      }
+    }
+    if (_v2Enabled &&
+        _schedulerPath != null &&
+        (restoredPhase == OrchestratorPhase.idle ||
+            restoredPhase == OrchestratorPhase.drafting)) {
+      _attachSchedulerWatcher();
+    }
+    if (_v2Enabled && _boardPath != null) {
+      unawaited(syncBoardFromDisk());
+    }
 
     _phase = restoredPhase;
     _activeMode = restoredActiveMode;
@@ -2731,9 +4263,13 @@ class OrchestratorRuntime extends ChangeNotifier {
     _board
       ..clear()
       ..addAll(restoredBoard);
-    _members
-      ..clear()
-      ..addAll(restoredMembers);
+    if (restoredNodes.isNotEmpty) {
+      _syncLegacyMembersFromNodes();
+    } else {
+      _members
+        ..clear()
+        ..addAll(restoredMembers);
+    }
     for (final member in _members) {
       final tid = member.threadId?.trim() ?? '';
       if (tid.isNotEmpty &&
@@ -2786,7 +4322,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
     _itemCounter = maxItem;
 
-    if (isActive || isDesigning) {
+    if (isV2Enabled || isActive || isDesigning) {
       OrchestratorRuntimeRegistry.promote(this);
     }
     _notify();
@@ -2796,6 +4332,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _detachSchedulerWatcher();
     host.detachRuntime();
     OrchestratorRuntimeRegistry.unregister(this);
     super.dispose();
@@ -2849,7 +4386,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       customMentionTarget: customMentionTarget,
     );
     _decisions.add(request);
-    _phase = OrchestratorPhase.awaitingDecision;
+    _phase = OrchestratorPhase.running;
     _timeline.add(
       OrchestratorDecisionItem(
         id: request.id,
@@ -2975,7 +4512,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     return RegExp(buf.toString()).hasMatch(candidate);
   }
 
-  static String _normalizeScopePath(String raw) {
+  static String normalizeScopePath(String raw) {
     var s = raw.trim().replaceAll('\\', '/');
     while (s.startsWith('./')) {
       s = s.substring(2);
@@ -2985,6 +4522,8 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
     return s;
   }
+
+  static String _normalizeScopePath(String raw) => normalizeScopePath(raw);
 
   static String _globBase(String path) {
     final star = path.indexOf('*');

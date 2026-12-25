@@ -27,6 +27,15 @@ import '../workspace/workspace.dart';
 import 'orchestrator_events.dart';
 import 'orchestrator_mode.dart';
 import 'orchestrator_runtime.dart';
+import 'orchestrator_session_store.dart';
+
+/// Selected replacement `(agentId, agentLabel, model)` chosen by the v2
+/// `fallback: "auto"` rate-limit handover engine.
+typedef AutoFallbackTarget = ({
+  String agentId,
+  String agentLabel,
+  String model,
+});
 
 /// Discovers real available agents/kernels and their models across BaoCode's
 /// [Workspace], [KernelPluginManager], and [ModelProviders].
@@ -294,8 +303,9 @@ class _AgentBucket {
 }
 
 /// Live BaoCode [OrchestratorHostDelegate] connecting [OrchestratorRuntime] to
-/// real [Workspace] child sessions, kernel switching, Git worktrees, and the
-/// 0-token session activity & rate-limit watchdog.
+/// real sidebar-hidden [Workspace] child threads (`Workspace.startAgent`),
+/// kernel/model switching, Git worktrees, and the 0-token activity &
+/// `fallback: "auto"` rate-limit handover watchdog.
 class WorkspaceOrchestratorHost
     implements OrchestratorHostDelegate, OrchestratorDesignSessionHost {
   WorkspaceOrchestratorHost({
@@ -313,6 +323,17 @@ class WorkspaceOrchestratorHost
   final ModelProviders? modelProviders;
 
   OrchestratorRuntime? _runtime;
+
+  // Live v2 node watchdog state (backed by Workspace.startAgent threads).
+  final Map<String, AgentThread> _nodeThreads = {};
+  final Map<String, VoidCallback> _nodeListeners = {};
+  final Map<String, Set<String>> _nodeSeenItemIds = {};
+  final Map<String, bool> _nodeWasStreaming = {};
+  final Set<String> _nodeRateLimitInFlight = {};
+  final Set<String> _awaitingHandoverReport = {};
+  final Map<String, Set<String>> _triedFallbackKeys = {};
+
+  // Legacy member state (kept until Wave 2 removes legacy callers).
   final Map<String, ChatSession> _memberSessions = {};
   final Map<String, String> _boundWorkerSessionIds = {};
   final Map<String, VoidCallback> _sessionListeners = {};
@@ -323,14 +344,13 @@ class WorkspaceOrchestratorHost
     List<({String from, String message, bool isUserDirect, String? extraNote})>
   >
   _pendingMemberDispatches = {};
-  final List<({String from, String message})> _pendingCoordinatorDispatches =
-      [];
+  final List<({String from, String message, String? fromSession, String? headerNote})>
+  _pendingCoordinatorDispatches = [];
   AgentThread? _coordinatorBoundThread;
   VoidCallback? _coordinatorSessionListener;
   final Map<ChatSession, VoidCallback> _designSessionListeners = {};
 
-  /// Interactive prompt tools stripped from unattended orchestrator sessions
-  /// (Design Studio and background workers have no [InteractionPanel]).
+  /// Interactive prompt tools stripped from unattended orchestrator sessions.
   static const List<String> _unattendedDisallowedTools = [
     'AskUserQuestion',
     'EnterPlanMode',
@@ -351,6 +371,537 @@ class WorkspaceOrchestratorHost
       !session.canStartPlan &&
       session.canSend;
 
+  /// Pure `fallback: "auto"` target selector:
+  /// 1. Prefers the coordinator's current kernel & model if its upstream differs
+  ///    from the rate-limited worker's upstream and has not been tried yet.
+  /// 2. Otherwise chooses the next available agent/model with a distinct
+  ///    upstream from [catalog].
+  /// 3. As a last resort when only one upstream exists, chooses another untried
+  ///    model on that upstream.
+  static AutoFallbackTarget? selectAutoFallbackTarget({
+    required String failedAgentId,
+    required String failedModel,
+    required List<OrchestratorAgentOption> catalog,
+    String? coordinatorAgentId,
+    String? coordinatorModel,
+    String? coordinatorAgentLabel,
+    Set<String> triedKeys = const {},
+  }) {
+    String canonicalTargetKey(String agentId, String model) =>
+        '${canonicalOrchestratorAgentId(agentId)}::${model.trim().toLowerCase()}';
+
+    String upstreamKey(String agentId, String model) {
+      final ref = parseModelRef(model.trim());
+      if (ref != null && ref.provider.isNotEmpty) {
+        return 'provider:${ref.provider.toLowerCase()}';
+      }
+      final canonAgent = canonicalOrchestratorAgentId(agentId);
+      final lowerModel = model.trim().toLowerCase();
+      for (final option in catalog) {
+        if (canonicalOrchestratorAgentId(option.id) != canonAgent) continue;
+        for (final m in option.models) {
+          if (m.id.toLowerCase() == lowerModel && m.groupId.isNotEmpty) {
+            return 'group:${m.groupId.toLowerCase()}';
+          }
+        }
+      }
+      return 'agent:$canonAgent';
+    }
+
+    final failedUpstream = upstreamKey(failedAgentId, failedModel);
+    final excluded = <String>{
+      ...triedKeys,
+      canonicalTargetKey(failedAgentId, failedModel),
+    };
+
+    // 1. Prefer coordinator's current kernel/model when on a distinct upstream.
+    if (coordinatorAgentId != null &&
+        coordinatorAgentId.trim().isNotEmpty &&
+        coordinatorModel != null &&
+        coordinatorModel.trim().isNotEmpty) {
+      final coordCanon = canonicalOrchestratorAgentId(coordinatorAgentId);
+      final coordModel = coordinatorModel.trim();
+      final coordKey = canonicalTargetKey(coordCanon, coordModel);
+      final coordUpstream = upstreamKey(coordCanon, coordModel);
+      if (!excluded.contains(coordKey) && coordUpstream != failedUpstream) {
+        final label = (coordinatorAgentLabel != null &&
+                coordinatorAgentLabel.trim().isNotEmpty)
+            ? coordinatorAgentLabel.trim()
+            : defaultOrchestratorAgentLabel(coordCanon);
+        return (agentId: coordCanon, agentLabel: label, model: coordModel);
+      }
+    }
+
+    // 2. Next available distinct upstream/model in catalog.
+    for (final agent in catalog) {
+      if (!agent.available) continue;
+      for (final model in agent.models) {
+        final key = canonicalTargetKey(agent.id, model.id);
+        final up = upstreamKey(agent.id, model.id);
+        if (!excluded.contains(key) && up != failedUpstream) {
+          return (agentId: agent.id, agentLabel: agent.label, model: model.id);
+        }
+      }
+    }
+
+    // 3. Fallback: distinct untried model even if sharing the sole upstream.
+    for (final agent in catalog) {
+      if (!agent.available) continue;
+      for (final model in agent.models) {
+        final key = canonicalTargetKey(agent.id, model.id);
+        if (!excluded.contains(key)) {
+          return (agentId: agent.id, agentLabel: agent.label, model: model.id);
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /// Attaches the 0-token activity & `fallback: "auto"` rate-limit watchdog to
+  /// a v2 worker [thread] created by `SessionTools` (`session_new`) or
+  /// [handoverNodeOnRateLimit].
+  void attachWorkerThread(
+    String nodeName,
+    AgentThread thread, {
+    String? worktreePath,
+  }) {
+    final prevThread = _nodeThreads[nodeName];
+    final prevListener = _nodeListeners.remove(nodeName);
+    if (prevThread != null && prevListener != null && prevThread.isOpen) {
+      prevThread.session.removeListener(prevListener);
+    }
+
+    final session = thread.session;
+    _nodeThreads[nodeName] = thread;
+    _memberSessions[nodeName] = session;
+    final initialSeen = <String>{};
+    for (var i = 0; i < session.itemCount; i++) {
+      final id = session.itemIdAt(i);
+      if (id != null && id.isNotEmpty) initialSeen.add(id);
+    }
+    _nodeSeenItemIds[nodeName] = initialSeen;
+    _nodeWasStreaming[nodeName] = session.isStreaming;
+    _nodeRateLimitInFlight.remove(nodeName);
+
+    _syncV2NodeSessionId(nodeName, thread, worktreePath: worktreePath);
+    _captureInitialNodeBriefIfMissing(nodeName, session);
+
+    void listener() => _inspectV2NodeThread(nodeName, thread);
+    _nodeListeners[nodeName] = listener;
+    session.addListener(listener);
+  }
+
+  /// Extracts the initial task assignment text from a worker thread's first
+  /// inbound [UserMessageItem] (unwrapping any raw `<agent-message>` tag).
+  static String? _extractInitialBrief(ChatSession session) {
+    if (session.isDisposed) return null;
+    for (var i = 0; i < session.itemCount; i++) {
+      final item = session.itemAt(i);
+      if (item case final UserMessageItem msg) {
+        var text = msg.text.trim();
+        if (text.isEmpty) continue;
+        final wrapped = RegExp(
+          r'^<agent-message\b[^>]*>([\s\S]*?)</agent-message>$',
+        ).firstMatch(text);
+        if (wrapped != null) {
+          text = wrapped.group(1)!.trim();
+        }
+        if (text.isNotEmpty) return text;
+      }
+    }
+    return null;
+  }
+
+  void _captureInitialNodeBriefIfMissing(
+    String nodeName,
+    ChatSession session,
+  ) {
+    final runtime = _runtime;
+    if (runtime == null) return;
+    final node = runtime.nodeByNameOrSession(nodeName);
+    if (node == null || node.brief.trim().isNotEmpty) return;
+    final extracted = _extractInitialBrief(session);
+    if (extracted != null && extracted.isNotEmpty) {
+      runtime.updateNodeActivity(node.name, brief: extracted);
+    }
+  }
+
+  /// Returns the live [AgentThread] currently backing v2 node [nodeName].
+  AgentThread? threadForNode(String nodeName) => _nodeThreads[nodeName];
+
+  void _syncV2NodeSessionId(
+    String nodeName,
+    AgentThread thread, {
+    String? worktreePath,
+  }) {
+    final rawSid = thread.session.sessionId ?? thread.id;
+    final sid = (rawSid != null && rawSid.isNotEmpty)
+        ? rawSid
+        : SessionTools.idOf(thread);
+    final runtime = _runtime;
+    if (runtime == null) return;
+    workspace.markOrchestratorWorkerSession(sid);
+    final parentSid = runtime.sessionId ?? coordinatorSessionId;
+    if (parentSid != null && parentSid.isNotEmpty) {
+      workspace.recordOrchestratorParentSession(sid, parentSid);
+    }
+    if (thread.session.sessionId case final realSid? when realSid.isNotEmpty) {
+      unawaited(OrchestratorSessionStore.instance.recordWorkerId(realSid));
+    }
+    runtime.bindNodeSessionId(nodeName, sid);
+    OrchestratorRuntimeRegistry.bindWorkerSession(
+      runtime,
+      sid,
+      memberId: nodeName,
+      worktreePath:
+          worktreePath ?? runtime.nodeByNameOrSession(nodeName)?.worktreePath,
+    );
+  }
+
+  void _inspectV2NodeThread(String nodeName, AgentThread thread) {
+    final runtime = _runtime;
+    if (runtime == null || !thread.isOpen) return;
+    if (!identical(_nodeThreads[nodeName], thread)) return;
+    final session = thread.session;
+    if (session.isDisposed) return;
+
+    // Auto-resolve stray interactive prompts in unattended background workers.
+    if (session.pendingInteraction case final pending?) {
+      final requestId = pending.id;
+      scheduleMicrotask(() {
+        if (session.isDisposed || session.pendingInteraction?.id != requestId) {
+          return;
+        }
+        switch (pending) {
+          case QuestionRequest():
+            session.answer(const QuestionAnswer([], skipped: true));
+          case ApprovalRequest():
+            session.answer(const ApprovalAnswer(ApprovalDecision.allowOnce));
+        }
+      });
+    }
+
+    _syncV2NodeSessionId(nodeName, thread);
+    _captureInitialNodeBriefIfMissing(nodeName, session);
+
+    final seenIds = _nodeSeenItemIds.putIfAbsent(nodeName, () => <String>{});
+    final count = session.itemCount;
+    final editedCount = session.fileChanges.length;
+
+    for (var i = 0; i < count; i++) {
+      final itemId = session.itemIdAt(i);
+      if (itemId == null || itemId.isEmpty) continue;
+      if (!seenIds.add(itemId)) continue;
+      final item = session.itemAt(i);
+      if (item case final ToolCallItem call) {
+        final kind = switch (call.kind) {
+          ToolKind.read || ToolKind.grep || ToolKind.listDir => 'read',
+          ToolKind.edit => 'edit',
+          ToolKind.command => 'run',
+          _ => 'tool',
+        };
+        final detail = call.path?.isNotEmpty == true
+            ? call.path!
+            : (call.target.isNotEmpty ? call.target : (call.label ?? kind));
+        runtime.updateNodeActivity(
+          nodeName,
+          status: OrchestratorMemberStatus.working,
+          lastActivity: '$kind: $detail',
+          editedFilesCount: editedCount,
+          hasUnmergedCommits: editedCount > 0 ? true : null,
+          trace: OrchestratorTraceEntry(
+            kind: kind,
+            detail: detail,
+            timestamp: DateTime.now(),
+          ),
+        );
+      } else if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
+        if (rateLimitPattern.hasMatch(text) &&
+            _nodeRateLimitInFlight.add(nodeName)) {
+          final diffSummary = session.fileChanges.isEmpty
+              ? null
+              : session.fileChanges
+                    .map((c) => '${c.path} (+${c.added} -${c.removed})')
+                    .join('\n');
+          unawaited(
+            handoverNodeOnRateLimit(
+              nodeName,
+              reason: text.split('\n').first.trim(),
+              currentDiffSummary: diffSummary,
+            ),
+          );
+        }
+      }
+    }
+
+    // If a rate-limit handover inside the loop already replaced this thread,
+    // stop here so the retired thread never corrupts the replacement's state.
+    if (!identical(_nodeThreads[nodeName], thread)) return;
+
+    final wasStreaming = _nodeWasStreaming[nodeName] ?? false;
+    final isStreaming = session.isStreaming;
+    _nodeWasStreaming[nodeName] = isStreaming;
+    if (wasStreaming && !isStreaming && !_nodeRateLimitInFlight.contains(nodeName)) {
+      final node = runtime.nodeByNameOrSession(nodeName);
+      if (node != null && node.status == OrchestratorMemberStatus.working) {
+        runtime.updateNodeActivity(
+          nodeName,
+          status: OrchestratorMemberStatus.waiting,
+          editedFilesCount: editedCount,
+        );
+      }
+      if (_awaitingHandoverReport.remove(nodeName)) {
+        final rawReply = session.lastTurnReply?.trim();
+        final replyText = (rawReply != null && rawReply.isNotEmpty)
+            ? (rawReply.length > 20000
+                  ? '${rawReply.substring(0, 20000)}…'
+                  : rawReply)
+            : '已完成接力回合。';
+        final rawSid = session.sessionId ?? thread.id;
+        final fromSid = (rawSid != null && rawSid.isNotEmpty)
+            ? rawSid
+            : SessionTools.idOf(thread);
+        unawaited(
+          _dispatchHandoverReportToCoordinator(
+            fromName: nodeName,
+            fromSessionId: fromSid,
+            replyText: replyText,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _dispatchHandoverReportToCoordinator({
+    required String fromName,
+    required String fromSessionId,
+    required String replyText,
+  }) async {
+    final coordinator = _coordinatorThread();
+    if (coordinator == null || coordinator.archived) return;
+    final payload = (
+      from: fromName,
+      message: replyText,
+      fromSession: fromSessionId,
+      headerNote:
+          '<system-reminder>A report from a conversation you handed work '
+          'to (after automatic rate-limit handover), sent by the app, not by '
+          'the user: $fromName is done: the message is its whole reply. Go on '
+          'with the coordinating as it needs, and tell the user what they '
+          'should know.</system-reminder>',
+    );
+    if (_pendingCoordinatorDispatches.isEmpty &&
+        _canDeliverNow(coordinator.session)) {
+      _sendToCoordinatorSession(coordinator.session, payload);
+      return;
+    }
+    _pendingCoordinatorDispatches.add(payload);
+    _ensureCoordinatorListener(coordinator);
+    if (_canDeliverNow(coordinator.session)) {
+      scheduleMicrotask(_flushCoordinatorQueue);
+    }
+  }
+
+  /// Performs Orchestrator v2 `fallback: "auto"` rate-limit auto-handover:
+  /// chooses the coordinator's current kernel/model (or next available distinct
+  /// upstream/model if the coordinator's own upstream hit rate limit), starts
+  /// a replacement sidebar-hidden worker thread in the **same worktree** via
+  /// [Workspace.startAgent], keeps the **exact same node short name**, and
+  /// records `[限流接力]` in `runtime.pendingEvents`.
+  Future<AgentThread?> handoverNodeOnRateLimit(
+    String nodeName, {
+    required String reason,
+    String? currentDiffSummary,
+  }) async {
+    final runtime = _runtime;
+    if (runtime == null) return null;
+    final node = runtime.nodeByNameOrSession(nodeName);
+    if (node == null) return null;
+
+    final tried = _triedFallbackKeys.putIfAbsent(node.name, () => <String>{});
+    tried.add(
+      '${canonicalOrchestratorAgentId(node.agentId)}::${node.model.trim().toLowerCase()}',
+    );
+
+    final coordThread = _coordinatorThread();
+    final coordSession = coordThread?.isOpen == true
+        ? coordThread!.session
+        : null;
+    final coordAgentId = coordSession?.kernel.id ?? coordThread?.kernel.id;
+    final coordAgentLabel =
+        coordSession?.kernel.label ?? coordThread?.kernel.label;
+    final coordModel = coordSession?.models?.selected.id;
+
+    final target = selectAutoFallbackTarget(
+      failedAgentId: node.agentId,
+      failedModel: node.model,
+      catalog: listAvailableAgents(),
+      coordinatorAgentId: coordAgentId,
+      coordinatorAgentLabel: coordAgentLabel,
+      coordinatorModel: coordModel,
+      triedKeys: tried,
+    );
+
+    if (target == null) {
+      _nodeRateLimitInFlight.remove(node.name);
+      runtime.updateNodeActivity(
+        node.name,
+        status: OrchestratorMemberStatus.rateLimited,
+        lastActivity: '触发限流（无可用替补模型）：$reason',
+      );
+      runtime.recordPendingEvent(
+        '[限流接力] 「${node.name}」触发限流（$reason），当前没有可用的替补上游/模型',
+      );
+      return null;
+    }
+
+    tried.add(
+      '${canonicalOrchestratorAgentId(target.agentId)}::${target.model.trim().toLowerCase()}',
+    );
+
+    // Stop the rate-limited worker thread cleanly without destroying its worktree.
+    final oldThread = _nodeThreads[node.name];
+    final effectiveBrief = node.brief.trim().isNotEmpty
+        ? node.brief.trim()
+        : (oldThread != null && oldThread.isOpen
+              ? (_extractInitialBrief(oldThread.session) ?? '')
+              : '');
+    if (effectiveBrief.isNotEmpty && node.brief.trim().isEmpty) {
+      runtime.updateNodeActivity(node.name, brief: effectiveBrief);
+    }
+    final oldListener = _nodeListeners.remove(node.name);
+    if (oldThread != null && oldThread.isOpen) {
+      if (oldListener != null) oldThread.session.removeListener(oldListener);
+      for (final (turnId, _) in List.of(oldThread.session.queued)) {
+        unawaited(oldThread.session.cancelQueued(turnId));
+      }
+      if (oldThread.session.isStreaming) oldThread.session.stop();
+    }
+
+    final project = _resolveProject();
+    if (project == null) {
+      runtime.recordNodeRateLimitHandover(
+        nodeName: node.name,
+        fromAgentLabel: node.agentLabel,
+        fromModel: node.model,
+        toAgentId: target.agentId,
+        toAgentLabel: target.agentLabel,
+        toModel: target.model,
+        reason: reason,
+      );
+      return null;
+    }
+
+    final workerCwd =
+        (node.worktreePath != null && node.worktreePath!.trim().isNotEmpty)
+        ? node.worktreePath!.trim()
+        : project.path;
+    final parentSid = runtime.sessionId ?? coordinatorSessionId;
+
+    final replacement = workspace.startAgent(
+      project,
+      kernel: _findKernel(target.agentId),
+      cwd: workerCwd,
+      approvesAll: true,
+      noQuestions: true,
+      disallowedTools: _unattendedDisallowedTools,
+      hideFromSidebar: true,
+      parentSessionId: parentSid,
+    );
+    workspace.rename(replacement, node.name);
+
+    final replacementSession = replacement.session;
+    _selectModelIfPresent(replacementSession, target.model);
+    if (node.effort.isNotEmpty) {
+      _selectEffortIfPresent(replacementSession, target.model, node.effort);
+    }
+
+    final rawNewSid = replacementSession.sessionId ?? replacement.id;
+    final newSid = (rawNewSid != null && rawNewSid.isNotEmpty)
+        ? rawNewSid
+        : SessionTools.idOf(replacement);
+    runtime.recordNodeRateLimitHandover(
+      nodeName: node.name,
+      fromAgentLabel: node.agentLabel,
+      fromModel: node.model,
+      toAgentId: target.agentId,
+      toAgentLabel: target.agentLabel,
+      toModel: target.model,
+      reason: reason,
+      newSessionId: newSid,
+    );
+
+    attachWorkerThread(node.name, replacement, worktreePath: node.worktreePath);
+
+    final role =
+        runtime.frame?.roleByNameOrId(node.roleName) ??
+        OrchestratorRole(
+          id: node.roleId.isEmpty ? node.roleName : node.roleId,
+          stage: node.stage,
+          name: node.roleName,
+          duty: node.brief,
+          agentId: target.agentId,
+          agentLabel: target.agentLabel,
+          model: target.model,
+        );
+    final boardPath = runtime.boardPath ?? '';
+    final identityNote = ContextReminderBuilder.workerIdentityNote(
+      assignedName: node.name,
+      role: role,
+      boardPath: boardPath,
+      peerRoster: runtime.peerRosterNames(includeName: node.name),
+      filesOwned: node.filesOwned,
+      worktreePath: node.worktreePath,
+      worktreeBranch: node.worktreeBranch,
+    );
+
+    final handoverBuf = StringBuffer()
+      ..writeln(
+        '【限流自动接力】原模型 ${node.agentLabel}/${node.model} 触发限流（$reason），'
+        '你已无缝接替节点「${node.name}」在原工作目录继续未完成工作，请勿重复已完成部分。',
+      );
+    if (node.worktreePath != null && node.worktreePath!.isNotEmpty) {
+      handoverBuf.writeln(
+        '工作树目录：${node.worktreePath}'
+        '${node.worktreeBranch != null ? '（分支：${node.worktreeBranch}）' : ''}',
+      );
+    }
+    if (effectiveBrief.isNotEmpty) {
+      handoverBuf
+        ..writeln()
+        ..writeln('原始任务：')
+        ..writeln(effectiveBrief);
+    }
+    if (boardPath.isNotEmpty) {
+      handoverBuf
+        ..writeln()
+        ..writeln('共享共识板（$boardPath）近期摘要：')
+        ..writeln(runtime.recentBoardSummary);
+    }
+    if (currentDiffSummary != null && currentDiffSummary.trim().isNotEmpty) {
+      handoverBuf
+        ..writeln()
+        ..writeln('已有文件改动：')
+        ..writeln(currentDiffSummary.trim());
+    }
+
+    _awaitingHandoverReport.add(node.name);
+    replacementSession.send(
+      ComposerMessage(
+        text: _formatAgentMessage(
+          '指挥官',
+          handoverBuf.toString().trim(),
+          session: parentSid,
+        ),
+      ),
+      now: true,
+      notes: [identityNote],
+    );
+
+    return replacement;
+  }
+
   @override
   void attachRuntime(OrchestratorRuntime runtime) {
     _runtime = runtime;
@@ -358,12 +909,20 @@ class WorkspaceOrchestratorHost
 
   @override
   void detachRuntime() {
+    for (final MapEntry(key: nodeName, value: thread) in _nodeThreads.entries) {
+      final listener = _nodeListeners.remove(nodeName);
+      if (thread.isOpen) {
+        if (listener != null) thread.session.removeListener(listener);
+        if (thread.session.isStreaming) thread.session.stop();
+      }
+    }
     for (final MapEntry(key: memberId, value: session)
         in _memberSessions.entries) {
       final listener = _sessionListeners.remove(memberId);
-      if (listener != null) session.removeListener(listener);
-      if (session.isStreaming) session.stop();
-      session.dispose();
+      if (listener != null && !session.isDisposed) {
+        session.removeListener(listener);
+      }
+      if (!session.isDisposed && session.isStreaming) session.stop();
     }
     if (_coordinatorBoundThread case final coord? when coord.isOpen) {
       if (_coordinatorSessionListener case final listener?) {
@@ -372,10 +931,18 @@ class WorkspaceOrchestratorHost
     }
     for (final MapEntry(key: designSession, value: listener)
         in _designSessionListeners.entries) {
-      designSession.removeListener(listener);
-      if (designSession.isStreaming) designSession.stop();
-      designSession.dispose();
+      if (!designSession.isDisposed) {
+        designSession.removeListener(listener);
+        if (designSession.isStreaming) designSession.stop();
+      }
     }
+    _nodeThreads.clear();
+    _nodeListeners.clear();
+    _nodeSeenItemIds.clear();
+    _nodeWasStreaming.clear();
+    _nodeRateLimitInFlight.clear();
+    _awaitingHandoverReport.clear();
+    _triedFallbackKeys.clear();
     _designSessionListeners.clear();
     _coordinatorBoundThread = null;
     _coordinatorSessionListener = null;
@@ -395,14 +962,17 @@ class WorkspaceOrchestratorHost
     if (project == null) return null;
     final caller = _coordinatorThread();
     final callerSession = caller?.isOpen == true ? caller!.session : null;
-    final session = workspace.openOrchestratorWorkerSession(
+    final thread = workspace.startAgent(
       project,
       kernel: callerSession?.kernel,
       cwd: (cwd != null && cwd.trim().isNotEmpty) ? cwd : project.path,
       approvesAll: true,
       noQuestions: true,
       disallowedTools: _unattendedDisallowedTools,
+      hideFromSidebar: true,
+      parentSessionId: _runtime?.sessionId ?? coordinatorSessionId,
     );
+    final session = thread.session;
     if (callerSession != null) {
       final modelId = callerSession.models?.selected.id ?? '';
       if (modelId.isNotEmpty) _selectModelIfPresent(session, modelId);
@@ -411,8 +981,6 @@ class WorkspaceOrchestratorHost
         _selectEffortIfPresent(session, modelId, effortId);
       }
     }
-    // Design Studio runs completely unattended without an InteractionPanel:
-    // always pick full-access permissions so tool calls never pause for approval.
     final permChoice = session.permissions;
     if (permChoice != null) {
       final unattended =
@@ -469,13 +1037,19 @@ class WorkspaceOrchestratorHost
   void disposeDesignSession(Object session) {
     if (session is! ChatSession) return;
     final listener = _designSessionListeners.remove(session);
-    if (listener != null) session.removeListener(listener);
-    if (session.isStreaming) session.stop();
-    session.dispose();
+    if (listener != null && !session.isDisposed) {
+      session.removeListener(listener);
+    }
+    if (!session.isDisposed && session.isStreaming) session.stop();
   }
 
   @override
-  ChatSession? sessionForMember(String memberId) => _memberSessions[memberId];
+  ChatSession? sessionForMember(String memberId) {
+    if (_nodeThreads[memberId] case final thread? when thread.isOpen) {
+      return thread.session;
+    }
+    return _memberSessions[memberId];
+  }
 
   @override
   ChatSession? ensureMemberSession(OrchestratorMemberState member) =>
@@ -493,7 +1067,8 @@ class WorkspaceOrchestratorHost
     OrchestratorMemberState member, {
     required bool allowFreshFallback,
   }) {
-    if (_memberSessions[member.id] case final existing?) {
+    if (_memberSessions[member.id] case final existing?
+        when !existing.isDisposed) {
       if (_sessionListeners[member.id] == null) {
         _bindMemberWatchdog(
           member.id,
@@ -509,11 +1084,11 @@ class WorkspaceOrchestratorHost
         (member.worktreePath != null && member.worktreePath!.trim().isNotEmpty)
         ? member.worktreePath!.trim()
         : project.path;
-    final caller = _coordinatorThread();
+    final parentSid = _runtime?.sessionId ?? coordinatorSessionId;
 
     if (_isResumableThreadId(member.threadId)) {
       final tid = member.threadId!.trim();
-      final session = workspace.openOrchestratorWorkerSession(
+      final thread = workspace.startAgent(
         project,
         kernel: _findKernel(member.agentId),
         cwd: workerCwd,
@@ -523,13 +1098,16 @@ class WorkspaceOrchestratorHost
           updatedAt: DateTime.now(),
           cwd: workerCwd,
         ),
-        approvesAll: member.permission != OrchestratorRolePermission.readOnly,
+        approvesAll: true,
         noQuestions: true,
         disallowedTools: _unattendedDisallowedTools,
+        hideFromSidebar: true,
+        parentSessionId: parentSid,
       );
+      workspace.rename(thread, member.name);
+      final session = thread.session;
       _selectModelIfPresent(session, member.model);
       _selectEffortIfPresent(session, member.model, member.effort);
-      _selectPermissionForRole(session, member.permission, caller);
       _bindMemberWatchdog(
         member.id,
         session,
@@ -540,35 +1118,32 @@ class WorkspaceOrchestratorHost
 
     if (!allowFreshFallback) return null;
 
-    // Fallback for pre-fix legacy snapshots whose persisted threadId was a
-    // placeholder (e.g. `orch-worker-left`): open a fresh session under the
-    // exact same member id and seed it with its original brief + recent board.
-    final session = workspace.openOrchestratorWorkerSession(
+    final thread = workspace.startAgent(
       project,
       kernel: _findKernel(member.agentId),
       cwd: workerCwd,
-      approvesAll: member.permission != OrchestratorRolePermission.readOnly,
+      approvesAll: true,
       noQuestions: true,
       disallowedTools: _unattendedDisallowedTools,
+      hideFromSidebar: true,
+      parentSessionId: parentSid,
     );
+    workspace.rename(thread, member.name);
+    final session = thread.session;
     _selectModelIfPresent(session, member.model);
     _selectEffortIfPresent(session, member.model, member.effort);
-    _selectPermissionForRole(session, member.permission, caller);
     _bindMemberWatchdog(member.id, session, worktreePath: member.worktreePath);
     return (session: session, revivedFresh: true);
   }
 
   String _reviveMemberContextNote(OrchestratorMemberState member) {
     final runtime = _runtime;
-    final recentPosts = runtime == null
-        ? const <OrchestratorBoardPost>[]
-        : runtime.board.reversed.take(8).toList().reversed.toList();
     final buf = StringBuffer()
       ..write(
         '<system-reminder>$orchestratorInternalSessionMarker'
         'You are "${member.name}" (${member.role}) in a '
         'BaoCode cross-agent orchestration team, continuing after a session '
-        'restart. Permission: ${member.permission.id}. ',
+        'restart. ',
       );
     if (member.filesOwned.isNotEmpty) {
       buf.write(
@@ -582,18 +1157,15 @@ class WorkspaceOrchestratorHost
         ..writeln('Original assignment:')
         ..writeln(member.brief.trim());
     }
-    if (recentPosts.isNotEmpty && runtime != null) {
+    if (runtime != null && runtime.boardPath != null) {
       buf
         ..writeln()
-        ..writeln('Recent orchestration board posts:')
-        ..writeln(runtime.formatBoardPosts(recentPosts));
+        ..writeln('Shared consensus board (${runtime.boardPath}):')
+        ..writeln(runtime.recentBoardSummary);
     }
     buf.write(
-      'Continue directly without repeating completed work and reply via '
-      'mcp__baocode__orchestrator_post (align, reply, handoff, review_reject, '
-      'review_pass, blocker). After posting or while waiting for a teammate, '
-      'end your turn immediately — NEVER poll with sleep or simulate/fabricate '
-      'teammate replies or user interventions in your output.</system-reminder>',
+      'Continue directly without repeating completed work. Record updates via '
+      'board_write and coordinate with teammates via session_send.</system-reminder>',
     );
     return buf.toString();
   }
@@ -706,33 +1278,6 @@ class WorkspaceOrchestratorHost
     }
   }
 
-  void _selectPermissionForRole(
-    ChatSession session,
-    OrchestratorRolePermission permission,
-    AgentThread? caller,
-  ) {
-    final choice = session.permissions;
-    if (choice == null) return;
-    if (permission == OrchestratorRolePermission.readOnly) {
-      final readOnlyOpt = choice.options
-          .where(
-            (o) =>
-                o.id.toLowerCase().contains('plan') ||
-                o.id.toLowerCase().contains('read'),
-          )
-          .firstOrNull;
-      if (readOnlyOpt != null) {
-        choice.onSelected(readOnlyOpt);
-        return;
-      }
-    }
-    if (caller?.session.selected(KernelChoiceKind.permission)
-        case final permId?) {
-      final opt = choice.options.where((o) => o.id == permId).firstOrNull;
-      if (opt != null) choice.onSelected(opt);
-    }
-  }
-
   @override
   Future<OrchestratorSpawnResult> spawnWorker({
     required OrchestratorMemberState member,
@@ -777,19 +1322,22 @@ class WorkspaceOrchestratorHost
       }
     }
 
-    final caller = _coordinatorThread();
-    final session = workspace.openOrchestratorWorkerSession(
+    final parentSid = _runtime?.sessionId ?? coordinatorSessionId;
+    final thread = workspace.startAgent(
       project,
       kernel: _findKernel(member.agentId),
       cwd: worktreePath ?? project.path,
-      approvesAll: member.permission != OrchestratorRolePermission.readOnly,
+      approvesAll: true,
       noQuestions: true,
       disallowedTools: _unattendedDisallowedTools,
+      hideFromSidebar: true,
+      parentSessionId: parentSid,
     );
+    workspace.rename(thread, member.name);
+    final session = thread.session;
 
     _selectModelIfPresent(session, member.model);
     _selectEffortIfPresent(session, member.model, member.effort);
-    _selectPermissionForRole(session, member.permission, caller);
 
     _bindMemberWatchdog(member.id, session, worktreePath: worktreePath);
 
@@ -805,17 +1353,8 @@ class WorkspaceOrchestratorHost
         '<system-reminder>$orchestratorInternalSessionMarker'
             'You are "${member.name}" (${member.role}) in a '
             'BaoCode cross-agent orchestration team. '
-            'Permission: ${member.permission.id}. '
             '${member.filesOwned.isNotEmpty ? 'Owned files: ${member.filesOwned.join(', ')}. Do NOT edit files outside your owned scope. ' : ''}'
-            'Use mcp__baocode__orchestrator_post to coordinate with peers '
-            '(align, reply, handoff, review_reject, review_pass, blocker) '
-            'without filler pleasantries (only the coordinator closes the run '
-            'with kind="done"). Always deliver your substantive result via '
-            'mcp__baocode__orchestrator_post (to the target peer or "指挥官") '
-            'and end your turn immediately — if you need a teammate post that '
-            'has not arrived yet, end your turn and wait for automatic wakeup. '
-            'NEVER run sleep/polling loops and NEVER simulate or fabricate '
-            'teammate replies or user interventions in your output.'
+            '你处于无人关注、静默完全权限的后台协作环境，严禁向用户提问或等待确认，遇分歧或阻塞直接发消息给队友或指挥官并写共识板。'
             '</system-reminder>',
       ],
     );
@@ -892,12 +1431,11 @@ class WorkspaceOrchestratorHost
   }) {
     final oldSession = _memberSessions[memberId];
     final oldListener = _sessionListeners.remove(memberId);
-    if (oldSession != null && !identical(oldSession, session)) {
+    if (oldSession != null && !oldSession.isDisposed) {
       if (oldListener != null) oldSession.removeListener(oldListener);
-      if (oldSession.isStreaming) oldSession.stop();
-      oldSession.dispose();
-    } else if (oldSession != null && oldListener != null) {
-      oldSession.removeListener(oldListener);
+      if (!identical(oldSession, session) && oldSession.isStreaming) {
+        oldSession.stop();
+      }
     }
     _memberSessions[memberId] = session;
     _seenItemCounts[memberId] = session.itemCount;
@@ -911,7 +1449,7 @@ class WorkspaceOrchestratorHost
 
   void _inspectMemberSession(String memberId, ChatSession session) {
     final runtime = _runtime;
-    if (runtime == null) return;
+    if (runtime == null || session.isDisposed) return;
     if (session.pendingInteraction case final QuestionRequest question) {
       final requestId = question.id;
       scheduleMicrotask(() {
@@ -991,16 +1529,12 @@ class WorkspaceOrchestratorHost
         if (payload.extraNote != null) payload.extraNote!,
         if (payload.isUserDirect)
           '<system-reminder>Authoritative direct message from the user to you '
-              '("$targetName") inside the active orchestration team. '
-              'Act on it directly, report via mcp__baocode__orchestrator_post '
-              'when relevant, and end your turn without fabricating teammate '
-              'replies.</system-reminder>'
+              '("$targetName") inside the active orchestration team. Act on '
+              'it directly and record key changes via board_write.</system-reminder>'
         else
-          '<system-reminder>Structured message routed from teammate '
-              '"${payload.from}" via the BaoCode orchestrator board. Reply '
-              'directly with mcp__baocode__orchestrator_post and end your turn '
-              'to wait — NEVER poll with sleep or simulate teammate replies or '
-              'user interventions in your output.</system-reminder>',
+          '<system-reminder>Message routed from teammate "${payload.from}". '
+              'Reply via session_send and record shared consensus via '
+              'board_write.</system-reminder>',
       ],
     );
   }
@@ -1045,34 +1579,23 @@ class WorkspaceOrchestratorHost
 
   void _sendToCoordinatorSession(
     ChatSession session,
-    ({String from, String message}) payload,
+    ({String from, String message, String? fromSession, String? headerNote})
+    payload,
   ) {
-    final isHumanIntervention = payload.from == '人工介入';
+    final note = _runtime?.buildCoordinatorReminder();
+    final text = payload.fromSession != null && payload.fromSession!.isNotEmpty
+        ? _formatAgentMessage(
+            payload.from,
+            payload.message,
+            session: payload.fromSession,
+          )
+        : _formatCoordinatorWake(payload.from, payload.message);
     session.send(
-      ComposerMessage(
-        text: _formatCoordinatorWake(payload.from, payload.message),
-      ),
+      ComposerMessage(text: text),
       now: true,
       notes: [
-        if (isHumanIntervention)
-          '<system-reminder>Authoritative user intervention entered directly '
-              'inside a teammate conversation. Align ongoing coordination and '
-              'acceptance criteria to this latest user instruction. Do NOT '
-              'fabricate additional teammate replies; wait for real posts '
-              'before closing the run.</system-reminder>'
-        else
-          '<system-reminder>Orchestrator board update routed from '
-              '"${payload.from}". Inspect and advance the workflow: if another '
-              'role (e.g. a verify/review role) is still working or needs to '
-              'respond, spawn or message them via '
-              'mcp__baocode__orchestrator_spawn / orchestrator_post and end '
-              'your turn immediately to wait (NEVER simulate or fabricate '
-              'teammate replies or user interventions in your output); only '
-              'once all required stages have genuinely posted their results '
-              'and passed review, present the synthesized final answer to the '
-              'user and close the run with '
-              'mcp__baocode__orchestrator_post(kind: "done", to: "all").'
-              '</system-reminder>',
+        ?payload.headerNote,
+        ?note,
       ],
     );
   }
@@ -1132,7 +1655,12 @@ class WorkspaceOrchestratorHost
   }) async {
     final coordinator = _coordinatorThread();
     if (coordinator == null || coordinator.archived) return;
-    final payload = (from: from, message: message);
+    final payload = (
+      from: from,
+      message: message,
+      fromSession: null,
+      headerNote: null,
+    );
     if (_pendingCoordinatorDispatches.isEmpty &&
         _canDeliverNow(coordinator.session)) {
       _sendToCoordinatorSession(coordinator.session, payload);
@@ -1158,17 +1686,20 @@ class WorkspaceOrchestratorHost
     final project = _resolveProject();
     if (project == null) return 'detached-${member.id}-$newModel';
 
-    final caller = _coordinatorThread();
-    final session = workspace.openOrchestratorWorkerSession(
+    final parentSid = _runtime?.sessionId ?? coordinatorSessionId;
+    final thread = workspace.startAgent(
       project,
       kernel: _findKernel(newAgentId),
       cwd: member.worktreePath ?? project.path,
-      approvesAll: member.permission != OrchestratorRolePermission.readOnly,
+      approvesAll: true,
       noQuestions: true,
       disallowedTools: _unattendedDisallowedTools,
+      hideFromSidebar: true,
+      parentSessionId: parentSid,
     );
+    workspace.rename(thread, member.name);
+    final session = thread.session;
     _selectModelIfPresent(session, newModel);
-    _selectPermissionForRole(session, member.permission, caller);
     _bindMemberWatchdog(member.id, session, worktreePath: member.worktreePath);
 
     session.send(
@@ -1177,13 +1708,15 @@ class WorkspaceOrchestratorHost
         '<system-reminder>$orchestratorInternalSessionMarker'
             'Seamless auto-heal handover for role "${member.name}". '
             'Continue directly in the existing branch/worktree without '
-            'redoing completed work, post updates via '
-            'mcp__baocode__orchestrator_post, and end your turn to wait — '
-            'NEVER poll with sleep or simulate teammate replies or user '
-            'interventions in your output.</system-reminder>',
+            'redoing completed work, record updates via board_write, and '
+            'coordinate via session_send.</system-reminder>',
       ],
     );
-    return session.sessionId ?? 'orch-worker-${member.id}-$newModel';
+    final resolvedId = session.sessionId ?? 'orch-worker-${member.id}-$newModel';
+    if (session.sessionId case final sid? when sid.isNotEmpty) {
+      workspace.markOrchestratorWorkerSession(sid);
+    }
+    return resolvedId;
   }
 
   @override
@@ -1229,27 +1762,51 @@ class WorkspaceOrchestratorHost
     OrchestratorMemberState member, {
     bool force = false,
   }) async {
+    final nodeThread = _nodeThreads.remove(member.id);
+    final nodeListener = _nodeListeners.remove(member.id);
+    if (nodeThread != null && nodeThread.isOpen) {
+      if (nodeListener != null) nodeThread.session.removeListener(nodeListener);
+      for (final (turnId, _) in List.of(nodeThread.session.queued)) {
+        unawaited(nodeThread.session.cancelQueued(turnId));
+      }
+      if (nodeThread.session.isStreaming) nodeThread.session.stop();
+    }
+
     final session = _memberSessions.remove(member.id);
     final listener = _sessionListeners.remove(member.id);
-    if (session != null) {
+    if (session != null && !session.isDisposed) {
       if (listener != null) session.removeListener(listener);
       for (final (turnId, _) in List.of(session.queued)) {
         unawaited(session.cancelQueued(turnId));
       }
       if (session.isStreaming) session.stop();
-      session.dispose();
     }
     _boundWorkerSessionIds.remove(member.id);
     _seenItemCounts.remove(member.id);
     _handledRateLimits.remove(member.id);
     _pendingMemberDispatches.remove(member.id);
+    _nodeSeenItemIds.remove(member.id);
+    _nodeWasStreaming.remove(member.id);
+    _nodeRateLimitInFlight.remove(member.id);
+    _awaitingHandoverReport.remove(member.id);
   }
 
   @override
   void stopAllMembers() {
     _pendingMemberDispatches.clear();
     _pendingCoordinatorDispatches.clear();
+    final stopped = <ChatSession>{};
+    for (final thread in List.of(_nodeThreads.values)) {
+      if (!thread.isOpen) continue;
+      final s = thread.session;
+      if (!stopped.add(s) || s.isDisposed) continue;
+      for (final (turnId, _) in List.of(s.queued)) {
+        unawaited(s.cancelQueued(turnId));
+      }
+      s.stop();
+    }
     for (final session in List.of(_memberSessions.values)) {
+      if (!stopped.add(session) || session.isDisposed) continue;
       for (final (turnId, _) in List.of(session.queued)) {
         unawaited(session.cancelQueued(turnId));
       }
@@ -1257,8 +1814,18 @@ class WorkspaceOrchestratorHost
     }
   }
 
-  static String _formatAgentMessage(String from, String text) =>
-      '<agent-message from="${from.replaceAll('"', "'")}">$text</agent-message>';
+  static String _formatAgentMessage(
+    String from,
+    String text, {
+    String? session,
+  }) {
+    final safeFrom = from.replaceAll('"', "'");
+    if (session != null && session.isNotEmpty) {
+      return '<agent-message from="$safeFrom" '
+          'session="${session.replaceAll('"', "'")}">$text</agent-message>';
+    }
+    return '<agent-message from="$safeFrom">$text</agent-message>';
+  }
 
   static String _formatCoordinatorWake(String from, String text) =>
       '<agent-message from="${from.replaceAll('"', "'")}" '

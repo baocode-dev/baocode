@@ -400,6 +400,361 @@ enum OrchestratorMemberStatus {
   }
 }
 
+/// Review gate status tracked per v2 bound node (`orchestrator_mark`).
+enum OrchestratorReviewStatus {
+  pending('pending'),
+  passed('passed'),
+  rejected('rejected');
+
+  const OrchestratorReviewStatus(this.id);
+
+  final String id;
+
+  static OrchestratorReviewStatus parse(Object? raw) {
+    final value = raw is String ? raw.trim().toLowerCase() : '';
+    return switch (value) {
+      'passed' || 'pass' || 'approved' => passed,
+      'rejected' || 'reject' => rejected,
+      _ => pending,
+    };
+  }
+}
+
+/// Live v2 bound node state tracked for each worker spawned under a `.scheduler`
+/// orchestration run.
+@immutable
+class OrchestratorNodeState {
+  const OrchestratorNodeState({
+    required this.name,
+    required this.roleName,
+    this.roleId = '',
+    this.stage = OrchestratorRoleStage.build,
+    required this.agentId,
+    required this.agentLabel,
+    required this.model,
+    this.effort = '',
+    this.sessionId,
+    this.status = OrchestratorMemberStatus.working,
+    this.worktreeBranch,
+    this.worktreePath,
+    this.filesOwned = const [],
+    this.reviewStatus = OrchestratorReviewStatus.pending,
+    this.reviewNote,
+    this.rejectCount = 0,
+    this.rejectOverrideApproved = false,
+    this.fallbackCount = 0,
+    this.failedOverFrom,
+    this.hasWroteBoard = false,
+    this.lastActivity = '',
+    this.editedFilesCount = 0,
+    this.hasUnmergedCommits = false,
+    this.merged = false,
+    this.startedAt,
+    this.elapsed = Duration.zero,
+    this.brief = '',
+    this.traces = const [],
+  });
+
+  /// Unique human-readable short name allocated for this instance (e.g. `"后端"`,
+  /// `"前端-2"`).
+  final String name;
+
+  /// Role name defined in the `.scheduler` file (e.g. `"前端"`).
+  final String roleName;
+
+  /// Optional role id defined in the `.scheduler` file.
+  final String roleId;
+
+  final OrchestratorRoleStage stage;
+  final String agentId;
+  final String agentLabel;
+  final String model;
+  final String effort;
+
+  /// Bound native conversation / thread id (kept internal; never shown as raw
+  /// UUID in coordinator progress reminders).
+  final String? sessionId;
+
+  final OrchestratorMemberStatus status;
+  final String? worktreeBranch;
+  final String? worktreePath;
+  final List<String> filesOwned;
+  final OrchestratorReviewStatus reviewStatus;
+  final String? reviewNote;
+  final int rejectCount;
+
+  /// Set true when the user explicitly approves continuing after reaching
+  /// `maxRejects`.
+  final bool rejectOverrideApproved;
+
+  final int fallbackCount;
+  final String? failedOverFrom;
+  final bool hasWroteBoard;
+  final String lastActivity;
+  final int editedFilesCount;
+  final bool hasUnmergedCommits;
+  final bool merged;
+  final DateTime? startedAt;
+  final Duration elapsed;
+  final String brief;
+  final List<OrchestratorTraceEntry> traces;
+
+  /// Whether this node holds an active file write lock.
+  bool get holdsWriteLock =>
+      stage != OrchestratorRoleStage.verify &&
+      filesOwned.isNotEmpty &&
+      !status.isTerminal;
+
+  /// Whether this node has an unmerged git worktree branch.
+  bool get hasOpenWorktree =>
+      status != OrchestratorMemberStatus.killed &&
+      !merged &&
+      ((worktreeBranch != null && worktreeBranch!.trim().isNotEmpty) ||
+          hasUnmergedCommits);
+
+  /// Projects into legacy [OrchestratorMemberState] so Wave 1 UI widgets keep
+  /// rendering cleanly until Wave 2 migrates them directly to [OrchestratorNodeState].
+  OrchestratorMemberState toMemberState() => OrchestratorMemberState(
+    id: name,
+    name: name,
+    role: roleName,
+    agentId: agentId,
+    agentLabel: agentLabel,
+    model: model,
+    effort: effort,
+    status: status,
+    currentActivity: lastActivity,
+    editedFilesCount: editedFilesCount,
+    elapsed: elapsed,
+    traces: traces,
+    filesOwned: filesOwned,
+    permission: stage == OrchestratorRoleStage.verify
+        ? OrchestratorRolePermission.readOnly
+        : OrchestratorRolePermission.write,
+    stage: stage,
+    worktreePath: worktreePath,
+    worktreeBranch: worktreeBranch,
+    hasUnmergedCommits: hasUnmergedCommits,
+    failedOverFrom: failedOverFrom,
+    rejectCount: rejectCount,
+    threadId: sessionId,
+    brief: brief,
+    startedAt: startedAt,
+  );
+
+  OrchestratorNodeState copyWith({
+    String? name,
+    String? roleName,
+    String? roleId,
+    OrchestratorRoleStage? stage,
+    String? agentId,
+    String? agentLabel,
+    String? model,
+    String? effort,
+    String? sessionId,
+    OrchestratorMemberStatus? status,
+    String? worktreeBranch,
+    String? worktreePath,
+    List<String>? filesOwned,
+    OrchestratorReviewStatus? reviewStatus,
+    String? reviewNote,
+    bool clearReviewNote = false,
+    int? rejectCount,
+    bool? rejectOverrideApproved,
+    int? fallbackCount,
+    String? failedOverFrom,
+    bool? hasWroteBoard,
+    String? lastActivity,
+    int? editedFilesCount,
+    bool? hasUnmergedCommits,
+    bool? merged,
+    DateTime? startedAt,
+    Duration? elapsed,
+    String? brief,
+    List<OrchestratorTraceEntry>? traces,
+  }) => OrchestratorNodeState(
+    name: name ?? this.name,
+    roleName: roleName ?? this.roleName,
+    roleId: roleId ?? this.roleId,
+    stage: stage ?? this.stage,
+    agentId: agentId ?? this.agentId,
+    agentLabel: agentLabel ?? this.agentLabel,
+    model: model ?? this.model,
+    effort: effort ?? this.effort,
+    sessionId: sessionId ?? this.sessionId,
+    status: status ?? this.status,
+    worktreeBranch: worktreeBranch ?? this.worktreeBranch,
+    worktreePath: worktreePath ?? this.worktreePath,
+    filesOwned: filesOwned ?? this.filesOwned,
+    reviewStatus: reviewStatus ?? this.reviewStatus,
+    reviewNote: clearReviewNote ? null : (reviewNote ?? this.reviewNote),
+    rejectCount: rejectCount ?? this.rejectCount,
+    rejectOverrideApproved:
+        rejectOverrideApproved ?? this.rejectOverrideApproved,
+    fallbackCount: fallbackCount ?? this.fallbackCount,
+    failedOverFrom: failedOverFrom ?? this.failedOverFrom,
+    hasWroteBoard: hasWroteBoard ?? this.hasWroteBoard,
+    lastActivity: lastActivity ?? this.lastActivity,
+    editedFilesCount: editedFilesCount ?? this.editedFilesCount,
+    hasUnmergedCommits: hasUnmergedCommits ?? this.hasUnmergedCommits,
+    merged: merged ?? this.merged,
+    startedAt: startedAt ?? this.startedAt,
+    elapsed: elapsed ?? this.elapsed,
+    brief: brief ?? this.brief,
+    traces: traces ?? this.traces,
+  );
+
+  Map<String, Object?> toJson() => {
+    'name': name,
+    'roleName': roleName,
+    if (roleId.isNotEmpty) 'roleId': roleId,
+    'stage': stage.id,
+    'agentId': agentId,
+    'agentLabel': agentLabel,
+    'model': model,
+    if (effort.isNotEmpty) 'effort': effort,
+    if (sessionId != null) 'sessionId': sessionId,
+    'status': status.id,
+    if (worktreeBranch != null) 'worktreeBranch': worktreeBranch,
+    if (worktreePath != null) 'worktreePath': worktreePath,
+    if (filesOwned.isNotEmpty) 'filesOwned': filesOwned,
+    'reviewStatus': reviewStatus.id,
+    if (reviewNote != null && reviewNote!.isNotEmpty) 'reviewNote': reviewNote,
+    if (rejectCount > 0) 'rejectCount': rejectCount,
+    if (rejectOverrideApproved) 'rejectOverrideApproved': true,
+    if (fallbackCount > 0) 'fallbackCount': fallbackCount,
+    if (failedOverFrom != null) 'failedOverFrom': failedOverFrom,
+    if (hasWroteBoard) 'hasWroteBoard': true,
+    if (lastActivity.isNotEmpty) 'lastActivity': lastActivity,
+    if (editedFilesCount > 0) 'editedFilesCount': editedFilesCount,
+    if (hasUnmergedCommits) 'hasUnmergedCommits': true,
+    if (merged) 'merged': true,
+    if (startedAt != null) 'startedAt': startedAt!.toIso8601String(),
+    if (elapsed > Duration.zero) 'elapsedSeconds': elapsed.inSeconds,
+    if (brief.isNotEmpty) 'brief': brief,
+    if (traces.isNotEmpty) 'traces': [for (final t in traces) t.toJson()],
+  };
+
+  factory OrchestratorNodeState.fromJson(Map<Object?, Object?> json) {
+    final rawFiles = json['filesOwned'] ?? json['files_owned'];
+    final rawTraces = json['traces'];
+    final agentId = canonicalOrchestratorAgentId(
+      '${json['agentId'] ?? json['agent'] ?? ''}',
+    );
+    final rawAgentLabel = '${json['agentLabel'] ?? json['agent'] ?? ''}'.trim();
+    final name = '${json['name'] ?? json['id'] ?? ''}'.trim();
+    final roleName = '${json['roleName'] ?? json['role'] ?? name}'.trim();
+    return OrchestratorNodeState(
+      name: name,
+      roleName: roleName.isEmpty ? name : roleName,
+      roleId: '${json['roleId'] ?? ''}'.trim(),
+      stage: OrchestratorRoleStage.parse(json['stage']),
+      agentId: agentId,
+      agentLabel: rawAgentLabel.isEmpty
+          ? defaultOrchestratorAgentLabel(agentId)
+          : rawAgentLabel,
+      model: '${json['model'] ?? ''}'.trim(),
+      effort: '${json['effort'] ?? ''}'.trim(),
+      sessionId: (json['sessionId'] ?? json['threadId']) as String?,
+      status: OrchestratorMemberStatus.parse(json['status']),
+      worktreeBranch: json['worktreeBranch'] as String?,
+      worktreePath: json['worktreePath'] as String?,
+      filesOwned: rawFiles is List
+          ? [
+              for (final f in rawFiles)
+                if ('$f'.trim().isNotEmpty) '$f'.trim(),
+            ]
+          : const [],
+      reviewStatus: OrchestratorReviewStatus.parse(json['reviewStatus']),
+      reviewNote: json['reviewNote'] as String?,
+      rejectCount: (json['rejectCount'] as num?)?.toInt() ?? 0,
+      rejectOverrideApproved: json['rejectOverrideApproved'] == true,
+      fallbackCount: (json['fallbackCount'] as num?)?.toInt() ?? 0,
+      failedOverFrom: json['failedOverFrom'] as String?,
+      hasWroteBoard: json['hasWroteBoard'] == true,
+      lastActivity: '${json['lastActivity'] ?? json['currentActivity'] ?? ''}',
+      editedFilesCount: (json['editedFilesCount'] as num?)?.toInt() ?? 0,
+      hasUnmergedCommits: json['hasUnmergedCommits'] == true,
+      merged: json['merged'] == true,
+      startedAt: DateTime.tryParse('${json['startedAt'] ?? ''}'),
+      elapsed: Duration(
+        seconds: (json['elapsedSeconds'] as num?)?.toInt() ?? 0,
+      ),
+      brief: '${json['brief'] ?? ''}',
+      traces: rawTraces is List
+          ? [
+              for (final t in rawTraces)
+                if (t is Map) OrchestratorTraceEntry.fromJson(t),
+            ]
+          : const [],
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is OrchestratorNodeState &&
+      other.name == name &&
+      other.roleName == roleName &&
+      other.roleId == roleId &&
+      other.stage == stage &&
+      other.agentId == agentId &&
+      other.agentLabel == agentLabel &&
+      other.model == model &&
+      other.effort == effort &&
+      other.sessionId == sessionId &&
+      other.status == status &&
+      other.worktreeBranch == worktreeBranch &&
+      other.worktreePath == worktreePath &&
+      listEquals(other.filesOwned, filesOwned) &&
+      other.reviewStatus == reviewStatus &&
+      other.reviewNote == reviewNote &&
+      other.rejectCount == rejectCount &&
+      other.rejectOverrideApproved == rejectOverrideApproved &&
+      other.fallbackCount == fallbackCount &&
+      other.failedOverFrom == failedOverFrom &&
+      other.hasWroteBoard == hasWroteBoard &&
+      other.lastActivity == lastActivity &&
+      other.editedFilesCount == editedFilesCount &&
+      other.hasUnmergedCommits == hasUnmergedCommits &&
+      other.merged == merged &&
+      other.startedAt == startedAt &&
+      other.elapsed == elapsed &&
+      other.brief == brief &&
+      listEquals(other.traces, traces);
+
+  @override
+  int get hashCode => Object.hashAll([
+    name,
+    roleName,
+    roleId,
+    stage,
+    agentId,
+    agentLabel,
+    model,
+    effort,
+    sessionId,
+    status,
+    worktreeBranch,
+    worktreePath,
+    Object.hashAll(filesOwned),
+    reviewStatus,
+    reviewNote,
+    rejectCount,
+    rejectOverrideApproved,
+    fallbackCount,
+    failedOverFrom,
+    hasWroteBoard,
+    lastActivity,
+    editedFilesCount,
+    hasUnmergedCommits,
+    merged,
+    startedAt,
+    elapsed,
+    brief,
+    Object.hashAll(traces),
+  ]);
+}
+
 /// One compact tool trace line shown when a member's live activity row expands.
 @immutable
 class OrchestratorTraceEntry {

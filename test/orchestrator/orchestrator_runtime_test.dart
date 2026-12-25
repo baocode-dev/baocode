@@ -1,8 +1,81 @@
 import 'package:baocode/orchestrator/orchestrator_events.dart';
 import 'package:baocode/orchestrator/orchestrator_mode.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
-import 'package:baocode/orchestrator/orchestrator_store.dart';
+import 'package:baocode/orchestrator/orchestrator_session_store.dart';
+import 'package:baocode/orchestrator/scheduler_file.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+const _customDefaultMode = OrchestratorMode(
+  id: 'custom-default',
+  name: '自定义编排器',
+  description: 'Codex 开发 · Antigravity 审查',
+  roles: [
+    OrchestratorRole(
+      id: 'dev',
+      stage: OrchestratorRoleStage.build,
+      name: '开发',
+      duty: '并行写实现与单测',
+      agentId: 'codex',
+      agentLabel: 'Codex',
+      model: 'gpt-5.4-codex',
+      countPolicy: OrchestratorCountPolicy.upToTwo,
+      permission: OrchestratorRolePermission.write,
+    ),
+    OrchestratorRole(
+      id: 'rev',
+      stage: OrchestratorRoleStage.verify,
+      name: '审查',
+      duty: '只读查 diff 与全量测试',
+      agentId: 'antigravity',
+      agentLabel: 'Antigravity',
+      model: 'gemini-4-neon-high',
+      countPolicy: OrchestratorCountPolicy.fixedOne,
+      permission: OrchestratorRolePermission.readOnly,
+    ),
+  ],
+  rules: OrchestratorRules(
+    reviewGate: true,
+    isolateBranch: true,
+    autoFallback: true,
+    maxRejects: 3,
+  ),
+);
+
+const _codeAndTestMode = OrchestratorMode(
+  id: 'code-and-test',
+  name: '写测分离',
+  description: 'Claude 功能实现 · Antigravity 测试找茬',
+  roles: [
+    OrchestratorRole(
+      id: 'impl',
+      stage: OrchestratorRoleStage.build,
+      name: '功能实现',
+      duty: '实现业务代码',
+      agentId: 'claude-code',
+      agentLabel: 'Claude Code',
+      model: 'claude-sonnet-4-6',
+      countPolicy: OrchestratorCountPolicy.fixedOne,
+      permission: OrchestratorRolePermission.write,
+    ),
+    OrchestratorRole(
+      id: 'qa',
+      stage: OrchestratorRoleStage.verify,
+      name: '测试找茬',
+      duty: '写边界单测与找茬',
+      agentId: 'antigravity',
+      agentLabel: 'Antigravity',
+      model: 'gemini-4-neon-high',
+      countPolicy: OrchestratorCountPolicy.fixedOne,
+      permission: OrchestratorRolePermission.testOnly,
+    ),
+  ],
+  rules: OrchestratorRules(
+    reviewGate: true,
+    isolateBranch: false,
+    autoFallback: true,
+    maxRejects: 2,
+  ),
+);
 
 class _RecordingHost implements OrchestratorHostDelegate {
   final List<({String memberId, String brief, bool isolateBranch})> spawns = [];
@@ -126,10 +199,7 @@ void main() {
     test(
       'startDesign -> refineDraftFromPrompt -> inline edits -> saveDraft',
       () async {
-        final store = OrchestratorStore(
-          storage: MemoryOrchestratorModeStorage(),
-        );
-        final runtime = OrchestratorRuntime(store: store);
+        final runtime = OrchestratorRuntime();
         addTearDown(runtime.dispose);
 
         runtime.startDesign();
@@ -203,12 +273,12 @@ void main() {
           isFalse,
         );
 
-        // Save to store and switch into saved mode.
+        // Save draft in memory and switch into active mode.
         final saved = await runtime.saveDraft();
         expect(saved, isNotNull);
         expect(runtime.draft!.isSaved, isTrue);
         expect(runtime.activeMode?.id, saved!.id);
-        expect(store.byId(saved.id)?.name, '我的主力全栈队');
+        expect(saved.name, '我的主力全栈队');
 
         runtime.startWithSavedMode();
         expect(runtime.isDesigning, isFalse);
@@ -216,12 +286,11 @@ void main() {
       },
     );
 
-    test('startDesign loads existing saved mode into blueprint card', () {
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      final runtime = OrchestratorRuntime(store: store);
+    test('startDesign loads existing mode into blueprint card', () {
+      final runtime = OrchestratorRuntime();
       addTearDown(runtime.dispose);
 
-      runtime.startDesign(existingModeId: OrchestratorStore.codeAndTestId);
+      runtime.startDesign(existingMode: _codeAndTestMode);
       expect(runtime.isDesigning, isTrue);
       expect(runtime.draft, isNotNull);
       expect(runtime.draft!.isEditingExisting, isTrue);
@@ -291,10 +360,7 @@ void main() {
       'rejects overlapping parallel writers with actionable owner error',
       () async {
         final host = _RecordingHost();
-        final runtime = OrchestratorRuntime(
-          store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
-          host: host,
-        );
+        final runtime = OrchestratorRuntime(host: host);
         addTearDown(runtime.dispose);
 
         await runtime.spawnMember(
@@ -364,12 +430,9 @@ void main() {
     () {
       test('routes peer posts, supports direct @member injection, and filters board reads', () async {
         final host = _RecordingHost();
-        final store = OrchestratorStore(
-          storage: MemoryOrchestratorModeStorage(),
-        );
-        final runtime = OrchestratorRuntime(store: store, host: host);
+        final runtime = OrchestratorRuntime(host: host);
         addTearDown(runtime.dispose);
-        runtime.selectMode(store.byId(OrchestratorStore.customDefaultId));
+        runtime.selectMode(_customDefaultMode);
 
         await runtime.spawnMember(
           id: 'fe',
@@ -441,12 +504,9 @@ void main() {
 
       test('auto-heals rate-limited member to fallback packing brief, refs, and diff', () async {
         final host = _RecordingHost();
-        final store = OrchestratorStore(
-          storage: MemoryOrchestratorModeStorage(),
-        );
-        final runtime = OrchestratorRuntime(store: store, host: host);
+        final runtime = OrchestratorRuntime(host: host);
         addTearDown(runtime.dispose);
-        runtime.selectMode(store.byId(OrchestratorStore.customDefaultId));
+        runtime.selectMode(_customDefaultMode);
 
         await runtime.spawnMember(
           id: 'be',
@@ -501,13 +561,10 @@ void main() {
 
       test('escalates to human decision card on maxRejects and resumes team on resolve', () async {
         final host = _RecordingHost();
-        final store = OrchestratorStore(
-          storage: MemoryOrchestratorModeStorage(),
-        );
-        final runtime = OrchestratorRuntime(store: store, host: host);
+        final runtime = OrchestratorRuntime(host: host);
         addTearDown(runtime.dispose);
         // 写测分离 has maxRejects = 2
-        runtime.selectMode(store.byId(OrchestratorStore.codeAndTestId));
+        runtime.selectMode(_codeAndTestMode);
 
         await runtime.spawnMember(
           id: 'be',
@@ -533,7 +590,7 @@ void main() {
           kind: OrchestratorBoardPostKind.reviewReject,
           body: 'Round 2 issue',
         );
-        expect(runtime.phase, OrchestratorPhase.awaitingDecision);
+        expect(runtime.phase, OrchestratorPhase.running);
         final pending = runtime.pendingDecision;
         expect(pending, isNotNull);
         expect(pending!.options.length, greaterThanOrEqualTo(2));
@@ -553,12 +610,9 @@ void main() {
 
       test('blocks kill with unmerged commits unless forced, enforces reviewGate on merge, and builds delivery ledger', () async {
         final host = _RecordingHost();
-        final store = OrchestratorStore(
-          storage: MemoryOrchestratorModeStorage(),
-        );
-        final runtime = OrchestratorRuntime(store: store, host: host);
+        final runtime = OrchestratorRuntime(host: host);
         addTearDown(runtime.dispose);
-        runtime.selectMode(store.byId(OrchestratorStore.customDefaultId));
+        runtime.selectMode(_customDefaultMode);
 
         await runtime.spawnMember(
           id: 'be',
@@ -672,11 +726,7 @@ void main() {
 
       test('auto-surfaces decision card on decision post, respects autoFallback=false, and resolves via registry', () async {
         final host = _RecordingHost();
-        final store = OrchestratorStore(
-          storage: MemoryOrchestratorModeStorage(),
-        );
         final runtime = OrchestratorRuntime(
-          store: store,
           host: host,
           sessionId: 'coord-99',
           cwd: '/tmp/repo-99',
@@ -691,11 +741,9 @@ void main() {
         expect(designNote, contains('NEVER ask the user clarifying questions'));
         expect(designNote, contains('mcp__baocode__orchestrator_draft'));
 
-        final noFallbackMode = store
-            .byId(OrchestratorStore.customDefaultId)!
-            .copyWith(
-              rules: const OrchestratorRules(
-                reviewGate: true,
+        final noFallbackMode = _customDefaultMode.copyWith(
+          rules: const OrchestratorRules(
+            reviewGate: true,
                 isolateBranch: true,
                 autoFallback: false,
                 maxRejects: 3,
@@ -748,7 +796,7 @@ void main() {
           kind: OrchestratorBoardPostKind.decision,
           body: '短信验证码有效期选 5 分钟还是 10 分钟？',
         );
-        expect(runtime.phase, OrchestratorPhase.awaitingDecision);
+        expect(runtime.phase, OrchestratorPhase.running);
         expect(runtime.pendingDecision, isNotNull);
         expect(runtime.pendingDecision!.question, contains('5 分钟还是 10 分钟'));
       });
@@ -757,10 +805,7 @@ void main() {
         'controlMember(switchTarget) binds new worker session in registry',
         () async {
           final host = _RecordingHost();
-          final store = OrchestratorStore(
-            storage: MemoryOrchestratorModeStorage(),
-          );
-          final runtime = OrchestratorRuntime(store: store, host: host);
+          final runtime = OrchestratorRuntime(host: host);
           addTearDown(runtime.dispose);
 
           await runtime.spawnMember(
@@ -791,13 +836,10 @@ void main() {
 
       test('resolveDecision handles switch_fallback and override_merge on maxRejects', () async {
         final host = _RecordingHost();
-        final store = OrchestratorStore(
-          storage: MemoryOrchestratorModeStorage(),
-        );
-        final runtime = OrchestratorRuntime(store: store, host: host);
+        final runtime = OrchestratorRuntime(host: host);
         addTearDown(runtime.dispose);
         // 写测分离 has maxRejects = 2 and reviewGate = true
-        runtime.selectMode(store.byId(OrchestratorStore.codeAndTestId));
+        runtime.selectMode(_codeAndTestMode);
 
         await runtime.spawnMember(
           id: 'be',
@@ -894,12 +936,9 @@ void main() {
 
       test('resolveDecision(switch_fallback) notifies coordinator when no fallback configured', () async {
         final host = _RecordingHost();
-        final store = OrchestratorStore(
-          storage: MemoryOrchestratorModeStorage(),
-        );
-        final runtime = OrchestratorRuntime(store: store, host: host);
+        final runtime = OrchestratorRuntime(host: host);
         addTearDown(runtime.dispose);
-        runtime.selectMode(store.byId(OrchestratorStore.codeAndTestId));
+        runtime.selectMode(_codeAndTestMode);
 
         await runtime.spawnMember(
           id: 'be',
@@ -941,14 +980,11 @@ void main() {
       'startDesign preserves earlier saved blueprints and war-room cards',
       () async {
         final host = _RecordingHost();
-        final store = OrchestratorStore(
-          storage: MemoryOrchestratorModeStorage(),
-        );
-        final runtime = OrchestratorRuntime(store: store, host: host);
+        final runtime = OrchestratorRuntime(host: host);
         addTearDown(runtime.dispose);
 
         // Design & save first mode.
-        runtime.startDesign(existingModeId: OrchestratorStore.customDefaultId);
+        runtime.startDesign(existingMode: _customDefaultMode);
         await runtime.saveDraft();
         runtime.startWithSavedMode();
 
@@ -972,7 +1008,7 @@ void main() {
         expect(runtime.timeline.length, 3);
 
         // Starting another design session must NOT erase any previous cards.
-        runtime.startDesign(existingModeId: OrchestratorStore.codeAndTestId);
+        runtime.startDesign(existingMode: _codeAndTestMode);
         expect(runtime.timeline.length, 4);
         expect(
           runtime.timeline.whereType<OrchestratorBlueprintItem>().length,
@@ -991,11 +1027,10 @@ void main() {
 
     test('toSnapshotJson / restoreSnapshotJson round-trips all cards and normalizes working members', () async {
       final host = _RecordingHost();
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      final runtime = OrchestratorRuntime(store: store, host: host);
+      final runtime = OrchestratorRuntime(host: host);
       addTearDown(runtime.dispose);
 
-      runtime.startDesign(existingModeId: OrchestratorStore.customDefaultId);
+      runtime.startDesign(existingMode: _customDefaultMode);
       await runtime.saveDraft();
       runtime.startWithSavedMode();
 
@@ -1045,14 +1080,11 @@ void main() {
 
       final snap = runtime.toSnapshotJson();
 
-      final restored = OrchestratorRuntime(
-        store: store,
-        host: _RecordingHost(),
-      );
+      final restored = OrchestratorRuntime(host: _RecordingHost());
       addTearDown(restored.dispose);
       expect(restored.restoreSnapshotJson(snap), isTrue);
 
-      expect(restored.activeMode?.id, OrchestratorStore.customDefaultId);
+      expect(restored.activeMode?.id, _customDefaultMode.id);
       expect(restored.timeline.length, 3);
       expect(restored.timeline[0], isA<OrchestratorBlueprintItem>());
       expect(restored.timeline[1], isA<OrchestratorContractItem>());
@@ -1078,9 +1110,7 @@ void main() {
     });
 
     test('idle sibling runtime in same cwd never steals registry resolution from active runtime', () {
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
       final active = OrchestratorRuntime(
-        store: store,
         sessionId: 'sess-a',
         cwd: '/repo/same',
       );
@@ -1088,7 +1118,6 @@ void main() {
       active.startDesign();
 
       final idleSibling = OrchestratorRuntime(
-        store: store,
         sessionId: 'sess-b',
         cwd: '/repo/same',
       );
@@ -1107,8 +1136,7 @@ void main() {
 
     test('recordHumanIntervention logs objective board post and notifies coordinator without double-dispatch', () async {
       final host = _RecordingHost();
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      final runtime = OrchestratorRuntime(store: store, host: host);
+      final runtime = OrchestratorRuntime(host: host);
       addTearDown(runtime.dispose);
 
       await runtime.spawnMember(
@@ -1153,11 +1181,10 @@ void main() {
     });
 
     test('effort persists across JSON/snapshots and updateActiveMode updates in place without entering design mode', () async {
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      final runtime = OrchestratorRuntime(store: store);
+      final runtime = OrchestratorRuntime();
       addTearDown(runtime.dispose);
 
-      final base = store.byId(OrchestratorStore.customDefaultId)!;
+      const base = _customDefaultMode;
       runtime.selectMode(base);
       expect(runtime.isDesigning, isFalse);
 
@@ -1177,7 +1204,7 @@ void main() {
       expect(runtime.activeMode?.roles.first.model, 'gpt-5.4-mini');
       expect(runtime.activeMode?.roles.first.effort, 'xhigh');
       expect(runtime.activeMode?.leader.effort, 'medium');
-      expect(store.byId(updated.id)?.roles.first.effort, 'xhigh');
+      expect(updated.roles.first.effort, 'xhigh');
       expect(runtime.activeModeSystemNote(), contains('effort: xhigh'));
 
       // Spawn member with explicit effort and verify snapshot round-trip.
@@ -1194,7 +1221,7 @@ void main() {
       expect(runtime.memberByIdOrName('be')!.effort, 'xhigh');
 
       final snap = runtime.toSnapshotJson();
-      final restored = OrchestratorRuntime(store: store);
+      final restored = OrchestratorRuntime();
       addTearDown(restored.dispose);
       restored.restoreSnapshotJson(snap);
 
@@ -1204,8 +1231,7 @@ void main() {
     });
 
     test('activeModeSystemNote mandates team delegation even for non-coding questions and reflects active roster', () async {
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      final runtime = OrchestratorRuntime(store: store);
+      final runtime = OrchestratorRuntime();
       addTearDown(runtime.dispose);
       final debateMode = const OrchestratorMode(
         id: 'debate-mode',
@@ -1269,10 +1295,9 @@ void main() {
     });
 
     test('finishCoordinatorTurnIfIdle resets running coordinator when no member spawned, but preserves running when members exist', () async {
-      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-      final runtime = OrchestratorRuntime(store: store);
+      final runtime = OrchestratorRuntime();
       addTearDown(runtime.dispose);
-      runtime.selectMode(store.byId(OrchestratorStore.customDefaultId)!);
+      runtime.selectMode(_customDefaultMode);
 
       runtime.beginCoordinatorTurn(prompt: '你好');
       expect(runtime.phase, OrchestratorPhase.running);
@@ -1290,6 +1315,642 @@ void main() {
       );
       runtime.finishCoordinatorTurnIfIdle();
       expect(runtime.phase, OrchestratorPhase.running);
+    });
+  });
+
+  group('Orchestrator v2: 4-phase state machine, ContextReminderBuilder, Gatekeeper & persistence', () {
+    test('4-phase lifecycle (idle -> drafting -> running -> completed), file watcher, canvas write-back, and single-consumption pendingEvents', () async {
+      final storage = MemorySchedulerFileStorage();
+      final sf = SchedulerFile(
+        storage: storage,
+        clock: () => DateTime(2026, 12, 25, 11, 0, 0),
+      );
+      final runtime = OrchestratorRuntime(
+        schedulerFile: sf,
+        sessionId: 'coord-v2-1',
+        cwd: '/tmp/v2-proj',
+      );
+      addTearDown(runtime.dispose);
+
+      // 1. idle phase reminder contains allocated schedulerPath, local catalog, schema with fallback="auto" & NO permission.
+      final paths = runtime.enterOrchestratorMode();
+      expect(runtime.phase, OrchestratorPhase.idle);
+      expect(runtime.autoConfirm, isFalse);
+      final idleReminder = runtime.buildCoordinatorReminder()!;
+      expect(idleReminder, contains(paths.schedulerPath));
+      expect(idleReminder, contains('"fallback":"auto"'));
+      expect(idleReminder, contains('NO "permission"'));
+      expect(idleReminder, contains('Do NOT call session_new'));
+
+      // 2. Agent writes .scheduler via native Write -> watcher reloads & transitions idle -> drafting!
+      const draftedFrame = SchedulerFrame(
+        title: '搜索服务重构',
+        roles: [
+          OrchestratorRole(
+            id: 'search_be',
+            stage: OrchestratorRoleStage.build,
+            name: '检索引擎',
+            duty: '构建倒排索引与查询接口',
+            agentId: 'codex',
+            agentLabel: 'Codex',
+            model: 'gpt-5.4-codex',
+            effort: 'high',
+            countPolicy: OrchestratorCountPolicy.upToTwo,
+          ),
+          OrchestratorRole(
+            id: 'qa',
+            stage: OrchestratorRoleStage.verify,
+            name: '质检员',
+            duty: '只读核查并发安全与基准测试',
+            agentId: 'antigravity',
+            agentLabel: 'Antigravity',
+            model: 'gemini-4-neon-high',
+            countPolicy: OrchestratorCountPolicy.fixedOne,
+          ),
+        ],
+        rules: OrchestratorRules(
+          reviewGate: true,
+          isolateBranch: true,
+          maxRejects: 2,
+        ),
+      );
+      await storage.writeExternal(
+        paths.schedulerPath,
+        draftedFrame.toPrettyJson(),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(runtime.phase, OrchestratorPhase.drafting);
+      expect(runtime.frame?.title, '搜索服务重构');
+
+      // 3. User edits a role on canvas -> atomic write-back + [画布修改] in pendingEvents.
+      final updatedRoles = [
+        draftedFrame.roles.first.copyWith(model: 'gpt-5.4-mini'),
+        draftedFrame.roles.last,
+      ];
+      await runtime.updateFrameFromCanvas(
+        draftedFrame.copyWith(roles: updatedRoles),
+      );
+      expect(runtime.pendingEvents, hasLength(1));
+      expect(runtime.pendingEvents.single, contains('[画布修改]'));
+      expect(runtime.pendingEvents.single, contains('gpt-5.4-mini'));
+
+      final persistedOnDisk = await sf.readScheduler(paths.schedulerPath);
+      expect(persistedOnDisk?.roles.first.model, 'gpt-5.4-mini');
+
+      // Drafting reminder consumes pendingEvents once and instructs native Edit.
+      final draftReminder1 = runtime.buildCoordinatorReminder()!;
+      expect(draftReminder1, contains(paths.schedulerPath));
+      expect(draftReminder1, contains('native Edit'));
+      expect(draftReminder1, contains('[画布修改]'));
+      expect(runtime.pendingEvents, isEmpty);
+
+      final draftReminder2 = runtime.buildCoordinatorReminder()!;
+      expect(draftReminder2, isNot(contains('[画布修改]')));
+
+      // 4. Confirm transitions drafting -> running & emits one-shot started note with DYNAMIC first role!
+      runtime.confirmScheduler();
+      expect(runtime.phase, OrchestratorPhase.running);
+      expect(runtime.hasPendingStartedNote, isTrue);
+
+      final startedNote = runtime.buildCoordinatorReminder()!;
+      expect(runtime.hasPendingStartedNote, isFalse);
+      expect(startedNote, contains('session_new'));
+      expect(startedNote, contains('检索引擎'));
+      expect(startedNote, contains('gpt-5.4-mini'));
+      expect(startedNote, contains('其余参数以工具 schema 为准'));
+      expect(startedNote, contains(paths.boardPath));
+      expect(startedNote, contains('board_write'));
+      expect(startedNote, contains('Coordinator-only'));
+
+      // Verify startedNote is strictly dynamic (never hardcoded!) with a totally different first role.
+      final altStarted = ContextReminderBuilder.startedNote(
+        schedulerPath: '/x/schedulers/other.scheduler',
+        boardPath: '/x/schedulers/other.board.md',
+        frame: const SchedulerFrame(
+          title: '算法优化',
+          roles: [
+            OrchestratorRole(
+              id: 'ml',
+              stage: OrchestratorRoleStage.build,
+              name: '内核调优师',
+              duty: 'SIMD 加速',
+              agentId: 'antigravity',
+              agentLabel: 'Antigravity',
+              model: 'gemini-4-carbon',
+              effort: 'xhigh',
+            ),
+          ],
+        ),
+      );
+      expect(altStarted, contains('内核调优师'));
+      expect(altStarted, contains('gemini-4-carbon'));
+      expect(altStarted, isNot(contains('gpt-5.4')));
+      expect(altStarted, isNot(contains('检索引擎')));
+
+      // 5. Subsequent running reminder shows Todo progress using ONLY short names (ZERO UUIDs!).
+      const rawUuid = '550e8400-e29b-41d4-a716-446655440000';
+      runtime.registerSpawnedNode(
+        const OrchestratorNodeState(
+          name: '检索引擎',
+          roleName: '检索引擎',
+          roleId: 'search_be',
+          stage: OrchestratorRoleStage.build,
+          agentId: 'codex',
+          agentLabel: 'Codex',
+          model: 'gpt-5.4-mini',
+          sessionId: rawUuid,
+          status: OrchestratorMemberStatus.working,
+          worktreeBranch: 'orch/search_be',
+          filesOwned: ['lib/search/'],
+        ),
+      );
+      await runtime.writeBoardEntry(
+        authorShortName: '检索引擎',
+        section: '接口约定',
+        content: '查询接口返回 RankedHit 列表',
+      );
+      runtime.recordPendingEvent('[限流接力] 检索引擎已切换模型');
+
+      final runningNote = runtime.buildCoordinatorReminder()!;
+      expect(runningNote, contains('检索引擎'));
+      expect(runningNote, isNot(contains(rawUuid)));
+      expect(runningNote, contains('1 entries'));
+      expect(runningNote, contains('RankedHit'));
+      expect(runningNote, contains('[限流接力]'));
+      expect(runningNote, contains('Open Gates Before Complete'));
+      expect(runningNote, contains('运行中节点'));
+      expect(runningNote, contains('未通过审查'));
+      expect(runningNote, contains('未合并的 worktree 分支'));
+    });
+
+    test('autoConfirm skips drafting pause and immediately locks scheduler into running', () async {
+      final storage = MemorySchedulerFileStorage();
+      final sf = SchedulerFile(storage: storage);
+      final runtime = OrchestratorRuntime(
+        schedulerFile: sf,
+        sessionId: 'coord-auto',
+        cwd: '/tmp/auto',
+      );
+      addTearDown(runtime.dispose);
+
+      final paths = runtime.enterOrchestratorMode(autoConfirm: true);
+      expect(runtime.autoConfirm, isTrue);
+
+      await storage.writeExternal(
+        paths.schedulerPath,
+        const SchedulerFrame(
+          title: '自动执行',
+          roles: [
+            OrchestratorRole(
+              id: 'dev',
+              stage: OrchestratorRoleStage.build,
+              name: '开发',
+              duty: '写代码',
+              agentId: 'codex',
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+            ),
+          ],
+        ).toPrettyJson(),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(runtime.phase, OrchestratorPhase.running);
+      expect(runtime.hasPendingStartedNote, isTrue);
+    });
+
+    test('unique short-name allocator & workerIdentityNote enforce peer roster, board_write, unattended statement, verify read-only, and no merge/complete', () {
+      final runtime = OrchestratorRuntime(
+        schedulerFile: SchedulerFile(storage: MemorySchedulerFileStorage()),
+        sessionId: 'coord-names',
+      );
+      addTearDown(runtime.dispose);
+
+      expect(runtime.allocateNodeShortName('前端'), '前端');
+      runtime.registerSpawnedNode(
+        const OrchestratorNodeState(
+          name: '前端',
+          roleName: '前端',
+          agentId: 'claude-code',
+          agentLabel: 'Claude Code',
+          model: 'claude-sonnet-4-6',
+          sessionId: 'sid-fe-1',
+        ),
+      );
+      expect(runtime.allocateNodeShortName('前端'), '前端-2');
+      runtime.registerSpawnedNode(
+        const OrchestratorNodeState(
+          name: '前端-2',
+          roleName: '前端',
+          agentId: 'claude-code',
+          agentLabel: 'Claude Code',
+          model: 'claude-sonnet-4-6',
+          sessionId: 'sid-fe-2',
+        ),
+      );
+      expect(runtime.allocateNodeShortName('前端'), '前端-3');
+      expect(runtime.allocateNodeShortName('后端'), '后端');
+
+      final buildNote = ContextReminderBuilder.workerIdentityNote(
+        assignedName: '前端-2',
+        role: const OrchestratorRole(
+          id: 'fe',
+          stage: OrchestratorRoleStage.build,
+          name: '前端',
+          duty: '构建表单页',
+          agentId: 'claude-code',
+          agentLabel: 'Claude Code',
+          model: 'claude-sonnet-4-6',
+        ),
+        boardPath: '/s/schedulers/run.board.md',
+        peerRoster: const ['指挥官', '前端', '前端-2', '审查'],
+        filesOwned: const ['lib/ui/form.dart'],
+      );
+      expect(buildNote, contains(orchestratorInternalSessionMarker));
+      expect(buildNote, contains('前端-2'));
+      expect(buildNote, contains('指挥官、前端、前端-2、审查'));
+      expect(buildNote, contains('session_send'));
+      expect(buildNote, contains('board_write'));
+      expect(
+        buildNote,
+        contains(
+          '你处于无人关注、静默完全权限的后台协作环境，严禁向用户提问或等待确认，遇分歧或阻塞直接发消息给队友或指挥官并写共识板',
+        ),
+      );
+      expect(buildNote, contains('严禁自行合并主分支'));
+      expect(buildNote, isNot(contains('只读审查约束')));
+
+      final verifyNote = ContextReminderBuilder.workerIdentityNote(
+        assignedName: '审查',
+        role: const OrchestratorRole(
+          id: 'rev',
+          stage: OrchestratorRoleStage.verify,
+          name: '审查',
+          duty: '审查代码',
+          agentId: 'antigravity',
+          agentLabel: 'Antigravity',
+          model: 'gemini-4-neon-high',
+        ),
+        boardPath: '/s/schedulers/run.board.md',
+        peerRoster: const ['指挥官', '前端', '审查'],
+      );
+      expect(verifyNote, contains('只读审查约束'));
+      expect(verifyNote, contains('严禁自行合并主分支'));
+    });
+
+    test('OrchestratorGatekeeper enforces phase, files_owned overlap, role count cap, maxRejects send lock, reviewGate merge lock, and complete open gates', () async {
+      final storage = MemorySchedulerFileStorage();
+      final runtime = OrchestratorRuntime(
+        schedulerFile: SchedulerFile(storage: storage),
+        sessionId: 'coord-gate',
+        cwd: '/tmp/gate',
+      );
+      addTearDown(runtime.dispose);
+
+      runtime.enterOrchestratorMode();
+
+      // Gate 1: idle blocks spawn.
+      expect(
+        () => OrchestratorGatekeeper.validateSpawn(runtime, roleName: '后端'),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'phase_not_running',
+          ),
+        ),
+      );
+
+      await runtime.updateFrameFromCanvas(
+        const SchedulerFrame(
+          title: 'Gate 测试',
+          roles: [
+            OrchestratorRole(
+              id: 'be',
+              stage: OrchestratorRoleStage.build,
+              name: '后端',
+              duty: '写后端',
+              agentId: 'codex',
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+              countPolicy: OrchestratorCountPolicy.fixedOne,
+            ),
+            OrchestratorRole(
+              id: 'fe',
+              stage: OrchestratorRoleStage.build,
+              name: '前端',
+              duty: '写前端',
+              agentId: 'claude-code',
+              agentLabel: 'Claude Code',
+              model: 'claude-sonnet-4-6',
+              countPolicy: OrchestratorCountPolicy.upToTwo,
+            ),
+          ],
+          rules: OrchestratorRules(
+            reviewGate: true,
+            isolateBranch: true,
+            maxRejects: 2,
+          ),
+        ),
+      );
+
+      // Gate 1b: drafting still blocks spawn.
+      expect(
+        () => OrchestratorGatekeeper.validateSpawn(runtime, roleName: '后端'),
+        throwsA(isA<OrchestratorGateException>()),
+      );
+
+      runtime.confirmScheduler();
+      runtime.registerSpawnedNode(
+        const OrchestratorNodeState(
+          name: '后端',
+          roleName: '后端',
+          roleId: 'be',
+          stage: OrchestratorRoleStage.build,
+          agentId: 'codex',
+          agentLabel: 'Codex',
+          model: 'gpt-5.4-codex',
+          sessionId: 'sid-be',
+          status: OrchestratorMemberStatus.working,
+          worktreeBranch: 'orch/be',
+          filesOwned: ['lib/api/'],
+        ),
+      );
+
+      // Gate 2: countPolicy.fixedOne blocks spawning second 后端.
+      expect(
+        () => OrchestratorGatekeeper.validateSpawn(runtime, roleName: '后端'),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'role_count_limit',
+          ),
+        ),
+      );
+
+      // Gate 3: overlapping files_owned blocks spawning 前端 on lib/api/auth.dart.
+      expect(
+        () => OrchestratorGatekeeper.validateSpawn(
+          runtime,
+          roleName: '前端',
+          filesOwned: const ['lib/api/auth.dart'],
+        ),
+        throwsA(isA<OrchestratorOwnershipConflictException>()),
+      );
+
+      // Gate 4: maxRejects blocks coordinator send until user override approval.
+      runtime.applyReviewUpdates([
+        (target: '后端', status: OrchestratorReviewStatus.rejected, note: '第1次打回'),
+      ]);
+      OrchestratorGatekeeper.validateSend(
+        runtime,
+        callerSessionId: 'coord-gate',
+        targetSessionId: 'sid-be',
+      );
+      runtime.applyReviewUpdates([
+        (target: '后端', status: OrchestratorReviewStatus.rejected, note: '第2次打回'),
+      ]);
+      expect(
+        () => OrchestratorGatekeeper.validateSend(
+          runtime,
+          callerSessionId: 'coord-gate',
+          targetSessionId: 'sid-be',
+        ),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'max_rejects_reached',
+          ),
+        ),
+      );
+      runtime.approveRejectOverride('后端');
+      OrchestratorGatekeeper.validateSend(
+        runtime,
+        callerSessionId: 'coord-gate',
+        targetSessionId: 'sid-be',
+      );
+
+      // Gate 5: reviewGate blocks merge until passed unless force=true.
+      expect(
+        () => OrchestratorGatekeeper.validateMerge(
+          runtime,
+          target: '后端',
+          force: false,
+        ),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'review_gate_blocked',
+          ),
+        ),
+      );
+      OrchestratorGatekeeper.validateMerge(
+        runtime,
+        target: '后端',
+        force: true,
+      );
+
+      // Gate 6: complete blocked until all open gates clear.
+      expect(
+        () => runtime.completeRunV2(headline: 'Premature'),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'open_gates_remaining',
+          ),
+        ),
+      );
+
+      runtime.applyReviewUpdates([
+        (target: '后端', status: OrchestratorReviewStatus.passed, note: 'OK'),
+      ]);
+      runtime.markNodeMerged('后端');
+      final summary = runtime.completeRunV2(
+        headline: '全部验证并合并',
+        highlights: const ['通过全部测试'],
+        testsPassed: 10,
+        testsTotal: 10,
+      );
+      expect(runtime.phase, OrchestratorPhase.completed);
+      expect(summary.headline, '全部验证并合并');
+    });
+
+    test('cold-start persistence & rehydration via OrchestratorSessionStore restores schedulerPath, boardPath, phase, autoConfirm, frame, nodes, and boardEntryCount', () async {
+      final sessionStore = OrchestratorSessionStore(
+        storage: MemoryOrchestratorSessionStorage(),
+      );
+      final sf = SchedulerFile(storage: MemorySchedulerFileStorage());
+
+      final rt1 = OrchestratorRuntime(
+        schedulerFile: sf,
+        sessionId: 'coord-cold',
+        cwd: '/tmp/cold-proj',
+      );
+      final paths = rt1.enterOrchestratorMode(autoConfirm: true);
+      await rt1.updateFrameFromCanvas(
+        const SchedulerFrame(
+          title: '冷启动恢复测试',
+          roles: [
+            OrchestratorRole(
+              id: 'be',
+              stage: OrchestratorRoleStage.build,
+              name: '后端',
+              duty: 'API 服务',
+              agentId: 'codex',
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+              effort: 'high',
+            ),
+          ],
+        ),
+      );
+      rt1.registerSpawnedNode(
+        const OrchestratorNodeState(
+          name: '后端',
+          roleName: '后端',
+          roleId: 'be',
+          stage: OrchestratorRoleStage.build,
+          agentId: 'codex',
+          agentLabel: 'Codex',
+          model: 'gpt-5.4-codex',
+          effort: 'high',
+          sessionId: 'persisted-be-uuid',
+          status: OrchestratorMemberStatus.working,
+          worktreeBranch: 'orch/be',
+          worktreePath: '/tmp/wt-be',
+          filesOwned: ['lib/api/'],
+          reviewStatus: OrchestratorReviewStatus.passed,
+          fallbackCount: 1,
+          hasWroteBoard: true,
+          editedFilesCount: 3,
+          hasUnmergedCommits: true,
+        ),
+      );
+      await rt1.writeBoardEntry(
+        authorShortName: '后端',
+        section: '进度',
+        content: '接口已完成',
+      );
+
+      await sessionStore.saveSnapshot('coord-cold', rt1.toV2Snapshot());
+      rt1.dispose();
+
+      // Rehydrate into a brand-new runtime instance after restart.
+      final loaded = await sessionStore.loadSnapshot('coord-cold');
+      expect(loaded, isNotNull);
+      expect(loaded!.schedulerPath, paths.schedulerPath);
+      expect(loaded.boardPath, paths.boardPath);
+      expect(loaded.phase, 'running');
+      expect(loaded.autoConfirm, isTrue);
+      expect(loaded.boardEntryCount, 1);
+      expect(loaded.nodes, hasLength(1));
+
+      final rt2 = OrchestratorRuntime(
+        schedulerFile: sf,
+        sessionId: 'coord-cold',
+        cwd: '/tmp/cold-proj',
+      );
+      addTearDown(rt2.dispose);
+      expect(rt2.restoreV2Snapshot(loaded), isTrue);
+
+      expect(rt2.isV2Enabled, isTrue);
+      expect(rt2.phase, OrchestratorPhase.running);
+      expect(rt2.schedulerPath, paths.schedulerPath);
+      expect(rt2.boardPath, paths.boardPath);
+      expect(rt2.autoConfirm, isTrue);
+      expect(rt2.frame?.title, '冷启动恢复测试');
+      expect(rt2.boardEntryCount, 1);
+      expect(rt2.nodes, hasLength(1));
+      final restoredNode = rt2.nodes.single;
+      expect(restoredNode.name, '后端');
+      expect(restoredNode.sessionId, 'persisted-be-uuid');
+      // Working nodes normalize to waiting on cold start since old process exited.
+      expect(restoredNode.status, OrchestratorMemberStatus.waiting);
+      expect(restoredNode.reviewStatus, OrchestratorReviewStatus.passed);
+      expect(restoredNode.fallbackCount, 1);
+      expect(restoredNode.hasWroteBoard, isTrue);
+      expect(restoredNode.editedFilesCount, 3);
+      expect(
+        OrchestratorRuntimeRegistry.resolveBySession('persisted-be-uuid'),
+        same(rt2),
+      );
+    });
+
+    test('cold-start restore keeps exited Orchestrator mode inactive (isV2Enabled=false) while preserving historical nodes', () async {
+      final sessionStore = OrchestratorSessionStore(
+        storage: MemoryOrchestratorSessionStorage(),
+      );
+      final sf = SchedulerFile(storage: MemorySchedulerFileStorage());
+
+      final rt1 = OrchestratorRuntime(
+        schedulerFile: sf,
+        sessionId: 'coord-exited',
+        cwd: '/tmp/exited-proj',
+      );
+      final paths = rt1.enterOrchestratorMode();
+      await rt1.updateFrameFromCanvas(
+        const SchedulerFrame(
+          title: '历史任务',
+          roles: [
+            OrchestratorRole(
+              id: 'be',
+              stage: OrchestratorRoleStage.build,
+              name: '后端',
+              duty: 'API 服务',
+              agentId: 'codex',
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+            ),
+          ],
+        ),
+      );
+      rt1.confirmScheduler();
+      rt1.registerSpawnedNode(
+        const OrchestratorNodeState(
+          name: '后端',
+          roleName: '后端',
+          roleId: 'be',
+          stage: OrchestratorRoleStage.build,
+          agentId: 'codex',
+          agentLabel: 'Codex',
+          model: 'gpt-5.4-codex',
+          sessionId: 'exited-be-uuid',
+          status: OrchestratorMemberStatus.done,
+        ),
+      );
+
+      // User explicitly exits Orchestrator mode before restarting the app.
+      rt1.exitOrchestratorMode();
+      expect(rt1.isV2Enabled, isFalse);
+      expect(rt1.nodes, hasLength(1));
+
+      await sessionStore.saveSnapshot('coord-exited', rt1.toV2Snapshot());
+      rt1.dispose();
+
+      final loaded = await sessionStore.loadSnapshot('coord-exited');
+      expect(loaded, isNotNull);
+      expect(loaded!.v2Enabled, isFalse);
+
+      final rt2 = OrchestratorRuntime(
+        schedulerFile: sf,
+        sessionId: 'coord-exited',
+        cwd: '/tmp/exited-proj',
+      );
+      addTearDown(rt2.dispose);
+      expect(rt2.restoreV2Snapshot(loaded), isTrue);
+
+      // Must NOT erroneously re-enter Orchestrator mode on cold start!
+      expect(rt2.isV2Enabled, isFalse);
+      expect(rt2.isOrchestratorEnabled, isFalse);
+      expect(rt2.buildCoordinatorReminder(), isNull);
+      // Historical nodes and scheduler path stay available for run dock inspection.
+      expect(rt2.schedulerPath, paths.schedulerPath);
+      expect(rt2.nodes, hasLength(1));
+      expect(rt2.nodes.single.sessionId, 'exited-be-uuid');
     });
   });
 }
