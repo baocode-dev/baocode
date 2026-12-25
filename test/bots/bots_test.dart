@@ -1587,6 +1587,39 @@ void main() {
       expect(bots.bots.first.can(BotAbility.agents), isFalse);
     });
 
+    test('reload(by:) keeps writesFirst off even when a bot reloads or edits '
+        'its card', () {
+      final bot = bots.save(
+        name: 'Quiet',
+        identity: '安静点',
+        abilities: {},
+        writesFirst: false,
+      );
+      final cardPath = '${bot.folder}/BOT.md';
+      String read() => utf8.decode(folders.files[cardPath]!);
+      void write(String text) =>
+          folders.writeFile(cardPath, Uint8List.fromList(utf8.encode(text)));
+
+      expect(bots.byId(bot.id)!.writesFirst, isFalse);
+      expect(read(), contains('writes_first: false'));
+
+      // Untouched reload after a bot turn must not reset writesFirst to true.
+      bots.reload(by: bot);
+      expect(bots.byId(bot.id)!.writesFirst, isFalse);
+      expect(read(), contains('writes_first: false'));
+
+      // Bot trying to flip writes_first in BOT.md is reverted.
+      write(read().replaceFirst('writes_first: false', 'writes_first: true'));
+      bots.reload(by: bot);
+      expect(bots.byId(bot.id)!.writesFirst, isFalse);
+      expect(read(), contains('writes_first: false'));
+
+      // User manual edit (by == null) still applies.
+      write(read().replaceFirst('writes_first: false', 'writes_first: true'));
+      bots.reload();
+      expect(bots.byId(bot.id)!.writesFirst, isTrue);
+    });
+
     test('every bot changes its own profile: with bot_edit_me, or in its '
         'files, a picture by its path, cut square', () async {
       final wide = base64.decode(
