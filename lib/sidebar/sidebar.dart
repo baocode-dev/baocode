@@ -3263,6 +3263,9 @@ class _SidebarState extends State<Sidebar>
   /// The footer's buttons' row: the archived toggle's height.
   static const _footerRowHeight = 26.0;
 
+  BorderRadius _footerRowRadius(BuildContext context) =>
+      BorderRadius.circular(Islands.on(context) ? Islands.rowRadius : 4);
+
   Widget _buildFooterButtons(
     int count,
     VoidCallback? settings,
@@ -3280,6 +3283,7 @@ class _SidebarState extends State<Sidebar>
             icon: Codicons.settingsGear,
             tooltip: context.l10n.settingsTitle,
             command: openSettingsCommandId,
+            borderRadius: _footerRowRadius(context),
             onTap: settings,
           );
     return SizedBox(
@@ -3328,6 +3332,7 @@ class _SidebarState extends State<Sidebar>
             final fg = ThemeSurfaceStyle.current != null && hovered
                 ? AppColors.textPrimary
                 : AppColors.textMuted;
+            final radius = _footerRowRadius(context);
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onTap,
@@ -3336,10 +3341,10 @@ class _SidebarState extends State<Sidebar>
                 hovered: hovered,
                 height: _footerRowHeight,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
-                borderRadius: BorderRadius.circular(5),
+                borderRadius: radius,
                 fallbackDecoration: BoxDecoration(
                   color: hovered ? AppColors.hover : Colors.transparent,
-                  borderRadius: BorderRadius.circular(5),
+                  borderRadius: radius,
                 ),
                 child: Row(
                   children: [
@@ -3429,15 +3434,16 @@ class _SidebarState extends State<Sidebar>
     final fg = ThemeSurfaceStyle.current != null && active
         ? AppColors.textPrimary
         : AppColors.textMuted;
+    final radius = _footerRowRadius(context);
     return OpticalControlSurface(
       tier: OpticalControlTier.row,
       hovered: active,
       height: _footerRowHeight,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      borderRadius: BorderRadius.circular(5),
+      borderRadius: radius,
       fallbackDecoration: BoxDecoration(
         color: active ? AppColors.hover : Colors.transparent,
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: radius,
       ),
       child: Row(
         children: [

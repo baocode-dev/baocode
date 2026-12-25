@@ -111,6 +111,11 @@ void main() {
       expect(aloneRect.left, sidebarRect.left + Islands.gap);
       expect(aloneRect.right, sidebarRect.right - Islands.gap);
       expect(aloneRect.bottom, sidebarRect.bottom - Islands.gap);
+      final expectedRadius = BorderRadius.circular(Islands.rowRadius);
+      expect(
+        tester.widget<OpticalControlSurface>(fullSettingsRow()).borderRadius,
+        expectedRadius,
+      );
 
       await tester.tap(fullSettingsRow());
       expect(settingsOpens, 1);
@@ -123,6 +128,10 @@ void main() {
       await tester.pump();
       expect(fullSettingsRow(), findsNothing);
       expect(gearIconButton(), findsOneWidget);
+      expect(
+        tester.widget<SidebarIconButton>(gearIconButton()).borderRadius,
+        expectedRadius,
+      );
       expect(tester.getTopLeft(update()).dx, lessThan(sidebarRect.center.dx));
       expect(
         tester.getTopRight(gearIconButton()).dx,
@@ -133,6 +142,14 @@ void main() {
       workspace.setArchived(workspace.threads.first, true);
       await tester.pump();
       final archived = find.text('Archived · 1');
+      final archivedSurface = find.ancestor(
+        of: archived,
+        matching: find.byType(OpticalControlSurface),
+      );
+      expect(
+        tester.widget<OpticalControlSurface>(archivedSurface).borderRadius,
+        expectedRadius,
+      );
       expect(tester.getTopLeft(archived).dx, lessThan(sidebarRect.center.dx));
       expect(
         tester.getTopLeft(update()).dx,
