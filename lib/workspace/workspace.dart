@@ -4616,9 +4616,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     List<String> disallowedTools = const [],
     bool hideFromSidebar = false,
     String? parentSessionId,
+    String? workerName,
   }) {
     final trimmedCwd = cwd?.trim();
     final trimmedParent = parentSessionId?.trim();
+    final trimmedWorkerName = workerName?.trim();
     final customized =
         kernel != null ||
         (trimmedCwd != null && trimmedCwd.isNotEmpty) ||
@@ -4627,7 +4629,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         noQuestions ||
         disallowedTools.isNotEmpty ||
         hideFromSidebar ||
-        (trimmedParent != null && trimmedParent.isNotEmpty);
+        (trimmedParent != null && trimmedParent.isNotEmpty) ||
+        (trimmedWorkerName != null && trimmedWorkerName.isNotEmpty);
     if (!customized) {
       for (final thread in _threads) {
         if (thread.project == project &&
@@ -4653,6 +4656,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       parentSessionId: trimmedParent != null && trimmedParent.isNotEmpty
           ? trimmedParent
           : null,
+      workerName: trimmedWorkerName != null && trimmedWorkerName.isNotEmpty
+          ? trimmedWorkerName
+          : null,
     );
     notifyListeners();
     return thread;
@@ -4669,6 +4675,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     KernelDescriptor? kernel,
     String? cwd,
     String? parentSessionId,
+    String? workerName,
   }) {
     final trimmedId = sessionId.trim();
     if (trimmedId.isEmpty) return null;
@@ -4738,6 +4745,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             noQuestions: true,
             disallowedTools: workerDisallowedTools,
             parentSessionId: trimmedParent,
+            workerName: trimmedTitle.isNotEmpty ? trimmedTitle : workerName,
           ),
         ),
         historyCount: 0,
@@ -4763,16 +4771,23 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     required bool noQuestions,
     required List<String> disallowedTools,
     String? parentSessionId,
+    String? workerName,
   }) {
     final base = _kernelWorkspace(cwd);
     final trimmedParent = parentSessionId?.trim();
+    final trimmedWorkerName = workerName?.trim();
     final effectiveParent = (trimmedParent != null && trimmedParent.isNotEmpty)
         ? trimmedParent
         : base?.parentSessionId;
+    final effectiveWorkerName =
+        (trimmedWorkerName != null && trimmedWorkerName.isNotEmpty)
+        ? trimmedWorkerName
+        : base?.workerName;
     if (!approvesAll &&
         !noQuestions &&
         disallowedTools.isEmpty &&
-        effectiveParent == base?.parentSessionId) {
+        effectiveParent == base?.parentSessionId &&
+        effectiveWorkerName == base?.workerName) {
       return base;
     }
     final mergedDisallowed = <String>[
@@ -4794,6 +4809,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       queuedMessages: base?.queuedMessages,
       queuedInPlace: base?.queuedInPlace ?? false,
       parentSessionId: effectiveParent,
+      workerName: effectiveWorkerName,
     );
   }
 
@@ -4808,6 +4824,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     List<String> disallowedTools = const [],
     bool hideFromSidebar = false,
     String? parentSessionId,
+    String? workerName,
   }) {
     final resolvedKernel =
         kernel ??
@@ -4843,6 +4860,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             noQuestions: noQuestions,
             disallowedTools: disallowedTools,
             parentSessionId: parentSessionId,
+            workerName: workerName,
           ),
         ),
         historyCount: 0,

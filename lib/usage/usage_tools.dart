@@ -117,6 +117,12 @@ abstract final class UsageTools {
             'How many of the latest calls to list (default 10, '
             'at most 50).',
       },
+      'includeAuxiliary': {
+        'type': 'boolean',
+        'description':
+            'Whether to include auxiliary side calls (default follows '
+            'Settings → Usage, off by default).',
+      },
     },
   };
 
@@ -435,10 +441,10 @@ abstract final class UsageTools {
     if (!all && session == null) {
       return {'error': 'No conversation to report: give its id, or "all".'};
     }
-    final calls = all
+    final rawCalls = all
         ? await ledger.range(from: at.subtract(Duration(days: days)))
         : await ledger.ofSession(session!);
-    if (calls.isEmpty) {
+    if (rawCalls.isEmpty) {
       return {
         'scope': all ? 'all, last $days days' : 'conversation $session',
         'calls': 0,
@@ -447,6 +453,11 @@ abstract final class UsageTools {
             'from the sessions started since.',
       };
     }
+    final includeAuxiliary = input['includeAuxiliary'] == true;
+    final calls = includeAuxiliary ? rawCalls : ledger.shown(rawCalls);
+    final auxiliaryCalls = rawCalls
+        .where((c) => c.requestClass == UsageClass.auxiliary)
+        .length;
     final summary = UsageSummary.of(
       calls,
       const UsageFilter(),
@@ -463,6 +474,7 @@ abstract final class UsageTools {
       'from': summary.totals.first?.toIso8601String(),
       'until': summary.totals.last?.toIso8601String(),
       'totals': _totals(summary.totals),
+      if (auxiliaryCalls > 0) 'auxiliaryCalls': auxiliaryCalls,
       'byModel': [
         for (final group in UsageSummary.ranked(summary.byModel))
           {
@@ -475,7 +487,12 @@ abstract final class UsageTools {
         'byAgent': [
           for (final group in UsageSummary.ranked(summary.byAgent))
             {
-              'agent': group.key.isEmpty ? 'main' : group.label ?? group.key,
+              'agent': group.key.isEmpty
+                  ? 'main'
+                  : UsageCall.isWorkerKey(group.key)
+                  ? (group.label ?? group.key)
+                  : (group.label ?? group.key),
+              if (UsageCall.isWorkerKey(group.key)) 'kind': 'worker',
               'task': ?group.detail,
               ..._totals(group.totals),
             },

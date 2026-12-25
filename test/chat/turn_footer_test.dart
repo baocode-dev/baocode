@@ -16,6 +16,7 @@ import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_prices.dart';
+import 'package:baocode/usage/usage_query.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -740,6 +741,58 @@ void main() {
         ),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'TurnFooter uses same-source ledgerUsage tokens, cost, unpriced marker, and worker breakdown tooltip',
+    (tester) async {
+      final summary = TurnUsageSummary()
+        ..add(
+          UsageCall(
+            at: DateTime(2026, 12, 25, 20, 0),
+            duration: const Duration(seconds: 1),
+            status: 200,
+            provider: 'claude-code',
+            model: 'claude-sonnet-4-6',
+            session: 'coord-1',
+            input: 1000,
+            output: 200,
+          ),
+          const ModelPrice(input: 1000, output: 1000),
+        )
+        ..add(
+          UsageCall(
+            at: DateTime(2026, 12, 25, 20, 1),
+            duration: const Duration(seconds: 1),
+            status: 200,
+            provider: 'codex',
+            model: 'gpt-5.4-codex',
+            session: 'worker-1',
+            parentSessionId: 'coord-1',
+            workerId: 'worker-1',
+            workerName: '后端',
+            input: 3000,
+            output: 800,
+          ),
+          null,
+        );
+      await _pump(
+        tester,
+        TurnFooter(
+          worked: const Duration(seconds: 10),
+          // Deliberately stale coordinator-only TurnUsage tokens.
+          usage: const TurnUsage(
+            inputTokens: 100,
+            outputTokens: 50,
+            tokensPerSecond: 42.5,
+          ),
+          ledgerUsage: summary,
+        ),
+      );
+      expect(find.text('5.00k tokens'), findsOneWidget);
+      expect(find.text(r'$1.20 (+1)'), findsOneWidget);
+      expect(find.text('42.50 tok/s'), findsOneWidget);
     },
   );
 }

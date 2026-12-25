@@ -461,29 +461,51 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   String? _usageSessionId;
   int _usageSessionVersion = -1;
+  int _usageSettingsVersion = -1;
   List<UsageCall> _usageCalls = const [];
-  Map<int, UsageCost> _turnCosts = const {};
+  Map<int, TurnUsageSummary> _turnUsage = const {};
 
   void _syncUsageSession() {
     final id = _session?.sessionId;
     if (id == _usageSessionId) return;
     _usageSessionId = id;
     _usageSessionVersion = -1;
+    _usageSettingsVersion = -1;
     _usageCalls = const [];
-    _turnCosts = const {};
+    _turnUsage = const {};
     if (id != null) unawaited(_loadUsageCalls(id));
+  }
+
+  Set<String>? _orchestratorChildSessionIds(String coordinatorId) {
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null) return null;
+    if (runtime.sessionId != null && runtime.sessionId != coordinatorId) {
+      return null;
+    }
+    final ids = <String>{
+      for (final member in runtime.snapshot.members)
+        if (member.sessionId case final sid?
+            when sid.trim().isNotEmpty && sid != coordinatorId)
+          sid.trim(),
+    };
+    return ids.isEmpty ? null : ids;
   }
 
   Future<void> _loadUsageCalls(String id) async {
     final ledger = UsageLedger.current;
     final version = ledger.sessionVersion(id);
-    final calls = await ledger.ofSessionCosts(id);
+    final settingsVersion = ledger.settingsVersion;
+    final calls = await ledger.ofSessionCosts(
+      id,
+      childSessionIds: _orchestratorChildSessionIds(id),
+    );
     if (!mounted || id != _usageSessionId) return;
     _usageSessionVersion = version;
+    _usageSettingsVersion = settingsVersion;
     _usageCalls = calls;
-    final next = _computeTurnCosts();
-    if (_turnCostsChanged(_turnCosts, next)) {
-      setState(() => _turnCosts = next);
+    final next = _computeTurnUsage();
+    if (_turnUsageChanged(_turnUsage, next)) {
+      setState(() => _turnUsage = next);
     }
   }
 
@@ -494,26 +516,47 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _syncUsageSession();
       return;
     }
-    if (UsageLedger.current.sessionVersion(id) == _usageSessionVersion) return;
+    final ledger = UsageLedger.current;
+    if (ledger.settingsVersion != _usageSettingsVersion) {
+      _usageSettingsVersion = ledger.settingsVersion;
+      final next = _computeTurnUsage();
+      if (_turnUsageChanged(_turnUsage, next)) {
+        setState(() => _turnUsage = next);
+      }
+      return;
+    }
+    if (ledger.sessionVersion(id) == _usageSessionVersion) return;
     unawaited(_loadUsageCalls(id));
   }
 
   void _handleUsagePricesChanged() {
     if (_usageCalls.isEmpty) return;
-    final next = _computeTurnCosts();
-    if (_turnCostsChanged(_turnCosts, next)) {
-      setState(() => _turnCosts = next);
+    final next = _computeTurnUsage();
+    if (_turnUsageChanged(_turnUsage, next)) {
+      setState(() => _turnUsage = next);
     }
   }
 
-  Map<int, UsageCost> _computeTurnCosts() {
+  Map<int, TurnUsageSummary> _computeTurnUsage() {
     if (_usageCalls.isEmpty) return const {};
+    final visibleCalls = UsageLedger.current.shown(_usageCalls);
+    if (visibleCalls.isEmpty) return const {};
+    final isOrchestrator = _isOrchestratorConversation;
     final indices = <int>[];
     final spans = <TurnSpan>[];
     final count = _feed.itemCount;
     for (var i = 0; i < count; i++) {
       switch (_feed.itemAt(i)) {
-        case UserMessageItem(queued: false, :final sentAt, :final worked):
+        case UserMessageItem(
+          queued: false,
+          :final fromAgent,
+          :final sentAt,
+          :final worked,
+        ):
+          // For orchestrator runs, internal peer wakeup messages stay folded
+          // inside their owning top-level human turn instead of splitting the
+          // time window or dropping worker usage when worked is null.
+          if (isOrchestrator && fromAgent != null) break;
           indices.add(i);
           spans.add((sentAt: sentAt, worked: worked));
         case AssistantTextItem(:final at?, :final worked?)
@@ -524,20 +567,31 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           break;
       }
     }
-    final costs = turnCostsOf(_usageCalls, spans);
+    final totals = turnUsageOf(
+      visibleCalls,
+      spans,
+      assignOrphansToFirst: isOrchestrator,
+    );
     return {
       for (var i = 0; i < indices.length; i++)
-        if (spans[i].worked != null && costs[i] != null) indices[i]: costs[i]!,
+        if (totals[i] != null && (isOrchestrator || spans[i].worked != null))
+          indices[i]: totals[i]!,
     };
   }
 
-  static bool _turnCostsChanged(Map<int, UsageCost> a, Map<int, UsageCost> b) {
+  static bool _turnUsageChanged(
+    Map<int, TurnUsageSummary> a,
+    Map<int, TurnUsageSummary> b,
+  ) {
     if (a.length != b.length) return true;
     for (final MapEntry(:key, :value) in a.entries) {
       final other = b[key];
       if (other == null ||
-          other.text != value.text ||
-          other.unpriced != value.unpriced) {
+          other.cost.text != value.cost.text ||
+          other.cost.unpriced != value.cost.unpriced ||
+          other.total != value.total ||
+          other.workerCalls != value.workerCalls ||
+          other.workerTokens != value.workerTokens) {
         return true;
       }
     }
@@ -652,12 +706,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     var worked = message.worked;
     var usage = message.usage;
-    UsageCost? cost = _turnCosts[prompt];
+    final primaryLedgerUsage = _turnUsage[prompt];
+    TurnUsageSummary? ledgerUsage = primaryLedgerUsage;
     if (_isOrchestratorConversation || message.fromAgent == null) {
-      UsageCost? mergedCost;
-      if (cost != null) {
-        mergedCost = UsageCost()..addAll(cost);
-      }
       for (var i = prompt + 1; i <= index; i++) {
         if (_feed.itemAt(i) case UserMessageItem(
           queued: false,
@@ -669,12 +720,18 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
             worked = (worked ?? Duration.zero) + extraWorked;
           }
           usage = TurnUsage.merge(usage, extraUsage);
-          if (_turnCosts[i] case final extraCost?) {
-            (mergedCost ??= UsageCost()).addAll(extraCost);
+          if (!_isOrchestratorConversation) {
+            if (_turnUsage[i] case final extraLedger?) {
+              if (identical(ledgerUsage, primaryLedgerUsage)) {
+                ledgerUsage = primaryLedgerUsage == null
+                    ? TurnUsageSummary()
+                    : (TurnUsageSummary()..addSummary(primaryLedgerUsage));
+              }
+              ledgerUsage!.addSummary(extraLedger);
+            }
           }
         }
       }
-      cost = mergedCost;
     }
     return TurnFooter(
       answer: words.isEmpty ? null : words.join('\n\n'),
@@ -685,7 +742,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       at: _turnFinishedAt(prompt, index, message),
       worked: worked,
       usage: usage,
-      cost: cost,
+      cost: ledgerUsage?.cost,
+      ledgerUsage: ledgerUsage,
     );
   }
 
@@ -783,7 +841,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       at: item.at,
       worked: item.worked,
       usage: item.usage,
-      cost: _turnCosts[index],
+      cost: _turnUsage[index]?.cost,
+      ledgerUsage: _turnUsage[index],
     );
   }
 
@@ -1514,7 +1573,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _usageSessionId = null;
       _usageSessionVersion = -1;
       _usageCalls = const [];
-      _turnCosts = const {};
+      _turnUsage = const {};
       _syncOrchestratorBinding();
       _refold();
       _syncUsageSession();
@@ -3588,7 +3647,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (ended) _toReplyStart = false;
     if (!wordsOnly) {
       _syncUsageSession();
-      if (_usageCalls.isNotEmpty) _turnCosts = _computeTurnCosts();
+      if (_usageCalls.isNotEmpty) _turnUsage = _computeTurnUsage();
     }
     _itemCountSeen = count;
     _itemsCame();

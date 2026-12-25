@@ -28,7 +28,7 @@ import '../../settings/user_settings.dart';
 import '../../swarm/swarm_model.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
-import '../../usage/usage_capture.dart' show UsageHeaders;
+import '../../usage/usage_capture.dart' show UsageHeaders, UsageScope;
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../../workspace/session_tools.dart' show SessionTools;
@@ -859,6 +859,7 @@ class ClaudeCodeKernel
   };
 
   double? _cost;
+  bool _resumedLaunch = false;
 
   /// The conversation's requests to the model, by their message's id, and
   /// how the cache took their input: from the session's file when resumed
@@ -1008,16 +1009,28 @@ class ClaudeCodeKernel
           (parentSessionId != null && parentSessionId.isNotEmpty)
           ? parentSessionId
           : null;
-      if (env != null && effectiveParentSessionId != null) {
+      final workerName = workspace?.workerName?.trim();
+      final effectiveWorkerName = (workerName != null && workerName.isNotEmpty)
+          ? workerName
+          : null;
+      final isResumed = _sessionId != null && _sessionId!.isNotEmpty;
+      _resumedLaunch = isResumed;
+      if (env != null &&
+          (effectiveParentSessionId != null || effectiveWorkerName != null)) {
         final existingHeaders =
             env[ClaudeModelVariables.customHeadersVariable]?.trim() ?? '';
-        final headerLine =
-            '${UsageHeaders.parentSession}: $effectiveParentSessionId';
+        final headerLines = <String>[
+          if (effectiveParentSessionId != null)
+            '${UsageHeaders.parentSession}: $effectiveParentSessionId',
+          if (effectiveParentSessionId != null || effectiveWorkerName != null)
+            '${UsageHeaders.usageScope}: ${UsageScope(parentSessionId: effectiveParentSessionId, workerId: effectiveParentSessionId != null && _sessionId != null && _sessionId != effectiveParentSessionId ? _sessionId : null, workerName: effectiveWorkerName).toHeaderValue()}',
+        ];
+        final joined = headerLines.join('\n');
         env = {
           ...env,
           ClaudeModelVariables.customHeadersVariable: existingHeaders.isEmpty
-              ? headerLine
-              : '$existingHeaders\n$headerLine',
+              ? joined
+              : '$existingHeaders\n$joined',
         };
       }
       _launchedProvider = target.provider;
@@ -1114,6 +1127,7 @@ class ClaudeCodeKernel
             record: (call, {trace}) => UsageLedger.current.record(call),
             session: () => _sessionId,
             parentSessionId: effectiveParentSessionId,
+            workerName: effectiveWorkerName,
             provider: record.id,
             providerName: record.manifest.label,
             protocol: record.id == 'antigravity' ? 'agy' : 'claude-stream',
@@ -1124,6 +1138,7 @@ class ClaudeCodeKernel
                 ? 'antigravity'
                 : record.id,
             recordEmptyFailures: record.id == 'antigravity',
+            resumedSession: isResumed,
             effort: effort,
           ),
         // Events-mode plugins (native ACP and custom CLI plugins) also bypass
@@ -1133,6 +1148,7 @@ class ClaudeCodeKernel
           record: (call, {trace}) => UsageLedger.current.record(call),
           session: () => _sessionId,
           parentSessionId: effectiveParentSessionId,
+          workerName: effectiveWorkerName,
           provider: record.id,
           providerName: record.manifest.label,
           protocol: 'plugin',
@@ -1141,6 +1157,7 @@ class ClaudeCodeKernel
               : selectedModel,
           fallbackModel: record.id,
           recordEmptyFailures: false,
+          resumedSession: isResumed,
           effort: effort,
         ),
         null when custom == null => ClaudeUsageMeter(
@@ -1153,6 +1170,7 @@ class ClaudeCodeKernel
           makeup: () => _shownDetail,
           session: () => _sessionId,
           parentSessionId: effectiveParentSessionId,
+          workerName: effectiveWorkerName,
           providerName: 'Claude Code',
           quota: () => _quota,
         ),
@@ -1161,6 +1179,7 @@ class ClaudeCodeKernel
           record: (call, {trace}) {},
           session: () => _sessionId,
           parentSessionId: effectiveParentSessionId,
+          workerName: effectiveWorkerName,
         ),
       };
       // If a turn already began before launch finished (cold start or switch),
@@ -1687,12 +1706,17 @@ class ClaudeCodeKernel
     };
     _translator.settle();
     // As streamed, where it was: the agent's own requests, timed.
+    // Note: ClaudeCodeTranslator.turnUsage.inputTokens already includes cache
+    // read/write tokens (per existing TurnUsage contract), so preserve
+    // reasoningTokens and model without adding cacheRead/cacheCreation again.
     if (_translator.turnUsage case final streamed?) {
       usage = TurnUsage(
         inputTokens: streamed.inputTokens,
         outputTokens: streamed.outputTokens,
+        reasoningTokens: usage?.reasoningTokens ?? streamed.reasoningTokens,
         tokensPerSecond: streamed.tokensPerSecond,
         costUsd: usage?.costUsd,
+        model: usage?.model ?? streamed.model,
       );
     } else if (usage != null && usage.tokensPerSecond == null) {
       // Counted by the result alone: timed as it streamed all the same.
@@ -3078,12 +3102,17 @@ class ClaudeCodeKernel
   void _result(Map<String, Object?> message) {
     _clearCancelWatchdog();
     // The session's cost so far: the turn's is what it grew by (all of it
-    // when it fell, the CLI having started over).
+    // when it fell, the CLI having started over). On the first result of a
+    // resumed session without an explicit turn_cost_usd, treat total_cost_usd
+    // as the historical baseline so prior turns are not attributed to this one.
     double? turnCost;
     if (message['total_cost_usd'] case final num cost) {
+      final hadBaseline = _cost != null;
       final before = _cost ?? 0;
       _cost = cost.toDouble();
-      turnCost = _cost! >= before ? _cost! - before : _cost;
+      if (hadBaseline || !_resumedLaunch) {
+        turnCost = _cost! >= before ? _cost! - before : _cost;
+      }
       _reportStats();
     }
     if (_onPlugin) {

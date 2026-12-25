@@ -1,3 +1,4 @@
+import 'usage_ledger.dart';
 import 'usage_prices.dart';
 import 'usage_record.dart';
 
@@ -35,7 +36,9 @@ class UsageFilter {
       (classes.isEmpty || classes.contains(call.requestClass)) &&
       (session == null ||
           call.session == session ||
-          call.parentSessionId == session) &&
+          call.parentSessionId == session ||
+          (call.session != null &&
+              UsageLedger.resolveParentSession(call.session!) == session)) &&
       (agents.isEmpty || agents.contains(call.agentKey)) &&
       (!failedOnly || call.failed);
 
@@ -78,6 +81,7 @@ class UsageTotals {
   int output = 0;
   int cacheRead = 0;
   int cacheWrite = 0;
+  int unclassified = 0;
   int _cachePrompt = 0;
   int reasoning = 0;
   int toolCalls = 0;
@@ -110,6 +114,7 @@ class UsageTotals {
     output += call.output;
     cacheRead += call.cacheRead;
     cacheWrite += call.cacheWrite;
+    unclassified += call.unclassifiedTokens;
     if ((cacheReported ?? false) || call.cacheRead > 0 || call.cacheWrite > 0) {
       _cachePrompt += call.prompt;
     }
@@ -134,7 +139,7 @@ class UsageTotals {
   }
 
   int get prompt => input + cacheRead + cacheWrite;
-  int get total => prompt + output;
+  int get total => prompt + output + unclassified;
 
   /// Prompt tokens of calls whose upstream and model report cache counts:
   /// the denominator of [cacheHitRate].
@@ -412,8 +417,13 @@ class UsageSummary {
       final agent = summary.byAgent[call.agentKey] ??= UsageGroup(
         call.agentKey,
       );
-      agent.label ??= call.agentType;
-      agent.detail ??= call.task;
+      if (call.isOrchestratorWorker) {
+        agent.label ??= call.effectiveWorkerName;
+        agent.detail ??= call.agentType ?? call.task;
+      } else {
+        agent.label ??= call.agentType;
+        agent.detail ??= call.task;
+      }
       agent.totals.add(call, price, cacheReported);
       if (call.promptId case final prompt?) {
         (summary.byPrompt[prompt] ??= UsageGroup(
@@ -438,17 +448,81 @@ class UsageSummary {
 /// attributing a session's [UsageCall]s to the turn they ran in.
 typedef TurnSpan = ({DateTime? sentAt, Duration? worked});
 
-/// What each turn in [turns] cost at [prices], from a session's [calls].
+/// Same-source token and cost aggregation for a single rendered turn (used by
+/// `TurnFooter` so cost and token counts always come from the exact same calls
+/// in `UsageLedger`).
+class TurnUsageSummary {
+  int calls = 0;
+  int workerCalls = 0;
+  int input = 0;
+  int output = 0;
+  int cacheRead = 0;
+  int cacheWrite = 0;
+  int reasoning = 0;
+  int unclassified = 0;
+  int coordinatorTokens = 0;
+  int workerTokens = 0;
+  final UsageCost cost = UsageCost();
+  final UsageCost coordinatorCost = UsageCost();
+  final UsageCost workerCost = UsageCost();
+  final Set<String> unpricedModels = {};
+
+  int get prompt => input + cacheRead + cacheWrite;
+  int get total => prompt + output + unclassified;
+
+  void add(UsageCall call, ModelPrice? price) {
+    calls++;
+    input += call.input;
+    output += call.output;
+    cacheRead += call.cacheRead;
+    cacheWrite += call.cacheWrite;
+    reasoning += call.reasoning;
+    unclassified += call.unclassifiedTokens;
+    final hasPrice = (call.costUsd ?? 0) > 0 || price != null;
+    cost.addMeasured(call, price);
+    if (!hasPrice && call.total > 0 && call.model.isNotEmpty) {
+      unpricedModels.add(call.model);
+    }
+    if (call.isOrchestratorWorker) {
+      workerCalls++;
+      workerTokens += call.total;
+      workerCost.addMeasured(call, price);
+    } else {
+      coordinatorTokens += call.total;
+      coordinatorCost.addMeasured(call, price);
+    }
+  }
+
+  void addSummary(TurnUsageSummary other) {
+    calls += other.calls;
+    workerCalls += other.workerCalls;
+    input += other.input;
+    output += other.output;
+    cacheRead += other.cacheRead;
+    cacheWrite += other.cacheWrite;
+    reasoning += other.reasoning;
+    unclassified += other.unclassified;
+    coordinatorTokens += other.coordinatorTokens;
+    workerTokens += other.workerTokens;
+    cost.addAll(other.cost);
+    coordinatorCost.addAll(other.coordinatorCost);
+    workerCost.addAll(other.workerCost);
+    unpricedModels.addAll(other.unpricedModels);
+  }
+}
+
+/// Attributes [calls] to [turns] with unified token + cost totals.
 ///
-/// Each turn takes the calls from its [TurnSpan.sentAt] (pushed to the
-/// previous turn's end when queued while it ran) up to the next turn's start.
-/// A turn without [TurnSpan.sentAt], or with no matching calls, has null.
-List<UsageCost?> turnCostsOf(
+/// When [assignOrphansToFirst] is true (used by orchestrator coordinator
+/// views), calls stamped before the first turn start are attributed to the
+/// first turn instead of being dropped silently.
+List<TurnUsageSummary?> turnUsageOf(
   List<UsageCall> calls,
   List<TurnSpan> turns, {
   UsagePrices? prices,
+  bool assignOrphansToFirst = false,
 }) {
-  final result = List<UsageCost?>.filled(turns.length, null);
+  final result = List<TurnUsageSummary?>.filled(turns.length, null);
   if (calls.isEmpty || turns.isEmpty) return result;
   final priced = prices ?? UsagePrices.current;
 
@@ -489,7 +563,7 @@ List<UsageCost?> turnCostsOf(
   final timeVariant = <(String, String)>{};
   var cursor = 0;
   for (final call in sorted) {
-    if (call.at.isBefore(earliest)) continue;
+    if (call.at.isBefore(earliest) && !assignOrphansToFirst) continue;
     while (cursor + 1 < starts.length &&
         !call.at.isBefore(starts[cursor + 1].$2)) {
       cursor++;
@@ -508,8 +582,22 @@ List<UsageCost?> turnCostsOf(
       price = priced.priceOf(call);
     }
     if ((call.costUsd ?? 0) > 0 || price != null || call.total > 0) {
-      (result[turnIndex] ??= UsageCost()).addMeasured(call, price);
+      (result[turnIndex] ??= TurnUsageSummary()).add(call, price);
     }
   }
   return result;
 }
+
+/// What each turn in [turns] cost at [prices], from a session's [calls].
+///
+/// Each turn takes the calls from its [TurnSpan.sentAt] (pushed to the
+/// previous turn's end when queued while it ran) up to the next turn's start.
+/// A turn without [TurnSpan.sentAt], or with no matching calls, has null.
+List<UsageCost?> turnCostsOf(
+  List<UsageCall> calls,
+  List<TurnSpan> turns, {
+  UsagePrices? prices,
+}) => [
+  for (final summary in turnUsageOf(calls, turns, prices: prices))
+    summary?.cost,
+];

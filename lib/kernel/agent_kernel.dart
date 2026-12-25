@@ -143,6 +143,7 @@ class KernelWorkspace {
     this.queuedMessages,
     this.queuedInPlace = false,
     this.parentSessionId,
+    this.workerName,
   });
 
   final List<String> folders;
@@ -190,6 +191,11 @@ class KernelWorkspace {
   /// metering rolls up even the very first API call before the worker emits
   /// its own session id.
   final String? parentSessionId;
+
+  /// Optional orchestrator member name snapshot (e.g. `'后端'`) recorded with
+  /// usage calls so history stays labeled even if the worker is renamed or
+  /// killed later.
+  final String? workerName;
 
   /// Folders it works in besides, not of a workspace of its own: working
   /// directories (`--add-dir`), their `CLAUDE.md` not read, nor their

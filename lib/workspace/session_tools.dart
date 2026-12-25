@@ -684,6 +684,7 @@ abstract final class SessionTools {
                 ],
                 hideFromSidebar: true,
                 parentSessionId: plan.parentSessionId,
+                workerName: plan.assignedName,
               );
               if (worktree != null) _worktrees[thread] = worktree;
               if (forkedRecord != null) {

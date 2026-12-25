@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:baocode/usage/agy_usage_meter.dart';
 import 'package:baocode/usage/claude_usage_meter.dart';
@@ -8,6 +10,7 @@ import 'package:baocode/usage/usage_prices.dart';
 import 'package:baocode/usage/usage_query.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:baocode/usage/usage_storage_io.dart';
+import 'package:baocode/usage/usage_tools.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 UsageCall _makeCall(
@@ -56,8 +59,14 @@ void main() {
     expect(decoded.toJson()['psid'], 'coord-1');
     expect(decoded.brief.parentSessionId, 'coord-1');
     expect(decoded.labeled(sessionTitle: '后端').parentSessionId, 'coord-1');
-    expect(decoded.labeled(parentSessionId: 'coord-2').parentSessionId, 'coord-2');
-    expect(decoded.withQuota(const {'five_hour': 0.2}, const {}).parentSessionId, 'coord-1');
+    expect(
+      decoded.labeled(parentSessionId: 'coord-2').parentSessionId,
+      'coord-2',
+    );
+    expect(
+      decoded.withQuota(const {'five_hour': 0.2}, const {}).parentSessionId,
+      'coord-1',
+    );
   });
 
   test('UsageMeter propagates parentSessionId into finished UsageCall', () {
@@ -137,10 +146,11 @@ void main() {
 
     final coordCalls = await ledger.ofSession('coord-1');
     expect(coordCalls, hasLength(3));
-    expect(
-      coordCalls.map((c) => c.session).toList(),
-      ['coord-1', 'worker-be', 'worker-fe'],
-    );
+    expect(coordCalls.map((c) => c.session).toList(), [
+      'coord-1',
+      'worker-be',
+      'worker-fe',
+    ]);
     expect(coordCalls[1].parentSessionId, 'coord-1');
     expect(coordCalls[1].project, 'baocode');
     expect(coordCalls[2].parentSessionId, 'coord-1');
@@ -207,7 +217,13 @@ void main() {
     UsageLedger.registerParentSession('worker-1', 'coord-main');
     final writer = UsageLedger(UsageFiles(dir.path), clock: () => t0);
     writer.record(
-      _makeCall(t0, session: 'coord-main', input: 100, output: 20, costUsd: 0.05),
+      _makeCall(
+        t0,
+        session: 'coord-main',
+        input: 100,
+        output: 20,
+        costUsd: 0.05,
+      ),
     );
     writer.record(
       _makeCall(
@@ -232,11 +248,9 @@ void main() {
 
     final costCalls = await reader.ofSessionCosts('coord-main');
     expect(costCalls, hasLength(2));
-    final turnCosts = turnCostsOf(
-      costCalls,
-      [(sentAt: t0, worked: const Duration(seconds: 10))],
-      prices: UsagePrices(),
-    );
+    final turnCosts = turnCostsOf(costCalls, [
+      (sentAt: t0, worked: const Duration(seconds: 10)),
+    ], prices: UsagePrices());
     expect(turnCosts.single!.byCurrency['USD'], closeTo(0.35, 1e-6));
 
     // Incremental append onto an already materialized shard updates coordinator
@@ -303,5 +317,312 @@ void main() {
     });
     expect(claudeRecorded, hasLength(1));
     expect(claudeRecorded.single.parentSessionId, 'coord-first-packet');
+  });
+
+  test(
+    'UsageCall worker attribution, byAgent separation, and UsageScope header',
+    () {
+      final now = DateTime(2026, 12, 25, 17, 0);
+      final coordCall = UsageCall(
+        at: now,
+        duration: const Duration(seconds: 1),
+        status: 200,
+        provider: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        session: 'coord-1',
+        input: 100,
+        output: 50,
+      );
+      final workerCall = UsageCall(
+        at: now.add(const Duration(seconds: 1)),
+        duration: const Duration(seconds: 1),
+        status: 200,
+        provider: 'codex',
+        model: 'gpt-5.4-codex',
+        session: 'worker-be',
+        parentSessionId: 'coord-1',
+        workerId: 'worker-be',
+        workerName: '后端',
+        input: 400,
+        output: 120,
+        unclassifiedTokens: 30,
+      );
+      final workerSubCall = UsageCall(
+        at: now.add(const Duration(seconds: 2)),
+        duration: const Duration(seconds: 1),
+        status: 200,
+        provider: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        session: 'worker-fe',
+        parentSessionId: 'coord-1',
+        sessionTitle: '前端',
+        agentId: 'sub-1',
+        requestClass: UsageClass.subagent,
+        input: 200,
+        output: 80,
+      );
+      final decoded = UsageCall.decode(workerCall.encode())!;
+      expect(decoded.workerId, 'worker-be');
+      expect(decoded.workerName, '后端');
+      expect(decoded.unclassifiedTokens, 30);
+      expect(decoded.total, 550);
+      expect(decoded.agentKey, 'worker:worker-be');
+
+      // Legacy row without explicit wk/wn derives worker id/name cleanly.
+      expect(workerSubCall.effectiveWorkerId, 'worker-fe');
+      expect(workerSubCall.effectiveWorkerName, '前端');
+      expect(workerSubCall.agentKey, 'worker:worker-fe/sub-1');
+
+      final summary = UsageSummary.of(
+        [coordCall, workerCall, workerSubCall],
+        const UsageFilter(),
+        now: now,
+      );
+      expect(
+        summary.byAgent.keys,
+        unorderedEquals(['', 'worker:worker-be', 'worker:worker-fe/sub-1']),
+      );
+      expect(summary.byAgent['worker:worker-be']!.label, '后端');
+      expect(summary.byAgent['worker:worker-fe/sub-1']!.label, '前端');
+
+      const scope = UsageScope(
+        parentSessionId: 'coord-1',
+        workerId: 'worker-be',
+        workerName: '后端',
+      );
+      final parsedScope = UsageScope.parseHeaderValue(scope.toHeaderValue())!;
+      expect(parsedScope.parentSessionId, 'coord-1');
+      expect(parsedScope.workerId, 'worker-be');
+      expect(parsedScope.workerName, '后端');
+      expect(UsageHeaders.hintsOnly, contains(UsageHeaders.usageScope));
+    },
+  );
+
+  test('UsageMeter extracts ephemeral_1h_input_tokens into cacheWriteLong', () {
+    final meter = UsageMeter(
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      session: 'worker-cache',
+      parentSessionId: 'coord-cache',
+      workerId: 'worker-cache',
+      workerName: '缓存验证',
+      info: const UsageRequestInfo(requestClass: UsageClass.main),
+      clock: () => DateTime(2026, 12, 25, 17, 15),
+    );
+    meter.message({
+      'usage': {
+        'input_tokens': 100,
+        'output_tokens': 50,
+        'cache_creation_input_tokens': 1000,
+        'cache_creation': {'ephemeral_1h_input_tokens': 600},
+      },
+    });
+    final call = meter.finish(200)!;
+    expect(call.cacheWrite, 1000);
+    expect(call.cacheWriteLong, 600);
+    expect(call.workerId, 'worker-cache');
+    expect(call.workerName, '缓存验证');
+  });
+
+  test('BC02 shard preserves metadata, rebuilds legacy BC01, and cold-start clear cascades', () async {
+    final dir = Directory.systemTemp.createTempSync('usage-bc02');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final t0 = DateTime(2026, 12, 25, 18, 0);
+    final dayFile = File('${dir.path}/2026-12-25.jsonl');
+    final coordMain = UsageCall(
+      at: t0,
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      session: 'coord-x',
+      input: 100,
+      output: 20,
+    );
+    final coordAux = UsageCall(
+      at: t0.add(const Duration(seconds: 2)),
+      duration: Duration.zero,
+      status: 200,
+      provider: 'claude-code',
+      model: 'claude-haiku-4-5',
+      session: 'coord-x',
+      requestClass: UsageClass.auxiliary,
+      input: 50,
+      output: 10,
+    );
+    final workerCall = UsageCall(
+      at: t0.add(const Duration(seconds: 3)),
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'codex',
+      model: 'gpt-5.4-codex',
+      session: 'worker-x',
+      parentSessionId: 'coord-x',
+      workerId: 'worker-x',
+      workerName: '后端',
+      reasoning: 40,
+      unclassifiedTokens: 15,
+      input: 300,
+      output: 80,
+    );
+    dayFile.writeAsStringSync(
+      '${[coordMain.encode(), coordAux.encode(), workerCall.encode()].join('\n')}\n',
+    );
+    File('${dir.path}/index.json').writeAsStringSync(
+      jsonEncode({
+        'v': 1,
+        's': {
+          'coord-x': ['2026-12-25'],
+          'worker-x': ['2026-12-25'],
+        },
+      }),
+    );
+
+    final files = UsageFiles(dir.path);
+    final ledger = UsageLedger(files, clock: () => t0);
+    addTearDown(ledger.dispose);
+
+    final costs = await ledger.ofSessionCosts('coord-x');
+    expect(costs, hasLength(3));
+    expect(costs[1].requestClass, UsageClass.auxiliary);
+    expect(costs[2].session, 'worker-x');
+    expect(costs[2].parentSessionId, 'coord-x');
+    expect(costs[2].workerId, 'worker-x');
+    expect(costs[2].workerName, '后端');
+    expect(costs[2].reasoning, 40);
+    expect(costs[2].unclassifiedTokens, 15);
+
+    // Simulate a legacy BC01 header in `.cost` and verify lazy rebuild to BC02.
+    final costFile = File(files.sessionCostPath('coord-x'));
+    final raw = Uint8List.fromList(costFile.readAsBytesSync());
+    raw[3] = 0x31; // 'BC01'
+    costFile.writeAsBytesSync(raw);
+
+    final coldLedger = UsageLedger(UsageFiles(dir.path), clock: () => t0);
+    addTearDown(coldLedger.dispose);
+    final rebuilt = await coldLedger.ofSessionCosts('coord-x');
+    expect(rebuilt, hasLength(3));
+    expect(rebuilt[1].requestClass, UsageClass.auxiliary);
+    expect(rebuilt[2].workerName, '后端');
+    expect(costFile.readAsBytesSync()[3], 0x32); // rebuilt to 'BC02'
+
+    // Materialize worker shard too, clear in-memory parent map, then clear coord-x.
+    await coldLedger.ofSessionCosts('worker-x');
+    expect(File(files.sessionMetaPath('worker-x')).existsSync(), isTrue);
+    UsageLedger.clearParentSessions();
+    await coldLedger.clear(const UsageClearSpec(session: 'coord-x'));
+    expect(File(files.sessionMetaPath('coord-x')).existsSync(), isFalse);
+    expect(File(files.sessionMetaPath('worker-x')).existsSync(), isFalse);
+    expect(coldLedger.hasCalls('worker-x'), isFalse);
+  });
+
+  test('ofSession childSessionIds fallback, unified shown(), and turnUsageOf alignment', () async {
+    final now = DateTime(2026, 12, 25, 19, 0);
+    final ledger = UsageLedger(MemoryUsageStorage(), clock: () => now);
+    addTearDown(ledger.dispose);
+
+    final prices = UsagePrices({
+      'claude-code/claude-sonnet-4-6': const ModelPrice(input: 10, output: 20),
+    });
+
+    ledger.record(
+      UsageCall(
+        at: now.subtract(const Duration(seconds: 2)), // orphan before turn 0
+        duration: const Duration(seconds: 1),
+        status: 200,
+        provider: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        session: 'coord-u',
+        input: 100,
+        output: 50,
+      ),
+    );
+    ledger.record(
+      UsageCall(
+        at: now.add(const Duration(seconds: 1)),
+        duration: Duration.zero,
+        status: 200,
+        provider: 'claude-code',
+        model: 'claude-haiku-4-5',
+        session: 'coord-u',
+        requestClass: UsageClass.auxiliary,
+        input: 999,
+        output: 111,
+      ),
+    );
+    // Worker call missing psid (cold-start early packet)
+    ledger.record(
+      UsageCall(
+        at: now.add(const Duration(seconds: 3)),
+        duration: const Duration(seconds: 1),
+        status: 200,
+        provider: 'codex',
+        model: 'gpt-5.4-codex',
+        session: 'worker-legacy',
+        workerId: 'worker-legacy',
+        workerName: '老工人',
+        input: 500,
+        output: 100,
+      ),
+    );
+    // Worker call with psid already set (must not be double-counted).
+    ledger.record(
+      UsageCall(
+        at: now.add(const Duration(seconds: 5)),
+        duration: const Duration(seconds: 1),
+        status: 200,
+        provider: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        session: 'worker-ok',
+        parentSessionId: 'coord-u',
+        workerId: 'worker-ok',
+        workerName: '主工',
+        input: 200,
+        output: 100,
+      ),
+    );
+
+    final merged = await ledger.ofSession(
+      'coord-u',
+      childSessionIds: {'worker-legacy', 'worker-ok'},
+    );
+    expect(merged, hasLength(4));
+
+    final visible = ledger.shown(merged);
+    expect(visible, hasLength(3)); // auxiliary excluded
+
+    final turnTotals = turnUsageOf(
+      visible,
+      [(sentAt: now, worked: null)],
+      prices: prices,
+      assignOrphansToFirst: true,
+    );
+    final t = turnTotals.single!;
+    expect(t.calls, 3);
+    expect(t.workerCalls, 2);
+    expect(t.total, 150 + 600 + 300);
+    expect(t.coordinatorTokens, 150);
+    expect(t.workerTokens, 900);
+    expect(t.cost.unpriced, 1);
+    expect(t.unpricedModels, {'gpt-5.4-codex'});
+
+    final reportOff = await UsageTools.reportOf(
+      {'session': 'coord-u'},
+      current: 'coord-u',
+      ledger: ledger,
+      prices: prices,
+      now: now,
+    );
+    expect(reportOff['auxiliaryCalls'], 1);
+    expect((reportOff['totals'] as Map)['calls'], 2); // without childSessionIds
+
+    final reportOn = await UsageTools.reportOf(
+      {'session': 'coord-u', 'includeAuxiliary': true},
+      current: 'coord-u',
+      ledger: ledger,
+      prices: prices,
+      now: now,
+    );
+    expect((reportOn['totals'] as Map)['calls'], 3);
   });
 }

@@ -833,65 +833,124 @@ class UsageLedger extends ChangeNotifier {
     ]..sort((a, b) => a.at.compareTo(b.at));
   }
 
-  /// [session]'s calls.
-  Future<List<UsageCall>> ofSession(String session) async {
+  /// [session]'s calls. Optionally includes [childSessionIds] (e.g. historical
+  /// or killed orchestrator workers whose early calls missed `psid`) with
+  /// deduplication.
+  Future<List<UsageCall>> ofSession(
+    String session, {
+    Set<String>? childSessionIds,
+  }) async {
+    final extra = childSessionIds == null || childSessionIds.isEmpty
+        ? null
+        : childSessionIds
+              .where((id) => id.trim().isNotEmpty && id != session)
+              .toSet();
+    final List<UsageCall> primary;
     if (storage case final SessionUsageStorage sharded) {
       if (_sessionCalls[session] case final cached?) {
         _touch(_sessionCalls, session, cached, _maxCachedSessionCalls);
-        return List<UsageCall>.of(cached);
-      }
-      final existing = _readingSessionCalls[session];
-      if (existing != null) return List<UsageCall>.of(await existing);
-      final future = _loadSessionShard(
-        sharded,
-        session,
-        costOnly: false,
-      ).whenComplete(() {
-        _readingSessionCalls.remove(session);
-        if (!_readingSessionCosts.containsKey(session)) {
-          _sessionInflight.remove(session);
+        primary = List<UsageCall>.of(cached);
+      } else {
+        final existing = _readingSessionCalls[session];
+        if (existing != null) {
+          primary = List<UsageCall>.of(await existing);
+        } else {
+          final future = _loadSessionShard(sharded, session, costOnly: false)
+              .whenComplete(() {
+                _readingSessionCalls.remove(session);
+                if (!_readingSessionCosts.containsKey(session)) {
+                  _sessionInflight.remove(session);
+                }
+              });
+          _readingSessionCalls[session] = future;
+          primary = List<UsageCall>.of(await future);
         }
-      });
-      _readingSessionCalls[session] = future;
-      return List<UsageCall>.of(await future);
+      }
+    } else {
+      final days = (await _sessions())[session]?.toList() ?? <String>[];
+      if (extra != null) {
+        final index = await _sessions();
+        for (final child in extra) {
+          for (final day in index[child] ?? const <String>{}) {
+            if (!days.contains(day)) days.add(day);
+          }
+        }
+      }
+      final calls = await _readDays(days..sort());
+      primary = [
+        for (final call in calls)
+          if (call.session == session ||
+              call.parentSessionId == session ||
+              (call.session != null &&
+                  (resolveParentSession(call.session!) == session ||
+                      (extra?.contains(call.session!) ?? false))))
+            call,
+      ]..sort((a, b) => a.at.compareTo(b.at));
+      return primary;
     }
-    final days = (await _sessions())[session]?.toList() ?? <String>[];
-    final calls = await _readDays(days..sort());
-    return [
-      for (final call in calls)
-        if (call.session == session || call.parentSessionId == session) call,
-    ]..sort((a, b) => a.at.compareTo(b.at));
+    if (extra == null || extra.isEmpty) return primary;
+    final merged = List<UsageCall>.of(primary);
+    for (final child in extra) {
+      final childCalls = await ofSession(child);
+      for (final c in childCalls) {
+        if (c.parentSessionId != session) {
+          merged.add(c);
+        }
+      }
+    }
+    merged.sort((a, b) => a.at.compareTo(b.at));
+    return merged;
   }
 
   /// Lightweight pricing/token projection of [session]'s calls for turn-cost
   /// calculation (`turnCostsOf`), avoiding full context (`cx`) decoding and
   /// day-file scans on cold start.
-  Future<List<UsageCall>> ofSessionCosts(String session) async {
+  Future<List<UsageCall>> ofSessionCosts(
+    String session, {
+    Set<String>? childSessionIds,
+  }) async {
+    final extra = childSessionIds == null || childSessionIds.isEmpty
+        ? null
+        : childSessionIds
+              .where((id) => id.trim().isNotEmpty && id != session)
+              .toSet();
+    final List<UsageCall> primary;
     if (_sessionCalls[session] case final cached?) {
       _touch(_sessionCalls, session, cached, _maxCachedSessionCalls);
-      return List<UsageCall>.of(cached);
-    }
-    if (_sessionCosts[session] case final cached?) {
+      primary = List<UsageCall>.of(cached);
+    } else if (_sessionCosts[session] case final cached?) {
       _touch(_sessionCosts, session, cached, _maxCachedSessionCosts);
-      return List<UsageCall>.of(cached);
-    }
-    if (storage case final SessionUsageStorage sharded) {
+      primary = List<UsageCall>.of(cached);
+    } else if (storage case final SessionUsageStorage sharded) {
       final existing = _readingSessionCosts[session];
-      if (existing != null) return List<UsageCall>.of(await existing);
-      final future = _loadSessionShard(
-        sharded,
-        session,
-        costOnly: true,
-      ).whenComplete(() {
-        _readingSessionCosts.remove(session);
-        if (!_readingSessionCalls.containsKey(session)) {
-          _sessionInflight.remove(session);
-        }
-      });
-      _readingSessionCosts[session] = future;
-      return List<UsageCall>.of(await future);
+      if (existing != null) {
+        primary = List<UsageCall>.of(await existing);
+      } else {
+        final future = _loadSessionShard(sharded, session, costOnly: true)
+            .whenComplete(() {
+              _readingSessionCosts.remove(session);
+              if (!_readingSessionCalls.containsKey(session)) {
+                _sessionInflight.remove(session);
+              }
+            });
+        _readingSessionCosts[session] = future;
+        primary = List<UsageCall>.of(await future);
+      }
+    } else {
+      return ofSession(session, childSessionIds: extra);
     }
-    return ofSession(session);
+    if (extra == null || extra.isEmpty) return primary;
+    final merged = List<UsageCall>.of(primary);
+    for (final child in extra) {
+      final childCalls = await ofSessionCosts(child);
+      for (final c in childCalls) {
+        if (c.parentSessionId != session) {
+          merged.add(c);
+        }
+      }
+    }
+    merged.sort((a, b) => a.at.compareTo(b.at));
+    return merged;
   }
 
   Future<List<UsageCall>> _loadSessionShard(
@@ -983,6 +1042,21 @@ class UsageLedger extends ChangeNotifier {
       ...(await storage.traceSizes()).keys,
     }.toList()..sort();
     final touchedDays = <String>{};
+    final relatedSessions = <String>{
+      if (spec.session case final s?) ...[
+        s,
+        for (final entry in _parentSessions.entries)
+          if (entry.value == s) entry.key,
+        ?resolveParentSession(s),
+      ],
+    };
+    final clearedIndexTargets = <String>{
+      if (spec.session case final s?) ...[
+        s,
+        for (final entry in _parentSessions.entries)
+          if (entry.value == s) entry.key,
+      ],
+    };
     for (final day in days) {
       if (first != null && day.compareTo(first) < 0) continue;
       if (last != null && day.compareTo(last) > 0) continue;
@@ -1003,7 +1077,20 @@ class UsageLedger extends ChangeNotifier {
         final traces = <String>{};
         final dropped = await storage.rewrite(day, (call) {
           final drop = spec.matches(call);
-          if (drop && call.traceId != null) traces.add(call.traceId!);
+          if (drop) {
+            if (call.traceId != null) traces.add(call.traceId!);
+            if (spec.session case final s?) {
+              if (call.session case final sid?) {
+                relatedSessions.add(sid);
+                if (call.parentSessionId == s || sid == s) {
+                  clearedIndexTargets.add(sid);
+                }
+              }
+              if (call.parentSessionId case final psid?) {
+                relatedSessions.add(psid);
+              }
+            }
+          }
           return drop;
         });
         if (traces.isNotEmpty) await storage.deleteTraces(day, traces);
@@ -1019,13 +1106,8 @@ class UsageLedger extends ChangeNotifier {
     }
     if (storage case final SessionUsageStorage sharded) {
       if (spec.session != null) {
-        await sharded.invalidateSessions(session: spec.session);
-        if (touchedDays.isNotEmpty) {
-          for (final entry in _parentSessions.entries) {
-            if (entry.value == spec.session) {
-              await sharded.invalidateSessions(session: entry.key);
-            }
-          }
+        for (final target in relatedSessions) {
+          await sharded.invalidateSessions(session: target);
         }
       } else if (spec.from == null &&
           spec.until == null &&
@@ -1036,13 +1118,8 @@ class UsageLedger extends ChangeNotifier {
         await sharded.invalidateSessions(days: touchedDays);
       }
     }
-    if (spec.session case final session?) {
-      final cleared = <String>{
-        session,
-        for (final entry in _parentSessions.entries)
-          if (entry.value == session) entry.key,
-      };
-      for (final target in cleared) {
+    if (spec.session != null) {
+      for (final target in relatedSessions) {
         _sessionCalls.remove(target);
         _sessionCosts.remove(target);
         _sessionInflight.remove(target);
@@ -1056,18 +1133,14 @@ class UsageLedger extends ChangeNotifier {
     }
     _shapeLinesByDay.clear();
     // A conversation's own calls (and its rolled-up children's) all gone:
-    // none of them are kept.
-    if (spec.session case final session?
-        when spec.providers.isEmpty &&
-            spec.models.isEmpty &&
-            spec.from == null &&
-            spec.until == null) {
-      final cleared = <String>{
-        session,
-        for (final entry in _parentSessions.entries)
-          if (entry.value == session) entry.key,
-      };
-      for (final target in cleared) {
+    // none of them are kept. Never drop a surviving parent's index entry when
+    // only a child worker was cleared.
+    if (spec.session != null &&
+        spec.providers.isEmpty &&
+        spec.models.isEmpty &&
+        spec.from == null &&
+        spec.until == null) {
+      for (final target in clearedIndexTargets) {
         if (_index?.remove(target) != null) _indexChanged = true;
       }
     }
