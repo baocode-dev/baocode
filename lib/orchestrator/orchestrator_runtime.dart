@@ -120,10 +120,7 @@ class OrchestratorPostDelivery {
 /// [OrchestratorRuntime.postMessageWithDelivery].
 @immutable
 class OrchestratorPostResult {
-  const OrchestratorPostResult({
-    required this.event,
-    required this.delivery,
-  });
+  const OrchestratorPostResult({required this.event, required this.delivery});
 
   final OrchestratorEvent event;
   final OrchestratorPostDelivery delivery;
@@ -169,7 +166,9 @@ abstract interface class OrchestratorHostDelegate {
   /// Switches [member] to another agent/model/effort (in-place when same
   /// upstream/kernel, or via seamless handover when cross-kernel restart is
   /// required).
-  Future<({String agentId, String modelId, String effort, String? newSessionId})>
+  Future<
+    ({String agentId, String modelId, String effort, String? newSessionId})
+  >
   switchMemberModel({
     required OrchestratorMemberView member,
     String? agentId,
@@ -305,7 +304,9 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
   }) async {}
 
   @override
-  Future<({String agentId, String modelId, String effort, String? newSessionId})>
+  Future<
+    ({String agentId, String modelId, String effort, String? newSessionId})
+  >
   switchMemberModel({
     required OrchestratorMemberView member,
     String? agentId,
@@ -313,12 +314,10 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
     String? effort,
     String? reason,
   }) async {
-    final resolvedAgent =
-        (agentId != null && agentId.trim().isNotEmpty)
+    final resolvedAgent = (agentId != null && agentId.trim().isNotEmpty)
         ? canonicalOrchestratorAgentId(agentId)
         : member.agent;
-    final resolvedModel =
-        (modelId != null && modelId.trim().isNotEmpty)
+    final resolvedModel = (modelId != null && modelId.trim().isNotEmpty)
         ? modelId.trim()
         : member.model;
     final resolvedEffort = effort != null ? effort.trim() : member.effort;
@@ -393,6 +392,27 @@ abstract final class OrchestratorRuntimeRegistry {
     return _byWorkerSession[workerSessionId]?.runtime.sessionId;
   }
 
+  /// Returns all known worker session ids belonging to [coordinatorSessionId].
+  static Set<String> workerSessionIdsForCoordinator(
+    String coordinatorSessionId,
+  ) {
+    final coord = coordinatorSessionId.trim();
+    if (coord.isEmpty) return const {};
+    final ids = <String>{
+      for (final entry in _byWorkerSession.entries)
+        if (entry.value.runtime.sessionId == coord && entry.key != coord)
+          entry.key,
+    };
+    final rt = _byCoordinatorSession[coord];
+    if (rt != null) {
+      for (final member in rt.snapshot.members) {
+        final sid = member.sessionId?.trim();
+        if (sid != null && sid.isNotEmpty && sid != coord) ids.add(sid);
+      }
+    }
+    return ids;
+  }
+
   /// Returns the worker short name bound to [workerSessionId], if known.
   static String? resolveWorkerMemberName(String? workerSessionId) {
     if (workerSessionId == null || workerSessionId.isEmpty) return null;
@@ -456,7 +476,9 @@ abstract final class OrchestratorRuntimeRegistry {
   static void unregister(OrchestratorRuntime runtime) {
     _all.remove(runtime);
     _byCoordinatorSession.removeWhere((_, r) => identical(r, runtime));
-    _byWorkerSession.removeWhere((_, entry) => identical(entry.runtime, runtime));
+    _byWorkerSession.removeWhere(
+      (_, entry) => identical(entry.runtime, runtime),
+    );
     _byCwd.removeWhere((_, r) => identical(r, runtime));
   }
 
@@ -528,7 +550,8 @@ class OrchestratorRuntime extends ChangeNotifier {
   }) : runtimeId = runtimeId ?? 'orch-${++_nextRuntimeId}',
        _sessionId = _nonEmpty(sessionId),
        _cwd = _nonEmpty(cwd),
-       _boardKey = _nonEmpty(sessionId) ?? (runtimeId ?? 'orch-$_nextRuntimeId'),
+       _boardKey =
+           _nonEmpty(sessionId) ?? (runtimeId ?? 'orch-$_nextRuntimeId'),
        host =
            host ??
            defaultHostBuilder?.call(sessionId: sessionId, cwd: cwd) ??
@@ -589,13 +612,14 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Purely derived board snapshot combining [_events], live thread probes,
   /// reader cursors, and the current stall alert. Memoized until invalidated
   /// by board event appends, cursor updates, or live state changes.
-  OrchestratorSnapshot get snapshot => _cachedSnapshot ??= foldOrchestratorBoard(
-    _events,
-    probeMember: host.probeMember,
-    lastReadSeq: _lastReadSeq,
-    liveSessionIds: _liveSessionIds,
-    stallAlert: _stallAlert,
-  );
+  OrchestratorSnapshot get snapshot =>
+      _cachedSnapshot ??= foldOrchestratorBoard(
+        _events,
+        probeMember: host.probeMember,
+        lastReadSeq: _lastReadSeq,
+        liveSessionIds: _liveSessionIds,
+        stallAlert: _stallAlert,
+      );
 
   /// Live count of members currently streaming.
   int get runningMemberCount => snapshot.runningCount;
@@ -770,10 +794,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     String? requestedName,
     List<String> filesOwned = const [],
   }) {
-    validateSpawn(
-      callerSessionId: callerSessionId,
-      filesOwned: filesOwned,
-    );
+    validateSpawn(callerSessionId: callerSessionId, filesOwned: filesOwned);
     final assignedName = allocateShortName(requestedName ?? '');
     final normalizedFiles = [
       for (final f in filesOwned)
@@ -830,8 +851,7 @@ class OrchestratorRuntime extends ChangeNotifier {
           active.name.toLowerCase() == lowerName) {
         throw OrchestratorGateException(
           code: 'duplicate_member_name',
-          message:
-              'Cannot spawn duplicate active worker name "$trimmedName".',
+          message: 'Cannot spawn duplicate active worker name "$trimmedName".',
           nextAction: 'Allocate a unique short name via allocateShortName().',
         );
       }
@@ -947,7 +967,9 @@ class OrchestratorRuntime extends ChangeNotifier {
           _persistedSessionUpgrades.add(upgradeKey)) {
         final write = _persistUpgradedSessionId(trimmedName, trimmedSid);
         _pendingBackgroundWrites.add(write);
-        unawaited(write.whenComplete(() => _pendingBackgroundWrites.remove(write)));
+        unawaited(
+          write.whenComplete(() => _pendingBackgroundWrites.remove(write)),
+        );
       }
     }
     if (prev != trimmedSid) {
@@ -1343,7 +1365,9 @@ class OrchestratorRuntime extends ChangeNotifier {
       }
       for (final m in snap.members) {
         final modelLabel = formatOrchestratorModelAndEffort(m.model, m.effort);
-        final modelCol = modelLabel.isEmpty ? m.agent : '${m.agent}/$modelLabel';
+        final modelCol = modelLabel.isEmpty
+            ? m.agent
+            : '${m.agent}/$modelLabel';
         final statusCol = m.paused ? '${m.status.name}(paused)' : m.status.name;
         final wtCol = m.worktreeBranch == null
             ? '-'
@@ -1472,15 +1496,16 @@ class OrchestratorRuntime extends ChangeNotifier {
         if (m.isDone && !m.isClose) 'done',
       ];
       final tagPart = tags.isEmpty ? '' : ' [${tags.join(',')}]';
-      buf.writeln('#${m.seq} [$tsLabel] ${m.from}$targetPart$tagPart: ${m.text}');
+      buf.writeln(
+        '#${m.seq} [$tsLabel] ${m.from}$targetPart$tagPart: ${m.text}',
+      );
     }
 
     final footerParts = <String>[
       'head: #${snap.head}',
       'next_since: ${selected.last.seq}',
       if (omittedEarlier > 0) 'omitted_earlier: $omittedEarlier',
-      if (omittedLater > 0)
-        '$omittedLater more after #${selected.last.seq}',
+      if (omittedLater > 0) '$omittedLater more after #${selected.last.seq}',
     ];
     buf.write(footerParts.join(' | '));
 
@@ -2259,7 +2284,10 @@ class OrchestratorRuntime extends ChangeNotifier {
         return true;
       }
     }
-    return identical(OrchestratorRuntimeRegistry.resolveBySession(clean), this) &&
+    return identical(
+          OrchestratorRuntimeRegistry.resolveBySession(clean),
+          this,
+        ) &&
         OrchestratorRuntimeRegistry.isWorkerSession(clean);
   }
 
@@ -2364,10 +2392,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     return member?.name ?? trimmed;
   }
 
-  static String _relativizePath(
-    String rawPath, {
-    required List<String> roots,
-  }) {
+  static String _relativizePath(String rawPath, {required List<String> roots}) {
     var normalized = rawPath.trim().replaceAll('\\', '/');
     for (final root in roots) {
       var cleanRoot = root.trim().replaceAll('\\', '/');

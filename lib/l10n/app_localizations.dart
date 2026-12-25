@@ -26507,6 +26507,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No models discovered yet. Add a custom rule below by model ID or original name.'**
   String get modelsDisplayNamesEmpty;
+
+  /// No description provided for @turnUsageBreakdownCost.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator {coordinator} · Worker {worker}'**
+  String turnUsageBreakdownCost(String coordinator, String worker);
+
+  /// No description provided for @turnUsageBreakdownTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator {coordinator} · Worker {worker}'**
+  String turnUsageBreakdownTokens(String coordinator, String worker);
+
+  /// No description provided for @turnUsageUnpriced.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 unpriced call} other{{count} unpriced calls}}'**
+  String turnUsageUnpriced(int count);
+
+  /// No description provided for @turnUsageUnclassified.
+  ///
+  /// In en, this message translates to:
+  /// **'Unclassified {tokens}'**
+  String turnUsageUnclassified(String tokens);
 }
 
 class _AppLocalizationsDelegate

@@ -523,7 +523,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       if (_turnUsageChanged(_turnUsage, next)) {
         setState(() => _turnUsage = next);
       }
-      return;
     }
     if (ledger.sessionVersion(id) == _usageSessionVersion) return;
     unawaited(_loadUsageCalls(id));
@@ -579,6 +578,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final totals = turnUsageOf(
       visibleCalls,
       spans,
+      boundFinishedTurns: !isOrchestrator,
       turnEnds: isOrchestrator ? null : ends,
     );
     return {

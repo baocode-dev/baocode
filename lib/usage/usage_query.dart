@@ -330,8 +330,20 @@ class UsageSummary {
   }) {
     final priced = prices ?? UsagePrices.current;
     final calls = [
-      for (final call in all)
-        if (filter.matches(call)) call,
+      for (final rawCall in all)
+        if (filter.matches(rawCall))
+          switch ((rawCall.parentSessionId, rawCall.session)) {
+            (null, final String sid) =>
+              switch (UsageLedger.resolveParentSession(sid)) {
+                final String resolved when resolved != sid =>
+                  rawCall.withAttribution(
+                    parentSessionId: resolved,
+                    workerId: rawCall.workerId ?? sid,
+                  ),
+                _ => rawCall,
+              },
+            _ => rawCall,
+          },
     ]..sort((a, b) => a.at.compareTo(b.at));
     final end = filter.until ?? now ?? DateTime.now();
     final start =

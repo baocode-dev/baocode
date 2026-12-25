@@ -352,6 +352,7 @@ abstract final class UsageTools {
     'cacheRead': t.cacheRead,
     'cacheWrite': t.cacheWrite,
     'output': t.output,
+    if (t.unclassified > 0) 'unclassified': t.unclassified,
     if (t.reasoning > 0) 'reasoning': t.reasoning,
     if (t.cacheHitRate case final rate?)
       'cacheHitRate': double.parse(rate.toStringAsFixed(4)),
@@ -490,7 +491,13 @@ abstract final class UsageTools {
               'agent': group.key.isEmpty
                   ? 'main'
                   : UsageCall.isWorkerKey(group.key)
-                  ? (group.label ?? group.key)
+                  ? (group.label ??
+                        () {
+                          final raw = group.key.substring(
+                            UsageCall.workerKeyPrefix.length,
+                          );
+                          return raw.length > 8 ? raw.substring(0, 8) : raw;
+                        }())
                   : (group.label ?? group.key),
               if (UsageCall.isWorkerKey(group.key)) 'kind': 'worker',
               'task': ?group.detail,

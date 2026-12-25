@@ -795,6 +795,99 @@ void main() {
       expect(find.text('42.50 tok/s'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'ChatHistoryView reloads session usage even when settingsVersion changes in the same notification',
+    (tester) async {
+      final prevLedger = UsageLedger.current;
+      final prevPrices = UsagePrices.current;
+      final ledger = UsageLedger(MemoryUsageStorage());
+      final prices = UsagePrices({
+        'claude-code/claude-sonnet-4-6': const ModelPrice(
+          input: 1000,
+          output: 1000,
+        ),
+      });
+      UsageLedger.current = ledger;
+      UsagePrices.current = prices;
+      addTearDown(() {
+        ledger.dispose();
+        prices.dispose();
+        UsageLedger.current = prevLedger;
+        UsagePrices.current = prevPrices;
+      });
+
+      final cli = _TestCli();
+      final descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) => ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          context,
+          start: (_) async => cli,
+        ),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      await _pump(tester, ChatHistoryView(feed: session));
+      await tester.pump();
+
+      session.send(const ComposerMessage(text: 'hi'));
+      await tester.pump();
+      cli.push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'sess-dual-bump',
+      });
+      cli.push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'm1',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Hello.'},
+          ],
+        },
+      });
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'duration_ms': 1000,
+        'total_cost_usd': 0,
+        'usage': {'input_tokens': 1000, 'output_tokens': 0},
+      });
+      await tester.pump();
+
+      // Advance both settingsVersion and sessionVersion before the 250ms
+      // notify timer fires so both change in the exact same notification.
+      final prompt = session.itemAt(0) as UserMessageItem;
+      ledger.record(
+        UsageCall(
+          at: prompt.sentAt!.add(const Duration(milliseconds: 100)),
+          duration: const Duration(milliseconds: 200),
+          status: 200,
+          provider: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          session: 'sess-dual-bump',
+          input: 1000,
+          output: 0,
+        ),
+      );
+      await ledger.save(UsageLedger.auxiliaryKey, true);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+
+      expect(find.text(r'$1.00'), findsOneWidget);
+    },
+  );
 }
 
 class _MemoryTurnStats implements TurnStats {

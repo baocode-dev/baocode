@@ -1880,6 +1880,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   String? orchestratorParentSessionIdOf(String sessionId) =>
       _orchestratorParentBySessionId[sessionId];
 
+  /// All known orchestrator worker session ids owned by [parentSessionId].
+  Set<String> orchestratorChildSessionIdsOf(String parentSessionId) {
+    final parent = parentSessionId.trim();
+    if (parent.isEmpty) return const {};
+    return {
+      for (final entry in _orchestratorParentBySessionId.entries)
+        if (entry.value == parent && entry.key != parent) entry.key,
+    };
+  }
+
   /// Coordinator session id that owns worker [thread], if known.
   String? orchestratorParentSessionIdOfThread(AgentThread thread) =>
       _orchestratorParentByThread[thread] ??

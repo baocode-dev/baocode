@@ -4407,5 +4407,9 @@
   "modelsDisplayNamesKeyPlaceholder": "模型 ID 或原名",
   "modelsDisplayNamesValuePlaceholder": "显示名",
   "modelsDisplayNamesResetAll": "全部重置",
-  "modelsDisplayNamesEmpty": "尚未发现模型，可在下方按模型 ID 或原名添加显示名规则。"
+  "modelsDisplayNamesEmpty": "尚未发现模型，可在下方按模型 ID 或原名添加显示名规则。",
+  "turnUsageBreakdownCost": "主控 {coordinator} · Worker {worker}",
+  "turnUsageBreakdownTokens": "主控 {coordinator} · Worker {worker}",
+  "turnUsageUnpriced": "{count} 次未定价",
+  "turnUsageUnclassified": "未分类 {tokens}"
 }

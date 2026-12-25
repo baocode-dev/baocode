@@ -187,7 +187,9 @@ class TurnFooter extends StatelessWidget {
       // Calls were recorded for this turn but none are priced yet: avoid
       // showing a misleading $0.00 from a CLI unfamiliar with the model.
       if (usage?.costUsd case final usd? when usd > 0) {
-        return formatCost(usd);
+        return priced.unpriced > 0
+            ? '${formatCost(usd)} (+${priced.unpriced})'
+            : formatCost(usd);
       }
       if (priced.unpriced > 0) {
         return '— (${priced.unpriced})';
@@ -202,17 +204,20 @@ class TurnFooter extends StatelessWidget {
     final parts = <String>[l10n.turnCostHint];
     if (ledgerUsage case final summary?) {
       if (summary.workerCalls > 0) {
-        final coordCost = summary.coordinatorCost.text ?? '—';
-        final workerCost = summary.workerCost.text ?? '—';
-        parts.add('主控 $coordCost · Worker $workerCost');
+        parts.add(
+          l10n.turnUsageBreakdownCost(
+            summary.coordinatorCost.text ?? '—',
+            summary.workerCost.text ?? '—',
+          ),
+        );
       }
       if (summary.cost.unpriced > 0) {
         final models = summary.unpricedModels.toList()..sort();
         final modelList = models.isEmpty ? '' : ' (${models.join(', ')})';
-        parts.add('${summary.cost.unpriced} 次未定价$modelList');
+        parts.add('${l10n.turnUsageUnpriced(summary.cost.unpriced)}$modelList');
       }
     } else if (cost case final priced? when priced.unpriced > 0) {
-      parts.add('${priced.unpriced} 次未定价');
+      parts.add(l10n.turnUsageUnpriced(priced.unpriced));
     }
     return parts.join(' · ');
   }
@@ -231,10 +236,14 @@ class TurnFooter extends StatelessWidget {
             );
             final extras = <String>[
               if (summary.unclassified > 0)
-                '未分类 ${AgentStep.formatTokens(summary.unclassified)}',
+                l10n.turnUsageUnclassified(
+                  AgentStep.formatTokens(summary.unclassified),
+                ),
               if (summary.workerCalls > 0)
-                '主控 ${AgentStep.formatTokens(summary.coordinatorTokens)} · '
-                    'Worker ${AgentStep.formatTokens(summary.workerTokens)}',
+                l10n.turnUsageBreakdownTokens(
+                  AgentStep.formatTokens(summary.coordinatorTokens),
+                  AgentStep.formatTokens(summary.workerTokens),
+                ),
             ];
             return extras.isEmpty ? base : '$base · ${extras.join(' · ')}';
           }()

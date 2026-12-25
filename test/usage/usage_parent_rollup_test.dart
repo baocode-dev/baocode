@@ -42,6 +42,7 @@ void main() {
   tearDown(() {
     UsageLedger.clearParentSessions();
     UsageLedger.parentSessionOf = null;
+    UsageLedger.childSessionsOf = null;
     UsageLedger.titleOf = null;
     UsageLedger.projectOf = null;
   });
@@ -559,8 +560,6 @@ void main() {
         provider: 'codex',
         model: 'gpt-5.4-codex',
         session: 'worker-legacy',
-        workerId: 'worker-legacy',
-        workerName: '老工人',
         input: 500,
         output: 100,
       ),
@@ -582,15 +581,28 @@ void main() {
       ),
     );
 
-    final merged = await ledger.ofSession(
-      'coord-u',
-      childSessionIds: {'worker-legacy', 'worker-ok'},
-    );
+    // Wire dynamic parent/child hooks (no explicit childSessionIds passed by
+    // ConversationUsageView / usage_report / UsageDashboard).
+    UsageLedger.parentSessionOf = (sid) =>
+        sid == 'worker-legacy' ? 'coord-u' : null;
+    UsageLedger.childSessionsOf = (parent) =>
+        parent == 'coord-u' ? {'worker-legacy', 'worker-ok'} : const {};
+
+    final merged = await ledger.ofSession('coord-u');
     expect(merged, hasLength(4));
+    final legacyMerged = merged.singleWhere(
+      (c) => c.session == 'worker-legacy',
+    );
+    expect(legacyMerged.parentSessionId, 'coord-u');
+    expect(legacyMerged.workerId, 'worker-legacy');
+    expect(legacyMerged.agentKey, 'worker:worker-legacy');
 
     final visible = ledger.shown(merged);
     expect(visible, hasLength(3)); // auxiliary excluded
 
+    // Four-way parity check: TurnFooter (turnUsageOf), ConversationUsageView
+    // (UsageSummary of ofSession), UsageDashboard (UsageSummary of range with
+    // session filter), and usage_report (reportOf).
     final turnTotals = turnUsageOf(visible, [
       (sentAt: now, worked: null),
     ], prices: prices);
@@ -604,6 +616,43 @@ void main() {
     expect(t.workerTokens, 900);
     expect(t.cost.unpriced, 1);
     expect(t.unpricedModels, {'gpt-5.4-codex'});
+
+    final convSummary = UsageSummary.of(visible, const UsageFilter(), now: now);
+    final dashboardCalls = ledger.shown(await ledger.range());
+    final dashSummary = UsageSummary.of(
+      dashboardCalls,
+      const UsageFilter(session: 'coord-u'),
+      now: now,
+    );
+    final reportOff = await UsageTools.reportOf(
+      {'session': 'coord-u'},
+      current: 'coord-u',
+      ledger: ledger,
+      prices: prices,
+      now: now,
+    );
+    final reportTotals = (reportOff['totals'] as Map);
+    final reportTokenSum =
+        (reportTotals['input'] as int) +
+        (reportTotals['cacheRead'] as int) +
+        (reportTotals['cacheWrite'] as int) +
+        (reportTotals['output'] as int) +
+        ((reportTotals['unclassified'] as int?) ?? 0);
+    expect(convSummary.totals.calls, 3);
+    expect(dashSummary.totals.calls, 3);
+    expect(reportTotals['calls'], 3);
+    expect(convSummary.totals.total, 150 + 600 + 300);
+    expect(dashSummary.totals.total, 150 + 600 + 300);
+    expect(reportTokenSum, 150 + 600 + 300);
+    expect(convSummary.byAgent.keys, contains('worker:worker-legacy'));
+    expect(dashSummary.byAgent.keys, contains('worker:worker-legacy'));
+    expect(reportOff['auxiliaryCalls'], 1);
+
+    final reportAgents = (reportOff['byAgent'] as List).cast<Map>();
+    final legacyReportAgent = reportAgents.singleWhere(
+      (a) => a['agent'] == 'worker-legacy'.substring(0, 8),
+    );
+    expect(legacyReportAgent['kind'], 'worker');
 
     // Finished turn with boundFinishedTurns excludes unrelated calls after end.
     final bounded = turnUsageOf(
@@ -626,16 +675,6 @@ void main() {
       3,
     );
 
-    final reportOff = await UsageTools.reportOf(
-      {'session': 'coord-u'},
-      current: 'coord-u',
-      ledger: ledger,
-      prices: prices,
-      now: now,
-    );
-    expect(reportOff['auxiliaryCalls'], 1);
-    expect((reportOff['totals'] as Map)['calls'], 2); // without childSessionIds
-
     final reportOn = await UsageTools.reportOf(
       {'session': 'coord-u', 'includeAuxiliary': true},
       current: 'coord-u',
@@ -643,6 +682,72 @@ void main() {
       prices: prices,
       now: now,
     );
-    expect((reportOn['totals'] as Map)['calls'], 3);
+    expect((reportOn['totals'] as Map)['calls'], 4);
+  });
+
+  test('clear(session: coordId) removes legacy child rows missing psid from day files', () async {
+    final dir = Directory.systemTemp.createTempSync('usage-clear-legacy');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final t0 = DateTime(2026, 12, 25, 20, 0);
+    final coordCall = UsageCall(
+      at: t0,
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      session: 'coord-clr',
+      input: 100,
+      output: 20,
+    );
+    final legacyChildCall = UsageCall(
+      at: t0.add(const Duration(seconds: 2)),
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'codex',
+      model: 'gpt-5.4-codex',
+      session: 'worker-clr',
+      input: 300,
+      output: 50,
+    );
+    final otherCall = UsageCall(
+      at: t0.add(const Duration(seconds: 3)),
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      session: 'unrelated-s',
+      input: 50,
+      output: 10,
+    );
+    File('${dir.path}/2026-12-25.jsonl').writeAsStringSync(
+      '${[coordCall.encode(), legacyChildCall.encode(), otherCall.encode()].join('\n')}\n',
+    );
+    File('${dir.path}/index.json').writeAsStringSync(
+      jsonEncode({
+        'v': 1,
+        's': {
+          'coord-clr': ['2026-12-25'],
+          'worker-clr': ['2026-12-25'],
+          'unrelated-s': ['2026-12-25'],
+        },
+      }),
+    );
+
+    UsageLedger.parentSessionOf = (sid) =>
+        sid == 'worker-clr' ? 'coord-clr' : null;
+    UsageLedger.childSessionsOf = (parent) =>
+        parent == 'coord-clr' ? {'worker-clr'} : const {};
+
+    final ledger = UsageLedger(UsageFiles(dir.path), clock: () => t0);
+    addTearDown(ledger.dispose);
+
+    // Materialize shards before clearing.
+    expect(await ledger.ofSession('coord-clr'), hasLength(2));
+    await ledger.clear(const UsageClearSpec(session: 'coord-clr'));
+
+    final remaining = await ledger.range();
+    expect(remaining.map((c) => c.session).toList(), ['unrelated-s']);
+    expect(await ledger.ofSession('coord-clr'), isEmpty);
+    expect(await ledger.ofSession('worker-clr'), isEmpty);
   });
 }
