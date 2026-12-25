@@ -41,6 +41,7 @@ import 'terminal_mouse.dart';
 import 'terminal_render_adapter.dart';
 import 'terminal_render_theme.dart';
 import 'terminal_selection.dart';
+import 'links/terminal_link_parsing.dart';
 import 'links/terminal_link_resolver.dart';
 import 'links/terminal_links.dart';
 import 'terminal_colors.dart';
@@ -163,6 +164,8 @@ class TerminalBackend {
     this.detectProfiles = terminalProfiles,
     this.settings,
     this.linkStat,
+    this.os,
+    this.userHome,
     this._supported,
   });
 
@@ -180,6 +183,14 @@ class TerminalBackend {
 
   /// Null checks the disk ([TerminalFileLinkResolver]'s default).
   final TerminalLinkStat? linkStat;
+
+  /// The OS the terminals' process runs on, whose path syntax their file
+  /// links have; this machine's when null (a host's own for a remote
+  /// terminal, e.g. Linux for a WSL distribution).
+  final OperatingSystem? Function()? os;
+
+  /// Where `~` in a terminal link points; this machine's home when null.
+  final String? Function()? userHome;
   final bool? _supported;
 
   /// Whether terminals run here ([ptySupported]): not on the web.
@@ -414,12 +425,27 @@ class TerminalInstance extends ChangeNotifier {
   /// What the view draws.
   late final TerminalCoreSource source;
 
+  /// The OS of the terminal's process, whose path syntax its links have.
+  OperatingSystem get _linkOs => backend.os?.call() ?? hostOperatingSystem;
+
+  /// The home folder `~` links point at; empty when the host's is unknown,
+  /// so they do not resolve here by mistake.
+  String? get _linkUserHome {
+    final userHome = backend.userHome;
+    return userHome == null ? null : userHome() ?? '';
+  }
+
   /// The links on the screen: URLs, paths (resolved against [root]) and
   /// words, as VS Code's link detectors find them.
   late final TerminalLinkDetection links = TerminalLinkDetection(
     xterm,
-    resolver: TerminalFileLinkResolver(stat: backend.linkStat),
+    resolver: TerminalFileLinkResolver(
+      osOf: () => _linkOs,
+      userHomeOf: () => _linkUserHome,
+      stat: backend.linkStat,
+    ),
     initialCwd: cwd ?? root,
+    osOf: () => _linkOs,
     workspaceFolders: [root],
     cwdForLine: (line) =>
         _shellIntegration?.commandDetection?.getCwdForLine(line),
