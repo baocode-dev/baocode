@@ -4316,7 +4316,7 @@
   "stashListHint": "{modifier} 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用",
   "orchestratorSavedModesHeading": "已保存的编排模式",
   "orchestratorSavedModesCount": "{count} 个",
-  "orchestratorEditModeAction": "对话改",
+  "orchestratorEditModeAction": "编辑",
   "orchestratorEditModeTooltip": "在对话中调整此编排模式",
   "orchestratorCreateModeAction": "+ 新建编排模式…",
   "orchestratorCreateModeHint": "AI 对话生成",

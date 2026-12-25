@@ -3,6 +3,11 @@ import 'package:flutter/foundation.dart';
 import '../orchestrator_events.dart';
 import '../orchestrator_mode.dart';
 
+/// Resolved agent/model/effort metadata for an orchestrator member or
+/// coordinator, used to render colored kernel icons and model/thinking badges
+/// cleanly even for older saved snapshots.
+typedef OrchestratorMemberMeta = ({String agentId, String model, String effort});
+
 /// Callback bundle threaded from `ChatScreen` -> `ChatHistoryView` ->
 /// `ChatItemView` -> in-chat Orchestrator cards.
 ///
@@ -26,6 +31,7 @@ class OrchestratorChatActions {
     this.hasArchivedRun,
     this.isMemberExpanded,
     this.onToggleMemberExpanded,
+    this.resolveMemberMeta,
     this.availableAgents = const [],
   });
 
@@ -82,6 +88,10 @@ class OrchestratorChatActions {
 
   /// Optional external toggle callback paired with [isMemberExpanded].
   final ValueChanged<String>? onToggleMemberExpanded;
+
+  /// Resolves live kernel/model/effort metadata for a member id, member name,
+  /// or `'指挥官'`.
+  final OrchestratorMemberMeta? Function(String idOrName)? resolveMemberMeta;
 
   /// Fallback agent/model catalog used by the Blueprint Card inline dropdowns
   /// when `OrchestratorDraft.availableAgents` is empty.

@@ -1910,8 +1910,51 @@ class _ChatScreenState extends State<ChatScreen>
           _session.orchestratorOrNull?.isMemberExpanded(memberId) ?? false,
       onToggleMemberExpanded: (memberId) =>
           _session.orchestratorOrNull?.toggleMemberExpanded(memberId),
+      resolveMemberMeta: _resolveOrchestratorMemberMeta,
       availableAgents: availableAgents,
     );
+  }
+
+  OrchestratorMemberMeta? _resolveOrchestratorMemberMeta(String idOrName) {
+    final trimmed = idOrName.trim();
+    if (trimmed.isEmpty) return null;
+    final runtime = _session.orchestratorOrNull;
+    if (trimmed == '指挥官' || trimmed.toLowerCase() == 'coordinator') {
+      final leader = runtime?.activeMode?.leader;
+      final modelId =
+          _session.models?.selected.id ?? leader?.model ?? '';
+      final effortId =
+          _session.selected(KernelChoiceKind.effort) ?? leader?.effort ?? '';
+      return (
+        agentId: _session.kernel.id,
+        model: modelId,
+        effort: effortId,
+      );
+    }
+    if (runtime?.memberByIdOrName(trimmed) case final member?) {
+      return (
+        agentId: member.agentId,
+        model: member.model,
+        effort: member.effort,
+      );
+    }
+    final mode = runtime?.activeMode;
+    if (mode != null) {
+      final lower = trimmed.toLowerCase();
+      for (final role in mode.roles) {
+        if (role.id == trimmed ||
+            role.name == trimmed ||
+            role.id.toLowerCase() == lower ||
+            role.name.toLowerCase() == lower) {
+          return (
+            agentId: role.agentId,
+            model: role.model,
+            effort: role.effort,
+          );
+        }
+      }
+    }
+    return null;
   }
 
   /// Routes a direct message composed in a swarm worker's subagent view to the

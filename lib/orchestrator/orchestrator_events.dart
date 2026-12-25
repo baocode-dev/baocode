@@ -76,6 +76,7 @@ class OrchestratorContractEntry {
     required this.filesOwned,
     required this.agentLabel,
     required this.model,
+    this.effort = '',
     this.stage = OrchestratorRoleStage.build,
     this.permission = OrchestratorRolePermission.write,
   });
@@ -86,6 +87,7 @@ class OrchestratorContractEntry {
   final List<String> filesOwned;
   final String agentLabel;
   final String model;
+  final String effort;
   final OrchestratorRoleStage stage;
   final OrchestratorRolePermission permission;
 
@@ -96,6 +98,7 @@ class OrchestratorContractEntry {
     'filesOwned': filesOwned,
     'agentLabel': agentLabel,
     'model': model,
+    if (effort.isNotEmpty) 'effort': effort,
     'stage': stage.id,
     'permission': permission.id,
   };
@@ -111,6 +114,7 @@ class OrchestratorContractEntry {
         ],
         agentLabel: '${json['agentLabel'] ?? json['agent'] ?? ''}'.trim(),
         model: '${json['model'] ?? ''}'.trim(),
+        effort: '${json['effort'] ?? ''}'.trim(),
         stage: OrchestratorRoleStage.parse(json['stage']),
         permission: OrchestratorRolePermission.parse(json['permission']),
       );
@@ -124,6 +128,7 @@ class OrchestratorContractEntry {
       listEquals(other.filesOwned, filesOwned) &&
       other.agentLabel == agentLabel &&
       other.model == model &&
+      other.effort == effort &&
       other.stage == stage &&
       other.permission == permission;
 
@@ -135,6 +140,7 @@ class OrchestratorContractEntry {
     Object.hashAll(filesOwned),
     agentLabel,
     model,
+    effort,
     stage,
     permission,
   );
@@ -240,7 +246,11 @@ class OrchestratorBoardPost {
     required this.from,
     required this.fromAgent,
     required this.fromModel,
+    this.fromEffort = '',
     required this.to,
+    this.toAgent = '',
+    this.toModel = '',
+    this.toEffort = '',
     required this.kind,
     required this.body,
     this.files = const [],
@@ -255,9 +265,13 @@ class OrchestratorBoardPost {
   final String from;
   final String fromAgent;
   final String fromModel;
+  final String fromEffort;
 
   /// Target role/member name, `'指挥官'`, `'all'`, or `'你'`.
   final String to;
+  final String toAgent;
+  final String toModel;
+  final String toEffort;
   final OrchestratorBoardPostKind kind;
   final String body;
   final List<OrchestratorFileRef> files;
@@ -275,7 +289,11 @@ class OrchestratorBoardPost {
     'from': from,
     'fromAgent': fromAgent,
     'fromModel': fromModel,
+    if (fromEffort.isNotEmpty) 'fromEffort': fromEffort,
     'to': to,
+    if (toAgent.isNotEmpty) 'toAgent': toAgent,
+    if (toModel.isNotEmpty) 'toModel': toModel,
+    if (toEffort.isNotEmpty) 'toEffort': toEffort,
     'kind': kind.id,
     'body': body,
     if (files.isNotEmpty) 'files': [for (final f in files) f.toJson()],
@@ -293,7 +311,11 @@ class OrchestratorBoardPost {
       from: (json['from'] as String?) ?? '',
       fromAgent: (json['fromAgent'] as String?) ?? '',
       fromModel: (json['fromModel'] as String?) ?? '',
+      fromEffort: (json['fromEffort'] as String?) ?? '',
       to: (json['to'] as String?) ?? '',
+      toAgent: (json['toAgent'] as String?) ?? '',
+      toModel: (json['toModel'] as String?) ?? '',
+      toEffort: (json['toEffort'] as String?) ?? '',
       kind: OrchestratorBoardPostKind.parse(json['kind']),
       body: (json['body'] as String?) ?? '',
       files: rawFiles is List
@@ -316,7 +338,11 @@ class OrchestratorBoardPost {
       other.from == from &&
       other.fromAgent == fromAgent &&
       other.fromModel == fromModel &&
+      other.fromEffort == fromEffort &&
       other.to == to &&
+      other.toAgent == toAgent &&
+      other.toModel == toModel &&
+      other.toEffort == toEffort &&
       other.kind == kind &&
       other.body == body &&
       listEquals(other.files, files) &&
@@ -331,7 +357,11 @@ class OrchestratorBoardPost {
     from,
     fromAgent,
     fromModel,
+    fromEffort,
     to,
+    toAgent,
+    toModel,
+    toEffort,
     kind,
     body,
     Object.hashAll(files),

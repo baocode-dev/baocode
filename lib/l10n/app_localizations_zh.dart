@@ -15071,7 +15071,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get orchestratorEditModeAction => '对话改';
+  String get orchestratorEditModeAction => '编辑';
 
   @override
   String get orchestratorEditModeTooltip => '在对话中调整此编排模式';

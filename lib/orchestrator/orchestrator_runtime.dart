@@ -1685,14 +1685,33 @@ class OrchestratorRuntime extends ChangeNotifier {
     final resolvedFrom = from.trim().isEmpty
         ? (sender?.name ?? '指挥官')
         : from.trim();
+    final resolvedTo = to.trim().isEmpty ? '指挥官' : to.trim();
+    final receiver = memberByIdOrName(resolvedTo);
     final resolvedAgent =
         fromAgent ??
-        sender?.agentLabel ??
-        (_activeMode?.leader.agentLabel ?? 'Claude Code');
+        sender?.agentId ??
+        (_activeMode?.leader.agentId ?? 'claude-code');
     final resolvedModel =
         fromModel ??
         sender?.model ??
         (_activeMode?.leader.model ?? 'claude-opus-4-6');
+    final resolvedFromEffort =
+        sender?.effort ?? (_activeMode?.leader.effort ?? '');
+    final resolvedToAgent =
+        receiver?.agentId ??
+        (resolvedTo == '指挥官' || resolvedTo.toLowerCase() == 'coordinator'
+            ? (_activeMode?.leader.agentId ?? '')
+            : '');
+    final resolvedToModel =
+        receiver?.model ??
+        (resolvedTo == '指挥官' || resolvedTo.toLowerCase() == 'coordinator'
+            ? (_activeMode?.leader.model ?? '')
+            : '');
+    final resolvedToEffort =
+        receiver?.effort ??
+        (resolvedTo == '指挥官' || resolvedTo.toLowerCase() == 'coordinator'
+            ? (_activeMode?.leader.effort ?? '')
+            : '');
     final resolvedFallbackNote =
         fallbackNote ??
         (sender?.failedOverFrom != null ? '替补接力 · ${sender!.model}' : null);
@@ -1703,7 +1722,11 @@ class OrchestratorRuntime extends ChangeNotifier {
       from: resolvedFrom,
       fromAgent: resolvedAgent,
       fromModel: resolvedModel,
-      to: to.trim().isEmpty ? '指挥官' : to.trim(),
+      fromEffort: resolvedFromEffort,
+      to: resolvedTo,
+      toAgent: resolvedToAgent,
+      toModel: resolvedToModel,
+      toEffort: resolvedToEffort,
       kind: kind,
       body: body.trim(),
       files: List.unmodifiable(files),

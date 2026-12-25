@@ -234,6 +234,7 @@ class ChatItemView extends StatelessWidget {
             width: double.infinity,
             child: OrchestratorContractCard(
               contract: contractItem.contract,
+              resolveMemberMeta: actions?.resolveMemberMeta,
               onAdjustContract: actions?.onMentionMember == null
                   ? null
                   : () => actions!.onMentionMember!('指挥官'),
@@ -244,6 +245,7 @@ class ChatItemView extends StatelessWidget {
             width: double.infinity,
             child: OrchestratorPeerMessageCard(
               post: peerItem.post,
+              resolveMemberMeta: actions?.resolveMemberMeta,
               onReply: actions?.onMentionMember,
               onOpenMember: actions?.onOpenMember,
               onOpenFileDiff: actions?.onOpenFileDiff,
@@ -281,6 +283,18 @@ class ChatItemView extends StatelessWidget {
             ),
           ),
         };
+      case OrchestratorPeerMessageGroupChatItem(:final posts):
+        return SizedBox(
+          width: double.infinity,
+          child: OrchestratorPeerMessageGroup(
+            key: ValueKey('peer-group-${posts.first.seq}'),
+            posts: posts,
+            resolveMemberMeta: actions?.resolveMemberMeta,
+            onReply: actions?.onMentionMember,
+            onOpenMember: actions?.onOpenMember,
+            onOpenFileDiff: actions?.onOpenFileDiff,
+          ),
+        );
       case OrchestratorMemberActivityChatItem(:final member):
         final isExpanded = actions?.isMemberExpanded?.call(member.id);
         final toggle = actions?.onToggleMemberExpanded != null

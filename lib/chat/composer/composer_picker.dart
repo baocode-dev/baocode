@@ -2577,81 +2577,90 @@ class _PickerRow extends StatelessWidget {
         fontSize: 11,
       ),
     );
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onHover: (event) => onHover(event.position),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: _Highlighted(
-          index: index,
-          highlight: highlight,
-          height: height,
-          selected: selected,
-          child: Row(
-            children: [
-              option.iconBuilder?.call(
-                    15,
-                    caution ? AppColors.caution : AppColors.textMuted,
-                  ) ??
-                  Icon(
-                    option.icon,
-                    size: 15,
-                    color: caution ? AppColors.caution : AppColors.textMuted,
-                  ),
-              const SizedBox(width: 10),
-              if (aside) ...[
-                Expanded(child: label),
-                if (describes)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 12, right: 4),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 140),
-                      child: description,
+    Widget buildContent(bool rowHovered) {
+      final showAction = rowAction != null && rowHovered;
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onHover: (event) => onHover(event.position),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: _Highlighted(
+            index: index,
+            highlight: highlight,
+            height: height,
+            selected: selected,
+            child: Row(
+              children: [
+                option.iconBuilder?.call(
+                      15,
+                      caution ? AppColors.caution : AppColors.textMuted,
+                    ) ??
+                    Icon(
+                      option.icon,
+                      size: 15,
+                      color: caution ? AppColors.caution : AppColors.textMuted,
+                    ),
+                const SizedBox(width: 10),
+                if (aside) ...[
+                  Expanded(child: label),
+                  if (describes)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12, right: 4),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 140),
+                        child: description,
+                      ),
+                    ),
+                ] else
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [label, if (describes) description],
                     ),
                   ),
-              ] else
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [label, if (describes) description],
+                if (showAction) ...[
+                  const SizedBox(width: 6),
+                  _RowActionButton(
+                    label: rowAction!.label,
+                    tooltip: rowAction!.tooltip,
+                    onTap: onRowAction ?? rowAction!.onTap,
                   ),
-                ),
-              if (rowAction case final action?) ...[
-                const SizedBox(width: 6),
-                _RowActionButton(
-                  label: action.label,
-                  tooltip: action.tooltip,
-                  onTap: onRowAction ?? action.onTap,
-                ),
+                ],
+                if (selected)
+                  Padding(
+                    padding: EdgeInsets.only(left: showAction ? 4 : 6),
+                    child: Icon(
+                      Icons.check_rounded,
+                      size: 15,
+                      color: caution
+                          ? AppColors.caution
+                          : IdeMenuColors.foreground,
+                    ),
+                  ),
+                if (hasSettings)
+                  Padding(
+                    padding: EdgeInsets.only(left: 4),
+                    child: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 15,
+                      color: AppColors.textFaint,
+                    ),
+                  )
+                else if (aside && settingsAside)
+                  const SizedBox(width: 4 + 15),
               ],
-              if (selected)
-                Padding(
-                  padding: EdgeInsets.only(left: rowAction != null ? 4 : 0),
-                  child: Icon(
-                    Icons.check_rounded,
-                    size: 15,
-                    color: caution
-                        ? AppColors.caution
-                        : IdeMenuColors.foreground,
-                  ),
-                ),
-              if (hasSettings)
-                Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: Icon(
-                    Icons.chevron_right_rounded,
-                    size: 15,
-                    color: AppColors.textFaint,
-                  ),
-                )
-              else if (aside && settingsAside)
-                const SizedBox(width: 4 + 15),
-            ],
+            ),
           ),
         ),
-      ),
+      );
+    }
+
+    if (rowAction == null) return buildContent(false);
+    return HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) => buildContent(hovered),
     );
   }
 }

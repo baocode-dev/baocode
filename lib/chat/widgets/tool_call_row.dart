@@ -391,8 +391,17 @@ class ToolCallRow extends StatelessWidget {
       _ => null,
     };
 
+    final rawRecipient =
+        nonEmpty(input['to']) ??
+        nonEmpty(input['recipient']) ??
+        nonEmpty(input['name']);
+    final peerName = rawRecipient == null
+        ? null
+        : (rawRecipient.toLowerCase() == 'all' ? '全员' : rawRecipient);
+
     return AgentMessageBlock(
       direction: AgentMessageDirection.outbound,
+      peerName: peerName,
       preview: preview.isNotEmpty ? preview : target,
       running: _running,
       expanded: onToggle != null ? expanded : null,

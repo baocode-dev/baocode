@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bao_markdown/bao_markdown.dart';
 import 'package:baocode/chat/chat_history_view.dart';
@@ -453,7 +454,17 @@ void main() {
       expect(find.text('自定义编排器'), findsOneWidget);
       expect(find.text('Codex 开发 · Gemini 审码'), findsOneWidget);
       expect(find.text('写测分离'), findsOneWidget);
-      expect(find.text('对话改'), findsNWidgets(2));
+      // Inline "编辑" button stays hidden until hovering a saved mode row.
+      expect(find.text('编辑'), findsNothing);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(find.text('自定义编排器')));
+      await tester.pump();
+      expect(find.text('编辑'), findsOneWidget);
+      await mouse.moveTo(Offset.zero);
+      await tester.pump();
+      expect(find.text('编辑'), findsNothing);
       expect(find.text('+ 新建编排模式…'), findsOneWidget);
       expect(find.text('AI 对话生成'), findsOneWidget);
 
@@ -465,7 +476,13 @@ void main() {
       await _openModeMenu(tester);
 
       expect(find.text('Saved orchestrator modes'), findsOneWidget);
-      expect(find.text('Edit'), findsNWidgets(2));
+      expect(find.text('Edit'), findsNothing);
+      await mouse.moveTo(tester.getCenter(find.text('自定义编排器')));
+      await tester.pump();
+      expect(find.text('Edit'), findsOneWidget);
+      await mouse.moveTo(Offset.zero);
+      await tester.pump();
+      expect(find.text('Edit'), findsNothing);
       expect(find.text('+ New orchestrator mode…'), findsOneWidget);
       expect(find.text('AI chat'), findsOneWidget);
     },
@@ -697,8 +714,17 @@ void main() {
       expect(find.text('3 个'), findsOneWidget);
       expect(find.text('全栈稳健队'), findsWidgets);
 
-      // Tap inline "对话改" on the first saved mode ("自定义编排器").
-      await tester.tap(find.text('对话改').first);
+      // Hover the first saved mode ("自定义编排器") to reveal inline "编辑", then tap it.
+      expect(find.text('编辑'), findsNothing);
+      final editHover = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await editHover.addPointer(location: Offset.zero);
+      addTearDown(editHover.removePointer);
+      await editHover.moveTo(tester.getCenter(find.text('自定义编排器')));
+      await tester.pump();
+      expect(find.text('编辑'), findsOneWidget);
+      await tester.tap(find.text('编辑'));
       await tester.pumpAndSettle();
       expect(find.byType(Dialog), findsNothing);
       expect(env.session.isDesigningOrchestrator, isTrue);
@@ -985,7 +1011,14 @@ void main() {
       }
       await tester.pump(const Duration(milliseconds: 220));
 
-      // Expand the single-line pure-content peer bubble to reveal file diff pill.
+      // Expand the coalesced peer group (when 2+ consecutive posts exist) and
+      // then the individual peer row to reveal its file diff pill.
+      final peerGroupHeader = find.byKey(const ValueKey('peer-group-header-1'));
+      if (peerGroupHeader.evaluate().isNotEmpty) {
+        await tester.ensureVisible(peerGroupHeader);
+        await tester.tap(peerGroupHeader);
+        await tester.pump(const Duration(milliseconds: 220));
+      }
       final peerHeader = find.byKey(const ValueKey('peer-header-1'));
       await tester.ensureVisible(peerHeader);
       await tester.tap(peerHeader);
@@ -1038,6 +1071,13 @@ void main() {
         find.byKey(const ValueKey('orchestrator-top-dock-collapsed')),
         findsNothing,
       );
+
+      final deliveryHeader = find.byKey(
+        ValueKey('delivery-header-${delivery.id}'),
+      );
+      await tester.ensureVisible(deliveryHeader);
+      await tester.tap(deliveryHeader);
+      await tester.pumpAndSettle();
 
       final inspectBtn = find.byKey(
         ValueKey('delivery-inspect-topology-${delivery.id}'),
@@ -1836,7 +1876,14 @@ void main() {
       expect(restored.archivedRunById(delivery1.id)?.headline, '第一轮登录修复交付');
       expect(restored.archivedRunById(delivery2.id)?.headline, '第二轮单测交付');
 
-      // Reopen Run 1's historical topology directly from its delivery card!
+      // Expand Run 1's delivery row, then reopen its historical topology!
+      final deliveryHeader1 = find.byKey(
+        ValueKey('delivery-header-${delivery1.id}'),
+      );
+      await tester.ensureVisible(deliveryHeader1);
+      await tester.tap(deliveryHeader1);
+      await tester.pumpAndSettle();
+
       final replayBtn1 = find.byKey(
         ValueKey('delivery-inspect-topology-${delivery1.id}'),
       );
@@ -1961,6 +2008,11 @@ void main() {
 
       // 2) Legacy delivery card automatically synthesized an archive with
       // normalized `done` member status and opens cleanly in `历史回看`.
+      final legacyHeader = find.byKey(
+        const ValueKey('delivery-header-delivery-7'),
+      );
+      await tester.tap(legacyHeader);
+      await tester.pumpAndSettle();
       final replayBtn = find.byKey(
         const ValueKey('delivery-inspect-topology-delivery-7'),
       );

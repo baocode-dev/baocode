@@ -622,6 +622,21 @@ class OrchestratorTimelineChatItem extends OrchestratorChatItem {
   final OrchestratorTimelineItem entry;
 }
 
+/// Coalesces two or more consecutive [OrchestratorBoardPost] peer messages
+/// into a single collapsible plain-text "团队通信 N 条" summary row (Scheme B),
+/// mirroring BaoCode's folded step groups so multi-round team debates never
+/// flood the main conversation stream.
+class OrchestratorPeerMessageGroupChatItem extends OrchestratorChatItem {
+  OrchestratorPeerMessageGroupChatItem(this.posts)
+    : super(
+        summary: posts
+            .map((p) => '#${p.seq} ${p.from} → ${p.to}: ${p.body}')
+            .join('\n'),
+      );
+
+  final List<OrchestratorBoardPost> posts;
+}
+
 /// Single collapsible live activity row for an active orchestration member.
 class OrchestratorMemberActivityChatItem extends OrchestratorChatItem {
   OrchestratorMemberActivityChatItem(this.member)

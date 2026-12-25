@@ -1678,7 +1678,44 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     emitSlot(transcriptLen);
 
-    return _projectedFeedCache = List.unmodifiable(result);
+    // Scheme B: coalesce runs of 2+ consecutive peer messages into one
+    // collapsible "团队通信 N 条" row while preserving single isolated posts
+    // directly as one-line plain-text steps.
+    final coalesced = <({ChatItem item, int? transcriptIndex})>[];
+    for (var i = 0; i < result.length;) {
+      if (result[i].item case OrchestratorTimelineChatItem(
+        entry: final OrchestratorPeerMessageItem first,
+      )) {
+        final posts = <OrchestratorBoardPost>[first.post];
+        var j = i + 1;
+        while (j < result.length) {
+          if (result[j].item case OrchestratorTimelineChatItem(
+            entry: final OrchestratorPeerMessageItem next,
+          )) {
+            posts.add(next.post);
+            j++;
+          } else {
+            break;
+          }
+        }
+        if (posts.length >= 2) {
+          coalesced.add((
+            item: OrchestratorPeerMessageGroupChatItem(
+              List.unmodifiable(posts),
+            ),
+            transcriptIndex: null,
+          ));
+        } else {
+          coalesced.add(result[i]);
+        }
+        i = j;
+      } else {
+        coalesced.add(result[i]);
+        i++;
+      }
+    }
+
+    return _projectedFeedCache = List.unmodifiable(coalesced);
   }
 
   List<({ChatItem item, int? transcriptIndex})>? _projectedFeedCache;

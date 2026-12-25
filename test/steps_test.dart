@@ -380,6 +380,45 @@ void main() {
       expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
     });
 
+    testWidgets(
+      'StepHeader reserves chevron slot so hovering never shifts text or trailing widget',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 240,
+                child: StepHeader(
+                  verb: 'Ran',
+                  object:
+                      'a very long command description that truncates inside the narrow column',
+                  trailing: const Text('tail'),
+                  onToggle: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final tailBefore = tester.getRect(find.text('tail'));
+        final textBefore = tester.getRect(
+          find.textContaining('Ran', findRichText: true),
+        );
+
+        final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await hover.addPointer(location: Offset.zero);
+        addTearDown(hover.removePointer);
+        await hover.moveTo(tester.getCenter(find.byType(StepHeader)));
+        await tester.pump();
+
+        expect(tester.getRect(find.text('tail')), tailBefore);
+        expect(
+          tester.getRect(find.textContaining('Ran', findRichText: true)),
+          textBefore,
+        );
+      },
+    );
+
     testWidgets('a thought counts its time while it streams, from 1s', (
       tester,
     ) async {

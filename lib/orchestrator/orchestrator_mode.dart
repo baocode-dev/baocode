@@ -168,6 +168,27 @@ String formatOrchestratorEffortLabel(String raw) {
   };
 }
 
+/// Strips redundant provider routing prefixes (e.g. `@provider/deepseek-v4.1-flash`
+/// -> `deepseek-v4.1-flash`) and filters out placeholder tokens like `inherit`.
+String formatOrchestratorShortModel(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.toLowerCase() == 'inherit') return '';
+  return trimmed.replaceFirst(RegExp(r'^@[^/]+/'), '');
+}
+
+/// Formats model version + optional thinking effort as a compact single label
+/// (e.g. `deepseek-v4.1-flash · XHigh` or `gpt-5.4-codex`), returning empty
+/// when neither is known.
+String formatOrchestratorModelAndEffort(String rawModel, String rawEffort) {
+  final model = formatOrchestratorShortModel(rawModel);
+  final effort = rawEffort.trim().isEmpty
+      ? ''
+      : formatOrchestratorEffortLabel(rawEffort);
+  if (model.isEmpty) return effort;
+  if (effort.isEmpty) return model;
+  return '$model · $effort';
+}
+
 /// A selectable model belonging to an [OrchestratorAgentOption].
 @immutable
 class OrchestratorModelOption {

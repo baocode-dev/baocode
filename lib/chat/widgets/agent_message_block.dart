@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,18 +8,15 @@ import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../selection/chat_selection.dart';
+import 'hover_builder.dart';
 import 'shimmer_text.dart';
-import 'user_message_bubble.dart';
 
 /// Direction of an inter-agent or peer message relative to the viewed session.
 enum AgentMessageDirection {
-  /// Message sent by the current agent/coordinator (left-aligned with its own
-  /// stream, bare colored kernel icon on the top-left).
+  /// Message sent by the current agent/coordinator (`↗`).
   outbound,
 
-  /// Message received from another agent, member, or session (right-aligned
-  /// like incoming user bubbles, bare colored sender kernel icon on the
-  /// top-right).
+  /// Message received from another agent, member, or session (`↙`).
   inbound,
 }
 
@@ -44,13 +39,14 @@ class ChatKernelScope extends InheritedWidget {
       oldWidget.kernelId != kernelId;
 }
 
-/// Bare native colored kernel/plugin icon anchored at the top beside a message
-/// bubble (zero circular background frame).
+/// Bare native colored kernel/plugin icon rendered inline on plain-text
+/// communication & contract step rows (zero circular background frame).
 class ChatKernelAvatar extends StatelessWidget {
   const ChatKernelAvatar({
     super.key,
     this.kernelId,
     required this.outbound,
+    this.size = defaultSize,
     this.tooltip,
   });
 
@@ -58,9 +54,10 @@ class ChatKernelAvatar extends StatelessWidget {
   /// `'antigravity-acp'`, `'human'`, or a plugin kernel id / display label).
   final String? kernelId;
   final bool outbound;
+  final double size;
   final String? tooltip;
 
-  static const size = 18.0;
+  static const defaultSize = 14.0;
   static const _usersIcon = 'assets/icons/ph-users-three.svg';
 
   @override
@@ -74,7 +71,12 @@ class ChatKernelAvatar extends StatelessWidget {
     Widget icon = SizedBox.square(
       dimension: size,
       child: Center(
-        child: _buildIcon(raw: raw, normalized: normalized, fg: fg),
+        child: _buildIcon(
+          raw: raw,
+          normalized: normalized,
+          fg: fg,
+          size: size,
+        ),
       ),
     );
     if (tooltip != null && tooltip!.trim().isNotEmpty) {
@@ -116,20 +118,22 @@ class ChatKernelAvatar extends StatelessWidget {
     required String? raw,
     required String? normalized,
     required Color fg,
+    required double size,
   }) {
+    final glyphSize = size * 0.92;
     if (normalized == 'human') {
-      return Icon(Codicons.account, size: 16, color: fg);
+      return Icon(Codicons.account, size: glyphSize, color: fg);
     }
     if (normalized == 'all') {
       return SvgPicture.asset(
         _usersIcon,
-        width: 16,
-        height: 16,
+        width: glyphSize,
+        height: glyphSize,
         colorFilter: ColorFilter.mode(AppColors.textMuted, BlendMode.srcIn),
       );
     }
     if (normalized == 'claude-code') {
-      return const ClaudeColorLogo(size: size);
+      return ClaudeColorLogo(size: size);
     }
 
     // Check installed & catalog plugin icons first so Codex / Antigravity /
@@ -172,24 +176,24 @@ class ChatKernelAvatar extends StatelessWidget {
     }
 
     return switch (normalized) {
-      'antigravity-acp' => const Image(
-        image: AssetImage('assets/provider_logos/antigravity.png'),
+      'antigravity-acp' => Image(
+        image: const AssetImage('assets/provider_logos/antigravity.png'),
         width: size,
         height: size,
         filterQuality: FilterQuality.medium,
       ),
-      'codex' => BrandLogo('openai', size: 16.5, color: fg),
-      'gemini' => BrandLogo('gemini', size: 16.5, color: fg),
-      'deepseek' => BrandLogo('deepseek', size: 16.5, color: fg),
-      'qwen' => BrandLogo('qwen', size: 16.5, color: fg),
-      'kimi' => BrandLogo('kimi', size: 16.5, color: fg),
-      _ => const ClaudeColorLogo(size: size),
+      'codex' => BrandLogo('openai', size: glyphSize, color: fg),
+      'gemini' => BrandLogo('gemini', size: glyphSize, color: fg),
+      'deepseek' => BrandLogo('deepseek', size: glyphSize, color: fg),
+      'qwen' => BrandLogo('qwen', size: glyphSize, color: fg),
+      'kimi' => BrandLogo('kimi', size: glyphSize, color: fg),
+      _ => ClaudeColorLogo(size: size),
     };
   }
 }
 
 /// Extracts a clean, single-line plain-text summary from Markdown or raw text
-/// so collapsed message bubbles read crisply without raw formatting tokens.
+/// so collapsed message step rows read crisply without raw formatting tokens.
 String extractMessagePreview(String text) {
   final lines = text.split('\n');
   final pieces = <String>[];
@@ -210,21 +214,22 @@ String extractMessagePreview(String text) {
   return pieces.join(' ');
 }
 
-/// Unified pure-content single-line rounded bubble matching
-/// [UserMessageBubble]'s exact surface, optical depth, border, and typography
-/// without a tail.
+/// Unified plain-text collapsible step row matching BaoCode's native
+/// `StepHeader` / `ThinkingSection` grammar (zero bubble, zero card frame):
 ///
-/// - Bare colored kernel/plugin icon anchored at top (`outbound` left-aligned,
-///   `inbound` right-aligned).
-/// - Zero header/footer metadata chrome and zero hover style shift.
-/// - Collapsed by default to one line of pure message text; clicking toggles
-///   in-place to the full pure message body (and attached file pills, if any)
-///   while preserving drag text selection.
+/// ```
+/// ↗ [icon] 右搏  deepseek-v4.1-flash · XHigh  左搏第二轮 (#15) 只跑了…  ›
+/// ```
+///
+/// Clicking toggles the full message body (and clickable file pills, if any)
+/// beneath a subtle 1.5px left hairline while preserving drag text selection.
 class AgentMessageBlock extends StatefulWidget {
   const AgentMessageBlock({
     super.key,
     required this.direction,
     required this.preview,
+    this.peerName,
+    this.modelBadge,
     this.headerKey,
     this.kernelId,
     this.avatarTooltip,
@@ -238,14 +243,19 @@ class AgentMessageBlock extends StatefulWidget {
     this.files = const [],
   });
 
-  static const bubbleRadius = 10.0;
-
   final AgentMessageDirection direction;
 
-  /// Pure single-line message text shown when collapsed.
+  /// Pure single-line message text shown on the header line.
   final String preview;
 
-  /// Optional key placed on the clickable bubble body.
+  /// Peer / target / sender name shown beside the colored kernel icon.
+  final String? peerName;
+
+  /// Compact model version and thinking effort label (e.g.
+  /// `deepseek-v4.1-flash · XHigh`) displayed faintly beside [peerName].
+  final String? modelBadge;
+
+  /// Optional key placed on the clickable step header row.
   final Key? headerKey;
 
   /// Kernel/agent id used to resolve the bare colored kernel/plugin icon.
@@ -258,21 +268,21 @@ class AgentMessageBlock extends StatefulWidget {
 
   /// Controlled expansion state. When null, expansion is managed locally.
   final bool? expanded;
+
+  /// Controlled toggle callback. When null, toggling updates local state.
   final VoidCallback? onToggle;
 
-  /// Optional timestamp widget rendered quietly when `MessageTimes.shown` is on.
+  /// Optional timestamp widget rendered quietly after the header.
   final Widget? trailingTime;
 
-  /// Optional inline action rendered when a linked session waits on the user.
+  /// Optional trailing action (e.g. `Answer` when a linked session waits).
   final Widget? trailingAction;
 
-  /// Builds the full pure message body when expanded in place.
+  /// Full expanded body rendered beneath a subtle left hairline when open.
   final WidgetBuilder? bodyBuilder;
 
-  /// Optional clickable file-diff pills shown directly under the expanded body.
+  /// Clickable file pills shown below the body when expanded.
   final List<Widget> files;
-
-  bool get _canExpand => bodyBuilder != null || files.isNotEmpty;
 
   @override
   State<AgentMessageBlock> createState() => _AgentMessageBlockState();
@@ -280,212 +290,218 @@ class AgentMessageBlock extends StatefulWidget {
 
 class _AgentMessageBlockState extends State<AgentMessageBlock> {
   bool _localExpanded = false;
-  Offset? _pressedAt;
-  bool _pressOnChild = false;
+  Offset? _pointerDown;
 
   bool get _isExpanded => widget.expanded ?? _localExpanded;
+  bool get _hasBody => widget.bodyBuilder != null || widget.files.isNotEmpty;
 
-  void _handleToggle() {
-    if (!widget._canExpand) return;
-    if (widget.onToggle case final toggle?) {
-      toggle();
+  void _toggle() {
+    if (!_hasBody) return;
+    if (widget.onToggle case final external?) {
+      external();
     } else {
       setState(() => _localExpanded = !_localExpanded);
     }
   }
 
-  void _onPointerDown(PointerDownEvent event) {
-    final primary =
-        event.kind != PointerDeviceKind.mouse ||
-        event.buttons == kPrimaryMouseButton;
-    final onChild = _pressOnChild;
-    _pressOnChild = false;
-    _pressedAt =
-        primary && !onChild && !HardwareKeyboard.instance.isShiftPressed
-        ? event.position
-        : null;
-  }
-
-  void _onPointerUp(PointerUpEvent event) {
-    final pressed = _pressedAt;
-    _pressedAt = null;
-    if (pressed == null) return;
-    final slop = event.kind == PointerDeviceKind.mouse ? 4.0 : kTouchSlop;
-    if ((event.position - pressed).distance <= slop) {
-      _handleToggle();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final outbound = widget.direction == AgentMessageDirection.outbound;
-    final alignRight = !outbound;
-    final open = _isExpanded && widget._canExpand;
-    final canExpand = widget._canExpand;
+    final isOutbound = widget.direction == AgentMessageDirection.outbound;
+    final expanded = _isExpanded;
+    final peer = widget.peerName?.trim() ?? '';
+    final badge = widget.modelBadge?.trim() ?? '';
+    final dirGlyph = isOutbound ? '↗' : '↙';
 
-    final avatar = Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: ChatKernelAvatar(
-        kernelId: widget.kernelId,
-        outbound: outbound,
-        tooltip: widget.avatarTooltip,
-      ),
-    );
-
-    final decoration = UserMessageBubble.plainDecoration(
-      radius: AgentMessageBlock.bubbleRadius,
-    );
-
-    return Semantics(
-      container: true,
-      label: widget.semanticsLabel,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final maxRowW = constraints.maxWidth.isFinite
-                ? constraints.maxWidth
-                : 760.0;
-            const avatarGap = 8.0;
-            final maxBubbleW = math.max(
-              120.0,
-              (maxRowW - ChatKernelAvatar.size - avatarGap) * 0.85,
-            );
-
-            final bubble = ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: maxBubbleW),
-              child: MouseRegion(
-                cursor: canExpand
-                    ? SystemMouseCursors.click
-                    : MouseCursor.defer,
-                child: Listener(
-                  key: widget.headerKey,
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: canExpand ? _onPointerDown : null,
-                  onPointerUp: canExpand ? _onPointerUp : null,
-                  onPointerCancel: (_) => _pressedAt = null,
-                  child: DecoratedBox(
-                    decoration: decoration,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8.5, 12, 9),
-                      child: open
-                          ? _buildExpandedContent(context)
-                          : _buildCollapsedContent(),
+    Widget header = HoverBuilder(
+      cursor: _hasBody ? SystemMouseCursors.click : MouseCursor.defer,
+      builder: (context, hovered) {
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              ChatKernelAvatar(
+                kernelId: widget.kernelId,
+                outbound: isOutbound,
+                size: 13.5,
+                tooltip: widget.avatarTooltip,
+              ),
+              const SizedBox(width: 4),
+              ChatUnselectable(
+                child: SizedBox(
+                  width: 14,
+                  child: Text(
+                    dirGlyph,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: hovered
+                          ? AppColors.textMuted
+                          : AppColors.textFaint,
+                      fontSize: 11.5,
+                      height: 1.2,
                     ),
                   ),
                 ),
               ),
-            );
-
-            return Align(
-              alignment: alignRight
-                  ? Alignment.centerRight
-                  : Alignment.centerLeft,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: alignRight
-                    ? [
-                        Flexible(child: bubble),
-                        const SizedBox(width: avatarGap),
-                        avatar,
-                      ]
-                    : [
-                        avatar,
-                        const SizedBox(width: avatarGap),
-                        Flexible(child: bubble),
-                      ],
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCollapsedContent() {
-    final textWidget = widget.running
-        ? ShimmerText(
-            widget.preview,
-            ellipsis: false,
-            padding: EdgeInsets.zero,
-            style: const TextStyle(fontSize: 13.5, height: 1.45),
-          )
-        : Text(
-            widget.preview,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: AppColors.textPrimary,
-              fontSize: 13.5,
-              height: 1.45,
-            ),
-          );
-
-    if (widget.trailingTime == null && widget.trailingAction == null) {
-      return textWidget;
-    }
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Flexible(child: textWidget),
-        if (widget.trailingTime case final time?) ...[
-          const SizedBox(width: 8),
-          time,
-        ],
-        if (widget.trailingAction case final action?) ...[
-          const SizedBox(width: 8),
-          Listener(
-            onPointerDown: (_) => _pressOnChild = true,
-            child: action,
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildExpandedContent(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (widget.bodyBuilder case final buildBody?)
-          buildBody(context)
-        else
-          Text(
-            widget.preview,
-            style: TextStyle(
-              color: AppColors.textPrimary,
-              fontSize: 13.5,
-              height: 1.5,
-            ),
-          ),
-        if (widget.files.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Listener(
-            onPointerDown: (_) => _pressOnChild = true,
-            child: Wrap(spacing: 6, runSpacing: 5, children: widget.files),
-          ),
-        ],
-        if (widget.trailingTime != null || widget.trailingAction != null) ...[
-          const SizedBox(height: 6),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ?widget.trailingTime,
-              if (widget.trailingTime != null && widget.trailingAction != null)
-                const SizedBox(width: 8),
-              if (widget.trailingAction case final action?)
-                Listener(
-                  onPointerDown: (_) => _pressOnChild = true,
-                  child: action,
+              if (peer.isNotEmpty) ...[
+                const SizedBox(width: 5),
+                Text(
+                  peer,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.text,
+                    fontSize: 13,
+                    height: 1.35,
+                  ),
                 ),
+              ],
+              if (widget.preview.isNotEmpty) ...[
+                const SizedBox(width: 7),
+                Flexible(
+                  child: widget.running
+                      ? ShimmerText(
+                          widget.preview,
+                          ellipsis: true,
+                          padding: EdgeInsets.zero,
+                          style: const TextStyle(fontSize: 13, height: 1.35),
+                        )
+                      : Text(
+                          widget.preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 13,
+                            height: 1.35,
+                          ),
+                        ),
+                ),
+              ],
+              if (badge.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 230),
+                  child: Text(
+                    badge,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppFonts.uiCodeStyle(11).copyWith(
+                      color: AppColors.textFaint,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+              if (_hasBody) ...[
+                const SizedBox(width: 2),
+                ChatUnselectable(
+                  child: Opacity(
+                    opacity: hovered || expanded ? 1 : 0,
+                    child: AnimatedRotation(
+                      turns: expanded ? 0.25 : 0,
+                      duration: const Duration(milliseconds: 150),
+                      child: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 15,
+                        color: hovered ? AppColors.text : AppColors.textMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              if (widget.trailingTime != null) ...[
+                const SizedBox(width: 8),
+                ChatUnselectable(child: widget.trailingTime!),
+              ],
             ],
           ),
+        );
+      },
+    );
+
+    if (_hasBody) {
+      // Plain click listener (4px slop, ignores Shift-click) so drag text
+      // selection still works cleanly without toggling.
+      header = Listener(
+        key: widget.headerKey,
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (event) {
+          _pointerDown =
+              event.buttons == kPrimaryButton &&
+                  !HardwareKeyboard.instance.isShiftPressed
+              ? event.position
+              : null;
+        },
+        onPointerMove: (event) {
+          final down = _pointerDown;
+          if (down != null && (event.position - down).distance > 4) {
+            _pointerDown = null;
+          }
+        },
+        onPointerUp: (_) {
+          if (_pointerDown == null) return;
+          _pointerDown = null;
+          _toggle();
+        },
+        onPointerCancel: (_) => _pointerDown = null,
+        child: header,
+      );
+    } else if (widget.headerKey != null) {
+      header = KeyedSubtree(key: widget.headerKey, child: header);
+    }
+
+    Widget headerRow = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(child: header),
+        if (widget.trailingAction != null) ...[
+          const SizedBox(width: 10),
+          ChatUnselectable(child: widget.trailingAction!),
         ],
       ],
     );
+
+    Widget block = SizedBox(
+      width: double.infinity,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          headerRow,
+          if (expanded && _hasBody)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(top: 3, bottom: 7, left: 1),
+              padding: const EdgeInsets.only(left: 12),
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(
+                    color: AppColors.textPrimary.withValues(alpha: 0.10),
+                    width: 1.5,
+                  ),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.bodyBuilder != null) widget.bodyBuilder!(context),
+                  if (widget.files.isNotEmpty) ...[
+                    if (widget.bodyBuilder != null) const SizedBox(height: 6),
+                    Wrap(spacing: 6, runSpacing: 5, children: widget.files),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (widget.semanticsLabel case final label? when label.isNotEmpty) {
+      block = Semantics(container: true, label: label, child: block);
+    }
+    return block;
   }
 }

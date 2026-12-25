@@ -344,6 +344,7 @@ abstract final class OrchestratorTools {
               filesOwned: member.filesOwned,
               agentLabel: member.agentLabel,
               model: member.model,
+              effort: member.effort,
               stage: member.stage,
               permission: member.permission,
             ),

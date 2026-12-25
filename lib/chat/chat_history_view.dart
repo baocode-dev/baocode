@@ -63,7 +63,7 @@ import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
 export '../orchestrator/ui/orchestrator_chat_actions.dart'
-    show OrchestratorChatActions;
+    show OrchestratorChatActions, OrchestratorMemberMeta;
 
 /// Virtualized, selectable conversation history followed by the live turn.
 /// Sticks to the bottom while the user is there.
@@ -472,10 +472,30 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     return false;
   }
 
+  bool get _hasLiveOrchestratorMembers {
+    final feed = _feed;
+    if (feed is! ChatSession) return false;
+    final runtime = feed.orchestratorOrNull;
+    if (runtime == null || !feed.isOrchestratorSwarmActive) return false;
+    return runtime.members.any(
+      (m) => m.status.id == 'working',
+    );
+  }
+
+  /// Whether [index] is part of the trailing (most recent) user turn in the
+  /// conversation.
+  bool _isInTrailingTurn(int index) {
+    for (var i = index + 1; i < _feed.itemCount; i++) {
+      if (_feed.itemAt(i) is UserMessageItem) return false;
+    }
+    return true;
+  }
+
   /// The footer under item [index], when it ends a finished turn: its
   /// answer to copy, a fork from there, how fast, how long, and what it
   /// cost.
   Widget? _turnFooter(int index) {
+    if (_hasLiveOrchestratorMembers && _isInTrailingTurn(index)) return null;
     final prompt = _folds.turnEndingAt(index);
     if (prompt == null) return null;
     final message = _feed.itemAt(prompt);
@@ -525,6 +545,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// older reply whose prompt has no recorded duration): copy, fork, timestamp,
   /// and any duration, usage, or cost recorded on the reply itself.
   Widget? _standaloneFooter(int index) {
+    if (_hasLiveOrchestratorMembers && _isInTrailingTurn(index)) return null;
     final item = _feed.itemAt(index);
     if (item is! AssistantTextItem) return null;
     final finalized = item.finalReply || item.worked != null;
@@ -532,6 +553,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     for (var i = index + 1; i < _feed.itemCount; i++) {
       final next = _feed.itemAt(i);
       if (next is ThinkingItem || next is LiveStatusItem) continue;
+      if (next is OrchestratorChatItem) {
+        // Intermediate coordinator commentary before another orchestrator step
+        // is part of the same ongoing team turn — suppress duplicate footers.
+        return null;
+      }
       if (next is AssistantTextItem) {
         if (next.worked == null) {
           // Consecutive assistant prose belongs to the same reply; show the

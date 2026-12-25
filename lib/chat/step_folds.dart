@@ -381,23 +381,38 @@ bool isQuickStep(ChatItem item) => switch (item) {
 /// part of that reply; any intervening step (tool call, subagent, edit, etc.)
 /// ends it so later unprompted work does not fold the finished reply.
 int? _firstFinalReplyEnd(List<ChatItem> items, int prompt, int last) {
-  int? first;
-  for (var i = prompt + 1; i <= last; i++) {
-    if (items[i] case AssistantTextItem(finalReply: true)) {
-      first = i;
-      break;
+  var cursor = prompt + 1;
+  while (cursor <= last) {
+    int? first;
+    for (var i = cursor; i <= last; i++) {
+      if (items[i] case AssistantTextItem(finalReply: true)) {
+        first = i;
+        break;
+      }
     }
-  }
-  if (first == null) return null;
-  var end = first;
-  for (var i = first + 1; i <= last; i++) {
-    if (items[i] case AssistantTextItem(worked: null)) {
-      end = i;
-    } else if (items[i] is! ThinkingItem) {
-      break;
+    if (first == null) return null;
+    var end = first;
+    for (var i = first + 1; i <= last; i++) {
+      if (items[i] case AssistantTextItem(worked: null)) {
+        end = i;
+      } else if (items[i] is! ThinkingItem) {
+        break;
+      }
     }
+    // An intermediate coordinator status message ("左搏已出动...") followed by
+    // further orchestrator steps belongs to the same ongoing user turn — do
+    // not terminate the turn early or render a duplicate TurnFooter there.
+    var continuesOrchestration = false;
+    for (var i = end + 1; i <= last; i++) {
+      if (items[i] is OrchestratorChatItem) {
+        continuesOrchestration = true;
+        break;
+      }
+    }
+    if (!continuesOrchestration) return end;
+    cursor = end + 1;
   }
-  return end;
+  return null;
 }
 
 /// Whether [item] is a conversation divider (a kernel handoff or compaction

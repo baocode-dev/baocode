@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,7 +10,6 @@ import 'package:baocode/chat/widgets/agent_message_block.dart';
 import 'package:baocode/chat/widgets/agent_message_card.dart';
 import 'package:baocode/chat/widgets/assistant_text.dart';
 import 'package:baocode/chat/widgets/chat_item_view.dart';
-import 'package:baocode/chat/widgets/hover_builder.dart';
 import 'package:baocode/icons/brand_logos.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
@@ -32,7 +32,7 @@ void main() {
   );
 
   testWidgets(
-    'outbound and inbound AgentMessageBlock anchor top curved tail & top bare kernel icon with pure content and no hover shift',
+    'outbound and inbound AgentMessageBlock render plain-text step rows with directional glyph, colored kernel icon, peer name, model/effort badge, and left-hairline expand',
     (tester) async {
       await tester.pumpWidget(
         wrap(
@@ -40,14 +40,18 @@ void main() {
             children: const [
               AgentMessageBlock(
                 direction: AgentMessageDirection.outbound,
-                headerKey: ValueKey('out-bubble'),
+                headerKey: ValueKey('out-step'),
+                peerName: '右搏·拆招',
+                modelBadge: 'deepseek-v4.1-flash · XHigh',
                 preview: '前置实证同步：已实跑全部单测通过',
                 bodyBuilder: _buildSampleBody,
               ),
               AgentMessageBlock(
                 direction: AgentMessageDirection.inbound,
-                headerKey: ValueKey('in-bubble'),
+                headerKey: ValueKey('in-step'),
                 kernelId: 'codex',
+                peerName: '左搏·出招',
+                modelBadge: 'gpt-5.4-codex · High',
                 preview: '嵌套分组表头列宽动态更新丢失响应式',
                 bodyBuilder: _buildSampleBody,
               ),
@@ -56,51 +60,43 @@ void main() {
         ),
       );
 
-      final outRect = tester.getRect(find.byKey(const ValueKey('out-bubble')));
-      final inRect = tester.getRect(find.byKey(const ValueKey('in-bubble')));
-      expect(outRect.left, lessThan(inRect.left));
-      expect(inRect.right, greaterThan(outRect.right));
+      // Both rows are left-aligned plain-text steps (zero right-aligned chat bubbles).
+      final outRect = tester.getRect(find.byKey(const ValueKey('out-step')));
+      final inRect = tester.getRect(find.byKey(const ValueKey('in-step')));
+      expect((outRect.left - inRect.left).abs(), lessThan(1));
 
-      // Top-anchored avatar & row alignment (CrossAxisAlignment.start).
-      final rows = tester
-          .widgetList<Row>(
-            find.descendant(
-              of: find.byType(AgentMessageBlock),
-              matching: find.byType(Row),
-            ),
-          )
-          .toList();
-      expect(rows.every((r) => r.crossAxisAlignment == CrossAxisAlignment.start), isTrue);
-
-      // Zero HoverBuilder inside AgentMessageBlock so hover never changes styles.
+      // Directional glyphs, peer names, and model + effort badges (at row end).
+      expect(find.text('↗'), findsOneWidget);
+      expect(find.text('↙'), findsOneWidget);
+      expect(find.text('右搏·拆招'), findsOneWidget);
+      expect(find.text('deepseek-v4.1-flash · XHigh'), findsOneWidget);
+      expect(find.text('左搏·出招'), findsOneWidget);
+      expect(find.text('gpt-5.4-codex · High'), findsOneWidget);
+      // Kernel icon precedes the directional glyph (`[icon] [↗/↙] name ...`).
       expect(
-        find.descendant(
-          of: find.byType(AgentMessageBlock),
-          matching: find.byType(HoverBuilder),
-        ),
-        findsNothing,
+        tester.getRect(find.byType(ClaudeColorLogo)).left,
+        lessThan(tester.getRect(find.text('↗')).left),
       );
 
-      // Rounded tail-less UserMessageBubble style decoration (BoxDecoration in
-      // default theme, no chat tail).
-      final decorations = tester
-          .widgetList<DecoratedBox>(
-            find.descendant(
-              of: find.byType(AgentMessageBlock),
-              matching: find.byType(DecoratedBox),
-            ),
-          )
-          .map((box) => box.decoration)
-          .whereType<BoxDecoration>()
-          .toList();
-      expect(decorations, hasLength(2));
+      // Model info sits at the end of the row, after the preview text, and
+      // never shifts horizontally when hovering (chevron slot is reserved).
+      final badgeBeforeHover = tester.getRect(
+        find.text('deepseek-v4.1-flash · XHigh'),
+      );
       expect(
-        decorations.every(
-          (d) =>
-              d.borderRadius ==
-              BorderRadius.circular(AgentMessageBlock.bubbleRadius),
+        badgeBeforeHover.left,
+        greaterThan(
+          tester.getRect(find.text('前置实证同步：已实跑全部单测通过')).left,
         ),
-        isTrue,
+      );
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('out-step'))));
+      await tester.pump();
+      expect(
+        tester.getRect(find.text('deepseek-v4.1-flash · XHigh')).left,
+        badgeBeforeHover.left,
       );
 
       // Bare colored ClaudeColorLogo + OpenAI fallback (no circle background).
@@ -111,21 +107,15 @@ void main() {
           .toList();
       expect(logos, ['openai']);
 
-      // Collapsed by default -> tap expands pure body in place without duplicating preview.
+      // Collapsed by default -> tap expands body beneath header without hiding header.
       expect(find.text('Full expanded markdown body'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('out-bubble')));
+      await tester.tap(find.byKey(const ValueKey('out-step')));
       await tester.pump();
       expect(find.text('Full expanded markdown body'), findsOneWidget);
-      expect(find.text('前置实证同步：已实跑全部单测通过'), findsNothing);
+      expect(find.text('前置实证同步：已实跑全部单测通过'), findsOneWidget);
 
-      // Avatar stays anchored near the top edge after expansion.
-      final expandedOutTop =
-          tester.getTopLeft(find.byKey(const ValueKey('out-bubble'))).dy;
-      final claudeTop = tester.getTopLeft(find.byType(ClaudeColorLogo)).dy;
-      expect((claudeTop - expandedOutTop).abs(), lessThan(14));
-
-      // Tapping again collapses back to the single-line preview.
-      await tester.tap(find.byKey(const ValueKey('out-bubble')));
+      // Tapping again collapses cleanly.
+      await tester.tap(find.byKey(const ValueKey('out-step')));
       await tester.pump();
       expect(find.text('Full expanded markdown body'), findsNothing);
       expect(find.text('前置实证同步：已实跑全部单测通过'), findsOneWidget);
@@ -133,7 +123,7 @@ void main() {
   );
 
   testWidgets(
-    'AgentMessageCard renders pure content only and expands on tap',
+    'AgentMessageCard renders plain-text row with peer name and expands on tap',
     (tester) async {
       await tester.pumpWidget(
         wrap(
@@ -146,8 +136,8 @@ void main() {
         ),
       );
 
-      // No redundant sender header text inside bubble; pure content only.
-      expect(find.text('代码库调研员'), findsNothing);
+      expect(find.text('↙'), findsOneWidget);
+      expect(find.text('代码库调研员'), findsOneWidget);
       expect(find.textContaining('全局 toRaw( 命中 4 处'), findsOneWidget);
       expect(find.byType(AssistantText), findsNothing);
 
@@ -158,13 +148,14 @@ void main() {
   );
 
   testWidgets(
-    'OrchestratorPeerMessageCard renders pure content only (no @target, kind, model, or footer)',
+    'OrchestratorPeerMessageCard shows colored kernel icon, peer name, short model & effort without redundant kind chrome',
     (tester) async {
       final outboundPost = OrchestratorBoardPost(
         seq: 1,
         from: '指挥官',
         fromAgent: 'claude-code',
-        fromModel: 'inherit',
+        fromModel: '@provider/deepseek-v4.1-flash-zy',
+        fromEffort: 'xhigh',
         to: 'all',
         kind: OrchestratorBoardPostKind.align,
         body: '指挥官前置实证同步',
@@ -175,6 +166,7 @@ void main() {
         from: '实现开发',
         fromAgent: 'codex',
         fromModel: 'gpt-5.2',
+        fromEffort: 'high',
         to: '指挥官',
         kind: OrchestratorBoardPostKind.handoff,
         body: '已完成修复并跑通单测',
@@ -198,19 +190,86 @@ void main() {
       expect(blocks[0].direction, AgentMessageDirection.outbound);
       expect(blocks[1].direction, AgentMessageDirection.inbound);
 
-      // Zero redundant metadata chrome in collapsed or expanded state.
+      // Shows peer name + stripped model + formatted effort, with zero kind/footer chrome.
+      expect(find.text('全员'), findsOneWidget);
+      expect(find.text('deepseek-v4.1-flash-zy · XHigh'), findsOneWidget);
+      expect(find.text('实现开发'), findsOneWidget);
+      expect(find.text('gpt-5.2 · High'), findsOneWidget);
       expect(find.text('接口对齐'), findsNothing);
       expect(find.text('交接验收'), findsNothing);
       expect(find.text('看对话'), findsNothing);
       expect(find.text('回复'), findsNothing);
-      expect(find.textContaining('claude-code'), findsNothing);
 
       await tester.tap(find.byKey(const ValueKey('peer-header-1')));
       await tester.pump();
-      expect(find.text('看对话'), findsNothing);
-      expect(find.text('回复'), findsNothing);
-      expect(find.textContaining('claude-code'), findsNothing);
-      expect(find.text('指挥官前置实证同步'), findsOneWidget);
+      expect(find.text('指挥官前置实证同步'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
+    'ChatSession coalesces consecutive peer posts into OrchestratorPeerMessageGroup (Scheme B)',
+    (tester) async {
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (_) => _DummyKernel(descriptor),
+      );
+      final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/workspace/baocode'),
+        historyCount: 0,
+        orchestratorStore: store,
+        orchestratorSessionStore: OrchestratorSessionStore(
+          storage: MemoryOrchestratorSessionStorage(),
+        ),
+        orchestratorHost: const NoopOrchestratorHostDelegate(),
+      );
+      addTearDown(() {
+        session.dispose();
+        store.dispose();
+      });
+
+      final mode = store.byId(OrchestratorStore.customDefaultId)!;
+      session.orchestrator.selectMode(mode);
+      session.orchestrator.postMessage(
+        from: '指挥官',
+        to: '右搏',
+        kind: OrchestratorBoardPostKind.align,
+        body: '第一条指令',
+      );
+      session.orchestrator.postMessage(
+        from: '右搏',
+        to: '指挥官',
+        kind: OrchestratorBoardPostKind.reply,
+        body: '收到并回复',
+      );
+
+      final items = [
+        for (var i = 0; i < session.itemCount; i++) session.itemAt(i),
+      ];
+      final groups = items.whereType<OrchestratorPeerMessageGroupChatItem>();
+      expect(groups, hasLength(1));
+      expect(groups.single.posts, hasLength(2));
+
+      await tester.pumpWidget(
+        wrap(ChatItemView(item: groups.single)),
+      );
+      // Collapsed by default to one "团队通信 2 条 · 右搏" line.
+      expect(find.textContaining('团队通信'), findsOneWidget);
+      expect(find.text('第一条指令'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('peer-group-header-1')));
+      await tester.pumpAndSettle();
+      expect(find.text('第一条指令'), findsOneWidget);
+      expect(find.text('收到并回复'), findsOneWidget);
+
+      // Flush the 120ms orchestrator persistence debounce timer before teardown.
+      await tester.pump(const Duration(milliseconds: 200));
     },
   );
 
