@@ -486,6 +486,130 @@ void main() {
     },
   );
 
+  testWidgets(
+    'refresh button and context menu reload output after clearing the terminal',
+    (tester) async {
+      var reads = 0;
+      final files = _Files({'/tmp/debug.output': 'line 1\nline 2\n'})
+        ..reader = (path) async {
+          reads++;
+          return path == '/tmp/debug.output' ? 'line 1\nline 2\n' : '';
+        };
+      final task = KernelTask(
+        id: 'debug',
+        description: 'Run debug app',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.running,
+        startedAt: DateTime.now(),
+        outputFile: '/tmp/debug.output',
+      );
+      await tester.pumpWidget(
+        _app(
+          TerminalPreview(
+            task: task,
+            command: 'flutter run',
+            files: files,
+            onStop: () {},
+          ),
+        ),
+      );
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+      expect(reads, 1);
+      // Header refresh button is always visible even without an error.
+      expect(find.byKey(const ValueKey('terminal-preview-refresh')), findsOneWidget);
+
+      // Right-click -> Clear blanks the terminal screen.
+      final terminalRect = tester.getRect(find.byType(TerminalView));
+      await tester.tapAt(terminalRect.center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Refresh'), findsOneWidget);
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '');
+
+      // Even if the output file has not changed, clicking the header Refresh
+      // button re-reads and redraws the full output without duplicating it.
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pumpAndSettle();
+      expect(reads, greaterThanOrEqualTo(2));
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+
+      // Right-click -> Clear, then right-click -> Refresh restores output too.
+      await tester.tapAt(terminalRect.center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '');
+
+      await tester.tapAt(terminalRect.center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Refresh'));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+
+      // Refreshing again while content is shown resets and does not duplicate.
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'refresh restores summary-only task output after clearing and coalesces in-flight reads',
+    (tester) async {
+      // Summary-only task (no outputFile).
+      final summaryTask = KernelTask(
+        id: 'summary-only',
+        description: 'Summary task',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.succeeded,
+        startedAt: DateTime.now(),
+        summary: 'summary output\n',
+      );
+      await tester.pumpWidget(
+        _app(TerminalPreview(task: summaryTask, files: _Files({}))),
+      );
+      expect(await _previewScreen(tester), 'summary output');
+      _previewTerminal(tester).terminal.clear();
+      expect(await _previewScreen(tester), '');
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), 'summary output');
+
+      // In-flight read coalescing: refresh requested mid-read queues a fresh
+      // read and forces a redraw.
+      final first = Completer<String>();
+      final second = Completer<String>();
+      var calls = 0;
+      final files = _Files({})
+        ..reader = (_) => ++calls == 1 ? first.future : second.future;
+      final task = KernelTask(
+        id: 'coalesce',
+        description: 'Coalesce',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.succeeded,
+        startedAt: DateTime.now(),
+        outputFile: '/tmp/coalesce.output',
+      );
+      await tester.pumpWidget(
+        _app(TerminalPreview(task: task, files: files)),
+      );
+      expect(calls, 1);
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pump();
+      first.complete('initial\n');
+      await tester.pump();
+      expect(calls, 2);
+      second.complete('initial\nupdated\n');
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), 'initial\nupdated');
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('read-only file rows follow code size and interface size', (
     tester,
   ) async {
