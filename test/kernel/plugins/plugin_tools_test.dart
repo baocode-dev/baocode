@@ -313,7 +313,7 @@ void main() {
         expect(text, contains('svgDark'));
         expect(text, contains('claude-code'));
 
-        expect(KernelCapability.values, hasLength(36));
+        expect(text, contains('`accounts`'));
         for (final cap in KernelCapability.values) {
           expect(text, contains('`${cap.name}`'));
         }

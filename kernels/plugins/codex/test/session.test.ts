@@ -647,7 +647,7 @@ describe("Codex integrated session", () => {
       { WITH_FAST_TIERS: "1", RESUME_SERVICE_TIER: "priority" },
     );
     await resumed.session.prepare!(resumed.emit);
-    expect(resumed.states.findLast((s) => s.fast)?.fast?.selected).toBe("fast");
+    expect(resumed.states.filter((s) => s.fast).at(-1)?.fast?.selected).toBe("fast");
   });
 
   test("retries without serviceTier when older Codex CLI rejects the field", async () => {

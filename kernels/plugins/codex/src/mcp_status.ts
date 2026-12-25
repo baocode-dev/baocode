@@ -58,17 +58,21 @@ export class CodexMcpStatus {
     config: CodexMcpConfig,
     private readonly threadId: () => string | null,
     private readonly emit: () => SessionEmitter,
+    private readonly overrides: ReadonlyMap<string, boolean> = new Map(),
   ) {
     for (const [name, key] of config.serverKeys) {
       this.names.set(key, name);
       this.servers.set(key, this.decode(key, {}));
+    }
+    for (const key of overrides.keys()) {
+      if (!this.servers.has(key)) this.servers.set(key, this.decode(key, {}));
     }
     if (this.servers.size) this.publish();
   }
 
   private decode(key: string, row: Fields): Server {
     const name = this.names.get(key) ?? key;
-    const status = statusOf(row);
+    const status = this.overrides.get(key) === false ? "disabled" : statusOf(row);
     const scope = this.names.has(key)
       ? this.ctx.sdkServers?.includes(name) ? "sdk" : "host"
       : "codex";
@@ -85,6 +89,19 @@ export class CodexMcpStatus {
           ? "MCP tool discovery failed" : "MCP server failed to start" } : {}),
       },
     };
+  }
+
+  localKey(name: string): string | undefined {
+    const server = [...this.servers.values()].find((s) => s.info.name === name);
+    // A remote bridge or another environment must not become a local config key.
+    if (
+      !server ||
+      server.environmentId ||
+      server.info.scope !== "codex" ||
+      !/^[a-zA-Z0-9_-]+$/.test(server.key)
+    )
+      return;
+    return server.key;
   }
 
   private snapshot(): McpServer[] {
@@ -154,7 +171,7 @@ export class CodexMcpStatus {
                 tools: listed?.info.tools ?? current.info.tools,
               },
             });
-          } else if (this.names.has(key) && !listed) {
+          } else if ((this.names.has(key) || this.overrides.has(key)) && !listed) {
             next.set(key, this.decode(key, {}));
           }
         }
@@ -172,8 +189,7 @@ export class CodexMcpStatus {
   async action(params: McpActionParams) {
     if (this.disposed || this.client.isClosed) return { ok: false };
     if (params.action === "refresh") return { servers: await this.refresh() };
-    // No session-local enable/disable RPC exists. config/value/write would edit
-    // the user's config.toml, affecting other Codex processes.
+    // Only the session owner can relaunch with a temporary CLI override.
     if (params.action === "setEnabled") return { ok: false, servers: this.snapshot() };
     const server = [...this.servers.values()].find(({ info }) => info.name === params.name);
     if (!server) return { ok: false };

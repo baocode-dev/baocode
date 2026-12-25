@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { stageRemote, remoteVersion } from "./remote_install.ts";
 import {
   findExecutable,
   resolveSpawnCommand,
@@ -16,6 +17,7 @@ import {
 } from "@baocode/kernel-sdk";
 import {
   checkCodexHealth,
+  CodexHomeError,
   INSTALL_COMMAND,
   managedBinaryPath,
   openCodex,
@@ -333,7 +335,14 @@ async function inspect(ctx: KernelHostContext, signal: AbortSignal): Promise<Sta
       error: redactDiagnostics(err instanceof Error ? err.message : String(err)),
     });
     panel.setupStage = "error";
-    panel.setupMessage = failure;
+    panel.setupMessage =
+      err instanceof CodexHomeError
+        ? t(
+            err.message,
+            "CODEX_HOME 必须指向当前主机上已存在的目录。",
+            "CODEX_HOME phải trỏ tới thư mục hiện có trên máy này.",
+          )
+        : failure;
     return { panel, quota };
   }
 }
@@ -475,14 +484,49 @@ async function install(ctx: KernelHostContext, actionId: string, signal: AbortSi
   let keepBackup = false;
   try {
     mkdirSync(next);
-    await npm(ctx, ["install", "--prefix", next, "--global=false", "--no-audit", "--no-fund",
-      "--no-save", "--no-package-lock", "--include=optional", "@openai/codex@latest"],
-      AbortSignal.any([signal, AbortSignal.timeout(180_000)]));
+    let expectedVersion: string | undefined;
+    try {
+      await npm(
+        ctx,
+        [
+          "install",
+          "--prefix",
+          next,
+          "--global=false",
+          "--no-audit",
+          "--no-fund",
+          "--no-save",
+          "--no-package-lock",
+          "--include=optional",
+          "@openai/codex@latest",
+        ],
+        AbortSignal.any([signal, AbortSignal.timeout(ctx.hostInfo?.isRemote ? 90_000 : 180_000)]),
+      );
+    } catch (error) {
+      if (!ctx.hostInfo?.isRemote || signal.aborted || !ctx.downloadAsset) throw error;
+      ctx.reportActionProgress(
+        actionId,
+        null,
+        t("Downloading on desktop…", "正在通过桌面端下载…", "Đang tải qua máy tính…"),
+      );
+      rmSync(next, { recursive: true, force: true });
+      mkdirSync(next);
+      expectedVersion = await stageRemote(
+        ctx,
+        next,
+        AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
+      );
+    }
     ctx.reportActionProgress(actionId, 0.9, t("Checking CLI…", "正在验证 CLI…", "Kiểm tra CLI…"));
-    const staged = join(next, relative(target, managedBinaryPath(ctx)));
+    const staged = managedBinaryPath(ctx, next);
     const health = await checkCodexHealth({ ...ctx, config: { ...ctx.config, binaryPath: staged } });
     signal.throwIfAborted();
-    if (health.status !== "ready" || !health.version?.startsWith("codex-cli ") || !canManage(ctx, resolveCodexBinary(ctx))) {
+    if (
+      health.status !== "ready" ||
+      !health.version?.startsWith("codex-cli ") ||
+      (expectedVersion && health.version !== "codex-cli " + expectedVersion) ||
+      !canManage(ctx, resolveCodexBinary(ctx))
+    ) {
       throw new Error("Staged Codex is not usable");
     }
     // Only swap after validation. Keep the previous copy if a rollback fails.
@@ -515,7 +559,14 @@ async function action(ctx: KernelHostContext, id: string, signal: AbortSignal): 
       await install(ctx, id, signal);
       return { ok: true, ...refreshAll };
     case "checkUpdate": {
-      const latest = await npm(ctx, ["view", "@openai/codex@latest", "version"], AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
+      const latest = await npm(
+        ctx,
+        ["view", "@openai/codex@latest", "version"],
+        AbortSignal.any([signal, AbortSignal.timeout(ctx.hostInfo?.isRemote ? 8_000 : 20_000)]),
+      ).catch((error) => {
+        if (!ctx.hostInfo?.isRemote || signal.aborted || !ctx.downloadAsset) throw error;
+        return remoteVersion(ctx, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+      });
       if (!/^\d+\.\d+\.\d+$/.test(latest)) throw new Error("Invalid version");
       latestVersions.set(ctx, latest);
       return {

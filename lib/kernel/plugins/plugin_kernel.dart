@@ -109,6 +109,8 @@ class PluginKernel
   bool _created = false;
   bool _disposed = false;
   Future<bool>? _creating;
+  Future<void>? _releasing;
+  bool _wasCreated = false;
 
   List<KernelCommand> _commands = const [];
   int _contextWindow = 0;
@@ -279,15 +281,20 @@ class PluginKernel
 
   @override
   void release() {
-    if (_disposed) return;
+    if (_disposed || _releasing != null) return;
     final wasCreated = _created;
     _created = false;
     if (wasCreated && process.isRunning) {
-      unawaited(
-        _fireAndIgnore(
-          process.request('session/release', {'instanceId': instanceId}),
-        ).whenComplete(() => process.detachSession(instanceId)),
-      );
+      // Re-creating the same instance before detach would remove its new hooks.
+      _releasing =
+          _fireAndIgnore(
+            process.request('session/release', {
+              'instanceId': instanceId,
+            }, const Duration(seconds: 5)),
+          ).whenComplete(() {
+            process.detachSession(instanceId);
+            _releasing = null;
+          });
     } else {
       process.detachSession(instanceId);
     }
@@ -786,6 +793,9 @@ class PluginKernel
 
   Future<bool> _ensureCreated() {
     if (_disposed) return Future.value(false);
+    if (_releasing case final pending?) {
+      return pending.then((_) => _ensureCreated());
+    }
     if (_created && process.isRunning) return Future.value(true);
     return _creating ??= _create().whenComplete(() {
       _creating = null;
@@ -848,12 +858,29 @@ class PluginKernel
       final sentSelects = Map<String, ({String id, String? model})>.of(
         _pendingSelects,
       );
+      final restore =
+          _wasCreated &&
+          _capabilities.contains(KernelCapability.loadHistory) &&
+          launchOptions?['persist'] != false;
+      final resume = restore
+          ? _sessionId == null
+                ? null
+                : SessionRecord(
+                    id: _sessionId!,
+                    title: '',
+                    updatedAt: DateTime.now(),
+                    cwd: context.cwd ?? context.resume?.cwd ?? '',
+                  )
+          : context.resume;
       final result = await process.request('session/create', {
         'instanceId': instanceId,
         'cwd': ?context.cwd,
-        if (context.resume case final resume?)
+        if (resume != null)
           'resume': PluginEventCodec.encodeSessionRecord(resume),
-        'settings': settings,
+        'settings': {
+          ...settings,
+          if (restore && resume != null) 'historyAlreadyShown': 'true',
+        },
         if (workspace != null)
           'workspace': PluginEventCodec.encodeWorkspace(workspace),
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
@@ -878,6 +905,7 @@ class PluginKernel
         return false;
       }
       _created = true;
+      _wasCreated = true;
       var sessionIdChanged = false;
       if (result is Map) {
         if (result['sessionId'] case final String id
@@ -930,7 +958,9 @@ class PluginKernel
     }
     final event = PluginEventCodec.decodeEvent(raw, nextSeq);
     if (event == null) return;
-    if (event is TurnEnded) {
+    if (event is ItemRemoved) {
+      _activeTurnIds.remove(event.id);
+    } else if (event is TurnEnded) {
       _activeTurnIds.remove(event.turnId);
     } else if (event is TurnStarted) {
       _activeTurnIds.add(event.turnId);
