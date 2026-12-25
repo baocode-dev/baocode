@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../chat/widgets/hover_builder.dart';
 import '../../ide/ide_hover.dart';
-import '../../ide/ide_spinning.dart';
 import '../../kernel/agent_kernel.dart' show KernelCapability;
 import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../kernel/plugins/plugin_icon.dart' show buildPluginIcon;
@@ -11,6 +11,7 @@ import '../../l10n/l10n.dart';
 import '../../models/codex/codex_quota_format.dart' show quotaResets;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import 'usage_charts.dart';
 import 'usage_style.dart';
 
@@ -38,6 +39,9 @@ class PluginAggregatedPool {
   const PluginAggregatedPool({
     required this.key,
     required this.label,
+    this.groupLabel = '',
+    this.windowKey = '',
+    this.windowLabel = '',
     required this.remainingPercent,
     required this.slices,
     this.earliestReset,
@@ -45,6 +49,9 @@ class PluginAggregatedPool {
 
   final String key;
   final String label;
+  final String groupLabel;
+  final String windowKey;
+  final String windowLabel;
   final int remainingPercent;
   final List<PluginPoolAccountSlice> slices;
   final DateTime? earliestReset;
@@ -59,6 +66,24 @@ String _bucketWindowLabel(PluginQuotaBucket bucket, String locale) {
     'daily' || '24h' || '1d' => '1d',
     final other when other.isNotEmpty => other,
     _ => named,
+  };
+}
+
+String _localizedWindowLabel(AppLocalizations l10n, PluginAggregatedPool pool) {
+  final named = pool.windowLabel.trim();
+  final key = pool.windowKey.toLowerCase().trim();
+  if (named.isNotEmpty &&
+      named.toLowerCase() != key &&
+      named != '5h' &&
+      named != 'Weekly' &&
+      named != '1d') {
+    return named;
+  }
+  return switch (key) {
+    '5h' || 'five_hour' => l10n.modelsQuotaHours(5),
+    'weekly' || '7d' => l10n.modelsQuotaWeek,
+    'daily' || '24h' || '1d' => l10n.modelsQuotaDays(1),
+    _ => named.isNotEmpty ? named : pool.label,
   };
 }
 
@@ -77,7 +102,8 @@ List<PluginAggregatedPool> aggregatePluginQuotaPools(
   if (enabledAccounts.isEmpty) return const [];
 
   final order = <String>[];
-  final labels = <String, String>{};
+  final meta =
+      <String, ({String label, String group, String key, String win})>{};
   final byKey = <String, List<PluginPoolAccountSlice>>{};
 
   for (final (idx, account) in enabledAccounts.indexed) {
@@ -93,7 +119,12 @@ List<PluginAggregatedPool> aggregatePluginQuotaPools(
             : '$groupLabel · $winLabel';
         if (!byKey.containsKey(poolKey)) {
           order.add(poolKey);
-          labels[poolKey] = displayLabel;
+          meta[poolKey] = (
+            label: displayLabel,
+            group: groupLabel,
+            key: winRaw,
+            win: winLabel,
+          );
           byKey[poolKey] = [];
         }
         final reset = bucket.resetDateTime?.toLocal();
@@ -124,10 +155,14 @@ List<PluginAggregatedPool> aggregatePluginQuotaPools(
       if (slice.remainingFraction >= 1.0) continue;
       if (earliest == null || reset.isBefore(earliest)) earliest = reset;
     }
+    final info = meta[key]!;
     pools.add(
       PluginAggregatedPool(
         key: key,
-        label: labels[key] ?? key,
+        label: info.label,
+        groupLabel: info.group,
+        windowKey: info.key,
+        windowLabel: info.win,
         remainingPercent: avgPercent,
         slices: List.unmodifiable(slices),
         earliestReset: earliest,
@@ -153,7 +188,6 @@ class UsagePluginAccountsSection extends StatefulWidget {
 class _UsagePluginAccountsSectionState
     extends State<UsagePluginAccountsSection> {
   final Set<String> _fetched = {};
-  final Set<String> _refreshing = {};
   KernelPluginManager? _fetchedFor;
 
   void _ensureLoaded(
@@ -164,36 +198,46 @@ class _UsagePluginAccountsSectionState
       _fetchedFor = manager;
       _fetched.clear();
     }
+    final toFetch = <String>[];
     for (final plugin in plugins) {
       if (manager.accountsOf(plugin.id) != null ||
           manager.isLoadingAccounts(plugin.id) ||
           !_fetched.add(plugin.id)) {
         continue;
       }
-      unawaited(
-        manager.refreshPluginAccounts(plugin.id).catchError((Object _) => null),
-      );
+      toFetch.add(plugin.id);
     }
+    if (toFetch.isEmpty) return;
+    // Defer past build so synchronous loading notifications never trigger
+    // markNeedsBuild() during the active frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(_fetchedFor, manager)) return;
+      for (final pluginId in toFetch) {
+        if (manager.accountsOf(pluginId) != null ||
+            manager.isLoadingAccounts(pluginId)) {
+          continue;
+        }
+        unawaited(
+          manager.refreshPluginAccounts(pluginId).catchError((Object _) => null),
+        );
+      }
+    });
   }
 
   Future<void> _refreshAll(
     KernelPluginManager manager,
     List<InstalledPluginRecord> plugins,
   ) async {
-    final ids = [for (final p in plugins) p.id];
-    setState(() => _refreshing.addAll(ids));
-    try {
-      await Future.wait([
-        for (final id in ids)
-          manager
-              .runPluginAccountAction(id, action: 'refreshQuota')
-              .catchError(
-                (Object _) => const PluginAccountActionResult(ok: false),
-              ),
-      ]);
-    } finally {
-      if (mounted) setState(() => _refreshing.removeAll(ids));
-    }
+    await Future.wait([
+      for (final plugin in plugins)
+        manager
+            .startPluginAccountAction(
+              plugin.id,
+              action: 'refreshQuota',
+              recordOutcome: false,
+            )
+            .catchError((Object _) => null),
+    ]);
   }
 
   @override
@@ -232,33 +276,57 @@ class _UsagePluginAccountsSectionState
     final locale =
         Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
     final now = DateTime.now();
-    final isRefreshing = _refreshing.isNotEmpty;
+    final isRefreshing = withAccounts.any(
+      (entry) =>
+          manager.runningActionOf(entry.record.id)?.trackingId ==
+              'account:refreshQuota' ||
+          manager.isLoadingAccounts(entry.record.id),
+    );
+    final refreshButton = IdeActionButton(
+      icon: Codicons.refresh,
+      iconSize: 13,
+      spinning: isRefreshing,
+      tooltip: l10n.modelsRefreshQuota,
+      onPressed: isRefreshing
+          ? null
+          : () => unawaited(
+              _refreshAll(manager, [for (final e in withAccounts) e.record]),
+            ),
+    );
+
+    if (withAccounts.length == 1) {
+      final only = withAccounts.single;
+      return UsageCard(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        child: _PluginPoolBlock(
+          manager: manager,
+          record: only.record,
+          snapshot: only.snapshot,
+          locale: locale,
+          now: now,
+          sectionTitle: l10n.modelsAccounts,
+          trailingAction: refreshButton,
+        ),
+      );
+    }
 
     return UsageCard(
-      title: l10n.modelsAccounts,
-      trailing: IdeActionButton(
-        icon: Codicons.refresh,
-        iconSize: 13,
-        iconWidget: isRefreshing
-            ? IdeSpinning(
-                Icon(Codicons.sync, size: 13, color: AppColors.textFaint),
-              )
-            : null,
-        tooltip: l10n.modelsRefreshQuota,
-        onPressed: isRefreshing
-            ? null
-            : () => unawaited(
-                _refreshAll(manager, [for (final e in withAccounts) e.record]),
-              ),
-      ),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Row(
+            children: [
+              Expanded(child: Text(l10n.modelsAccounts, style: UsageText.heading)),
+              refreshButton,
+            ],
+          ),
+          const SizedBox(height: 6),
           for (final (i, entry) in withAccounts.indexed) ...[
             if (i > 0) ...[
-              const SizedBox(height: 14),
+              const SizedBox(height: 7),
               Container(height: 1, color: UsagePalette.grid),
-              const SizedBox(height: 14),
+              const SizedBox(height: 7),
             ],
             _PluginPoolBlock(
               manager: manager,
@@ -274,13 +342,41 @@ class _UsagePluginAccountsSectionState
   }
 }
 
-class _PluginPoolBlock extends StatelessWidget {
+class _PoolGroup {
+  const _PoolGroup({required this.title, required this.pools});
+
+  final String title;
+  final List<PluginAggregatedPool> pools;
+}
+
+List<_PoolGroup> _groupPools(List<PluginAggregatedPool> pools) {
+  final order = <String>[];
+  final labels = <String, String>{};
+  final byGroup = <String, List<PluginAggregatedPool>>{};
+  for (final pool in pools) {
+    final key = pool.groupLabel.toLowerCase();
+    if (!byGroup.containsKey(key)) {
+      order.add(key);
+      labels[key] = pool.groupLabel;
+      byGroup[key] = [];
+    }
+    byGroup[key]!.add(pool);
+  }
+  return [
+    for (final key in order)
+      _PoolGroup(title: labels[key]!, pools: byGroup[key]!),
+  ];
+}
+
+class _PluginPoolBlock extends StatefulWidget {
   const _PluginPoolBlock({
     required this.manager,
     required this.record,
     required this.snapshot,
     required this.locale,
     required this.now,
+    this.sectionTitle,
+    this.trailingAction,
   });
 
   final KernelPluginManager manager;
@@ -288,286 +384,591 @@ class _PluginPoolBlock extends StatelessWidget {
   final PluginAccountsSnapshot snapshot;
   final String locale;
   final DateTime now;
+  final String? sectionTitle;
+  final Widget? trailingAction;
+
+  @override
+  State<_PluginPoolBlock> createState() => _PluginPoolBlockState();
+}
+
+class _PluginPoolBlockState extends State<_PluginPoolBlock> {
+  String? _hoveredAccountId;
+
+  void _setHoveredAccount(String? accountId) {
+    if (_hoveredAccountId == accountId) return;
+    setState(() => _hoveredAccountId = accountId);
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final record = widget.record;
+    final snapshot = widget.snapshot;
+    final locale = widget.locale;
+    final now = widget.now;
+
+    final pluginLabel = record.manifest.labelFor(locale);
     final iconBuilder = buildPluginIcon(
       record.manifest.icon,
-      packageDir: manager.installDirOf(record.id),
+      packageDir: widget.manager.installDirOf(record.id),
     );
     final pools = aggregatePluginQuotaPools(snapshot, locale: locale, now: now);
-    final balanceOptions = snapshot.effectiveBalanceOptions(
-      record.manifest.accounts,
-    );
+    final multiAccount = snapshot.accounts.length > 1;
+    final activeId = snapshot.activeAccount?.id;
+    final singleAccount = multiAccount ? null : snapshot.accounts.first;
+
     String? strategyLabel;
-    for (final opt in balanceOptions) {
-      if (opt.id == snapshot.balanceStrategy) {
-        strategyLabel = opt.label.resolve(locale);
-        break;
+    if (multiAccount) {
+      final balanceOptions = snapshot.effectiveBalanceOptions(
+        record.manifest.accounts,
+      );
+      for (final opt in balanceOptions) {
+        if (opt.id == snapshot.balanceStrategy) {
+          strategyLabel = opt.label.resolve(locale);
+          break;
+        }
       }
     }
-    final activeId = snapshot.activeAccount?.id;
+
+    // Align account legend dot colors with the 1-based enabled slice indices.
+    final enabledColorIndex = <String, int>{};
+    var slot = 0;
+    for (final account in snapshot.accounts) {
+      if (account.enabled && account.status != PluginAccountStatus.signedOut) {
+        enabledColorIndex[account.id] = slot++;
+      }
+    }
+
+    void activate(String accountId) => unawaited(
+      widget.manager.runPluginAccountAction(
+        record.id,
+        action: 'activate',
+        accountId: accountId,
+      ),
+    );
+
+    final singleTrailing = singleAccount == null
+        ? null
+        : !singleAccount.enabled
+        ? l10n.modelsAccountDisabled
+        : pools.isEmpty
+        ? l10n.modelsAccountQuotaUnknown
+        : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
+            if (widget.sectionTitle case final title?) ...[
+              Text(title, style: UsageText.heading),
+              const SizedBox(width: 8),
+              Container(width: 1, height: 11, color: UsagePalette.grid),
+              const SizedBox(width: 8),
+            ],
             if (iconBuilder != null) ...[
-              iconBuilder(15, AppColors.text),
+              iconBuilder(13, AppColors.text),
               const SizedBox(width: 6),
             ],
-            Text(record.manifest.labelFor(locale), style: UsageText.heading),
-            if (strategyLabel != null) ...[
-              const SizedBox(width: 8),
-              Text(strategyLabel, style: UsageText.faint),
-            ],
-            const Spacer(),
             Text(
-              l10n.modelsAccountCount(snapshot.accounts.length),
-              style: UsageText.faint,
+              pluginLabel,
+              style: UsageText.body.copyWith(fontWeight: FontWeight.w600),
             ),
+            if (singleAccount != null) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  singleAccount.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: UsageText.muted,
+                ),
+              ),
+              if (singleTrailing != null) ...[
+                const SizedBox(width: 8),
+                Text(singleTrailing, style: UsageText.faint),
+              ],
+            ] else ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 3,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (strategyLabel != null)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Text(strategyLabel, style: UsageText.faint),
+                      ),
+                    for (final account in snapshot.accounts)
+                      _AccountLegendChip(
+                        color: switch (enabledColorIndex[account.id]) {
+                          final idx? => UsagePalette.series(idx),
+                          null => AppColors.textFaint,
+                        },
+                        label: account.label,
+                        isActive: account.id == activeId,
+                        highlighted: _hoveredAccountId == account.id,
+                        enabled:
+                            account.enabled &&
+                            account.status != PluginAccountStatus.signedOut,
+                        disabledLabel: l10n.modelsAccountDisabled,
+                        onHoverChanged:
+                            account.enabled &&
+                                account.status != PluginAccountStatus.signedOut
+                            ? (hovered) => _setHoveredAccount(
+                                hovered ? account.id : null,
+                              )
+                            : null,
+                        onTap:
+                            account.id == activeId ||
+                                !account.enabled ||
+                                account.status == PluginAccountStatus.signedOut
+                            ? null
+                            : () => activate(account.id),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                l10n.modelsAccountCount(snapshot.accounts.length),
+                style: UsageText.faint,
+              ),
+            ],
+            if (widget.trailingAction case final action?) ...[
+              const SizedBox(width: 6),
+              action,
+            ],
           ],
         ),
         if (pools.isNotEmpty) ...[
-          for (final pool in pools) ...[
-            const SizedBox(height: 12),
-            _PoolMeterBlock(
-              pool: pool,
-              activeAccountId: activeId,
-              now: now,
-              onActivate: (accountId) => unawaited(
-                manager.runPluginAccountAction(
-                  record.id,
-                  action: 'activate',
-                  accountId: accountId,
-                ),
-              ),
-            ),
-          ],
-        ] else ...[
-          const SizedBox(height: 8),
-          for (final (idx, account) in snapshot.accounts.indexed) ...[
-            if (idx > 0) const SizedBox(height: 4),
-            _AccountSummaryLine(
-              index: idx + 1,
-              color: UsagePalette.series(idx),
-              label: account.label,
-              isActive: account.id == activeId,
-              trailing: account.enabled
-                  ? l10n.modelsAccountQuotaUnknown
-                  : l10n.modelsAccountDisabled,
-              onTap: account.id == activeId || !account.enabled
-                  ? null
-                  : () => unawaited(
-                      manager.runPluginAccountAction(
-                        record.id,
-                        action: 'activate',
-                        accountId: account.id,
-                      ),
-                    ),
-            ),
-          ],
-        ],
-      ],
-    );
-  }
-}
-
-class _PoolMeterBlock extends StatelessWidget {
-  const _PoolMeterBlock({
-    required this.pool,
-    required this.activeAccountId,
-    required this.now,
-    required this.onActivate,
-  });
-
-  final PluginAggregatedPool pool;
-  final String? activeAccountId;
-  final DateTime now;
-  final ValueChanged<String> onActivate;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                pool.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: UsageText.body.copyWith(fontWeight: FontWeight.w500),
-              ),
-            ),
-            if (pool.earliestReset case final reset?) ...[
-              Text(quotaResets(l10n, reset, now), style: UsageText.faint),
-              const SizedBox(width: 10),
-            ],
-            Text(
-              '${pool.remainingPercent}%',
-              style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            for (final (i, slice) in pool.slices.indexed) ...[
-              if (i > 0) const SizedBox(width: 4),
-              Expanded(
-                child: _AccountSegmentBar(
-                  index: slice.index,
-                  remainingFraction: slice.remainingFraction,
-                  color: UsagePalette.series(slice.index - 1),
-                ),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 6),
-        for (final (i, slice) in pool.slices.indexed) ...[
-          if (i > 0) const SizedBox(height: 3),
-          _AccountSummaryLine(
-            index: slice.index,
-            color: UsagePalette.series(slice.index - 1),
-            label: slice.account.label,
-            isActive: slice.account.id == activeAccountId,
-            trailing: [
-              '${slice.remainingPercent}%',
-              if (slice.resetAt case final reset? when reset.isAfter(now))
-                quotaResets(l10n, reset, now),
-            ].join(' · '),
-            onTap: slice.account.id == activeAccountId
-                ? null
-                : () => onActivate(slice.account.id),
+          const SizedBox(height: 5),
+          _CompactQuotaTable(
+            groups: _groupPools(pools),
+            pluginLabel: pluginLabel,
+            locale: locale,
+            multiAccount: multiAccount,
+            hoveredAccountId: _hoveredAccountId,
+            onHoverAccount: multiAccount ? _setHoveredAccount : null,
+            now: now,
           ),
+        ] else if (multiAccount) ...[
+          const SizedBox(height: 4),
+          Text(l10n.modelsAccountQuotaUnknown, style: UsageText.faint),
         ],
       ],
     );
   }
 }
 
-class _AccountSegmentBar extends StatelessWidget {
-  const _AccountSegmentBar({
-    required this.index,
-    required this.remainingFraction,
-    required this.color,
-  });
-
-  final int index;
-  final double remainingFraction;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    final frac = remainingFraction.clamp(0.0, 1.0);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(4),
-      child: SizedBox(
-        height: 14,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            ColoredBox(color: AppColors.text.withValues(alpha: 0.08)),
-            FractionallySizedBox(
-              alignment: Alignment.centerLeft,
-              widthFactor: frac,
-              child: ColoredBox(color: color.withValues(alpha: 0.55)),
-            ),
-            Center(
-              child: Text(
-                '$index',
-                style: TextStyle(
-                  color: AppColors.text,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                  height: 1.0,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _AccountSummaryLine extends StatelessWidget {
-  const _AccountSummaryLine({
-    required this.index,
+class _AccountLegendChip extends StatelessWidget {
+  const _AccountLegendChip({
     required this.color,
     required this.label,
     required this.isActive,
-    required this.trailing,
+    required this.highlighted,
+    required this.enabled,
+    required this.disabledLabel,
+    this.onHoverChanged,
     this.onTap,
   });
 
-  final int index;
   final Color color;
   final String label;
   final bool isActive;
-  final String trailing;
+  final bool highlighted;
+  final bool enabled;
+  final String disabledLabel;
+  final ValueChanged<bool>? onHoverChanged;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final row = Row(
+    final radius = BorderRadius.circular(5);
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 16,
-          height: 16,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.2),
-            borderRadius: BorderRadius.circular(4),
-          ),
+          width: 6,
+          height: 6,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 5),
+        Flexible(
           child: Text(
-            '$index',
-            style: TextStyle(
-              color: color,
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: UsageText.muted.copyWith(
+              fontWeight: isActive ? FontWeight.w600 : null,
+              color: enabled
+                  ? (isActive ? AppColors.text : AppColors.textMuted)
+                  : AppColors.textFaint,
             ),
           ),
         ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: Row(
+        if (isActive) ...[
+          const SizedBox(width: 4),
+          Icon(Codicons.check, size: 10, color: color),
+        ] else if (!enabled) ...[
+          const SizedBox(width: 4),
+          Text(disabledLabel, style: UsageText.faint),
+        ],
+      ],
+    );
+
+    Widget chip = HoverBuilder(
+      cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
+      builder: (context, hovered) {
+        final hoverFill = (hovered || highlighted) && enabled;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered && onTap != null,
+            selected: isActive,
+            enabled: onTap != null,
+            showSelectedOutline: false,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            borderRadius: radius,
+            fallbackDecoration: BoxDecoration(
+              color: isActive
+                  ? AppColors.text.withValues(alpha: hoverFill ? 0.09 : 0.06)
+                  : hoverFill
+                  ? AppColors.hover
+                  : Colors.transparent,
+              borderRadius: radius,
+            ),
+            child: content,
+          ),
+        );
+      },
+    );
+    if (onHoverChanged != null) {
+      chip = MouseRegion(
+        onEnter: (_) => onHoverChanged!(true),
+        onExit: (_) => onHoverChanged!(false),
+        child: chip,
+      );
+    }
+    if (onTap == null) return chip;
+    return Semantics(
+      button: true,
+      selected: isActive,
+      label: label,
+      child: chip,
+    );
+  }
+}
+
+/// Dense single-line quota rows matching UsageRankList's compact rhythm:
+/// wide desktop places the group label and up to two window meters inline on
+/// one row; medium widths place windows side-by-side under the group label;
+/// narrow panes stack one meter per line.
+class _CompactQuotaTable extends StatelessWidget {
+  const _CompactQuotaTable({
+    required this.groups,
+    required this.pluginLabel,
+    required this.locale,
+    required this.multiAccount,
+    required this.hoveredAccountId,
+    required this.onHoverAccount,
+    required this.now,
+  });
+
+  final List<_PoolGroup> groups;
+  final String pluginLabel;
+  final String locale;
+  final bool multiAccount;
+  final String? hoveredAccountId;
+  final ValueChanged<String?>? onHoverAccount;
+  final DateTime now;
+
+  static const _inlineGroupMinWidth = 640.0;
+  static const _twoBucketMinWidth = 440.0;
+  static const _groupLabelWidth = 144.0;
+  static const _bucketGap = 14.0;
+
+  double get _windowLabelWidth =>
+      locale.toLowerCase().startsWith('zh') ? 34.0 : 44.0;
+
+  bool _showTitle(_PoolGroup group) {
+    final heading = group.title.trim();
+    return heading.isNotEmpty &&
+        heading.toLowerCase() != pluginLabel.trim().toLowerCase();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final hasAnyTitle = groups.any(_showTitle);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final inlineWithTitle = width >= _inlineGroupMinWidth;
+        final twoBucketsPerRow = width >= _twoBucketMinWidth;
+        final barWidth = multiAccount
+            ? (width >= 760 ? 96.0 : 80.0)
+            : (width >= 760 ? 84.0 : 68.0);
+
+        Widget buildMeter(PluginAggregatedPool pool) {
+          final win = _localizedWindowLabel(l10n, pool);
+          final reset = pool.earliestReset;
+          final resetText = reset != null && reset.isAfter(now)
+              ? quotaResets(l10n, reset, now)
+              : null;
+          final percentColor = pool.remainingPercent <= 10
+              ? UsagePalette.error
+              : null;
+
+          return Row(
             children: [
-              Flexible(
+              SizedBox(
+                width: _windowLabelWidth,
                 child: Text(
-                  label,
+                  win,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: UsageText.body.copyWith(
-                    fontWeight: isActive ? FontWeight.w600 : null,
+                  style: UsageText.faint,
+                ),
+              ),
+              const SizedBox(width: 6),
+              SizedBox(
+                width: barWidth,
+                child: _PoolProgressBar(
+                  pool: pool,
+                  multiAccount: multiAccount,
+                  hoveredAccountId: hoveredAccountId,
+                  onHoverAccount: onHoverAccount,
+                  now: now,
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 34,
+                child: Text(
+                  '${pool.remainingPercent}%',
+                  textAlign: TextAlign.right,
+                  style: UsageText.tabular.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: percentColor,
                   ),
                 ),
               ),
-              if (isActive) ...[
-                const SizedBox(width: 5),
-                Icon(Codicons.check, size: 11, color: color),
-              ],
+              if (resetText != null) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: IdeHover(
+                    message: resetText,
+                    child: Text(
+                      resetText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: UsageText.faint,
+                    ),
+                  ),
+                ),
+              ] else
+                const Spacer(),
             ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Text(trailing, style: UsageText.tabular),
-      ],
+          );
+        }
+
+        Widget buildBucketRow(List<PluginAggregatedPool> pair) {
+          if (pair.length == 1) {
+            return Row(
+              children: [
+                Expanded(child: buildMeter(pair.first)),
+                if (twoBucketsPerRow) ...[
+                  const SizedBox(width: _bucketGap),
+                  const Expanded(child: SizedBox.shrink()),
+                ],
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: buildMeter(pair[0])),
+              const SizedBox(width: _bucketGap),
+              Expanded(child: buildMeter(pair[1])),
+            ],
+          );
+        }
+
+        final rows = <Widget>[];
+        for (final (gIdx, group) in groups.indexed) {
+          final showTitle = _showTitle(group);
+          final heading = group.title.trim();
+          final step = twoBucketsPerRow ? 2 : 1;
+
+          if (gIdx > 0) {
+            rows.add(
+              SizedBox(height: inlineWithTitle && hasAnyTitle ? 3 : 5),
+            );
+          }
+
+          if (showTitle && !inlineWithTitle) {
+            rows.add(
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  heading,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: UsageText.body.copyWith(fontWeight: FontWeight.w500),
+                ),
+              ),
+            );
+          }
+
+          for (var i = 0; i < group.pools.length; i += step) {
+            if (i > 0) rows.add(const SizedBox(height: 3));
+            final chunk = group.pools.sublist(
+              i,
+              i + step > group.pools.length ? group.pools.length : i + step,
+            );
+            final meterRow = step == 2
+                ? buildBucketRow(chunk)
+                : buildMeter(chunk.first);
+
+            if (inlineWithTitle && hasAnyTitle) {
+              rows.add(
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: _groupLabelWidth,
+                        child: i == 0 && showTitle
+                            ? Text(
+                                heading,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: UsageText.body,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(child: meterRow),
+                    ],
+                  ),
+                ),
+              );
+            } else {
+              rows.add(
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: meterRow,
+                ),
+              );
+            }
+          }
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: rows,
+        );
+      },
     );
-    if (onTap == null) return row;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: row,
+  }
+}
+
+class _PoolProgressBar extends StatelessWidget {
+  const _PoolProgressBar({
+    required this.pool,
+    required this.multiAccount,
+    required this.hoveredAccountId,
+    required this.onHoverAccount,
+    required this.now,
+  });
+
+  final PluginAggregatedPool pool;
+  final bool multiAccount;
+  final String? hoveredAccountId;
+  final ValueChanged<String?>? onHoverAccount;
+  final DateTime now;
+
+  static const _barHeight = 5.0;
+
+  Color _healthColor(double remainingFraction) {
+    if (remainingFraction <= 0.10) return UsagePalette.error;
+    if (remainingFraction <= 0.30) return AppColors.caution;
+    return UsagePalette.series(0);
+  }
+
+  Widget _track(double fraction, Color fill, {double opacity = 1.0}) {
+    final frac = fraction.clamp(0.0, 1.0);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(999),
+      child: SizedBox(
+        height: _barHeight,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(color: AppColors.text.withValues(alpha: 0.08)),
+            if (frac > 0)
+              FractionallySizedBox(
+                alignment: Alignment.centerLeft,
+                widthFactor: frac,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: fill.withValues(alpha: opacity),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!multiAccount && pool.slices.length == 1) {
+      final frac = pool.slices.first.remainingFraction.clamp(0.0, 1.0);
+      return _track(frac, _healthColor(frac));
+    }
+    final l10n = context.l10n;
+    return Row(
+      children: [
+        for (final (i, slice) in pool.slices.indexed) ...[
+          if (i > 0) const SizedBox(width: 3),
+          Expanded(
+            child: MouseRegion(
+              onEnter: onHoverAccount == null
+                  ? null
+                  : (_) => onHoverAccount!(slice.account.id),
+              onExit: onHoverAccount == null
+                  ? null
+                  : (_) => onHoverAccount!(null),
+              child: IdeHover(
+                message: [
+                  slice.account.label,
+                  '${slice.remainingPercent}%',
+                  if (slice.resetAt case final reset? when reset.isAfter(now))
+                    quotaResets(l10n, reset, now),
+                ].join(' · '),
+                child: _track(
+                  slice.remainingFraction,
+                  UsagePalette.series(slice.index - 1),
+                  opacity:
+                      hoveredAccountId == null ||
+                          hoveredAccountId == slice.account.id
+                      ? 1.0
+                      : 0.35,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

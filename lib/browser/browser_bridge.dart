@@ -628,10 +628,15 @@ class BrowserBridge extends ChangeNotifier {
         'BraveSoftware/Brave-Browser-Nightly',
         'vivaldi',
         'vivaldi-snapshot',
+        'net.imput.helium',
       ])
         p.join(config, browser),
     ];
   }
+
+  /// Linux browser profile folders scanned for native messaging host manifests.
+  @visibleForTesting
+  static List<String> linuxHostFolders(String home) => _linuxHostFolders(home);
 
   /// Whether the user has, on Linux, a browser from Snap or Flatpak, whose
   /// sandbox keeps BaoCode's host out: said in Settings → Browser while
@@ -812,6 +817,7 @@ class BrowserBridge extends ChangeNotifier {
             (['brave'], p.join(config, 'BraveSoftware', 'Brave-Browser')),
             (['vivaldi-snapshot'], p.join(config, 'vivaldi-snapshot')),
             (['vivaldi'], p.join(config, 'vivaldi')),
+            (['helium'], p.join(config, 'net.imput.helium')),
             (['opera'], p.join(config, 'opera')),
             (['yandex'], p.join(config, 'yandex-browser')),
           ]);
@@ -1134,6 +1140,7 @@ class BrowserConnection {
   /// the name.
   static const _names = [
     ('centbrowser', 'Cent Browser'),
+    ('helium', 'Helium'),
     ('brave', 'Brave'),
     ('vivaldi', 'Vivaldi'),
     ('microsoft edge', 'Microsoft Edge'),

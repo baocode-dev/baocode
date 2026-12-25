@@ -1508,10 +1508,14 @@ export class WorkerTranscriptAccumulator {
   static readonly maxRecentSteps = 120;
   private static readonly compactThreshold =
     WorkerTranscriptAccumulator.maxRecentSteps * 2;
+  static readonly maxRecentUsage = 256;
+  private static readonly usageCompactThreshold =
+    WorkerTranscriptAccumulator.maxRecentUsage * 2;
 
   private readonly steps: SwarmWorkerStep[] = [];
   private readonly pendingTools: number[] = [];
   private readonly usage: WorkerUsageEntry[] = [];
+  private usageBase = 0;
   private totalStepsAdded = 0;
   private totalTokens = 0;
   private plannerSteps = 0;
@@ -1532,10 +1536,29 @@ export class WorkerTranscriptAccumulator {
     return this.usage;
   }
 
+  /**
+   * Returns usage entries appended at or after monotonic cursor `from`,
+   * plus the next cursor to pass on the following poll.
+   */
+  usageSince(from: number): {
+    entries: WorkerUsageEntry[];
+    nextCursor: number;
+  } {
+    const end = this.usageBase + this.usage.length;
+    const clampedFrom =
+      from > end ? this.usageBase : Math.max(from, this.usageBase);
+    const startIdx = clampedFrom - this.usageBase;
+    return {
+      entries: startIdx < this.usage.length ? this.usage.slice(startIdx) : [],
+      nextCursor: end,
+    };
+  }
+
   reset(): void {
     this.steps.length = 0;
     this.pendingTools.length = 0;
     this.usage.length = 0;
+    this.usageBase = 0;
     this.totalStepsAdded = 0;
     this.totalTokens = 0;
     this.plannerSteps = 0;
@@ -1637,6 +1660,15 @@ export class WorkerTranscriptAccumulator {
               reasoningTokens,
             }),
           );
+          if (
+            this.usage.length >
+            WorkerTranscriptAccumulator.usageCompactThreshold
+          ) {
+            const drop =
+              this.usage.length - WorkerTranscriptAccumulator.maxRecentUsage;
+            this.usage.splice(0, drop);
+            this.usageBase += drop;
+          }
         }
         const thinking = asString(map.thinking)?.trim() ?? "";
         if (thinking.length > 0) {
@@ -1767,6 +1799,7 @@ export class WorkerTranscriptAccumulator {
     copy.steps.push(...this.steps);
     copy.pendingTools.push(...this.pendingTools);
     copy.usage.push(...this.usage);
+    copy.usageBase = this.usageBase;
     return copy;
   }
 
@@ -2185,11 +2218,19 @@ export class SwarmBoardAccumulator {
   }
 
   addLine(line: string, mentionIndex: RosterMentionIndex): void {
+    this.applyLine(line, mentionIndex, false);
+  }
+
+  private applyLine(
+    line: string,
+    mentionIndex: RosterMentionIndex,
+    recordUndo: boolean,
+  ): (() => void) | null {
     const trimmed = line.trim();
-    if (trimmed.length === 0) return;
+    if (trimmed.length === 0) return null;
     try {
       const raw: unknown = JSON.parse(trimmed);
-      if (!isRecord(raw)) return;
+      if (!isRecord(raw)) return null;
       const seq = toInt(raw.seq) ?? this.messages.length + 1;
       const agent = stringifyOrEmpty(raw.agent);
       const text = stringifyOrEmpty(raw.text);
@@ -2209,23 +2250,71 @@ export class SwarmBoardAccumulator {
         channelMentions: refs.channels,
         isAll: refs.isAll,
       });
+      const prevPostCount = this.postCount.get(agent);
+      const prevLastPostSeq = this.lastPostSeq.get(agent);
+      const prevLastPostTime = this.lastPostTime.get(agent);
+      const prevChannel = this.channelMap.get(channel);
+      const addedBriefs = recordUndo ? [] as string[] : null;
+
       this.messages.push(msg);
-      this.postCount.set(agent, (this.postCount.get(agent) ?? 0) + 1);
+      this.postCount.set(agent, (prevPostCount ?? 0) + 1);
       this.lastPostSeq.set(agent, seq);
       if (time !== null) this.lastPostTime.set(agent, time);
       if (kind === "brief" && refs.mentions.length > 0) {
         for (const target of refs.mentions) {
-          if (!this.briefs.has(target)) this.briefs.set(target, text);
+          if (!this.briefs.has(target)) {
+            this.briefs.set(target, text);
+            if (addedBriefs !== null) addedBriefs.push(target);
+          }
         }
       }
-      const prev = this.channelMap.get(channel);
       this.channelMap.set(channel, {
-        topic: prev?.topic ?? null,
-        archived: prev?.archived ?? false,
-        count: (prev?.count ?? 0) + 1,
+        topic: prevChannel?.topic ?? null,
+        archived: prevChannel?.archived ?? false,
+        count: (prevChannel?.count ?? 0) + 1,
       });
+
+      if (!recordUndo) return null;
+      return () => {
+        this.messages.pop();
+        if (prevPostCount === undefined) this.postCount.delete(agent);
+        else this.postCount.set(agent, prevPostCount);
+        if (prevLastPostSeq === undefined) this.lastPostSeq.delete(agent);
+        else this.lastPostSeq.set(agent, prevLastPostSeq);
+        if (time !== null) {
+          if (prevLastPostTime === undefined) this.lastPostTime.delete(agent);
+          else this.lastPostTime.set(agent, prevLastPostTime);
+        }
+        if (addedBriefs !== null) {
+          for (const target of addedBriefs) this.briefs.delete(target);
+        }
+        if (prevChannel === undefined) this.channelMap.delete(channel);
+        else this.channelMap.set(channel, prevChannel);
+      };
     } catch {
       // Ignore incomplete line.
+      return null;
+    }
+  }
+
+  /**
+   * Temporarily applies an unterminated trailing line without cloning
+   * `messages` or accumulator maps, invokes `fn` synchronously, and restores
+   * committed state before returning.
+   */
+  withTrailingLine<T>(
+    trailingLine: string | null | undefined,
+    mentionIndex: RosterMentionIndex,
+    fn: (board: SwarmBoardAccumulator) => T,
+  ): T {
+    if (trailingLine == null || trailingLine.trim().length === 0) {
+      return fn(this);
+    }
+    const undo = this.applyLine(trailingLine, mentionIndex, true);
+    try {
+      return fn(this);
+    } finally {
+      undo?.();
     }
   }
 

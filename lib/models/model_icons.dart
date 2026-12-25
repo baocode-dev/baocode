@@ -51,7 +51,10 @@ void prefetchProviderIcons(ModelProviders providers, SiteIcons icons) {
   void fetch() {
     for (final provider in providers.providers) {
       if (providerIconOf(provider) != null) continue;
-      if (providerSite(provider) case final site?) icons.request(site);
+      if (providerSite(provider) case final site?) {
+        if (bundledSiteLogo(site) != null) continue;
+        icons.request(site);
+      }
     }
   }
 

@@ -46,7 +46,10 @@ class _FakeBaoScreenHost extends BaoScreenHost {
       StreamController<EncodedVideoFrame>.broadcast();
   final StreamController<bool> localInputYieldController =
       StreamController<bool>.broadcast();
+  final StreamController<ScreenPermissions> permissionsController =
+      StreamController<ScreenPermissions>.broadcast();
 
+  final List<({bool screen, bool input})> requestedPermissions = [];
   final List<Map<String, Object?>> startCalls = [];
   ScreenCaptureResult? startCaptureResultOverride;
   final List<Map<String, Object?>> updateCalls = [];
@@ -153,13 +156,20 @@ class _FakeBaoScreenHost extends BaoScreenHost {
   Stream<bool> get localInputYielding => localInputYieldController.stream;
 
   @override
+  Stream<ScreenPermissions> get permissionsChanged =>
+      permissionsController.stream;
+
+  @override
   Future<ScreenPermissions> checkPermissions() async => permissions;
 
   @override
   Future<ScreenPermissions> requestPermissions({
     bool screen = true,
     bool input = false,
-  }) async => permissions;
+  }) async {
+    requestedPermissions.add((screen: screen, input: input));
+    return permissions;
+  }
 
   @override
   Future<bool> openPermissionSettings(ScreenPermissionKind kind) async {
@@ -235,6 +245,7 @@ class _FakeBaoScreenHost extends BaoScreenHost {
   Future<void> dispose() async {
     await framesController.close();
     await localInputYieldController.close();
+    await permissionsController.close();
   }
 }
 
@@ -1234,5 +1245,152 @@ void main() {
       (displayId: 1, width: 1366, height: 768),
       (displayId: 1, width: 2560, height: 1440),
     ]);
+  });
+
+  test('prompts missing Accessibility once on control session and upgrades '
+      'live when OS grants permission', () async {
+    final host = _FakeBaoScreenHost(
+      permissions: const ScreenPermissions(
+        screen: true,
+        input: false,
+        platform: 'macos',
+      ),
+    );
+    final service = ScreenHostService(host: host)
+      ..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'control',
+    });
+    expect(channel.handshake['canControl'], isFalse);
+    expect(service.activeBanner.value?.controlling, isFalse);
+
+    final statuses = <StatusJsonPacket>[];
+    final sub = channel.incoming.listen((bytes) {
+      final packet = ScreenProtocol.decode(bytes);
+      if (packet is StatusJsonPacket) statuses.add(packet);
+    });
+    addTearDown(sub.cancel);
+    await pumpEventQueue();
+
+    // Missing input permission triggered a one-time OS prompt automatically.
+    expect(host.requestedPermissions, [(screen: false, input: true)]);
+    expect(statuses.last.status.canControl, isFalse);
+
+    // Native plugin pushes permission grant -> active session upgrades live
+    // without reconnecting.
+    const granted = ScreenPermissions(
+      screen: true,
+      input: true,
+      platform: 'macos',
+    );
+    host.permissions = granted;
+    host.permissionsController.add(granted);
+    await pumpEventQueue();
+
+    expect(service.permissions, granted);
+    expect(service.capability().canControl, isTrue);
+    expect(service.activeBanner.value?.controlling, isTrue);
+    expect(statuses.last.status.canControl, isTrue);
+
+    const textEvent = UnicodeTextEvent(text: 'ok');
+    await channel.sendRaw(
+      ScreenProtocol.encode(const InputEventPacket(event: textEvent)),
+    );
+    await pumpEventQueue();
+    expect(host.injectedInputs, [textEvent.toNativePayload()]);
+  });
+
+  test('ensurePermissions skips requesting on unsupported platforms', () async {
+    final host = _FakeBaoScreenHost(permissions: ScreenPermissions.unsupported);
+    final service = ScreenHostService(host: host)
+      ..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final result = await service.ensurePermissions(screen: true, input: true);
+
+    expect(result, ScreenPermissions.unsupported);
+    expect(host.requestedPermissions, isEmpty);
+  });
+
+  test('rechecks input permission on incoming input without replaying stale '
+      'down events', () async {
+    final host = _FakeBaoScreenHost(
+      permissions: const ScreenPermissions(
+        screen: true,
+        input: false,
+        platform: 'macos',
+      ),
+    );
+    final service = ScreenHostService(host: host)
+      ..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'preview',
+    });
+    final sub = channel.incoming.listen((_) {}, onError: (Object _) {});
+    addTearDown(sub.cancel);
+
+    // User grants Accessibility in System Settings, then sends a stateful down
+    // event before any push event arrives. Permission state refreshes, while
+    // the stale down event is not replayed asynchronously (avoiding stuck
+    // buttons/keys if the matching up was dropped).
+    host.permissions = const ScreenPermissions(
+      screen: true,
+      input: true,
+      platform: 'macos',
+    );
+    const click = PointerButtonEvent(
+      displayId: 1,
+      button: ScreenPointerButton.left,
+      down: true,
+      x: 0.4,
+      y: 0.6,
+    );
+    await channel.sendRaw(
+      ScreenProtocol.encode(const InputEventPacket(event: click)),
+    );
+    await pumpEventQueue();
+
+    expect(service.permissions?.input, isTrue);
+    expect(host.injectedInputs, isEmpty);
+
+    // Subsequent input events after permission refresh are injected normally.
+    const keyDown = KeyCodeEvent(hidUsage: 0x04, down: true);
+    await channel.sendRaw(
+      ScreenProtocol.encode(const InputEventPacket(event: keyDown)),
+    );
+    await pumpEventQueue();
+
+    expect(host.injectedInputs, [keyDown.toNativePayload()]);
   });
 }

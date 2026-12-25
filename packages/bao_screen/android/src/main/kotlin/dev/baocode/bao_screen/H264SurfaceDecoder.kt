@@ -14,8 +14,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Hardware H.264 decoder rendering directly into a Flutter [TextureRegistry.SurfaceProducer]
- * with zero CPU frame copies.
+ * H.264 decoder rendering directly into a Flutter [TextureRegistry.SurfaceProducer]
+ * with zero CPU frame copies, falling back to system software decoders when the
+ * default hardware codec fails to configure or start.
  *
  * All [MediaCodec] operations execute strictly on a dedicated [HandlerThread] so the
  * Android UI thread is never blocked. Resolution/parameter switches recreate only the
@@ -47,6 +48,7 @@ internal class H264SurfaceDecoder(
 
     // Accessed exclusively on [handlerThread].
     private var codec: MediaCodec? = null
+    private var preferSoftwareDecoder: Boolean = false
     private var configuredWidth: Int = 0
     private var configuredHeight: Int = 0
     private var configuredSps: ByteArray? = null
@@ -349,39 +351,105 @@ internal class H264SurfaceDecoder(
 
         return try {
             surfaceProducer.setSize(width, height)
-            var surface: Surface? = surfaceProducer.surface
-            if (surface == null || !surface.isValid) {
-                surface = surfaceProducer.forcedNewSurface
-            }
-            if (surface == null || !surface.isValid) {
-                Log.w(TAG, "SurfaceProducer returned invalid Surface for viewer=$viewerId")
+            if (acquireValidSurface() == null) {
                 return false
             }
+            val failedNoLowLatencyNames = mutableSetOf<String>()
+            var usedSoftwareFallback = false
+            var activeCodecName = "unknown"
+            var newCodec: MediaCodec? = null
+            val tryDefaultFirst = !preferSoftwareDecoder
 
-            val requestLowLatency = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-            val newCodec = createAndConfigureCodec(
-                width = width,
-                height = height,
-                sps = sps,
-                pps = pps,
-                surface = surface,
-                lowLatency = requestLowLatency,
-            ) ?: if (requestLowLatency) {
-                // Retry without KEY_LOW_LATENCY for OEM decoders that reject it during configure().
-                createAndConfigureCodec(
+            if (tryDefaultFirst) {
+                newCodec = createConfigureAndStartDefaultCodec(
                     width = width,
                     height = height,
                     sps = sps,
                     pps = pps,
-                    surface = surface,
-                    lowLatency = false,
+                    failedNoLowLatencyNames = failedNoLowLatencyNames,
+                )
+                if (newCodec != null) {
+                    activeCodecName = resolveCodecName(newCodec, "default")
+                }
+            }
+
+            val fallbackNames = softwareDecoderCandidates(Build.VERSION.SDK_INT)
+            if (newCodec == null) {
+                for (swName in fallbackNames) {
+                    if (disposedFlag.get() || !surfaceAvailable) {
+                        return false
+                    }
+                    if (failedNoLowLatencyNames.contains(swName)) {
+                        continue
+                    }
+                    val surface = acquireValidSurface() ?: return false
+                    val candidate = createConfigureAndStartCodec(
+                        codecName = swName,
+                        width = width,
+                        height = height,
+                        sps = sps,
+                        pps = pps,
+                        surface = surface,
+                        lowLatency = false,
+                        failedNoLowLatencyNames = failedNoLowLatencyNames,
+                    )
+                    if (candidate != null) {
+                        newCodec = candidate
+                        usedSoftwareFallback = true
+                        activeCodecName = resolveCodecName(candidate, swName)
+                        break
+                    }
+                }
+            }
+
+            if (newCodec == null && !tryDefaultFirst) {
+                // All software candidates failed; clear preference so this and later keyframes retry default.
+                preferSoftwareDecoder = false
+                if (!disposedFlag.get() && surfaceAvailable) {
+                    Log.i(
+                        TAG,
+                        "All software MediaCodec candidates failed (${width}x$height) " +
+                            "for viewer=$viewerId; retrying default decoder"
+                    )
+                    newCodec = createConfigureAndStartDefaultCodec(
+                        width = width,
+                        height = height,
+                        sps = sps,
+                        pps = pps,
+                        failedNoLowLatencyNames = failedNoLowLatencyNames,
+                    )
+                    if (newCodec != null) {
+                        activeCodecName = resolveCodecName(newCodec, "default")
+                    }
+                }
+            }
+
+            val startedCodec = newCodec ?: run {
+                preferSoftwareDecoder = false
+                Log.w(
+                    TAG,
+                    "No usable H.264 MediaCodec (${width}x$height) for viewer=$viewerId " +
+                        "(softwareCandidates=$fallbackNames)"
+                )
+                return false
+            }
+
+            if (usedSoftwareFallback && !preferSoftwareDecoder) {
+                preferSoftwareDecoder = true
+                Log.i(
+                    TAG,
+                    "Fell back to software MediaCodec $activeCodecName (${width}x$height) " +
+                        "for viewer=$viewerId"
                 )
             } else {
-                null
-            } ?: return false
+                Log.i(
+                    TAG,
+                    "Started MediaCodec $activeCodecName (${width}x$height, " +
+                        "software=$usedSoftwareFallback) for viewer=$viewerId"
+                )
+            }
 
-            newCodec.start()
-            codec = newCodec
+            codec = startedCodec
             configuredWidth = width
             configuredHeight = height
             configuredSps = sps.copyOf()
@@ -396,17 +464,79 @@ internal class H264SurfaceDecoder(
         }
     }
 
-    private fun createAndConfigureCodec(
+    private fun acquireValidSurface(): Surface? {
+        var surface: Surface? = surfaceProducer.surface
+        if (surface == null || !surface.isValid) {
+            surface = surfaceProducer.forcedNewSurface
+        }
+        if (surface == null || !surface.isValid) {
+            Log.w(TAG, "SurfaceProducer returned invalid Surface for viewer=$viewerId")
+            return null
+        }
+        return surface
+    }
+
+    private fun createConfigureAndStartDefaultCodec(
+        width: Int,
+        height: Int,
+        sps: ByteArray,
+        pps: ByteArray,
+        failedNoLowLatencyNames: MutableSet<String>,
+    ): MediaCodec? {
+        var surface = acquireValidSurface() ?: return null
+        val requestLowLatency = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        var result: MediaCodec? = null
+        if (requestLowLatency) {
+            result = createConfigureAndStartCodec(
+                codecName = null,
+                width = width,
+                height = height,
+                sps = sps,
+                pps = pps,
+                surface = surface,
+                lowLatency = true,
+                failedNoLowLatencyNames = failedNoLowLatencyNames,
+            )
+        }
+        if (result == null && !disposedFlag.get() && surfaceAvailable) {
+            // Retry without KEY_LOW_LATENCY for OEM decoders that reject it during configure() or start().
+            surface = acquireValidSurface() ?: return null
+            result = createConfigureAndStartCodec(
+                codecName = null,
+                width = width,
+                height = height,
+                sps = sps,
+                pps = pps,
+                surface = surface,
+                lowLatency = false,
+                failedNoLowLatencyNames = failedNoLowLatencyNames,
+            )
+        }
+        return result
+    }
+
+    private fun createConfigureAndStartCodec(
+        codecName: String?,
         width: Int,
         height: Int,
         sps: ByteArray,
         pps: ByteArray,
         surface: Surface,
         lowLatency: Boolean,
+        failedNoLowLatencyNames: MutableSet<String>,
     ): MediaCodec? {
         var candidate: MediaCodec? = null
+        var resolvedName = codecName ?: "default"
+        var stage = "create"
         return try {
-            candidate = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val created = if (codecName != null) {
+                MediaCodec.createByCodecName(codecName)
+            } else {
+                MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            }
+            candidate = created
+            resolvedName = resolveCodecName(created, resolvedName)
+
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
             format.setByteBuffer("csd-0", ByteBuffer.wrap(sps.copyOf()))
             format.setByteBuffer("csd-1", ByteBuffer.wrap(pps.copyOf()))
@@ -417,18 +547,24 @@ internal class H264SurfaceDecoder(
                     // OEM quirk: ignore unsupported key.
                 }
             }
-            candidate.configure(format, surface, null, 0)
-            candidate
+
+            stage = "configure"
+            created.configure(format, surface, null, 0)
+
+            stage = "start"
+            created.start()
+
+            created
         } catch (t: Throwable) {
+            if (!lowLatency && resolvedName != "default") {
+                failedNoLowLatencyNames.add(resolvedName)
+            }
             Log.w(
                 TAG,
-                "MediaCodec configure failed (lowLatency=$lowLatency) for viewer=$viewerId: ${t.message}"
+                "MediaCodec $stage failed (codec=$resolvedName, ${width}x$height, " +
+                    "lowLatency=$lowLatency) for viewer=$viewerId: ${t.message}"
             )
-            try {
-                candidate?.release()
-            } catch (_: Throwable) {
-                // Ignore secondary release error.
-            }
+            safeReleaseCodec(candidate)
             null
         }
     }
@@ -472,17 +608,30 @@ internal class H264SurfaceDecoder(
         configuredPps = null
         pendingOutputFrames = 0
         delayedDrainAttempts = 0
-        if (activeCodec != null) {
-            try {
-                activeCodec.stop()
-            } catch (_: Throwable) {
-                // Codec may already be in uninitialized/error state.
-            }
-            try {
-                activeCodec.release()
-            } catch (_: Throwable) {
-                // Ignore release errors.
-            }
+        safeReleaseCodec(activeCodec)
+    }
+
+    private fun resolveCodecName(target: MediaCodec, fallback: String): String =
+        try {
+            val name: String? = target.name
+            if (!name.isNullOrBlank()) name else fallback
+        } catch (_: Throwable) {
+            fallback
+        }
+
+    private fun safeReleaseCodec(target: MediaCodec?) {
+        if (target == null) {
+            return
+        }
+        try {
+            target.stop()
+        } catch (_: Throwable) {
+            // Codec may already be in uninitialized/error state.
+        }
+        try {
+            target.release()
+        } catch (_: Throwable) {
+            // Ignore release errors.
         }
     }
 
@@ -502,5 +651,14 @@ internal class H264SurfaceDecoder(
         private const val MAX_DELAYED_DRAIN_ATTEMPTS = 10
         private const val SURFACE_CLEANUP_TIMEOUT_MS = 500L
         private const val DISPOSE_TIMEOUT_MS = 500L
+        private const val SOFTWARE_DECODER_C2 = "c2.android.avc.decoder"
+        private const val SOFTWARE_DECODER_OMX = "OMX.google.h264.decoder"
+
+        internal fun softwareDecoderCandidates(sdkInt: Int): List<String> =
+            if (sdkInt >= Build.VERSION_CODES.Q) {
+                listOf(SOFTWARE_DECODER_C2, SOFTWARE_DECODER_OMX)
+            } else {
+                listOf(SOFTWARE_DECODER_OMX, SOFTWARE_DECODER_C2)
+            }
     }
 }

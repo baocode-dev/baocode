@@ -4,12 +4,41 @@ import '../ide/ide_dialog.dart';
 import '../l10n/l10n.dart';
 import 'chat_session.dart';
 
-/// Stops [session]'s turn, once asked when tasks run in the background:
-/// Claude Code's interrupt ends those too.
-Future<void> stopTurn(BuildContext context, ChatSession session) async {
-  final background = session.tasks?.length ?? 0;
+/// Stops [session]'s turn and/or running orchestrator members, asking for
+/// confirmation when running orchestrator members would be stopped or when
+/// background tasks run and interrupting ends them too (e.g. Claude Code CLI,
+/// Antigravity).
+///
+/// Returns true if stopping actually proceeded, false if the user cancelled.
+Future<bool> stopTurn(BuildContext context, ChatSession session) async {
+  final l10n = context.l10n;
+  final orchestratorRunning = session.runningOrchestratorMemberCount;
+  final background = session.stopEndsBackgroundTasks
+      ? (session.tasks?.length ?? 0)
+      : 0;
+  if (orchestratorRunning > 0) {
+    final detail = background > 0
+        ? l10n.stopConfirmOrchestratorAndBackgroundDetail(
+            orchestratorRunning,
+            background,
+          )
+        : l10n.stopConfirmOrchestratorDetail(orchestratorRunning);
+    final choice = await showIdeDialog(
+      context,
+      message: l10n.stopConfirmOrchestratorMessage,
+      detail: detail,
+      buttons: [l10n.stopConfirmOrchestratorStop],
+      type: IdeDialogType.question,
+    );
+    if (choice != 0) return false;
+    if (session.isStreaming) {
+      session.stop();
+    } else {
+      session.stopOrchestratorMembers();
+    }
+    return true;
+  }
   if (background > 0) {
-    final l10n = context.l10n;
     final choice = await showIdeDialog(
       context,
       message: l10n.stopConfirmMessage,
@@ -17,7 +46,8 @@ Future<void> stopTurn(BuildContext context, ChatSession session) async {
       buttons: [l10n.stopConfirmStop],
       type: IdeDialogType.question,
     );
-    if (choice != 0) return;
+    if (choice != 0) return false;
   }
   session.stop();
+  return true;
 }

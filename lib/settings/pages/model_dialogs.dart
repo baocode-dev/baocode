@@ -16,7 +16,6 @@ import '../../models/model_provider.dart';
 import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'models_page.dart' show ModelsSettingsPage;
@@ -87,15 +86,7 @@ class ModelCheckbox extends StatelessWidget {
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onChanged == null ? null : () => onChanged(!checked),
-            child: style != null
-                ? OpticalHoverRim(
-                    scale: SpecularScale.micro,
-                    borderRadius: radius,
-                    enabled: onChanged != null && !colors.highContrast,
-                    semanticTint: checked ? AppColors.accent : null,
-                    child: box,
-                  )
-                : box,
+            child: box,
           );
         },
       ),

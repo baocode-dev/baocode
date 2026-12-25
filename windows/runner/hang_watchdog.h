@@ -58,6 +58,12 @@ void InstallCrashHandler();
 // baocode_wer.dll writes.
 void LogsFolderNamed(const std::wstring& logs);
 
+// Captures an off-thread stack snapshot of every thread (including Flutter's
+// rasterizer) into hangs\present-<time>-<pid>.txt (and .dmp) when Flutter
+// detects submitted scenes receiving no FrameTiming callbacks. Safe to call
+// from the UI thread; capped per run. Returns whether a capture started.
+bool ReportPresentStall(const char* reason);
+
 // From another copy of the app, started while this one runs (Explorer's
 // Open with BaoCode, the `code` command): the copy running did not take
 // what it was handed, or has no window left. Its threads are written down

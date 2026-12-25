@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_hover.dart';
 import '../ide_input.dart';
@@ -400,8 +401,8 @@ class _IdeGitBranchPopupState extends State<IdeGitBranchPopup> {
     if (_active >= items.length) _active = _firstSelectable(items);
     return OpticalDialogSurface.wrap(
       borderRadius: BorderRadius.circular(8),
-      blurSigma: 18,
       showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.menuShadows,
       fallbackDecoration: BoxDecoration(
         color: IdeMenuColors.background,
         border: Border.all(color: IdeMenuColors.border),
@@ -595,10 +596,13 @@ class _IdeGitBranchPopupState extends State<IdeGitBranchPopup> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _choose(items, index),
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: active,
           margin: const EdgeInsets.symmetric(horizontal: 4),
           padding: const EdgeInsets.symmetric(horizontal: 6),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          fallbackDecoration: BoxDecoration(
             color: active ? IdeMenuColors.selectionBackground : null,
             borderRadius: BorderRadius.circular(6),
           ),

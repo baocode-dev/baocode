@@ -26,6 +26,8 @@ import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/islands.dart';
 
@@ -903,6 +905,13 @@ class _RowFrameState extends State<_RowFrame> {
               colors.get('contrastActiveBorder') ??
               colors.get('list.focusOutline')
         : null;
+    final focusBorder = outline == null
+        ? null
+        : ThemeSurfaceStyle.focusOutlineBorder(
+            context,
+            fallback: outline,
+            selected: selected,
+          );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
@@ -910,20 +919,37 @@ class _RowFrameState extends State<_RowFrame> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Container(
-          height: IdeListColors.rowHeight,
-          color: selected
-              ? (focused
-                    ? IdeListColors.activeSelection
-                    : IdeListColors.inactiveSelection)
-              : _hover
-              ? IdeListColors.hover
-              : null,
-          foregroundDecoration: outline == null
-              ? null
-              : BoxDecoration(border: Border.all(color: outline)),
-          padding: widget.padding,
-          child: widget.child,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: focusBorder == null
+              ? const BoxDecoration()
+              : BoxDecoration(
+                  borderRadius: BorderRadius.circular(
+                    Islands.on(context) ? Islands.rowRadius : 4,
+                  ),
+                  border: focusBorder,
+                ),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: _hover,
+            selected: selected,
+            showLeftSelectionArc: selected,
+            height: IdeListColors.rowHeight,
+            padding: widget.padding,
+            borderRadius: BorderRadius.circular(
+              Islands.on(context) ? Islands.rowRadius : 4,
+            ),
+            fallbackDecoration: BoxDecoration(
+              color: selected
+                  ? (focused
+                        ? IdeListColors.activeSelection
+                        : IdeListColors.inactiveSelection)
+                  : _hover
+                  ? IdeListColors.hover
+                  : null,
+            ),
+            child: widget.child,
+          ),
         ),
       ),
     );

@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show ClaudeEnvironment;
+import 'package:bao_remote/local.dart'
+    show ClaudeEnvironment, runCommandOnProcessIsolate;
 import 'package:path/path.dart' as p;
 
 import '../ide/file_service_io.dart';
@@ -302,12 +303,11 @@ abstract final class LocalTools {
   static void _killTree(Process process) {
     if (Platform.isWindows) {
       unawaited(
-        Process.run('taskkill', [
-          '/pid',
-          '${process.pid}',
-          '/T',
-          '/F',
-        ]).then((_) {}, onError: (Object _) {}),
+        runCommandOnProcessIsolate(
+          'taskkill',
+          ['/pid', '${process.pid}', '/T', '/F'],
+          timeout: const Duration(seconds: 5),
+        ).then((_) {}, onError: (Object _) {}),
       );
     } else {
       process.kill(ProcessSignal.sigkill);

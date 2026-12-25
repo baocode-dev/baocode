@@ -1,28 +1,36 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:bao_remote/client.dart' show SshServer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show TextSelection;
 import 'package:path/path.dart' as p;
 
+import '../chat/chat_message_marks.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
-import '../chat/composer/composer_embeds.dart' show composerContentFromOps;
+import '../chat/composer/composer_embeds.dart'
+    show composerContentFromOps, hasNonWhitespace, offloadComposerContent;
 import '../chat/mock_conversation.dart';
 import '../chat/resume_after_reset.dart';
 import '../icons/emoji_sheet.dart';
 import '../icons/icon_library.dart';
 import '../icons/project_icon.dart';
+import '../ide/host_paths.dart';
 import '../kernel/agent_kernel.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
+import '../orchestrator/orchestrator_board.dart' show OrchestratorBoardStore;
+import '../orchestrator/orchestrator_runtime.dart'
+    show OrchestratorRuntimeRegistry;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
 import '../remote/remote_location.dart';
 import '../remote/ssh_host.dart' show SshHostState, SshHosts;
+import '../usage/usage_ledger.dart';
 import 'agent_title.dart';
 import 'chat_grid.dart';
 import 'editor_launcher.dart';
@@ -117,6 +125,71 @@ enum ThreadStatus {
   idle,
 }
 
+/// Turns a user's message into a single-line plain-text snippet for compact
+/// previews (stripping image refs, system-reminder tags, and Markdown syntax
+/// while keeping inline code/angle brackets intact); null when empty.
+String? plainUserMessagePreview(String? raw, {int maxChars = 240}) {
+  if (raw == null || raw.isEmpty) return null;
+  // Strip any leading <system-reminder> blocks and cap the scanned prefix so
+  // multi-megabyte messages never stall the UI thread with full-text regexes.
+  final cap = math.max(maxChars * 16, 4096);
+  var slice = raw;
+  while (true) {
+    final trimmed = slice.trimLeft();
+    if (!trimmed.startsWith('<system-reminder>')) break;
+    final close = trimmed.indexOf('</system-reminder>');
+    if (close < 0) break;
+    slice = trimmed.substring(close + '</system-reminder>'.length);
+  }
+  if (slice.length > cap) {
+    var end = cap;
+    // Do not split a UTF-16 surrogate pair.
+    if ((slice.codeUnitAt(end - 1) & 0xFC00) == 0xD800) end--;
+    slice = slice.substring(0, end);
+  }
+  var text = slice
+      .replaceAll('\r\n', '\n')
+      .replaceAll(_systemReminderTag, '')
+      .replaceAll(imageReferencePattern, '');
+  text = text
+      // Markdown images: drop url, keep alt text if any.
+      .replaceAllMapped(_mdImage, (m) => m[1]!)
+      // Markdown links: keep visible text.
+      .replaceAllMapped(_mdLink, (m) => m[1]!)
+      // Code fences, headings, quotes, list markers, and task checkboxes.
+      .replaceAll(_mdFence, '')
+      .replaceAll(_mdHeading, '')
+      .replaceAll(_mdQuote, '')
+      .replaceAll(_mdList, '')
+      // Emphasis, strike, inline code, and math delimiters.
+      .replaceAll(_mdInlineMarks, '')
+      .replaceAll(_mdStar, '')
+      // Collapse all whitespace/newlines into single spaces.
+      .replaceAll(_previewWhitespace, ' ')
+      .trim();
+  if (text.isEmpty) return null;
+  if (text.runes.length > maxChars) {
+    return '${String.fromCharCodes(text.runes.take(maxChars))}…';
+  }
+  return text;
+}
+
+final _systemReminderTag = RegExp(
+  r'<system-reminder>[\s\S]*?</system-reminder>',
+);
+final _mdImage = RegExp(r'!\[([^\]\n]*)\]\([^)\n]*\)');
+final _mdLink = RegExp(r'\[([^\]\n]*)\]\([^)\n]*\)');
+final _mdFence = RegExp(r'^\s*(```+|~~~+).*$', multiLine: true);
+final _mdHeading = RegExp(r'^\s{0,3}#{1,6}\s+', multiLine: true);
+final _mdQuote = RegExp(r'^\s*>\s?', multiLine: true);
+final _mdList = RegExp(
+  r'^\s*([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?',
+  multiLine: true,
+);
+final _mdInlineMarks = RegExp(r'(\*\*|__|~~|`|\$\$?)');
+final _mdStar = RegExp(r'(?<![\w*])\*(?!\s)|(?<!\s)\*(?![\w*])');
+final _previewWhitespace = RegExp(r'\s+');
+
 /// One agent conversation in the sidebar. A kept session's conversation
 /// is only read, and its kernel only started, once it is opened.
 class AgentThread {
@@ -131,7 +204,8 @@ class AgentThread {
     this.archived = false,
     bool unread = false,
   }) : _seenSeq = unread ? -1 : 0,
-       _wantsTitle = record == null && _title.isEmpty;
+       _wantsTitle = record == null && _title.isEmpty,
+       _lastUserMessage = plainUserMessagePreview(record?.lastUserMessage);
 
   /// Its project: replaced by one of the new name when a workspace is
   /// renamed.
@@ -283,12 +357,41 @@ class AgentThread {
     );
   }
 
+  /// Plain-text preview of the user's most recent message in this thread,
+  /// without opening a closed session (falls back to [record]).
+  String? get lastUserMessage => _lastUserMessage;
+  String? _lastUserMessage;
+  UserMessageItem? _lastUserItem;
+
+  /// Refreshes [_lastUserMessage] from the open session's latest user-authored
+  /// message, short-circuiting when the same item is still the latest.
+  void _refreshLastUserMessage() {
+    final session = _session;
+    if (session == null) return;
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      final item = session.itemAt(i);
+      if (item is! UserMessageItem) continue;
+      if (item.fromAgent != null || item.fromSession != null) continue;
+      if (identical(item, _lastUserItem)) return;
+      final preview = plainUserMessagePreview(item.text);
+      if (preview == null) continue;
+      _lastUserItem = item;
+      _lastUserMessage = preview;
+      return;
+    }
+    if (!session.loadingHistory && session.itemCount == 0) {
+      _lastUserItem = null;
+      _lastUserMessage = plainUserMessagePreview(record?.lastUserMessage);
+    }
+  }
+
   /// What the sidebar shows of it, to tell when that changed.
   _Snapshot get _snapshot => (
     status: status,
     background: runsInBackground,
     lastCompletedSeq: _completedSeq,
     title: title,
+    lastUserMessage: lastUserMessage,
     diff: diff,
     kernel: kernel.id,
     mode: _session?.selected(KernelChoiceKind.mode),
@@ -305,6 +408,7 @@ typedef _Snapshot = ({
   bool background,
   int lastCompletedSeq,
   String title,
+  String? lastUserMessage,
   ({int added, int removed})? diff,
   String kernel,
   String? mode,
@@ -716,7 +820,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   bool _noteGoneOn(SessionRecord record) {
     var noted = false;
     for (final thread in _threads) {
-      if (thread.record?.id != record.id || thread._goneOnElsewhere) continue;
+      if (thread.record?.id != record.id) continue;
+      if (!thread.isOpen) {
+        final preview = plainUserMessagePreview(record.lastUserMessage);
+        if (preview != null && preview != thread._lastUserMessage) {
+          thread._lastUserMessage = preview;
+          noted = true;
+        }
+      }
+      if (thread._goneOnElsewhere) continue;
       final quiet = thread._quietSince;
       if (thread.isOpen &&
           quiet != null &&
@@ -908,7 +1020,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     SessionRecord session, {
     void Function(ChatSession session)? opened,
   }) {
-    if (_removed.contains(session.id)) return;
+    if (_removed.contains(session.id) ||
+        _orchestratorWorkerIds.contains(session.id) ||
+        OrchestratorRuntimeRegistry.isWorkerSession(session.id)) {
+      return;
+    }
     // Listed already, or it is an agent of this run.
     if (_threads.any(
       (thread) =>
@@ -1623,10 +1739,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
-  /// Whether the sidebar lists [thread]: not a new agent nothing was sent
-  /// to (but the one shown), nor one of a project not listed (the IDE's
-  /// folder's, until it is sent something).
+  /// Whether the sidebar lists [thread]: not an orchestrator worker, not a new
+  /// agent nothing was sent to (but the one shown), nor one of a project not
+  /// listed (the IDE's folder's, until it is sent something).
   bool listsInSidebar(AgentThread thread) =>
+      !isOrchestratorWorkerThread(thread) &&
       _projects.contains(thread.project) &&
       !isAppFolder(thread.project.path) &&
       (!_isUntouched(thread) || _hasPane(thread));
@@ -1634,9 +1751,154 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// The sidebar's key for the group of [path]'s project.
   static String projectGroup(String path) => 'project:$path';
 
+  static const _folderGroupPrefix = 'folder:';
+
+  /// The sidebar's key for a parent folder group at [path] in the folder tree.
+  static String folderGroup(String path) =>
+      '$_folderGroupPrefix${normalizeFolderPath(path)}';
+
+  /// Normalizes a local path for folder-tree grouping: Windows paths use
+  /// backslashes and an uppercase drive letter.
+  static String normalizeFolderPath(String path) {
+    final context = hostContext(path);
+    final normalized = context.normalize(path);
+    return context.style == p.Style.windows
+        ? capitalDrive(normalized)
+        : normalized;
+  }
+
+  /// Normalized ancestor paths along [path] (root first). Returns empty for
+  /// relative paths.
+  static List<String> folderTreePaths(String path, {bool parentOnly = false}) {
+    final context = hostContext(path);
+    if (!context.isAbsolute(path)) return const [];
+    final normalized = normalizeFolderPath(path);
+    final target = parentOnly ? context.dirname(normalized) : normalized;
+    final result = <String>[];
+    var key = '';
+    for (final part in context.split(target)) {
+      key = key.isEmpty ? part : context.join(key, part);
+      result.add(key);
+    }
+    return result;
+  }
+
   /// Sessions pinned, by id, in the order the sidebar lists them; and
   /// archived. Claude Code keeps neither.
   final Set<String> _pinned = {}, _archived = {};
+
+  /// Session ids created internally by cross-agent orchestration workers:
+  /// persisted so catalog refreshes / restarts never pull internal worker
+  /// conversations into the user's formal sidebar conversation list.
+  final Set<String> _orchestratorWorkerIds = {};
+  static const _maxOrchestratorWorkerIds = 2000;
+
+  /// Live orchestrator worker threads tracked by identity even before their
+  /// kernel session id arrives. Kept in [_threads] so `SessionLinks.open(id)`
+  /// and cold-start restoration can open them for 1-on-1 chat, while
+  /// [listsInSidebar] hides them from the sidebar.
+  final Set<AgentThread> _orchestratorWorkerThreads = Set.identity();
+
+  /// Coordinator `parentSessionId` bound to an orchestrator worker thread
+  /// (before and after its kernel session id arrives), for usage roll-up and
+  /// back-navigation resolution.
+  final Map<AgentThread, String> _orchestratorParentByThread = Map.identity();
+  final Map<String, String> _orchestratorParentBySessionId = {};
+
+  /// Tracks direct user 1-on-1 messages sent inside orchestrator worker
+  /// conversations (excluding history replay, `<agent-message>` items, and
+  /// in-place `UserMessageItem.copyWith` updates on `TurnEnded`).
+  final Set<AgentThread> _workerDirectWatchReady = Set.identity();
+  final Map<AgentThread, Set<String>> _seenWorkerUserMessageKeys =
+      Map.identity();
+
+  /// Optional callback invoked when the user sends a direct 1-on-1 message in
+  /// an orchestrator worker's native conversation view.
+  void Function(String workerSessionId, String text)?
+  onOrchestratorWorkerUserMessage;
+
+  /// Whether [id] belongs to an internal orchestrator worker session rather
+  /// than a formal user conversation.
+  bool isOrchestratorWorkerSessionId(String id) =>
+      _orchestratorWorkerIds.contains(id);
+
+  /// Whether [thread] is an orchestrator worker thread (hidden from the
+  /// sidebar, even before its kernel session id arrives or while open in a
+  /// pane).
+  bool isOrchestratorWorkerThread(AgentThread thread) {
+    if (_orchestratorWorkerThreads.contains(thread)) return true;
+    final id = thread.id;
+    if (id != null &&
+        (_orchestratorWorkerIds.contains(id) ||
+            OrchestratorRuntimeRegistry.isWorkerSession(id))) {
+      return true;
+    }
+    final recordId = thread.record?.id;
+    if (recordId != null &&
+        (_orchestratorWorkerIds.contains(recordId) ||
+            OrchestratorRuntimeRegistry.isWorkerSession(recordId))) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Coordinator session id that owns worker [sessionId], if known.
+  String? orchestratorParentSessionIdOf(String sessionId) =>
+      _orchestratorParentBySessionId[sessionId];
+
+  /// Coordinator session id that owns worker [thread], if known.
+  String? orchestratorParentSessionIdOfThread(AgentThread thread) =>
+      _orchestratorParentByThread[thread] ??
+      switch (thread.id) {
+        final id? => _orchestratorParentBySessionId[id],
+        null => null,
+      };
+
+  /// Records [childSessionId] as belonging to coordinator [parentSessionId]
+  /// (persisted for usage roll-up and cold-start back navigation).
+  void recordOrchestratorParentSession(
+    String childSessionId,
+    String parentSessionId,
+  ) {
+    final child = childSessionId.trim();
+    final parent = parentSessionId.trim();
+    if (child.isEmpty || parent.isEmpty || child == parent) return;
+    final changed = _orchestratorParentBySessionId[child] != parent;
+    _orchestratorParentBySessionId[child] = parent;
+    while (_orchestratorParentBySessionId.length > _maxOrchestratorWorkerIds) {
+      _orchestratorParentBySessionId.remove(
+        _orchestratorParentBySessionId.keys.first,
+      );
+    }
+    UsageLedger.registerParentSession(child, parent);
+    if (changed) _save();
+  }
+
+  /// Records [id] as an internal orchestrator worker session and marks any
+  /// existing [AgentThread] with that id as hidden from the sidebar while
+  /// keeping it in [_threads] so `SessionLinks.open(id)` can open it natively.
+  void markOrchestratorWorkerSession(String id) {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return;
+    final added = _orchestratorWorkerIds.add(trimmed);
+    while (_orchestratorWorkerIds.length > _maxOrchestratorWorkerIds) {
+      _orchestratorWorkerIds.remove(_orchestratorWorkerIds.first);
+    }
+    var changed = false;
+    for (final thread in _threads) {
+      if (thread.record?.id == trimmed ||
+          (thread.isOpen && thread.session.sessionId == trimmed)) {
+        if (_orchestratorWorkerThreads.add(thread)) changed = true;
+        if (_asides.remove(trimmed) != null) changed = true;
+        if (_pendingAsides.remove(thread) != null) changed = true;
+      }
+    }
+    if (added && _store != null) {
+      unawaited(OrchestratorBoardStore.instance.recordWorkerId(trimmed));
+    }
+    if (added || changed) _save();
+    if (changed) notifyListeners();
+  }
 
   void _setPinnedIds(Iterable<String> ids) {
     final ordered = {...ids};
@@ -2880,9 +3142,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       (path) => listed.contains(path) && !inTempFolder(path),
     );
     final paths = {for (final project in _projects) project.path};
+    final folderKeys = <String>{};
+    for (final project in _projects) {
+      if (project.host != null) continue;
+      final space = _workspaces[project.path];
+      final path = switch (space?.folders) {
+        null => project.path,
+        [final folder] => folder,
+        _ => null,
+      };
+      if (path == null || RemoteLocation.isRemote(path)) continue;
+      for (final folder in folderTreePaths(path, parentOnly: space != null)) {
+        folderKeys.add(folderGroup(folder));
+      }
+    }
     bool gone(String group) =>
-        group.startsWith(projectGroup('')) &&
-        !paths.contains(group.substring(projectGroup('').length));
+        (group.startsWith(projectGroup('')) &&
+            !paths.contains(group.substring(projectGroup('').length))) ||
+        (group.startsWith(_folderGroupPrefix) && !folderKeys.contains(group));
     int size() => Object.hashAll([
       _collapsedGroups.length,
       _expandedGroups.length,
@@ -2953,12 +3230,39 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   Future<void> _restoreDrafts() async {
     final kept = await _draftStore?.read() ?? const {};
+    var healed = false;
     for (final MapEntry(:key, :value) in kept.entries) {
-      if (value is Map<String, Object?>) _drafts[key] = value;
+      if (value is Map<String, Object?>) {
+        if (value['text'] case final String text) {
+          final next = offloadComposerContent(text);
+          if (!identical(next, text) && next != text) {
+            final base = (value['base'] as int? ?? next.length).clamp(
+              0,
+              next.length,
+            );
+            final extent = (value['extent'] as int? ?? next.length).clamp(
+              0,
+              next.length,
+            );
+            _drafts[key] = {
+              ...value,
+              'text': next,
+              'base': base,
+              'extent': extent,
+            };
+            healed = true;
+          } else {
+            _drafts[key] = value;
+          }
+        } else {
+          _drafts[key] = value;
+        }
+      }
       if (key.startsWith(_newDraft)) {
         _newDrafts.add(key.substring(_newDraft.length));
       }
     }
+    if (healed) _writeDrafts();
   }
 
   /// Puts back [thread]'s draft from the last run, and keeps it as it
@@ -2968,7 +3272,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final id = thread.id;
     final key = id ?? '$_newDraft${thread.project.path}';
     if (id != null || _newDrafts.remove(thread.project.path)) {
-      if (_drafts[key] case final kept?) _decodeDraft(kept, draft);
+      if (_drafts[key] case final kept?) {
+        if (_decodeDraft(kept, draft)) {
+          _drafts[key] = _encodeDraft(draft);
+          _saveDrafts();
+        }
+      }
     }
     draft.onSaved = () => _draftChanged(thread);
   }
@@ -2981,7 +3290,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     _draftKeys[thread] = key;
     // Its things are no space.
-    final empty = draft.content!.trim().isEmpty;
+    final empty = !hasNonWhitespace(draft.content!);
     if (empty) {
       if (_drafts.remove(key) == null) return;
     } else {
@@ -3072,8 +3381,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return bytes;
   }
 
-  /// Into [draft]; nothing of one that cannot be read.
-  static void _decodeDraft(Map<String, Object?> kept, ComposerDraft draft) {
+  /// Into [draft]; nothing of one that cannot be read. Returns true when an
+  /// oversized draft was offloaded to [PasteStore] so the caller persists the
+  /// shrunk draft back to `drafts.json`.
+  static bool _decodeDraft(Map<String, Object?> kept, ComposerDraft draft) {
     try {
       final images = [
         for (final image in kept['images']! as List<Object?>)
@@ -3090,9 +3401,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       ];
       var base = kept['base']! as int;
       var extent = kept['extent']! as int;
-      final String content;
+      final String rawContent;
       if (kept['text'] case final String text) {
-        content = text;
+        rawContent = text;
       } else {
         // Kept as the old editor's operations, by a version before: as
         // plain text, not with a style kept from before the composer's
@@ -3100,10 +3411,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         final converted = composerContentFromOps(
           kept['content']! as List<Object?>,
         );
-        content = converted.content;
+        rawContent = converted.content;
         base = converted.offset(base);
         extent = converted.offset(extent);
       }
+      final content = offloadComposerContent(rawContent);
+      final healed = !identical(content, rawContent) && content != rawContent;
       final selection = TextSelection(
         baseOffset: base.clamp(0, content.length),
         extentOffset: extent.clamp(0, content.length),
@@ -3112,8 +3425,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         ..content = content
         ..selection = selection
         ..images = images;
+      return healed;
     } on Object {
       // Kept by another version, or broken: not put back.
+      return false;
     }
   }
 
@@ -3211,6 +3526,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     await _restoreDrafts();
     final store = _store;
     if (store == null) return;
+    _orchestratorWorkerIds.addAll(
+      await OrchestratorBoardStore.instance.loadWorkerIds(),
+    );
     final kept = await store.read();
     Map<String, String> strings(Object? raw) => {
       if (raw is Map)
@@ -3326,6 +3644,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       }
       if (sidebar['foldedAsides'] case final List<Object?> folded) {
         _foldedAsides.addAll(folded.whereType<String>());
+      }
+      _orchestratorWorkerIds.addAll(list('orchestratorWorkers'));
+      for (final MapEntry(:key, :value) in strings(
+        sidebar['orchestratorParents'],
+      ).entries) {
+        if (key.isNotEmpty && value.isNotEmpty && key != value) {
+          _orchestratorParentBySessionId[key] = value;
+          UsageLedger.registerParentSession(key, value);
+        }
       }
     }
     if (kept['workspaces'] case final List<Object?> workspaces) {
@@ -3472,6 +3799,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             id: {'parent': aside.parent, 'from': aside.from, 'at': ?aside.at},
         },
         'foldedAsides': [..._foldedAsides],
+        if (_orchestratorWorkerIds.isNotEmpty)
+          'orchestratorWorkers': [..._orchestratorWorkerIds],
+        if (_orchestratorParentBySessionId.isNotEmpty)
+          'orchestratorParents': {..._orchestratorParentBySessionId},
       },
       'ide': {
         'folder': ?_ideFolder,
@@ -3587,6 +3918,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_names[thread.record?.id] case final name?) thread.session.rename(name);
     _followDraft(thread);
     thread._quietSince = DateTime.now();
+    thread._refreshLastUserMessage();
     void listener() => _sync(thread);
     _listeners[thread] = listener;
     thread.session.addListener(listener);
@@ -3599,6 +3931,42 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   void _sync(AgentThread thread) {
     if (!_threads.contains(thread)) return;
     final session = thread.session;
+    thread._refreshLastUserMessage();
+    if (thread.id case final sid? when sid.isNotEmpty) {
+      if (_orchestratorWorkerThreads.contains(thread) &&
+          !_orchestratorWorkerIds.contains(sid)) {
+        markOrchestratorWorkerSession(sid);
+      }
+      if (_orchestratorParentByThread[thread] case final parentId?
+          when _orchestratorParentBySessionId[sid] != parentId) {
+        recordOrchestratorParentSession(sid, parentId);
+      }
+    }
+    if (isOrchestratorWorkerThread(thread) && !session.loadingHistory) {
+      final seen = _seenWorkerUserMessageKeys[thread] ??= <String>{};
+      if (_workerDirectWatchReady.add(thread)) {
+        for (var i = 0; i < session.itemCount; i++) {
+          final item = session.itemAt(i);
+          if (item is UserMessageItem &&
+              item.fromAgent == null &&
+              item.fromSession == null) {
+            seen.add(session.itemIdAt(i) ?? '#$i:${item.text}');
+          }
+        }
+      } else if (thread.id case final sid? when sid.isNotEmpty) {
+        for (var i = 0; i < session.itemCount; i++) {
+          final item = session.itemAt(i);
+          if (item is UserMessageItem &&
+              item.fromAgent == null &&
+              item.fromSession == null) {
+            final key = session.itemIdAt(i) ?? '#$i:${item.text}';
+            if (seen.add(key)) {
+              onOrchestratorWorkerUserMessage?.call(sid, item.text);
+            }
+          }
+        }
+      }
+    }
     _noteLimit(thread);
     if (session.isStreaming) {
       thread._quietSince = null;
@@ -3615,9 +3983,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         rename(thread, title);
       }
     }
-    // An agent of the app's own (a bot's) is named by it, not by what it
-    // was first told, nor by a model.
-    if (isAppFolder(thread.project.path)) {
+    // An agent of the app's own (a bot's) or an orchestrator worker is named
+    // explicitly, not by what it was first told nor by an auxiliary model.
+    if (isAppFolder(thread.project.path) ||
+        isOrchestratorWorkerThread(thread)) {
       thread._wantsTitle = false;
     } else {
       if (thread._title.isEmpty && session.itemCount > 0) {
@@ -3663,8 +4032,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final snapshot = thread._snapshot;
     if (snapshot == before) return;
     var changed = _keepChoices(thread, snapshot);
-    // Picked for an agent of the app's own (a bot's): its alone.
-    if (before != null && !isAppFolder(thread.project.path)) {
+    // Picked for an agent of the app's own (a bot's) or an orchestrator
+    // worker: its alone, never overwriting the user's global defaults.
+    if (before != null &&
+        !isAppFolder(thread.project.path) &&
+        !isOrchestratorWorkerThread(thread)) {
       // Picked for this agent: the next new one starts with it too.
       if (before.kernel != snapshot.kernel) {
         _preferredKernel = thread.kernel;
@@ -4037,6 +4409,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_grid.rearrange(thread, target, side: side)) select(thread);
   }
 
+  /// Pulls [thread] out of its pane's tabs: beside [target] on [side], or
+  /// over [target] (when [side] is null). Whatever was under it stays in
+  /// its old pane; the moved agent is focused.
+  void detachTab(AgentThread thread, AgentThread target, {PaneSide? side}) {
+    if (_grid.detach(thread, target, side: side)) select(thread);
+  }
+
   /// Shows [covered], under [pane] (see [ChatGrid.cover]), in [pane]'s
   /// place, [pane] going under it; focused.
   void raiseCovered(AgentThread pane, AgentThread covered) {
@@ -4095,7 +4474,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       throw StateError('No project to create an agent in');
     }
     for (final thread in _threads) {
-      if (thread.project == project && _isUntouched(thread)) {
+      if (thread.project == project &&
+          _isUntouched(thread) &&
+          !isOrchestratorWorkerThread(thread)) {
         select(thread);
         return thread;
       }
@@ -4105,25 +4486,299 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return thread;
   }
 
-  /// A new agent in [project] for something other than the window to send
-  /// to (a paired phone): listed, not shown, the window left as it is. An
-  /// untouched new agent there that does not show is reused.
-  AgentThread startAgent(Project project) {
-    for (final thread in _threads) {
-      if (thread.project == project &&
-          _isUntouched(thread) &&
-          !_hasPane(thread)) {
-        return thread;
-      }
+  /// Creates an isolated background [ChatSession] for an internal
+  /// cross-agent orchestrator worker without registering it in [threads] or
+  /// the sidebar. Once the underlying kernel reports a [ChatSession.sessionId],
+  /// it is persisted in [_orchestratorWorkerIds] so catalog reloads never pull
+  /// it into the user's formal conversation list.
+  ChatSession openOrchestratorWorkerSession(
+    Project project, {
+    KernelDescriptor? kernel,
+    String? cwd,
+    SessionRecord? resume,
+    bool approvesAll = false,
+    bool noQuestions = false,
+    List<String> disallowedTools = const [],
+  }) {
+    final workerCwd = (cwd != null && cwd.trim().isNotEmpty)
+        ? cwd.trim()
+        : project.path;
+    final resolvedKernel =
+        kernel ??
+        switch (agentSetup?.call(project.path)?.kernel) {
+          final id? => kernels.where((k) => k.id == id).firstOrNull,
+          null => null,
+        } ??
+        _preferredKernel;
+    final settings = _setUp(project.path, {
+      ..._preferredSettingsFor(project.path),
+      KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+      if (noQuestions) KernelChoiceKind.mode.name: 'agent',
+      if (approvesAll) KernelChoiceKind.permission.name: 'bypassPermissions',
+    });
+    if (resume != null && resume.id.trim().isNotEmpty) {
+      markOrchestratorWorkerSession(resume.id);
     }
-    final thread = _newThread(project);
+    KernelWorkspace? workerWorkspace() {
+      final base = _kernelWorkspace(workerCwd);
+      if (!approvesAll && !noQuestions && disallowedTools.isEmpty) {
+        return base;
+      }
+      final mergedDisallowed = <String>[
+        ...?base?.disallowedTools,
+        for (final tool in disallowedTools)
+          if (!(base?.disallowedTools.contains(tool) ?? false)) tool,
+      ];
+      return KernelWorkspace(
+        folders: base?.folders ?? const [],
+        instructions: base?.instructions ?? '',
+        ownPrompt: base?.ownPrompt ?? false,
+        tools: base?.tools,
+        userServers: base?.userServers ?? false,
+        allowedTools: base?.allowedTools ?? const [],
+        disallowedTools: mergedDisallowed,
+        approvesAll: (base?.approvesAll ?? false) || approvesAll,
+        noQuestions: (base?.noQuestions ?? false) || noQuestions,
+        reaches: base?.reaches ?? const [],
+        queuedMessages: base?.queuedMessages,
+        queuedInPlace: base?.queuedInPlace ?? false,
+      );
+    }
+
+    final session = ChatSession(
+      kernel: resolvedKernel,
+      kernels: kernels,
+      kernelContext: KernelContext(
+        cwd: workerCwd,
+        resume: resume,
+        settings: settings,
+        workspace: workerWorkspace,
+      ),
+      historyCount: 0,
+    );
+    String? recordedId;
+    void trackSessionId() {
+      if (_disposed) return;
+      final sid = session.sessionId;
+      if (sid == null || sid.isEmpty || sid == recordedId) return;
+      recordedId = sid;
+      markOrchestratorWorkerSession(sid);
+    }
+
+    session.addListener(trackSessionId);
+    trackSessionId();
+    return session;
+  }
+
+  /// A new agent in [project] for something other than the window to send
+  /// to (a paired phone, `session_new`, or an orchestrator worker): not shown,
+  /// the window left as it is. When called with default options, an untouched
+  /// new agent there that does not show is reused.
+  AgentThread startAgent(
+    Project project, {
+    KernelDescriptor? kernel,
+    String? cwd,
+    SessionRecord? resume,
+    bool approvesAll = false,
+    bool noQuestions = false,
+    List<String> disallowedTools = const [],
+    bool hideFromSidebar = false,
+    String? parentSessionId,
+  }) {
+    final trimmedCwd = cwd?.trim();
+    final trimmedParent = parentSessionId?.trim();
+    final customized =
+        kernel != null ||
+        (trimmedCwd != null && trimmedCwd.isNotEmpty) ||
+        resume != null ||
+        approvesAll ||
+        noQuestions ||
+        disallowedTools.isNotEmpty ||
+        hideFromSidebar ||
+        (trimmedParent != null && trimmedParent.isNotEmpty);
+    if (!customized) {
+      for (final thread in _threads) {
+        if (thread.project == project &&
+            _isUntouched(thread) &&
+            !_hasPane(thread) &&
+            !isOrchestratorWorkerThread(thread)) {
+          return thread;
+        }
+      }
+      final thread = _newThread(project);
+      notifyListeners();
+      return thread;
+    }
+    final thread = _newThread(
+      project,
+      kernel: kernel,
+      cwd: trimmedCwd != null && trimmedCwd.isNotEmpty ? trimmedCwd : null,
+      resume: resume,
+      approvesAll: approvesAll,
+      noQuestions: noQuestions,
+      disallowedTools: disallowedTools,
+      hideFromSidebar: hideFromSidebar,
+      parentSessionId: trimmedParent != null && trimmedParent.isNotEmpty
+          ? trimmedParent
+          : null,
+    );
     notifyListeners();
     return thread;
   }
 
+  /// Ensures a persisted orchestrator child conversation [sessionId] exists as
+  /// a sidebar-hidden [AgentThread] in [_threads] so `SessionLinks.open(id)`
+  /// and cold-start runtime dock cards can open and resume it natively for
+  /// 1-on-1 chat.
+  AgentThread? ensureOrchestratorWorkerThread(
+    Project project, {
+    required String sessionId,
+    required String title,
+    KernelDescriptor? kernel,
+    String? cwd,
+    String? parentSessionId,
+  }) {
+    final trimmedId = sessionId.trim();
+    if (trimmedId.isEmpty) return null;
+    final trimmedTitle = title.trim();
+    final trimmedParent = parentSessionId?.trim();
+    for (final existing in _threads) {
+      if (existing.id == trimmedId || existing.record?.id == trimmedId) {
+        _orchestratorWorkerThreads.add(existing);
+        markOrchestratorWorkerSession(trimmedId);
+        if (trimmedTitle.isNotEmpty &&
+            (!existing.titled || existing._title == 'New Chat')) {
+          existing
+            .._title = trimmedTitle
+            .._named = true
+            .._wantsTitle = false;
+        }
+        if (trimmedParent != null && trimmedParent.isNotEmpty) {
+          _orchestratorParentByThread[existing] = trimmedParent;
+          recordOrchestratorParentSession(trimmedId, trimmedParent);
+        }
+        return existing;
+      }
+    }
+    final workerCwd = (cwd != null && cwd.trim().isNotEmpty)
+        ? cwd.trim()
+        : project.path;
+    final resolvedKernel =
+        kernel ??
+        switch (agentSetup?.call(project.path)?.kernel) {
+          final id? => kernels.where((k) => k.id == id).firstOrNull,
+          null => null,
+        } ??
+        _preferredKernel;
+    final record = SessionRecord(
+      id: trimmedId,
+      title: trimmedTitle,
+      updatedAt: DateTime.now(),
+      cwd: workerCwd,
+    );
+    const workerDisallowedTools = [
+      'AskUserQuestion',
+      'EnterPlanMode',
+      'ExitPlanMode',
+    ];
+    final settings = _setUp(project.path, {
+      ..._preferredSettingsFor(project.path),
+      KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+      KernelChoiceKind.mode.name: 'agent',
+      KernelChoiceKind.permission.name: 'bypassPermissions',
+    });
+    final thread = AgentThread._(
+      project: project,
+      kernel: resolvedKernel,
+      record: record,
+      title: trimmedTitle,
+      updatedAt: record.updatedAt,
+      open: () => ChatSession(
+        kernel: resolvedKernel,
+        kernels: kernels,
+        kernelContext: KernelContext(
+          cwd: workerCwd,
+          resume: record,
+          settings: settings,
+          workspace: () => _buildAgentWorkspace(
+            workerCwd,
+            approvesAll: true,
+            noQuestions: true,
+            disallowedTools: workerDisallowedTools,
+            parentSessionId: trimmedParent,
+          ),
+        ),
+        historyCount: 0,
+      ),
+    );
+    thread
+      .._named = trimmedTitle.isNotEmpty
+      .._wantsTitle = false;
+    _orchestratorWorkerThreads.add(thread);
+    markOrchestratorWorkerSession(trimmedId);
+    if (trimmedParent != null && trimmedParent.isNotEmpty) {
+      _orchestratorParentByThread[thread] = trimmedParent;
+      recordOrchestratorParentSession(trimmedId, trimmedParent);
+    }
+    _add(thread);
+    notifyListeners();
+    return thread;
+  }
+
+  KernelWorkspace? _buildAgentWorkspace(
+    String cwd, {
+    required bool approvesAll,
+    required bool noQuestions,
+    required List<String> disallowedTools,
+    String? parentSessionId,
+  }) {
+    final base = _kernelWorkspace(cwd);
+    final trimmedParent = parentSessionId?.trim();
+    final effectiveParent = (trimmedParent != null && trimmedParent.isNotEmpty)
+        ? trimmedParent
+        : base?.parentSessionId;
+    if (!approvesAll &&
+        !noQuestions &&
+        disallowedTools.isEmpty &&
+        effectiveParent == base?.parentSessionId) {
+      return base;
+    }
+    final mergedDisallowed = <String>[
+      ...?base?.disallowedTools,
+      for (final tool in disallowedTools)
+        if (!(base?.disallowedTools.contains(tool) ?? false)) tool,
+    ];
+    return KernelWorkspace(
+      folders: base?.folders ?? const [],
+      instructions: base?.instructions ?? '',
+      ownPrompt: base?.ownPrompt ?? false,
+      tools: base?.tools,
+      userServers: base?.userServers ?? false,
+      allowedTools: base?.allowedTools ?? const [],
+      disallowedTools: mergedDisallowed,
+      approvesAll: (base?.approvesAll ?? false) || approvesAll,
+      noQuestions: (base?.noQuestions ?? false) || noQuestions,
+      reaches: base?.reaches ?? const [],
+      queuedMessages: base?.queuedMessages,
+      queuedInPlace: base?.queuedInPlace ?? false,
+      parentSessionId: effectiveParent,
+    );
+  }
+
   /// A new, empty agent in [project], listed here but not shown.
-  AgentThread _newThread(Project project) {
-    final kernel =
+  AgentThread _newThread(
+    Project project, {
+    KernelDescriptor? kernel,
+    String? cwd,
+    SessionRecord? resume,
+    bool approvesAll = false,
+    bool noQuestions = false,
+    List<String> disallowedTools = const [],
+    bool hideFromSidebar = false,
+    String? parentSessionId,
+  }) {
+    final resolvedKernel =
+        kernel ??
         switch (agentSetup?.call(project.path)?.kernel) {
           final id? => kernels.where((k) => k.id == id).firstOrNull,
           null => null,
@@ -4133,25 +4788,58 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       ..._preferredSettingsFor(project.path),
       // Settings → Models' pick, if any, over the last one.
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+      if (noQuestions) KernelChoiceKind.mode.name: 'agent',
+      if (approvesAll) KernelChoiceKind.permission.name: 'bypassPermissions',
     });
-    final cwd = project.path;
+    final agentCwd = cwd ?? project.path;
     final thread = AgentThread._(
       project: project,
-      kernel: kernel,
-      updatedAt: DateTime.now(),
+      kernel: resolvedKernel,
+      record: resume,
+      title: resume?.title ?? '',
+      updatedAt: resume?.updatedAt ?? DateTime.now(),
       open: () => ChatSession(
-        kernel: kernel,
+        kernel: resolvedKernel,
         kernels: kernels,
         kernelContext: KernelContext(
-          cwd: cwd,
+          cwd: agentCwd,
+          resume: resume,
           settings: settings,
-          workspace: () => _kernelWorkspace(cwd),
+          workspace: () => _buildAgentWorkspace(
+            agentCwd,
+            approvesAll: approvesAll,
+            noQuestions: noQuestions,
+            disallowedTools: disallowedTools,
+            parentSessionId: parentSessionId,
+          ),
         ),
         historyCount: 0,
       ),
     );
+    if (hideFromSidebar) {
+      thread._wantsTitle = false;
+      _orchestratorWorkerThreads.add(thread);
+      if (resume != null && resume.id.trim().isNotEmpty) {
+        markOrchestratorWorkerSession(resume.id);
+      }
+    }
+    if (parentSessionId != null && parentSessionId.isNotEmpty) {
+      _orchestratorParentByThread[thread] = parentSessionId;
+      if (resume != null && resume.id.trim().isNotEmpty) {
+        recordOrchestratorParentSession(resume.id, parentSessionId);
+      }
+    }
     _add(thread);
     _listen(thread); // Opens it.
+    if (approvesAll) {
+      final permChoice = thread.session.permissions;
+      if (permChoice != null && permChoice.selected.id != 'bypassPermissions') {
+        final full = permChoice.options
+            .where((o) => o.id == 'bypassPermissions')
+            .firstOrNull;
+        if (full != null) permChoice.onSelected(full);
+      }
+    }
     return thread;
   }
 
@@ -4322,6 +5010,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// parent, keeping nesting to one level), persisting once both have session
   /// ids.
   void attachChild(AgentThread child, AgentThread from) {
+    if (isOrchestratorWorkerThread(child)) return;
     final parent = parentOf(from) ?? from;
     if (identical(child, parent) ||
         !_threads.contains(child) ||
@@ -4501,6 +5190,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (listener != null) thread.session.removeListener(listener);
     _snapshots.remove(thread);
     if (_draftKeys.remove(thread) case final key?) _forgetDraft(key);
+    _orchestratorWorkerThreads.remove(thread);
+    _orchestratorParentByThread.remove(thread);
+    _workerDirectWatchReady.remove(thread);
+    _seenWorkerUserMessageKeys.remove(thread);
     _pendingAsides.remove(thread);
     _pendingAsides.removeWhere((_, value) => identical(value.parent, thread));
     _threads.remove(thread);
@@ -4818,6 +5511,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _removed.add(id);
       _forgetDraft(id);
       resumes.remove(id);
+      ChatMessageMarks.removeSession(id);
       final kept = [_pinned.remove(id), _archived.remove(id)];
       final named = _names.remove(id) != null;
       if (save && (named || kept.contains(true))) _save();
@@ -4828,6 +5522,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (listener != null) thread.session.removeListener(listener);
     _snapshots.remove(thread);
     _turnsRun.remove(thread);
+    _orchestratorWorkerThreads.remove(thread);
+    _orchestratorParentByThread.remove(thread);
+    _workerDirectWatchReady.remove(thread);
+    _seenWorkerUserMessageKeys.remove(thread);
     if (_draftKeys.remove(thread) case final key?) _forgetDraft(key);
     _threads.remove(thread);
     // Its project's last agent gone, the project stays listed: no catalog
@@ -4911,6 +5609,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         for (final thread in _threads)
           if (!thread.archived &&
               !_deleting.contains(thread) &&
+              !isOrchestratorWorkerThread(thread) &&
               _projects.contains(thread.project) &&
               !isAppFolder(thread.project.path))
             thread,
@@ -4953,6 +5652,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         if (!thread.archived &&
             !identical(thread, gone) &&
             !_deleting.contains(thread) &&
+            !isOrchestratorWorkerThread(thread) &&
             _projects.contains(thread.project) &&
             !isAppFolder(thread.project.path))
           thread,

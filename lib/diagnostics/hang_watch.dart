@@ -27,6 +27,31 @@ Future<void> shareLogsFolder(String folder) async {
   }
 }
 
+/// Tells the Windows host that Flutter submitted scenes while active but
+/// received no [FrameTiming] callbacks for [stalled]. The host captures an
+/// off-thread stack snapshot (`hangs/present-…`) and requests a SwapChain
+/// resync on visible windows. Returns whether a snapshot capture was started.
+Future<bool> reportPresentStall({
+  required Duration stalled,
+  required int submittedFrames,
+  List<int> viewIds = const [],
+}) async {
+  if (!AppPlatform.isWindows) return false;
+  try {
+    final started = await logsChannel.invokeMethod<bool>('presentStall', {
+      'seconds': stalled.inMilliseconds / 1000.0,
+      'frames': submittedFrames,
+      if (viewIds.isNotEmpty) 'views': viewIds,
+    });
+    return started ?? false;
+  } on MissingPluginException {
+    return false;
+  } on PlatformException catch (error) {
+    debugPrint('logs.presentStall: $error');
+    return false;
+  }
+}
+
 /// `hangEnded` (seconds, sample): the main thread answers again after the
 /// hang the macOS watchdog wrote down as it began (`[hang]`, and its
 /// sample under hangs/). Written with what the app shows now: what it was

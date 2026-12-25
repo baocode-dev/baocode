@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart' show Shell;
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../bash_exe/bao_bash.dart';
@@ -146,6 +147,8 @@ class ProcessTransport implements ClaudeCodeTransport {
         started.arguments,
         workingDirectory: launch.cwd,
         environment: {
+          if ((cli.environment['API_TIMEOUT_MS'] ?? '').isEmpty)
+            'API_TIMEOUT_MS': '360000',
           ...cli.environment,
           ...proxy,
           ...certificates,
@@ -153,7 +156,7 @@ class ProcessTransport implements ClaudeCodeTransport {
           // A provider's session: none of the user's own model setup.
           if (launch.env != null)
             for (final name in ClaudeModelVariables.inherited) name: '',
-          ...ClaudeLaunch.environment,
+          ...ClaudeLaunch.environmentFor(cli.environment),
           ...ClaudeEntrypoint.of(launch.env, cli.environment),
           ...ClaudeEnvironment.stateDirectory(cli.environment),
         },
@@ -281,8 +284,13 @@ class ProcessTransport implements ClaudeCodeTransport {
         .then((_) => true, onError: (Object _) => false);
     if (ended) return;
     try {
-      await Process.run('taskkill', ['/pid', '${_process.pid}', '/T', '/F']);
-    } on ProcessException {
+      await runCommandOnProcessIsolate('taskkill', [
+        '/pid',
+        '${_process.pid}',
+        '/T',
+        '/F',
+      ], timeout: const Duration(seconds: 5));
+    } on Object {
       _process.kill();
     }
   }

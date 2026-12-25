@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../chat/floating/floating_layer.dart';
 import '../chat/floating/floating_placement.dart';
@@ -71,6 +74,8 @@ class SidebarMenu extends StatefulWidget {
 class SidebarMenuState extends State<SidebarMenu> {
   final Object _tapRegion = Object();
   bool _open = false;
+  bool _listeningKeys = false;
+  int _openGeneration = 0;
 
   /// Where to open, in the child's coordinates; null for under it.
   Offset? _at;
@@ -79,8 +84,21 @@ class SidebarMenuState extends State<SidebarMenu> {
 
   @override
   void dispose() {
+    _stopListeningKeys();
     if (_open) FloatingRegistry.closePopover(this);
     super.dispose();
+  }
+
+  void _startListeningKeys() {
+    if (_listeningKeys) return;
+    _listeningKeys = true;
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+  }
+
+  void _stopListeningKeys() {
+    if (!_listeningKeys) return;
+    _listeningKeys = false;
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
   }
 
   /// Opens the menu, at [globalPosition] if given; toggles it when opened
@@ -91,19 +109,46 @@ class SidebarMenuState extends State<SidebarMenu> {
       return;
     }
     final box = context.findRenderObject() as RenderBox?;
+    _openGeneration++;
     setState(() {
       _open = true;
       _at = globalPosition == null || box == null
           ? null
           : box.globalToLocal(globalPosition);
     });
+    _startListeningKeys();
     FloatingRegistry.openPopover(this, () {
       if (mounted) close();
-    });
+    }, onKey: _handleKey);
+  }
+
+  KeyEventResult? _handleKey(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      close();
+      return KeyEventResult.handled;
+    }
+    return null;
+  }
+
+  // Fallback for when focus is outside widgets that call
+  // FloatingRegistry.handleKey: defer to a microtask so a focused list or
+  // composer still gets to handle Escape first without clearing its selection.
+  bool _handleHardwareKey(KeyEvent event) {
+    if (_open &&
+        event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      final generation = _openGeneration;
+      scheduleMicrotask(() {
+        if (mounted && _open && _openGeneration == generation) close();
+      });
+    }
+    return false;
   }
 
   void close() {
     if (!_open) return;
+    _stopListeningKeys();
     setState(() => _open = false);
     FloatingRegistry.closePopover(this);
   }
@@ -142,9 +187,9 @@ class SidebarMenuState extends State<SidebarMenu> {
       width: widget.width,
       padding: const EdgeInsets.all(4),
       borderRadius: BorderRadius.circular(8),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.menuShadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),
@@ -205,39 +250,52 @@ class _MenuRowState extends State<_MenuRow> {
   }) {
     if (style != null) {
       final item = widget.item;
+      final showRim = item.checked || _hovered;
       return OpticalHoverRim(
         scale: SpecularScale.compact,
         borderRadius: BorderRadius.circular(6),
         selected: item.checked,
-        showStaticRim: item.checked && !_hovered,
-        staticRimTopColor: style.selectedOutlineTop.withValues(alpha: 0.14),
-        staticRimBottomColor: style.selectedOutlineBottom.withValues(
-          alpha: 0.05,
-        ),
-        showInnerTopHighlight: _hovered,
+        showStaticRim: showRim,
+        staticRimTopColor: item.checked
+            ? style.menuSelectedRimTop
+            : item.destructive && _hovered
+            ? destructiveColor.withValues(alpha: 0.32)
+            : _hovered
+            ? style.hoverRimTop
+            : null,
+        staticRimBottomColor: item.checked
+            ? style.menuSelectedRimBottom
+            : item.destructive && _hovered
+            ? destructiveColor.withValues(alpha: 0.14)
+            : _hovered
+            ? style.hoverRimBottom
+            : null,
+        showInnerTopHighlight: false,
         semanticTint: item.destructive ? destructiveColor : null,
         enabled: !themeColors.highContrast,
         height: 28,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         backgroundDuration: const Duration(milliseconds: 110),
-        backgroundGradient: _hovered
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: item.destructive
-                    ? [
-                        destructiveColor.withValues(alpha: 0.16),
-                        destructiveColor.withValues(alpha: 0.08),
-                      ]
-                    : [style.rowHoverTop, style.rowHoverBottom],
-              )
-            : item.checked
+        backgroundGradient: item.checked
             ? LinearGradient(
                 colors: [
-                  style.selectedFillStart.withValues(alpha: 0.08),
-                  style.selectedFillEnd.withValues(alpha: 0.015),
+                  style.menuSelectedFillStart,
+                  style.menuSelectedFillEnd,
                 ],
               )
+            : _hovered
+            ? item.destructive
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        destructiveColor.withValues(alpha: 0.16),
+                        destructiveColor.withValues(alpha: 0.08),
+                      ],
+                    )
+                  : LinearGradient(
+                      colors: [style.hoverFillStart, style.hoverFillEnd],
+                    )
             : null,
         child: child,
       );

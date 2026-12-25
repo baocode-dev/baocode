@@ -251,6 +251,102 @@ void main() {
       expect(usage.usedUp(now), isTrue);
     });
 
+    test('extra credits relax a full five-hour window only when opted in', () {
+      CodexUsage fiveHoursFull({
+        bool allowed = true,
+        bool limitReached = false,
+        int? primaryMinutes = 300,
+        int resetAfterSeconds = 600,
+        double secondaryUsed = 40,
+        Map<String, Object?>? credits = const {
+          'has_credits': true,
+          'balance': '12.5',
+        },
+      }) => CodexUsage.fromJson({
+        'plan_type': 'plus',
+        'rate_limit': {
+          'allowed': allowed,
+          'limit_reached': limitReached,
+          'primary_window': {
+            'used_percent': 100,
+            if (primaryMinutes != null)
+              'limit_window_seconds': primaryMinutes * 60,
+            'reset_after_seconds': resetAfterSeconds,
+          },
+          'secondary_window': {
+            'used_percent': secondaryUsed,
+            'limit_window_seconds': 604800,
+            'reset_after_seconds': 2 * 86400,
+          },
+        },
+        'credits': ?credits,
+      }, now);
+
+      final withCredits = fiveHoursFull();
+      expect(withCredits.hasCredits, isTrue);
+      // Default off: still excluded locally until five-hour reset.
+      expect(withCredits.limitedUntil, now.add(const Duration(minutes: 10)));
+      expect(
+        withCredits.limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNull,
+      );
+
+      final unlimited = fiveHoursFull(credits: const {'unlimited': true});
+      expect(unlimited.hasCredits, isTrue);
+      expect(
+        unlimited.limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNull,
+      );
+
+      // Missing, zero, or negative credits do not relax the limit.
+      for (final empty in <Map<String, Object?>?>[
+        null,
+        const {'has_credits': false, 'balance': '12.5'},
+        const {'has_credits': true, 'balance': '0'},
+        const {'has_credits': true, 'balance': '-1'},
+      ]) {
+        final usage = fiveHoursFull(credits: empty);
+        expect(usage.hasCredits, isFalse);
+        expect(
+          usage.limitedUntilWhen(useCreditsAfterFiveHours: true),
+          now.add(const Duration(minutes: 10)),
+        );
+      }
+
+      // Server rejection and full weekly window still block.
+      expect(
+        fiveHoursFull(allowed: false)
+            .limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNotNull,
+      );
+      expect(
+        fiveHoursFull(limitReached: true)
+            .limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNotNull,
+      );
+      expect(
+        fiveHoursFull(secondaryUsed: 100)
+            .limitedUntilWhen(useCreditsAfterFiveHours: true),
+        now.add(const Duration(days: 2)),
+      );
+
+      // Without window minutes, falls back to reset duration from snapshot time.
+      expect(
+        fiveHoursFull(
+          primaryMinutes: null,
+          resetAfterSeconds: 3 * 3600,
+        ).limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNull,
+      );
+      expect(
+        fiveHoursFull(
+          primaryMinutes: null,
+          resetAfterSeconds: 6 * 3600,
+        ).limitedUntilWhen(useCreditsAfterFiveHours: true),
+        now.add(const Duration(hours: 6)),
+      );
+    });
+
     test('reset credits: their count, those that can be used', () {
       CodexUsage usage(int minutes) => CodexUsage.fromJson({
         'rate_limit': {
@@ -466,6 +562,7 @@ void main() {
         name: 'ChatGPT',
         protocol: ProviderProtocol.codex,
         balance: AccountBalance.mostRemaining,
+        useCreditsAfterFiveHours: true,
         accounts: const [
           ProviderAccount(id: 'a', email: 'a@x', plan: 'plus', accountId: 'w'),
           ProviderAccount(id: 'b', enabled: false),
@@ -476,6 +573,7 @@ void main() {
       )!;
       expect(again.protocol, ProviderProtocol.codex);
       expect(again.balance, AccountBalance.mostRemaining);
+      expect(again.useCreditsAfterFiveHours, isTrue);
       expect(again.accounts, provider.accounts);
       expect(again.connected, isTrue);
       expect(again.host, 'chatgpt.com');
@@ -1048,6 +1146,73 @@ void main() {
         await settle();
         expect(openai.to(consumePath), hasLength(2));
         expect(accounts.limitedUntil('cx', 'a'), isNull);
+      });
+
+      test('extra credits option keeps account available locally when only five hours are full', () async {
+        weekUsedUp = false;
+        fiveHoursUsedUp = true;
+        var allowed = true;
+        var limitReached = false;
+        openai.reply = (path, _, _) => switch (path) {
+          '/oauth/token' => tokens('access'),
+          usagePath => (
+            200,
+            const {},
+            [
+              jsonEncode({
+                'rate_limit': {
+                  'allowed': allowed,
+                  'limit_reached': limitReached,
+                  'primary_window': {
+                    'used_percent': 100,
+                    'limit_window_seconds': 18000,
+                    'reset_after_seconds': 600,
+                  },
+                  'secondary_window': {
+                    'used_percent': 20,
+                    'limit_window_seconds': 604800,
+                    'reset_after_seconds': 3 * 86400,
+                  },
+                },
+                'credits': {'has_credits': true, 'balance': '10'},
+              }),
+            ],
+          ),
+          _ => (404, const {}, const []),
+        };
+
+        await providers.save(provider().copyWith(accounts: const [a]));
+        await accounts.refreshUsage(provider());
+        await settle();
+        // Default off: account excluded.
+        expect(accounts.available(provider()), isEmpty);
+
+        // Opted in: account becomes available without consuming a reset credit.
+        await providers.save(
+          provider().copyWith(useCreditsAfterFiveHours: true),
+        );
+        expect(accounts.available(provider()).map((a) => a.id), ['a']);
+        expect(openai.to(consumePath), isEmpty);
+
+        // Explicit server rejection still excludes it.
+        allowed = false;
+        limitReached = true;
+        await accounts.refreshUsage(provider());
+        await settle();
+        expect(accounts.available(provider()), isEmpty);
+
+        // Explicit 429 cooldown also still excludes it even when server allows.
+        allowed = true;
+        limitReached = false;
+        await accounts.refreshUsage(provider());
+        await settle();
+        expect(accounts.available(provider()).map((a) => a.id), ['a']);
+        accounts.markLimited(
+          provider(),
+          a,
+          DateTime.now().add(const Duration(minutes: 5)),
+        );
+        expect(accounts.available(provider()), isEmpty);
       });
 
       test('on: a request out of quota goes on, a credit used', () async {

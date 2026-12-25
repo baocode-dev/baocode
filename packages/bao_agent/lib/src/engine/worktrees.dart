@@ -1,9 +1,12 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
 import '../util/ids.dart';
 import '../util/json.dart';
+import '../util/processes.dart';
 
 /// A git worktree the agent made to work in apart: where it is, its
 /// branch, and the commit it started from.
@@ -50,17 +53,51 @@ abstract final class Worktrees {
     return null;
   }
 
+  static const _gitTimeout = Duration(seconds: 30);
+
   static Future<ProcessResult> _git(
     List<String> args,
     String cwd,
     Map<String, String> environment,
-  ) => Process.run(
-    'git',
-    args,
-    workingDirectory: cwd,
-    environment: {...environment, 'GIT_OPTIONAL_LOCKS': '0'},
-    includeParentEnvironment: false,
-  );
+  ) async {
+    final process = await Process.start(
+      'git',
+      args,
+      workingDirectory: cwd,
+      environment: {...environment, 'GIT_OPTIONAL_LOCKS': '0'},
+      includeParentEnvironment: false,
+    );
+    unawaited(process.stdin.close().catchError((_) {}));
+    final stdoutFuture = process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    final stderrFuture = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    final int exitCode;
+    try {
+      exitCode = await process.exitCode.timeout(_gitTimeout);
+    } on TimeoutException {
+      await killTree(process.pid);
+      unawaited(stdoutFuture.catchError((_) => ''));
+      unawaited(stderrFuture.catchError((_) => ''));
+      throw ProcessException(
+        'git',
+        args,
+        'git ${args.firstOrNull ?? ''} timed out after ${_gitTimeout.inSeconds}s',
+        -1,
+      );
+    }
+    final stdout = await stdoutFuture.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => '',
+    );
+    final stderr = await stderrFuture.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => '',
+    );
+    return ProcessResult(process.pid, exitCode, stdout, stderr);
+  }
 
   /// The top of the repository [cwd] is in; null when it is in none.
   static Future<String?> topLevel(

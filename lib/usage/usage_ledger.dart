@@ -41,6 +41,59 @@ abstract class UsageStorage {
   Future<void> deleteTraces(String day, [Set<String>? ids]);
 }
 
+/// Optional per-session sharded storage capability implemented by file-backed
+/// [UsageStorage] so reading one conversation's usage or turn costs does not
+/// scan multi-MB per-day `.jsonl` files containing unrelated conversations.
+abstract interface class SessionUsageStorage {
+  /// Reads all full calls for [session] across [days] (sorted `yyyy-MM-dd`),
+  /// reading from or lazily materializing `<usageDir>/sessions/<hash>.*` off
+  /// the UI isolate.
+  Future<List<UsageCall>> readSession(
+    String session,
+    List<String> days, {
+    required String today,
+  });
+
+  /// Reads a lightweight pricing/token projection of [session]'s calls across
+  /// [days] from the compact binary `.cost` shard (materializing from day files
+  /// once if missing or stale). Carries every field read by `turnCostsOf` and
+  /// `UsagePrices.priceOf`, omitting context detail (`cx`) and diagnostics.
+  Future<List<UsageCall>> readSessionCosts(
+    String session,
+    List<String> days, {
+    required String today,
+  });
+
+  /// Appends [lines] to [day] and returns the file's byte length right BEFORE
+  /// the write and right AFTER the write, so [appendSession] can verify
+  /// monotonic day-file offsets without scanning.
+  ({int before, int after})? appendDayMeasured(String day, List<String> lines);
+
+  /// Incrementally appends newly recorded [session] lines & calls on [day] to
+  /// its existing per-session shard when [dayOffsetBefore] matches the shard's
+  /// last recorded offset for [day]. Never creates an incomplete partial shard
+  /// for unbackfilled legacy sessions.
+  void appendSession(
+    String session, {
+    required String day,
+    required List<String> lines,
+    required List<UsageCall> calls,
+    required int dayOffsetBefore,
+    required int dayOffsetAfter,
+  });
+
+  /// Synchronously reads `index.json` when available so [UsageLedger.flush]
+  /// merges existing session-to-day entries instead of overwriting them before
+  /// the first async index read.
+  Map<String, Object?>? readIndexSync();
+
+  /// Removes/invalidates per-session shards affected by `clear()` or `prune()`.
+  /// When [session] is given, only that session's shard is deleted; when [days]
+  /// is given, shards overlapping those days are deleted; when both are null,
+  /// all shards are deleted.
+  Future<void> invalidateSessions({String? session, Set<String>? days});
+}
+
 /// Kept in memory only: under test, and where there are no files.
 class MemoryUsageStorage implements UsageStorage {
   final Map<String, List<String>> lines = {};
@@ -153,7 +206,9 @@ class UsageClearSpec {
       (until == null || call.at.isBefore(until!)) &&
       (providers.isEmpty || providers.contains(call.provider)) &&
       (models.isEmpty || models.contains(call.model)) &&
-      (session == null || call.session == session);
+      (session == null ||
+          call.session == session ||
+          call.parentSessionId == session);
 }
 
 /// How much is kept: the calls', and of it the traces' ([traceBytes],
@@ -183,6 +238,43 @@ class UsageLedger extends ChangeNotifier {
   static String? Function(String session)? titleOf;
   static String? Function(String session)? projectOf;
 
+  /// Optional dynamic lookup returning the coordinator (parent) session id
+  /// that a child session's usage rolls up into.
+  static String? Function(String session)? parentSessionOf;
+
+  /// Explicit child-session -> coordinator-session roll-up links registered by
+  /// [Workspace] as orchestrator workers are started or restored.
+  static final Map<String, String> _parentSessions = {};
+  static const _maxParentSessions = 4000;
+
+  /// Registers [childSessionId] so its recorded usage rolls up into
+  /// [parentSessionId].
+  static void registerParentSession(
+    String childSessionId,
+    String parentSessionId,
+  ) {
+    final child = childSessionId.trim();
+    final parent = parentSessionId.trim();
+    if (child.isEmpty || parent.isEmpty || child == parent) return;
+    _parentSessions[child] = parent;
+    while (_parentSessions.length > _maxParentSessions) {
+      _parentSessions.remove(_parentSessions.keys.first);
+    }
+  }
+
+  /// Clears explicit child -> parent session mappings (primarily for tests).
+  @visibleForTesting
+  static void clearParentSessions() => _parentSessions.clear();
+
+  /// Resolves the coordinator session id for [session], if any.
+  static String? resolveParentSession(String session) {
+    final parent = parentSessionOf?.call(session) ?? _parentSessions[session];
+    if (parent == null) return null;
+    final trimmed = parent.trim();
+    if (trimmed.isEmpty || trimmed == session) return null;
+    return trimmed;
+  }
+
   final UsageStorage storage;
   final DateTime Function() _clock;
 
@@ -190,6 +282,7 @@ class UsageLedger extends ChangeNotifier {
   static const detailedKey = 'usage.detailed';
   static const retentionKey = 'usage.retentionDays';
   static const traceKey = 'usage.trace';
+  static const traceDefaultOnMigratedKey = 'usage.traceDefaultOnMigrated';
   static const auxiliaryKey = 'usage.showAuxiliary';
 
   /// The choices of how long to keep them, in days (0: always).
@@ -206,10 +299,10 @@ class UsageLedger extends ChangeNotifier {
   /// Days kept; 0 for always.
   int retentionDays = defaultRetention;
 
-  /// Debugging: each request kept whole as well (UsageTrace), as Claude
-  /// Code sent it, as it went to the upstream and as each answered. Off
-  /// unless turned on: they are large.
-  bool trace = false;
+  /// Raw content: each request kept whole as well (UsageTrace), as Claude
+  /// Code sent it, as it went to the upstream and as each answered. On by
+  /// default until the user turns it off.
+  bool trace = true;
 
   /// Whether the calls beside the conversation ([UsageClass.auxiliary]:
   /// Claude Code's suggestions of the next prompt, titles, pages summed
@@ -226,13 +319,51 @@ class UsageLedger extends ChangeNotifier {
         ];
 
   UserSettings? _settings;
+  GlobalStorage? _storage;
+  bool _migratingTrace = false;
 
   /// Takes its choices from [settings], as they change.
-  void follow(UserSettings settings) {
+  ///
+  /// When [storage] is provided, runs a one-time migration that turns raw
+  /// content recording back on for installations where `usage.trace` was
+  /// previously unset or `false`, until the user manually disables it.
+  void follow(UserSettings settings, {GlobalStorage? storage}) {
     _settings?.removeListener(_read);
     _settings = settings;
+    _storage = storage;
     settings.addListener(_read);
     _read();
+    if (storage != null) _migrateTraceDefaultOn(settings, storage);
+  }
+
+  void _migrateTraceDefaultOn(UserSettings settings, GlobalStorage storage) {
+    if (storage.get<bool>(traceDefaultOnMigratedKey) == true) return;
+    if (settings[traceKey] == false) {
+      _migratingTrace = true;
+      if (!trace) {
+        trace = true;
+        _settingsVersion++;
+        notifyListeners();
+      }
+      unawaited(
+        settings
+            .update(traceKey, null)
+            .then((_) {
+              _migratingTrace = false;
+              return storage.set(traceDefaultOnMigratedKey, true);
+            })
+            .catchError((Object error) {
+              _migratingTrace = false;
+              debugPrint('$traceKey migration failed: $error');
+            }),
+      );
+      return;
+    }
+    unawaited(
+      storage.set(traceDefaultOnMigratedKey, true).catchError((Object error) {
+        debugPrint('$traceDefaultOnMigratedKey not kept: $error');
+      }),
+    );
   }
 
   void _read() {
@@ -244,7 +375,7 @@ class UsageLedger extends ChangeNotifier {
       final num days when days >= 0 => days.toInt(),
       _ => defaultRetention,
     };
-    final tracing = settings[traceKey] == true;
+    final tracing = _migratingTrace ? true : settings[traceKey] != false;
     final auxiliary = settings[auxiliaryKey] == true;
     if (on == enabled &&
         detail == detailed &&
@@ -273,6 +404,20 @@ class UsageLedger extends ChangeNotifier {
 
   /// Keeps [key]'s [value] in settings.json (null: its default).
   Future<void> save(String key, Object? value) async {
+    if (key == traceKey) {
+      _migratingTrace = false;
+      final storage = _storage;
+      if (storage != null &&
+          storage.get<bool>(traceDefaultOnMigratedKey) != true) {
+        unawaited(
+          storage.set(traceDefaultOnMigratedKey, true).catchError((
+            Object error,
+          ) {
+            debugPrint('$traceDefaultOnMigratedKey not kept: $error');
+          }),
+        );
+      }
+    }
     final settings = _settings;
     if (settings == null) {
       switch (key) {
@@ -283,7 +428,7 @@ class UsageLedger extends ChangeNotifier {
         case retentionKey:
           retentionDays = (value as int?) ?? defaultRetention;
         case traceKey:
-          trace = value == true;
+          trace = value != false;
         case auxiliaryKey:
           showAuxiliary = value == true;
       }
@@ -326,6 +471,10 @@ class UsageLedger extends ChangeNotifier {
       _sessionVersions[session] ?? _clearedVersion;
 
   final Map<String, List<String>> _unwritten = {};
+  final Map<String, Map<String, ({List<String> lines, List<UsageCall> calls})>>
+  _unwrittenBySession = {};
+  final Map<String, Map<String, String>> _shapeLinesByDay = {};
+  final Set<String> _sessionShapesEmitted = {};
   Timer? _flush;
   Timer? _notify;
 
@@ -348,6 +497,22 @@ class UsageLedger extends ChangeNotifier {
   /// Today's days already read whole from [storage] into [_live].
   final Set<String> _liveLoaded = {};
 
+  /// Per-session cached full calls (LRU-bounded), kept live by [record].
+  final Map<String, List<UsageCall>> _sessionCalls = {};
+
+  /// Per-session cached lightweight cost calls (LRU-bounded), kept live by [record].
+  final Map<String, List<UsageCall>> _sessionCosts = {};
+
+  /// Calls recorded for each session during an in-flight async shard read.
+  final Map<String, List<UsageCall>> _sessionInflight = {};
+
+  /// Deduplicates concurrent cold shard reads for the same session.
+  final Map<String, Future<List<UsageCall>>> _readingSessionCalls = {};
+  final Map<String, Future<List<UsageCall>>> _readingSessionCosts = {};
+
+  static const _maxCachedSessionCalls = 24;
+  static const _maxCachedSessionCosts = 64;
+
   /// Keeps [call], unless calls are not kept; and its [trace], where it
   /// was followed whole.
   void record(UsageCall call, {UsageTrace? trace}) {
@@ -359,10 +524,19 @@ class UsageLedger extends ChangeNotifier {
     }
     var kept = detailed ? call : call.brief;
     final session = call.session;
+    final parentSession = switch (call.parentSessionId) {
+      final String parent when parent.trim().isNotEmpty && parent != session =>
+        parent.trim(),
+      _ => session == null ? null : resolveParentSession(session),
+    };
     String? title, project, task;
     if (session != null) {
       final key = '$day/$session';
-      if (_labeled.add(key)) project = projectOf?.call(session);
+      if (_labeled.add(key)) {
+        project =
+            projectOf?.call(session) ??
+            (parentSession == null ? null : projectOf?.call(parentSession));
+      }
       // A new conversation's first requests come before its title does,
       // and it may be renamed: labeled again once named, and as renamed.
       if (titleOf?.call(session) case final now? when _titles[key] != now) {
@@ -376,23 +550,54 @@ class UsageLedger extends ChangeNotifier {
       sessionTitle: title ?? kept.sessionTitle,
       project: project ?? kept.project,
       task: task,
+      parentSessionId: parentSession,
     );
     final lines = _unwritten[day] ??= [];
+    String? encodedShape;
+    String? shapeId;
     // What stays the same request after request, once a day.
-    if (kept.context?.detail?.shape case final shape?
-        when !shape.isEmpty && _labeled.add('$day/shape/${shape.id}')) {
-      lines.add(shape.encode());
+    if (kept.context?.detail?.shape case final shape? when !shape.isEmpty) {
+      shapeId = shape.id;
+      final dayShapes = _shapeLinesByDay[day] ??= {};
+      encodedShape = dayShapes[shapeId] ??= shape.encode();
+      if (_labeled.add('$day/shape/$shapeId')) {
+        lines.add(encodedShape);
+      }
     }
-    lines.add(kept.encode());
+    final encodedCall = kept.encode();
+    lines.add(encodedCall);
     (_live[day] ??= []).add(kept);
     _decoded.remove(day);
-    if (session != null) {
-      final days = (_index ??= {})[session] ??= {};
+    final targets = <String>[
+      ?session,
+      if (parentSession != null && parentSession != session) parentSession,
+    ];
+    for (final target in targets) {
+      final days = (_index ??= {})[target] ??= {};
       if (days.add(day)) _indexChanged = true;
+      if (storage is SessionUsageStorage) {
+        final bySession = _unwrittenBySession[day] ??= {};
+        final bucket = bySession[target] ??= (
+          lines: <String>[],
+          calls: <UsageCall>[],
+        );
+        if (shapeId != null &&
+            encodedShape != null &&
+            _sessionShapesEmitted.add('$target/$shapeId')) {
+          bucket.lines.add(encodedShape);
+        }
+        bucket.lines.add(encodedCall);
+        bucket.calls.add(kept);
+      }
+      _sessionCalls[target]?.add(kept);
+      _sessionCosts[target]?.add(kept);
+      _sessionInflight[target]?.add(kept);
     }
     _flush ??= Timer(const Duration(milliseconds: 600), flush);
     _changed();
-    if (session != null) _sessionVersions[session] = _version;
+    for (final target in targets) {
+      _sessionVersions[target] = _version;
+    }
   }
 
   void _changed() {
@@ -416,10 +621,44 @@ class UsageLedger extends ChangeNotifier {
     _flush = null;
     final unwritten = Map.of(_unwritten);
     _unwritten.clear();
+    final bySession = Map.of(_unwrittenBySession);
+    _unwrittenBySession.clear();
+    final sharded = storage is SessionUsageStorage
+        ? storage as SessionUsageStorage
+        : null;
     for (final MapEntry(:key, :value) in unwritten.entries) {
-      storage.append(key, value);
+      if (sharded != null) {
+        final span = sharded.appendDayMeasured(key, value);
+        final sessionBuckets = bySession[key];
+        if (span != null && sessionBuckets != null) {
+          for (final MapEntry(key: session, value: bucket)
+              in sessionBuckets.entries) {
+            sharded.appendSession(
+              session,
+              day: key,
+              lines: bucket.lines,
+              calls: bucket.calls,
+              dayOffsetBefore: span.before,
+              dayOffsetAfter: span.after,
+            );
+          }
+        }
+      } else {
+        storage.append(key, value);
+      }
     }
     if (_indexChanged && _index != null) {
+      if (!_indexRead) {
+        final existing = switch (storage) {
+          final SessionUsageStorage s => s.readIndexSync(),
+          final MemoryUsageStorage m => m.index,
+          _ => null,
+        };
+        if (existing != null) {
+          _applyIndexJson(existing, _index!);
+        }
+        _indexRead = true;
+      }
       _indexChanged = false;
       storage.writeIndex({
         'v': 1,
@@ -463,7 +702,11 @@ class UsageLedger extends ChangeNotifier {
   List<UsageCall> underway([String? session]) => [
     for (final progress in _underway.values)
       if (progress() case final call
-          when session == null || call.session == session)
+          when session == null ||
+              call.session == session ||
+              call.parentSessionId == session ||
+              (call.session != null &&
+                  resolveParentSession(call.session!) == session))
         call,
   ]..sort((a, b) => a.at.compareTo(b.at));
 
@@ -508,7 +751,14 @@ class UsageLedger extends ChangeNotifier {
   Future<void> _mergeIndex(Map<String, Set<String>> into) async {
     _indexRead = true;
     final json = await storage.readIndex();
-    if (json?['s'] case final Map<Object?, Object?> sessions) {
+    if (json != null) _applyIndexJson(json, into);
+  }
+
+  static void _applyIndexJson(
+    Map<String, Object?> json,
+    Map<String, Set<String>> into,
+  ) {
+    if (json['s'] case final Map<Object?, Object?> sessions) {
       for (final MapEntry(:key, :value) in sessions.entries) {
         if (value is List) {
           (into['$key'] ??= {}).addAll(value.whereType<String>());
@@ -585,12 +835,115 @@ class UsageLedger extends ChangeNotifier {
 
   /// [session]'s calls.
   Future<List<UsageCall>> ofSession(String session) async {
+    if (storage case final SessionUsageStorage sharded) {
+      if (_sessionCalls[session] case final cached?) {
+        _touch(_sessionCalls, session, cached, _maxCachedSessionCalls);
+        return List<UsageCall>.of(cached);
+      }
+      final existing = _readingSessionCalls[session];
+      if (existing != null) return List<UsageCall>.of(await existing);
+      final future = _loadSessionShard(
+        sharded,
+        session,
+        costOnly: false,
+      ).whenComplete(() {
+        _readingSessionCalls.remove(session);
+        if (!_readingSessionCosts.containsKey(session)) {
+          _sessionInflight.remove(session);
+        }
+      });
+      _readingSessionCalls[session] = future;
+      return List<UsageCall>.of(await future);
+    }
     final days = (await _sessions())[session]?.toList() ?? <String>[];
     final calls = await _readDays(days..sort());
     return [
       for (final call in calls)
-        if (call.session == session) call,
+        if (call.session == session || call.parentSessionId == session) call,
     ]..sort((a, b) => a.at.compareTo(b.at));
+  }
+
+  /// Lightweight pricing/token projection of [session]'s calls for turn-cost
+  /// calculation (`turnCostsOf`), avoiding full context (`cx`) decoding and
+  /// day-file scans on cold start.
+  Future<List<UsageCall>> ofSessionCosts(String session) async {
+    if (_sessionCalls[session] case final cached?) {
+      _touch(_sessionCalls, session, cached, _maxCachedSessionCalls);
+      return List<UsageCall>.of(cached);
+    }
+    if (_sessionCosts[session] case final cached?) {
+      _touch(_sessionCosts, session, cached, _maxCachedSessionCosts);
+      return List<UsageCall>.of(cached);
+    }
+    if (storage case final SessionUsageStorage sharded) {
+      final existing = _readingSessionCosts[session];
+      if (existing != null) return List<UsageCall>.of(await existing);
+      final future = _loadSessionShard(
+        sharded,
+        session,
+        costOnly: true,
+      ).whenComplete(() {
+        _readingSessionCosts.remove(session);
+        if (!_readingSessionCalls.containsKey(session)) {
+          _sessionInflight.remove(session);
+        }
+      });
+      _readingSessionCosts[session] = future;
+      return List<UsageCall>.of(await future);
+    }
+    return ofSession(session);
+  }
+
+  Future<List<UsageCall>> _loadSessionShard(
+    SessionUsageStorage sharded,
+    String session, {
+    required bool costOnly,
+  }) async {
+    final days = (await _sessions())[session]?.toList() ?? <String>[];
+    if (days.isEmpty) return const [];
+    flush();
+    final clearedBefore = _clearedVersion;
+    final inflight = _sessionInflight[session] ??= <UsageCall>[];
+    final before = inflight.length;
+    final loaded = costOnly
+        ? await sharded.readSessionCosts(
+            session,
+            days..sort(),
+            today: dayOf(_clock()),
+          )
+        : await sharded.readSession(
+            session,
+            days..sort(),
+            today: dayOf(_clock()),
+          );
+    if (_clearedVersion != clearedBefore) {
+      return const [];
+    }
+    final merged = List<UsageCall>.of(loaded);
+    if (inflight.length > before) {
+      merged.addAll(inflight.skip(before));
+    }
+    if (!costOnly) {
+      _touch(_sessionCalls, session, merged, _maxCachedSessionCalls);
+      _touch(
+        _sessionCosts,
+        session,
+        List<UsageCall>.of(merged),
+        _maxCachedSessionCosts,
+      );
+    } else if (!_sessionCalls.containsKey(session)) {
+      _touch(_sessionCosts, session, merged, _maxCachedSessionCosts);
+    }
+    return merged;
+  }
+
+  static void _touch<T>(Map<String, T> cache, String key, T value, int max) {
+    cache
+      ..remove(key)
+      ..[key] = value;
+    while (cache.length > max) {
+      cache.remove(cache.keys.first);
+    }
   }
 
   /// [call]'s trace, where one was kept.
@@ -629,6 +982,7 @@ class UsageLedger extends ChangeNotifier {
       ...await storage.days(),
       ...(await storage.traceSizes()).keys,
     }.toList()..sort();
+    final touchedDays = <String>{};
     for (final day in days) {
       if (first != null && day.compareTo(first) < 0) continue;
       if (last != null && day.compareTo(last) > 0) continue;
@@ -642,6 +996,7 @@ class UsageLedger extends ChangeNotifier {
       if (whole) {
         await storage.delete(day);
         await storage.deleteTraces(day);
+        touchedDays.add(day);
         changed++;
       } else {
         // The calls' traces go with them.
@@ -652,21 +1007,69 @@ class UsageLedger extends ChangeNotifier {
           return drop;
         });
         if (traces.isNotEmpty) await storage.deleteTraces(day, traces);
-        if (dropped > 0) changed++;
+        if (dropped > 0) {
+          touchedDays.add(day);
+          changed++;
+        }
       }
       _decoded.remove(day);
       _live.remove(day);
       _liveLoaded.remove(day);
       if (whole) _forgetDay(day);
     }
-    // A conversation's own calls all gone: none of it is kept.
+    if (storage case final SessionUsageStorage sharded) {
+      if (spec.session != null) {
+        await sharded.invalidateSessions(session: spec.session);
+        if (touchedDays.isNotEmpty) {
+          for (final entry in _parentSessions.entries) {
+            if (entry.value == spec.session) {
+              await sharded.invalidateSessions(session: entry.key);
+            }
+          }
+        }
+      } else if (spec.from == null &&
+          spec.until == null &&
+          spec.providers.isEmpty &&
+          spec.models.isEmpty) {
+        await sharded.invalidateSessions();
+      } else if (touchedDays.isNotEmpty) {
+        await sharded.invalidateSessions(days: touchedDays);
+      }
+    }
+    if (spec.session case final session?) {
+      final cleared = <String>{
+        session,
+        for (final entry in _parentSessions.entries)
+          if (entry.value == session) entry.key,
+      };
+      for (final target in cleared) {
+        _sessionCalls.remove(target);
+        _sessionCosts.remove(target);
+        _sessionInflight.remove(target);
+        _sessionShapesEmitted.removeWhere((k) => k.startsWith('$target/'));
+      }
+    } else {
+      _sessionCalls.clear();
+      _sessionCosts.clear();
+      _sessionInflight.clear();
+      _sessionShapesEmitted.clear();
+    }
+    _shapeLinesByDay.clear();
+    // A conversation's own calls (and its rolled-up children's) all gone:
+    // none of them are kept.
     if (spec.session case final session?
         when spec.providers.isEmpty &&
             spec.models.isEmpty &&
             spec.from == null &&
-            spec.until == null &&
-            _index?.remove(session) != null) {
-      _indexChanged = true;
+            spec.until == null) {
+      final cleared = <String>{
+        session,
+        for (final entry in _parentSessions.entries)
+          if (entry.value == session) entry.key,
+      };
+      for (final target in cleared) {
+        if (_index?.remove(target) != null) _indexChanged = true;
+      }
     }
     flush();
     _labeled.clear();

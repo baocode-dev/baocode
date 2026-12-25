@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import '../base/smooth_scroll.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/thread_status_mark.dart';
 import '../workspace/workspace.dart';
@@ -626,9 +627,14 @@ class _HistoryRowState extends State<_HistoryRow> {
         onSecondaryTapUp: (details) => widget.onMenu(details.globalPosition),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: _hover,
+            selected: selected,
+            showLeftSelectionArc: selected,
             padding: const EdgeInsets.only(left: 8, right: 4),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(4),
+            fallbackDecoration: BoxDecoration(
               color: background,
               borderRadius: BorderRadius.circular(4),
               border: switch (selected

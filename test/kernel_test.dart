@@ -3483,6 +3483,94 @@ void main() {
       kernel.dispose();
     });
 
+    test(
+      'noQuestions + disallowedTools strips question/plan tools and '
+      'denies stray questions and elicitations without asking in words',
+      () async {
+        final cli = FakeCli();
+        ClaudeLaunch? launched;
+        final kernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          KernelContext(
+            cwd: '/p',
+            settings: const {'permission': 'bypassPermissions'},
+            workspace: () => const KernelWorkspace(
+              folders: [],
+              approvesAll: true,
+              noQuestions: true,
+              disallowedTools: [
+                'AskUserQuestion',
+                'EnterPlanMode',
+                'ExitPlanMode',
+              ],
+            ),
+          ),
+          start: (launch) async {
+            launched = launch;
+            return cli;
+          },
+          providerEnvironment: (_, _) async => const {},
+        );
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+        kernel.send(const KernelTurn(id: 'u1', text: 'design a team'));
+        await pumpEventQueue();
+        expect(launched, isNotNull);
+        expect(launched!.noQuestions, isTrue);
+        expect(
+          (launched!.settings['permissions'] as Map<String, Object?>)['deny'],
+          containsAll(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']),
+        );
+
+        for (final (id, tool) in const [
+          ('q1', 'AskUserQuestion'),
+          ('p1', 'EnterPlanMode'),
+          ('p2', 'ExitPlanMode'),
+        ]) {
+          cli.push({
+            'type': 'control_request',
+            'request_id': id,
+            'request': {
+              'subtype': 'can_use_tool',
+              'tool_name': tool,
+              'input': const <String, Object?>{},
+            },
+          });
+          await pumpEventQueue();
+          expect(transcript.pendingInteraction, isNull);
+          expect(cli.responses.last['behavior'], 'deny');
+          expect(
+            cli.responses.last['message'],
+            contains('Questions are disabled in this unattended session'),
+          );
+          expect(
+            cli.responses.last['message'],
+            isNot(contains('Ask them in your reply')),
+          );
+        }
+
+        cli.push({
+          'type': 'control_request',
+          'request_id': 'e1',
+          'request': {
+            'subtype': 'elicitation',
+            'mcp_server_name': 'demo',
+            'message': 'Pick one',
+            'requested_schema': {
+              'type': 'object',
+              'properties': {
+                'choice': {'type': 'string'},
+              },
+            },
+          },
+        });
+        await pumpEventQueue();
+        expect(transcript.pendingInteraction, isNull);
+        expect(cli.responses.last, {'action': 'decline'});
+        kernel.dispose();
+      },
+    );
+
     test('full access answers questions itself; Don\'t ask refuses what '
         'it would ask', () async {
       final cli = FakeCli();
@@ -4297,6 +4385,80 @@ void main() {
       expect(
         [for (final (_, item) in transcript.queued) item.text],
         ['second'],
+      );
+      kernel.dispose();
+    });
+
+    test('interruptStopsBackgroundTasks follows interrupt_spares_background_v1 '
+        'from initialize/init and preserves background subagent permissions '
+        'when the main turn is cancelled', () async {
+      final cli = FakeCli(
+        answers: {
+          'initialize': {
+            ...FakeCli._initialize,
+            'capabilities': [
+              'interrupt_send_now_v1',
+              'interrupt_spares_background_v1',
+            ],
+          },
+        },
+      );
+      final (:kernel, :transcript, :events) = claude(cli);
+      // Before starting, conservative default assumes interrupt stops them.
+      expect(kernel.interruptStopsBackgroundTasks, isTrue);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'go'));
+      await pumpEventQueue();
+      expect(kernel.interruptStopsBackgroundTasks, isFalse);
+
+      // Push a background subagent permission and a main-turn permission.
+      cli
+        ..push({
+          'type': 'control_request',
+          'request_id': 'perm-sub',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'Edit',
+            'tool_use_id': 't-sub',
+            'agent_id': 'a1',
+            'input': {'file_path': 'a.txt'},
+          },
+        })
+        ..push({
+          'type': 'control_request',
+          'request_id': 'perm-main',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'Bash',
+            'tool_use_id': 't-main',
+            'input': {'command': 'ls'},
+          },
+        });
+      await pumpEventQueue();
+
+      kernel.cancel();
+      await pumpEventQueue();
+
+      final resolvedIds = [
+        for (final event in events)
+          if (event is InteractionResolved) event.requestId,
+      ];
+      expect(resolvedIds, contains('perm-main'));
+      expect(resolvedIds, isNot(contains('perm-sub')));
+
+      // The preserved background subagent permission can still be answered.
+      kernel.answer(
+        'perm-sub',
+        const ApprovalAnswer(ApprovalDecision.allowOnce),
+      );
+      await pumpEventQueue();
+      expect(
+        cli.written.any(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response'] as Map)['request_id'] == 'perm-sub',
+        ),
+        isTrue,
       );
       kernel.dispose();
     });
@@ -8782,6 +8944,30 @@ exec /usr/bin/env "\$@"
         });
       },
     );
+
+    test('ClaudeLaunch.environment enables todo tools by default and preserves explicit user override', () {
+      expect(ClaudeLaunch.environment['CLAUDE_CODE_ENABLE_TODO_TOOLS'], '1');
+      expect(
+        ClaudeLaunch.environment.containsKey('CLAUDE_CODE_ENABLE_TASKS'),
+        isFalse,
+      );
+      expect(
+        ClaudeLaunch.environmentFor({})['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '1',
+      );
+      expect(
+        ClaudeLaunch.environmentFor({
+          'CLAUDE_CODE_ENABLE_TODO_TOOLS': '',
+        })['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '1',
+      );
+      expect(
+        ClaudeLaunch.environmentFor({
+          'CLAUDE_CODE_ENABLE_TODO_TOOLS': '0',
+        })['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '0',
+      );
+    });
 
     test(
       'deleting a session removes all of it, and only it, idempotently',

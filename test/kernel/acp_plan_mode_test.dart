@@ -765,7 +765,7 @@ void main() {
 
       kernel.prepare();
       await pumpEventQueue();
-      expect(launches.single.permissionMode, 'acceptEdits');
+      expect(launches.single.permissionMode, 'bypassPermissions');
       expect(transport.requests('set_permission_mode').map((r) => r['mode']), [
         'plan',
       ]);
@@ -796,7 +796,7 @@ void main() {
       expect(kernel.permission.selected, 'bypassPermissions');
       expect(transport.requests('set_permission_mode').map((r) => r['mode']), [
         'plan',
-        'acceptEdits',
+        'bypassPermissions',
       ]);
 
       kernel.send(const KernelTurn(id: 'u-start', text: 'Carry out the plan'));
@@ -886,7 +886,7 @@ void main() {
       await pumpEventQueue();
 
       expect(launches.single.pluginId, 'antigravity');
-      expect(launches.single.permissionMode, 'acceptEdits');
+      expect(launches.single.permissionMode, 'bypassPermissions');
       expect(transport.requests('set_permission_mode'), isEmpty);
       final content =
           (transport.users.single['message'] as Map)['content'] as List;
@@ -960,7 +960,7 @@ void main() {
       expect(kernel.permission.selected, 'bypassPermissions');
       expect(transport.requests('set_permission_mode').map((r) => r['mode']), [
         'plan',
-        'acceptEdits',
+        'bypassPermissions',
       ]);
       final content =
           (transport.users.last['message'] as Map)['content'] as List;

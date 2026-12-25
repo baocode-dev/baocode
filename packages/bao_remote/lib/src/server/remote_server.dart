@@ -31,6 +31,7 @@ import 'server_skills.dart';
 import 'server_streams.dart';
 import 'server_tcp.dart';
 import 'server_tools.dart';
+import 'remote_lsp_registry.dart';
 import '../platform/process_tree.dart';
 import '../platform/windows_executable.dart';
 
@@ -51,8 +52,17 @@ class RemoteServer {
     required this.dataDir,
     this.version = '',
     String? cliExecutable,
+    String? sessionId,
+    this.lspUnlinkedTimeout = defaultLspUnlinkedTimeout,
     void Function(String message)? log,
-  }) : _log = log ?? ((_) {}) {
+  }) : _log = log ?? ((_) {}),
+       _sessionId = sessionId ?? 'direct-$pid-${randomId(6)}' {
+    _lspRegistry = RemoteLspRegistry(
+      file: File(p.join(dataDir, 'lsp-processes.json')),
+      sessionId: _sessionId,
+      log: _log,
+    );
+    unawaited(_lspRegistry.reapDeadOrphans());
     _streams = ServerStreams(peer);
     _cli = ServerCli(
       peer,
@@ -94,9 +104,17 @@ class RemoteServer {
   /// Where the server keeps its state: `~/.baocode-server/data`.
   final String dataDir;
 
+  /// How long language server processes stay alive while the SSH client is
+  /// unlinked before the daemon hibernates them (terminals and agents keep the
+  /// full 3-hour [ServerSession.defaultGrace]).
+  static const defaultLspUnlinkedTimeout = Duration(seconds: 90);
+
   /// The build of the server, said in [RemoteHello.version].
   final String version;
+  final Duration lspUnlinkedTimeout;
+  final String _sessionId;
   final void Function(String message) _log;
+  late final RemoteLspRegistry _lspRegistry;
   late final ServerStreams _streams;
   late final ServerCli _cli;
   late final ServerPty _pty;
@@ -109,18 +127,58 @@ class RemoteServer {
   final Map<String, LocalFiles> _files = {};
   final Map<int, _ServerProcess> _processes = {};
   ResumableChannel? _channel;
+  StreamSubscription<bool>? _linkSub;
+  Timer? _lspUnlinkedTimer;
   int _nextProcess = 0;
   Future<void>? _shutdown;
 
   /// Binds the underlying [ResumableChannel] so watch streams coalesce while
-  /// unlinked and TCP / process outputs apply backpressure before hitting
-  /// [ResumableChannel.maxUnlinked].
+  /// unlinked, TCP / process outputs apply backpressure before hitting
+  /// [ResumableChannel.maxUnlinked], and unlinked sessions hibernate heavy
+  /// language servers after [lspUnlinkedTimeout].
   void attachChannel(ResumableChannel channel) {
     _channel?.removeDrainListener(_resumeProcesses);
+    unawaited(_linkSub?.cancel());
+    _lspUnlinkedTimer?.cancel();
+    _lspUnlinkedTimer = null;
     _channel = channel;
     channel.addDrainListener(_resumeProcesses);
     _streams.attachChannel(channel);
     _tcp.attachChannel(channel);
+    _onLinkChanged(channel.linked);
+    _linkSub = channel.linkChanges.listen(_onLinkChanged);
+  }
+
+  void _onLinkChanged(bool up) {
+    if (_shutdown != null) return;
+    unawaited(_lspRegistry.setLinked(up));
+    if (up) {
+      _lspUnlinkedTimer?.cancel();
+      _lspUnlinkedTimer = null;
+      return;
+    }
+    if (_lspUnlinkedTimer != null) return;
+    _lspUnlinkedTimer = Timer(lspUnlinkedTimeout, () {
+      _lspUnlinkedTimer = null;
+      if (_shutdown != null || (_channel?.linked ?? false)) return;
+      unawaited(_hibernateUnlinkedLspProcesses());
+    });
+  }
+
+  Future<void> _hibernateUnlinkedLspProcesses() async {
+    final lspProcesses = [
+      for (final process in _processes.values)
+        if (process.role == 'lsp') process,
+    ];
+    if (lspProcesses.isEmpty) return;
+    _log(
+      'hibernating ${lspProcesses.length} LSP process(es) after '
+      '${lspUnlinkedTimeout.inSeconds}s unlinked',
+    );
+    await Future.wait([
+      for (final process in lspProcesses)
+        process.stop(reason: 'idle_unlinked'),
+    ]);
   }
 
   void _resumeProcesses() {
@@ -259,7 +317,7 @@ class RemoteServer {
       return _streams.open(
         watchRecursively(
           path,
-          skip: (dir) => excluded.contains(p.basename(dir)),
+          skip: (dir) => _skipWatchDirectory(dir, excluded),
           onLimit: _log,
         ).map((event) => [event.path, event.change.index]),
         coalesce: TreeWatchCoalescer(),
@@ -338,15 +396,35 @@ class RemoteServer {
     // Processes.
     handlers[RemoteProtocol.processStart] = (params, _) async {
       final args = paramsOf(params);
+      final role = args['role'] as String?;
+      final serverId = args['serverId'] as String?;
+      final cwd = args['cwd'] as String?;
       final environment = await _environment(args);
+      final executable = _executable(args, environment);
+      if (role == 'lsp' && cwd != null) {
+        await _lspRegistry.reapConflicting(
+          serverId: serverId ?? p.basename(executable),
+          cwd: cwd,
+        );
+      }
       final process = await Process.start(
-        _executable(args, environment),
+        executable,
         (args['arguments'] as List? ?? const []).cast<String>(),
-        workingDirectory: args['cwd'] as String?,
+        workingDirectory: cwd,
         environment: environment,
         includeParentEnvironment: args['login'] != true,
       );
-      return _track(process);
+      if (role == 'lsp' && cwd != null) {
+        unawaited(
+          _lspRegistry.register(
+            processPid: process.pid,
+            serverId: serverId ?? p.basename(executable),
+            cwd: cwd,
+            executable: executable,
+          ),
+        );
+      }
+      return _track(process, role: role);
     };
     handlers[RemoteProtocol.processRun] = (params, call) async {
       final args = paramsOf(params);
@@ -607,6 +685,35 @@ class RemoteServer {
     return _files[root] ??= LocalFiles(root);
   }
 
+  /// Whether a directory should be skipped during recursive tree watching:
+  /// explicit [excluded] names, CMake build directories, and Rust/Maven
+  /// build-output `target/` directories (avoiding inotify exhaustion and build
+  /// I/O storms without hiding unrelated source folders named `target`).
+  static bool _skipWatchDirectory(String dir, Set<String> excluded) {
+    final name = p.basename(dir);
+    if (excluded.contains(name)) return true;
+    final lower = name.toLowerCase();
+    if (lower.startsWith('cmake-build-')) return true;
+    if (lower == 'target') {
+      bool exists(String path) =>
+          FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
+      if (exists(p.join(dir, 'CACHEDIR.TAG')) ||
+          exists(p.join(dir, '.rustc_info.json')) ||
+          exists(p.join(dir, 'debug')) ||
+          exists(p.join(dir, 'release')) ||
+          exists(p.join(dir, 'classes'))) {
+        return true;
+      }
+      final parent = p.dirname(dir);
+      if (exists(p.join(parent, 'Cargo.toml')) ||
+          exists(p.join(parent, 'pom.xml')) ||
+          exists(p.join(parent, 'build.sbt'))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// A process's environment: the login shell's under [args]' own when it
   /// asks for it (`login`), else the server's with them.
   Future<Map<String, String>?> _environment(Map<String, Object?> args) async {
@@ -629,13 +736,17 @@ class RemoteServer {
     });
   }
 
-  Map<String, Object?> _track(Process process) {
+  Map<String, Object?> _track(Process process, {String? role}) {
     final id = ++_nextProcess;
     _processes[id] = _ServerProcess(
       peer,
       id,
       process,
-      () => _processes.remove(id),
+      () {
+        _processes.remove(id);
+        if (role == 'lsp') unawaited(_lspRegistry.unregister(process.pid));
+      },
+      role: role,
       channel: () => _channel,
     );
     return {'id': id, 'pid': process.pid};
@@ -656,6 +767,10 @@ class RemoteServer {
   /// Ends every process the server started (politely, then killed),
   /// closes its streams and listeners: once, however often asked.
   Future<void> shutdown() => _shutdown ??= () async {
+    _lspUnlinkedTimer?.cancel();
+    _lspUnlinkedTimer = null;
+    unawaited(_linkSub?.cancel());
+    _linkSub = null;
     _channel?.removeDrainListener(_resumeProcesses);
     _channel = null;
     await Future.wait([
@@ -669,6 +784,7 @@ class RemoteServer {
       _cli.close(),
       _skills.dispose(),
     ]);
+    await _lspRegistry.clearSession();
     peer.close();
   }();
 }
@@ -681,6 +797,7 @@ class _ServerProcess {
     this.id,
     this._process,
     this._gone, {
+    this.role,
     required ResumableChannel? Function() channel,
   }) : _getChannel = channel {
     _process.stdin.done.then<void>((_) {}, onError: (Object _) {});
@@ -699,7 +816,11 @@ class _ServerProcess {
           .timeout(const Duration(seconds: 2), onTimeout: () => const []);
       _gone();
       _exited.complete();
-      _peer.notify(RemoteProtocol.processExit, {'id': id, 'code': code});
+      _peer.notify(RemoteProtocol.processExit, {
+        'id': id,
+        'code': code,
+        if (_stopReason != null) 'reason': _stopReason,
+      });
     }());
   }
 
@@ -714,6 +835,7 @@ class _ServerProcess {
 
   final RpcPeer _peer;
   final int id;
+  final String? role;
   final Process _process;
   final void Function() _gone;
   final ResumableChannel? Function() _getChannel;
@@ -722,6 +844,7 @@ class _ServerProcess {
   late final StreamSubscription<List<int>> _errSub;
   bool _stdinClosed = false;
   bool _paused = false;
+  String? _stopReason;
 
   void _send(int fd, List<int> data) {
     _peer.notify(RemoteProtocol.processOutput, {
@@ -777,20 +900,24 @@ class _ServerProcess {
 
   void kill({bool force = false}) {
     unawaited(closeStdin());
-    // On Windows, which has no signals, with what it started: Claude
-    // Code's tools, a language server's helpers.
-    if (Platform.isWindows) return killProcessTree(_process.pid);
-    _process.kill(force ? ProcessSignal.sigkill : ProcessSignal.sigterm);
+    killProcessTree(
+      _process.pid,
+      force ? ProcessSignal.sigkill : ProcessSignal.sigterm,
+    );
   }
 
-  Future<void> stop({Duration timeout = const Duration(seconds: 2)}) async {
+  Future<void> stop({
+    Duration timeout = const Duration(seconds: 2),
+    String? reason,
+  }) async {
     if (_exited.isCompleted) return;
-    kill();
-    try {
-      await _exited.future.timeout(timeout);
-    } on TimeoutException {
-      kill(force: true);
-      await _exited.future.timeout(timeout, onTimeout: () {});
-    }
+    if (reason != null) _stopReason ??= reason;
+    unawaited(closeStdin());
+    await stopProcessTree(
+      _process.pid,
+      exited: _exited.future,
+      timeout: timeout,
+      useIsolate: false,
+    );
   }
 }

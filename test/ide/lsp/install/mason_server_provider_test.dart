@@ -41,9 +41,15 @@ class FakeDownloader implements Downloader {
 /// Records commands and acts out what each installer would leave behind;
 /// `chmod` really runs (a local file mode change).
 class FakeRunner implements CommandRunner {
-  FakeRunner({this.exitCode = 0});
+  FakeRunner({this.exitCode = 0, this.onRun});
 
   final int exitCode;
+  final CommandResult Function(
+    String executable,
+    List<String> arguments,
+    Map<String, String>? environment,
+  )?
+  onRun;
   final calls = <(String, List<String>, Map<String, String>?)>[];
 
   @override
@@ -58,6 +64,9 @@ class FakeRunner implements CommandRunner {
       return CommandResult(result.exitCode, stderr: '${result.stderr}');
     }
     calls.add((p.basename(executable), arguments, environment));
+    if (onRun case final handler?) {
+      return handler(executable, arguments, environment);
+    }
     if (exitCode != 0) {
       return CommandResult(
         exitCode,
@@ -164,6 +173,15 @@ final registry = MasonRegistry.fromJson({
         },
       },
       'bin': {'jdtls': 'python:bin/jdtls'},
+    },
+    {
+      'name': 'rust-analyzer',
+      'categories': ['LSP'],
+      'source': {
+        'id': 'pkg:github/rust-lang/rust-analyzer@2026-09-28',
+        'asset': {'target': 'unix', 'file': 'fake-ls.gz'},
+      },
+      'bin': {'rust-analyzer': 'fake-ls'},
     },
     {
       'name': 'fake-opam',
@@ -812,6 +830,171 @@ void main() {
         await mason.locate(server('fake-gz-ls', 'fake-gz')),
         isA<LspServerMissing>(),
       );
+    });
+
+    group('rustup proxies', () {
+      Future<void> writeExecutable(String path, String contents) async {
+        await File(path).writeAsString(contents);
+        if (!Platform.isWindows) {
+          await Process.run('chmod', ['+x', path]);
+        }
+      }
+
+      test('skips symlinked rustup proxy when component is missing and falls '
+          'back to Mason or later PATH', () async {
+        await writeExecutable(p.join(toolsDir, 'rustup'), '#!/bin/sh\n#up\n');
+        await Link(p.join(toolsDir, 'rust-analyzer')).create('rustup');
+
+        final runner = FakeRunner(
+          onRun: (_, _, _) => const CommandResult(
+            1,
+            stderr: "error: Unknown binary 'rust-analyzer'",
+          ),
+        );
+        final mason = provider(runner: runner);
+
+        // Missing component: treated as installable via Mason.
+        expect(
+          await mason.locate(server('rust-analyzer', 'rust-analyzer')),
+          isA<LspServerMissing>().having(
+            (m) => m.package,
+            'package',
+            'rust-analyzer',
+          ),
+        );
+        expect(runner.calls.single.$1, 'rustup');
+        expect(runner.calls.single.$2, ['which', 'rust-analyzer']);
+        expect(runner.calls.single.$3?['RUSTUP_AUTO_INSTALL'], '0');
+
+        // After Mason installs it, locate finds the Mason-managed binary.
+        await mason.install('rust-analyzer');
+        expect(
+          (await mason.locate(
+            server('rust-analyzer', 'rust-analyzer'),
+          ) as LspServerFound).executable,
+          p.join(root, 'rust-analyzer', 'fake-ls'),
+        );
+
+        // A real binary later on PATH beats Mason once the proxy is skipped.
+        final brewDir = p.join(temp.path, 'homebrew');
+        await Directory(brewDir).create();
+        final brewBinary = p.join(brewDir, 'rust-analyzer');
+        await writeExecutable(brewBinary, '#!/bin/sh\n#real\n');
+        environment['PATH'] = '$toolsDir:$brewDir';
+        expect(
+          (await mason.locate(
+            server('rust-analyzer', 'rust-analyzer'),
+          ) as LspServerFound).executable,
+          brewBinary,
+        );
+      }, skip: Platform.isWindows);
+
+      test(
+        'accepts rustup proxy when rustup which resolves a binary',
+        () async {
+          await writeExecutable(p.join(toolsDir, 'rustup'), '#!/bin/sh\n#up\n');
+          await Link(p.join(toolsDir, 'rust-analyzer')).create('rustup');
+
+          final runner = FakeRunner(
+            onRun: (_, _, _) => const CommandResult(
+              0,
+              stdout: '/toolchains/stable/bin/rust-analyzer\n',
+            ),
+          );
+          final mason = provider(runner: runner);
+          expect(
+            (await mason.locate(
+              server('rust-analyzer', 'rust-analyzer'),
+            ) as LspServerFound).executable,
+            p.join(toolsDir, 'rust-analyzer'),
+          );
+        },
+        skip: Platform.isWindows,
+      );
+
+      test('detects copied/hard-linked rustup proxies including large files '
+          'without flagging independent sibling binaries', () async {
+        final body = List.filled(20000, 'r').join();
+        await writeExecutable(p.join(toolsDir, 'rustup'), body);
+        await writeExecutable(p.join(toolsDir, 'rust-analyzer'), body);
+
+        final runner = FakeRunner(
+          onRun: (_, _, _) => const CommandResult(1, stderr: 'unknown binary'),
+        );
+        final mason = provider(runner: runner);
+        expect(
+          await mason.locate(server('rust-analyzer', 'rust-analyzer')),
+          isA<LspServerMissing>().having(
+            (m) => m.package,
+            'package',
+            'rust-analyzer',
+          ),
+        );
+        expect(runner.calls, hasLength(1));
+
+        // Same-size sibling with a different tail is an independent binary.
+        final differentTail = '${body.substring(0, body.length - 1)}X';
+        await writeExecutable(p.join(toolsDir, 'rust-analyzer'), differentTail);
+        runner.calls.clear();
+        expect(
+          (await mason.locate(
+            server('rust-analyzer', 'rust-analyzer'),
+          ) as LspServerFound).executable,
+          p.join(toolsDir, 'rust-analyzer'),
+        );
+        expect(runner.calls, isEmpty);
+      });
+
+      test('skips uninstalled rustup.exe proxy on Windows', () async {
+        const body = 'MZ-rustup-binary';
+        await File(p.join(toolsDir, 'rustup.exe')).writeAsString(body);
+        await File(p.join(toolsDir, 'rust-analyzer.exe')).writeAsString(body);
+
+        final runner = FakeRunner(
+          onRun: (_, _, _) => const CommandResult(1, stderr: 'unknown binary'),
+        );
+        final mason = MasonServerProvider(
+          registry: registry,
+          installRoot: root,
+          downloader: FakeDownloader({}),
+          runner: runner,
+          environment: () async => environment,
+          platform: const MasonPlatform('win', 'x64'),
+        );
+        expect(
+          await mason.which('rust-analyzer', {
+            ...environment,
+            'PATHEXT': '.EXE',
+          }),
+          isNull,
+        );
+        expect(runner.calls.single.$1, 'rustup.exe');
+        expect(runner.calls.single.$2, ['which', 'rust-analyzer']);
+
+        // Explicit .exe command strips the suffix for `rustup which`.
+        runner.calls.clear();
+        expect(await mason.which('rust-analyzer.exe', environment), isNull);
+        expect(runner.calls.single.$2, ['which', 'rust-analyzer']);
+      });
+
+      test('treats a failing rustup invocation as unavailable', () async {
+        const body = '#!/bin/sh\n#rustup\n';
+        await writeExecutable(p.join(toolsDir, 'rustup'), body);
+        await writeExecutable(p.join(toolsDir, 'rust-analyzer'), body);
+
+        final runner = FakeRunner(
+          onRun: (_, _, _) => throw const ProcessException('rustup', ['which']),
+        );
+        final mason = provider(runner: runner);
+        expect(
+          await mason.locate(server('rust-analyzer', 'rust-analyzer')),
+          isA<LspServerMissing>().having(
+            (m) => m.package,
+            'package',
+            'rust-analyzer',
+          ),
+        );
+      });
     });
   });
 }

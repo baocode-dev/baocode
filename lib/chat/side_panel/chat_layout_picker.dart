@@ -165,8 +165,8 @@ class ChatLayoutPicker extends StatelessWidget {
       child: OpticalDialogSurface.wrap(
         padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
         borderRadius: BorderRadius.circular(Islands.controlRadius + 2),
-        blurSigma: 18,
         showTopAura: false,
+        shadows: ThemeSurfaceStyle.current?.menuShadows,
         fallbackDecoration: BoxDecoration(
           color: IdeMenuColors.background,
           borderRadius: BorderRadius.circular(Islands.controlRadius + 2),
@@ -291,22 +291,21 @@ class _LayoutTileState extends State<_LayoutTile> {
       enabled: !themeColors.highContrast,
       showStaticRim: true,
       staticRimTopColor: selected
-          ? style.selectedOutlineTop
+          ? style.menuSelectedRimTop
+          : _hover
+          ? style.hoverRimTop
           : const Color(0x14FFFFFF),
       staticRimBottomColor: selected
-          ? style.selectedOutlineBottom
+          ? style.menuSelectedRimBottom
+          : _hover
+          ? style.hoverRimBottom
           : const Color(0x08FFFFFF),
-      showInnerTopHighlight: selected || _hover,
-      innerTopHighlightColor: selected
-          ? style.composerFocusedInnerHighlight
-          : style.innerTopHighlightColor,
+      showInnerTopHighlight: false,
       backgroundGradient: selected || _hover
           ? LinearGradient(
-              begin: selected ? Alignment.centerLeft : Alignment.topCenter,
-              end: selected ? Alignment.centerRight : Alignment.bottomCenter,
               colors: selected
-                  ? [style.selectedFillStart, style.selectedFillEnd]
-                  : [style.rowHoverTop, style.rowHoverBottom],
+                  ? [style.menuSelectedFillStart, style.menuSelectedFillEnd]
+                  : [style.hoverFillStart, style.hoverFillEnd],
             )
           : null,
       child: tile,

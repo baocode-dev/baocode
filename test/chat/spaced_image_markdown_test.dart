@@ -21,7 +21,11 @@ void main() {
   test('parses local markdown images whose paths contain spaces', () {
     const path =
         '/Users/leokun/Library/Application Support/baocode/shots/01.png';
-    for (final input in ['![demo]($path)', '![demo](<$path>)']) {
+    for (final input in [
+      '![demo]($path)',
+      '![demo](<$path>)',
+      '![demo](<$path)',
+    ]) {
       final imgs = _elements(input, 'img');
       expect(imgs, hasLength(1), reason: 'Failed for $input');
       expect(FileLink.parseHref(imgs.single.attributes['src'])?.path, path);
@@ -76,6 +80,12 @@ void main() {
         '[`plan.json`]($planPath)',
         'plan.json',
         planPath,
+        null,
+      ),
+      (
+        '[baocode-hero.webp](</Users/leokun/Library/Application Support/baocode/antigravity/home/antigravity-cli/brain/25f96d45/scratch/baocode-brand-kit/baocode-hero.webp)',
+        'baocode-hero.webp',
+        '/Users/leokun/Library/Application Support/baocode/antigravity/home/antigravity-cli/brain/25f96d45/scratch/baocode-brand-kit/baocode-hero.webp',
         null,
       ),
     ];

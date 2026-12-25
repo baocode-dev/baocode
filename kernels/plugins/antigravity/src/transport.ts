@@ -227,11 +227,9 @@ export interface AgyTransportTimings {
   idleForMs?: number;
   botIdleForMs?: number;
   maxLiveProcesses?: number;
-  stallAfterMs?: number;
-  backgroundStallAfterMs?: number;
-  checkEveryMs?: number;
-  sleepToleranceMs?: number;
   cancelGraceMs?: number;
+  mcpRequestTimeoutMs?: number;
+  mcpBodyTimeoutMs?: number;
   bgTaskPollIntervalMs?: number;
   bgBlockIdleFlushDelayMs?: number;
   subagentPollIntervalMs?: number;
@@ -249,11 +247,9 @@ export interface ResolvedAgyTransportTimings {
   idleForMs: number;
   botIdleForMs: number;
   maxLiveProcesses: number;
-  stallAfterMs: number;
-  backgroundStallAfterMs: number;
-  checkEveryMs: number;
-  sleepToleranceMs: number;
   cancelGraceMs: number;
+  mcpRequestTimeoutMs: number;
+  mcpBodyTimeoutMs: number;
   bgTaskPollIntervalMs: number;
   bgBlockIdleFlushDelayMs: number;
   subagentPollIntervalMs: number;
@@ -271,11 +267,9 @@ export const DEFAULT_AGY_TIMINGS: ResolvedAgyTransportTimings = {
   idleForMs: 10 * 60 * 1000,
   botIdleForMs: 3 * 60 * 1000,
   maxLiveProcesses: 4,
-  stallAfterMs: 15 * 60 * 1000,
-  backgroundStallAfterMs: 45 * 60 * 1000,
-  checkEveryMs: 60 * 1000,
-  sleepToleranceMs: 10 * 1000,
   cancelGraceMs: 15 * 1000,
+  mcpRequestTimeoutMs: 5 * 60 * 1000,
+  mcpBodyTimeoutMs: 30 * 1000,
   bgTaskPollIntervalMs: 600,
   bgBlockIdleFlushDelayMs: 1500,
   subagentPollIntervalMs: 1200,
@@ -313,6 +307,44 @@ function toIntOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.trunc(value)
     : null;
+}
+
+const OFFLOADED_RESOURCE_LINE =
+  /^\[Resource offloaded to (file:\/\/[^\]]+)\]\s*$/;
+const OFFLOADED_IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+const MAX_OFFLOADED_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_PENDING_MCP_RESULTS = 32;
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      out[key] = canonicalizeValue(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function stableCanonicalJson(value: unknown): string | null {
+  try {
+    return JSON.stringify(canonicalizeValue(value));
+  } catch {
+    return null;
+  }
+}
+
+function offloadedImageMime(filePath: string): string | null {
+  const dot = filePath.lastIndexOf(".");
+  if (dot < 0) return null;
+  return OFFLOADED_IMAGE_MIME[filePath.slice(dot).toLowerCase()] ?? null;
 }
 
 function isWithinDir(parent: string, target: string): boolean {
@@ -1399,13 +1431,13 @@ function expandBriefCommand(
 interface ActiveTurn {
   readonly uuid: string;
   begun: Date;
-  heard: Date;
   cancelled: boolean;
   takenUp: boolean;
-  stalled: boolean;
   compacting: boolean;
   compactingPreUsed: number | null;
   emittedText: boolean;
+  promptEmittedText: boolean;
+  bgReplyCompleted: boolean;
   startedWithPlanSlash: boolean;
   planPath: string | null;
   planContent: string | null;
@@ -1424,13 +1456,13 @@ function createTurn(uuid: string): ActiveTurn {
   return {
     uuid,
     begun: now,
-    heard: now,
     cancelled: false,
     takenUp: false,
-    stalled: false,
     compacting: false,
     compactingPreUsed: null,
     emittedText: false,
+    promptEmittedText: false,
+    bgReplyCompleted: false,
     startedWithPlanSlash: false,
     planPath: null,
     planContent: null,
@@ -1476,6 +1508,7 @@ class TrackedCall {
   parentToolUseId: string | null = null;
   answers: Record<string, string> | null = null;
   mcpResult: Record<string, unknown> | null = null;
+  mcpMatched = false;
 
   constructor(readonly acp: AcpToolCall) {
     this.claudeId = claudeToolId(acp.id);
@@ -1616,6 +1649,7 @@ export class AgyTransport implements KernelSession {
   private bgPollTimer: ReturnType<typeof setInterval> | null = null;
   private blockIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingProxyRecycle = false;
   private flushedTextPlannerStep = -1;
   private readonly mainTranscript = new MainTranscriptState();
   private mainTranscriptSync: Promise<void> | null = null;
@@ -1625,7 +1659,13 @@ export class AgyTransport implements KernelSession {
   private _subagentOffloadCount = 0;
   private _subagentBytesReadCount = 0;
 
-  private mcpOpen = 0;
+  private readonly mcpAborts = new Set<AbortController>();
+  private readonly hasExplicitMcpTimeout: boolean;
+  private readonly pendingMcpResults: Array<{
+    name: string;
+    argsKey: string | null;
+    result: Record<string, unknown>;
+  }> = [];
   private readonly asked = new Map<
     string,
     Deferred<Record<string, unknown> | null>
@@ -1655,6 +1695,8 @@ export class AgyTransport implements KernelSession {
     this.ctx = ctx;
     this.runtime = options.runtime;
     this.timings = { ...DEFAULT_AGY_TIMINGS, ...options.timings };
+    this.hasExplicitMcpTimeout =
+      options.timings?.mcpRequestTimeoutMs !== undefined;
     this.cwd = ctx.cwd ?? process.cwd();
     this.persist = ctx.persist ?? true;
     this.approvesAll = ctx.approvesAll ?? ctx.workspace?.approvesAll ?? false;
@@ -1891,8 +1933,14 @@ export class AgyTransport implements KernelSession {
         this.kernel.receive(message);
         break;
       case "user":
-        if (this.steer(message)) return;
+        if (
+          (message.priority === "now" || this.queue.length === 0) &&
+          this.steer(message)
+        ) {
+          return;
+        }
         this.queue.push(message);
+        this.drainSteerableQueued();
         this.next();
         break;
     }
@@ -2447,12 +2495,31 @@ export class AgyTransport implements KernelSession {
     return false;
   }
 
+  private canSteerLater(turn: ActiveTurn): boolean {
+    if (!this.hasBackgroundWork || this.hasRunningForegroundTool) return false;
+    this.readMainTranscriptSync();
+    if (
+      turn.bgReplyCompleted &&
+      this.mainTranscript.size >= 0 &&
+      this.mainTranscript.completedTextPlannerStep <
+        this.mainTranscript.lastStepIndex
+    ) {
+      turn.bgReplyCompleted = false;
+      turn.promptEmittedText = false;
+    }
+    if (!turn.bgReplyCompleted) {
+      this.flushCompletedPlannerBlock({ drain: false });
+    }
+    return turn.bgReplyCompleted && this.block === null;
+  }
+
   private steer(message: Record<string, unknown>): boolean {
     const turn = this.turn;
     const connection = this.connection;
     const session = this.agySession;
     const priority = message.priority;
-    if (priority !== "next" && priority !== "now") return false;
+    const isLater = priority === "later" || priority === undefined;
+    if (priority !== "next" && priority !== "now" && !isLater) return false;
     if (priority === "next" && this.hasRunningForegroundTool) return false;
     if (
       turn === null ||
@@ -2466,6 +2533,7 @@ export class AgyTransport implements KernelSession {
     ) {
       return false;
     }
+    if (isLater && !this.canSteerLater(turn)) return false;
     const uuid =
       typeof message.uuid === "string" ? message.uuid : randomUUID();
     const content = AgyTransport.contentOf(message);
@@ -2484,8 +2552,14 @@ export class AgyTransport implements KernelSession {
       this.queuedTurnDone.delete(uuid);
       void turn.done.promise.then(() => steeredDone.resolve());
     }
+    turn.bgReplyCompleted = false;
+    turn.promptEmittedText = false;
+    this.flushedTextPlannerStep = Math.max(
+      this.flushedTextPlannerStep,
+      this.mainTranscript.completedTextPlannerStep,
+    );
     turn.begun = new Date();
-    turn.prompt = connection.request(
+    const nextPrompt = connection.request(
       "session/prompt",
       {
         sessionId: session,
@@ -2493,11 +2567,15 @@ export class AgyTransport implements KernelSession {
       },
       { timeoutMs: 0 },
     );
+    // Avoid unhandledRejection if this steered prompt rejects before `run()`
+    // finishes awaiting the previous prompt; `run()` still observes it on await.
+    nextPrompt.catch(() => {});
+    turn.prompt = nextPrompt;
     return true;
   }
 
   private drainSteerableQueued(): void {
-    if (this.queue.length === 0 || this.hasRunningForegroundTool) return;
+    if (this.queue.length === 0) return;
     const next = this.queue[0];
     if (this.steer(next)) {
       this.queue.shift();
@@ -2670,25 +2748,6 @@ export class AgyTransport implements KernelSession {
     let error: string | null = null;
     let stopReason: string | null = null;
     let preCheckpoints = 0;
-    let checkedAt = Date.now();
-    const watchdog = setInterval(() => {
-      const now = Date.now();
-      const slept =
-        now - checkedAt >
-        this.timings.checkEveryMs + this.timings.sleepToleranceMs;
-      checkedAt = now;
-      if (slept || turn.cancelled || this.isWaiting(turn)) {
-        turn.heard = new Date(now);
-        return;
-      }
-      const limit = this.hasActiveBackgroundAgents
-        ? this.timings.backgroundStallAfterMs
-        : this.timings.stallAfterMs;
-      if (now - turn.heard.getTime() < limit) return;
-      turn.stalled = true;
-      this.interrupt();
-      this.dropConnection();
-    }, this.timings.checkEveryMs);
 
     const MAX_FAILOVER_ATTEMPTS = 16;
     const triedAccounts = new Set<string>();
@@ -2701,10 +2760,14 @@ export class AgyTransport implements KernelSession {
         stopReason = null;
         try {
           const session = await this.ensureSession();
-          if (this.closed || (turn.cancelled && !turn.stalled)) break;
+          if (this.closed || turn.cancelled) break;
           await this.applyAcpMode();
           preCheckpoints = (await this.readMainCheckpointsAsync()).length;
-          if (this.closed || (turn.cancelled && !turn.stalled)) break;
+          this.flushedTextPlannerStep = Math.max(
+            this.flushedTextPlannerStep,
+            this.mainTranscript.completedTextPlannerStep,
+          );
+          if (this.closed || turn.cancelled) break;
           if (this.connection === null) {
             throw new AcpError(ACP_CLOSED_CODE, "Antigravity stopped");
           }
@@ -2819,9 +2882,8 @@ export class AgyTransport implements KernelSession {
               ? "Sign in to Antigravity in Plugins → Antigravity."
               : caught.toString();
           } else if (caught instanceof AcpError) {
-            error = turn.stalled
-              ? "Antigravity stopped answering, and was restarted."
-              : caught.closed && turn.cancelled
+            error =
+              caught.closed && turn.cancelled
                 ? null
                 : saidError(caught.message, caught.data);
             if (
@@ -2837,7 +2899,7 @@ export class AgyTransport implements KernelSession {
             }
           }
 
-          if (turn.cancelled && !turn.stalled) {
+          if (turn.cancelled) {
             error = null;
             break;
           }
@@ -2846,7 +2908,6 @@ export class AgyTransport implements KernelSession {
             error !== null &&
             !turn.cancelled &&
             !this.closed &&
-            !turn.stalled &&
             !this.runtime.isApiKeyMode &&
             typeof this.runtime.failoverAccount === "function" &&
             attempt < MAX_FAILOVER_ATTEMPTS;
@@ -2862,7 +2923,7 @@ export class AgyTransport implements KernelSession {
 
           await this.drainNotifications();
           if (this.closed || turn.cancelled) {
-            if (turn.cancelled && !turn.stalled) error = null;
+            if (turn.cancelled) error = null;
             break;
           }
           this.closeOpen();
@@ -2890,7 +2951,7 @@ export class AgyTransport implements KernelSession {
               refreshedExhausted = true;
             }
           } catch {
-            if (turn.cancelled && !turn.stalled) error = null;
+            if (turn.cancelled) error = null;
             break;
           }
           if (failover.fromAccountId) {
@@ -2905,14 +2966,13 @@ export class AgyTransport implements KernelSession {
               hasHistory: true,
             });
             if (this.closed || turn.cancelled) {
-              if (turn.cancelled && !turn.stalled) error = null;
+              if (turn.cancelled) error = null;
               break;
             }
-            turn.heard = new Date();
             continue;
           }
           if (this.closed || turn.cancelled) {
-            if (turn.cancelled && !turn.stalled) error = null;
+            if (turn.cancelled) error = null;
             break;
           }
 
@@ -2931,7 +2991,6 @@ export class AgyTransport implements KernelSession {
         }
       }
     } finally {
-      clearInterval(watchdog);
       if (isCompact) {
         this.emitStream({
           type: "system",
@@ -3211,6 +3270,7 @@ export class AgyTransport implements KernelSession {
     }
     if (await this.mainTranscript.syncFromFileAsync(filePath, st)) {
       this.claimedTranscriptSteps.clear();
+      this.flushedTextPlannerStep = -1;
     }
   }
 
@@ -3225,6 +3285,7 @@ export class AgyTransport implements KernelSession {
     if (!filePath) return [];
     if (this.mainTranscript.syncFromFile(filePath)) {
       this.claimedTranscriptSteps.clear();
+      this.flushedTextPlannerStep = -1;
     }
     return this.mainTranscript.effectiveEntries();
   }
@@ -3318,34 +3379,29 @@ export class AgyTransport implements KernelSession {
     }
   }
 
-  // --- Watchdog & interrupt --------------------------------------------------
+  // --- Interrupt & MCP abort -------------------------------------------------
 
-  private isWaiting(turn: ActiveTurn): boolean {
-    if (this.asked.size > 0 || this.mcpOpen > 0) return true;
-    for (const bg of this.bgCommands.values()) {
-      if (!bg.isDaemon) return true;
+  private abortInFlightMcp(): void {
+    for (const controller of [...this.mcpAborts]) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors.
+      }
     }
-    for (const id of turn.calls) {
-      const call = this.calls.get(id);
-      if (!call || !call.acp.running) continue;
-      if (!(this.bgCommands.get(call.claudeId)?.isDaemon ?? false)) return true;
-    }
-    return false;
+    this.mcpAborts.clear();
   }
 
-  private get hasActiveBackgroundAgents(): boolean {
-    return (
-      this.activeSubagentTasks.size > 0 ||
-      Boolean(this.swarm?.hasActiveWorkers)
-    );
+  private mcpTimeoutFor(server: string): number {
+    if (this.hasExplicitMcpTimeout) return this.timings.mcpRequestTimeoutMs;
+    if (server === "remote") {
+      return Math.max(this.timings.mcpRequestTimeoutMs, 11 * 60 * 1000);
+    }
+    return this.timings.mcpRequestTimeoutMs;
   }
 
   private get hasBackgroundWork(): boolean {
     return this.bgCommands.size > 0 || this.activeSubagentTasks.size > 0;
-  }
-
-  private noteBackgroundActivity(): void {
-    if (this.turn) this.turn.heard = new Date();
   }
 
   private interrupt(): void {
@@ -3357,6 +3413,7 @@ export class AgyTransport implements KernelSession {
       deferred.resolve(null);
     }
     this.asked.clear();
+    this.abortInFlightMcp();
     if (!this.open && this.starting !== null) {
       this.dropConnection();
     } else if (this.agySession !== null) {
@@ -3378,24 +3435,59 @@ export class AgyTransport implements KernelSession {
     this.blockIdleTimer = setTimeout(() => {
       this.blockIdleTimer = null;
       if (!this.closed && this.block !== null && this.hasBackgroundWork) {
+        const wasText = this.block.kind === "text";
         this.closeOpen();
+        if (wasText && this.turn && !this.hasRunningForegroundTool) {
+          this.readMainTranscriptSync();
+          this.flushCompletedPlannerBlock({ drain: false });
+          if (!this.turn.bgReplyCompleted && this.mainTranscript.size < 0) {
+            this.turn.bgReplyCompleted = true;
+          }
+          if (this.turn.bgReplyCompleted) {
+            this.drainSteerableQueued();
+          }
+        }
       }
     }, this.timings.bgBlockIdleFlushDelayMs);
   }
 
-  private flushCompletedPlannerBlock(): void {
-    const block = this.block;
-    if (block === null || block.kind !== "text" || !this.hasBackgroundWork) {
-      return;
-    }
+  private flushCompletedPlannerBlock(
+    opts: { drain?: boolean } = {},
+  ): void {
+    const turn = this.turn;
+    if (!this.hasBackgroundWork || turn === null) return;
     const step = this.mainTranscript.completedTextPlannerStep;
     const content = this.mainTranscript.completedTextPlannerContent;
-    if (step <= this.flushedTextPlannerStep || content === null) return;
-    const buffered = block.text.trim();
-    if (!buffered) return;
-    if (content.trim() === buffered || content.includes(buffered)) {
+    if (
+      this.mainTranscript.size >= 0 &&
+      step < this.mainTranscript.lastStepIndex
+    ) {
+      if (turn.bgReplyCompleted) {
+        turn.bgReplyCompleted = false;
+        turn.promptEmittedText = false;
+      }
+      return;
+    }
+    if (step <= this.flushedTextPlannerStep || content === null) {
+      return;
+    }
+    const block = this.block;
+    if (block !== null) {
+      if (block.kind !== "text") return;
+      const buffered = block.text.trim();
+      if (!buffered) return;
+      if (content.trim() !== buffered && !content.includes(buffered)) return;
       this.flushedTextPlannerStep = step;
       this.closeOpen();
+    } else {
+      if (!turn.promptEmittedText) return;
+      this.flushedTextPlannerStep = step;
+    }
+    if (!this.hasRunningForegroundTool) {
+      turn.bgReplyCompleted = true;
+      if (opts.drain !== false) {
+        this.drainSteerableQueued();
+      }
     }
   }
 
@@ -3654,7 +3746,6 @@ export class AgyTransport implements KernelSession {
         toolUses: 0,
         tokens: 0,
       });
-      this.noteBackgroundActivity();
       this.emitStream({
         type: "system",
         subtype: "task_started",
@@ -3666,6 +3757,7 @@ export class AgyTransport implements KernelSession {
       });
     }
     this.watchSubagentTranscript(call.claudeId, convId);
+    this.ensureBgCommandPolling();
     this.scheduleBgBlockIdleFlush();
   }
 
@@ -3677,7 +3769,10 @@ export class AgyTransport implements KernelSession {
     const state = this.activeSubagentTasks.get(toolUseId);
     if (!state) return;
     this.activeSubagentTasks.delete(toolUseId);
-    this.noteBackgroundActivity();
+    if (this.turn && status !== "stopped" && this.hasBackgroundWork) {
+      this.turn.bgReplyCompleted = false;
+      this.turn.promptEmittedText = false;
+    }
     const text = summary && summary.length > 0 ? summary : state.lastReply;
     const event: Record<string, unknown> = {
       type: "system",
@@ -3694,13 +3789,14 @@ export class AgyTransport implements KernelSession {
       event.usage = usage;
     }
     this.emitStream(event);
+    this.ensureBgCommandPolling();
   }
 
   private ensureBgCommandPolling(): void {
     const hasRunningBash = [...this.calls.values()].some(
       (c) => c.told && !c.done && c.parentToolUseId === null && c.name === "Bash",
     );
-    if (!hasRunningBash && this.bgCommands.size === 0) {
+    if (!hasRunningBash && !this.hasBackgroundWork) {
       if (this.bgPollTimer !== null) {
         clearInterval(this.bgPollTimer);
         this.bgPollTimer = null;
@@ -3725,7 +3821,7 @@ export class AgyTransport implements KernelSession {
     const runningBash = [...this.calls.values()].filter(
       (c) => c.told && !c.done && c.parentToolUseId === null && c.name === "Bash",
     );
-    if (runningBash.length === 0) {
+    if (runningBash.length === 0 && !this.hasBackgroundWork) {
       if (this.bgPollTimer !== null) {
         clearInterval(this.bgPollTimer);
         this.bgPollTimer = null;
@@ -3797,7 +3893,6 @@ export class AgyTransport implements KernelSession {
       isDaemon: call.acp.input.IsDaemon === true,
     };
     this.bgCommands.set(call.claudeId, bg);
-    this.noteBackgroundActivity();
     if (agyTaskId !== null) this.agyBgTaskIdToCall.set(agyTaskId, call.claudeId);
     if (!call.done && !call.bgResultSent) {
       call.bgResultSent = true;
@@ -3846,7 +3941,15 @@ export class AgyTransport implements KernelSession {
     const bg = this.bgCommands.get(toolUseId);
     if (!bg) return;
     this.bgCommands.delete(toolUseId);
-    this.noteBackgroundActivity();
+    if (
+      this.turn &&
+      !bg.isDaemon &&
+      status !== "stopped" &&
+      this.hasBackgroundWork
+    ) {
+      this.turn.bgReplyCompleted = false;
+      this.turn.promptEmittedText = false;
+    }
     if (bg.agyTaskId !== null) this.agyBgTaskIdToCall.delete(bg.agyTaskId);
     const event: Record<string, unknown> = {
       type: "system",
@@ -3901,11 +4004,9 @@ export class AgyTransport implements KernelSession {
       },
       onBytesRead: (bytes) => {
         this._subagentBytesReadCount += bytes;
-        if (bytes > 0) this.noteBackgroundActivity();
       },
       onUsage: (entries) => {
         if (this.closed) return;
-        if (entries.length > 0) this.noteBackgroundActivity();
         const state = this.activeSubagentTasks.get(toolUseId);
         for (const entry of entries) {
           this.emitSubagentUsage({
@@ -3924,7 +4025,6 @@ export class AgyTransport implements KernelSession {
         isWorking: boolean,
       ) => {
         if (this.closed) return;
-        this.noteBackgroundActivity();
         this.emitStream({
           type: "system",
           subtype: "subagent_transcript",
@@ -4046,11 +4146,7 @@ export class AgyTransport implements KernelSession {
       pollIntervalMs: this.timings.swarmPollIntervalMs,
       onSnapshot: (snapshot) => {
         if (this.closed) return;
-        const hadSwarm = this.swarm !== null;
         this.swarm = snapshot;
-        if (hadSwarm || snapshot.hasActiveWorkers) {
-          this.noteBackgroundActivity();
-        }
         this.emitStream({
           type: "system",
           subtype: "swarm_update",
@@ -4063,7 +4159,6 @@ export class AgyTransport implements KernelSession {
       },
       onWorkerUsage: (events) => {
         if (this.closed) return;
-        if (events.length > 0) this.noteBackgroundActivity();
         for (const event of events) {
           this.emitSubagentUsage({
             source: "swarm",
@@ -4352,7 +4447,7 @@ export class AgyTransport implements KernelSession {
 
   private async startSession(): Promise<string> {
     const startAborted = (): boolean =>
-      this.closed || Boolean(this.turn?.cancelled && !this.turn.stalled);
+      this.closed || Boolean(this.turn?.cancelled);
     const abortStart = (transport?: AgyAcpTransport): never => {
       if (transport) {
         void transport.close();
@@ -4617,18 +4712,24 @@ export class AgyTransport implements KernelSession {
   // --- MCP servers -----------------------------------------------------------
 
   private resolveMcpServers(): Record<string, unknown>[] {
-    const out: Record<string, unknown>[] = formatAcpMcpServers(
-      this.hostMcpServers,
+    // Always proxy SDK MCP servers (e.g. `baocode`, which serves
+    // `generate_image` and `browser_screenshot`) through our local loopback
+    // endpoint even when the host also supplied an HTTP entry in
+    // `hostMcpServers`: `agy acp` strips MCP image blocks from its
+    // `tool_call_update` payloads (offloading them to brain/ files), so we
+    // must observe each `tools/call` reply via `noteMcpResult`.
+    const sdkSet = new Set(
+      this.sdkServers.filter(
+        (name): name is string => typeof name === "string" && name.length > 0,
+      ),
     );
-    const providedNames = new Set<string>(
-      this.hostMcpServers.map((server) => server.name),
+    const passThrough = this.hostMcpServers.filter(
+      (server) => !sdkSet.has(server.name),
     );
+    const out: Record<string, unknown>[] = formatAcpMcpServers(passThrough);
 
-    // For any SDK server not already given an HTTP endpoint by the host, start
-    // a local loopback HTTP bridge forwarding via `host.mcpCall` or `mcp_message`.
     const existingLocal = new Map(this.localEndpoints.map((e) => [e.name, e]));
-    for (const name of this.sdkServers) {
-      if (providedNames.has(name)) continue;
+    for (const name of sdkSet) {
       let endpoint = existingLocal.get(name);
       if (!endpoint) {
         endpoint = startLocalMcpEndpoint(name, (msg) =>
@@ -4646,65 +4747,358 @@ export class AgyTransport implements KernelSession {
     server: string,
     message: Record<string, unknown>,
   ): Promise<Record<string, unknown> | null> {
-    this.mcpOpen++;
-    try {
-      let answer: Record<string, unknown> | null = null;
-      if (typeof this.ctx.host.mcpCall === "function") {
-        answer =
-          (await this.ctx.host.mcpCall(server, message, this.ctx.instanceId)) ??
-          null;
+    const matchedCall = this.matchMcpCall(server, message, true);
+    const forwarded = this.withToolUseMeta(message, matchedCall);
+    const mcpTimeoutMs = this.mcpTimeoutFor(server);
+    let answer: Record<string, unknown> | null = null;
+    if (typeof this.ctx.host.mcpCall === "function") {
+      answer =
+        (await this.raceMcpWithAbort(
+          server,
+          mcpTimeoutMs,
+          this.ctx.host.mcpCall(server, forwarded, this.ctx.instanceId),
+        )) ?? null;
+    } else {
+      const hostEntry = this.hostMcpServers.find((s) => s.name === server);
+      if (hostEntry) {
+        answer = await this.forwardHostMcpHttp(
+          hostEntry,
+          forwarded,
+          mcpTimeoutMs,
+        );
       } else {
-        const response = await this.kernel.request(
-          "mcp_message",
-          { server_name: server, message },
-          60 * 60 * 1000,
+        const response = await this.raceMcpWithAbort(
+          server,
+          mcpTimeoutMs,
+          this.kernel.request(
+            "mcp_message",
+            { server_name: server, message: forwarded },
+            mcpTimeoutMs,
+          ),
         );
         if (!("id" in message)) return null;
-        answer = isRecord(response.mcp_response) ? response.mcp_response : null;
+        answer = isRecord(response.mcp_response)
+          ? response.mcp_response
+          : null;
       }
-      if (!("id" in message)) return null;
-      this.noteMcpResult(server, message, answer);
-      return answer;
-    } finally {
-      this.mcpOpen--;
     }
+    if (!("id" in message)) return null;
+    this.noteMcpResult(server, message, answer, matchedCall);
+    return answer;
+  }
+
+  private async raceMcpWithAbort<T>(
+    server: string,
+    timeoutMs: number,
+    work: Promise<T>,
+  ): Promise<T> {
+    const controller = new AbortController();
+    this.mcpAborts.add(controller);
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Prevent unhandled rejections if the underlying promise rejects after timeout/cancel.
+    work.catch(() => {});
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const onAbort = (): void => {
+          reject(
+            new Error(
+              timedOut
+                ? `MCP server "${server}" timed out after ${timeoutMs}ms`
+                : `MCP request to "${server}" was cancelled`,
+            ),
+          );
+        };
+        if (controller.signal.aborted) {
+          onAbort();
+          return;
+        }
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+        if (timeoutMs > 0) {
+          timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, timeoutMs);
+          timer.unref?.();
+        }
+        work.then(
+          (val) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            resolve(val);
+          },
+          (err) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.mcpAborts.delete(controller);
+    }
+  }
+
+  private async forwardHostMcpHttp(
+    server: McpHttpServerConfig,
+    message: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown> | null> {
+    const controller = new AbortController();
+    this.mcpAborts.add(controller);
+    let timedOutPhase: "request" | "body" | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const armTimer = (ms: number, phase: "request" | "body"): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (ms > 0) {
+        timer = setTimeout(() => {
+          timedOutPhase = phase;
+          controller.abort();
+        }, ms);
+        timer.unref?.();
+      }
+    };
+    const bodyTimeoutMs =
+      timeoutMs > 0
+        ? Math.min(this.timings.mcpBodyTimeoutMs, timeoutMs)
+        : this.timings.mcpBodyTimeoutMs;
+    armTimer(timeoutMs, "request");
+    try {
+      const response = await fetch(server.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(server.headers ?? {}),
+        },
+        body: JSON.stringify(message),
+        signal: controller.signal,
+      });
+      if (response.status === 202 || response.status === 204) {
+        void response.body?.cancel().catch(() => {});
+        return null;
+      }
+      armTimer(bodyTimeoutMs, "body");
+      const text = await response.text();
+      if (!text.trim()) return null;
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        return isRecord(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    } catch (error) {
+      if (timedOutPhase === "request") {
+        throw new Error(
+          `MCP server "${server.name}" timed out after ${timeoutMs}ms`,
+        );
+      }
+      if (timedOutPhase === "body") {
+        throw new Error(
+          `MCP server "${server.name}" response body timed out after ${bodyTimeoutMs}ms`,
+        );
+      }
+      if (controller.signal.aborted) {
+        throw new Error(`MCP request to "${server.name}" was cancelled`);
+      }
+      throw error;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.mcpAborts.delete(controller);
+    }
+  }
+
+  private withToolUseMeta(
+    message: Record<string, unknown>,
+    call: TrackedCall | null,
+  ): Record<string, unknown> {
+    if (call === null || message.method !== "tools/call") return message;
+    const params = asRecord(message.params);
+    const meta = asRecord(params._meta);
+    if (typeof meta["claudecode/toolUseId"] === "string") return message;
+    return {
+      ...message,
+      params: {
+        ...params,
+        _meta: {
+          ...meta,
+          "claudecode/toolUseId": call.claudeId,
+        },
+      },
+    };
+  }
+
+  private isMainSessionMcpCall(message: Record<string, unknown>): boolean {
+    if (message.method !== "tools/call") return false;
+    const params = asRecord(message.params);
+    const meta = asRecord(params._meta);
+    const conversation = meta["antigravity.google/conversation_id"];
+    if (
+      conversation !== undefined &&
+      conversation !== null &&
+      conversation !== this.agySession
+    ) {
+      return false;
+    }
+    return typeof params.name === "string" && params.name.length > 0;
+  }
+
+  private matchMcpCall(
+    server: string,
+    message: Record<string, unknown>,
+    reserve: boolean,
+  ): TrackedCall | null {
+    if (!this.isMainSessionMcpCall(message)) return null;
+    const params = asRecord(message.params);
+    const name = `mcp__${server}__${params.name}`;
+    const argsKey = isRecord(params.arguments)
+      ? stableCanonicalJson(params.arguments)
+      : null;
+    let firstByName: TrackedCall | null = null;
+    for (const c of this.calls.values()) {
+      if (
+        !c.told ||
+        c.done ||
+        c.parentToolUseId !== null ||
+        c.mcpResult !== null ||
+        c.name !== name
+      ) {
+        continue;
+      }
+      if (reserve && c.mcpMatched) continue;
+      if (argsKey !== null && stableCanonicalJson(c.input) === argsKey) {
+        if (reserve) c.mcpMatched = true;
+        return c;
+      }
+      if (firstByName === null) firstByName = c;
+    }
+    if (firstByName !== null && reserve) firstByName.mcpMatched = true;
+    return firstByName;
   }
 
   private noteMcpResult(
     server: string,
     message: Record<string, unknown>,
     answer: Record<string, unknown> | null,
+    matchedCall: TrackedCall | null = null,
   ): void {
-    if (message.method !== "tools/call") return;
+    if (!this.isMainSessionMcpCall(message)) return;
     if (!answer || !isRecord(answer.result)) return;
-    const params = asRecord(message.params);
-    const meta = asRecord(params._meta);
-    const conversation = meta["antigravity.google/conversation_id"];
-    if (conversation !== undefined && conversation !== null && conversation !== this.agySession) {
+    if (
+      matchedCall !== null &&
+      !matchedCall.done &&
+      matchedCall.mcpResult === null
+    ) {
+      matchedCall.mcpResult = answer.result;
       return;
     }
+    const call = this.matchMcpCall(server, message, false);
+    if (call !== null) {
+      call.mcpResult = answer.result;
+      return;
+    }
+    const params = asRecord(message.params);
     const name = `mcp__${server}__${params.name}`;
-    for (const c of this.calls.values()) {
-      if (
-        c.told &&
-        !c.done &&
-        c.parentToolUseId === null &&
-        c.mcpResult === null &&
-        c.name === name
-      ) {
-        c.mcpResult = answer.result;
-        return;
-      }
+    const argsKey = isRecord(params.arguments)
+      ? stableCanonicalJson(params.arguments)
+      : null;
+    this.pendingMcpResults.push({ name, argsKey, result: answer.result });
+    if (this.pendingMcpResults.length > MAX_PENDING_MCP_RESULTS) {
+      this.pendingMcpResults.shift();
     }
   }
 
+  private claimPendingMcpResult(call: TrackedCall): void {
+    if (
+      call.mcpResult !== null ||
+      call.parentToolUseId !== null ||
+      this.pendingMcpResults.length === 0
+    ) {
+      return;
+    }
+    const argsKey = stableCanonicalJson(call.input);
+    let idx = -1;
+    if (argsKey !== null) {
+      idx = this.pendingMcpResults.findIndex(
+        (entry) => entry.name === call.name && entry.argsKey === argsKey,
+      );
+    }
+    if (idx < 0) {
+      idx = this.pendingMcpResults.findIndex(
+        (entry) => entry.name === call.name,
+      );
+    }
+    if (idx >= 0) {
+      const [claimed] = this.pendingMcpResults.splice(idx, 1);
+      call.mcpResult = claimed!.result;
+    }
+  }
+
+  private async recoverOffloadedImagesAsync(
+    output: string,
+  ): Promise<Record<string, unknown> | null> {
+    if (!this.brainDir || !output.includes("[Resource offloaded to file://")) {
+      return null;
+    }
+    let realBrainRoot: string;
+    try {
+      realBrainRoot = realpathSync(resolve(this.brainDir));
+    } catch {
+      return null;
+    }
+    const keptLines: string[] = [];
+    const imageBlocks: Array<Record<string, unknown>> = [];
+    for (const line of splitLines(output)) {
+      const match = OFFLOADED_RESOURCE_LINE.exec(line.trim());
+      if (!match) {
+        keptLines.push(line);
+        continue;
+      }
+      const decoded = decodeFileUri(match[1]!);
+      const mimeType = decoded ? offloadedImageMime(decoded) : null;
+      if (!decoded || !mimeType) {
+        keptLines.push(line);
+        continue;
+      }
+      try {
+        const realTarget = realpathSync(decoded);
+        if (!isWithinDir(realBrainRoot, realTarget)) {
+          keptLines.push(line);
+          continue;
+        }
+        const info = await stat(realTarget);
+        if (!info.isFile() || info.size <= 0 || info.size > MAX_OFFLOADED_IMAGE_BYTES) {
+          keptLines.push(line);
+          continue;
+        }
+        const bytes = await readFile(realTarget);
+        imageBlocks.push({
+          type: "image",
+          mimeType,
+          data: bytes.toString("base64"),
+        });
+      } catch {
+        keptLines.push(line);
+      }
+    }
+    if (imageBlocks.length === 0) return null;
+    const text = keptLines.join("\n").trimEnd();
+    return {
+      content: [
+        ...(text.length > 0 ? [{ type: "text", text }] : []),
+        ...imageBlocks,
+      ],
+      isError: false,
+    };
+  }
+
   private dropConnection(): void {
+    this.abortInFlightMcp();
     const connection = this.connection;
     this.connection = null;
     this.open = false;
     this.currentAcpMode = null;
     this.pendingAcpMode = null;
     this.pendingNotifications.length = 0;
+    this.pendingMcpResults.length = 0;
     if (this.bgPollTimer !== null) {
       clearInterval(this.bgPollTimer);
       this.bgPollTimer = null;
@@ -4715,8 +5109,47 @@ export class AgyTransport implements KernelSession {
     connection?.close();
   }
 
+  private isSessionIdle(): boolean {
+    return (
+      this.turn === null &&
+      ![...this.calls.values()].some((c) => c.acp.running) &&
+      !this.swarm?.hasActiveWorkers
+    );
+  }
+
+  /**
+   * Drops an idle underlying `agy` connection after a proxy change so the next
+   * turn reconnects with the updated proxy environment; defers until idle when
+   * a turn, tool call, or swarm worker is active.
+   */
+  recycleForProxyChange(): void {
+    if (this.closed || this.connection === null) {
+      this.pendingProxyRecycle = false;
+      return;
+    }
+    if (this.isSessionIdle()) {
+      this.pendingProxyRecycle = false;
+      if (this.idleTimer !== null) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
+      this.dropConnection();
+      return;
+    }
+    this.pendingProxyRecycle = true;
+  }
+
   private idleSoon(): void {
     this.lastUsed = new Date();
+    if (this.pendingProxyRecycle && this.isSessionIdle()) {
+      this.pendingProxyRecycle = false;
+      if (this.idleTimer !== null) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
+      this.dropConnection();
+      return;
+    }
     if (this.connection && this.idleEvictable) {
       this.connection.transport.idle = true;
     }
@@ -4725,14 +5158,11 @@ export class AgyTransport implements KernelSession {
       ? this.timings.botIdleForMs
       : this.timings.idleForMs;
     this.idleTimer = setTimeout(() => {
-      if (
-        this.turn !== null ||
-        [...this.calls.values()].some((c) => c.acp.running) ||
-        Boolean(this.swarm?.hasActiveWorkers)
-      ) {
+      if (!this.isSessionIdle()) {
         this.idleSoon();
         return;
       }
+      this.pendingProxyRecycle = false;
       this.dropConnection();
     }, waitMs);
   }
@@ -5200,7 +5630,6 @@ export class AgyTransport implements KernelSession {
       return null;
     }
     if (params.sessionId !== this.agySession) return null;
-    if (this.turn) this.turn.heard = new Date();
 
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
@@ -5218,11 +5647,21 @@ export class AgyTransport implements KernelSession {
           typeof update.toolCallId === "string" ? update.toolCallId : null;
         if (!this.isChildCallId(toolCallId)) this.closeOpen();
         const call = this.trackToolCall(update);
+        if (
+          call &&
+          this.turn &&
+          !this.isChildCallId(toolCallId) &&
+          !this.bgCommands.has(call.claudeId) &&
+          call.acp.running
+        ) {
+          this.turn.bgReplyCompleted = false;
+        }
         if (call) return this.progress(call, connection);
         break;
       }
       case "plan":
         this.closeOpen();
+        if (this.turn) this.turn.bgReplyCompleted = false;
         this.emitTodos(update);
         break;
       case "current_mode_update": {
@@ -5493,7 +5932,13 @@ export class AgyTransport implements KernelSession {
 
   private chunk(kind: BlockKind, text: string): void {
     if (!text) return;
-    if (kind === "text" && this.turn) this.turn.emittedText = true;
+    if (this.turn) {
+      this.turn.bgReplyCompleted = false;
+      if (kind === "text") {
+        this.turn.emittedText = true;
+        this.turn.promptEmittedText = true;
+      }
+    }
     let block = this.block;
     if (block === null || block.kind !== kind) {
       this.closeOpen();
@@ -5722,6 +6167,7 @@ export class AgyTransport implements KernelSession {
     connection: AgyTransportConnection,
   ): Promise<void> | null {
     call.done = true;
+    this.claimPendingMcpResult(call);
     const targetPath = this.targetPathOf(call);
     const isBrainArtifact = this.isBrainArtifactPath(targetPath);
     const isPlanArtifact = this.isPlanArtifactPath(targetPath);
@@ -5754,8 +6200,13 @@ export class AgyTransport implements KernelSession {
       cachedEntry.stepIndex >= 0;
     const needsAsyncFallback =
       needsFallback && (cachedEntry === null || needsStepOutput);
+    const needsOffloadedImages =
+      call.mcpResult === null &&
+      !call.acp.failed &&
+      this.brainDir !== null &&
+      (call.acp.output ?? "").includes("[Resource offloaded to file://");
 
-    if (readPath === null && !needsAsyncFallback) {
+    if (readPath === null && !needsAsyncFallback && !needsOffloadedImages) {
       this.completeFinish(call, {
         targetPath,
         isBrainArtifact,
@@ -5771,6 +6222,7 @@ export class AgyTransport implements KernelSession {
       isPlanArtifact,
       readPath,
       needsFallback,
+      needsOffloadedImages,
       preClaimed: cachedEntry,
     });
   }
@@ -5784,6 +6236,7 @@ export class AgyTransport implements KernelSession {
       isPlanArtifact: boolean;
       readPath: string | null;
       needsFallback: boolean;
+      needsOffloadedImages: boolean;
       preClaimed: MainTranscriptEntry | null;
     },
   ): Promise<void> {
@@ -5800,6 +6253,15 @@ export class AgyTransport implements KernelSession {
         params.preClaimed,
       );
       if (this.closed || this.connection !== params.connection) return;
+    }
+    if (params.needsOffloadedImages && call.mcpResult === null) {
+      const recovered = await this.recoverOffloadedImagesAsync(
+        call.acp.output ?? "",
+      );
+      if (this.closed || this.connection !== params.connection) return;
+      if (recovered !== null) {
+        call.mcpResult = recovered;
+      }
     }
     this.completeFinish(call, {
       targetPath: params.targetPath,

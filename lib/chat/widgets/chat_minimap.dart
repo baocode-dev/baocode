@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_column.dart';
@@ -85,6 +86,7 @@ enum ChatMinimapSide {
 class ChatMinimap extends StatefulWidget {
   const ChatMinimap({
     super.key,
+    this.cacheKey,
     required this.rowCount,
     required this.rowAt,
     required this.span,
@@ -95,7 +97,6 @@ class ChatMinimap extends StatefulWidget {
     required this.onSeek,
     required this.onSeekEnd,
     this.at = ChatMinimapSide.left,
-    this.sessionId,
     this.marked,
     this.onToggleMark,
     this.marks,
@@ -106,19 +107,21 @@ class ChatMinimap extends StatefulWidget {
     this.onPointerPanZoomEnd,
   });
 
+  /// Optional identity key (typically the conversation's [ChatFeed]) used
+  /// to retain sampled row layouts across widget recreation when switching
+  /// between conversations.
+  final Object? cacheKey;
+
   /// The side of the column it is on: the one the column keeps its room
   /// on.
   final ChatMinimapSide at;
 
-  /// The conversation's id, for the marks kept with it.
-  final String? sessionId;
+  /// Whether the message at [row] is marked for review.
+  final bool Function(int row, UserMessageItem message)? marked;
 
-  /// Whether [message] is marked for review.
-  final bool Function(UserMessageItem message)? marked;
-
-  /// Marks [message] for review, or unmarks it; null when marks cannot be
-  /// changed.
-  final ValueChanged<UserMessageItem>? onToggleMark;
+  /// Marks the message at [row] for review, or unmarks it; null when marks
+  /// cannot be changed.
+  final void Function(int row, UserMessageItem message)? onToggleMark;
 
   /// Notifies when the marks change.
   final Listenable? marks;
@@ -327,6 +330,13 @@ class _ChatMinimapState extends State<ChatMinimap>
     with TickerProviderStateMixin {
   // --- Samples ---------------------------------------------------------------
 
+  /// Retained sampled rows per conversation key so switching back skips
+  /// re-sampling unchanged items.
+  static final Expando<
+    ({double width, UserMessageStyle style, Map<ChatItem, _Sample> samples})
+  >
+  _sampleCache = Expando('chat minimap samples');
+
   /// Each item's, as last sampled: a changed item is a new one.
   Map<ChatItem, _Sample> _samples = Map.identity();
   List<_Sample> _rows = const [];
@@ -355,7 +365,12 @@ class _ChatMinimapState extends State<ChatMinimap>
     final width = math.max(160.0, (columnWidth / 16).round() * 16.0);
     final style = UserMessageStyle.current.value;
     if (width != _columnWidth || style != _style) {
-      _samples = Map.identity();
+      final key = widget.cacheKey;
+      final cached = key == null ? null : _sampleCache[key];
+      _samples =
+          cached != null && cached.width == width && cached.style == style
+          ? cached.samples
+          : Map.identity();
       _columnWidth = width;
       _style = style;
       _stale = true;
@@ -388,7 +403,8 @@ class _ChatMinimapState extends State<ChatMinimap>
     _usersAt = usersAt;
     _marked = [
       for (final row in users)
-        widget.marked?.call(widget.rowAt(row).item as UserMessageItem) ?? false,
+        widget.marked?.call(row, widget.rowAt(row).item as UserMessageItem) ??
+            false,
     ];
     // The tiles above the first row that changed (or moved) still hold.
     var same = 0;
@@ -400,6 +416,9 @@ class _ChatMinimapState extends State<ChatMinimap>
     }
     if (same < common || count != _rows.length) _dropTilesFrom(tops[same]);
     _samples = samples;
+    if (widget.cacheKey case final key?) {
+      _sampleCache[key] = (width: width, style: style, samples: samples);
+    }
     _rows = rows;
     _tops = tops;
   }
@@ -909,6 +928,7 @@ class _ChatMinimapState extends State<ChatMinimap>
       _lit = row;
       _lighting.forward(from: 0);
     }
+    if (row == null) _cardHovered = false;
     _peek.value = row == null
         ? null
         : (row: row, at: at + ChatMinimap._inset + _underRail);
@@ -952,10 +972,10 @@ class _ChatMinimapState extends State<ChatMinimap>
         message: item,
         before: before,
         after: said(row + 1, 1),
-        marked: widget.marked?.call(item) ?? false,
+        marked: widget.marked?.call(row, item) ?? false,
         onToggleMark: widget.onToggleMark == null
             ? null
-            : () => widget.onToggleMark!(item),
+            : () => widget.onToggleMark!(row, item),
       ),
       firstLine: _PeekCard.firstLine(before: before != null),
     );
@@ -1007,13 +1027,20 @@ class _ChatMinimapState extends State<ChatMinimap>
   void initState() {
     super.initState();
     widget.marks?.addListener(_marksChanged);
-    MarkedMessageHue.current.addListener(_marksChanged);
+    MarkedMessageHue.current.addListener(_hueChanged);
   }
 
-  /// The marks changed: the marked marks redraw, and the peek's button
-  /// shows the new state.
+  /// The marks changed: refresh marked flags, redraw, and update the peek
+  /// card's button state.
   void _marksChanged() {
     _stale = true;
+    _repaint.ping();
+    if (mounted) setState(() {});
+  }
+
+  /// The mark hue changed: repaint with the new color without re-syncing
+  /// row samples.
+  void _hueChanged() {
     _repaint.ping();
     if (mounted) setState(() {});
   }
@@ -1032,7 +1059,7 @@ class _ChatMinimapState extends State<ChatMinimap>
   @override
   void dispose() {
     widget.marks?.removeListener(_marksChanged);
-    MarkedMessageHue.current.removeListener(_marksChanged);
+    MarkedMessageHue.current.removeListener(_hueChanged);
     _peekClear?.cancel();
     _rail?.removeListener(_railChanged);
     _ticker.dispose();
@@ -1227,8 +1254,7 @@ class _ChatMinimapState extends State<ChatMinimap>
   /// How thick a user's message's mark is.
   static const _userMark = 3.0;
   final Paint _userPaint = Paint();
-  final Paint _markGlowPaint = Paint()
-    ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 2.5);
+  final Path _ribbonPath = Path();
 
   final Map<int, ui.Image> _tiles = {};
 
@@ -1437,6 +1463,8 @@ class _ChatMinimapState extends State<ChatMinimap>
     final snapped = (offset * _pixelRatio).roundToDouble() / _pixelRatio;
     final lighting = Curves.easeOutCubic.transform(_lighting.value);
     final height = size.height;
+    Color? markColor;
+    Color? markBackground;
     for (var i = 0; i < _users.length; i++) {
       var y = _usersAt[i] - snapped;
       if (y < -height) continue;
@@ -1472,6 +1500,8 @@ class _ChatMinimapState extends State<ChatMinimap>
       final out = ChatMinimap._outset * lit;
       final marked = i < _marked.length && _marked[i];
       if (marked) {
+        markColor ??= AppColors.mark;
+        markBackground ??= AppColors.code;
         _paintMarkedRibbon(
           canvas,
           size,
@@ -1480,6 +1510,8 @@ class _ChatMinimapState extends State<ChatMinimap>
           lit: lit,
           hover: hover,
           out: out,
+          mark: markColor,
+          background: markBackground,
         );
         continue;
       }
@@ -1500,10 +1532,9 @@ class _ChatMinimapState extends State<ChatMinimap>
     }
   }
 
-  /// A message marked for review: a horizontal bookmark ribbon with a
+  /// A message marked for review: a crisp horizontal bookmark ribbon with a
   /// swallowtail notch, spilling from the track toward the conversation's
-  /// column (to the left when the minimap is on the right), in
-  /// [AppColors.mark] with a faint glow.
+  /// column (to the left when the minimap is on the right), in [mark].
   void _paintMarkedRibbon(
     Canvas canvas,
     Size size,
@@ -1512,8 +1543,11 @@ class _ChatMinimapState extends State<ChatMinimap>
     required double lit,
     required double hover,
     required double out,
+    required Color mark,
+    required Color background,
   }) {
     final h = 6.5 + 1.5 * lit;
+    final rCap = h / 2;
     final extra = 8.0 + 2.0 * lit;
     const notch = 4.0;
     final right = widget.at == ChatMinimapSide.right;
@@ -1521,35 +1555,32 @@ class _ChatMinimapState extends State<ChatMinimap>
     final rightEdge = size.width - 1 + out;
     final l = right ? left - extra : left;
     final r = right ? rightEdge : rightEdge + extra;
-    final body = Path()
-      ..addRRect(
-        RRect.fromLTRBR(l, y - h / 2, r, y + h / 2, Radius.circular(h / 2)),
-      );
-    final cut = Path();
+    final ribbon = _ribbonPath..reset();
     if (right) {
-      cut
-        ..moveTo(l - 1, y - h)
+      ribbon
+        ..moveTo(l, y - rCap)
+        ..lineTo(r - rCap, y - rCap)
+        ..arcToPoint(Offset(r - rCap, y + rCap), radius: Radius.circular(rCap))
+        ..lineTo(l, y + rCap)
         ..lineTo(l + notch, y)
-        ..lineTo(l - 1, y + h)
         ..close();
     } else {
-      cut
-        ..moveTo(r + 1, y - h)
+      ribbon
+        ..moveTo(l + rCap, y - rCap)
+        ..lineTo(r, y - rCap)
         ..lineTo(r - notch, y)
-        ..lineTo(r + 1, y + h)
+        ..lineTo(r, y + rCap)
+        ..lineTo(l + rCap, y + rCap)
+        ..arcToPoint(Offset(l + rCap, y - rCap), radius: Radius.circular(rCap))
         ..close();
     }
-    final ribbon = Path.combine(ui.PathOperation.difference, body, cut);
-    final mark = AppColors.mark;
-    _markGlowPaint.color = mark.withValues(alpha: edge * 0.38);
-    canvas.drawPath(ribbon, _markGlowPaint);
     _userPaint.color = mark.withValues(
       alpha: edge * (0.82 + 0.1 * hover + (0.18 - 0.1 * hover) * lit),
     );
     canvas.drawPath(ribbon, _userPaint);
     // A small gap near the rounded end, as a bookmark's fold.
     final gap = right ? r - 9.5 : l + 4.5;
-    _userPaint.color = AppColors.code.withValues(alpha: edge * 0.6);
+    _userPaint.color = background.withValues(alpha: edge * 0.6);
     canvas.drawRRect(
       RRect.fromLTRBR(
         gap,
@@ -2015,22 +2046,25 @@ class _PeekState extends State<_Peek> with TickerProviderStateMixin {
     if (row == null) return const SizedBox.shrink();
     final content = widget.content(row);
     return AnimatedBuilder(
-      animation: Listenable.merge([_fade, _glide, _moved]),
+      animation: Listenable.merge([_fade, _glide, _moved, widget.target]),
       builder: (context, child) {
         final fade = Curves.easeOut.transform(_fade.value);
-        return CustomSingleChildLayout(
-          delegate: _PeekLayout(
-            widget.start,
-            _at - content.firstLine,
-            widget.maxWidth,
-            fromRight: widget.fromRight,
-          ),
-          child: Opacity(
-            opacity: fade,
-            child: Transform.translate(
-              // Out from the minimap.
-              offset: Offset((widget.fromRight ? 4 : -4) * (1 - fade), 0),
-              child: child,
+        return IgnorePointer(
+          ignoring: widget.target.value == null,
+          child: CustomSingleChildLayout(
+            delegate: _PeekLayout(
+              widget.start,
+              _at - content.firstLine,
+              widget.maxWidth,
+              fromRight: widget.fromRight,
+            ),
+            child: Opacity(
+              opacity: fade,
+              child: Transform.translate(
+                // Out from the minimap.
+                offset: Offset((widget.fromRight ? 4 : -4) * (1 - fade), 0),
+                child: child,
+              ),
             ),
           ),
         );
@@ -2254,25 +2288,27 @@ class _MarkButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final zh = Localizations.localeOf(context).languageCode.startsWith('zh');
-    final label = marked
-        ? (zh ? '取消标记' : 'Unmark')
-        : (zh ? '标记待审查' : 'Mark for review');
+    final l10n = context.l10n;
+    final label = marked ? l10n.minimapUnmarkMessage : l10n.minimapMarkMessage;
     return HoverTooltip(
       content: (context) => Text(label),
       showDelay: const Duration(milliseconds: 400),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: SizedBox(
-            width: 24,
-            height: 24,
-            child: Icon(
-              marked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-              size: 16,
-              color: marked ? AppColors.mark : AppColors.textMuted,
+      child: Semantics(
+        label: label,
+        button: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: SizedBox(
+              width: 24,
+              height: 24,
+              child: Icon(
+                marked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                size: 16,
+                color: marked ? AppColors.mark : AppColors.textMuted,
+              ),
             ),
           ),
         ),
@@ -2492,10 +2528,20 @@ class _Sampler {
     final most = bubbles ? width * 0.85 : width;
     // As the bubble shows it: what goes after its text (a long paste, lines
     // of a file) only as the tag in it, and of a long one its first lines.
-    final lines = splitCodeAppendix(item.text).body.trimRight().split('\n');
+    final body = splitCodeAppendix(item.text).body.trimRight();
+    const collapsed = UserMessageBubble.collapsedLines;
+    const maxSampleLines = 32;
     var widest = item.images.length * (thumb + 6);
-    for (final line in lines) {
+    var sampled = 0;
+    var at = 0;
+    while (at <= body.length && sampled < maxSampleLines) {
+      final nl = body.indexOf('\n', at);
+      final end = nl < 0 ? body.length : nl;
+      final line = body.substring(at, end);
       widest = math.max(widest, _units(line) * _char);
+      sampled++;
+      if (nl < 0 || widest >= most) break;
+      at = nl + 1;
     }
     final bubble = bubbles
         ? math.min(most, math.max(widest, 40) + 2 * padX)
@@ -2505,11 +2551,16 @@ class _Sampler {
     if (item.images.isNotEmpty) _y += (thumb + 8) * _scale;
     final room = math.max(_char * 4, bubble - 2 * padX);
     var rows = 0;
-    for (final line in lines) {
+    at = 0;
+    while (at <= body.length) {
+      final nl = body.indexOf('\n', at);
+      final end = nl < 0 ? body.length : nl;
+      final line = body.substring(at, end);
       rows += math.max(1, (_units(line) * _char / room).ceil());
+      if (rows > collapsed + 1 || nl < 0) break;
+      at = nl + 1;
     }
     // Up to one line more than it collapses to shows whole.
-    const collapsed = UserMessageBubble.collapsedLines;
     if (rows > collapsed + 1) rows = collapsed;
     _y += (rows * _line + padY) * _scale;
     _userAt = (top + _y) / 2;

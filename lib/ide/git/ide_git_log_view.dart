@@ -26,6 +26,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
 import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/islands.dart';
 import '../host_paths.dart';
@@ -2508,14 +2509,21 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
             },
       builder: (context, hovered) {
         // What is behind the circles: the row's color over the page's.
+        final style = ThemeSurfaceStyle.current;
         final background = Color.alphaBlend(
-          selected
-              ? (focused
-                    ? IdeListColors.activeSelection
-                    : IdeListColors.inactiveSelection)
-              : hovered
-              ? IdeListColors.hover
-              : Colors.transparent,
+          style != null
+              ? (selected
+                    ? style.selectedFillStart
+                    : hovered
+                    ? style.hoverFillStart
+                    : Colors.transparent)
+              : (selected
+                    ? (focused
+                          ? IdeListColors.activeSelection
+                          : IdeListColors.inactiveSelection)
+                    : hovered
+                    ? IdeListColors.hover
+                    : Colors.transparent),
           _background,
         );
         return Row(
@@ -4662,9 +4670,12 @@ class _PressableState extends State<_Pressable> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: _hover,
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(4),
+            fallbackDecoration: BoxDecoration(
               color: _hover ? themeColors['toolbar.hoverBackground'] : null,
               borderRadius: BorderRadius.circular(4),
             ),

@@ -29,8 +29,6 @@ final class _AppColorsCache {
       textMuted = colors['descriptionForeground'],
       textFaint = colors['disabledForeground'],
       accent = _resolveAccent(colors),
-      inlineCode = colors['textPreformat.foreground'],
-      inlineCodeBackground = colors['textPreformat.background'],
       added = colors['gitDecoration.addedResourceForeground'],
       addedBackground = _firstColor(colors, const [
         'diffEditor.insertedLineBackground',
@@ -78,6 +76,10 @@ final class _AppColorsCache {
       colors['editor.selectionBackground'],
       code,
     );
+    final codePalette = _resolveInlineCodeColors(colors);
+    inlineCode = codePalette.foreground;
+    inlineCodeBackground = codePalette.background;
+    inlineCodeBorder = codePalette.border;
   }
 
   final WorkbenchColors colors;
@@ -93,13 +95,15 @@ final class _AppColorsCache {
   final Color textMuted;
   final Color textFaint;
   final Color accent;
-  final Color inlineCode;
-  final Color inlineCodeBackground;
+  late final Color inlineCode;
+  late final Color inlineCodeBackground;
+  late final Color inlineCodeBorder;
   final Color added;
   final Color addedBackground;
   final Color removed;
   final Color removedBackground;
   final Color caution;
+  final Map<MarkedMessageHue, Color> _marks = {};
   late final Color sidebarMaterialSurface;
   late final Color conversationMaterialSurface;
   late final Color unfocusedConversationMaterialSurface;
@@ -142,11 +146,55 @@ final class _AppColorsCache {
     return color;
   }
 
+  Color markColorFor(MarkedMessageHue hue) =>
+      _marks.putIfAbsent(hue, () => markColor(accent, code, hue.degrees));
+
   static double _contrast(Color a, Color b) {
     final la = a.computeLuminance();
     final lb = b.computeLuminance();
     final (light, dark) = la > lb ? (la, lb) : (lb, la);
     return (light + 0.05) / (dark + 0.05);
+  }
+
+  /// Inline-code foreground, subtle translucent chip fill, and hairline border:
+  /// keeps the theme's own primary accent hue (like links, but muted and
+  /// desaturated) so inline code reads as part of the theme's palette rather
+  /// than an unrelated hue. Themes with a near-neutral accent keep neutral
+  /// prose. Both fill and border stay low-contrast and theme-harmonized, and
+  /// foreground contrast is guarded against the blended chip surface (>= 4.5:1).
+  static ({Color foreground, Color background, Color border})
+  _resolveInlineCodeColors(WorkbenchColors colors) {
+    final text = colors['foreground'];
+    final bg = colors['editor.background'];
+    final isLight = bg.computeLuminance() > 0.35;
+    final accent = HSLColor.fromColor(_resolveAccent(colors));
+    final tinted = accent.saturation >= 0.12;
+    final Color anchor;
+    if (tinted) {
+      anchor = HSLColor.fromAHSL(
+        1,
+        accent.hue,
+        (accent.saturation * 0.5).clamp(
+          isLight ? 0.34 : 0.24,
+          isLight ? 0.46 : 0.40,
+        ),
+        isLight ? 0.34 : 0.72,
+      ).toColor();
+    } else {
+      anchor = text;
+    }
+    final contrastedAnchor = terminalContrast(anchor, bg, ratio: 4.5);
+    final blendedFg = tinted
+        ? (Color.lerp(text, contrastedAnchor, isLight ? 0.68 : 0.50) ?? text)
+        : text;
+    final chipTint = (Color.lerp(text, blendedFg, 0.28) ?? text).withValues(
+      alpha: 1,
+    );
+    final background = chipTint.withValues(alpha: isLight ? 0.068 : 0.095);
+    final border = chipTint.withValues(alpha: isLight ? 0.095 : 0.115);
+    final surface = Color.alphaBlend(background, bg.withValues(alpha: 1));
+    final foreground = terminalContrast(blendedFg, surface, ratio: 4.5);
+    return (foreground: foreground, background: background, border: border);
   }
 
   static bool _stands(Color line, Color background) {
@@ -311,13 +359,16 @@ abstract final class AppColors {
   /// Claude's terracotta: its spark while it thinks. Not the theme's.
   static const claude = Color(0xFFD97857);
 
-  /// `textPreformat.foreground`.
+  /// Inline-code foreground: a theme-adapted muted warm sand / copper-brown
+  /// (or slate-teal on warm-link themes) guaranteed >= 4.5:1 over its chip.
   static Color get inlineCode => _snap.inlineCode;
 
-  /// `textPreformat.background`. See-through in the default themes: a
-  /// selection is painted under the text, and shows through it as on the
-  /// web.
+  /// Subtle translucent chip background for inline code, harmonized with the
+  /// active theme instead of raw opaque `textPreformat.background`.
   static Color get inlineCodeBackground => _snap.inlineCodeBackground;
+
+  /// Ultra-subtle hairline border framing inline-code chips.
+  static Color get inlineCodeBorder => _snap.inlineCodeBorder;
 
   /// Selected text's background: `editor.selectionBackground`, see-through
   /// (see [seeThroughSelection]), for editors that may paint it over the
@@ -344,11 +395,7 @@ abstract final class AppColors {
   /// hue turned by [MarkedMessageHue] (150° split complementary by default),
   /// clear on the conversation's background in every theme (see
   /// [_AppColorsCache.markColor]).
-  static Color get mark => _AppColorsCache.markColor(
-    _snap.accent,
-    _snap.code,
-    MarkedMessageHue.current.value.degrees,
-  );
+  static Color get mark => _snap.markColorFor(MarkedMessageHue.current.value);
 
   // Shell commands, in the terminal's colors: the program run, quoted
   // strings, options. As the terminal resolves them ([terminalColorTheme]):
@@ -404,14 +451,23 @@ abstract final class AppFonts {
   /// What code falls back on, in order: the families after [mono], then on
   /// Windows [windowsFallbacks]. A family not installed is passed over. On
   /// Linux the rest as loaded, [LinuxCodeFonts.fallbacks] among them, or
-  /// while they are not, by their names.
+  /// while they are not, by their names, followed by any resolved CJK UI
+  /// fallback so Chinese/Japanese/Korean glyphs in code stay readable.
   static List<String> get monoFallbacks => [
     ...(LinuxCodeFonts.resolved.value?.skip(1) ??
         CodeFont.families.value.skip(1)),
     if (AppPlatform.isWindows) ...windowsFallbacks,
     if (AppPlatform.isLinux && LinuxCodeFonts.resolved.value == null)
       ...LinuxCodeFonts.fallbacks,
+    if (AppPlatform.isLinux) ...?LinuxCodeFonts.resolvedUiFallbacks.value,
   ];
+
+  /// What Linux UI text falls back on for CJK glyphs: installed preferred
+  /// families and the Fontconfig-resolved font loaded under a private alias
+  /// once [LinuxCodeFonts.loadUiFallbacks] finishes, or [LinuxCodeFonts.uiFallbacks]
+  /// before then (#1632).
+  static List<String> get linuxFallbacks =>
+      LinuxCodeFonts.resolvedUiFallbacks.value ?? LinuxCodeFonts.uiFallbacks;
 
   /// A style for code drawn at [size], as the code's size is moved (see
   /// [CodeFont.sized]), in [mono] with [monoFallbacks], and with ligatures
@@ -480,6 +536,8 @@ ThemeData buildAppTheme() {
     brightness: brightness,
     fontFamilyFallback: AppPlatform.isWindows
         ? AppFonts.windowsFallbacks
+        : AppPlatform.isLinux
+        ? AppFonts.linuxFallbacks
         : null,
     // The conversation's own color is under it (see Workbench).
     scaffoldBackgroundColor: AppColors.windowCanvas,
@@ -498,8 +556,8 @@ ThemeData buildAppTheme() {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  surfaceStyle.popoverSurfaceTop.withValues(alpha: 0.94),
-                  surfaceStyle.popoverSurfaceBottom.withValues(alpha: 0.96),
+                  surfaceStyle.popoverSurfaceTop,
+                  surfaceStyle.popoverSurfaceBottom,
                 ],
               ),
               borderRadius: const BorderRadius.all(Radius.circular(6)),

@@ -14,6 +14,7 @@ class AgyUsageMeter extends ClaudeUsageMeter {
   AgyUsageMeter({
     required super.record,
     required super.session,
+    super.parentSessionId,
     required super.provider,
     super.providerName,
     String? protocol,
@@ -149,6 +150,7 @@ class AgyUsageMeter extends ClaudeUsageMeter {
         protocol: _protocol,
         model: model,
         session: session(),
+        parentSessionId: parentSessionId,
         requestClass: UsageClass.subagent,
         agentId: agentId,
         agentType: agentType,
@@ -258,6 +260,7 @@ class AgyUsageMeter extends ClaudeUsageMeter {
         model: _resolveModel(result),
         effort: _effort,
         session: session(),
+        parentSessionId: parentSessionId,
         stopReason: failed || cancelled ? null : 'end_turn',
         input: input,
         output: output,

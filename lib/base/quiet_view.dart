@@ -11,17 +11,39 @@ import 'package:flutter/widgets.dart';
 /// (twice the work at each frame, for one other window). One not sent
 /// keeps what it showed.
 class QuietView extends StatefulWidget {
-  const QuietView({super.key, required this.view, required this.child});
+  const QuietView({
+    super.key,
+    required this.view,
+    required this.child,
+    this.shown = true,
+  });
+
+  /// Called whenever a visible [QuietView] submits a composited scene to the
+  /// engine. Used by `FrameWatch` to tell real scene submissions from idle
+  /// ticks or hidden windows (e.g. hidden chat/stash panels).
+  static void Function(int viewId)? onCompositeFrame;
 
   final FlutterView view;
   final Widget child;
+
+  /// Whether this view's native window is currently shown to the user.
+  final bool shown;
 
   @override
   State<QuietView> createState() => _QuietViewState();
 }
 
 class _QuietViewState extends State<QuietView> {
-  late final _renderView = _QuietRenderView(view: widget.view);
+  late final _renderView = _QuietRenderView(
+    view: widget.view,
+    shown: widget.shown,
+  );
+
+  @override
+  void didUpdateWidget(QuietView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _renderView.shown = widget.shown;
+  }
 
   // What View's own would be, but telling this one's changes.
   late final _owner = PipelineOwner(
@@ -70,16 +92,22 @@ class _QuietViewState extends State<QuietView> {
 }
 
 class _QuietRenderView extends RenderView {
-  _QuietRenderView({required super.view});
+  _QuietRenderView({required super.view, required this.shown});
 
   /// Whether anything in it changed since its last frame; its first is to
   /// be sent.
   bool changed = true;
+
+  /// Whether the hosting window is visible to the user.
+  bool shown;
 
   @override
   void compositeFrame() {
     if (!changed) return;
     changed = false;
     super.compositeFrame();
+    if (shown && !flutterView.physicalSize.isEmpty) {
+      QuietView.onCompositeFrame?.call(flutterView.viewId);
+    }
   }
 }

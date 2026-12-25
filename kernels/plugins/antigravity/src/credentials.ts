@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
-  constants as fsConstants,
   existsSync,
   mkdirSync,
   openSync,
@@ -356,6 +355,16 @@ function readDirTokenFile(
   return null;
 }
 
+/** The file-mode CLI uses the primary path even when OAuth wrote only the companion. */
+export function ensurePrimaryFileToken(geminiDir: string, isWindows: boolean): void {
+  const token = readDirTokenFile(geminiDir);
+  if (!token || path.basename(token.file) !== COMPANION_TOKEN_RELATIVE) return;
+  writePrivateFile(path.join(geminiDir, PRIMARY_TOKEN_RELATIVE), token.bytes, {
+    minModifiedMs: token.modifiedMs,
+    isWindows,
+  });
+}
+
 /**
  * Reads the newest non-empty Antigravity OAuth token file between `geminiDir`
  * and `<HOME>/.gemini` (or only `geminiDir` when `includeUserHome === false`).
@@ -706,9 +715,8 @@ export function writePrivateFile(
     .toString(36)
     .slice(2, 8)}`;
   try {
-    const flags =
-      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;
-    const fd = openSync(tempPath, flags, win ? 0o666 : 0o600);
+    // Older Windows hosts misinterpret numeric O_CREAT and O_EXCL flags.
+    const fd = openSync(tempPath, "wx", win ? 0o666 : 0o600);
     try {
       if (!win && opts?.restrictFile) {
         if (!opts.restrictFile(tempPath)) {

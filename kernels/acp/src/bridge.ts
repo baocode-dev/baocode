@@ -74,6 +74,7 @@ import type {
 const DEFAULT_VERSION_TIMEOUT_MS = 3_000;
 const DEFAULT_INIT_TIMEOUT_MS = 60_000;
 const DEFAULT_TERMINAL_OUTPUT_LIMIT = 256 * 1024;
+const DEFAULT_CANCEL_GRACE_MS = 10_000;
 const MAX_LCS_CELLS = 250_000;
 const MAX_SYMLINK_DEPTH = 40;
 const ACP_PATH_FORBIDDEN = -32001;
@@ -910,6 +911,7 @@ async function probeVersion(
       stderr: "pipe",
       stdin: "ignore",
       env: clean,
+      windowsHide: true,
     });
     const timer = setTimeout(() => {
       try {
@@ -1113,6 +1115,7 @@ function spawnManagedTerminal(
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    windowsHide: true,
   });
 
   const term: ManagedTerminal = {
@@ -1497,6 +1500,8 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
     let client: AcpClient | null = null;
     let startPromise: Promise<void> | null = null;
+    let clientProxyKey: string | null = null;
+    let pendingProxyRestart = false;
     let resolvedMcp: ResolvedMcpEndpoints | null = null;
     let lastMcpServers: McpServer[] | null = null;
     let acpSessionId: string | null = ctx.resume?.id ?? null;
@@ -1504,7 +1509,17 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     let intentionalClose = false;
     let activeTurnId: string | null = null;
     let cancelled = false;
+    let cancelGraceTimer: ReturnType<typeof setTimeout> | null = null;
     let loadingHistory = false;
+
+    const cancelGraceMs = opts.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
+
+    function clearTurnTimers(): void {
+      if (cancelGraceTimer !== null) {
+        clearTimeout(cancelGraceTimer);
+        cancelGraceTimer = null;
+      }
+    }
     let lastSessionCostUsd: number | null = null;
     let turnCostDeltaUsd = 0;
     let turnUpdateUsage: TurnUsage | null = null;
@@ -2376,6 +2391,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           "session",
         );
         assertActive();
+        clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
         currentEnv = buildMergedEnv(host, opts, spec.env);
         intentionalClose = false;
         serverModel = null;
@@ -2680,9 +2696,12 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     }
 
     async function stopClient(): Promise<void> {
+      clearTurnTimers();
       startGen++;
       intentionalClose = true;
       startPromise = null;
+      clientProxyKey = null;
+      pendingProxyRestart = false;
       lastMcpServers = null;
       lastSessionCostUsd = null;
       turnCostDeltaUsd = 0;
@@ -2698,6 +2717,31 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       }
       await closeResolvedMcp();
     }
+
+    const unsubConfig =
+      typeof host.onConfigUpdated === "function"
+        ? host.onConfigUpdated((update) => {
+            if (disposed) return;
+            const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
+            if (clientProxyKey === null || nextProxyKey === clientProxyKey) {
+              return;
+            }
+            if (!client && !startPromise) {
+              clientProxyKey = null;
+              return;
+            }
+            if (activeTurnId !== null) {
+              pendingProxyRestart = true;
+              return;
+            }
+            pendingProxyRestart = false;
+            void stopClient()
+              .then(() => {
+                if (!disposed) emit.health({ status: "idle" });
+              })
+              .catch(() => {});
+          })
+        : null;
 
     return {
       async prepare(): Promise<void> {
@@ -2850,19 +2894,37 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
             finishedAt,
           });
         } finally {
+          clearTurnTimers();
           if (activeTurnId === turn.id) {
             activeTurnId = null;
             turnCostDeltaUsd = 0;
             turnUpdateUsage = null;
           }
+          if (pendingProxyRestart && !disposed && activeTurnId === null) {
+            pendingProxyRestart = false;
+            void stopClient()
+              .then(() => {
+                if (!disposed) emit.health({ status: "idle" });
+              })
+              .catch(() => {});
+          }
         }
       },
 
       async cancel(): Promise<void> {
+        const targetTurnId = activeTurnId;
         cancelled = true;
         cancelAllApprovals();
-        if (client && !client.closed && acpSessionId && activeTurnId) {
+        if (client && !client.closed && acpSessionId && targetTurnId) {
           client.notify("session/cancel", { sessionId: acpSessionId });
+        }
+        if (targetTurnId && cancelGraceMs > 0 && cancelGraceTimer === null) {
+          cancelGraceTimer = setTimeout(() => {
+            cancelGraceTimer = null;
+            if (disposed || activeTurnId !== targetTurnId) return;
+            void stopClient();
+          }, cancelGraceMs);
+          cancelGraceTimer.unref?.();
         }
       },
 
@@ -2920,6 +2982,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
       async dispose(): Promise<void> {
         disposed = true;
+        unsubConfig?.();
         await stopClient();
       },
     };

@@ -11,7 +11,9 @@ import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/settings/pages/claude_settings_guard_dialog.dart';
 import 'package:baocode/settings/pages/models_page.dart';
 import 'package:baocode/settings/user_settings.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -299,6 +301,67 @@ void main() {
       expect(decoded, {'enabledPlugins': <String, Object?>{}});
     });
 
+    testWidgets(
+      'Linux: dragging the header over guard dialog moves the window without dismissing',
+      (tester) async {
+        final calls = <String>[];
+        const channel = MethodChannel('baocode/window');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              calls.add(call.method);
+              return null;
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null),
+        );
+
+        final guard = ClaudeSettingsGuard(
+          readFile: () async => (
+            path: '/u/.claude/settings.json',
+            text: '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"272000"}}',
+          ),
+          writeWithBackup: (path, cleaned) async => '$path.bak',
+        );
+        await guard.inspect();
+
+        await tester.pumpWidget(
+          wrap(
+            Builder(
+              builder: (context) => TextButton(
+                onPressed: () =>
+                    showClaudeSettingsGuardDialog(context, guard: guard),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        expect(find.text('检测到 Claude Code 配置被修改'), findsOneWidget);
+
+        final gesture = await tester.startGesture(
+          const Offset(200, 12),
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryButton,
+        );
+        await gesture.moveTo(const Offset(240, 14));
+        await gesture.up();
+        await tester.pumpAndSettle();
+
+        expect(calls, ['dragWindow']);
+        expect(find.text('检测到 Claude Code 配置被修改'), findsOneWidget);
+
+        await tester.tapAt(const Offset(200, 12));
+        await tester.pumpAndSettle();
+        expect(find.text('检测到 Claude Code 配置被修改'), findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+
     testWidgets('ModelsSettingsPage shows banner and hides it after restore', (
       tester,
     ) async {
@@ -499,6 +562,28 @@ void main() {
           'env.CLAUDE_CODE_AUTO_COMPACT_WINDOW',
           'env.CLAUDE_CODE_DISABLE_1M_CONTEXT',
         ]),
+      );
+      expect(
+        audit.fileOverrides
+            .firstWhere(
+              (e) => e.displayKey == 'env.ANTHROPIC_DEFAULT_FABLE_MODEL',
+            )
+            .kind,
+        ClaudeSettingsOverrideKind.model,
+      );
+      final envAudit = ClaudeSettingsGuard.auditText(
+        '/u/.claude/settings.json',
+        '{}',
+        environment: const {'ANTHROPIC_DEFAULT_FABLE_MODEL': 'env-fable'},
+      );
+      expect(envAudit.hasEnvironmentOverrides, isTrue);
+      expect(
+        envAudit.environmentOverrides.single.displayKey,
+        'ANTHROPIC_DEFAULT_FABLE_MODEL',
+      );
+      expect(
+        envAudit.environmentOverrides.single.kind,
+        ClaudeSettingsOverrideKind.model,
       );
 
       final cleaned = jsonDecode(

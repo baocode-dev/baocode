@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../ide/file_service.dart';
 import '../../ide/ide_hover.dart';
+import '../../ide/terminal/links/terminal_link_parsing.dart';
 import '../../ide/terminal/links/terminal_link_resolver.dart';
 import '../../ide/terminal/links/terminal_links.dart';
 import '../../ide/terminal/pty.dart';
@@ -16,6 +17,7 @@ import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../widgets/agent_step.dart' show AgentStep;
 import '../widgets/shell_highlight.dart';
 import '../chat_models.dart' show CommandStatus;
 
@@ -32,6 +34,8 @@ class TerminalPreview extends StatefulWidget {
     this.onStop,
     this.root = '',
     this.linkStat,
+    this.os,
+    this.userHome,
     this.skipShell = const [],
     this.onOpenLink,
     this.background,
@@ -52,6 +56,13 @@ class TerminalPreview extends StatefulWidget {
   final String root;
   final TerminalLinkStat? linkStat;
 
+  /// The path syntax of the terminal's OS (its host's for a remote
+  /// project); this machine's when null.
+  final OperatingSystem? Function()? os;
+
+  /// Where `~` in its links points; this machine's home when null.
+  final String? Function()? userHome;
+
   /// As [TerminalView.skipShell] and [TerminalView.onOpenLink].
   final List<ShortcutActivator> skipShell;
   final ValueChanged<TerminalLink>? onOpenLink;
@@ -70,6 +81,8 @@ class _TerminalPreviewState extends State<TerminalPreview> {
           PtyLaunch(executable: '', workingDirectory: root),
       start: (_) async => _pty,
       linkStat: widget.linkStat,
+      os: widget.os,
+      userHome: widget.userHome,
     ),
     colorTheme: editorTerminalColorTheme,
   );
@@ -82,6 +95,8 @@ class _TerminalPreviewState extends State<TerminalPreview> {
   Object? _error;
   bool _reading = false;
   bool _readAgain = false;
+  bool _forceReprint = false;
+  Future<void>? _pendingRead;
   int _generation = 0;
 
   bool get _running => widget.task.status == CommandStatus.running;
@@ -114,6 +129,8 @@ class _TerminalPreviewState extends State<TerminalPreview> {
       _generation++;
       _reading = false;
       _readAgain = false;
+      _forceReprint = false;
+      _pendingRead = null;
       _text = '';
       _error = null;
     }
@@ -138,14 +155,15 @@ class _TerminalPreviewState extends State<TerminalPreview> {
     ].join();
   }
 
-  /// Prints what [_screenText] added; anything else it printed again, from
-  /// a reset terminal (in band, after what is still to be parsed).
-  void _print() {
+  /// Prints what [_screenText] added; anything else (or when [force] is set,
+  /// e.g. after clearing the screen) is printed again from a reset terminal
+  /// (in band, after what is still to be parsed).
+  void _print({bool force = false}) {
     final screen = _screenText;
     final shown = _screen;
-    if (screen == shown) return;
+    if (!force && screen == shown) return;
     _screen = screen;
-    if (shown != null && screen.startsWith(shown)) {
+    if (!force && shown != null && screen.startsWith(shown)) {
       _pty.print(screen.substring(shown.length));
       return;
     }
@@ -157,7 +175,7 @@ class _TerminalPreviewState extends State<TerminalPreview> {
       text = text.substring(cut < 0 ? text.length - _printLimit : cut + 1);
     }
     // A log has no cursor to show.
-    _pty.print('${shown == null ? '' : '\x1bc'}\x1b[?25l$text');
+    _pty.print('${shown == null && !force ? '' : '\x1bc'}\x1b[?25l$text');
   }
 
   static const _printLimit = 200000;
@@ -173,36 +191,63 @@ class _TerminalPreviewState extends State<TerminalPreview> {
     unawaited(_read());
   }
 
-  Future<void> _read() async {
+  /// Re-reads the output file (if any) and redraws the terminal screen from
+  /// scratch, restoring content after a Clear or refreshing immediately.
+  Future<void> _refresh() {
+    _forceReprint = true;
+    if (widget.task.outputFile == null) {
+      _forceReprint = false;
+      _print(force: true);
+      return Future<void>.value();
+    }
+    return _read();
+  }
+
+  Future<void> _read() {
     final path = widget.task.outputFile;
-    if (path == null) return;
+    if (path == null) return Future<void>.value();
     if (_reading) {
       _readAgain = true;
-      return;
+      return _pendingRead ?? Future<void>.value();
     }
+    final future = _readLoop();
+    _pendingRead = future;
+    return future;
+  }
+
+  Future<void> _readLoop() async {
     _reading = true;
     final generation = _generation;
     try {
-      final output = await widget.files.read(path, force: true);
-      if (!mounted || generation != _generation) return;
-      if (_text != output || _error != null) {
-        setState(() {
-          _text = output;
-          _error = null;
-        });
-        _print();
-      }
-    } catch (error) {
-      if (mounted && generation == _generation) {
-        setState(() => _error = error);
+      while (true) {
+        _readAgain = false;
+        final path = widget.task.outputFile;
+        if (path == null || !mounted || generation != _generation) return;
+        try {
+          final output = await widget.files.read(path, force: true);
+          if (!mounted || generation != _generation) return;
+          final force = _forceReprint;
+          _forceReprint = false;
+          if (force || _text != output || _error != null) {
+            setState(() {
+              _text = output;
+              _error = null;
+            });
+            _print(force: force);
+          }
+        } catch (error) {
+          if (!mounted || generation != _generation) return;
+          final force = _forceReprint;
+          _forceReprint = false;
+          setState(() => _error = error);
+          if (force) _print(force: true);
+        }
+        if (!_readAgain || !mounted || generation != _generation) return;
       }
     } finally {
       if (generation == _generation) {
         _reading = false;
-        if (_readAgain && mounted) {
-          _readAgain = false;
-          unawaited(_read());
-        }
+        _pendingRead = null;
       }
     }
   }
@@ -219,9 +264,13 @@ class _TerminalPreviewState extends State<TerminalPreview> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final task = widget.task;
+    final elapsed = DateTime.now().difference(task.startedAt);
     final status = switch (task.status) {
       CommandStatus.running => l10n.stripRunningElapsed(
-        DateTime.now().difference(task.startedAt).inSeconds,
+        AgentStep.formatDuration(
+          elapsed.isNegative ? Duration.zero : elapsed,
+          l10n: l10n,
+        ),
       ),
       CommandStatus.succeeded => l10n.sidePanelTaskCompleted,
       CommandStatus.failed => l10n.sidePanelTaskFailed,
@@ -255,13 +304,14 @@ class _TerminalPreviewState extends State<TerminalPreview> {
                   style: TextStyle(fontSize: 12, color: AppColors.textMuted),
                 ),
               ),
-              if (_error != null)
-                IdeActionButton(
-                  icon: Codicons.refresh,
-                  tooltip: l10n.commonRefresh,
-                  onPressed: () => unawaited(_read()),
-                ),
-              if (_canStop || (_running && !task.stoppable))
+              IdeActionButton(
+                key: const ValueKey('terminal-preview-refresh'),
+                icon: Codicons.refresh,
+                tooltip: l10n.commonRefresh,
+                onPressed: _refresh,
+              ),
+              if (_canStop || (_running && !task.stoppable)) ...[
+                const SizedBox(width: 2),
                 IdeActionButton(
                   icon: Codicons.debugStop,
                   tooltip: _canStop
@@ -269,6 +319,7 @@ class _TerminalPreviewState extends State<TerminalPreview> {
                       : l10n.termStopTaskUnsupported,
                   onPressed: _canStop ? widget.onStop : null,
                 ),
+              ],
             ],
           ),
         ),
@@ -286,6 +337,7 @@ class _TerminalPreviewState extends State<TerminalPreview> {
           child: TerminalView(
             _terminal,
             skipShell: widget.skipShell,
+            onRefresh: () => unawaited(_refresh()),
             onKill: _canStop ? widget.onStop : null,
             onOpenLink: widget.onOpenLink,
             background: widget.background,

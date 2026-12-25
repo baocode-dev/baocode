@@ -10,61 +10,198 @@ import 'chat_models.dart';
 abstract final class ChatMessageMarks {
   static const settingKey = 'chat.messageMarks';
 
+  /// Bounds kept marks so `settings.json` cannot grow without limit.
+  static const maxSessions = 200;
+  static const maxMarksPerSession = 200;
+
+  static const _fnvOffset = 0xcbf29ce484222325;
+  static const _fnvPrime = 0x100000001b3;
+
+  static final Expando<int> _imageHashes = Expando('chat mark image hashes');
+
   /// The marks now, by session id.
   static final ValueNotifier<Map<String, Set<String>>> current = ValueNotifier(
     const {},
   );
 
-  /// Sets [current] from [read] now and whenever [changes] notifies.
+  /// Sets [current] from [read] now and whenever [changes] notifies,
+  /// skipping updates whose parsed marks match [current] structurally so
+  /// unrelated `settings.json` edits do not rebuild minimaps.
   static void follow(Listenable changes, Object? Function() read) {
-    void update() => current.value = parse(read());
+    void update() {
+      final next = parse(read());
+      if (!_mapsEqual(current.value, next)) current.value = next;
+    }
+
     update();
     changes.addListener(update);
+  }
+
+  static bool _mapsEqual(
+    Map<String, Set<String>> a,
+    Map<String, Set<String>> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      final other = b[entry.key];
+      if (other == null || other.length != entry.value.length) return false;
+      if (!other.containsAll(entry.value)) return false;
+    }
+    return true;
   }
 
   static Map<String, Set<String>> parse(Object? value) {
     final marks = <String, Set<String>>{};
     if (value is Map) {
       value.forEach((session, keys) {
-        if (keys is List) {
-          marks['$session'] = {for (final key in keys) '$key'};
-        }
+        if (session is! String || session.isEmpty || keys is! List) return;
+        final parsed = <String>{
+          for (final key in keys)
+            if (key is String && key.isNotEmpty) key,
+        };
+        if (parsed.isEmpty) return;
+        marks[session] = parsed.length > maxMarksPerSession
+            ? parsed.skip(parsed.length - maxMarksPerSession).toSet()
+            : parsed;
       });
+    }
+    if (marks.length > maxSessions) {
+      final keep = marks.entries.skip(marks.length - maxSessions);
+      return {for (final entry in keep) entry.key: entry.value};
     }
     return marks;
   }
 
-  static Object? setting(Map<String, Set<String>> marks) => {
-    for (final entry in marks.entries)
-      if (entry.value.isNotEmpty) entry.key: entry.value.toList(),
-  };
+  static Object? setting(Map<String, Set<String>> marks) {
+    final out = <String, List<String>>{
+      for (final entry in marks.entries)
+        if (entry.value.isNotEmpty) entry.key: entry.value.toList(),
+    };
+    return out.isEmpty ? null : out;
+  }
+
+  static int _mixInt(int hash, int value) {
+    var h = hash ^ value;
+    h *= _fnvPrime;
+    return h;
+  }
+
+  static int _mixString(int hash, String value) {
+    var h = _mixInt(hash, value.length);
+    for (final unit in value.codeUnits) {
+      h = _mixInt(h, unit);
+    }
+    return _mixInt(h, 0xff);
+  }
+
+  static int _hashImageBytes(Uint8List bytes) {
+    var h = _mixInt(_fnvOffset, bytes.length);
+    for (var i = 0; i < bytes.length; i++) {
+      h = _mixInt(h, bytes[i]);
+    }
+    return h;
+  }
+
+  static int _imageHash(ImageAttachment image) {
+    if (_imageHashes[image] case final cached?) return cached;
+    var h = _mixInt(_fnvOffset, image.number ?? -1);
+    h = _mixString(h, image.mediaType);
+    h = _mixString(h, image.name ?? '');
+    h = _mixInt(h, _hashImageBytes(image.bytes));
+    _imageHashes[image] = h;
+    return h;
+  }
+
+  /// A collision-resistant content fingerprint for [message], covering its
+  /// text, image attachments, and sender metadata.
+  static int fingerprintOf(UserMessageItem message) {
+    var hash = _mixString(_fnvOffset, message.text);
+    hash = _mixString(hash, message.fromAgent ?? '');
+    hash = _mixString(hash, message.fromSession ?? '');
+    hash = _mixInt(hash, message.images.length);
+    for (final image in message.images) {
+      hash = _mixInt(hash, _imageHash(image));
+    }
+    return hash;
+  }
 
   /// A stable key for [message] within its conversation: when it was sent,
-  /// and a hash of its text.
-  static String keyOf(UserMessageItem message) {
-    var hash = 0xcbf29ce484222325;
-    for (final unit in message.text.codeUnits) {
-      hash ^= unit;
-      hash *= 0x100000001b3;
-    }
+  /// a content fingerprint (text, images, and sender metadata), and an
+  /// optional [occurrence] index separating repeated identical messages.
+  static String keyOf(UserMessageItem message, {int occurrence = 0}) {
     final at = message.sentAt?.microsecondsSinceEpoch ?? 0;
-    return '$at:${hash.toUnsigned(64).toRadixString(16)}';
+    final hex = fingerprintOf(message).toUnsigned(64).toRadixString(16);
+    return occurrence == 0 ? '$at:$hex' : '$at:$hex#$occurrence';
   }
 
-  static bool isMarked(String? sessionId, UserMessageItem message) {
+  /// How many earlier [UserMessageItem]s before [index] share [message]'s
+  /// timestamp and content fingerprint.
+  static int occurrenceAt(
+    int index,
+    UserMessageItem message,
+    ChatItem Function(int i) itemAt,
+  ) {
+    final fp = fingerprintOf(message);
+    var seen = 0;
+    for (var i = 0; i < index; i++) {
+      final item = itemAt(i);
+      if (item is UserMessageItem &&
+          item.sentAt == message.sentAt &&
+          item.text == message.text &&
+          item.images.length == message.images.length &&
+          item.fromAgent == message.fromAgent &&
+          item.fromSession == message.fromSession &&
+          fingerprintOf(item) == fp) {
+        seen++;
+      }
+    }
+    return seen;
+  }
+
+  /// The mark keys for every [UserMessageItem] at or after [startIndex] up to
+  /// [length], computed with the same occurrence numbering as [occurrenceAt].
+  static Set<String> keysFrom(
+    int startIndex,
+    int length,
+    ChatItem Function(int i) itemAt,
+  ) {
+    if (startIndex < 0 || startIndex >= length) return const {};
+    final seen = <(int, int), int>{};
+    final dropped = <String>{};
+    for (var i = 0; i < length; i++) {
+      final item = itemAt(i);
+      if (item is! UserMessageItem) continue;
+      final at = item.sentAt?.microsecondsSinceEpoch ?? 0;
+      final fp = fingerprintOf(item);
+      final bucket = (at, fp);
+      final occurrence = seen[bucket] ?? 0;
+      seen[bucket] = occurrence + 1;
+      if (i >= startIndex) {
+        final hex = fp.toUnsigned(64).toRadixString(16);
+        dropped.add(occurrence == 0 ? '$at:$hex' : '$at:$hex#$occurrence');
+      }
+    }
+    return dropped;
+  }
+
+  static bool isMarked(
+    String? sessionId,
+    UserMessageItem message, {
+    int occurrence = 0,
+  }) {
     if (sessionId == null) return false;
-    return current.value[sessionId]?.contains(keyOf(message)) ?? false;
+    return current.value[sessionId]?.contains(
+          keyOf(message, occurrence: occurrence),
+        ) ??
+        false;
   }
 
-  /// Marks [message], or unmarks it if it was marked.
-  static void toggle(String sessionId, UserMessageItem message) {
-    final key = keyOf(message);
-    final next = {
-      for (final entry in current.value.entries) entry.key: {...entry.value},
-    };
-    final keys = next.putIfAbsent(sessionId, () => <String>{});
-    if (!keys.remove(key)) keys.add(key);
-    if (keys.isEmpty) next.remove(sessionId);
+  static Map<String, Set<String>> _copyCurrent() => {
+    for (final entry in current.value.entries) entry.key: {...entry.value},
+  };
+
+  static void _commit(Map<String, Set<String>> next) {
     current.value = next;
     unawaited(
       SettingsFiles.instance.settings
@@ -73,5 +210,56 @@ abstract final class ChatMessageMarks {
             debugPrint('$settingKey not kept: $error');
           }),
     );
+  }
+
+  /// Marks [message], or unmarks it if it was marked.
+  static void toggle(
+    String sessionId,
+    UserMessageItem message, {
+    int occurrence = 0,
+  }) {
+    final key = keyOf(message, occurrence: occurrence);
+    final next = _copyCurrent();
+    final keys = next.remove(sessionId) ?? <String>{};
+    if (!keys.remove(key)) {
+      if (keys.length >= maxMarksPerSession) {
+        keys.remove(keys.first);
+      }
+      keys.add(key);
+    }
+    if (keys.isNotEmpty) {
+      while (next.length >= maxSessions) {
+        next.remove(next.keys.first);
+      }
+      next[sessionId] = keys;
+    }
+    _commit(next);
+  }
+
+  /// Drops all marks for [sessionId] (e.g. when the session is deleted).
+  static void removeSession(String sessionId) {
+    if (!current.value.containsKey(sessionId)) return;
+    final next = _copyCurrent()..remove(sessionId);
+    _commit(next);
+  }
+
+  /// Drops [keys] from [sessionId] (e.g. after rewinding past those turns).
+  static void removeKeys(String sessionId, Iterable<String> keys) {
+    final existing = current.value[sessionId];
+    if (existing == null || existing.isEmpty) return;
+    final remove = keys is Set<String> ? keys : keys.toSet();
+    if (remove.isEmpty) return;
+    final kept = {
+      for (final key in existing)
+        if (!remove.contains(key)) key,
+    };
+    if (kept.length == existing.length) return;
+    final next = _copyCurrent();
+    if (kept.isEmpty) {
+      next.remove(sessionId);
+    } else {
+      next[sessionId] = kept;
+    }
+    _commit(next);
   }
 }

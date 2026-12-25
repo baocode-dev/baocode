@@ -248,8 +248,9 @@ class AgentSession {
   /// Sends a control request to the host and waits for its answer.
   final Future<Map<String, Object?>> Function(
     String subtype,
-    Map<String, Object?> fields,
-  )
+    Map<String, Object?> fields, {
+    CancelToken? cancel,
+  })
   hostRequest;
 
   late final PermissionEngine permissions;
@@ -481,10 +482,12 @@ class AgentSession {
 
   ApiConfig apiConfig() {
     final env = environment;
-    var apiKey = asText(env['ANTHROPIC_API_KEY']);
+    final apiKey = asText(env['ANTHROPIC_API_KEY']);
     final authToken = asText(env['ANTHROPIC_AUTH_TOKEN']);
-    if (apiKey == null && authToken == null) apiKey = _keyFromHelper();
-    if (apiKey == null && authToken == null) throw const MissingCredentials();
+    final hasHelper = settings.apiKeyHelper != null;
+    if (apiKey == null && authToken == null && !hasHelper) {
+      throw const MissingCredentials();
+    }
     final headers = <String, String>{};
     for (final line in (env['ANTHROPIC_CUSTOM_HEADERS'] ?? '').split('\n')) {
       final colon = line.indexOf(':');
@@ -497,11 +500,17 @@ class AgentSession {
       baseUrl: asText(env['ANTHROPIC_BASE_URL']) ?? ApiConfig.defaultBaseUrl,
       apiKey: apiKey,
       authToken: authToken,
+      resolveApiKey: apiKey == null && authToken == null && hasHelper
+          ? _resolveKeyFromHelper
+          : null,
       headers: headers,
       environment: env,
       maxRetries: asInt(env['CLAUDE_CODE_MAX_RETRIES']) ?? 10,
+      headerTimeout: Duration(
+        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 360000,
+      ),
       idleTimeout: Duration(
-        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 300000,
+        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 180000,
       ),
       userAgent: 'baocode-agent/1.0 (dart)',
       // As the CLI gives it (JSON with a `session_id`): what our model
@@ -518,7 +527,9 @@ class AgentSession {
       randomHex(32);
 
   /// The key the settings' `apiKeyHelper` prints, kept for five minutes.
-  String? _keyFromHelper() {
+  /// Runs asynchronously with a hard timeout so a stalled helper never
+  /// freezes the engine isolate.
+  Future<String?> _resolveKeyFromHelper() async {
     final helper = settings.apiKeyHelper;
     if (helper == null) return null;
     final ttl = Duration(
@@ -530,19 +541,34 @@ class AgentSession {
         DateTime.now().difference(_helperAt!) < ttl) {
       return _helperKey;
     }
+    final timeout = Duration(
+      milliseconds:
+          asInt(environment['CLAUDE_CODE_API_KEY_HELPER_TIMEOUT_MS']) ?? 15000,
+    );
+    Process? process;
     try {
-      final result = Process.runSync(
+      process = await Process.start(
         shell.executable,
         shell.run(helper),
         environment: commandEnvironment,
         includeParentEnvironment: false,
       );
-      final key = '${result.stdout}'.trim();
-      if (result.exitCode == 0 && key.isNotEmpty) {
+      final stdoutFuture = process.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join();
+      final stderrFuture = process.stderr.drain<void>().catchError((_) {});
+      final exitCode = await process.exitCode.timeout(timeout);
+      final key = (await stdoutFuture.timeout(const Duration(seconds: 2)))
+          .trim();
+      await stderrFuture.timeout(const Duration(seconds: 2), onTimeout: () {});
+      if (exitCode == 0 && key.isNotEmpty) {
         _helperKey = key;
         _helperAt = DateTime.now();
         return key;
       }
+    } on TimeoutException {
+      if (process != null) await killTree(process.pid);
+      return null;
     } on ProcessException {
       return null;
     }
@@ -889,21 +915,28 @@ class AgentSession {
     int maxTokens,
   ) async {
     final info = catalog.info(model);
+    final disableThinking =
+        info.known &&
+        info.canDisableThinking &&
+        info.thinking != ThinkingStyle.none;
+    // Unknown/custom models (e.g. third-party reasoning models via Anthropic
+    // proxies) may emit thinking blocks by default when we cannot explicitly
+    // disable thinking; a small cap like 60 gets consumed entirely by
+    // thinking_delta, yielding empty text.
+    final effectiveMaxTokens =
+        disableThinking ? maxTokens : math.max(maxTokens, 1024);
     var accumulator = MessageAccumulator();
     await for (final event in client.stream(
       ModelRequest({
         'model': model,
-        'max_tokens': maxTokens,
+        'max_tokens': effectiveMaxTokens,
         'system': [
           {'type': 'text', 'text': system},
         ],
         'messages': [
           {'role': 'user', 'content': prompt},
         ],
-        if (info.known &&
-            info.canDisableThinking &&
-            info.thinking != ThinkingStyle.none)
-          'thinking': {'type': 'disabled'},
+        if (disableThinking) 'thinking': {'type': 'disabled'},
       }, headers: requestHints(environment, requestClass: 'auxiliary')),
       cancel: cancel,
     )) {

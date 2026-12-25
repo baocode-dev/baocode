@@ -444,7 +444,6 @@ class _IdeFindWidgetState extends State<IdeFindWidget> {
           );
     return OpticalDialogSurface.wrap(
       borderRadius: const BorderRadius.vertical(bottom: Radius.circular(8)),
-      blurSigma: 16,
       showTopHighlight: false,
       showTopAura: false,
       withMaterial: true,

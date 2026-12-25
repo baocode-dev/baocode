@@ -55,6 +55,8 @@ import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart'
+    show SpecularScale, ThemeSurfaceStyle;
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
@@ -221,12 +223,6 @@ String _extensionIdentity(Customization item) =>
 
 class AgentPluginsPaneState extends State<AgentPluginsPane> {
   final _browseScroll = SmoothScrollController();
-  final Map<String, ({String? stage, double? progress})> _catalogInstalling =
-      {};
-  final Map<String, String> _catalogErrors = {};
-  final Set<String> _busyIds = {};
-  final Set<String> _togglingIds = {};
-  final Map<String, String> _toggleErrors = {};
 
   /// Snapshot of enabled plugin ids while staying on the browse grid so
   /// turning a card off never yanks it out from under the pointer.
@@ -329,11 +325,6 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     _attachedManager?.removeListener(_onManagerChanged);
     _attachedManager = next;
     _wasInitialized = false;
-    _catalogInstalling.clear();
-    _catalogErrors.clear();
-    _busyIds.clear();
-    _togglingIds.clear();
-    _toggleErrors.clear();
     if (_selection is _InstalledSelection || _selection is _CatalogSelection) {
       _selection = null;
     }
@@ -403,7 +394,6 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
       case _InstalledSelection(:final id):
         if (!manager.installed.any((record) => record.id == id)) {
           _selection = null;
-          _toggleErrors.remove(id);
           _syncPinnedEnabled();
           changed = true;
         }
@@ -513,71 +503,38 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     KernelPluginManager manager,
     CatalogEntry entry,
   ) async {
-    if (_busyIds.contains(entry.id) ||
-        _catalogInstalling.containsKey(entry.id)) {
+    if (manager.catalogInstallOf(entry.id) != null) return;
+    final l10n = context.l10n;
+    final PluginSource source;
+    try {
+      source = entry.bundled
+          ? BundledPluginSource(entry.id)
+          : PluginSource.parse(entry.source);
+    } on FormatException catch (error) {
+      manager.setCatalogInstallError(entry.id, error.message);
+      if (mounted && _selection == null) {
+        _showToast(_formatError(l10n, error.message));
+      }
       return;
     }
-    _busyIds.add(entry.id);
-    try {
-      final l10n = context.l10n;
-      final PluginSource source;
-      try {
-        source = entry.bundled
-            ? BundledPluginSource(entry.id)
-            : PluginSource.parse(entry.source);
-      } on FormatException catch (error) {
-        if (mounted) {
-          final formatted = _formatError(l10n, error.message);
-          setState(() => _catalogErrors[entry.id] = formatted);
-          if (_selection == null) _showToast(formatted);
-        }
-        return;
+    if (!source.isOfficial) {
+      await openInstallModal(initialSource: entry.source);
+      return;
+    }
+    final record = await manager.startCatalogInstall(entry.id, source);
+    if (!mounted) return;
+    if (record != null) {
+      final locale = _localeTag(context);
+      final current = _selection;
+      final wasViewing =
+          current is _CatalogSelection && current.id == entry.id;
+      if (wasViewing) {
+        setState(() => _selection = _InstalledSelection(record.id));
       }
-      if (!source.isOfficial) {
-        await openInstallModal(initialSource: entry.source);
-        return;
-      }
-      if (!mounted) return;
-      setState(() {
-        _catalogErrors.remove(entry.id);
-        _catalogInstalling[entry.id] = (stage: null, progress: null);
-      });
-      try {
-        final record = await manager.install(
-          source,
-          onProgress: (stage, progress) {
-            if (!mounted) return;
-            setState(() {
-              _catalogInstalling[entry.id] = (stage: stage, progress: progress);
-            });
-          },
-        );
-        if (mounted) {
-          final locale = _localeTag(context);
-          final current = _selection;
-          final wasViewing =
-              current is _CatalogSelection && current.id == entry.id;
-          setState(() {
-            if (wasViewing) {
-              _selection = _InstalledSelection(record.id);
-            }
-          });
-          _probeClis(manager);
-          _showToast(
-            context.l10n.pluginsToastInstalled(entry.labelFor(locale)),
-          );
-        }
-      } on Object catch (error) {
-        if (mounted) {
-          final formatted = _formatError(context.l10n, error);
-          setState(() => _catalogErrors[entry.id] = formatted);
-          if (_selection == null) _showToast(formatted);
-        }
-      }
-    } finally {
-      _busyIds.remove(entry.id);
-      if (mounted) {
-        setState(() => _catalogInstalling.remove(entry.id));
+      _showToast(context.l10n.pluginsToastInstalled(entry.labelFor(locale)));
+    } else if (manager.catalogInstallErrorOf(entry.id) case final error?) {
+      if (_selection == null) {
+        _showToast(_formatError(context.l10n, error));
       }
     }
   }
@@ -588,14 +545,12 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     bool enabled, {
     bool fromDetail = false,
   }) async {
-    if (_togglingIds.contains(id)) return;
-    setState(() {
-      _togglingIds.add(id);
-      _toggleErrors.remove(id);
-    });
-    try {
-      await manager.setEnabled(id, enabled);
-      if (!mounted) return;
+    if (manager.isTogglingPlugin(id) || manager.pluginBusyOf(id) != null) {
+      return;
+    }
+    final ok = await manager.startSetEnabled(id, enabled);
+    if (!mounted) return;
+    if (ok) {
       if (enabled) {
         _pinnedEnabledIds.add(id);
         if (!fromDetail) {
@@ -622,14 +577,10 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
           }
         }
       }
-    } on Object catch (error) {
-      if (mounted) {
-        final formatted = _formatError(context.l10n, error);
-        setState(() => _toggleErrors[id] = formatted);
-        if (!fromDetail) _showToast(formatted);
+    } else if (manager.pluginErrorOf(id) case final error?) {
+      if (!fromDetail) {
+        _showToast(_formatError(context.l10n, error));
       }
-    } finally {
-      if (mounted) setState(() => _togglingIds.remove(id));
     }
   }
 
@@ -773,22 +724,25 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
               Widget installedCard(InstalledPluginRecord record) {
                 final label = record.manifest.labelFor(locale);
                 final description = record.manifest.descriptionFor(locale);
+                final busy =
+                    manager!.isTogglingPlugin(record.id) ||
+                    manager.pluginBusyOf(record.id) != null;
                 return PluginGridCard(
                   key: ValueKey('installed-row:${record.id}'),
                   title: label,
                   description: description,
                   iconBuilder: buildPluginIcon(
                     record.manifest.icon,
-                    packageDir: manager?.installDirOf(record.id),
+                    packageDir: manager.installDirOf(record.id),
                   ),
                   onTap: () => _select(_InstalledSelection(record.id)),
                   trailing: IdeSwitch(
                     value: record.enabled,
-                    enabled: !_togglingIds.contains(record.id),
+                    enabled: !busy,
                     height: 18,
                     semanticLabel: l10n.pluginsToggleSemantic(label),
                     onChanged: (enabled) =>
-                        unawaited(_toggleEnabled(manager!, record.id, enabled)),
+                        unawaited(_toggleEnabled(manager, record.id, enabled)),
                   ),
                 );
               }
@@ -796,7 +750,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
               Widget catalogCard(CatalogEntry entry) {
                 final label = entry.labelFor(locale);
                 final description = entry.descriptionFor(locale);
-                final installing = _catalogInstalling[entry.id];
+                final installing = manager?.catalogInstallOf(entry.id);
                 return PluginGridCard(
                   key: ValueKey('catalog-row:${entry.id}'),
                   title: label,
@@ -1138,16 +1092,9 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
           manager: manager,
           record: record,
           cliProbe: manager.cliProbes[id],
-          toggling: _togglingIds.contains(id),
-          externalError: _toggleErrors[id],
           onBack: () => _select(null),
           onToggleEnabled: (enabled) =>
               _toggleEnabled(manager, id, enabled, fromDetail: true),
-          onClearExternalError: () {
-            if (_toggleErrors.containsKey(id)) {
-              setState(() => _toggleErrors.remove(id));
-            }
-          },
           onUninstalled: (label) =>
               _showToast(context.l10n.pluginsToastUninstalled(label)),
           pickDirectory: _pickDirectory,
@@ -1160,13 +1107,16 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
             .where((item) => item.id == id)
             .firstOrNull;
         if (entry == null) return null;
+        final catalogErr = manager.catalogInstallErrorOf(id);
         return _CatalogPluginDetail(
           key: ValueKey('catalog-detail:$id'),
           entry: entry,
           iconBuilder: manager.catalogIconOf(entry),
           cliProbe: manager.cliProbes[id],
-          installing: _catalogInstalling[id],
-          error: _catalogErrors[id],
+          installing: manager.catalogInstallOf(id),
+          error: catalogErr == null
+              ? null
+              : _formatError(context.l10n, catalogErr),
           onBack: () => _select(null),
           onInstall: () => unawaited(_installCatalogEntry(manager, entry)),
           openUrl: _openUrl,
@@ -1300,7 +1250,9 @@ class _PluginGridCardState extends State<PluginGridCard> {
 
   @override
   Widget build(BuildContext context) {
-    final bg = _pressed || _hovered
+    final optical = ThemeSurfaceStyle.current != null;
+    final active = _pressed || _hovered;
+    final bg = active
         ? Color.alphaBlend(SettingsColors.hover, SettingsColors.card)
         : SettingsColors.card;
     final card = Semantics(
@@ -1326,14 +1278,16 @@ class _PluginGridCardState extends State<PluginGridCard> {
             curve: Curves.easeOut,
             height: 68,
             padding: const EdgeInsets.fromLTRB(16, 0, 14, 0),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(12),
-              border: switch (themeColors.get('contrastBorder')) {
-                final border? => Border.all(color: border),
-                null => null,
-              },
-            ),
+            decoration: optical
+                ? null
+                : BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: switch (themeColors.get('contrastBorder')) {
+                      final border? => Border.all(color: border),
+                      null => null,
+                    },
+                  ),
             child: Row(
               children: [
                 Opacity(
@@ -1398,7 +1352,12 @@ class _PluginGridCardState extends State<PluginGridCard> {
       ),
     );
     return OpticalHoverRim.card(
+      scale: SpecularScale.compact,
       borderRadius: BorderRadius.circular(12),
+      frosted: true,
+      showInnerTopHighlight: true,
+      enabled: true,
+      hovered: active,
       child: card,
     );
   }
@@ -1671,9 +1630,9 @@ class _PluginToastPill extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: 440),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       borderRadius: BorderRadius.circular(999),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(999),
@@ -2119,11 +2078,8 @@ class _InstalledPluginDetail extends StatefulWidget {
     required this.manager,
     required this.record,
     required this.cliProbe,
-    required this.toggling,
-    required this.externalError,
     required this.onBack,
     required this.onToggleEnabled,
-    required this.onClearExternalError,
     required this.onUninstalled,
     required this.pickDirectory,
     required this.pickFile,
@@ -2133,11 +2089,8 @@ class _InstalledPluginDetail extends StatefulWidget {
   final KernelPluginManager manager;
   final InstalledPluginRecord record;
   final PluginCliProbe? cliProbe;
-  final bool toggling;
-  final String? externalError;
   final VoidCallback onBack;
   final Future<void> Function(bool enabled) onToggleEnabled;
-  final VoidCallback onClearExternalError;
   final ValueChanged<String> onUninstalled;
   final Future<String?> Function() pickDirectory;
   final Future<String?> Function() pickFile;
@@ -2169,19 +2122,9 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
   bool _advancedOpen = false;
   bool _aboutOpen = false;
 
-  String? _busyLabel;
-  double? _busyProgress;
-  String? _error;
-  PluginHealthCheck? _health;
-  String? _recheckMessage;
-  bool _recheckingCli = false;
-
   int _statusRefreshGen = 0;
-  String? _runningActionId;
-  Completer<void>? _actionCancel;
-  ({bool ok, bool isInfo, String message})? _actionBanner;
 
-  bool get _busy => _busyLabel != null;
+  bool get _busy => widget.manager.pluginBusyOf(widget.record.id) != null;
 
   bool get _supportsStatusPanel => widget.record.manifest.capabilities.contains(
     KernelCapability.statusPanel,
@@ -2218,11 +2161,6 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
       _loadConfig();
     }
     if (idChanged) {
-      _cancelRunningActionSilently();
-      _actionBanner = null;
-      _health = null;
-      _error = null;
-      _recheckMessage = null;
       _cliGuideOpen = false;
       _advancedOpen = false;
       _aboutOpen = false;
@@ -2235,19 +2173,9 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
 
   @override
   void dispose() {
-    _cancelRunningActionSilently();
     _savedTimer?.cancel();
     _disposeSecrets();
     super.dispose();
-  }
-
-  void _cancelRunningActionSilently() {
-    final cancel = _actionCancel;
-    if (cancel != null && !cancel.isCompleted) {
-      cancel.complete();
-    }
-    _actionCancel = null;
-    _runningActionId = null;
   }
 
   void _disposeSecrets() {
@@ -2277,34 +2205,43 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
           !identical(widget.manager, manager)) {
         return;
       }
+      final actionInFlight = manager.runningActionOf(pluginId) != null;
       if (wantsStatus) {
-        unawaited(
-          manager.refreshPluginStatus(pluginId, refresh: force).catchError((
-            Object error,
-          ) {
-            debugPrint('Plugin status refresh failed for $pluginId: $error');
-            return null;
-          }),
-        );
+        if (force || !actionInFlight || manager.statusOf(pluginId) == null) {
+          unawaited(
+            manager.refreshPluginStatus(pluginId, refresh: force).catchError((
+              Object error,
+            ) {
+              debugPrint('Plugin status refresh failed for $pluginId: $error');
+              return null;
+            }),
+          );
+        }
       } else if (wantsQuota) {
-        unawaited(
-          manager.refreshPluginQuota(pluginId, force: force).catchError((
-            Object error,
-          ) {
-            debugPrint('Plugin quota refresh failed for $pluginId: $error');
-            return null;
-          }),
-        );
+        if (force || !actionInFlight || manager.quotaOf(pluginId) == null) {
+          unawaited(
+            manager.refreshPluginQuota(pluginId, force: force).catchError((
+              Object error,
+            ) {
+              debugPrint('Plugin quota refresh failed for $pluginId: $error');
+              return null;
+            }),
+          );
+        }
       }
       if (wantsAccounts) {
-        unawaited(
-          manager.refreshPluginAccounts(pluginId, refresh: force).catchError((
-            Object error,
-          ) {
-            debugPrint('Plugin accounts refresh failed for $pluginId: $error');
-            return null;
-          }),
-        );
+        if (force || !actionInFlight || manager.accountsOf(pluginId) == null) {
+          unawaited(
+            manager.refreshPluginAccounts(pluginId, refresh: force).catchError((
+              Object error,
+            ) {
+              debugPrint(
+                'Plugin accounts refresh failed for $pluginId: $error',
+              );
+              return null;
+            }),
+          );
+        }
       }
     });
   }
@@ -2317,80 +2254,15 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
     List<String>? order,
     String? strategy,
   }) async {
-    if (_busy || _runningActionId != null) return;
-    final pluginId = widget.record.id;
-    final manager = widget.manager;
-    final cancel = Completer<void>();
-    final trackingId = accountId == null
-        ? 'account:$action'
-        : 'account:$action:$accountId';
-    setState(() {
-      _runningActionId = trackingId;
-      _actionCancel = cancel;
-      _actionBanner = null;
-    });
-    try {
-      final result = await manager.runPluginAccountAction(
-        pluginId,
-        action: action,
-        accountId: accountId,
-        enabled: enabled,
-        label: label,
-        order: order,
-        strategy: strategy,
-        cancel: cancel.future,
-      );
-      if (!mounted ||
-          widget.record.id != pluginId ||
-          !identical(widget.manager, manager)) {
-        return;
-      }
-      if (cancel.isCompleted) {
-        setState(() {
-          _actionBanner = (
-            ok: false,
-            isInfo: true,
-            message: context.l10n.pluginsActionCancelled,
-          );
-        });
-        return;
-      }
-      final rawMsg = result.message?.resolve(_localeTag(context)).trim();
-      final msg = (rawMsg != null && rawMsg.isNotEmpty)
-          ? _sanitizeText(context.l10n, rawMsg)
-          : (result.ok ? null : context.l10n.pluginsActionFailed);
-      setState(() {
-        _actionBanner = msg == null
-            ? null
-            : (ok: result.ok, isInfo: false, message: msg);
-      });
-    } on Object catch (error) {
-      if (!mounted ||
-          widget.record.id != pluginId ||
-          !identical(widget.manager, manager)) {
-        return;
-      }
-      setState(() {
-        _actionBanner = cancel.isCompleted
-            ? (
-                ok: false,
-                isInfo: true,
-                message: context.l10n.pluginsActionCancelled,
-              )
-            : (
-                ok: false,
-                isInfo: false,
-                message: _formatError(context.l10n, error),
-              );
-      });
-    } finally {
-      if (mounted && identical(_actionCancel, cancel)) {
-        setState(() {
-          _runningActionId = null;
-          _actionCancel = null;
-        });
-      }
-    }
+    await widget.manager.startPluginAccountAction(
+      widget.record.id,
+      action: action,
+      accountId: accountId,
+      enabled: enabled,
+      label: label,
+      order: order,
+      strategy: strategy,
+    );
   }
 
   Future<void> _renameAccount(PluginAccountInfo account) async {
@@ -2454,7 +2326,13 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
   }
 
   Future<void> _runPluginAction(PluginActionSpec action) async {
-    if (_busy || _runningActionId != null || action.disabled) return;
+    final manager = widget.manager;
+    final pluginId = widget.record.id;
+    if (_busy ||
+        manager.runningActionOf(pluginId) != null ||
+        action.disabled) {
+      return;
+    }
     final l10n = context.l10n;
     final locale = _localeTag(context);
     final label = action.label.resolve(locale);
@@ -2483,79 +2361,11 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
         if (confirmed != true || !mounted) return;
       }
     }
-    final pluginId = widget.record.id;
-    final manager = widget.manager;
-    final cancel = Completer<void>();
-    setState(() {
-      _runningActionId = action.id;
-      _actionCancel = cancel;
-      _actionBanner = null;
-    });
-    try {
-      final result = await manager.runPluginAction(
-        pluginId,
-        action.id,
-        cancel: cancel.future,
-      );
-      if (!mounted ||
-          widget.record.id != pluginId ||
-          !identical(widget.manager, manager)) {
-        return;
-      }
-      if (cancel.isCompleted) {
-        setState(() {
-          _actionBanner = (
-            ok: false,
-            isInfo: true,
-            message: context.l10n.pluginsActionCancelled,
-          );
-        });
-        return;
-      }
-      final rawMsg = result.message?.resolve(_localeTag(context)).trim();
-      final msg = (rawMsg != null && rawMsg.isNotEmpty)
-          ? _sanitizeText(context.l10n, rawMsg)
-          : (result.ok ? null : context.l10n.pluginsActionFailed);
-      setState(() {
-        _actionBanner = msg == null
-            ? null
-            : (ok: result.ok, isInfo: false, message: msg);
-      });
-    } on Object catch (error) {
-      if (!mounted ||
-          widget.record.id != pluginId ||
-          !identical(widget.manager, manager)) {
-        return;
-      }
-      setState(() {
-        _actionBanner = cancel.isCompleted
-            ? (
-                ok: false,
-                isInfo: true,
-                message: context.l10n.pluginsActionCancelled,
-              )
-            : (
-                ok: false,
-                isInfo: false,
-                message: _formatError(context.l10n, error),
-              );
-      });
-    } finally {
-      if (mounted && identical(_actionCancel, cancel)) {
-        setState(() {
-          _runningActionId = null;
-          _actionCancel = null;
-        });
-      }
-    }
+    await manager.startPluginAction(pluginId, action.id);
   }
 
   void _cancelRunningAction() {
-    final cancel = _actionCancel;
-    if (cancel != null && !cancel.isCompleted) {
-      cancel.complete();
-      setState(() {});
-    }
+    widget.manager.cancelPluginAction(widget.record.id);
   }
 
   static bool _sameSchema(
@@ -2735,121 +2545,35 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
     }
   }
 
-  Future<void> _recheckCli() async {
-    if (_recheckingCli) return;
-    setState(() {
-      _recheckingCli = true;
-      _recheckMessage = null;
-    });
-    try {
-      await widget.manager.probeClis();
-      if (!mounted) return;
-      final probe = widget.manager.cliProbes[widget.record.id];
-      final l10n = context.l10n;
-      setState(() {
-        if (probe != null && probe.available) {
-          _recheckMessage = null;
-        } else {
-          final binary = widget.record.manifest.cli?.binary ?? '';
-          _recheckMessage = binary.isNotEmpty
-              ? l10n.pluginsCliMissingTitle(binary)
-              : l10n.pluginsCliNotFound;
-        }
-      });
-    } on Object catch (error) {
-      if (mounted) {
-        setState(() => _error = _formatError(context.l10n, error));
-      }
-    } finally {
-      if (mounted) setState(() => _recheckingCli = false);
-    }
-  }
+  Future<void> _recheckCli() =>
+      widget.manager.startRecheckCli(widget.record.id);
 
   Future<void> _checkStatus() async {
-    if (_busy) return;
-    final l10n = context.l10n;
-    widget.onClearExternalError();
-    setState(() {
-      _error = null;
-      _busyLabel = l10n.pluginsActionCheckingStatus;
-      _busyProgress = null;
-    });
-    try {
-      final result = await widget.manager.checkHealth(widget.record.id);
-      if (mounted) {
-        setState(() => _health = result);
-        if (_supportsStatusPanel || _supportsQuota) {
-          _scheduleStatusRefresh(force: true);
-        }
-      }
-    } on Object catch (error) {
-      if (mounted) setState(() => _error = _formatError(context.l10n, error));
-    } finally {
-      if (mounted) setState(() => _busyLabel = null);
+    final pluginId = widget.record.id;
+    final result = await widget.manager.startPluginCheckHealth(pluginId);
+    if (mounted &&
+        widget.record.id == pluginId &&
+        result != null &&
+        (_supportsStatusPanel || _supportsQuota)) {
+      _scheduleStatusRefresh(force: true);
     }
   }
 
   Future<void> _reload() async {
-    if (_busy) return;
-    final l10n = context.l10n;
-    widget.onClearExternalError();
-    setState(() {
-      _error = null;
-      _health = null;
-      _busyLabel = l10n.pluginsActionReloading;
-      _busyProgress = null;
-    });
-    try {
-      await widget.manager.reload(widget.record.id);
-      if (mounted) {
-        _loadConfig();
-        setState(() {});
-      }
-    } on Object catch (error) {
-      if (mounted) setState(() => _error = _formatError(context.l10n, error));
-    } finally {
-      if (mounted) setState(() => _busyLabel = null);
+    final pluginId = widget.record.id;
+    final ok = await widget.manager.startPluginReload(pluginId);
+    if (mounted && widget.record.id == pluginId && ok) {
+      _loadConfig();
+      setState(() {});
     }
   }
 
   Future<void> _update() async {
-    if (_busy) return;
-    final l10n = context.l10n;
-    widget.onClearExternalError();
-    setState(() {
-      _error = null;
-      _health = null;
-      _busyLabel = l10n.pluginsActionUpdating;
-      _busyProgress = null;
-    });
-    try {
-      await widget.manager.update(
-        widget.record.id,
-        onProgress: (stage, progress) {
-          if (!mounted) return;
-          setState(() {
-            _busyLabel = _localizeStage(
-              context.l10n,
-              stage,
-              fallback: context.l10n.pluginsActionUpdating,
-            );
-            _busyProgress = progress;
-          });
-        },
-      );
-      if (mounted) {
-        _loadConfig();
-        setState(() {});
-      }
-    } on Object catch (error) {
-      if (mounted) setState(() => _error = _formatError(context.l10n, error));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busyLabel = null;
-          _busyProgress = null;
-        });
-      }
+    final pluginId = widget.record.id;
+    final updated = await widget.manager.startPluginUpdate(pluginId);
+    if (mounted && widget.record.id == pluginId && updated != null) {
+      _loadConfig();
+      setState(() {});
     }
   }
 
@@ -2864,27 +2588,50 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
 
   Future<void> _uninstall() async {
     if (_busy) return;
-    final l10n = context.l10n;
     final label = widget.record.manifest.labelFor(_localeTag(context));
     final deleteData = await showIdeModal<bool>(
       context,
       builder: (context) => _UninstallPluginDialog(record: widget.record),
     );
     if (deleteData == null || !mounted) return;
-    widget.onClearExternalError();
-    setState(() {
-      _error = null;
-      _busyLabel = l10n.pluginsActionUninstalling;
-      _busyProgress = null;
-    });
-    try {
-      await widget.manager.uninstall(widget.record.id, deleteData: deleteData);
-      widget.onUninstalled(label);
-    } on Object catch (error) {
-      if (mounted) setState(() => _error = _formatError(context.l10n, error));
-    } finally {
-      if (mounted) setState(() => _busyLabel = null);
+    final ok = await widget.manager.startPluginUninstall(
+      widget.record.id,
+      deleteData: deleteData,
+    );
+    if (ok) widget.onUninstalled(label);
+  }
+
+  String? _resolveBusyLabel(AppLocalizations l10n, PluginBusyState? busy) =>
+      switch (busy?.kind) {
+        null => null,
+        PluginBusyKind.checkingHealth => l10n.pluginsActionCheckingStatus,
+        PluginBusyKind.reloading => l10n.pluginsActionReloading,
+        PluginBusyKind.uninstalling => l10n.pluginsActionUninstalling,
+        PluginBusyKind.updating => _localizeStage(
+          l10n,
+          busy!.stage,
+          fallback: l10n.pluginsActionUpdating,
+        ),
+      };
+
+  ({bool ok, bool isInfo, String message})? _resolveActionBanner(
+    AppLocalizations l10n,
+    String locale,
+    PluginActionOutcome? outcome,
+  ) {
+    if (outcome == null) return null;
+    if (outcome.cancelled) {
+      return (ok: false, isInfo: true, message: l10n.pluginsActionCancelled);
     }
+    if (outcome.error case final err?) {
+      return (ok: false, isInfo: false, message: _formatError(l10n, err));
+    }
+    final rawMsg = outcome.message?.resolve(locale).trim();
+    final msg = (rawMsg != null && rawMsg.isNotEmpty)
+        ? _sanitizeText(l10n, rawMsg)
+        : (outcome.ok ? null : l10n.pluginsActionFailed);
+    if (msg == null) return null;
+    return (ok: outcome.ok, isInfo: outcome.isInfo, message: msg);
   }
 
   Future<void> _pickFieldPath(
@@ -2948,6 +2695,7 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
     final l10n = context.l10n;
     final locale = _localeTag(context);
     final record = widget.record;
+    final manager = widget.manager;
     final manifest = record.manifest;
     final label = manifest.labelFor(locale);
     final description = manifest.descriptionFor(locale);
@@ -2958,14 +2706,36 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
         parsedSource is BundledPluginSource;
     final iconBuilder = buildPluginIcon(
       manifest.icon,
-      packageDir: widget.manager.installDirOf(record.id),
+      packageDir: manager.installDirOf(record.id),
     );
     final versionText = _formatVersion(record.version);
     final sourceText = parsedSource == null
         ? null
         : _sourceLabel(l10n, parsedSource, isLinked: record.isLinked);
-    final health = _health;
-    final displayError = _error ?? widget.externalError;
+    final busyState = manager.pluginBusyOf(record.id);
+    final busy = busyState != null;
+    final busyLabel = _resolveBusyLabel(l10n, busyState);
+    final busyProgress = busyState?.progress;
+    final toggling = manager.isTogglingPlugin(record.id);
+    final health = manager.pluginHealthOf(record.id);
+    final rawError = manager.pluginErrorOf(record.id);
+    final displayError = rawError == null ? null : _formatError(l10n, rawError);
+    final recheckingCli = manager.isRecheckingCli(record.id);
+    final cliBinary = manifest.cli?.binary ?? '';
+    final recheckMessage =
+        manager.cliRecheckMissingOf(record.id) &&
+            !(widget.cliProbe?.available ?? false)
+        ? (cliBinary.isNotEmpty
+              ? l10n.pluginsCliMissingTitle(cliBinary)
+              : l10n.pluginsCliNotFound)
+        : null;
+    final runningAction = manager.runningActionOf(record.id);
+    final runningActionId = runningAction?.trackingId;
+    final actionBanner = _resolveActionBanner(
+      l10n,
+      locale,
+      manager.actionOutcomeOf(record.id),
+    );
 
     final installCommand =
         manifest.cli?.installCommand ?? health?.installCommand;
@@ -2976,10 +2746,10 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
         (installCommand != null && installCommand.isNotEmpty) ||
         (loginHint != null && loginHint.isNotEmpty);
 
-    final statusPanel = widget.manager.statusOf(record.id);
-    final accountsSnapshot = widget.manager.accountsOf(record.id);
-    final loadingStatus = widget.manager.isLoadingStatus(record.id);
-    final statusError = widget.manager.statusError(record.id);
+    final statusPanel = manager.statusOf(record.id);
+    final accountsSnapshot = manager.accountsOf(record.id);
+    final loadingStatus = manager.isLoadingStatus(record.id);
+    final statusError = manager.statusError(record.id);
     final showAccountsSection = _supportsAccounts || accountsSnapshot != null;
     final showStatusSection =
         _supportsStatusPanel ||
@@ -2988,82 +2758,98 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
         loadingStatus ||
         (statusError != null && statusError.isNotEmpty) ||
         manifest.actions.isNotEmpty ||
-        _runningActionId != null ||
-        _actionBanner != null;
+        runningActionId != null ||
+        actionBanner != null;
+
+    final statusListenable = Listenable.merge([manager, manager.quotaChanges]);
 
     final sections = <Widget>[
       if (showStatusSection)
         ListenableBuilder(
-          listenable: widget.manager.quotaChanges,
+          listenable: statusListenable,
           builder: (context, _) {
-            final liveAccounts = widget.manager.accountsOf(record.id);
+            final liveAccounts = manager.accountsOf(record.id);
             final hideAccountCards =
                 showAccountsSection && liveAccounts != null;
+            final liveRunning = manager.runningActionOf(record.id);
+            final liveRunningId = liveRunning?.trackingId;
+            final liveBanner = _resolveActionBanner(
+              l10n,
+              locale,
+              manager.actionOutcomeOf(record.id),
+            );
+            final liveBusy = manager.pluginBusyOf(record.id) != null;
             return _PluginStatusSection(
               pluginId: record.id,
               locale: locale,
-              panel: widget.manager.statusOf(record.id),
-              quota: widget.manager.quotaOf(record.id),
+              panel: manager.statusOf(record.id),
+              quota: manager.quotaOf(record.id),
               supportsStatusPanel: _supportsStatusPanel,
               supportsQuota: _supportsQuota && !hideAccountCards,
               hideAccountCards: hideAccountCards,
-              loadingStatus: widget.manager.isLoadingStatus(record.id),
-              loadingQuota: widget.manager.isLoadingQuota(record.id),
-              statusError: widget.manager.statusError(record.id),
-              quotaError: widget.manager.quotaError(record.id),
+              loadingStatus: manager.isLoadingStatus(record.id),
+              loadingQuota: manager.isLoadingQuota(record.id),
+              statusError: manager.statusError(record.id),
+              quotaError: manager.quotaError(record.id),
               manifestActions: manifest.actions,
-              runningActionId: _runningActionId,
-              cancellingAction: _actionCancel?.isCompleted == true,
-              actionProgress: _runningActionId == null
+              runningActionId: liveRunningId,
+              cancellingAction: liveRunning?.cancelling ?? false,
+              actionProgress: liveRunning == null
                   ? null
-                  : widget.manager.actionProgressOf(
+                  : manager.actionProgressOf(
                       record.id,
-                      _runningActionId!,
+                      liveRunning.progressActionId,
                     ),
-              actionBanner: _actionBanner,
-              disableActions: _busy || !record.enabled,
+              actionBanner: liveBanner,
+              disableActions: liveBusy || !record.enabled,
               onRefresh:
                   _supportsStatusPanel || _supportsQuota || _supportsAccounts
                   ? () => _scheduleStatusRefresh(force: true)
                   : null,
               onRunAction: (action) => unawaited(_runPluginAction(action)),
               onCancelAction: _cancelRunningAction,
-              onDismissBanner: () => setState(() => _actionBanner = null),
+              onDismissBanner: () => manager.clearActionOutcome(record.id),
             );
           },
         ),
       if (showAccountsSection)
         ListenableBuilder(
-          listenable: widget.manager.quotaChanges,
-          builder: (context, _) => _PluginAccountsSection(
-            pluginId: record.id,
-            locale: locale,
-            manifest: manifest.accounts,
-            snapshot: widget.manager.accountsOf(record.id),
-            loading: widget.manager.isLoadingAccounts(record.id),
-            error: widget.manager.accountsError(record.id),
-            runningActionId: _runningActionId,
-            disabled: _busy || !record.enabled,
-            onAdd: () => unawaited(_runAccountAction(action: 'add')),
-            onActivate: (id) =>
-                unawaited(_runAccountAction(action: 'activate', accountId: id)),
-            onToggleEnabled: (id, value) => unawaited(
-              _runAccountAction(
-                action: 'setEnabled',
-                accountId: id,
-                enabled: value,
+          listenable: statusListenable,
+          builder: (context, _) {
+            final liveRunningId = manager.runningActionOf(record.id)?.trackingId;
+            final liveBusy = manager.pluginBusyOf(record.id) != null;
+            return _PluginAccountsSection(
+              pluginId: record.id,
+              locale: locale,
+              manifest: manifest.accounts,
+              snapshot: manager.accountsOf(record.id),
+              loading: manager.isLoadingAccounts(record.id),
+              error: manager.accountsError(record.id),
+              runningActionId: liveRunningId,
+              disabled: liveBusy || !record.enabled,
+              onAdd: () => unawaited(_runAccountAction(action: 'add')),
+              onActivate: (id) => unawaited(
+                _runAccountAction(action: 'activate', accountId: id),
               ),
-            ),
-            onRename: (account) => unawaited(_renameAccount(account)),
-            onRemove: (account) => unawaited(_removeAccount(account)),
-            onMove: (list, from, to) => unawaited(_moveAccount(list, from, to)),
-            onRefreshQuota: (accountId) => unawaited(
-              _runAccountAction(action: 'refreshQuota', accountId: accountId),
-            ),
-            onSelectBalance: (strategy) => unawaited(
-              _runAccountAction(action: 'setBalance', strategy: strategy),
-            ),
-          ),
+              onToggleEnabled: (id, value) => unawaited(
+                _runAccountAction(
+                  action: 'setEnabled',
+                  accountId: id,
+                  enabled: value,
+                ),
+              ),
+              onRename: (account) => unawaited(_renameAccount(account)),
+              onRemove: (account) => unawaited(_removeAccount(account)),
+              onMove: (list, from, to) =>
+                  unawaited(_moveAccount(list, from, to)),
+              onRefreshQuota: (accountId) => unawaited(
+                _runAccountAction(action: 'refreshQuota', accountId: accountId),
+              ),
+              onSelectBalance: (strategy) => unawaited(
+                _runAccountAction(action: 'setBalance', strategy: strategy),
+              ),
+            );
+          },
         ),
       if (showCliSection)
         _CliSetupSection(
@@ -3072,8 +2858,8 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
           health: health,
           installCommand: installCommand,
           loginHint: loginHint,
-          rechecking: _recheckingCli,
-          recheckMessage: _recheckMessage,
+          rechecking: recheckingCli,
+          recheckMessage: recheckMessage,
           onRecheck: manifest.cli != null
               ? () => unawaited(_recheckCli())
               : null,
@@ -3098,7 +2884,7 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
       onBack: widget.onBack,
       miniTrailing: IdeSwitch(
         value: record.enabled,
-        enabled: !_busy && !widget.toggling,
+        enabled: !busy && !toggling,
         height: 18,
         semanticLabel: l10n.pluginsToggleSemantic(label),
         onChanged: (value) => unawaited(widget.onToggleEnabled(value)),
@@ -3111,7 +2897,7 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
           trailing: [
             IdeSwitch(
               value: record.enabled,
-              enabled: !_busy && !widget.toggling,
+              enabled: !busy && !toggling,
               height: 22,
               semanticLabel: l10n.pluginsToggleSemantic(label),
               onChanged: (value) => unawaited(widget.onToggleEnabled(value)),
@@ -3129,9 +2915,9 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
             ),
           ],
         ),
-        if (_busyLabel case final busy? when busy.isNotEmpty) ...[
+        if (busyLabel != null && busyLabel.isNotEmpty) ...[
           _TonalStrip(
-            child: _BusyStatusLine(label: busy, progress: _busyProgress),
+            child: _BusyStatusLine(label: busyLabel, progress: busyProgress),
           ),
           const SizedBox(height: 16),
         ],
@@ -3139,17 +2925,14 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
           _Banner(
             message: error,
             tone: _BannerTone.error,
-            onDismiss: () {
-              widget.onClearExternalError();
-              setState(() => _error = null);
-            },
+            onDismiss: () => manager.clearPluginError(record.id),
           ),
           const SizedBox(height: 16),
         ],
         if (health != null) ...[
           _HealthStrip(
             health: health,
-            onDismiss: () => setState(() => _health = null),
+            onDismiss: () => manager.clearPluginHealth(record.id),
           ),
           const SizedBox(height: 16),
         ],
@@ -3613,7 +3396,7 @@ class _CatalogPluginDetail extends StatelessWidget {
   final CatalogEntry entry;
   final Widget Function(double size, Color color)? iconBuilder;
   final PluginCliProbe? cliProbe;
-  final ({String? stage, double? progress})? installing;
+  final PluginInstallState? installing;
   final String? error;
   final VoidCallback onBack;
   final VoidCallback onInstall;
@@ -3679,7 +3462,7 @@ class _CatalogDetailStateful extends StatefulWidget {
   final String? loginHint;
   final String? homepage;
   final bool showCliSection;
-  final ({String? stage, double? progress})? installing;
+  final PluginInstallState? installing;
   final String? error;
   final VoidCallback onBack;
   final VoidCallback onInstall;
@@ -4246,9 +4029,12 @@ class _TonalStrip extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => OpticalHoverRim.card(
+    borderRadius: BorderRadius.circular(10),
+    frosted: true,
+    showInnerTopHighlight: true,
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-    decoration: BoxDecoration(
+    fallbackDecoration: BoxDecoration(
       color: SettingsColors.card,
       borderRadius: BorderRadius.circular(10),
     ),
@@ -5081,20 +4867,19 @@ class _PluginStatusSection extends StatelessWidget {
   Widget _refreshControl(AppLocalizations l10n, bool loading) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      if (loading) ...[
-        IdeSpinning(
-          Icon(Codicons.loading, size: 13, color: SettingsColors.textSecondary),
-        ),
-        const SizedBox(width: 4),
-      ],
       if (onRefresh case final refresh?)
         IdeActionButton(
           icon: Codicons.refresh,
           tooltip: l10n.commonRefresh,
           iconSize: 14,
+          spinning: loading,
           onPressed: loading || disableActions || runningActionId != null
               ? null
               : refresh,
+        )
+      else if (loading)
+        IdeSpinning(
+          Icon(Codicons.loading, size: 13, color: SettingsColors.textSecondary),
         ),
     ],
   );
@@ -5240,8 +5025,12 @@ class _PluginStatusSection extends StatelessWidget {
           if (cards.isNotEmpty) const SizedBox(height: 18),
           SettingsCard(
             children: [
-              for (final group in quota!.groups)
-                _PluginQuotaGroupRow(group: group, locale: locale, now: now),
+              if (quota!.groups.isNotEmpty)
+                _PluginQuotaGroupsView(
+                  groups: quota!.groups,
+                  locale: locale,
+                  now: now,
+                ),
               if (quota!.updatedAtDateTime case final updated?)
                 Padding(
                   padding: const EdgeInsets.symmetric(
@@ -5479,6 +5268,7 @@ class _PluginAccountsSection extends StatelessWidget {
                   label: l10n.modelsRefreshQuota,
                   icon: Codicons.refresh,
                   secondary: true,
+                  spinning: runningActionId == 'account:refreshQuota',
                   onPressed: busy ? null : () => onRefreshQuota(null),
                 ),
               IdeButton(
@@ -5575,16 +5365,16 @@ class _PluginAccountRow extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Wrap(
                   spacing: 6,
-                  runSpacing: 4,
+                  runSpacing: 2,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
@@ -5616,104 +5406,94 @@ class _PluginAccountRow extends StatelessWidget {
                         tone: _BadgeTone.warning,
                         compact: true,
                       ),
+                    if (showEmail)
+                      Text(
+                        email,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: SettingsText.description.copyWith(
+                          fontSize: 11.5,
+                          color: SettingsColors.textTertiary,
+                        ),
+                      ),
                   ],
                 ),
-                if (showEmail) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    email,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: SettingsText.description.copyWith(
-                      fontSize: 11.5,
-                      color: SettingsColors.textSecondary,
-                    ),
-                  ),
-                ],
-                if (account.quotaGroups.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  for (final group in account.quotaGroups)
-                    _PluginQuotaGroupRow(
-                      group: group,
-                      locale: locale,
-                      now: now,
-                    ),
-                ] else if (account.error == null) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    l10n.modelsAccountQuotaUnknown,
-                    style: SettingsText.description.copyWith(fontSize: 11.5),
-                  ),
-                ],
-                if (account.error case final err?
-                    when err.trim().isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  SelectableText(
-                    _sanitizeText(l10n, err.trim()),
-                    maxLines: 2,
-                    style: SettingsText.description.copyWith(
-                      fontSize: 11.5,
-                      color: themeColors['errorForeground'],
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (canActivate && !isActive && account.enabled) ...[
-                IdeButton(
-                  label: l10n.pluginsAccountUse,
-                  secondary: true,
-                  onPressed: busy ? null : onActivate,
-                ),
-                const SizedBox(width: 6),
-              ],
-              IdeActionButton(
-                icon: Codicons.refresh,
-                iconWidget: refreshing
-                    ? IdeSpinning(
-                        Icon(
-                          Codicons.sync,
-                          size: 14,
-                          color: IdeActionButton.foreground,
-                        ),
-                      )
-                    : null,
-                tooltip: l10n.modelsAccountRefreshQuota(account.label),
-                iconSize: 14,
-                onPressed: busy ? null : onRefreshQuota,
               ),
-              if (canToggle) ...[
-                const SizedBox(width: 6),
-                IdeSwitch(
-                  value: account.enabled,
-                  enabled: !busy,
-                  height: 18,
-                  semanticLabel: l10n.modelsAccountEnable(account.label),
-                  onChanged: onToggleEnabled,
-                ),
-              ],
-              const SizedBox(width: 4),
-              SidebarMenu(
-                width: 160,
-                placement: (
-                  side: FloatingSide.bottom,
-                  align: FloatingAlign.end,
-                ),
-                items: () => menuItems,
-                builder: (context, menuState) => IdeActionButton(
-                  icon: Codicons.ellipsis,
-                  tooltip: l10n.modelsMore,
-                  iconSize: 14,
-                  onPressed: busy ? null : menuState.open,
-                ),
+              const SizedBox(width: 12),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (canActivate && !isActive && account.enabled) ...[
+                    IdeButton(
+                      label: l10n.pluginsAccountUse,
+                      secondary: true,
+                      onPressed: busy ? null : onActivate,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  IdeActionButton(
+                    icon: Codicons.refresh,
+                    spinning: refreshing,
+                    tooltip: l10n.modelsAccountRefreshQuota(account.label),
+                    iconSize: 14,
+                    onPressed: busy ? null : onRefreshQuota,
+                  ),
+                  if (canToggle) ...[
+                    const SizedBox(width: 6),
+                    IdeSwitch(
+                      value: account.enabled,
+                      enabled: !busy,
+                      height: 18,
+                      semanticLabel: l10n.modelsAccountEnable(account.label),
+                      onChanged: onToggleEnabled,
+                    ),
+                  ],
+                  const SizedBox(width: 4),
+                  SidebarMenu(
+                    width: 160,
+                    placement: (
+                      side: FloatingSide.bottom,
+                      align: FloatingAlign.end,
+                    ),
+                    items: () => menuItems,
+                    builder: (context, menuState) => IdeActionButton(
+                      icon: Codicons.ellipsis,
+                      tooltip: l10n.modelsMore,
+                      iconSize: 14,
+                      checked: menuState.isOpen,
+                      onPressed: busy ? null : menuState.open,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
+          if (account.quotaGroups.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _PluginQuotaGroupsView(
+              groups: account.quotaGroups,
+              locale: locale,
+              now: now,
+              padding: EdgeInsets.zero,
+            ),
+          ] else if (account.error == null) ...[
+            const SizedBox(height: 4),
+            Text(
+              l10n.modelsAccountQuotaUnknown,
+              style: SettingsText.description.copyWith(fontSize: 11.5),
+            ),
+          ],
+          if (account.error case final err? when err.trim().isNotEmpty) ...[
+            const SizedBox(height: 4),
+            SelectableText(
+              _sanitizeText(l10n, err.trim()),
+              maxLines: 2,
+              style: SettingsText.description.copyWith(
+                fontSize: 11.5,
+                color: themeColors['errorForeground'],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -5826,8 +5606,12 @@ class _PluginStatusCardView extends StatelessWidget {
             _ => _ProgressBar(value: progress.value?.clamp(0.0, 1.0)),
           },
         ),
-      for (final group in card.quotaGroups)
-        _PluginQuotaGroupRow(group: group, locale: locale, now: now),
+      if (card.quotaGroups.isNotEmpty)
+        _PluginQuotaGroupsView(
+          groups: card.quotaGroups,
+          locale: locale,
+          now: now,
+        ),
       for (final row in card.rows)
         _PluginStatusRowView(
           row: row,
@@ -6035,16 +5819,146 @@ class _PluginStatusRowViewState extends State<_PluginStatusRowView> {
   }
 }
 
+class _PluginQuotaGroupsView extends StatelessWidget {
+  const _PluginQuotaGroupsView({
+    required this.groups,
+    required this.locale,
+    required this.now,
+    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+  });
+
+  final List<PluginQuotaGroup> groups;
+  final String locale;
+  final DateTime now;
+  final EdgeInsetsGeometry padding;
+
+  static const _twoColumnMinWidth = 520.0;
+  static const _columnGap = 20.0;
+  static const _rowGap = 10.0;
+
+  @override
+  Widget build(BuildContext context) {
+    if (groups.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: padding,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final twoCol = constraints.maxWidth >= _twoColumnMinWidth;
+          if (groups.length == 1) {
+            return _PluginQuotaGroupRow(
+              group: groups.first,
+              locale: locale,
+              now: now,
+              padding: EdgeInsets.zero,
+              twoColumnBuckets: twoCol && groups.first.buckets.length >= 2,
+            );
+          }
+          if (!twoCol) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (i, group) in groups.indexed) ...[
+                  if (i > 0) const SizedBox(height: _rowGap),
+                  _PluginQuotaGroupRow(
+                    group: group,
+                    locale: locale,
+                    now: now,
+                    padding: EdgeInsets.zero,
+                  ),
+                ],
+              ],
+            );
+          }
+          final rows = <Widget>[];
+          for (var i = 0; i < groups.length; i += 2) {
+            if (i > 0) rows.add(const SizedBox(height: _rowGap));
+            final left = groups[i];
+            if (i + 1 < groups.length) {
+              final right = groups[i + 1];
+              rows.add(
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: _PluginQuotaGroupRow(
+                        group: left,
+                        locale: locale,
+                        now: now,
+                        padding: EdgeInsets.zero,
+                        separateHeader: true,
+                      ),
+                    ),
+                    const SizedBox(width: _columnGap),
+                    Expanded(
+                      child: _PluginQuotaGroupRow(
+                        group: right,
+                        locale: locale,
+                        now: now,
+                        padding: EdgeInsets.zero,
+                        separateHeader: true,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            } else if (left.buckets.length >= 2) {
+              rows.add(
+                _PluginQuotaGroupRow(
+                  group: left,
+                  locale: locale,
+                  now: now,
+                  padding: EdgeInsets.zero,
+                  twoColumnBuckets: true,
+                  separateHeader: true,
+                ),
+              );
+            } else {
+              rows.add(
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: _PluginQuotaGroupRow(
+                        group: left,
+                        locale: locale,
+                        now: now,
+                        padding: EdgeInsets.zero,
+                        separateHeader: true,
+                      ),
+                    ),
+                    const SizedBox(width: _columnGap),
+                    const Expanded(child: SizedBox.shrink()),
+                  ],
+                ),
+              );
+            }
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: rows,
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _PluginQuotaGroupRow extends StatelessWidget {
   const _PluginQuotaGroupRow({
     required this.group,
     required this.locale,
     required this.now,
+    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    this.twoColumnBuckets = false,
+    this.separateHeader = false,
   });
 
   final PluginQuotaGroup group;
   final String locale;
   final DateTime now;
+  final EdgeInsetsGeometry padding;
+  final bool twoColumnBuckets;
+  final bool separateHeader;
 
   String _windowLabel(AppLocalizations l10n, PluginQuotaBucket bucket) {
     final named = bucket.name.resolve(locale).trim();
@@ -6062,7 +5976,23 @@ class _PluginQuotaGroupRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final headingText = group.name.resolve(locale);
-    final single = group.buckets.length == 1;
+    final inlineSingle = !separateHeader && group.buckets.length == 1;
+    final headingStyle = SettingsText.label.copyWith(
+      fontSize: 12,
+      height: 16 / 12,
+      fontWeight: FontWeight.w500,
+    );
+    final windowStyle = SettingsText.description.copyWith(
+      fontSize: 11.5,
+      height: 15 / 11.5,
+      color: SettingsColors.textTertiary,
+    );
+    final detailStyle = SettingsText.description.copyWith(
+      fontSize: 11.5,
+      height: 15 / 11.5,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
     Widget buildBucket(PluginQuotaBucket bucket, {required bool inlineTitle}) {
       final reset = bucket.resetDateTime;
       final over = reset != null && !reset.isAfter(now);
@@ -6081,45 +6011,45 @@ class _PluginQuotaGroupRow extends StatelessWidget {
           l10n.pluginsQuotaResets(rawReset),
       ].join(' · ');
       final window = _windowLabel(l10n, bucket);
+      final header = inlineTitle
+          ? Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 2,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(headingText, style: headingStyle),
+                    if (window.isNotEmpty && window != headingText)
+                      Text(window, style: windowStyle),
+                  ],
+                ),
+                Text(detail, style: detailStyle),
+              ],
+            )
+          : Row(
+              children: [
+                if (window.isNotEmpty) Text(window, style: windowStyle),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    detail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: detailStyle,
+                  ),
+                ),
+              ],
+            );
       Widget block = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 2,
-            children: [
-              Wrap(
-                spacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (inlineTitle)
-                    Text(
-                      headingText,
-                      style: SettingsText.label.copyWith(
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  if (window.isNotEmpty &&
-                      (!inlineTitle || window != headingText))
-                    Text(
-                      window,
-                      style: SettingsText.description.copyWith(
-                        color: SettingsColors.textTertiary,
-                      ),
-                    ),
-                ],
-              ),
-              Text(
-                detail,
-                style: SettingsText.description.copyWith(
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
+          header,
+          const SizedBox(height: 4),
           Container(
             height: 4,
             alignment: AlignmentDirectional.centerStart,
@@ -6146,30 +6076,52 @@ class _PluginQuotaGroupRow extends StatelessWidget {
       return block;
     }
 
+    final bucketWidgets = <Widget>[];
+    if (twoColumnBuckets && group.buckets.length >= 2) {
+      for (var i = 0; i < group.buckets.length; i += 2) {
+        if (i > 0) bucketWidgets.add(const SizedBox(height: 6));
+        final left = buildBucket(group.buckets[i], inlineTitle: false);
+        final right = i + 1 < group.buckets.length
+            ? buildBucket(group.buckets[i + 1], inlineTitle: false)
+            : const SizedBox.shrink();
+        bucketWidgets.add(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: left),
+              const SizedBox(width: _PluginQuotaGroupsView._columnGap),
+              Expanded(child: right),
+            ],
+          ),
+        );
+      }
+    } else {
+      for (final (i, bucket) in group.buckets.indexed) {
+        if (i > 0) bucketWidgets.add(const SizedBox(height: 6));
+        bucketWidgets.add(buildBucket(bucket, inlineTitle: inlineSingle));
+      }
+    }
+
     Widget content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!single) ...[
+        if (!inlineSingle) ...[
           Text(
             headingText,
-            style: SettingsText.label.copyWith(fontWeight: FontWeight.w500),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: headingStyle,
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 5),
         ],
-        for (final (i, bucket) in group.buckets.indexed) ...[
-          if (i > 0) const SizedBox(height: 12),
-          buildBucket(bucket, inlineTitle: single),
-        ],
+        ...bucketWidgets,
       ],
     );
     final detail = group.description?.resolve(locale).trim();
     if (detail != null && detail.isNotEmpty) {
       content = IdeHover(message: detail, child: content);
     }
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-      child: content,
-    );
+    return Padding(padding: padding, child: content);
   }
 }
 

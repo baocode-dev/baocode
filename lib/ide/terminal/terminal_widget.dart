@@ -680,9 +680,10 @@ class _TerminalWidgetState extends State<TerminalWidget>
     final cellHeight = _cellHeight;
     if (cellHeight <= 0) return;
     _scrollTop = scrollTop.clamp(0.0, _maxScrollTop);
-    final newRow = ((_scrollTop + _scrollEpsilon) / cellHeight)
-        .floor()
-        .clamp(0, _source.buffer.ybase);
+    final newRow = ((_scrollTop + _scrollEpsilon) / cellHeight).floor().clamp(
+      0,
+      _source.buffer.ybase,
+    );
     final diff = newRow - _source.buffer.ydisp;
     if (diff != 0) {
       _scrolling = true;
@@ -736,9 +737,7 @@ class _TerminalWidgetState extends State<TerminalWidget>
   bool _canScroll(double delta) {
     if (widget.capturesWheel?.call() ?? false) return true;
     _syncScrollTop();
-    return delta < 0
-        ? _scrollTop > 0
-        : delta > 0 && _scrollTop < _maxScrollTop;
+    return delta < 0 ? _scrollTop > 0 : delta > 0 && _scrollTop < _maxScrollTop;
   }
 
   double _defaultScrollDelta(double deltaY) {
@@ -1169,10 +1168,13 @@ class _RenderTerminalGrid extends RenderBox {
   void paint(PaintingContext context, Offset offset) {
     final canvas = context.canvas;
     final bounds = offset & size;
+    final bg = _renderer.backgroundColor;
     canvas
       ..save()
-      ..clipRect(bounds)
-      ..drawRect(bounds, Paint()..color = _renderer.backgroundColor);
+      ..clipRect(bounds);
+    if (bg.a > 0) {
+      canvas.drawRect(bounds, Paint()..color = bg);
+    }
     // Cells on whole device pixels in the window, where the widget is not.
     final dpr = _renderer.devicePixelRatio;
     final global = localToGlobal(_origin) * dpr;

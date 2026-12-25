@@ -3,7 +3,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show ClaudeEnvironment, machinePlatform;
+import 'package:bao_remote/local.dart'
+    show ClaudeEnvironment, machinePlatform, runCommandOnProcessIsolate;
 import 'package:bao_remote/protocol.dart' show RpcCancelled, RpcPeer;
 import 'package:path/path.dart' as p;
 
@@ -122,6 +123,29 @@ class PluginProcess {
   static const _retainedLogBytes = 1024 * 1024;
   static const maxSecretKeyLength = 256;
   static final _controlChars = RegExp(r'[\x00-\x1f\x7f]');
+
+  /// Builds the CLI arguments used to spawn the local Bun plugin host.
+  ///
+  /// Passes `--smol` so JavaScriptCore runs GC more aggressively and returns
+  /// freed heap pages instead of letting RSS climb monotonically in long-lived
+  /// host processes.
+  static List<String> buildRunnerArgs(
+    KernelHostRuntimePaths runtime, {
+    required String pluginDir,
+    required String entryPath,
+  }) => [
+    'run',
+    '--smol',
+    runtime.runnerPath,
+    '--plugin',
+    pluginDir,
+    '--entry',
+    entryPath,
+    '--sdk',
+    runtime.sdkPath,
+    '--acp',
+    runtime.acpPath,
+  ];
 
   static final ChildProcessRegistry registry = ChildProcessRegistry(
     file: File(DataDirectory.current.processRegistryFile('kernel-plugins')),
@@ -329,18 +353,11 @@ class PluginProcess {
       checkActive();
       final env = {...baseEnv, ...resolvedProxyEnv};
 
-      final args = [
-        'run',
-        runtime.runnerPath,
-        '--plugin',
-        pluginDir,
-        '--entry',
-        entryPath,
-        '--sdk',
-        runtime.sdkPath,
-        '--acp',
-        runtime.acpPath,
-      ];
+      final args = buildRunnerArgs(
+        runtime,
+        pluginDir: pluginDir,
+        entryPath: entryPath,
+      );
 
       final Process process;
       try {
@@ -362,7 +379,7 @@ class PluginProcess {
 
       if (_generation != gen) {
         process.stdin.done.ignore();
-        _killProcessTree(process.pid);
+        unawaited(_killProcessTree(process.pid));
         throw StateError('Plugin "$pluginId" was stopped while starting.');
       }
       final platform = _safePlatform();
@@ -1121,16 +1138,29 @@ class PluginProcess {
 
   Future<void> notifyConfigUpdated(
     Map<String, Object?> config,
-    Map<String, String> secrets,
-  ) async {
+    Map<String, String> secrets, {
+    Map<String, String>? proxyEnv,
+  }) async {
     if (!isRunning) return;
     try {
       await request('plugin/configUpdated', {
         'config': config,
         'secrets': secrets,
+        'proxyEnv': ?proxyEnv,
       }, const Duration(seconds: 5));
     } on Object catch (error) {
       _appendLog('[warn] plugin/configUpdated failed: $error');
+    }
+  }
+
+  Future<void> notifyProxyUpdated(Map<String, String> proxyEnv) async {
+    if (!isRunning) return;
+    try {
+      await request('plugin/configUpdated', {
+        'proxyEnv': proxyEnv,
+      }, const Duration(seconds: 5));
+    } on Object catch (error) {
+      _appendLog('[warn] plugin/configUpdated (proxy) failed: $error');
     }
   }
 
@@ -1335,17 +1365,22 @@ class PluginProcess {
     }
   }
 
-  static void _killProcessTree(
+  static Future<void> _killProcessTree(
     int childPid, [
     ProcessSignal signal = ProcessSignal.sigterm,
-  ]) {
+  ]) async {
     if (!Platform.isWindows) {
       Process.killPid(childPid, signal);
       return;
     }
     try {
-      Process.runSync('taskkill', ['/T', '/F', '/PID', '$childPid']);
-    } on ProcessException {
+      await runCommandOnProcessIsolate('taskkill', [
+        '/T',
+        '/F',
+        '/PID',
+        '$childPid',
+      ], timeout: const Duration(seconds: 5));
+    } on Object {
       Process.killPid(childPid);
     }
   }
@@ -1404,11 +1439,14 @@ class _LocalProcessChannel implements PluginTransportChannel {
       exited = false;
     }
     if (!exited) {
-      PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigterm);
+      await PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigterm);
       try {
         await _process.exitCode.timeout(const Duration(seconds: 1));
       } on TimeoutException {
-        PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigkill);
+        await PluginProcess._killProcessTree(
+          _process.pid,
+          ProcessSignal.sigkill,
+        );
       }
     }
     await _registry.remove(_process.pid);

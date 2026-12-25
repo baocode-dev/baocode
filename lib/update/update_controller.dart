@@ -11,7 +11,7 @@ import 'version.dart';
 /// ready, quit — asked first, as quitting is), and telling the user in a
 /// window's notifications. Made once in main.dart, over the
 /// [UpdateService]; the workbenches and the settings page use it.
-class UpdateController {
+class UpdateController extends ChangeNotifier {
   UpdateController({
     required this.service,
     required this.quit,
@@ -40,6 +40,34 @@ class UpdateController {
   );
 
   bool _restarting = false;
+  Object? _lastProblem;
+  bool _disposed = false;
+
+  /// Whether [restartToUpdate] is currently downloading, preparing, or
+  /// requesting app quit.
+  bool get restarting => _restarting;
+
+  /// Why the most recent [restartToUpdate] could not proceed: a
+  /// [ManualUpdateRequired], or the error. Persists across Settings page
+  /// switches until cleared by a new check or restart attempt.
+  Object? get lastProblem => _lastProblem;
+
+  /// Clears [lastProblem] (e.g. when starting a new update check).
+  void clearProblem() {
+    if (_lastProblem == null) return;
+    _lastProblem = null;
+    _notify();
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 
   /// Restart to Update: the release downloaded (if it is not yet) and made
   /// ready, then the app quits and the install runs. Null once the quit
@@ -48,11 +76,15 @@ class UpdateController {
   Future<Object?> restartToUpdate() async {
     if (_restarting || service.release == null) return null;
     _restarting = true;
+    _lastProblem = null;
+    _notify();
     try {
       final PreparedUpdate update;
       try {
         update = await service.prepare();
       } on Object catch (error) {
+        _lastProblem = error;
+        _notify();
         return error;
       }
       service.arm(update);
@@ -60,6 +92,7 @@ class UpdateController {
       return null;
     } finally {
       _restarting = false;
+      _notify();
     }
   }
 

@@ -227,16 +227,35 @@ describe("Codex integrated session", () => {
     expect(events.some((e) => e.type === "itemRemoved" && e.id === "partial")).toBe(true);
   });
 
-  test("workspace edit permission can restrict full access and cannot override read-only", async () => {
-    const { session, host, send, requests } = await make();
+  test("maps chat permission and mode directly to Codex sandbox and approval policies", async () => {
+    const { session, send, requests } = await make();
+    await send("default");
     await session.select!("permission", "acceptEdits");
-    host.config.sandboxMode = "danger-full-access";
-    await send("workspace");
-    host.config.sandboxMode = "read-only";
-    await send("restricted");
-    expect(requests("turn/start").map((m) => m.params.sandboxPolicy.type)).toEqual([
-      "workspaceWrite",
-      "readOnly",
+    await send("accept-edits");
+    await session.select!("permission", "bypassPermissions");
+    await send("bypass");
+    await session.select!("mode", "ask");
+    await send("ask-stays-read-only");
+    const turns = requests("turn/start").map((m) => ({
+      sandbox: m.params.sandboxPolicy.type,
+      approval: m.params.approvalPolicy,
+    }));
+    expect(turns).toEqual([
+      { sandbox: "workspaceWrite", approval: "on-request" },
+      { sandbox: "workspaceWrite", approval: "on-request" },
+      {
+        sandbox: "dangerFullAccess",
+        approval: {
+          granular: {
+            sandbox_approval: false,
+            rules: false,
+            skill_approval: false,
+            request_permissions: false,
+            mcp_elicitations: true,
+          },
+        },
+      },
+      { sandbox: "readOnly", approval: "never" },
     ]);
   });
 
@@ -511,9 +530,8 @@ describe("Codex integrated session", () => {
     expect(disposed.requests("model/list")).toHaveLength(1);
   });
 
-  test("dontAsk caps full-access sandbox to workspace-write and auto-declines approval prompts", async () => {
-    const { session, host, send, requests, events } = await make();
-    host.config.sandboxMode = "danger-full-access";
+  test("dontAsk restricts sandbox to workspace-write and auto-declines approval prompts", async () => {
+    const { session, send, requests, events } = await make();
     await session.select!("permission", "dontAsk");
     await send("approve");
     const [turnStart] = requests("turn/start").map((m) => m.params);

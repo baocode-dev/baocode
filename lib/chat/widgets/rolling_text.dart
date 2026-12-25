@@ -157,23 +157,25 @@ class _DigitState extends State<_Digit> {
       );
     }
     final rolled = _rolled;
-    return ClipRect(
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          _at(
-            going,
-            Curves.easeInCubic.transform(1 - rolled),
-            coming: false,
-            key: ValueKey(_change - 1),
-          ),
-          _at(
-            widget.digit,
-            Curves.easeOutCubic.transform(rolled),
-            coming: true,
-            key: key,
-          ),
-        ],
+    return RepaintBoundary(
+      child: ClipRect(
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            _at(
+              going,
+              Curves.easeInCubic.transform(1 - rolled),
+              coming: false,
+              key: ValueKey(_change - 1),
+            ),
+            _at(
+              widget.digit,
+              Curves.easeOutCubic.transform(rolled),
+              coming: true,
+              key: key,
+            ),
+          ],
+        ),
       ),
     );
   }

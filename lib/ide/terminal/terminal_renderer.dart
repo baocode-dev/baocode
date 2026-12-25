@@ -516,8 +516,10 @@ class TerminalRenderer {
   int _backgroundArgb = 0;
   int _cursorArgb = 0;
 
-  /// The theme's background, which the host fills the terminal with.
-  ui.Color get backgroundColor => ui.Color(_backgroundArgb);
+  /// The host's terminal canvas fill color. Preserves transparent or
+  /// translucent overrides so frosted cards beneath can show through, while
+  /// [_backgroundArgb] stays opaque for inverse cells and glyph masks.
+  ui.Color get backgroundColor => _background ?? ui.Color(_backgroundArgb);
 
   ui.Color? _background;
 
@@ -540,8 +542,8 @@ class TerminalRenderer {
     }
     _foregroundArgb = _opaqueArgb(_colors.foreground.rgba);
     _backgroundArgb = switch (_background) {
-      final background? => background.withValues(alpha: 1).toARGB32(),
-      null => _opaqueArgb(_colors.background.rgba),
+      final background? when background.a >= 1.0 => background.toARGB32(),
+      _ => _opaqueArgb(_colors.background.rgba),
     };
     _cursorArgb = argbOfRgba(_colors.cursor.rgba);
   }
@@ -1371,7 +1373,11 @@ class TerminalRenderer {
           devicePixelRatio: dpr,
           fontSize: fontSize,
           charSize: charSize,
-          backgroundColor: ui.Color(bg == 0 ? _backgroundArgb : bg),
+          backgroundColor: bg != 0
+              ? ui.Color(bg)
+              : (_background != null && _background!.a < 1.0
+                    ? null
+                    : ui.Color(_backgroundArgb)),
           variantOffset: blockPatternCodepoints.contains(data[base + _iCode])
               ? (flags >> _fVariantShift) & 3
               : null,

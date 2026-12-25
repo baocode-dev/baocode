@@ -391,7 +391,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
         UsageIconButton(
           icon: Codicons.refresh,
           tooltip: l10n.ustatRefresh,
-          onPressed: () => unawaited(_load()),
+          onPressed: _load,
         ),
       ],
       children: [
@@ -696,7 +696,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
               description: l10n.ustatTraceDescription,
               value: ledger.trace,
               onChanged: (on) => unawaited(
-                ledger.save(UsageLedger.traceKey, on ? true : null),
+                ledger.save(UsageLedger.traceKey, on ? null : false),
               ),
             ),
             SettingsRow(

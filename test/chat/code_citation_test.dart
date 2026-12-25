@@ -376,6 +376,66 @@ void main() {}
       expect(find.byIcon(Codicons.copy), findsOneWidget);
     });
 
+    for (final fence in ['', 'text']) {
+      testWidgets(
+        'of plain text ("$fence") hides copy button backdrop until hovered '
+        'or copied',
+        (tester) async {
+          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            (call) async => null,
+          );
+          addTearDown(
+            () => tester.binding.defaultBinaryMessenger
+                .setMockMethodCallHandler(SystemChannels.platform, null),
+          );
+          await pumpMarkdown(tester, '```$fence\n${'x' * 120}\n```');
+          final card = find.byType(MarkdownCodeBlock);
+          BoxDecoration backdrop() =>
+              tester
+                      .widget<DecoratedBox>(
+                        find
+                            .ancestor(
+                              of: find.byType(CodeBlockIconButton),
+                              matching: find.byType(DecoratedBox),
+                            )
+                            .first,
+                      )
+                      .decoration
+                  as BoxDecoration;
+          final expectedOpaque = Color.alphaBlend(
+            themeColors['textCodeBlock.background'],
+            themeColors['editor.background'],
+          );
+
+          // At rest: no opaque backdrop covers the code.
+          expect(backdrop().color, Colors.transparent);
+
+          // While hovered: opaque backdrop hides text under the button.
+          final mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await mouse.addPointer();
+          addTearDown(mouse.removePointer);
+          await mouse.moveTo(tester.getCenter(card));
+          await tester.pump();
+          expect(backdrop().color, expectedOpaque);
+
+          // After copying and leaving: backdrop stays while checkmark shows.
+          await tester.tap(find.byIcon(Codicons.copy));
+          await tester.pump();
+          await mouse.moveTo(const Offset(-10, -10));
+          await tester.pump();
+          expect(find.byIcon(Codicons.check), findsOneWidget);
+          expect(backdrop().color, expectedOpaque);
+
+          // Once the copied indicator resets: backdrop is transparent again.
+          await tester.pump(const Duration(seconds: 2));
+          expect(backdrop().color, Colors.transparent);
+        },
+      );
+    }
+
     testWidgets('a quote is a card that copies its markdown source', (
       tester,
     ) async {
@@ -460,8 +520,8 @@ void main() {}
         expect(
           MarkdownView.copyText(raw),
           '/goal 完成一次本地功能验收。\n'
-          '1. 准备环境。 核对  dev  基线。\n'
-          '2. 运行测试。 用  Edge  验证页面。\n'
+          '1. 准备环境。 核对 dev 基线。\n'
+          '2. 运行测试。 用 Edge 验证页面。\n'
           '3. 记录结果。 保留日志并清理临时资源。',
         );
         await tester.pump(const Duration(seconds: 2));

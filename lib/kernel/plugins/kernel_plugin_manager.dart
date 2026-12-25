@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
@@ -44,6 +46,125 @@ class PluginCliProbe {
 
   @override
   int get hashCode => Object.hash(binary, available, executable);
+}
+
+/// Package-level operation currently running for an installed plugin.
+enum PluginBusyKind { updating, reloading, checkingHealth, uninstalling }
+
+/// In-flight package-level operation state for an installed plugin.
+class PluginBusyState {
+  const PluginBusyState({required this.kind, this.stage, this.progress});
+
+  final PluginBusyKind kind;
+  final String? stage;
+  final double? progress;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginBusyState &&
+      other.kind == kind &&
+      other.stage == stage &&
+      other.progress == progress;
+
+  @override
+  int get hashCode => Object.hash(kind, stage, progress);
+}
+
+/// In-flight catalog installation state for an uninstalled plugin entry.
+class PluginInstallState {
+  const PluginInstallState({this.stage, this.progress});
+
+  final String? stage;
+  final double? progress;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginInstallState &&
+      other.stage == stage &&
+      other.progress == progress;
+
+  @override
+  int get hashCode => Object.hash(stage, progress);
+}
+
+/// Snapshot of an in-flight plugin or account action tracked on
+/// [KernelPluginManager] so navigating away from the plugin UI neither cancels
+/// the work nor loses its progress indicator.
+class PluginRunningAction {
+  const PluginRunningAction({
+    required this.trackingId,
+    required this.progressActionId,
+    this.cancelling = false,
+  });
+
+  /// Identifier matching either a [PluginActionSpec.id] or an account action
+  /// key (`account:<action>` / `account:<action>:<accountId>`).
+  final String trackingId;
+
+  /// Action id used to query [KernelPluginManager.actionProgressOf].
+  final String progressActionId;
+
+  /// Whether cancellation has been explicitly requested by the user.
+  final bool cancelling;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginRunningAction &&
+      other.trackingId == trackingId &&
+      other.progressActionId == progressActionId &&
+      other.cancelling == cancelling;
+
+  @override
+  int get hashCode => Object.hash(trackingId, progressActionId, cancelling);
+}
+
+/// Persisted outcome banner from the last completed plugin or account action.
+class PluginActionOutcome {
+  const PluginActionOutcome({
+    required this.ok,
+    this.isInfo = false,
+    this.cancelled = false,
+    this.message,
+    this.error,
+  });
+
+  const PluginActionOutcome.cancelled()
+    : ok = false,
+      isInfo = true,
+      cancelled = true,
+      message = null,
+      error = null;
+
+  const PluginActionOutcome.error(Object this.error)
+    : ok = false,
+      isInfo = false,
+      cancelled = false,
+      message = null;
+
+  final bool ok;
+  final bool isInfo;
+  final bool cancelled;
+  final LocalizedText? message;
+  final Object? error;
+}
+
+class _TrackedRunningAction {
+  _TrackedRunningAction({
+    required this.trackingId,
+    required this.progressActionId,
+    required this.cancel,
+  });
+
+  final String trackingId;
+  final String progressActionId;
+  final Completer<void> cancel;
+  bool cancelling = false;
+
+  PluginRunningAction get snapshot => PluginRunningAction(
+    trackingId: trackingId,
+    progressActionId: progressActionId,
+    cancelling: cancelling,
+  );
 }
 
 /// Manages installed agent plugins, their configuration and secrets, cached
@@ -432,6 +553,486 @@ abstract class KernelPluginManager extends ChangeNotifier {
       );
     }
     return null;
+  }
+
+  // --- Persistent UI task state (survives view navigation/unmounts) ---------
+
+  bool _baseDisposed = false;
+  final Map<String, _TrackedRunningAction> _trackedActions = {};
+  final Map<String, PluginActionOutcome> _actionOutcomes = {};
+  final Map<String, PluginBusyState> _pluginBusy = {};
+  final Map<String, Object> _pluginErrors = {};
+  final Map<String, PluginHealthCheck> _pluginHealth = {};
+  final Map<String, PluginInstallState> _catalogInstalling = {};
+  final Map<String, Object> _catalogInstallErrors = {};
+  final Set<String> _togglingPlugins = {};
+  final Set<String> _recheckingClis = {};
+  final Set<String> _cliRecheckMissing = {};
+
+  String _taskCanonicalId(String id) => findByKernelId(id)?.id ?? id;
+
+  String _taskScopeKey(String id, String? host) {
+    final canonical = _taskCanonicalId(id);
+    return host == null || host.isEmpty ? canonical : '$host\x00$canonical';
+  }
+
+  void _notifyTasksChanged() {
+    if (!_baseDisposed) notifyListeners();
+  }
+
+  /// Active plugin or account action for [id] (optionally scoped to [host]).
+  PluginRunningAction? runningActionOf(String id, {String? host}) =>
+      _trackedActions[_taskScopeKey(id, host)]?.snapshot;
+
+  /// Persisted outcome banner from the last completed plugin/account action.
+  PluginActionOutcome? actionOutcomeOf(String id, {String? host}) =>
+      _actionOutcomes[_taskScopeKey(id, host)];
+
+  /// Dismisses the persisted action outcome banner for [id]/[host].
+  void clearActionOutcome(String id, {String? host}) {
+    if (_actionOutcomes.remove(_taskScopeKey(id, host)) != null) {
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Explicitly cancels any in-flight plugin/account action for [id]/[host].
+  void cancelPluginAction(String id, {String? host}) {
+    final entry = _trackedActions[_taskScopeKey(id, host)];
+    if (entry == null) return;
+    if (!entry.cancel.isCompleted) {
+      entry.cancelling = true;
+      entry.cancel.complete();
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Runs plugin action [actionId] on [id] while tracking its active status,
+  /// cancellation handle, and outcome on this manager so leaving the view
+  /// neither aborts the action nor loses its progress/result.
+  Future<PluginActionOutcome?> startPluginAction(
+    String id,
+    String actionId, {
+    Map<String, Object?> params = const {},
+    String? host,
+  }) async {
+    final canonicalId = _taskCanonicalId(id);
+    final key = _taskScopeKey(canonicalId, host);
+    if (_pluginBusy.containsKey(canonicalId) ||
+        _trackedActions.containsKey(key)) {
+      return null;
+    }
+    final cancel = Completer<void>();
+    final entry = _TrackedRunningAction(
+      trackingId: actionId,
+      progressActionId: actionId,
+      cancel: cancel,
+    );
+    _trackedActions[key] = entry;
+    _actionOutcomes.remove(key);
+    _notifyTasksChanged();
+    try {
+      final result = await runPluginAction(
+        canonicalId,
+        actionId,
+        params: params,
+        host: host,
+        cancel: cancel.future,
+      );
+      final PluginActionOutcome? outcome;
+      if (cancel.isCompleted) {
+        outcome = const PluginActionOutcome.cancelled();
+      } else if (result.message != null && result.message!.isNotEmpty) {
+        outcome = PluginActionOutcome(ok: result.ok, message: result.message);
+      } else if (!result.ok) {
+        outcome = const PluginActionOutcome(ok: false);
+      } else {
+        outcome = null;
+      }
+      if (identical(_trackedActions[key], entry)) {
+        if (outcome == null) {
+          _actionOutcomes.remove(key);
+        } else {
+          _actionOutcomes[key] = outcome;
+        }
+      }
+      return outcome;
+    } on Object catch (error) {
+      final outcome = cancel.isCompleted
+          ? const PluginActionOutcome.cancelled()
+          : PluginActionOutcome.error(error);
+      if (identical(_trackedActions[key], entry)) {
+        _actionOutcomes[key] = outcome;
+      }
+      return outcome;
+    } finally {
+      if (identical(_trackedActions[key], entry)) {
+        _trackedActions.remove(key);
+      }
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Runs a multi-account action on [id] while tracking its active status and
+  /// outcome on this manager.
+  Future<PluginActionOutcome?> startPluginAccountAction(
+    String id, {
+    required String action,
+    String? accountId,
+    bool? enabled,
+    String? label,
+    List<String>? order,
+    String? strategy,
+    Map<String, Object?> params = const {},
+    String? host,
+    bool recordOutcome = true,
+  }) async {
+    final canonicalId = _taskCanonicalId(id);
+    final key = _taskScopeKey(canonicalId, host);
+    if (_pluginBusy.containsKey(canonicalId) ||
+        _trackedActions.containsKey(key)) {
+      return null;
+    }
+    final trackingId = accountId == null
+        ? 'account:$action'
+        : 'account:$action:$accountId';
+    final cancel = Completer<void>();
+    final entry = _TrackedRunningAction(
+      trackingId: trackingId,
+      progressActionId: action,
+      cancel: cancel,
+    );
+    _trackedActions[key] = entry;
+    if (recordOutcome) _actionOutcomes.remove(key);
+    _notifyTasksChanged();
+    try {
+      final result = await runPluginAccountAction(
+        canonicalId,
+        action: action,
+        accountId: accountId,
+        enabled: enabled,
+        label: label,
+        order: order,
+        strategy: strategy,
+        params: params,
+        host: host,
+        cancel: cancel.future,
+      );
+      final PluginActionOutcome? outcome;
+      if (cancel.isCompleted) {
+        outcome = const PluginActionOutcome.cancelled();
+      } else if (result.message != null && result.message!.isNotEmpty) {
+        outcome = PluginActionOutcome(ok: result.ok, message: result.message);
+      } else if (!result.ok) {
+        outcome = const PluginActionOutcome(ok: false);
+      } else {
+        outcome = null;
+      }
+      if (recordOutcome && identical(_trackedActions[key], entry)) {
+        if (outcome == null) {
+          _actionOutcomes.remove(key);
+        } else {
+          _actionOutcomes[key] = outcome;
+        }
+      }
+      return outcome;
+    } on Object catch (error) {
+      final outcome = cancel.isCompleted
+          ? const PluginActionOutcome.cancelled()
+          : PluginActionOutcome.error(error);
+      if (recordOutcome && identical(_trackedActions[key], entry)) {
+        _actionOutcomes[key] = outcome;
+      }
+      return outcome;
+    } finally {
+      if (identical(_trackedActions[key], entry)) {
+        _trackedActions.remove(key);
+      }
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Active package-level operation (update/reload/checkHealth/uninstall) for [id].
+  PluginBusyState? pluginBusyOf(String id) => _pluginBusy[_taskCanonicalId(id)];
+
+  /// Last package-level or toggle error for [id].
+  Object? pluginErrorOf(String id) => _pluginErrors[_taskCanonicalId(id)];
+
+  /// Dismisses the persisted package-level error for [id].
+  void clearPluginError(String id) {
+    if (_pluginErrors.remove(_taskCanonicalId(id)) != null) {
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Last manual health-check result for [id].
+  PluginHealthCheck? pluginHealthOf(String id) =>
+      _pluginHealth[_taskCanonicalId(id)];
+
+  /// Dismisses the persisted health-check banner for [id].
+  void clearPluginHealth(String id) {
+    if (_pluginHealth.remove(_taskCanonicalId(id)) != null) {
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Whether [setEnabled] is currently running for [id].
+  bool isTogglingPlugin(String id) =>
+      _togglingPlugins.contains(_taskCanonicalId(id));
+
+  /// Whether a CLI PATH recheck is currently running for [id].
+  bool isRecheckingCli(String id) =>
+      _recheckingClis.contains(_taskCanonicalId(id));
+
+  /// Whether the last manual CLI recheck reported [id]'s CLI missing.
+  bool cliRecheckMissingOf(String id) =>
+      _cliRecheckMissing.contains(_taskCanonicalId(id));
+
+  /// In-flight catalog installation state for catalog entry [entryId].
+  PluginInstallState? catalogInstallOf(String entryId) =>
+      _catalogInstalling[entryId];
+
+  /// Last catalog installation error for catalog entry [entryId].
+  Object? catalogInstallErrorOf(String entryId) =>
+      _catalogInstallErrors[entryId];
+
+  /// Records a catalog installation error (e.g. invalid source format).
+  void setCatalogInstallError(String entryId, Object error) {
+    _catalogInstallErrors[entryId] = error;
+    _notifyTasksChanged();
+  }
+
+  /// Clears a catalog installation error for [entryId].
+  void clearCatalogInstallError(String entryId) {
+    if (_catalogInstallErrors.remove(entryId) != null) {
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Installs a catalog entry while persisting progress and errors on this
+  /// manager across view navigation.
+  Future<InstalledPluginRecord?> startCatalogInstall(
+    String entryId,
+    PluginSource source,
+  ) async {
+    if (_catalogInstalling.containsKey(entryId)) return null;
+    _catalogInstallErrors.remove(entryId);
+    _catalogInstalling[entryId] = const PluginInstallState();
+    _notifyTasksChanged();
+    try {
+      final record = await install(
+        source,
+        onProgress: (stage, progress) {
+          if (!_catalogInstalling.containsKey(entryId)) return;
+          _catalogInstalling[entryId] = PluginInstallState(
+            stage: stage,
+            progress: progress,
+          );
+          _notifyTasksChanged();
+        },
+      );
+      unawaited(
+        probeClis().catchError((Object error) {
+          debugPrint('Plugin CLI probe failed: $error');
+        }),
+      );
+      return record;
+    } on Object catch (error) {
+      _catalogInstallErrors[entryId] = error;
+      return null;
+    } finally {
+      _catalogInstalling.remove(entryId);
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Toggles [id]'s enabled state while tracking progress and errors across
+  /// view navigation.
+  Future<bool> startSetEnabled(String id, bool enabled) async {
+    final canonicalId = _taskCanonicalId(id);
+    if (_togglingPlugins.contains(canonicalId)) return false;
+    _togglingPlugins.add(canonicalId);
+    _pluginErrors.remove(canonicalId);
+    _notifyTasksChanged();
+    try {
+      await setEnabled(canonicalId, enabled);
+      return true;
+    } on Object catch (error) {
+      _pluginErrors[canonicalId] = error;
+      return false;
+    } finally {
+      _togglingPlugins.remove(canonicalId);
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Runs [update] on [id] while persisting progress and errors across view
+  /// navigation.
+  Future<InstalledPluginRecord?> startPluginUpdate(String id) async {
+    final canonicalId = _taskCanonicalId(id);
+    if (_pluginBusy.containsKey(canonicalId) ||
+        _trackedActions.containsKey(_taskScopeKey(canonicalId, null))) {
+      return null;
+    }
+    _pluginErrors.remove(canonicalId);
+    _pluginHealth.remove(canonicalId);
+    _pluginBusy[canonicalId] = const PluginBusyState(
+      kind: PluginBusyKind.updating,
+    );
+    _notifyTasksChanged();
+    try {
+      return await update(
+        canonicalId,
+        onProgress: (stage, progress) {
+          if (_pluginBusy[canonicalId]?.kind != PluginBusyKind.updating) return;
+          _pluginBusy[canonicalId] = PluginBusyState(
+            kind: PluginBusyKind.updating,
+            stage: stage,
+            progress: progress,
+          );
+          _notifyTasksChanged();
+        },
+      );
+    } on Object catch (error) {
+      _pluginErrors[canonicalId] = error;
+      return null;
+    } finally {
+      if (_pluginBusy[canonicalId]?.kind == PluginBusyKind.updating) {
+        _pluginBusy.remove(canonicalId);
+      }
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Runs [reload] on [id] while persisting busy state and errors across view
+  /// navigation.
+  Future<bool> startPluginReload(String id) async {
+    final canonicalId = _taskCanonicalId(id);
+    if (_pluginBusy.containsKey(canonicalId) ||
+        _trackedActions.containsKey(_taskScopeKey(canonicalId, null))) {
+      return false;
+    }
+    _pluginErrors.remove(canonicalId);
+    _pluginHealth.remove(canonicalId);
+    _pluginBusy[canonicalId] = const PluginBusyState(
+      kind: PluginBusyKind.reloading,
+    );
+    _notifyTasksChanged();
+    try {
+      await reload(canonicalId);
+      return true;
+    } on Object catch (error) {
+      _pluginErrors[canonicalId] = error;
+      return false;
+    } finally {
+      if (_pluginBusy[canonicalId]?.kind == PluginBusyKind.reloading) {
+        _pluginBusy.remove(canonicalId);
+      }
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Runs [checkHealth] on [id] while persisting busy state, health result, and
+  /// errors across view navigation.
+  Future<PluginHealthCheck?> startPluginCheckHealth(String id) async {
+    final canonicalId = _taskCanonicalId(id);
+    if (_pluginBusy.containsKey(canonicalId)) return null;
+    _pluginErrors.remove(canonicalId);
+    _pluginBusy[canonicalId] = const PluginBusyState(
+      kind: PluginBusyKind.checkingHealth,
+    );
+    _notifyTasksChanged();
+    try {
+      final result = await checkHealth(canonicalId);
+      _pluginHealth[canonicalId] = result;
+      return result;
+    } on Object catch (error) {
+      _pluginErrors[canonicalId] = error;
+      return null;
+    } finally {
+      if (_pluginBusy[canonicalId]?.kind == PluginBusyKind.checkingHealth) {
+        _pluginBusy.remove(canonicalId);
+      }
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Runs [uninstall] on [id] while persisting busy state and errors across
+  /// view navigation.
+  Future<bool> startPluginUninstall(String id, {bool deleteData = false}) async {
+    final canonicalId = _taskCanonicalId(id);
+    if (_pluginBusy.containsKey(canonicalId)) return false;
+    _pluginErrors.remove(canonicalId);
+    _pluginBusy[canonicalId] = const PluginBusyState(
+      kind: PluginBusyKind.uninstalling,
+    );
+    _notifyTasksChanged();
+    try {
+      await uninstall(canonicalId, deleteData: deleteData);
+      clearPluginTaskState(canonicalId);
+      return true;
+    } on Object catch (error) {
+      _pluginErrors[canonicalId] = error;
+      return false;
+    } finally {
+      if (_pluginBusy[canonicalId]?.kind == PluginBusyKind.uninstalling) {
+        _pluginBusy.remove(canonicalId);
+      }
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Re-probes plugin CLIs and records whether [id]'s CLI is still missing.
+  Future<void> startRecheckCli(String id) async {
+    final canonicalId = _taskCanonicalId(id);
+    if (_recheckingClis.contains(canonicalId)) return;
+    _recheckingClis.add(canonicalId);
+    _cliRecheckMissing.remove(canonicalId);
+    _notifyTasksChanged();
+    try {
+      await probeClis();
+      final probe = cliProbes[canonicalId];
+      if (probe != null && probe.available) {
+        _cliRecheckMissing.remove(canonicalId);
+      } else {
+        _cliRecheckMissing.add(canonicalId);
+      }
+    } on Object catch (error) {
+      _pluginErrors[canonicalId] = error;
+    } finally {
+      _recheckingClis.remove(canonicalId);
+      _notifyTasksChanged();
+    }
+  }
+
+  /// Clears all persisted UI task states associated with [id].
+  void clearPluginTaskState(String id) {
+    final canonicalId = _taskCanonicalId(id);
+    bool matches(String key) =>
+        key == canonicalId || key.endsWith('\x00$canonicalId');
+    final keys = [
+      for (final key in _trackedActions.keys)
+        if (matches(key)) key,
+    ];
+    for (final key in keys) {
+      final entry = _trackedActions.remove(key);
+      if (entry != null && !entry.cancel.isCompleted) {
+        entry.cancel.complete();
+      }
+    }
+    _actionOutcomes.removeWhere((k, _) => matches(k));
+    _pluginBusy.remove(canonicalId);
+    _pluginErrors.remove(canonicalId);
+    _pluginHealth.remove(canonicalId);
+    _togglingPlugins.remove(canonicalId);
+    _recheckingClis.remove(canonicalId);
+    _cliRecheckMissing.remove(canonicalId);
+    _notifyTasksChanged();
+  }
+
+  @override
+  void dispose() {
+    _baseDisposed = true;
+    super.dispose();
   }
 
   Future<void> disposeAll();

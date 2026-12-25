@@ -28,12 +28,19 @@ class FilePreferenceStore implements PreferenceStore {
     try {
       final file = _file;
       if (!await file.exists()) return const {};
-      final decoded = jsonDecode(await file.readAsString());
+      final decoded = encodeAside
+          ? await _decodeFileAside(file.path)
+          : jsonDecode(await file.readAsString());
       return decoded is Map ? decoded.cast<String, Object?>() : const {};
     } on Object {
       return const {};
     }
   }
+
+  /// Apart, so decoding a large drafts.json never stalls startup on the UI
+  /// thread.
+  static Future<Object?> _decodeFileAside(String path) =>
+      Isolate.run(() => jsonDecode(File(path).readAsStringSync()));
 
   @override
   Future<void> write(Map<String, Object?> preferences) {

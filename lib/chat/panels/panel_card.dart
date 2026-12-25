@@ -81,9 +81,9 @@ class PanelCard extends StatelessWidget {
       borderRadius: borderRadius,
       topColor: style?.composerFrostedTop,
       bottomColor: style?.composerFrostedBottom,
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
+      allowBackdropBlur: false,
       highlighted: highlighted,
       shadows: style?.elev2Shadows,
       fallback: (content) => AnimatedContainer(

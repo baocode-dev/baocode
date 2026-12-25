@@ -47,7 +47,6 @@ import 'model_dialogs.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
 import '../../ide/ide_back_button.dart';
-import '../../ide/ide_spinning.dart';
 
 /// Asks [model] of [provider] [modelTestPrompt]; its reply, timed.
 /// Completing [cancel] stops it.
@@ -655,7 +654,10 @@ class _DragRow extends StatelessWidget {
           decoration: BoxDecoration(
             color: AppColors.surfaceRaised,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: SettingsColors.stroke),
+            border: ThemeSurfaceStyle.subtleOutlineBorder(
+              context,
+              fallback: SettingsColors.stroke,
+            ),
             boxShadow: IdeHoverColors.shadow,
           ),
           child: Text(
@@ -1624,8 +1626,17 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
             ),
           ),
         // Reset credits are ChatGPT's.
-        if (provider.accounts.isNotEmpty && !antigravity)
+        if (provider.accounts.isNotEmpty && !antigravity) ...[
           _autoResetCredits(context),
+          SettingsSwitchRow(
+            label: l10n.modelsUseCreditsAfterFiveHours,
+            description: l10n.modelsUseCreditsAfterFiveHoursDescription,
+            value: provider.useCreditsAfterFiveHours,
+            onChanged: (value) => unawaited(
+              _save(_providerNow.copyWith(useCreditsAfterFiveHours: value)),
+            ),
+          ),
+        ],
         SettingsRow(
           label: login != null
               ? l10n.modelsAccountSigningIn
@@ -2753,16 +2764,7 @@ class _AccountRow extends StatelessWidget {
                 children: [
                   IdeActionButton(
                     icon: Codicons.refresh,
-                    // Turning as the refresh of all of them does.
-                    iconWidget: refreshing
-                        ? IdeSpinning(
-                            Icon(
-                              Codicons.sync,
-                              size: 16,
-                              color: IdeActionButton.foreground,
-                            ),
-                          )
-                        : null,
+                    spinning: refreshing,
                     tooltip: l10n.modelsAccountRefreshQuota(
                       account.displayName,
                     ),

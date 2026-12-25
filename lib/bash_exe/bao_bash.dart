@@ -179,8 +179,15 @@ class BaoBash extends ChangeNotifier {
   DateTime? _checkedAt;
 
   /// Whether it is downloading or removing.
-  bool get busy => _busy;
-  bool _busy = false;
+  bool get busy => _installing || _uninstalling;
+
+  /// Whether an install or update download is currently running.
+  bool get installing => _installing;
+  bool _installing = false;
+
+  /// Whether an uninstall is currently running.
+  bool get uninstalling => _uninstalling;
+  bool _uninstalling = false;
 
   /// The share of the download that came, while it comes.
   double? get progress => _progress;
@@ -301,8 +308,8 @@ class BaoBash extends ChangeNotifier {
 
   /// Installs the latest build, or updates to it.
   Future<void> install() async {
-    if (_busy) return;
-    _busy = true;
+    if (busy) return;
+    _installing = true;
     _progress = 0;
     _error = null;
     _notify();
@@ -319,15 +326,15 @@ class BaoBash extends ChangeNotifier {
     } on Object catch (error) {
       _error = '$error';
     } finally {
-      _busy = false;
+      _installing = false;
       _progress = null;
       _notify();
     }
   }
 
   Future<void> uninstall() async {
-    if (_busy) return;
-    _busy = true;
+    if (busy) return;
+    _uninstalling = true;
     _error = null;
     _notify();
     try {
@@ -336,7 +343,7 @@ class BaoBash extends ChangeNotifier {
       _error = '$error';
     } finally {
       _installed = host.installed();
-      _busy = false;
+      _uninstalling = false;
       _notify();
     }
   }

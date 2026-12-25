@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'hover_builder.dart';
 
@@ -18,6 +19,7 @@ void showUndoToast(
   String message, {
   required VoidCallback onUndo,
   required Duration shown,
+  Object? tapRegionGroupId,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
@@ -38,6 +40,7 @@ void showUndoToast(
       onUndo: onUndo,
       shown: shown,
       onDone: remove,
+      tapRegionGroupId: tapRegionGroupId,
     ),
   );
   _UndoToast.current = remove;
@@ -50,6 +53,7 @@ class _UndoToast extends StatefulWidget {
     required this.onUndo,
     required this.shown,
     required this.onDone,
+    this.tapRegionGroupId,
   });
 
   /// Takes the one showing away.
@@ -59,6 +63,7 @@ class _UndoToast extends StatefulWidget {
   final VoidCallback onUndo;
   final Duration shown;
   final VoidCallback onDone;
+  final Object? tapRegionGroupId;
 
   @override
   State<_UndoToast> createState() => _UndoToastState();
@@ -111,6 +116,73 @@ class _UndoToastState extends State<_UndoToast>
       fontSize: 12.5,
       decoration: TextDecoration.none,
     );
+    Widget surface = OpticalDialogSurface.wrap(
+      constraints: const BoxConstraints(maxWidth: 360),
+      padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+      borderRadius: BorderRadius.circular(8),
+      showTopHighlight: false,
+      showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
+      fallbackDecoration: BoxDecoration(
+        color: colors['menu.background'],
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors['menu.border']),
+        boxShadow: [
+          BoxShadow(
+            color: colors['widget.shadow'],
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                widget.message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            const SizedBox(width: 10),
+            HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _undo,
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.row,
+                  hovered: hovered,
+                  height: 26,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  alignment: Alignment.center,
+                  borderRadius: BorderRadius.circular(5),
+                  fallbackDecoration: BoxDecoration(
+                    color: hovered ? AppColors.hover : Colors.transparent,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    context.l10n.commonUndo,
+                    style: style.copyWith(
+                      color: AppColors.accent,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (widget.tapRegionGroupId case final groupId?) {
+      surface = TapRegion(groupId: groupId, child: surface);
+    }
+
     // At the bottom left, over the sidebar it is deleted from (above its
     // settings): clear of the conversation's input.
     return Positioned(
@@ -125,71 +197,7 @@ class _UndoToastState extends State<_UndoToast>
               begin: const Offset(0, 0.3),
               end: Offset.zero,
             ).animate(curved),
-            child: OpticalDialogSurface.wrap(
-              constraints: const BoxConstraints(maxWidth: 360),
-              padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
-              borderRadius: BorderRadius.circular(8),
-              blurSigma: 18,
-              showTopHighlight: false,
-              showTopAura: false,
-              fallbackDecoration: BoxDecoration(
-                color: colors['menu.background'],
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: colors['menu.border']),
-                boxShadow: [
-                  BoxShadow(
-                    color: colors['widget.shadow'],
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        widget.message,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    HoverBuilder(
-                      cursor: SystemMouseCursors.click,
-                      builder: (context, hovered) => GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _undo,
-                        child: OpticalControlSurface(
-                          tier: OpticalControlTier.row,
-                          hovered: hovered,
-                          height: 26,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          alignment: Alignment.center,
-                          borderRadius: BorderRadius.circular(5),
-                          fallbackDecoration: BoxDecoration(
-                            color: hovered
-                                ? AppColors.hover
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(5),
-                          ),
-                          child: Text(
-                            context.l10n.commonUndo,
-                            style: style.copyWith(
-                              color: AppColors.accent,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            child: surface,
           ),
         ),
       ),

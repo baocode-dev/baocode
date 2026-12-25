@@ -26,6 +26,8 @@ import '../../kernel/kernel_types.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_surface_style.dart';
+import '../../workspace/islands.dart' show Islands;
 import '../file_service.dart';
 import '../ide_hover.dart';
 import '../ide_menu.dart';
@@ -234,6 +236,7 @@ class TerminalPanel extends StatelessWidget {
     TerminalInstance active, {
     bool mirror = false,
     VoidCallback? onActivate,
+    Color? background,
   }) => TerminalView(
     active,
     key: ObjectKey(active),
@@ -244,6 +247,7 @@ class TerminalPanel extends StatelessWidget {
     resolveKey: resolveKey,
     onKill: () => terminals.kill(active),
     onOpenLink: onOpenLink,
+    background: background,
   );
 
   @override
@@ -255,6 +259,9 @@ class TerminalPanel extends StatelessWidget {
       final files = this.files;
       final list = files == null ? const <KernelTask>[] : [...?tasks?.tasks];
       final task = list.where((task) => task.id == shownTask).firstOrNull;
+      final termBg = ThemeSurfaceStyle.current != null && Islands.on(context)
+          ? Colors.transparent
+          : null;
       return Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -268,8 +275,11 @@ class TerminalPanel extends StatelessWidget {
                     onStop: task.stoppable ? () => tasks.stop(task) : null,
                     root: tasks.root,
                     linkStat: terminals.backend.linkStat,
+                    os: terminals.backend.os,
+                    userHome: terminals.backend.userHome,
                     skipShell: skipShell,
                     onOpenLink: onOpenLink,
+                    background: termBg,
                   )
                 : active == null
                 ? const SizedBox.shrink()
@@ -280,10 +290,14 @@ class TerminalPanel extends StatelessWidget {
                       place: place,
                       instance: active,
                       takes: shown,
-                      builder: (mirror, onActivate) =>
-                          _view(active, mirror: mirror, onActivate: onActivate),
+                      builder: (mirror, onActivate) => _view(
+                        active,
+                        mirror: mirror,
+                        onActivate: onActivate,
+                        background: termBg,
+                      ),
                     ),
-                    _ => _view(active),
+                    _ => _view(active, background: termBg),
                   },
           ),
           if (terminals.instances.length > 1 || list.isNotEmpty)

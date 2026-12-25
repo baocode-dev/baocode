@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_quick_input.dart' show IdeKeycap;
+import '../../ide/host_paths.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
@@ -56,13 +57,16 @@ class MarkdownView extends StatefulWidget {
     CodeCitationFenceSyntax(),
     MathBlockSyntax(),
   ];
-  static List<md.InlineSyntax> get inlineSyntaxes => [
+  static final List<md.InlineSyntax> _inlineSyntaxes = List.unmodifiable([
     InlineMathSyntax(),
     InlineHtmlElementSyntax(),
     CjkEmphasisSyntax(),
     _SpacedLocalImageSyntax(),
     _SpacedLocalLinkSyntax(),
-  ];
+    _FastImageSyntax(),
+    _FastLinkSyntax(),
+  ]);
+  static List<md.InlineSyntax> get inlineSyntaxes => _inlineSyntaxes;
 
   /// A document parsing as it does; one keeps the link definitions it
   /// read (see the IDE's markdown preview). The chat's has [tags] too: a
@@ -70,18 +74,16 @@ class MarkdownView extends StatefulWidget {
   static md.Document document({bool tags = false}) => md.Document(
     extensionSet: _extensions,
     blockSyntaxes: [...blockSyntaxes, if (tags) const TagBlockSyntax()],
-    inlineSyntaxes: inlineSyntaxes,
+    inlineSyntaxes: _inlineSyntaxes,
     encodeHtml: false,
   );
-
-  static final _document = document(tags: true);
 
   /// Image `src` attributes appearing in [markdown], in document order.
   static List<String> imageSources(String markdown) {
     if (!markdown.contains('![') && !markdown.contains('<img')) {
       return const [];
     }
-    return _imageSources(_document.parse(markdown));
+    return _imageSources(document(tags: true).parse(markdown));
   }
 
   /// [markdown]'s text as a copy of it shown takes it, for what of it is
@@ -115,7 +117,7 @@ class MarkdownView extends StatefulWidget {
           write(_unescape(node.textContent).replaceAll(RegExp(r'\n+$'), ''));
           end();
         case md.Element(tag: 'code'):
-          write(' ${_unescape(node.textContent)} ');
+          write(_unescape(node.textContent));
         case md.Element(tag: 'math' || 'img' || 'input' || 'hr'):
           break;
         case md.Element(tag: TagBlockSyntax.tag, :final children):
@@ -161,7 +163,7 @@ class MarkdownView extends StatefulWidget {
       }
     }
 
-    _document.parse(markdown).forEach(visit);
+    document(tags: true).parse(markdown).forEach(visit);
     end();
     return lines.join('\n');
   }
@@ -308,7 +310,7 @@ class _MarkdownViewState extends State<MarkdownView> {
   /// reply streams in: each would be kept a moment, the others pushed out).
   static List<md.Node> _parse(String text, {required bool keep}) {
     if (_parsed.remove(text) case final nodes?) return _parsed[text] = nodes;
-    final nodes = MarkdownView._document.parse(text);
+    final nodes = MarkdownView.document(tags: true).parse(text);
     if (endsInOpenFence(text)) _markWriting(nodes);
     if (keep && text.length <= _parsedMaxChars ~/ 4) {
       _parsed[text] = nodes;
@@ -1214,41 +1216,60 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
               node.attributes.containsKey('id')),
     ),
     'code' => switch (options.code?.call(_unescape(node.textContent))) {
-      // A file's: in the link's color, its icon first in the background.
-      final recognizer? => InlineCodeSpan(
-        style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
-        children: [
-          if (options.codeIcon?.call(_unescape(node.textContent))
-              case final icon?)
-            _linkIcon(
-              icon,
-              recognizer,
-              const EdgeInsets.only(left: 4, right: 3),
-            )
-          else
-            const TextSpan(text: ' '),
-          TextSpan(
-            text: '${_unescape(node.textContent)} ',
-            recognizer: recognizer,
-            mouseCursor: SystemMouseCursors.click,
-          ),
-        ],
-      ),
+      // A file's: as a tag naming it, its icon first.
+      final recognizer? => () {
+        final icon = options.codeIcon?.call(_unescape(node.textContent));
+        final link = FileLink.parseText(_unescape(node.textContent));
+        if (link != null && icon != null) {
+          return _fileTagSpan(link: link, icon: icon, recognizer: recognizer);
+        }
+        return InlineCodeSpan(
+          style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
+          children: [
+            if (icon != null)
+              _linkIcon(
+                icon,
+                recognizer,
+                const EdgeInsets.only(left: 3, right: 2),
+              )
+            else
+              inlineCodePad,
+            TextSpan(
+              text: _unescape(node.textContent),
+              recognizer: recognizer,
+              mouseCursor: SystemMouseCursors.click,
+            ),
+            inlineCodePad,
+          ],
+        );
+      }(),
       null => InlineCodeSpan(
-        text: ' ${_unescape(node.textContent)} ',
         style: MarkdownView.codeStyle,
+        children: [
+          inlineCodePad,
+          TextSpan(text: _unescape(node.textContent)),
+          inlineCodePad,
+        ],
       ),
     },
     'a' => switch ((options.link ?? _linkRecognizer)(node.attributes['href'])) {
-      final recognizer? => TextSpan(
-        style: TextStyle(color: AppColors.accent),
-        children: [
-          if (options.linkIcon?.call(node.attributes['href']) case final icon?)
-            _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
-          for (final span in inner(style.copyWith(color: AppColors.accent)))
-            _linked(span, recognizer),
-        ],
-      ),
+      final recognizer? => () {
+        final href = node.attributes['href'];
+        final icon = options.linkIcon?.call(href);
+        final link = FileLink.parseHref(href);
+        if (link != null && icon != null) {
+          return _fileTagSpan(link: link, icon: icon, recognizer: recognizer);
+        }
+        return TextSpan(
+          style: TextStyle(color: AppColors.accent),
+          children: [
+            if (icon != null)
+              _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
+            for (final span in inner(style.copyWith(color: AppColors.accent)))
+              _linked(span, recognizer),
+          ],
+        );
+      }(),
       null => TextSpan(
         style: TextStyle(color: AppColors.accent),
         children: inner(style.copyWith(color: AppColors.accent)),
@@ -1372,6 +1393,41 @@ WidgetSpan _linkIcon(
   return WidgetSpan(alignment: PlaceholderAlignment.middle, child: icon);
 }
 
+/// [link] as a tag: the file's name only (not its folders), with the lines
+/// it names after it (`app_theme.dart:129`), in the same chip as inline code.
+InlineSpan _fileTagSpan({
+  required FileLink link,
+  required Widget icon,
+  required GestureRecognizer recognizer,
+}) {
+  final range = link.range;
+  final lines = range == null
+      ? null
+      : range.start == range.end
+      ? ' L${range.start}'
+      : ' L${range.start}-${range.end}';
+  final color = AppColors.inlineCode;
+  return InlineCodeSpan(
+    style: MarkdownView.codeStyle.copyWith(color: color),
+    children: [
+      _linkIcon(icon, recognizer, const EdgeInsets.only(left: 3, right: 2)),
+      TextSpan(
+        text: hostBasename(link.path),
+        recognizer: recognizer,
+        mouseCursor: SystemMouseCursors.click,
+      ),
+      if (lines != null)
+        TextSpan(
+          text: lines,
+          style: TextStyle(color: color.withValues(alpha: color.a * 0.72)),
+          recognizer: recognizer,
+          mouseCursor: SystemMouseCursors.click,
+        ),
+      inlineCodePad,
+    ],
+  );
+}
+
 /// [span] with every piece of its text tappable: a tap lands on the
 /// innermost span, which does not inherit its parent's recognizer.
 InlineSpan _linked(InlineSpan span, GestureRecognizer recognizer) =>
@@ -1427,16 +1483,149 @@ String _unescape(String text) => text
     .replaceAll('&quot;', '"')
     .replaceAll('&#39;', "'");
 
-/// Parses local image syntax whose unbracketed path contains spaces, such as
-/// `![shot](/Users/me/Application Support/shot.png)` or `![shot](C:/My Dir/a.png)`:
-/// CommonMark rejects spaces in bare link destinations, leaving the raw text.
+/// Short-circuits reference-link and footnote lookup when the document defines
+/// no link or footnote references, avoiding `markdown`'s `normalizeLinkLabel`
+/// (`String.replaceRange` loop) on dense bracketed text while leaving inline
+/// links (`[text](url)`) untouched.
+bool _canSkipReferenceLink(md.InlineParser parser, {required bool isImage}) {
+  final doc = parser.document;
+  if (doc.linkReferences.isNotEmpty || doc.footnoteReferences.isNotEmpty) {
+    return false;
+  }
+  if (isImage ? doc.imageLinkBuilder != null : doc.linkBuilder != null) {
+    return false;
+  }
+  return parser.pos + 1 >= parser.source.length ||
+      parser.charAt(parser.pos + 1) != 0x28 /* ( */;
+}
+
+class _FastLinkSyntax extends md.LinkSyntax {
+  @override
+  Iterable<md.Node>? close(
+    md.InlineParser parser,
+    covariant md.SimpleDelimiter opener,
+    md.Delimiter? closer, {
+    String? tag,
+    required List<md.Node> Function() getChildren,
+  }) {
+    if (_canSkipReferenceLink(parser, isImage: false)) return null;
+    return super.close(
+      parser,
+      opener,
+      closer,
+      tag: tag,
+      getChildren: getChildren,
+    );
+  }
+}
+
+class _FastImageSyntax extends md.ImageSyntax {
+  @override
+  Iterable<md.Node>? close(
+    md.InlineParser parser,
+    covariant md.SimpleDelimiter opener,
+    md.Delimiter? closer, {
+    String? tag,
+    required List<md.Node> Function() getChildren,
+  }) {
+    if (_canSkipReferenceLink(parser, isImage: true)) return null;
+    return super.close(
+      parser,
+      opener,
+      closer,
+      tag: tag,
+      getChildren: getChildren,
+    );
+  }
+}
+
+/// Scans a single-line `[label](dest)` or `![alt](dest)` starting at [pos]
+/// (pointing at `[` or `!`) linearly without regex backtracking.
+({String label, String destination, int end})? _scanSpacedBracketParen(
+  String source,
+  int pos, {
+  required bool isImage,
+}) {
+  final len = source.length;
+  final openBracket = isImage ? pos + 1 : pos;
+  if (openBracket >= len || source.codeUnitAt(openBracket) != 0x5B /* [ */) {
+    return null;
+  }
+
+  var i = openBracket + 1;
+  while (i < len) {
+    final c = source.codeUnitAt(i);
+    if (c == 0x5D /* ] */) break;
+    if (c == 0x0A /* \n */) return null;
+    if (!isImage && c == 0x5B /* [ */) return null;
+    if (isImage &&
+        c == 0x21 /* ! */ &&
+        i + 1 < len &&
+        source.codeUnitAt(i + 1) == 0x5B /* [ */) {
+      return null;
+    }
+    i++;
+  }
+  if (i >= len || source.codeUnitAt(i) != 0x5D /* ] */) return null;
+  final closeBracket = i;
+  if (!isImage && closeBracket == openBracket + 1) return null;
+
+  final openParen = closeBracket + 1;
+  if (openParen >= len || source.codeUnitAt(openParen) != 0x28 /* ( */) {
+    return null;
+  }
+
+  var destStart = openParen + 1;
+  if (destStart < len && source.codeUnitAt(destStart) == 0x3C /* < */) {
+    destStart++;
+  }
+  var destEnd = destStart;
+  var hasSpace = false;
+  var closeParen = -1;
+  for (var j = destStart; j < len; j++) {
+    final c = source.codeUnitAt(j);
+    if (c == 0x29 /* ) */) {
+      destEnd = j;
+      closeParen = j;
+      break;
+    }
+    if (c == 0x3E /* > */) {
+      if (j + 1 < len && source.codeUnitAt(j + 1) == 0x29 /* ) */) {
+        destEnd = j;
+        closeParen = j + 1;
+        break;
+      }
+      return null;
+    }
+    if (c == 0x28 /* ( */ ||
+        c == 0x3C /* < */ ||
+        c == 0x22 /* " */ ||
+        c == 0x0A /* \n */) {
+      return null;
+    }
+    if (c == 0x20 /* space */) hasSpace = true;
+  }
+  if (closeParen < 0 || !hasSpace || destEnd <= destStart) return null;
+
+  return (
+    label: source.substring(openBracket + 1, closeBracket),
+    destination: source.substring(destStart, destEnd),
+    end: closeParen + 1,
+  );
+}
+
+/// Parses local image syntax whose path contains spaces without valid
+/// angle-bracket delimiters, such as
+/// `![shot](/Users/me/Application Support/shot.png)` or an unclosed
+/// `![shot](</Users/me/Application Support/shot.png)`: CommonMark rejects
+/// unbracketed spaces and unmatched `<`, leaving raw text.
 class _SpacedLocalImageSyntax extends md.InlineSyntax {
-  _SpacedLocalImageSyntax()
-    : super(
-        r'!\[([^\]]*)\]\(((?:/(?!/)|[A-Za-z]:[/\\]|~[/\\]|file://)[^()<>"\n]* [^\n()<>"]*\.(?:png|jpe?g|gif|webp|bmp|svg))\)',
-        startCharacter: 0x21, // !
-        caseSensitive: false,
-      );
+  _SpacedLocalImageSyntax() : super(r'!\[', startCharacter: 0x21 /* ! */);
+
+  static final _imagePath = RegExp(
+    r'^(?:/(?!/)|[A-Za-z]:[/\\]|~[/\\]|file://).*\.(?:png|jpe?g|gif|webp|bmp|svg)$',
+    caseSensitive: false,
+  );
 
   @override
   bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
@@ -1444,16 +1633,18 @@ class _SpacedLocalImageSyntax extends md.InlineSyntax {
     if (pos >= parser.source.length || parser.source.codeUnitAt(pos) != 0x21) {
       return false;
     }
-    final match = pattern.matchAsPrefix(parser.source, pos);
-    if (match == null) return false;
-    final src = (match[2] ?? '').trim();
-    if (src.isEmpty || !src.contains(' ')) return false;
+    final scanned = _scanSpacedBracketParen(parser.source, pos, isImage: true);
+    if (scanned == null) return false;
+    final src = scanned.destination.trim();
+    if (src.isEmpty || !src.contains(' ') || !_imagePath.hasMatch(src)) {
+      return false;
+    }
     parser.writeText();
     final element = md.Element.empty('img')
       ..attributes['src'] = src
-      ..attributes['alt'] = match[1] ?? '';
+      ..attributes['alt'] = scanned.label;
     parser.addNode(element);
-    parser.consume(match[0]!.length);
+    parser.consume(scanned.end - pos);
     return true;
   }
 
@@ -1461,16 +1652,13 @@ class _SpacedLocalImageSyntax extends md.InlineSyntax {
   bool onMatch(md.InlineParser parser, Match match) => false;
 }
 
-/// Parses markdown links whose unbracketed local/file path contains spaces,
-/// such as `[plan.json](/Users/me/Application Support/.../plan.json)` or
-/// `[notes](My Folder/notes.md#L10-L20)`: CommonMark rejects unescaped spaces
-/// in bare link destinations unless wrapped in `<...>`.
+/// Parses markdown links whose local/file path contains spaces without valid
+/// angle-bracket delimiters, such as
+/// `[plan.json](/Users/me/Application Support/.../plan.json)` or an unclosed
+/// `[hero.webp](</Users/me/Application Support/.../hero.webp)`: CommonMark
+/// rejects unescaped spaces in bare destinations and unmatched `<`.
 class _SpacedLocalLinkSyntax extends md.InlineSyntax {
-  _SpacedLocalLinkSyntax()
-    : super(
-        r'\[([^\[\]\n]+)\]\(([^()<>"\n]+ [^()<>"\n]+)\)',
-        startCharacter: 0x5B, // [
-      );
+  _SpacedLocalLinkSyntax() : super(r'\[', startCharacter: 0x5B /* [ */);
 
   /// A trailing single-quoted markdown link title (` 'title'`), which belongs
   /// to standard CommonMark links rather than a spaced path.
@@ -1491,10 +1679,10 @@ class _SpacedLocalLinkSyntax extends md.InlineSyntax {
     }
     // Do not steal an image (`![alt](...)`) that `_SpacedLocalImageSyntax` declined.
     if (pos > 0 && parser.source.codeUnitAt(pos - 1) == 0x21) return false;
-    final match = pattern.matchAsPrefix(parser.source, pos);
-    if (match == null) return false;
-    final label = match[1] ?? '';
-    final href = (match[2] ?? '').trim();
+    final scanned = _scanSpacedBracketParen(parser.source, pos, isImage: false);
+    if (scanned == null) return false;
+    final label = scanned.label;
+    final href = scanned.destination.trim();
     if (label.isEmpty || href.isEmpty || !href.contains(' ')) return false;
     if (_singleQuotedTitle.hasMatch(href)) return false;
     if (!_pathLikeDestination.hasMatch(href)) return false;
@@ -1502,7 +1690,7 @@ class _SpacedLocalLinkSyntax extends md.InlineSyntax {
     parser.writeText();
     final children = md.InlineParser(label, parser.document).parse();
     parser.addNode(md.Element('a', children)..attributes['href'] = href);
-    parser.consume(match[0]!.length);
+    parser.consume(scanned.end - pos);
     return true;
   }
 

@@ -26,6 +26,8 @@ import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/theme_optical_widgets.dart';
+import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:baocode/workspace/workspace_page_header.dart'
     show WorkspaceSearchHeader;
@@ -615,6 +617,78 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(PluginDetailFrame), findsNothing);
       expect(find.byType(PluginGridCard), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'name dialog wraps its input in OpticalInputSurface only under optical themes',
+    (tester) async {
+      final previous = WorkbenchThemeService.instance;
+      final themes = WorkbenchThemeService()
+        ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+      WorkbenchThemeService.instance = themes;
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        WorkbenchThemeService.instance = previous;
+        themes.dispose();
+      });
+      await tester.runAsync(themes.initialize);
+
+      final store = _MemoryStore();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomizeView(
+              store: store,
+              projects: const [],
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('New').first);
+      await tester.pumpAndSettle();
+
+      final dialogField = find.byType(TextField).last;
+      final surfaceFinder = find.ancestor(
+        of: dialogField,
+        matching: find.byType(OpticalInputSurface),
+      );
+      expect(surfaceFinder, findsOneWidget);
+      var surface = tester.widget<OpticalInputSurface>(surfaceFinder);
+      expect(surface.focused, isTrue);
+      expect(surface.hasError, isFalse);
+      expect(tester.widget<TextField>(dialogField).decoration?.filled, isFalse);
+
+      await tester.enterText(dialogField, 'bad name');
+      await tester.pump();
+      surface = tester.widget<OpticalInputSurface>(surfaceFinder);
+      expect(surface.hasError, isTrue);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('New').first);
+      await tester.pumpAndSettle();
+      final fallbackField = find.byType(TextField).last;
+      expect(
+        find.ancestor(
+          of: fallbackField,
+          matching: find.byType(OpticalInputSurface),
+        ),
+        findsNothing,
+      );
+      expect(
+        tester.widget<TextField>(fallbackField).decoration?.filled,
+        isTrue,
+      );
     },
   );
 }

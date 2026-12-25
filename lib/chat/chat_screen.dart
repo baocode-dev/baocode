@@ -19,6 +19,8 @@ import '../kernel/kernel_types.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
+import '../orchestrator/orchestrator_board.dart' show OrchestratorLiveStatus;
+import '../orchestrator/ui/orchestrator_board_dock.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../remote/remote_location.dart';
@@ -52,8 +54,10 @@ import 'composer/command_details.dart';
 import 'composer/composer.dart';
 import 'composer/composer_draft.dart';
 import 'composer/composer_embeds.dart';
+import 'composer/composer_files.dart' show PastedText;
 import 'composer/composer_mock_data.dart';
 import 'composer/file_mentions.dart';
+import 'composer/paste_store.dart';
 import 'panels/activity_strip.dart';
 import 'panels/health_banner.dart';
 import 'panels/interaction_panel.dart';
@@ -356,7 +360,8 @@ class _ChatScreenState extends State<ChatScreen>
 
   void _widthChanged() => setState(() {});
 
-  late final ChatSession _session = widget.session ?? ChatSession();
+  late ChatSession _session = widget.session ?? ChatSession();
+  late bool _ownsSession = widget.session == null;
   final GlobalKey<ChatComposerState> _composerKey = GlobalKey();
 
   /// The suggested replies put in the composer, as put in, each on a line:
@@ -375,7 +380,10 @@ class _ChatScreenState extends State<ChatScreen>
   /// Lays the screen out anew as the first message moves the composer down
   /// (the rest of the session's changes are the builders' below).
   void _checkStarting() {
-    if (_starting != _wasStarting) setState(() => _wasStarting = _starting);
+    if (_starting != _wasStarting) {
+      _wasStarting = _starting;
+      if (mounted) setState(() {});
+    }
   }
 
   /// Around the chat: has the focus while anything in it does, and sees
@@ -494,7 +502,7 @@ class _ChatScreenState extends State<ChatScreen>
     return true;
   }
 
-  /// The mouse's back button: out of the subagent shown, or of the
+  /// The mouse's back button: out of a subagent shown, or out of the
   /// conversation asked beside another ([ChatScreen.back]).
   bool _mouseBack() {
     if (_agentShown != null) {
@@ -551,14 +559,38 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   void didUpdateWidget(ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.session != widget.session) {
+      final previous = _session;
+      final ownedPrevious = _ownsSession;
+      if (!previous.isDisposed) {
+        previous.removeListener(_checkStarting);
+        previous.removeListener(_followPlan);
+        previous.detach();
+        if (ownedPrevious) previous.dispose();
+      }
+      for (final layer in _layers) {
+        layer.dispose();
+      }
+      _layers.clear();
+      _leftAgents = null;
+      _session = widget.session ?? ChatSession();
+      _ownsSession = widget.session == null;
+      _session.attach();
+      _planShown = _session.plan?.seq;
+      _session.addListener(_checkStarting);
+      _session.addListener(_followPlan);
+      _restoreAgents();
+    }
     _wasStarting = _starting;
   }
 
   @override
   void dispose() {
     _backMinimapRoom.dispose();
-    _session.removeListener(_checkStarting);
-    _session.removeListener(_followPlan);
+    if (!_session.isDisposed) {
+      _session.removeListener(_checkStarting);
+      _session.removeListener(_followPlan);
+    }
     ChatWidth.current.removeListener(_widthChanged);
     ChatMinimap.enabled.removeListener(_widthChanged);
     _existence?.dispose();
@@ -567,8 +599,10 @@ class _ChatScreenState extends State<ChatScreen>
     for (final layer in _layers) {
       layer.dispose();
     }
-    _session.detach();
-    if (widget.session == null) _session.dispose();
+    if (!_session.isDisposed) {
+      _session.detach();
+      if (_ownsSession) _session.dispose();
+    }
     super.dispose();
   }
 
@@ -660,7 +694,8 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   Object? chatContextKey(String key) => switch (key) {
     ChatContextKeys.inChat => _keyScope.hasFocus,
-    ChatContextKeys.requestInProgress => _session.isStreaming,
+    ChatContextKeys.requestInProgress =>
+      _session.isStreaming || _session.hasRunningOrchestratorMembers,
     ChatContextKeys.hasToolConfirmation =>
       _session.pendingInteraction is ApprovalRequest,
     ChatContextKeys.subagentVisible => _agentShown != null,
@@ -673,8 +708,8 @@ class _ChatScreenState extends State<ChatScreen>
     ChatCommandIds.focusInput: _focusInput,
     ChatCommandIds.focusList: _focusList,
     ChatCommandIds.find: _findIn,
-    if (_session.isStreaming)
-      ChatCommandIds.cancel: () => stopTurn(context, _session),
+    if (_session.isStreaming || _session.hasRunningOrchestratorMembers)
+      ChatCommandIds.cancel: () => unawaited(stopTurn(context, _session)),
     if (_session.pendingInteraction is ApprovalRequest) ...{
       ChatCommandIds.acceptTool: () =>
           _answer(const ApprovalAnswer(ApprovalDecision.allowOnce)),
@@ -837,7 +872,6 @@ class _ChatScreenState extends State<ChatScreen>
       child: SizedBox(
         height: ChatScreen.cardHeaderHeight,
         child: Padding(
-          // Its buttons first, their left edge on the rail's at the left.
           padding: EdgeInsets.only(
             left: start && window ? ChatScreen.cardHeaderEnd : Islands.inset,
             right: ChatScreen.cardHeaderEnd,
@@ -893,7 +927,7 @@ class _ChatScreenState extends State<ChatScreen>
         ? _pickedReplies
         : const <String>[];
     if (picked.isEmpty &&
-        ((draft.content?.trim().isNotEmpty ?? false) ||
+        ((draft.content != null && hasNonWhitespace(draft.content!)) ||
             draft.images.isNotEmpty)) {
       return null;
     }
@@ -1293,21 +1327,60 @@ class _ChatScreenState extends State<ChatScreen>
     return (query) async => [...(await kernel(query)).map(fileSuggestion)];
   }
 
-  /// `@` suggestions for members of the current Antigravity native swarm.
+  String _coordinatorMentionName(BuildContext context) {
+    final locale = Localizations.maybeLocaleOf(context)?.languageCode;
+    return locale == 'zh' ? '指挥官' : 'coordinator';
+  }
+
+  /// `@` suggestions for members of an active Antigravity native swarm or
+  /// BaoCode Orchestrator team.
   List<Suggestion> _swarmMemberSuggestions() {
-    final swarm = _session.swarm;
-    if (swarm == null) return const [];
-    final group = swarm.title;
-    return [
-      for (final m in swarm.members)
-        if (m.role != SwarmMemberRole.coordinator && !m.isKilled)
+    final suggestions = <Suggestion>[];
+    final l10n = context.l10n;
+    if (_session.isOrchestratorSwarmActive) {
+      final runtime = _session.orchestratorOrNull!;
+      final snapshot = runtime.snapshot;
+      final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
+      final group = snapshot.title.isNotEmpty
+          ? snapshot.title
+          : (isZh ? '编排协作' : 'Orchestrator');
+      suggestions.add(
+        Suggestion.member(
+          name: _coordinatorMentionName(context),
+          detail: l10n.orchestratorCoordinatorName,
+          group: group,
+        ),
+      );
+      for (final member in snapshot.members) {
+        if (member.status == OrchestratorLiveStatus.killed) continue;
+        suggestions.add(
           Suggestion.member(
-            name: m.name,
-            detail: m.model == null ? '' : AgentStep.modelName(m.model!).label,
+            name: member.name,
+            detail: member.failedOverFrom != null
+                ? '${l10n.orchestratorFallbackActive} · ${member.model}'
+                : member.model,
             group: group,
           ),
-      Suggestion.member(name: 'all', group: group),
-    ];
+        );
+      }
+    }
+    final swarm = _session.swarm;
+    if (swarm != null) {
+      final group = swarm.title;
+      suggestions.addAll([
+        for (final m in swarm.members)
+          if (m.role != SwarmMemberRole.coordinator && !m.isKilled)
+            Suggestion.member(
+              name: m.name,
+              detail: m.model == null
+                  ? ''
+                  : AgentStep.modelName(m.model!).label,
+              group: group,
+            ),
+        Suggestion.member(name: 'all', group: group),
+      ]);
+    }
+    return suggestions;
   }
 
   /// Routes a direct message composed in a swarm worker's subagent view to the
@@ -1344,7 +1417,10 @@ class _ChatScreenState extends State<ChatScreen>
           child: ComposerVocabulary(
             commands: _commandSuggestions(),
             suggestFiles: _suggestFiles(root),
-            members: _session.swarm == null ? null : _swarmMemberSuggestions,
+            members:
+                (_session.swarm != null || _session.isOrchestratorSwarmActive)
+                ? _swarmMemberSuggestions
+                : null,
             sessions: widget.sessions,
             // The stashes, after the files (see docs/stash.md).
             stashes: switch (StashStore.current) {
@@ -1432,61 +1508,62 @@ class _ChatScreenState extends State<ChatScreen>
     final conversation = _buildConversation();
     final footer = _footer;
     final titled = _titled;
+    final showTopBar =
+        titled &&
+        (island == null || !WindowControls.drawsHeader && widget.rowOverCard);
+    final bodyColumn = Column(
+      children: [
+        // The row the window's header leaves it (macOS draws a title bar
+        // of its own over it; see AppMetrics): its title there, but on a
+        // card, which has it along its top. Under Windows' header, none
+        // over a card.
+        if (showTopBar) _buildTitleBar(title: island == null),
+        // Its card even with no row under it (the terminal's then).
+        if (island == null && footer == 0)
+          ...conversation
+        else ...[
+          Expanded(
+            child: island == null
+                ? Column(children: conversation)
+                : Island(
+                    color: island,
+                    borderColor: widget.islandBorder,
+                    child: Column(
+                      children: [
+                        if (titled) _buildCardHeader(),
+                        ...conversation,
+                      ],
+                    ),
+                  ),
+          ),
+          if (footer > 0)
+            // Under the card, at the composer's width: the row there with
+            // nothing in it too, the card's foot where the side panel's is.
+            // What the place it is in has after it (the IDE's status
+            // bar's right items) is told how wide it is.
+            SizedBox(
+              height: footer,
+              child: _ConversationColumn(
+                maxWidth: _maxContentWidth,
+                minimap: false,
+                inset: Islands.inset,
+                bottom: 0,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: IslandFootTrailing.leading(context, _buildFoot()),
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
     return Scaffold(
       // The window's color about the card, or the card's it is on (the
       // IDE's, a card or not): none of its own.
       backgroundColor: island == null && !IslandSurface.on(context)
           ? null
           : Colors.transparent,
-      body: Column(
-        children: [
-          // The row the window's header leaves it (macOS draws a title bar
-          // of its own over it; see AppMetrics): its title there, but on a
-          // card, which has it along its top. Under Windows' header, none
-          // over a card.
-          if (titled &&
-              (island == null ||
-                  !WindowControls.drawsHeader && widget.rowOverCard))
-            _buildTitleBar(title: island == null),
-          // Its card even with no row under it (the terminal's then).
-          if (island == null && footer == 0)
-            ...conversation
-          else ...[
-            Expanded(
-              child: island == null
-                  ? Column(children: conversation)
-                  : Island(
-                      color: island,
-                      borderColor: widget.islandBorder,
-                      child: Column(
-                        children: [
-                          if (titled) _buildCardHeader(),
-                          ...conversation,
-                        ],
-                      ),
-                    ),
-            ),
-            if (footer > 0)
-              // Under the card, at the composer's width: the row there with
-              // nothing in it too, the card's foot where the side panel's is.
-              // What the place it is in has after it (the IDE's status
-              // bar's right items) is told how wide it is.
-              SizedBox(
-                height: footer,
-                child: _ConversationColumn(
-                  maxWidth: _maxContentWidth,
-                  minimap: false,
-                  inset: Islands.inset,
-                  bottom: 0,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: IslandFootTrailing.leading(context, _buildFoot()),
-                  ),
-                ),
-              ),
-          ],
-        ],
-      ),
+      body: bodyColumn,
     );
   }
 
@@ -1558,254 +1635,246 @@ class _ChatScreenState extends State<ChatScreen>
       ? Islands.belowHeight
       : IslandSurface.footerOf(context);
 
-  /// The history over the panels and the input, as a column's children.
-  List<Widget> _buildConversation() {
-    return [
-      // Esc goes back from a subagent: a keybinding of the chat's
-      // (closeSubagent).
-      Expanded(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            ConversationLayer(
-              entrance: kAlwaysCompleteAnimation,
-              cover: _layers.firstOrNull?.animation,
-              interactive: _agentShown == null,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _withBack(
-                    ChatHistoryView(
-                      key: _historyKey,
-                      feed: _session,
-                      // Under its card's title, or a subagent's header.
-                      underTitle:
-                          widget.back != null ||
-                          (_titled && widget.island != null),
-                      maxContentWidth: _maxContentWidth,
-                      minimap: _minimap,
-                      minimapRoom: widget.back == null
-                          ? null
-                          : _backMinimapRoom,
-                      onOpenAgent: _openAgent,
-                      onSetGoal: _setGoal,
-                      onFindClosed: () => _composerKey.currentState?.focus(),
-                      after: switch (widget.asideAt) {
-                        final asideAt? => (index) => switch (_session.itemIdAt(
-                          index,
-                        )) {
-                          final id? => asideAt(id),
-                          null => null,
-                        },
-                        null => null,
-                      },
-                      forkAfter: switch (widget.onForkBefore) {
-                        final onForkBefore? => (index) => switch (_session
-                            .forkCutAfter(index)) {
-                          (:final before) => () => onForkBefore(before),
-                          null => null,
-                        },
-                        null => null,
-                      },
-                      onQuote: _quote,
-                      onQuoteAside: _quoteAside,
-                    ),
-                  ),
-                  // The start hint, before the first message.
-                  ListenableBuilder(
-                    listenable: _session,
-                    builder: (context, _) => switch (widget.startHint) {
-                      _ when _session.itemCount != 0 => const SizedBox.shrink(),
-                      final build? when _starting => Align(
-                        alignment: Alignment.bottomCenter,
-                        child: SingleChildScrollView(
-                          // No minimap yet: nothing to scroll.
-                          child: _ConversationColumn(
-                            maxWidth: _maxContentWidth,
-                            minimap: false,
-                            child: build(context, const SizedBox.shrink()),
-                          ),
-                        ),
-                      ),
-                      _ => const SizedBox.shrink(),
-                    },
-                  ),
-                  // An earlier conversation still being read (from a
-                  // remote host it may take a while).
-                  ListenableBuilder(
-                    listenable: _session,
-                    builder: (context, _) =>
-                        _session.loadingHistory && _session.itemCount == 0
-                        ? const _HistoryLoading()
-                        : const SizedBox.shrink(),
-                  ),
-                ],
+  Widget _buildPrimaryChatHistoryStack() {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _withBack(
+          ChatHistoryView(
+            key: _historyKey,
+            feed: _session,
+            // Under its card's title, or a subagent's header.
+            underTitle:
+                widget.back != null || (_titled && widget.island != null),
+            maxContentWidth: _maxContentWidth,
+            minimap: _minimap,
+            minimapRoom: widget.back == null ? null : _backMinimapRoom,
+            onOpenAgent: _openAgent,
+            onSetGoal: _setGoal,
+            onFindClosed: () => _composerKey.currentState?.focus(),
+            after: switch (widget.asideAt) {
+              final asideAt? => (index) => switch (_session.itemIdAt(index)) {
+                final id? => asideAt(id),
+                null => null,
+              },
+              null => null,
+            },
+            forkAfter: switch (widget.onForkBefore) {
+              final onForkBefore? => (index) => switch (_session.forkCutAfter(
+                index,
+              )) {
+                (:final before) => () => onForkBefore(before),
+                null => null,
+              },
+              null => null,
+            },
+            onQuote: _quote,
+            onQuoteAside: _quoteAside,
+          ),
+        ),
+        // The start hint, before the first message.
+        switch (widget.startHint) {
+          _ when !_starting => const SizedBox.shrink(),
+          final build? => Align(
+            alignment: Alignment.bottomCenter,
+            child: SingleChildScrollView(
+              // No minimap yet: nothing to scroll.
+              child: _ConversationColumn(
+                maxWidth: _maxContentWidth,
+                minimap: false,
+                child: build(context, const SizedBox.shrink()),
               ),
             ),
-            for (final (i, layer) in _layers.indexed)
-              ConversationLayer(
-                key: ObjectKey(layer),
-                entrance: layer.animation,
-                cover: _layers.elementAtOrNull(i + 1)?.animation,
-                interactive: identical(layer, _agentShown),
-                child: _buildAgentPage(i, layer),
+          ),
+          _ => const SizedBox.shrink(),
+        },
+        // An earlier conversation still being read (from a
+        // remote host it may take a while). Listen directly to [_session]
+        // outside any LayoutBuilder so the overlay always unmounts as soon as
+        // messages arrive or history loading finishes.
+        ListenableBuilder(
+          listenable: _session,
+          builder: (context, _) =>
+              _session.loadingHistory && _session.itemCount == 0
+              ? const IgnorePointer(child: _HistoryLoading())
+              : const SizedBox.shrink(),
+        ),
+      ],
+    );
+  }
+
+  /// The history over the panels and input.
+  List<Widget> _buildConversation() {
+    final topArea = Stack(
+      fit: StackFit.expand,
+      children: [
+        ConversationLayer(
+          entrance: kAlwaysCompleteAnimation,
+          cover: _layers.firstOrNull?.animation,
+          interactive: _agentShown == null,
+          child: _buildPrimaryChatHistoryStack(),
+        ),
+        for (final (i, layer) in _layers.indexed)
+          ConversationLayer(
+            key: ObjectKey(layer),
+            entrance: layer.animation,
+            cover: _layers.elementAtOrNull(i + 1)?.animation,
+            interactive: identical(layer, _agentShown),
+            child: _buildAgentPage(i, layer),
+          ),
+      ],
+    );
+    final bottomArea = ListenableBuilder(
+      listenable: _session,
+      // In the middle as the history's text is, laid out (not built)
+      // for the width: a pane being resized does not build the
+      // composer anew. The minimap stays beside the history, over
+      // it: no room left for it here.
+      builder: (context, _) => _ConversationColumn(
+        maxWidth: _maxContentWidth,
+        minimap: false,
+        // On a card, as far from its sides as from its foot; the row
+        // under it (the IDE's) closer.
+        inset: _onCard ? Islands.inset : null,
+        bottom: !_onCard
+            ? 12
+            : _footOnCard
+            ? 0
+            : _footer == 0 &&
+                  widget.below != null &&
+                  !IslandFootHosted.of(context)
+            ? 4
+            : Islands.inset,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Builder(
+              builder: (context) {
+                final location = _session.kernelContext.cwd;
+                final model = _session.selected(KernelChoiceKind.model);
+                final pluginSetupController =
+                    RemotePluginSetupCard.resolveController(
+                      location: location,
+                      model: model,
+                    );
+                Widget buildPanels(BuildContext context) {
+                  final health = _session.health;
+                  final suppressHealth =
+                      RemotePluginSetupCard.suppressesHealthBanner(
+                        health,
+                        pluginSetupController,
+                      );
+                  final showHealthBanner =
+                      HealthBanner.shows(health) && !suppressHealth;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _PanelSlot(
+                        child: showHealthBanner
+                            ? HealthBanner(
+                                stateKey: _session,
+                                health: health,
+                                kernelName: _session.kernel.label,
+                                onRetry: _session.restart,
+                                onSetUpModel: () =>
+                                    unawaited(showModelWelcome(context)),
+                              )
+                            : null,
+                      ),
+                      // A remote project's host out of reach: said once, by
+                      // the banner above when the agent failed on it.
+                      if (!HealthBanner.shows(health))
+                        SshHostBanner(location: location),
+                      // Claude Code being downloaded for this machine, or put
+                      // on a remote project's host.
+                      ClaudeInstallBanner(location: location),
+                      // Remote SSH/WSL plugin setup (confirm install,
+                      // progress, and sign-in). Suppressed while an
+                      // unrelated HealthBanner is shown so the two banners
+                      // never stack.
+                      if (!showHealthBanner)
+                        RemotePluginSetupCard(
+                          location: location,
+                          model: model,
+                          controller: pluginSetupController,
+                          onReady: () {
+                            if (HealthBanner.shows(_session.health)) {
+                              _session.restart();
+                            }
+                          },
+                        ),
+                    ],
+                  );
+                }
+
+                if (pluginSetupController == null) {
+                  return buildPanels(context);
+                }
+                return ListenableBuilder(
+                  listenable: pluginSetupController,
+                  builder: (context, _) => buildPanels(context),
+                );
+              },
+            ),
+            // Windows: BaoCode Bash recommended to whoever runs commands
+            // in neither it nor Git Bash, for a project on this machine.
+            if (BaoBash.current case final bash?
+                when !RemoteLocation.isRemote(_session.kernelContext.cwd ?? ''))
+              BaoBashHint(bash: bash),
+            // Reset credits of the model's ChatGPT accounts about to
+            // expire: a plan to use them.
+            ResetCreditsHint(model: _session.selected(KernelChoiceKind.model)),
+            _PanelSlot(
+              child: switch (_session.pendingInteraction) {
+                final request? => InteractionPanel(
+                  key: ObjectKey(request),
+                  stateKey: _session,
+                  request: request,
+                  onAnswer: _answer,
+                ),
+                null => null,
+              },
+            ),
+            if (_starting && widget.start != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: widget.start!,
               ),
+            // Regular subagents are read-only; swarm workers can be messaged
+            // directly via the conversation's coordinator (`@<worker>`).
+            _BottomSwitcher(
+              child: switch (_agentShown) {
+                null => _buildDock(),
+                final layer
+                    when ClaudeTranslator.isSwarmWorkerId(
+                      layer.feed.agent?.id,
+                    ) =>
+                  SwarmWorkerComposer(
+                    key: ValueKey(('swarm-composer', layer.feed.agent!.id)),
+                    workerName: layer.feed.agent!.id!.substring(
+                      ClaudeTranslator.swarmWorkerPrefix.length,
+                    ),
+                    canSend: _session.canSend,
+                    onSend: (text) => _sendToSwarmWorker(
+                      layer.feed.agent!.id!.substring(
+                        ClaudeTranslator.swarmWorkerPrefix.length,
+                      ),
+                      text,
+                    ),
+                  ),
+                _ => const SizedBox.shrink(key: ValueKey('none')),
+              },
+            ),
           ],
         ),
       ),
-      ListenableBuilder(
-        listenable: _session,
-        // In the middle as the history's text is, laid out (not built)
-        // for the width: a pane being resized does not build the
-        // composer anew. The minimap stays beside the history, over
-        // it: no room left for it here.
-        builder: (context, _) => _ConversationColumn(
-          maxWidth: _maxContentWidth,
-          minimap: false,
-          // On a card, as far from its sides as from its foot; the row
-          // under it (the IDE's) closer.
-          inset: _onCard ? Islands.inset : null,
-          bottom: !_onCard
-              ? 12
-              : _footOnCard
-              ? 0
-              : _footer == 0 &&
-                    widget.below != null &&
-                    !IslandFootHosted.of(context)
-              ? 4
-              : Islands.inset,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Builder(
-                builder: (context) {
-                  final location = _session.kernelContext.cwd;
-                  final model = _session.selected(KernelChoiceKind.model);
-                  final pluginSetupController =
-                      RemotePluginSetupCard.resolveController(
-                        location: location,
-                        model: model,
-                      );
-                  Widget buildPanels(BuildContext context) {
-                    final health = _session.health;
-                    final suppressHealth =
-                        RemotePluginSetupCard.suppressesHealthBanner(
-                          health,
-                          pluginSetupController,
-                        );
-                    final showHealthBanner =
-                        HealthBanner.shows(health) && !suppressHealth;
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _PanelSlot(
-                          child: showHealthBanner
-                              ? HealthBanner(
-                                  stateKey: _session,
-                                  health: health,
-                                  kernelName: _session.kernel.label,
-                                  onRetry: _session.restart,
-                                  onSetUpModel: () =>
-                                      unawaited(showModelWelcome(context)),
-                                )
-                              : null,
-                        ),
-                        // A remote project's host out of reach: said once, by
-                        // the banner above when the agent failed on it.
-                        if (!HealthBanner.shows(health))
-                          SshHostBanner(location: location),
-                        // Claude Code being downloaded for this machine, or put
-                        // on a remote project's host.
-                        ClaudeInstallBanner(location: location),
-                        // Remote SSH/WSL plugin setup (confirm install,
-                        // progress, and sign-in). Suppressed while an
-                        // unrelated HealthBanner is shown so the two banners
-                        // never stack.
-                        if (!showHealthBanner)
-                          RemotePluginSetupCard(
-                            location: location,
-                            model: model,
-                            controller: pluginSetupController,
-                            onReady: () {
-                              if (HealthBanner.shows(_session.health)) {
-                                _session.restart();
-                              }
-                            },
-                          ),
-                      ],
-                    );
-                  }
-
-                  if (pluginSetupController == null) {
-                    return buildPanels(context);
-                  }
-                  return ListenableBuilder(
-                    listenable: pluginSetupController,
-                    builder: (context, _) => buildPanels(context),
-                  );
-                },
-              ),
-              // Windows: BaoCode Bash recommended to whoever runs commands
-              // in neither it nor Git Bash, for a project on this machine.
-              if (BaoBash.current case final bash?
-                  when !RemoteLocation.isRemote(
-                    _session.kernelContext.cwd ?? '',
-                  ))
-                BaoBashHint(bash: bash),
-              // Reset credits of the model's ChatGPT accounts about to
-              // expire: a plan to use them.
-              ResetCreditsHint(
-                model: _session.selected(KernelChoiceKind.model),
-              ),
-              _PanelSlot(
-                child: switch (_session.pendingInteraction) {
-                  final request? => InteractionPanel(
-                    key: ObjectKey(request),
-                    stateKey: _session,
-                    request: request,
-                    onAnswer: _answer,
-                  ),
-                  null => null,
-                },
-              ),
-              if (widget.start case final start? when _starting)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: start,
-                ),
-              // Regular subagents are read-only; swarm workers can be messaged
-              // directly via the conversation's coordinator (`@<worker>`).
-              _BottomSwitcher(
-                child: switch (_agentShown) {
-                  null => _buildDock(),
-                  final layer
-                      when ClaudeTranslator.isSwarmWorkerId(
-                        layer.feed.agent?.id,
-                      ) =>
-                    SwarmWorkerComposer(
-                      key: ValueKey(('swarm-composer', layer.feed.agent!.id)),
-                      workerName: layer.feed.agent!.id!.substring(
-                        ClaudeTranslator.swarmWorkerPrefix.length,
-                      ),
-                      canSend: _session.canSend,
-                      onSend: (text) => _sendToSwarmWorker(
-                        layer.feed.agent!.id!.substring(
-                          ClaudeTranslator.swarmWorkerPrefix.length,
-                        ),
-                        text,
-                      ),
-                    ),
-                  _ => const SizedBox.shrink(key: ValueKey('none')),
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-      // As much room under it as over it.
-      if (_wasStarting) const Spacer(),
+    );
+    return [
+      Expanded(child: topArea),
+      bottomArea,
+      if (_starting) const Spacer(),
     ];
   }
 
@@ -1897,7 +1966,13 @@ class _ChatScreenState extends State<ChatScreen>
           listenable: _session.draft,
           builder: (context, _) => _SoftSlot(child: _buildReplySuggestions()),
         ),
-        // Right beneath suggestions and above all cards: the agent's live plan.
+        // Right beneath suggestions and above all cards: Orchestrator board dock
+        // and the agent's live todo plan.
+        OrchestratorBoardDock(
+          key: ValueKey(('orchestrator-board-dock', _session)),
+          runtime: _session.orchestratorOrNull,
+          stateKey: _session,
+        ),
         TodoDock(
           key: ObjectKey(_session),
           stateKey: _session,
@@ -2324,7 +2399,9 @@ class _HistoryLoadingState extends State<_HistoryLoading> {
   @override
   void initState() {
     super.initState();
-    _timer = Timer(_HistoryLoading.delay, () => setState(() => _shown = true));
+    _timer = Timer(_HistoryLoading.delay, () {
+      if (mounted) setState(() => _shown = true);
+    });
   }
 
   @override
@@ -2460,6 +2537,8 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
     leadingDistribution: TextLeadingDistribution.even,
     forceStrutHeight: true,
   );
+
+  static final _largePasteFormatter = _LargePasteOffloadFormatter();
 
   late TextEditingController _controller;
   late FocusNode _focus;
@@ -2650,6 +2729,7 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
                               enabled: widget.canSend,
                               minLines: 1,
                               maxLines: 5,
+                              inputFormatters: [_largePasteFormatter],
                               style: baseStyle,
                               strutStyle: _strutStyle,
                               decoration: const InputDecoration.collapsed(
@@ -2692,6 +2772,46 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Offloads huge pastes in plain [TextField] composers (like
+/// [SwarmWorkerComposer]) to [PasteStore] before Flutter lays out tens of
+/// thousands of lines in a single [RenderEditable].
+class _LargePasteOffloadFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final text = newValue.text;
+    if (text.length <= oldValue.text.length || !PasteStore.isStored(text)) {
+      return newValue;
+    }
+    final oldText = oldValue.text;
+    var prefix = 0;
+    final shorter = math.min(oldText.length, text.length);
+    while (prefix < shorter &&
+        oldText.codeUnitAt(prefix) == text.codeUnitAt(prefix)) {
+      prefix++;
+    }
+    var suffix = 0;
+    while (suffix < shorter - prefix &&
+        oldText.codeUnitAt(oldText.length - 1 - suffix) ==
+            text.codeUnitAt(text.length - 1 - suffix)) {
+      suffix++;
+    }
+    final inserted = text.substring(prefix, text.length - suffix);
+    if (!PasteStore.isStored(inserted)) return newValue;
+    final path = PasteStore.save(inserted.replaceAll('\r\n', '\n'));
+    if (path == null) return newValue;
+    final note = PastedText.keptNote(path);
+    final replaced =
+        '${text.substring(0, prefix)}$note${text.substring(text.length - suffix)}';
+    return TextEditingValue(
+      text: replaced,
+      selection: TextSelection.collapsed(offset: prefix + note.length),
     );
   }
 }

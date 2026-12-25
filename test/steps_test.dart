@@ -9,6 +9,7 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/edit_detail.dart';
 import 'package:baocode/ide/ide_code_diff.dart';
 import 'package:baocode/chat/panels/activity_strip.dart';
+import 'package:baocode/chat/widgets/agent_message_block.dart';
 import 'package:baocode/chat/widgets/agent_message_card.dart';
 import 'package:baocode/chat/widgets/agent_step.dart';
 import 'package:baocode/chat/widgets/chat_item_view.dart';
@@ -20,7 +21,6 @@ import 'package:baocode/chat/widgets/wheel_latch.dart';
 import 'package:baocode/ide/terminal/terminal_colors.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/theme/app_theme.dart';
-import 'package:baocode/theme/workbench_theme.dart' show themeColors;
 
 /// [item] as the history shows it, opened or not; taps toggle it.
 Future<void> pumpStep(WidgetTester tester, ChatItem item) async {
@@ -62,9 +62,14 @@ void main() {
       );
       expect(find.byType(AgentMessageCard), findsOneWidget);
       expect(find.byType(UserMessageBubble), findsNothing);
+      expect(find.byIcon(Icons.south_west_rounded), findsOneWidget);
+      expect(find.byType(ChatKernelAvatar), findsOneWidget);
       expect(find.text('Count entries'), findsOneWidget);
+      expect(find.text('B is done.'), findsNothing);
       expect(find.textContaining('<agent-message'), findsNothing);
-      await tester.tap(find.byType(AgentMessageCard));
+      await tester.tap(find.text('Count entries'));
+      await tester.pump();
+      expect(find.text('B is done.'), findsOneWidget);
       expect(edits, 0);
     });
 
@@ -380,6 +385,45 @@ void main() {
       expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
     });
 
+    testWidgets(
+      'StepHeader reserves chevron slot so hovering never shifts text or trailing widget',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 240,
+                child: StepHeader(
+                  verb: 'Ran',
+                  object:
+                      'a very long command description that truncates inside the narrow column',
+                  trailing: const Text('tail'),
+                  onToggle: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final tailBefore = tester.getRect(find.text('tail'));
+        final textBefore = tester.getRect(
+          find.textContaining('Ran', findRichText: true),
+        );
+
+        final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await hover.addPointer(location: Offset.zero);
+        addTearDown(hover.removePointer);
+        await hover.moveTo(tester.getCenter(find.byType(StepHeader)));
+        await tester.pump();
+
+        expect(tester.getRect(find.text('tail')), tailBefore);
+        expect(
+          tester.getRect(find.textContaining('Ran', findRichText: true)),
+          textBefore,
+        );
+      },
+    );
+
     testWidgets('a thought counts its time while it streams, from 1s', (
       tester,
     ) async {
@@ -605,25 +649,29 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('a message to an agent: someone speaking, in amber, saying '
-        'it', (tester) async {
+    testWidgets('a message to an agent: SessionStep-style plain-text row with '
+        'leading icon, verb, muted kernel icon, peer name, and expandable body', (
+      tester,
+    ) async {
       await pumpStep(
         tester,
         const ToolCallItem(
           kind: ToolKind.message,
-          target: 'Report back',
-          output: 'Report back',
+          tool: 'SendMessage',
+          input: {'to': 'worker-1', 'message': 'Report back\nwith details'},
+          target: 'Report back with details',
+          output: 'Report back\nwith details',
         ),
       );
-      final icon = tester.widget<SvgPicture>(find.byType(SvgPicture));
-      expect(
-        icon.colorFilter,
-        ColorFilter.mode(
-          themeColors['symbolIcon.eventForeground'],
-          BlendMode.srcIn,
-        ),
-      );
-      expect(header('Said Report back'), findsOneWidget);
+      expect(find.byType(AgentMessageBlock), findsOneWidget);
+      expect(find.byIcon(Icons.north_east_rounded), findsOneWidget);
+      expect(find.byType(ChatKernelAvatar), findsOneWidget);
+      expect(find.text('worker-1'), findsOneWidget);
+      expect(find.text('Report back\nwith details'), findsNothing);
+
+      await tester.tap(find.text('worker-1'));
+      await tester.pump();
+      expect(find.text('Report back\nwith details'), findsOneWidget);
     });
 
     testWidgets('todos written: their count and the one in progress, opening '

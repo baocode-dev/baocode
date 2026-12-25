@@ -1,14 +1,18 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/widgets/hover_scroll_text.dart';
+import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/sidebar/sidebar_attention.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 
 class _FakeKernel implements AgentKernel {
@@ -64,6 +68,7 @@ class _StaticCatalog implements SessionCatalog {
   _StaticCatalog(this.records);
 
   final List<SessionRecord> records;
+  final List<String> deleted = [];
 
   @override
   Future<List<ProjectRecord>> projects() async => [
@@ -81,26 +86,36 @@ class _StaticCatalog implements SessionCatalog {
   Future<List<SessionRecord>> sessionsIn(String cwd) async => const [];
 
   @override
-  Future<void> delete(String id) async {}
+  Future<void> delete(String id) async {
+    deleted.add(id);
+  }
 }
 
-({Workspace workspace, Map<String, _FakeKernel> kernels}) _makeWorkspace(
-  List<SessionRecord> records,
-) {
+({
+  Workspace workspace,
+  Map<String, _FakeKernel> kernels,
+  _StaticCatalog catalog,
+})
+_makeWorkspace(List<SessionRecord> records) {
   final kernels = <String, _FakeKernel>{};
+  final catalog = _StaticCatalog(records);
   late final KernelDescriptor descriptor;
   descriptor = KernelDescriptor(
     id: 'fake',
     label: 'Fake',
     icon: Icons.bolt,
     description: '',
-    catalog: _StaticCatalog(records),
+    catalog: catalog,
     create: (context) {
       final id = context.resume?.id ?? 'new-${kernels.length}';
       return kernels[id] = _FakeKernel(descriptor, sessionId: id);
     },
   );
-  return (workspace: Workspace(kernels: [descriptor]), kernels: kernels);
+  return (
+    workspace: Workspace(kernels: [descriptor]),
+    kernels: kernels,
+    catalog: catalog,
+  );
 }
 
 AgentThread _thread(Workspace workspace, String id) =>
@@ -396,10 +411,10 @@ void main() {
     },
   );
 
-  test('caps passive entries at 8 while keeping all active entries and ranks live completions above cold history', () async {
+  test('caps passive entries at 30 while keeping all active entries and ranks live completions above cold history', () async {
     final now = DateTime.now();
     final env = _makeWorkspace([
-      for (var i = 0; i < 10; i++)
+      for (var i = 0; i < 35; i++)
         SessionRecord(
           id: 'recent-$i',
           title: 'Recent $i',
@@ -416,33 +431,35 @@ void main() {
     final ws = env.workspace;
     await ws.load();
 
-    // Cold start: 24h window, capped at 8, newest first.
+    // Cold start: 24h window, capped at 30, newest first.
+    expect(sidebarAttentionMaxRecent, 30);
     final cold = collectSidebarAttention(ws, now: now);
     expect(cold.badge, isNull);
     expect(cold.entries.length, sidebarAttentionMaxRecent);
     expect(cold.entries.first.thread.record!.id, 'recent-0');
     expect(cold.entries.any((e) => e.thread.record!.id == 'too-old'), isFalse);
+    expect(cold.projects.map((p) => p.project.path).toList(), ['/tmp/app']);
 
     // Interrupted turn on the active thread does NOT record lastCompletedAt.
-    final active = _thread(ws, 'recent-9')..session;
+    final active = _thread(ws, 'recent-34')..session;
     ws.select(active);
-    env.kernels['recent-9']!.emit(
+    env.kernels['recent-34']!.emit(
       (seq) => TurnEnded(seq, 't-int', interrupted: true),
     );
     await Future<void>.delayed(Duration.zero);
     expect(active.lastCompletedAt, isNull);
 
-    // Non-interrupted turn promotes recent-9 to the top without wiping out
+    // Non-interrupted turn promotes recent-34 to the top without wiping out
     // the remaining recent items.
-    env.kernels['recent-9']!.emit((seq) => TurnEnded(seq, 't-done'));
+    env.kernels['recent-34']!.emit((seq) => TurnEnded(seq, 't-done'));
     await Future<void>.delayed(Duration.zero);
     expect(active.lastCompletedAt, isNotNull);
 
     final afterDone = collectSidebarAttention(ws, now: DateTime.now());
     expect(afterDone.entries.length, sidebarAttentionMaxRecent);
-    expect(afterDone.entries.first.thread.record!.id, 'recent-9');
+    expect(afterDone.entries.first.thread.record!.id, 'recent-34');
 
-    // After 2h the live-completion boost expires, so older recent-9 drops
+    // After 2h the live-completion boost expires, so older recent-34 drops
     // behind fresher threads once 24h has passed on it.
     final expiredAt = active.lastCompletedAt!.add(const Duration(hours: 25));
     final expired = collectSidebarAttention(ws, now: expiredAt);
@@ -516,12 +533,22 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pump();
 
-      // Tap the bell button in the sidebar heading.
+      // Tap the bell+label button in the sidebar heading.
       final bell = _inSidebar(find.byKey(sidebarAttentionButtonKey));
       expect(bell, findsOneWidget);
+      expect(
+        find.descendant(of: bell, matching: find.text('Priority')),
+        findsOneWidget,
+      );
       await tester.tap(bell);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
+
+      // Popover uses the widened width.
+      expect(
+        tester.getSize(find.byKey(sidebarAttentionPopoverKey)).width,
+        sidebarAttentionPopoverWidth,
+      );
 
       // No "Recently completed" or "Needs attention" section headers.
       expect(_inPopover(find.text('Recently completed')), findsNothing);
@@ -541,6 +568,40 @@ void main() {
       expect(_inPopover(find.text('Running')), findsOneWidget);
       expect(_inPopover(find.byIcon(Icons.push_pin)), findsOneWidget);
 
+      // Hovering a row reveals a pin toggle that updates pinned state without
+      // closing the popover or switching the selected thread.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(_inPopover(find.text('Local done'))));
+      await tester.pump();
+
+      final pinButton = _inPopover(find.byIcon(Icons.push_pin_outlined));
+      expect(pinButton, findsOneWidget);
+      await tester.tap(pinButton);
+      await tester.pump();
+
+      expect(localIdle.pinned, isTrue);
+      expect(find.byKey(sidebarAttentionPopoverKey), findsOneWidget);
+      expect(ws.current?.record?.id, 'local-idle');
+
+      // Hovering a pinned row reveals unpin and toggles it back off.
+      await mouse.moveTo(
+        tester.getCenter(_inPopover(find.text('Pinned spec'))),
+      );
+      await tester.pump();
+      final unpinButton = _inPopover(
+        find.byWidgetPredicate(
+          (w) => w is SidebarIconButton && w.icon == Icons.push_pin,
+        ),
+      );
+      expect(unpinButton, findsOneWidget);
+      await tester.tap(unpinButton);
+      await tester.pump();
+
+      expect(_thread(ws, 'local-pinned').pinned, isFalse);
+      expect(find.byKey(sidebarAttentionPopoverKey), findsOneWidget);
+
       // Mark all read clears unread and hides the button, keeping the item.
       await tester.tap(_inPopover(find.text('Mark all read')));
       await tester.pump();
@@ -555,6 +616,396 @@ void main() {
 
       expect(ws.current?.record?.id, 'remote-approval');
       expect(find.byKey(sidebarAttentionPopoverKey), findsNothing);
+    },
+  );
+
+  testWidgets('hovering a popover row offers delayed delete with undo toast', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final now = DateTime.now();
+    final env = _makeWorkspace([
+      SessionRecord(
+        id: 'keep-me',
+        title: 'Keep thread',
+        updatedAt: now.subtract(const Duration(minutes: 2)),
+        cwd: '/tmp/local-proj',
+      ),
+      SessionRecord(
+        id: 'drop-me',
+        title: 'Drop thread',
+        updatedAt: now.subtract(const Duration(minutes: 5)),
+        cwd: '/tmp/local-proj',
+      ),
+    ]);
+    final ws = env.workspace;
+    await tester.pumpWidget(BaoCodeApp(workspace: ws));
+    await tester.runAsync(ws.load);
+    await tester.pump();
+
+    await tester.tap(_inSidebar(find.byKey(sidebarAttentionButtonKey)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(_inPopover(find.text('Drop thread'))));
+    await tester.pump();
+
+    final deleteButton = _inPopover(find.byIcon(Icons.delete_outline_rounded));
+    expect(deleteButton, findsOneWidget);
+    await tester.tap(deleteButton);
+    await tester.pump();
+
+    // Immediately hidden from the popover while an undo toast appears;
+    // catalog delete has not fired yet.
+    expect(_inPopover(find.text('Drop thread')), findsNothing);
+    expect(find.byKey(sidebarAttentionPopoverKey), findsOneWidget);
+    expect(find.text('Undo'), findsOneWidget);
+    expect(env.catalog.deleted, isEmpty);
+
+    // Clicking Undo restores the row and keeps the popover open.
+    await tester.tap(find.text('Undo'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(_inPopover(find.text('Drop thread')), findsOneWidget);
+    expect(find.byKey(sidebarAttentionPopoverKey), findsOneWidget);
+    expect(env.catalog.deleted, isEmpty);
+
+    // Deleting again and letting the delay expire commits the deletion.
+    await mouse.moveTo(tester.getCenter(_inPopover(find.text('Drop thread'))));
+    await tester.pump();
+    await tester.tap(_inPopover(find.byIcon(Icons.delete_outline_rounded)));
+    await tester.pump();
+
+    expect(_inPopover(find.text('Drop thread')), findsNothing);
+    await tester.pump(
+      Workspace.deleteDelay + const Duration(milliseconds: 200),
+    );
+    await tester.pump();
+
+    expect(env.catalog.deleted, ['drop-me']);
+  });
+
+  testWidgets(
+    'popover row shows plain-text last user message and scrolls it on row hover',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      const rawHistoryMessage =
+          '[Image #1] **Redesign** the `List<String>` block HTML layout so the long preview scrolls smoothly when hovering over the row in the priority popover';
+      const expectedPlainHistory =
+          'Redesign the List<String> block HTML layout so the long preview scrolls smoothly when hovering over the row in the priority popover';
+
+      final now = DateTime.now();
+      final env = _makeWorkspace([
+        SessionRecord(
+          id: 'closed-history',
+          title: 'HTML block redesign',
+          updatedAt: now.subtract(const Duration(minutes: 2)),
+          cwd: '/tmp/baocode',
+          lastUserMessage: rawHistoryMessage,
+        ),
+        SessionRecord(
+          id: 'live-chat',
+          title: 'Live session',
+          updatedAt: now.subtract(const Duration(minutes: 4)),
+          cwd: '/tmp/baocode',
+          lastUserMessage: 'Old stored prompt',
+        ),
+      ]);
+      final ws = env.workspace;
+      await tester.pumpWidget(BaoCodeApp(workspace: ws));
+      await tester.runAsync(ws.load);
+      await tester.pump();
+
+      // Open live-chat and emit a new user message plus a subagent message
+      // afterward (which must not replace the user's own text).
+      _thread(ws, 'live-chat').session;
+      env.kernels['live-chat']!.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'u-live-1',
+          const UserMessageItem(
+            text: '[Image #2] Check **plain** output\nwith `Map<String, int>`',
+          ),
+        ),
+      );
+      env.kernels['live-chat']!.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'u-live-agent',
+          const UserMessageItem(
+            text: 'Subagent report should be ignored',
+            fromAgent: 'worker',
+          ),
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      await tester.tap(_inSidebar(find.byKey(sidebarAttentionButtonKey)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Unopened historical thread renders cleaned plain text from SessionRecord.
+      expect(_inPopover(find.text(expectedPlainHistory)), findsOneWidget);
+      // Open thread renders cleaned plain text from the latest sent message.
+      expect(
+        _inPopover(find.text('Check plain output with Map<String, int>')),
+        findsOneWidget,
+      );
+
+      // Hovering the row starts horizontal scrolling for the overflowing preview.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(
+        tester.getCenter(_inPopover(find.text('HTML block redesign'))),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      final horizontalScroll = find.descendant(
+        of: _inPopover(find.byType(HoverScrollText)),
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(horizontalScroll, findsOneWidget);
+      final controller = tester
+          .widget<SingleChildScrollView>(horizontalScroll)
+          .controller!;
+      // Starts scrolling immediately without waiting for HoverScrollText.pause.
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(controller.offset, greaterThan(0));
+
+      // Moving pointer away stops scrolling and restores ellipsis truncation.
+      await mouse.moveTo(const Offset(10, 10));
+      await tester.pump();
+      expect(horizontalScroll, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'popover header fixes search and exclusive project chips with inherited attention dots and scroll fade',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final now = DateTime.now();
+      final env = _makeWorkspace([
+        SessionRecord(
+          id: 'alpha-approval',
+          title: 'Deploy alpha',
+          updatedAt: now.subtract(const Duration(minutes: 2)),
+          cwd: '/tmp/alpha',
+          lastUserMessage: 'ship alpha release',
+        ),
+        SessionRecord(
+          id: 'beta-running',
+          title: 'Build beta',
+          updatedAt: now.subtract(const Duration(minutes: 3)),
+          cwd: '/tmp/beta',
+          lastUserMessage: 'compile beta widgets',
+        ),
+        for (var i = 0; i < 30; i++)
+          SessionRecord(
+            id: 'beta-idle-$i',
+            title: 'Beta task $i',
+            updatedAt: now.subtract(Duration(minutes: 10 + i)),
+            cwd: '/tmp/beta',
+          ),
+        // Falls outside the 30-entry passive cap, so it must NOT appear as a
+        // project filter chip.
+        SessionRecord(
+          id: 'gamma-capped-out',
+          title: 'Gamma old idle',
+          updatedAt: now.subtract(const Duration(hours: 5)),
+          cwd: '/tmp/gamma',
+        ),
+      ]);
+      final ws = env.workspace;
+      await tester.pumpWidget(BaoCodeApp(workspace: ws));
+      await tester.runAsync(ws.load);
+      await tester.pump();
+
+      (_thread(ws, 'alpha-approval')..session);
+      (_thread(ws, 'beta-running')..session);
+      env.kernels['alpha-approval']!.emit(
+        (seq) => InteractionRequested(
+          seq,
+          const ApprovalRequest(id: 'a-1', title: 'Approve', toolName: 'Bash'),
+        ),
+      );
+      env.kernels['beta-running']!.emit((seq) => TurnStarted(seq, 'b-1'));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      await tester.tap(_inSidebar(find.byKey(sidebarAttentionButtonKey)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final allChip = _inPopover(find.byKey(sidebarAttentionFilterAllKey));
+      final alphaChip = _inPopover(
+        find.byKey(const ValueKey('sidebar-attention-project-/tmp/alpha')),
+      );
+      final betaChip = _inPopover(
+        find.byKey(const ValueKey('sidebar-attention-project-/tmp/beta')),
+      );
+      final gammaChip = _inPopover(
+        find.byKey(const ValueKey('sidebar-attention-project-/tmp/gamma')),
+      );
+      expect(allChip, findsOneWidget);
+      expect(alphaChip, findsOneWidget);
+      expect(betaChip, findsOneWidget);
+      expect(gammaChip, findsNothing);
+
+      // Filter chips wrap instead of clipping horizontally.
+      expect(
+        find.ancestor(of: allChip, matching: _inPopover(find.byType(Wrap))),
+        findsOneWidget,
+      );
+
+      // Search field is automatically focused when the popover opens.
+      final searchField = tester.widget<TextField>(
+        _inPopover(find.byKey(sidebarAttentionSearchFieldKey)),
+      );
+      expect(searchField.focusNode!.hasFocus, isTrue);
+
+      // Project chips follow attention priority order (alpha needsInput before beta)
+      // and inherit each project's attention status indicator.
+      expect(
+        tester.getTopLeft(alphaChip).dx,
+        lessThan(tester.getTopLeft(betaChip).dx),
+      );
+      expect(
+        find.descendant(
+          of: alphaChip,
+          matching: find.byWidgetPredicate(
+            (w) => w is StatusIndicator && w.status == ThreadStatus.needsInput,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: betaChip,
+          matching: find.byWidgetPredicate(
+            (w) => w is StatusIndicator && w.status == ThreadStatus.running,
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      bool isSelected(Finder chip) =>
+          tester
+              .widget<Semantics>(
+                find.descendant(of: chip, matching: find.byType(Semantics)).first,
+              )
+              .properties
+              .selected ==
+          true;
+
+      // Initial state: only All selected; both projects' entries shown.
+      expect(isSelected(allChip), isTrue);
+      expect(isSelected(alphaChip), isFalse);
+      expect(isSelected(betaChip), isFalse);
+      expect(
+        find.descendant(of: allChip, matching: find.byIcon(Codicons.layers)),
+        findsOneWidget,
+      );
+      expect(_inPopover(find.text('Deploy alpha')), findsOneWidget);
+      expect(_inPopover(find.text('Build beta')), findsOneWidget);
+
+      // Scrolling the list keeps the header fixed and uses vertical ScrollEdgeFade.
+      final searchBefore = tester.getTopLeft(
+        _inPopover(find.byKey(sidebarAttentionSearchFieldKey)),
+      );
+      final verticalFade = _inPopover(
+        find.byWidgetPredicate(
+          (w) => w is ScrollEdgeFade && w.axis == Axis.vertical,
+        ),
+      );
+      expect(verticalFade, findsOneWidget);
+      await tester.drag(verticalFade, const Offset(0, -180));
+      await tester.pump();
+      expect(
+        tester.getTopLeft(
+          _inPopover(find.byKey(sidebarAttentionSearchFieldKey)),
+        ),
+        searchBefore,
+      );
+
+      // Tapping alpha exclusively shows alpha while keeping beta's attention dot.
+      await tester.tap(alphaChip);
+      await tester.pump();
+      expect(isSelected(allChip), isFalse);
+      expect(isSelected(alphaChip), isTrue);
+      expect(isSelected(betaChip), isFalse);
+      expect(_inPopover(find.text('Deploy alpha')), findsOneWidget);
+      expect(_inPopover(find.text('Build beta')), findsNothing);
+      expect(
+        find.descendant(
+          of: betaChip,
+          matching: find.byWidgetPredicate(
+            (w) => w is StatusIndicator && w.status == ThreadStatus.running,
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      // Tapping beta switches exclusively from alpha to beta.
+      await tester.tap(betaChip);
+      await tester.pump();
+      expect(isSelected(allChip), isFalse);
+      expect(isSelected(alphaChip), isFalse);
+      expect(isSelected(betaChip), isTrue);
+      expect(_inPopover(find.text('Deploy alpha')), findsNothing);
+      expect(_inPopover(find.text('Build beta')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: alphaChip,
+          matching: find.byWidgetPredicate(
+            (w) => w is StatusIndicator && w.status == ThreadStatus.needsInput,
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      // Tapping the active project chip again returns to All.
+      await tester.tap(betaChip);
+      await tester.pump();
+      expect(isSelected(allChip), isTrue);
+      expect(isSelected(betaChip), isFalse);
+      expect(_inPopover(find.text('Deploy alpha')), findsOneWidget);
+      expect(_inPopover(find.text('Build beta')), findsOneWidget);
+
+      // Selecting alpha then tapping All returns to All.
+      await tester.tap(alphaChip);
+      await tester.pump();
+      expect(isSelected(alphaChip), isTrue);
+      await tester.tap(allChip);
+      await tester.pump();
+      expect(isSelected(allChip), isTrue);
+      expect(_inPopover(find.text('Build beta')), findsOneWidget);
+
+      // Search filters by last user message and keeps project chips visible.
+      await tester.enterText(
+        _inPopover(find.byKey(sidebarAttentionSearchFieldKey)),
+        'compile beta',
+      );
+      await tester.pump();
+      expect(_inPopover(find.text('Build beta')), findsOneWidget);
+      expect(_inPopover(find.text('Deploy alpha')), findsNothing);
+      expect(alphaChip, findsOneWidget);
+      expect(betaChip, findsOneWidget);
     },
   );
 }

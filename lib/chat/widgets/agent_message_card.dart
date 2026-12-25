@@ -1,24 +1,20 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
-import '../../theme/app_theme.dart';
-import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
-import '../message_times.dart';
 import '../panels/interaction_panel.dart' show PanelButton;
 import '../session_links.dart';
+import 'agent_message_block.dart';
 import 'assistant_text.dart';
-import 'hover_builder.dart';
-import 'message_time.dart';
 
 /// A message another agent sent the agent, not the user's bubble: a
 /// subagent's (SendMessage), under its name (what it was given to do), or
 /// another conversation's (handing work on, or reporting back), under its
-/// title. It cannot be edited. Another conversation's opens with a click
-/// on its name, offers to answer it while it waits on the user, and,
-/// long (a whole report), folds to its start.
-class AgentMessageCard extends StatefulWidget {
+/// title. It cannot be edited.
+///
+/// Renders as a plain-text collapsible step row
+/// (`收到信息 [内核icon] 名称 ↙ [时间]`), with no leading icon or bubble;
+/// clicking expands the full Markdown body (and full timestamp) in place.
+class AgentMessageCard extends StatelessWidget {
   const AgentMessageCard({
     super.key,
     required this.agent,
@@ -43,176 +39,52 @@ class AgentMessageCard extends StatefulWidget {
   /// clicked, where [session] is null.
   final VoidCallback? onOpen;
 
-  /// Past this many lines or characters, it folds.
-  static const foldLines = 8;
-  static const foldLength = 500;
-
-  /// How high it is folded.
-  static const foldedHeight = 180.0;
-
-  @override
-  State<AgentMessageCard> createState() => _AgentMessageCardState();
-}
-
-class _AgentMessageCardState extends State<AgentMessageCard> {
-  bool _unfolded = false;
-
-  bool get _long =>
-      widget.text.length > AgentMessageCard.foldLength ||
-      '\n'.allMatches(widget.text).length >= AgentMessageCard.foldLines;
-
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final links = SessionLinks.of(context);
-    final session = widget.session;
-    final opens = links != null && session != null;
-    final VoidCallback? openName = opens
-        ? () => links.open(session)
-        : widget.onOpen;
-    final folds = _long;
-    Widget name = Text(
-      widget.agent,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        color: AppColors.textPrimary,
-        fontSize: 13,
-        fontWeight: FontWeight.w500,
-      ),
-    );
-    if (openName != null) {
-      name = Semantics(
-        button: true,
-        hint: opens ? l10n.sessionOpen : l10n.chatOpensItsConversation,
-        child: HoverBuilder(
-          cursor: SystemMouseCursors.click,
-          builder: (context, hovered) => GestureDetector(
-            onTap: openName,
-            child: Text(
-              widget.agent,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                decoration: hovered ? TextDecoration.underline : null,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    Widget body = AssistantText(widget.text);
-    if (folds && !_unfolded) {
-      body = ConstrainedBox(
-        constraints: const BoxConstraints(
-          maxHeight: AgentMessageCard.foldedHeight,
-        ),
-        child: ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (bounds) => const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Colors.black, Colors.black, Colors.transparent],
-            stops: [0, 0.7, 1],
-          ).createShader(bounds),
-          child: ClipRect(
-            child: OverflowBox(
-              alignment: Alignment.topLeft,
-              maxHeight: double.infinity,
-              child: body,
-            ),
-          ),
-        ),
-      );
-    }
-    return Semantics(
-      container: true,
-      label: l10n.chatAgentMessageSemantics(widget.agent),
-      child: OpticalHoverRim.card(
-        width: double.infinity,
-        fallbackDecoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppColors.partBorder),
-        ),
-        padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Codicons.reply, size: 14, color: AppColors.textMuted),
-                const SizedBox(width: 8),
-                // The name and what it did on the left, the button at the
-                // end.
-                Expanded(
-                  child: Row(
-                    children: [
-                      Flexible(child: name),
-                      if (switch (session) {
-                            final session? => links?.modelOf(session),
-                            null => null,
-                          }
-                          case final model?)
-                        Flexible(
-                          child: Padding(
-                            padding: const EdgeInsets.only(left: 6),
-                            child: Text(
-                              model,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: AppColors.textFaint,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.only(left: 6),
-                        child: Text(
-                          '· ${l10n.chatAgentMessageSent}',
-                          style: TextStyle(
-                            color: AppColors.textFaint,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (widget.sentAt case final sentAt?)
-                  ListenableBuilder(
-                    listenable: MessageTimes.shown,
-                    builder: (context, _) => MessageTimes.shown.value
-                        ? Padding(
-                            padding: EdgeInsets.only(
-                              left: 8,
-                              right: opens ? 8 : 0,
-                            ),
-                            child: MessageTimeLabel(at: sentAt),
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                if (opens) _AnswerButton(links: links, session: session),
-              ],
-            ),
-            const SizedBox(height: 6),
-            body,
-            if (folds)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: _FoldToggle(
-                  unfolded: _unfolded,
-                  onTap: () => setState(() => _unfolded = !_unfolded),
-                ),
-              ),
-          ],
-        ),
-      ),
+    final linkedSession = session;
+    final opens = links != null && linkedSession != null;
+    final linkedModel = switch (linkedSession) {
+      final id? => links?.modelOf(id),
+      null => null,
+    };
+    final rosterKernel =
+        (linkedSession != null
+            ? ChatKernelScope.maybePeerKernelOf(context, linkedSession)
+            : null) ??
+        ChatKernelScope.maybePeerKernelOf(context, agent);
+    final peerKernel = rosterKernel ?? linkedModel;
+
+    // Resolve model + effort from authoritative roster first, then linked
+    // session model, then session default badge (e.g. native swarm worker
+    // inheriting coordinator's model).
+    final rosterModel =
+        (linkedSession != null
+            ? ChatKernelScope.maybePeerModelOf(context, linkedSession)
+            : null) ??
+        ChatKernelScope.maybePeerModelOf(context, agent);
+    final resolvedBadge = switch (rosterModel) {
+      final m? when m.trim().isNotEmpty => m,
+      _ => switch (linkedModel) {
+        final m? when m.trim().isNotEmpty => formatAgentModelAndEffort(m),
+        _ => ChatKernelScope.maybeModelBadgeOf(context) ?? '',
+      },
+    };
+
+    return AgentMessageBlock(
+      direction: AgentMessageDirection.inbound,
+      peerName: agent,
+      modelBadge: resolvedBadge.isEmpty ? null : resolvedBadge,
+      kernelId: peerKernel,
+      avatarTooltip: agent,
+      semanticsLabel: l10n.chatAgentMessageSemantics(agent),
+      preview: extractMessagePreview(text),
+      sentAt: sentAt,
+      trailingAction: opens
+          ? _AnswerButton(links: links, session: linkedSession)
+          : null,
+      bodyBuilder: (_) => AssistantText(text),
     );
   }
 }
@@ -244,59 +116,4 @@ class _AnswerButton extends StatelessWidget {
       );
     },
   );
-}
-
-class _FoldToggle extends StatelessWidget {
-  const _FoldToggle({required this.unfolded, required this.onTap});
-
-  final bool unfolded;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final optical = ThemeSurfaceStyle.current != null;
-    return Semantics(
-      button: true,
-      child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            scale: SpecularScale.compact,
-            hovered: hovered,
-            padding: optical
-                ? const EdgeInsets.symmetric(horizontal: 5, vertical: 1)
-                : null,
-            borderRadius: BorderRadius.circular(5),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  unfolded ? l10n.sessionShowLess : l10n.sessionShowMore,
-                  style: TextStyle(
-                    color: hovered
-                        ? (optical ? AppColors.textPrimary : AppColors.text)
-                        : AppColors.textMuted,
-                    fontSize: 12,
-                  ),
-                ),
-                Icon(
-                  unfolded
-                      ? Icons.keyboard_arrow_up_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  size: 16,
-                  color: hovered
-                      ? (optical ? AppColors.textPrimary : AppColors.text)
-                      : AppColors.textMuted,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
