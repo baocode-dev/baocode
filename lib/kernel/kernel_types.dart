@@ -96,7 +96,7 @@ class FileSuggestion {
 
   final String path;
 
-  bool get isDirectory => path.endsWith('/');
+  bool get isDirectory => path.endsWith('/') || path.endsWith(r'\');
 }
 
 enum ContextKind {
