@@ -16345,4 +16345,30 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get modelsDisplayNamesEmpty =>
       'No models discovered yet. Add a custom rule below by model ID or original name.';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count unpriced calls',
+      one: '1 unpriced call',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return 'Unclassified $tokens';
+  }
 }

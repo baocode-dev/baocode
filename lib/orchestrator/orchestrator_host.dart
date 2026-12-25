@@ -1430,6 +1430,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       disallowedTools: _unattendedDisallowedTools,
       hideFromSidebar: true,
       parentSessionId: parentSid,
+      workerName: member.name,
     );
     workspace.rename(thread, member.name);
     applyModelSelection(
@@ -1499,6 +1500,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       disallowedTools: _unattendedDisallowedTools,
       hideFromSidebar: true,
       parentSessionId: parentSid,
+      workerName: member.name,
     );
 
     final detachedOld = _workerThreads.remove(member.name);

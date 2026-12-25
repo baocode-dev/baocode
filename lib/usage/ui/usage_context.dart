@@ -51,13 +51,15 @@ class _UsageContextSectionState extends State<UsageContextSection> {
   int? _picked;
 
   /// Each agent's requests that had a context: the main agent's own (and
-  /// its compactions), a subagent's all.
+  /// its compactions), a subagent's or orchestrator worker's own.
   Map<String, List<UsageCall>> get _byAgent {
     final byAgent = <String, List<UsageCall>>{};
     for (final call in widget.summary.calls) {
       if (call.failed || call.cancelled || call.prompt <= 0) continue;
+      if (call.requestClass == UsageClass.auxiliary) continue;
       final agent = call.agentKey;
-      if (agent.isEmpty &&
+      if ((agent.isEmpty ||
+              (UsageCall.isWorkerKey(agent) && call.agentId == null)) &&
           call.requestClass != UsageClass.main &&
           call.requestClass != UsageClass.compaction) {
         continue;
@@ -100,9 +102,19 @@ class _UsageContextSectionState extends State<UsageContextSection> {
         else if (c.compacted)
           i: l10n.ustatCompactedAfter,
     };
-    String label(String agent) => agent.isEmpty
-        ? l10n.ustatMainAgent
-        : (widget.agentLabel?.call(agent) ?? agent);
+    String label(String agent) {
+      if (agent.isEmpty) return l10n.ustatMainAgent;
+      if (widget.agentLabel case final cb?) return cb(agent);
+      if (UsageCall.isWorkerKey(agent)) {
+        final raw = agent.substring(UsageCall.workerKeyPrefix.length);
+        final first = byAgent[agent]?.firstOrNull;
+        final name = first?.effectiveWorkerName;
+        if (name != null && name.isNotEmpty) return name;
+        return raw.length > 8 ? raw.substring(0, 8) : raw;
+      }
+      return agent;
+    }
+
     final prices = UsagePrices.current;
     String? costOf(UsageCall c) => switch (prices.callCost(c)) {
       (:final amount, :final currency) => UsagePrices.money(amount, currency),

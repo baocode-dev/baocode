@@ -167,6 +167,11 @@ abstract final class SessionTools {
       orchestratorBridge?.parentSessionIdOf(session) ??
       _workspace?.orchestratorParentSessionIdOf(session);
 
+  static Set<String> _resolveChildrenForUsage(String parentSession) => {
+    ...?orchestratorBridge?.childSessionIdsOf(parentSession),
+    ...?_workspace?.orchestratorChildSessionIdsOf(parentSession),
+  };
+
   static void register(Workspace workspace, {SessionToolsBots? bots}) {
     final sameWorkspace = identical(_workspace, workspace) && _reports != null;
     if (!sameWorkspace) {
@@ -177,6 +182,7 @@ abstract final class SessionTools {
       _workspace = workspace;
       workspace.onOrchestratorWorkerUserMessage = _onWorkerDirectMessage;
       UsageLedger.parentSessionOf ??= _resolveParentForUsage;
+      UsageLedger.childSessionsOf ??= _resolveChildrenForUsage;
       _reports?.dispose();
       _reports = _Reports(workspace);
     }
@@ -214,6 +220,9 @@ abstract final class SessionTools {
     }
     if (identical(UsageLedger.parentSessionOf, _resolveParentForUsage)) {
       UsageLedger.parentSessionOf = null;
+    }
+    if (identical(UsageLedger.childSessionsOf, _resolveChildrenForUsage)) {
+      UsageLedger.childSessionsOf = null;
     }
     _workspace = null;
     _reports?.dispose();
@@ -686,6 +695,7 @@ abstract final class SessionTools {
                 ],
                 hideFromSidebar: true,
                 parentSessionId: plan.parentSessionId,
+                workerName: plan.assignedName,
               );
               if (worktree != null) _worktrees[thread] = worktree;
               if (forkedRecord != null) {

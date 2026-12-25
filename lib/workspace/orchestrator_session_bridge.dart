@@ -255,6 +255,10 @@ abstract class OrchestratorSessionBridge {
   /// (used for usage roll-up when not already cached on [Workspace]).
   String? parentSessionIdOf(String? sessionId) => null;
 
+  /// Returns all known worker session ids belonging to coordinator
+  /// [parentSessionId] (used to back-fill legacy rows missing `psid`).
+  Set<String> childSessionIdsOf(String parentSessionId) => const {};
+
   /// Cold-start descriptor for restoring a persisted orchestrator worker
   /// thread when clicked from `SessionLinks` or `OrchestratorBoardDock` before
   /// it is loaded in `Workspace.threads`.

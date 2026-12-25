@@ -15411,4 +15411,24 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsDisplayNamesEmpty => '尚未发现模型，可在下方按模型 ID 或原名添加显示名规则。';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return '主控 $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return '主控 $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    return '$count 次未定价';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return '未分类 $tokens';
+  }
 }

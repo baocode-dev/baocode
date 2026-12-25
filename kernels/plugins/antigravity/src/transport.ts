@@ -3075,7 +3075,7 @@ export class AgyTransport implements KernelSession {
             reasoning_tokens: 0,
           }
         : {
-            input_tokens: turn.inputTokens ?? this.used ?? 0,
+            input_tokens: turn.inputTokens ?? 0,
             output_tokens: turn.outputTokens ?? 0,
             cache_read_input_tokens: turn.cacheRead,
             cache_creation_input_tokens: turn.cacheWrite,

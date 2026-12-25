@@ -16380,4 +16380,24 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get modelsDisplayNamesEmpty =>
       'Chưa phát hiện mô hình nào. Hãy thêm quy tắc tùy chỉnh bên dưới theo ID hoặc tên.';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return 'Điều phối $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return 'Điều phối $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    return '$count cuộc gọi chưa định giá';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return 'Chưa phân loại $tokens';
+  }
 }

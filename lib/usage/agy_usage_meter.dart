@@ -15,12 +15,15 @@ class AgyUsageMeter extends ClaudeUsageMeter {
     required super.record,
     required super.session,
     super.parentSessionId,
+    super.workerId,
+    super.workerName,
     required super.provider,
     super.providerName,
     String? protocol,
     String? initialModel,
     String? fallbackModel,
     this.recordEmptyFailures = true,
+    this.resumedSession = false,
     this._effort,
     super.clock,
   }) : _protocol = protocol ?? 'agy',
@@ -35,6 +38,10 @@ class AgyUsageMeter extends ClaudeUsageMeter {
   /// cost are still recorded (true for legacy Antigravity behavior; false for
   /// `events`-mode plugins so empty failed turns do not create bogus rows).
   final bool recordEmptyFailures;
+
+  /// Whether this meter attached to a resumed session whose first reported
+  /// `total_cost_usd` may include historical cost from before launch.
+  final bool resumedSession;
 
   final String _protocol;
   final String _fallbackModel;
@@ -109,7 +116,13 @@ class AgyUsageMeter extends ClaudeUsageMeter {
     final cacheWrite = count('cache_write_tokens');
     final output = count('output_tokens');
     final reasoning = count('reasoning_tokens');
-    if (input == 0 && output == 0 && cacheRead == 0 && cacheWrite == 0) return;
+    if (input == 0 &&
+        output == 0 &&
+        cacheRead == 0 &&
+        cacheWrite == 0 &&
+        reasoning == 0) {
+      return;
+    }
 
     final convId = '${message['conv_id'] ?? ''}';
     final stepIndex = (message['step_index'] as num?)?.toInt();
@@ -118,8 +131,8 @@ class AgyUsageMeter extends ClaudeUsageMeter {
     }
 
     final rawAt = message['at'] as String?;
-    final at = (rawAt != null ? DateTime.tryParse(rawAt)?.toLocal() : null) ??
-        _now();
+    final at =
+        (rawAt != null ? DateTime.tryParse(rawAt)?.toLocal() : null) ?? _now();
     final model =
         switch (message['model']) {
           final String raw => normalizeModel(raw),
@@ -140,6 +153,7 @@ class AgyUsageMeter extends ClaudeUsageMeter {
       _ => null,
     };
 
+    final currentSession = session();
     record(
       UsageCall(
         at: at,
@@ -149,8 +163,10 @@ class AgyUsageMeter extends ClaudeUsageMeter {
         providerName: providerName,
         protocol: _protocol,
         model: model,
-        session: session(),
+        session: currentSession,
         parentSessionId: parentSessionId,
+        workerId: effectiveWorkerIdFor(currentSession),
+        workerName: workerName,
         requestClass: UsageClass.subagent,
         agentId: agentId,
         agentType: agentType,
@@ -167,13 +183,19 @@ class AgyUsageMeter extends ClaudeUsageMeter {
 
   double? _turnCost(Map<String, Object?> result) {
     // Keep cumulative session cost baseline synced whenever reported.
+    final hadBaseline = _lastTotalCostUsd != null;
     double? totalDelta;
     if (result['total_cost_usd'] case final num rawTotal
         when rawTotal.isFinite && rawTotal >= 0) {
       final total = rawTotal.toDouble();
       final before = _lastTotalCostUsd ?? 0;
       _lastTotalCostUsd = total;
-      totalDelta = total >= before ? total - before : total;
+      // On the first turn of a resumed session without an explicit per-turn
+      // cost, treat total_cost_usd as the historical baseline instead of
+      // attributing the entire prior session cost to this single turn.
+      if (hadBaseline || !resumedSession) {
+        totalDelta = total >= before ? total - before : total;
+      }
     }
     // Prefer explicit per-turn cost from PluginClaudeTransport so resumed
     // sessions or out-of-band stats updates cannot skew a single turn's cost.
@@ -226,14 +248,16 @@ class AgyUsageMeter extends ClaudeUsageMeter {
     final cacheRead = count('cache_read_input_tokens');
     final cacheWrite = count('cache_creation_input_tokens');
     final reasoning = count('reasoning_tokens');
-    // Intentionally ignore `total_tokens`-only payloads so unknown counts are
-    // never mis-attributed or mis-priced as `input` in UsageLedger.
-    final hasTokens =
+    final hasBreakdown =
         input > 0 ||
         output > 0 ||
         cacheRead > 0 ||
         cacheWrite > 0 ||
         reasoning > 0;
+    // Preserve `total_tokens`-only payloads as unclassifiedTokens so counts
+    // match TurnFooter without mis-attributing or mis-pricing them as `input`.
+    final unclassified = hasBreakdown ? 0 : count('total_tokens');
+    final hasTokens = hasBreakdown || unclassified > 0;
     final hasCost = costUsd != null && costUsd > 0;
     if (!hasTokens && !hasCost && !(failed && recordEmptyFailures)) return;
 
@@ -243,6 +267,7 @@ class AgyUsageMeter extends ClaudeUsageMeter {
         Duration(milliseconds: ms.round()),
       _ => elapsed.isNegative ? Duration.zero : elapsed,
     };
+    final currentSession = session();
     record(
       UsageCall(
         at: asked,
@@ -259,14 +284,17 @@ class AgyUsageMeter extends ClaudeUsageMeter {
         protocol: _protocol,
         model: _resolveModel(result),
         effort: _effort,
-        session: session(),
+        session: currentSession,
         parentSessionId: parentSessionId,
+        workerId: effectiveWorkerIdFor(currentSession),
+        workerName: workerName,
         stopReason: failed || cancelled ? null : 'end_turn',
         input: input,
         output: output,
         cacheRead: cacheRead,
         cacheWrite: cacheWrite,
         reasoning: reasoning,
+        unclassifiedTokens: unclassified,
         costUsd: hasCost ? costUsd : null,
       ),
     );

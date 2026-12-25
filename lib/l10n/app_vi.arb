@@ -4398,5 +4398,9 @@
   "modelsDisplayNamesKeyPlaceholder": "ID hoặc tên mô hình",
   "modelsDisplayNamesValuePlaceholder": "Tên hiển thị",
   "modelsDisplayNamesResetAll": "Đặt lại tất cả",
-  "modelsDisplayNamesEmpty": "Chưa phát hiện mô hình nào. Hãy thêm quy tắc tùy chỉnh bên dưới theo ID hoặc tên."
+  "modelsDisplayNamesEmpty": "Chưa phát hiện mô hình nào. Hãy thêm quy tắc tùy chỉnh bên dưới theo ID hoặc tên.",
+  "turnUsageBreakdownCost": "Điều phối {coordinator} · Worker {worker}",
+  "turnUsageBreakdownTokens": "Điều phối {coordinator} · Worker {worker}",
+  "turnUsageUnpriced": "{count} cuộc gọi chưa định giá",
+  "turnUsageUnclassified": "Chưa phân loại {tokens}"
 }

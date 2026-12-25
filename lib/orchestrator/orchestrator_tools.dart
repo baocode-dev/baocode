@@ -114,8 +114,7 @@ abstract final class OrchestratorTools {
           (throw const OrchestratorGateException(
             code: 'no_orchestrator_runtime',
             message: 'No active orchestrator session found for this call.',
-            nextAction:
-                'Ensure the conversation is running in BaoCode Orchestrator Mode.',
+            nextAction: 'Ensure the conversation is running in BaoCode Orchestrator Mode.',
           ));
     }
 
@@ -231,8 +230,7 @@ abstract final class OrchestratorTools {
               message:
                   'Blocked orchestrator_control: this tool is coordinator-only '
                   'and cannot be called by worker nodes.',
-              nextAction:
-                  'Coordinate with @指挥官 via board_post instead.',
+              nextAction: 'Coordinate with @指挥官 via board_post instead.',
             );
           }
 
@@ -539,8 +537,7 @@ abstract final class OrchestratorTools {
       },
       'agent': {
         'type': 'string',
-        'description':
-            'Target agent/adapter id (e.g. claude-code, codex, antigravity) for action="model".',
+        'description': 'Target agent/adapter id (e.g. claude-code, codex, antigravity) for action="model".',
       },
       'model': {
         'type': 'string',
@@ -569,10 +566,7 @@ abstract final class OrchestratorTools {
 /// / `ClaudeCodeKernel` to the event-sourced [OrchestratorRuntime] and
 /// [WorkspaceOrchestratorHost].
 class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
-  RuntimeOrchestratorSessionBridge({
-    this.workspace,
-    this.runtimeResolver,
-  });
+  RuntimeOrchestratorSessionBridge({this.workspace, this.runtimeResolver});
 
   final Workspace? workspace;
   final OrchestratorRuntime? Function(String? sessionId, String? cwd)?
@@ -750,7 +744,8 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
 
       final String? model;
       if (trimmedModel.isNotEmpty) {
-        model = explicitPlugin != null &&
+        model =
+            explicitPlugin != null &&
                 canonicalOrchestratorAgentId(explicitPlugin.pluginId) == agentId
             ? explicitPlugin.modelId
             : trimmedModel;
@@ -818,8 +813,8 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     String? preferredAgentId,
   }) {
     final lower = rawModel.trim().toLowerCase();
-    final preferred = (preferredAgentId != null &&
-            preferredAgentId.trim().isNotEmpty)
+    final preferred =
+        (preferredAgentId != null && preferredAgentId.trim().isNotEmpty)
         ? canonicalOrchestratorAgentId(preferredAgentId)
         : 'claude-code';
 
@@ -967,8 +962,7 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
   }) async {
     final runtime = _resolve(callerSessionId) ?? _resolve(targetSessionId);
     if (runtime == null) return;
-    final resolvedBranch =
-        (branch != null && branch.trim().isNotEmpty)
+    final resolvedBranch = (branch != null && branch.trim().isNotEmpty)
         ? branch.trim()
         : (runtime.snapshot
                   .memberByNameOrSession(targetSessionId)
@@ -1012,6 +1006,12 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     if (sessionId == null || sessionId.isEmpty) return null;
     return OrchestratorRuntimeRegistry.coordinatorSessionIdForWorker(sessionId);
   }
+
+  @override
+  Set<String> childSessionIdsOf(String parentSessionId) =>
+      OrchestratorRuntimeRegistry.workerSessionIdsForCoordinator(
+        parentSessionId,
+      );
 
   @override
   ({
