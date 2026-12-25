@@ -124,18 +124,31 @@ abstract final class ChatMessageMarks {
     return hash;
   }
 
-  /// A stable key for [message] within its conversation: its content
-  /// fingerprint plus an optional [occurrence] index separating repeated
-  /// identical messages. Excludes volatile fields (`sentAt`,
-  /// `ImageAttachment.name`, `ImageAttachment.number`, and `fromAgent`) so
-  /// marks survive CLI echo replacement and session replay.
-  static String keyOf(UserMessageItem message, {int occurrence = 0}) {
+  static String? _stableId(String? itemId) {
+    final trimmed = itemId?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    return trimmed;
+  }
+
+  /// A stable key for [message] within its conversation.
+  ///
+  /// Prefers a stable transcript/CLI [itemId] (`id:<itemId>`) so marks survive
+  /// `HistoryPrepended` pagination, tail-only restarts, CLI echo replacement,
+  /// and repeated identical messages. Falls back to the volatile-free content
+  /// fingerprint plus [occurrence] when no stable [itemId] is available (for
+  /// synthetic or legacy history items).
+  static String keyOf(
+    UserMessageItem message, {
+    String? itemId,
+    int occurrence = 0,
+  }) {
+    if (_stableId(itemId) case final id?) return 'id:$id';
     final hex = fingerprintOf(message).toUnsigned(64).toRadixString(16);
     return occurrence == 0 ? hex : '$hex#$occurrence';
   }
 
   /// How many earlier [UserMessageItem]s before [index] share [message]'s
-  /// stable content fingerprint.
+  /// stable content fingerprint (used only when no stable `itemId` exists).
   static int occurrenceAt(
     int index,
     UserMessageItem message,
@@ -158,12 +171,14 @@ abstract final class ChatMessageMarks {
   }
 
   /// The mark keys for every [UserMessageItem] at or after [startIndex] up to
-  /// [length], computed with the same occurrence numbering as [occurrenceAt].
+  /// [length], preferring [itemIdAt] when non-empty and falling back to the
+  /// same occurrence numbering as [occurrenceAt].
   static Set<String> keysFrom(
     int startIndex,
     int length,
-    ChatItem Function(int i) itemAt,
-  ) {
+    ChatItem Function(int i) itemAt, {
+    String? Function(int i)? itemIdAt,
+  }) {
     if (startIndex < 0 || startIndex >= length) return const {};
     final seen = <int, int>{};
     final dropped = <String>{};
@@ -174,8 +189,9 @@ abstract final class ChatMessageMarks {
       final occurrence = seen[fp] ?? 0;
       seen[fp] = occurrence + 1;
       if (i >= startIndex) {
-        final hex = fp.toUnsigned(64).toRadixString(16);
-        dropped.add(occurrence == 0 ? hex : '$hex#$occurrence');
+        dropped.add(
+          keyOf(item, itemId: itemIdAt?.call(i), occurrence: occurrence),
+        );
       }
     }
     return dropped;
@@ -184,11 +200,12 @@ abstract final class ChatMessageMarks {
   static bool isMarked(
     String? sessionId,
     UserMessageItem message, {
+    String? itemId,
     int occurrence = 0,
   }) {
     if (sessionId == null) return false;
     return current.value[sessionId]?.contains(
-          keyOf(message, occurrence: occurrence),
+          keyOf(message, itemId: itemId, occurrence: occurrence),
         ) ??
         false;
   }
@@ -212,9 +229,10 @@ abstract final class ChatMessageMarks {
   static void toggle(
     String sessionId,
     UserMessageItem message, {
+    String? itemId,
     int occurrence = 0,
   }) {
-    final key = keyOf(message, occurrence: occurrence);
+    final key = keyOf(message, itemId: itemId, occurrence: occurrence);
     final next = _copyCurrent();
     final keys = next.remove(sessionId) ?? <String>{};
     if (!keys.remove(key)) {

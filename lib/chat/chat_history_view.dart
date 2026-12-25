@@ -5293,27 +5293,41 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       ]),
                       columnIn: _columnIn,
                       at: ChatMinimap.side.value,
-                      marked: (row, message) => ChatMessageMarks.isMarked(
-                        _session?.sessionId,
-                        message,
-                        occurrence: ChatMessageMarks.occurrenceAt(
-                          row,
+                      marked: (row, message) {
+                        final session = _session;
+                        final id = session?.sessionId;
+                        if (session == null || id == null) return false;
+                        final itemId = session.itemIdAt(row);
+                        return ChatMessageMarks.isMarked(
+                          id,
                           message,
-                          _feed.itemAt,
-                        ),
-                      ),
+                          itemId: itemId,
+                          occurrence: itemId == null
+                              ? ChatMessageMarks.occurrenceAt(
+                                  row,
+                                  message,
+                                  _feed.itemAt,
+                                )
+                              : 0,
+                        );
+                      },
                       onToggleMark: (row, message) {
-                        if (_session?.sessionId case final id?) {
-                          ChatMessageMarks.toggle(
-                            id,
-                            message,
-                            occurrence: ChatMessageMarks.occurrenceAt(
-                              row,
-                              message,
-                              _feed.itemAt,
-                            ),
-                          );
-                        }
+                        final session = _session;
+                        final id = session?.sessionId;
+                        if (session == null || id == null) return;
+                        final itemId = session.itemIdAt(row);
+                        ChatMessageMarks.toggle(
+                          id,
+                          message,
+                          itemId: itemId,
+                          occurrence: itemId == null
+                              ? ChatMessageMarks.occurrenceAt(
+                                  row,
+                                  message,
+                                  _feed.itemAt,
+                                )
+                              : 0,
+                        );
                       },
                       marks: ChatMessageMarks.current,
                       long: _long,

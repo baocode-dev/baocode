@@ -1865,6 +1865,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         index,
         _transcript.length,
         _transcript.itemAt,
+        itemIdAt: _transcript.idAt,
       );
       // Sent once the agent has gone back: turned down, it would follow
       // all of the conversation.

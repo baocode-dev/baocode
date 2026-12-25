@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:baocode/chat/chat_message_marks.dart';
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:flutter/foundation.dart';
@@ -532,5 +534,107 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  test('stable itemId keeps marks accurate across HistoryPrepended with '
+      'duplicate text', () {
+    final transcript = Transcript();
+    // Initial tail page contains two identical "继续" prompts.
+    transcript
+      ..apply(const ItemUpserted(1, 'uuid-11', UserMessageItem(text: '继续')))
+      ..apply(const ItemUpserted(2, 'a-11', AssistantTextItem('reply 11')))
+      ..apply(const ItemUpserted(3, 'uuid-12', UserMessageItem(text: '继续')))
+      ..apply(const ItemUpserted(4, 'a-12', AssistantTextItem('reply 12')));
+
+    // User marks the second message on the tail page (uuid-12).
+    ChatMessageMarks.toggle(
+      's1',
+      transcript.itemAt(2) as UserMessageItem,
+      itemId: transcript.idAt(2),
+    );
+    expect(ChatMessageMarks.current.value['s1'], {'id:uuid-12'});
+
+    // Scroll up: HistoryPrepended inserts earlier identical "继续" prompts.
+    transcript.apply(
+      const HistoryPrepended(5, [
+        ('uuid-1', UserMessageItem(text: '继续')),
+        ('a-1', AssistantTextItem('reply 1')),
+        ('uuid-2', UserMessageItem(text: '继续')),
+        ('a-2', AssistantTextItem('reply 2')),
+      ]),
+    );
+
+    // Every earlier "继续" stays unmarked; only uuid-12 (now shifted to index 6)
+    // stays marked.
+    for (var i = 0; i < transcript.length; i++) {
+      final item = transcript.itemAt(i);
+      if (item is! UserMessageItem) continue;
+      final id = transcript.idAt(i);
+      expect(
+        ChatMessageMarks.isMarked('s1', item, itemId: id),
+        id == 'uuid-12',
+        reason: 'item at index $i (id=$id)',
+      );
+    }
+
+    // Rewind from uuid-12 clears its mark cleanly.
+    final dropped = ChatMessageMarks.keysFrom(
+      6,
+      transcript.length,
+      transcript.itemAt,
+      itemIdAt: transcript.idAt,
+    );
+    expect(dropped, {'id:uuid-12'});
+    ChatMessageMarks.removeKeys('s1', dropped);
+    expect(ChatMessageMarks.current.value, isEmpty);
+  });
+
+  test('stable itemId keeps marks accurate when restarting onto tail page '
+      'only', () {
+    // Full session had uuid-1..uuid-12 with repeated "继续"; user marked
+    // uuid-12 while viewing the full history.
+    final full = Transcript();
+    var seq = 0;
+    for (var turn = 1; turn <= 12; turn++) {
+      full
+        ..apply(
+          ItemUpserted(++seq, 'uuid-$turn', const UserMessageItem(text: '继续')),
+        )
+        ..apply(
+          ItemUpserted(++seq, 'a-$turn', AssistantTextItem('reply $turn')),
+        );
+    }
+    ChatMessageMarks.toggle(
+      's1',
+      full.itemAt(22) as UserMessageItem,
+      itemId: full.idAt(22),
+    );
+    final saved = ChatMessageMarks.setting(ChatMessageMarks.current.value);
+
+    // Restart: only the last 10 turns (uuid-3..uuid-12) are loaded, and marks
+    // are restored from settings.json.
+    ChatMessageMarks.current.value = ChatMessageMarks.parse(saved);
+    final tail = Transcript();
+    seq = 0;
+    for (var turn = 3; turn <= 12; turn++) {
+      tail
+        ..apply(
+          ItemUpserted(++seq, 'uuid-$turn', const UserMessageItem(text: '继续')),
+        )
+        ..apply(
+          ItemUpserted(++seq, 'a-$turn', AssistantTextItem('reply $turn')),
+        );
+    }
+
+    for (var i = 0; i < tail.length; i++) {
+      final item = tail.itemAt(i);
+      if (item is! UserMessageItem) continue;
+      final id = tail.idAt(i);
+      expect(
+        ChatMessageMarks.isMarked('s1', item, itemId: id),
+        id == 'uuid-12',
+        reason: 'tail item at index $i (id=$id)',
+      );
+    }
   });
 }
