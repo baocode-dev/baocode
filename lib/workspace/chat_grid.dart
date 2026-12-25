@@ -109,6 +109,45 @@ class ChatGrid<T extends Object> {
   /// Whether [pane] is covered by another: not shown, kept to show again.
   bool isCovered(T pane) => _under.values.any((under) => under.contains(pane));
 
+  /// The pane slot holding [tab]: [tab] itself if shown, or the pane covering
+  /// it; null if neither.
+  T? ownerOf(T tab) {
+    if (contains(tab)) return tab;
+    for (final MapEntry(:key, :value) in _under.entries) {
+      if (value.contains(tab)) return key;
+    }
+    return null;
+  }
+
+  /// Whether [tab] can be pulled out of its pane into a pane of its own:
+  /// under another pane, or covering at least one that stays behind.
+  bool canDetach(T tab) =>
+      isCovered(tab) || (contains(tab) && (_under[tab]?.isNotEmpty ?? false));
+
+  /// Pulls [tab] out of its pane's tabs: beside [target] on [side], or over
+  /// [target] when [side] is null. Whatever it covered stays in its old pane.
+  /// Nothing changes where it cannot detach, [target] is gone, or [side] is
+  /// null over its own pane.
+  bool detach(T tab, T target, {PaneSide? side}) {
+    final owner = ownerOf(tab);
+    if (owner == null || !canDetach(tab) || !contains(target)) return false;
+    if (side == null && target == owner) return false;
+    final T onto;
+    if (tab == owner) {
+      final heir = uncover(tab);
+      if (heir == null) return false;
+      onto = target == tab ? heir : target;
+    } else {
+      onto = target;
+    }
+    if (side == null) {
+      cover(onto, tab);
+    } else {
+      split(onto, side, tab);
+    }
+    return true;
+  }
+
   /// [pane] no longer under any other: shown elsewhere, or gone.
   void forget(T pane) {
     for (final under in _under.values) {

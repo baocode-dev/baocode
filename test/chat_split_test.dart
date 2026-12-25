@@ -1710,4 +1710,220 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
   });
+
+  testWidgets('dragging a pane tab out splits it into its own pane or moves '
+      'it onto another pane', (tester) async {
+    final workspace = await pumpApp(tester, width: 1500);
+    await dropAgent(tester, second, near(gridRect(tester), PaneSide.right));
+    AgentThread agent(String title) =>
+        workspace.threads.firstWhere((thread) => thread.title == title);
+    workspace.select(agent(third));
+    workspace.paneTabs = true;
+    await tester.pumpAndSettle();
+    expect(workspace.grid.tabs(agent(third)), [agent(second), agent(third)]);
+
+    Finder tab(String title) =>
+        find.descendant(of: find.byType(PaneTabs), matching: find.text(title));
+
+    Future<TestGesture> dragTab(String title, Offset to) async {
+      final start = tester.getCenter(tab(title));
+      final gesture = await tester.startGesture(
+        start,
+        kind: PointerDeviceKind.mouse,
+        pointer: 11,
+      );
+      await gesture.moveBy(const Offset(0, 12));
+      await tester.pump();
+      await gesture.moveTo(to);
+      await tester.pump();
+      return gesture;
+    }
+
+    final rightPane = tester.getRect(pane(third));
+    final leftPane = tester.getRect(pane(first));
+    final sidebarOrder = workspace.threads.toList();
+
+    // Staying inside its own tab strip, or over its own pane's center, or over
+    // the sidebar, shows no preview and leaves the grid untouched.
+    var gesture = await tester.startGesture(
+      tester.getCenter(tab(third)),
+      kind: PointerDeviceKind.mouse,
+      pointer: 12,
+    );
+    await gesture.moveBy(const Offset(12, 0));
+    await tester.pump();
+    expect(preview(), findsNothing);
+    await gesture.moveTo(rightPane.center);
+    await tester.pump();
+    expect(preview(), findsNothing);
+    await gesture.moveTo(const Offset(20, 120));
+    await tester.pump();
+    expect(preview(), findsNothing);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(paneTitles(tester), unorderedEquals([first, third]));
+    expect(workspace.grid.under(agent(third)), [agent(second)]);
+    expect(workspace.threads, sidebarOrder);
+
+    // Dragging the inactive (covered) tab to the bottom edge of its own pane
+    // splits it below the active tab.
+    gesture = await dragTab(second, near(rightPane, PaneSide.bottom));
+    expect(preview(), findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(paneTitles(tester), unorderedEquals([first, third, second]));
+    expect(workspace.current, agent(second));
+    expect(workspace.grid.under(agent(third)), isEmpty);
+    expect(find.byType(PaneTabs), findsNothing);
+    expect(
+      tester.getRect(pane(second)).top,
+      tester.getRect(pane(third)).bottom + ChatGridView.gap,
+    );
+
+    // Stack third over second again, then drag the active tab (third) to the
+    // right edge of its own pane: second stays behind, third splits beside it
+    // keeping its ChatScreen state.
+    workspace.closePane(agent(third));
+    await tester.pumpAndSettle();
+    workspace.select(agent(third));
+    await tester.pumpAndSettle();
+    expect(workspace.grid.tabs(agent(third)), [agent(second), agent(third)]);
+    final thirdState = tester.state(pane(third));
+    final thirdSession = tester.widget<ChatScreen>(pane(third)).session;
+    final stackPane = tester.getRect(pane(third));
+
+    gesture = await dragTab(third, near(stackPane, PaneSide.right));
+    expect(preview(), findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(paneTitles(tester), unorderedEquals([first, second, third]));
+    expect(workspace.current, agent(third));
+    expect(tester.state(pane(third)), same(thirdState));
+    expect(tester.widget<ChatScreen>(pane(third)).session, same(thirdSession));
+    expect(
+      tester.getRect(pane(third)).left,
+      tester.getRect(pane(second)).right + ChatGridView.gap,
+    );
+
+    // Stack third over second again, then drag the active tab onto the center
+    // of the other pane (first): moves it into first's tabs.
+    workspace.closePane(agent(third));
+    await tester.pumpAndSettle();
+    workspace.select(agent(third));
+    await tester.pumpAndSettle();
+    gesture = await dragTab(third, leftPane.center);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Over $first, which shows again once this closes'),
+      findsOneWidget,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(paneTitles(tester), unorderedEquals([third, second]));
+    expect(workspace.current, agent(third));
+    expect(workspace.grid.under(agent(third)), [agent(first)]);
+    expect(workspace.grid.under(agent(second)), isEmpty);
+    expect(workspace.threads, sidebarOrder);
+  });
+
+  testWidgets('dragging a pane tab horizontally along its header splits '
+      'left/right; cancelling leaves the layout unchanged', (tester) async {
+    final workspace = await pumpApp(tester, width: 1500);
+    await dropAgent(tester, second, near(gridRect(tester), PaneSide.right));
+    AgentThread agent(String title) =>
+        workspace.threads.firstWhere((thread) => thread.title == title);
+    workspace.select(agent(third));
+    workspace.paneTabs = true;
+    await tester.pumpAndSettle();
+
+    Finder tab(String title) =>
+        find.descendant(of: find.byType(PaneTabs), matching: find.text(title));
+
+    Future<TestGesture> dragAlongHeader(
+      String title,
+      double x, {
+      int pointer = 21,
+    }) async {
+      final start = tester.getCenter(tab(title));
+      final gesture = await tester.startGesture(
+        start,
+        kind: PointerDeviceKind.mouse,
+        pointer: pointer,
+      );
+      await gesture.moveBy(const Offset(12, 0));
+      await tester.pump();
+      await gesture.moveTo(Offset(x, start.dy));
+      await tester.pump();
+      return gesture;
+    }
+
+    var stackPane = tester.getRect(pane(third));
+    final originalGroups = workspace.grid.groups;
+    final headerY = tester.getCenter(tab(third)).dy;
+    expect(headerY, lessThan(stackPane.top + AppMetrics.titleBarHeight));
+
+    // Staying over the middle of the header band shows no preview.
+    var gesture = await dragAlongHeader(
+      third,
+      stackPane.center.dx,
+      pointer: 20,
+    );
+    expect(preview(), findsNothing);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(workspace.grid.groups, originalGroups);
+    expect(workspace.grid.under(agent(third)), [agent(second)]);
+
+    // Dragging horizontally along the header to the right edge shows a preview,
+    // and pressing Esc cancels the drag without changing layout or tabs.
+    gesture = await dragAlongHeader(third, stackPane.right - 20, pointer: 21);
+    expect(preview(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(preview(), findsNothing);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(workspace.grid.groups, originalGroups);
+    expect(workspace.grid.under(agent(third)), [agent(second)]);
+    expect(workspace.current, agent(third));
+
+    // Dragging horizontally along the header to the left edge splits left.
+    gesture = await dragAlongHeader(third, stackPane.left + 20, pointer: 22);
+    expect(preview(), findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(paneTitles(tester), unorderedEquals([first, third, second]));
+    expect(workspace.current, agent(third));
+    expect(workspace.grid.under(agent(second)), isEmpty);
+    expect(
+      tester.getRect(pane(third)).right + ChatGridView.gap,
+      tester.getRect(pane(second)).left,
+    );
+
+    // Restack third over first (which took third's space and focus), then
+    // drag horizontally along the header to the right edge to split right.
+    workspace.closePane(agent(third));
+    await tester.pumpAndSettle();
+    workspace.select(agent(third));
+    await tester.pumpAndSettle();
+    expect(workspace.grid.under(agent(third)), [agent(first)]);
+    stackPane = tester.getRect(pane(third));
+    expect(
+      tester.getCenter(tab(third)).dy,
+      lessThan(stackPane.top + AppMetrics.titleBarHeight),
+    );
+
+    gesture = await dragAlongHeader(third, stackPane.right - 20, pointer: 23);
+    expect(preview(), findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(paneTitles(tester), unorderedEquals([first, third, second]));
+    expect(workspace.current, agent(third));
+    expect(workspace.grid.under(agent(first)), isEmpty);
+    expect(workspace.grid.under(agent(second)), isEmpty);
+    expect(
+      tester.getRect(pane(third)).left,
+      tester.getRect(pane(first)).right + ChatGridView.gap,
+    );
+  });
 }
