@@ -437,6 +437,7 @@ void main() {
     expect(cold.entries.length, sidebarAttentionMaxRecent);
     expect(cold.entries.first.thread.record!.id, 'recent-0');
     expect(cold.entries.any((e) => e.thread.record!.id == 'too-old'), isFalse);
+    expect(cold.projects.map((p) => p.project.path).toList(), ['/tmp/app']);
 
     // Interrupted turn on the active thread does NOT record lastCompletedAt.
     final active = _thread(ws, 'recent-34')..session;
@@ -813,13 +814,21 @@ void main() {
           cwd: '/tmp/beta',
           lastUserMessage: 'compile beta widgets',
         ),
-        for (var i = 0; i < 12; i++)
+        for (var i = 0; i < 30; i++)
           SessionRecord(
             id: 'beta-idle-$i',
             title: 'Beta task $i',
             updatedAt: now.subtract(Duration(minutes: 10 + i)),
             cwd: '/tmp/beta',
           ),
+        // Falls outside the 30-entry passive cap, so it must NOT appear as a
+        // project filter chip.
+        SessionRecord(
+          id: 'gamma-capped-out',
+          title: 'Gamma old idle',
+          updatedAt: now.subtract(const Duration(hours: 5)),
+          cwd: '/tmp/gamma',
+        ),
       ]);
       final ws = env.workspace;
       await tester.pumpWidget(BaoCodeApp(workspace: ws));
@@ -849,9 +858,25 @@ void main() {
       final betaChip = _inPopover(
         find.byKey(const ValueKey('sidebar-attention-project-/tmp/beta')),
       );
+      final gammaChip = _inPopover(
+        find.byKey(const ValueKey('sidebar-attention-project-/tmp/gamma')),
+      );
       expect(allChip, findsOneWidget);
       expect(alphaChip, findsOneWidget);
       expect(betaChip, findsOneWidget);
+      expect(gammaChip, findsNothing);
+
+      // Filter chips wrap instead of clipping horizontally.
+      expect(
+        find.ancestor(of: allChip, matching: _inPopover(find.byType(Wrap))),
+        findsOneWidget,
+      );
+
+      // Search field is automatically focused when the popover opens.
+      final searchField = tester.widget<TextField>(
+        _inPopover(find.byKey(sidebarAttentionSearchFieldKey)),
+      );
+      expect(searchField.focusNode!.hasFocus, isTrue);
 
       // Project chips follow attention priority order (alpha needsInput before beta)
       // and inherit each project's attention status indicator.

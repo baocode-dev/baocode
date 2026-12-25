@@ -277,13 +277,19 @@ SidebarAttentionSnapshot collectSidebarAttention(
     }
   }
 
-  // Aggregate project groups across all unfiltered candidates in rank order so
-  // project chips keep stable ordering and inherit each project's attention.
-  final allRanked = [...active, ...passive]..sort(_compareEntries);
+  passive.sort(_compareEntries);
+  final baseEntries = [
+    ...active,
+    ...passive.take(sidebarAttentionMaxRecent),
+  ]..sort(_compareEntries);
+
+  // Aggregate project groups strictly from the capped attention list so only
+  // projects present in the total attention list appear as filter chips,
+  // preserving rank order and each project's attention indicators.
   final projectOrder = <String, Project>{};
   final projectRunning = <String>{};
   final projectBadge = <String, ThreadStatus>{};
-  for (final entry in allRanked) {
+  for (final entry in baseEntries) {
     final project = entry.thread.project;
     final path = project.path;
     projectOrder.putIfAbsent(path, () => project);
@@ -339,13 +345,10 @@ SidebarAttentionSnapshot collectSidebarAttention(
     );
   }
 
-  final filteredActive = active.where(matches).toList();
-  final filteredPassive = passive.where(matches).toList()
-    ..sort(_compareEntries);
   final combined = [
-    ...filteredActive,
-    ...filteredPassive.take(sidebarAttentionMaxRecent),
-  ]..sort(_compareEntries);
+    for (final entry in baseEntries)
+      if (matches(entry)) entry,
+  ];
 
   return SidebarAttentionSnapshot(entries: combined, projects: projectGroups);
 }
@@ -592,6 +595,11 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
   void initState() {
     super.initState();
     _searchController.addListener(_onQueryChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchFocus.canRequestFocus) {
+        _searchFocus.requestFocus();
+      }
+    });
   }
 
   @override
@@ -729,40 +737,30 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
                     ),
                     if (snapshot.projects.isNotEmpty) ...[
                       const SizedBox(height: 6),
-                      SizedBox(
-                        height: 26,
-                        child: ScrollEdgeFade(
-                          axis: Axis.horizontal,
-                          fadeLength: 16,
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                _AllProjectsChip(
-                                  key: sidebarAttentionFilterAllKey,
-                                  state: allState,
-                                  label: l10n.sidebarAttentionFilterAll,
-                                  onTap: () => _toggleAll(allPaths),
-                                ),
-                                for (final group in snapshot.projects) ...[
-                                  const SizedBox(width: 6),
-                                  _ProjectFilterChip(
-                                    key: ValueKey(
-                                      'sidebar-attention-project-${group.project.path}',
-                                    ),
-                                    workspace: widget.workspace,
-                                    group: group,
-                                    selected: _isSelected(group.project.path),
-                                    onTap: () => _toggleProject(
-                                      group.project.path,
-                                      allPaths,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 5,
+                        children: [
+                          _AllProjectsChip(
+                            key: sidebarAttentionFilterAllKey,
+                            state: allState,
+                            label: l10n.sidebarAttentionFilterAll,
+                            onTap: () => _toggleAll(allPaths),
                           ),
-                        ),
+                          for (final group in snapshot.projects)
+                            _ProjectFilterChip(
+                              key: ValueKey(
+                                'sidebar-attention-project-${group.project.path}',
+                              ),
+                              workspace: widget.workspace,
+                              group: group,
+                              selected: _isSelected(group.project.path),
+                              onTap: () => _toggleProject(
+                                group.project.path,
+                                allPaths,
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ],
@@ -897,6 +895,7 @@ class _AttentionSearchField extends StatelessWidget {
                         key: sidebarAttentionSearchFieldKey,
                         controller: controller,
                         focusNode: focusNode,
+                        autofocus: true,
                         groupId: tapRegionGroupId,
                         maxLines: 1,
                         style: TextStyle(
@@ -972,7 +971,6 @@ class _AllProjectsChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final optical = ThemeSurfaceStyle.current != null;
     final selected = state == _AllFilterState.all;
     final partial = state == _AllFilterState.partial;
     final icon = switch (state) {
@@ -990,31 +988,24 @@ class _AllProjectsChip extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: OpticalControlSurface(
-            tier: selected || partial
-                ? OpticalControlTier.chip
-                : OpticalControlTier.ghost,
-            hovered: hovered,
-            selected: selected,
-            softPillHover: true,
+          child: Container(
             height: 24,
             padding: const EdgeInsets.symmetric(horizontal: 7),
-            borderRadius: BorderRadius.circular(6),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: selected
-                  ? AppColors.accent.withValues(alpha: hovered ? 0.16 : 0.11)
+                  ? AppColors.text.withValues(alpha: hovered ? 0.14 : 0.09)
                   : partial
-                  ? AppColors.accent.withValues(alpha: hovered ? 0.12 : 0.06)
+                  ? AppColors.text.withValues(alpha: hovered ? 0.10 : 0.05)
                   : hovered
-                  ? themeColors['toolbar.hoverBackground']
+                  ? AppColors.text.withValues(alpha: 0.05)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(6),
               border: Border.all(
                 color: selected
-                    ? AppColors.accent.withValues(alpha: 0.45)
+                    ? AppColors.text.withValues(alpha: hovered ? 0.24 : 0.16)
                     : partial
-                    ? AppColors.accent.withValues(alpha: 0.32)
-                    : AppColors.border.withValues(alpha: hovered ? 0.8 : 0.45),
+                    ? AppColors.text.withValues(alpha: hovered ? 0.18 : 0.12)
+                    : AppColors.border.withValues(alpha: hovered ? 0.55 : 0.30),
               ),
             ),
             child: Row(
@@ -1023,8 +1014,10 @@ class _AllProjectsChip extends StatelessWidget {
                 Icon(
                   icon,
                   size: 13,
-                  color: selected || partial
-                      ? AppColors.accent
+                  color: selected
+                      ? AppColors.text
+                      : partial
+                      ? AppColors.textMuted
                       : hovered
                       ? AppColors.textMuted
                       : AppColors.textFaint,
@@ -1035,10 +1028,10 @@ class _AllProjectsChip extends StatelessWidget {
                   maxLines: 1,
                   style: TextStyle(
                     color: selected || partial
-                        ? (optical ? AppColors.textPrimary : AppColors.text)
-                        : hovered
                         ? AppColors.text
-                        : AppColors.textMuted,
+                        : hovered
+                        ? AppColors.textMuted
+                        : AppColors.textFaint,
                     fontSize: 11.5,
                     fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                   ),
@@ -1068,7 +1061,6 @@ class _ProjectFilterChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final optical = ThemeSurfaceStyle.current != null;
     final project = group.project;
     final host = project.host;
     final tooltip = host == null
@@ -1084,39 +1076,32 @@ class _ProjectFilterChip extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: OpticalControlSurface(
-            tier: selected ? OpticalControlTier.chip : OpticalControlTier.ghost,
-            hovered: hovered,
-            selected: selected,
-            softPillHover: true,
+          child: Container(
             height: 24,
             padding: const EdgeInsets.symmetric(horizontal: 7),
-            borderRadius: BorderRadius.circular(6),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: selected
-                  ? AppColors.accent.withValues(alpha: hovered ? 0.16 : 0.11)
+                  ? AppColors.text.withValues(alpha: hovered ? 0.14 : 0.09)
                   : hovered
-                  ? themeColors['toolbar.hoverBackground']
+                  ? AppColors.text.withValues(alpha: 0.05)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(6),
               border: Border.all(
                 color: selected
-                    ? AppColors.accent.withValues(alpha: 0.45)
-                    : AppColors.border.withValues(alpha: hovered ? 0.8 : 0.45),
+                    ? AppColors.text.withValues(alpha: hovered ? 0.24 : 0.16)
+                    : AppColors.border.withValues(alpha: hovered ? 0.55 : 0.30),
               ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Opacity(
-                  opacity: selected || hovered ? 1.0 : 0.6,
+                  opacity: selected || hovered ? 1.0 : 0.48,
                   child: ProjectIconView(
                     icon: workspace.iconOf(project),
                     library: workspace.icons,
                     size: 13,
-                    color: selected
-                        ? (optical ? AppColors.textPrimary : AppColors.text)
-                        : AppColors.textMuted,
+                    color: selected ? AppColors.text : AppColors.textMuted,
                     fallback: workspace.workspaceOf(project) != null
                         ? Codicons.folderLibrary
                         : Icons.folder_outlined,
@@ -1131,10 +1116,10 @@ class _ProjectFilterChip extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: selected
-                          ? (optical ? AppColors.textPrimary : AppColors.text)
-                          : hovered
                           ? AppColors.text
-                          : AppColors.textMuted,
+                          : hovered
+                          ? AppColors.textMuted
+                          : AppColors.textFaint,
                       fontSize: 11.5,
                       fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                     ),
