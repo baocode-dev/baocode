@@ -131,26 +131,35 @@ Uri pathToFileUri(String path, OperatingSystem os) {
 /// cwd, and asks [stat] whether something is there.
 class TerminalFileLinkResolver implements TerminalLinkResolver {
   TerminalFileLinkResolver({
-    OperatingSystem? os,
-    String? userHome,
+    this._os,
+    this._osOf,
+    this._userHome,
+    this._userHomeOf,
     TerminalLinkStat? stat,
-  }) : os = os ?? platform.hostOperatingSystem,
-       userHome = userHome ?? platform.hostUserHome,
-       _stat = stat ?? platform.statPath;
+  }) : _stat = stat ?? platform.statPath;
+
+  final OperatingSystem? _os;
+  final OperatingSystem? Function()? _osOf;
+  final String? _userHome;
+  final String? Function()? _userHomeOf;
 
   /// The path syntax of the links.
-  final OperatingSystem os;
+  OperatingSystem get os =>
+      _osOf?.call() ?? _os ?? platform.hostOperatingSystem;
 
   /// Where `~` points; `~` links do not resolve without it.
-  final String? userHome;
+  String? get userHome =>
+      _userHomeOf?.call() ?? _userHome ?? platform.hostUserHome;
 
   final TerminalLinkStat _stat;
   final _LinkCache _cache = _LinkCache();
 
   @override
   Future<ResolvedTerminalLink?> resolve(String link, String cwd) async {
+    final os = this.os;
+    final userHome = this.userHome;
     // Check resolved link cache first
-    final key = '$cwd\u0000$link';
+    final key = '${os.name}\u0000${userHome ?? ''}\u0000$cwd\u0000$link';
     final cached = _cache.get(key);
     if (cached != null) {
       return cached.value;
@@ -183,7 +192,7 @@ class TerminalFileLinkResolver implements TerminalLinkResolver {
     }
     // Handle all non-WSL links
     else {
-      final preprocessedLink = _preprocessPath(linkUrl, cwd);
+      final preprocessedLink = _preprocessPath(linkUrl, cwd, os, userHome);
       if (preprocessedLink == null) {
         _cache.set(key, null);
         return null;
@@ -201,11 +210,15 @@ class TerminalFileLinkResolver implements TerminalLinkResolver {
     return isDirectory == null ? null : (path: path, isDirectory: isDirectory);
   }
 
-  String? _preprocessPath(String link, String initialCwd) {
+  String? _preprocessPath(
+    String link,
+    String initialCwd,
+    OperatingSystem os,
+    String? userHome,
+  ) {
     final osPath = osPathContext(os);
     if (link[0] == '~') {
       // Resolve ~ -> userHome
-      final userHome = this.userHome;
       if (userHome == null || userHome.isEmpty) {
         return null;
       }

@@ -440,12 +440,12 @@ class TerminalInstance extends ChangeNotifier {
   late final TerminalLinkDetection links = TerminalLinkDetection(
     xterm,
     resolver: TerminalFileLinkResolver(
-      os: _linkOs,
-      userHome: _linkUserHome,
+      osOf: () => _linkOs,
+      userHomeOf: () => _linkUserHome,
       stat: backend.linkStat,
     ),
     initialCwd: cwd ?? root,
-    os: _linkOs,
+    osOf: () => _linkOs,
     workspaceFolders: [root],
     cwdForLine: (line) =>
         _shellIntegration?.commandDetection?.getCwdForLine(line),

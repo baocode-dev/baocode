@@ -310,10 +310,12 @@ TerminalBackend remoteTerminalBackend(SshHost host) => TerminalBackend(
     }
   },
   // The host's paths, not this machine's: a WSL distribution's terminals
-  // are Linux and a Windows host's are Windows.
-  os: () => host.paths.style == p.Style.windows
-      ? OperatingSystem.windows
-      : OperatingSystem.linux,
+  // are Linux, a Mac's are macOS, and a Windows host's are Windows.
+  os: () => switch (host.hello?.platform.os) {
+    'win' => OperatingSystem.windows,
+    'darwin' => OperatingSystem.macintosh,
+    _ => OperatingSystem.linux,
+  },
   userHome: () => host.home,
   supported: true,
 );

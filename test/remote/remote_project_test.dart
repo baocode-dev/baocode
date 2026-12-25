@@ -509,8 +509,10 @@ void main() {
       final backend = remoteTerminalBackend(host);
       expect(
         backend.os!(),
-        p.style == p.Style.windows
+        Platform.isWindows
             ? OperatingSystem.windows
+            : Platform.isMacOS
+            ? OperatingSystem.macintosh
             : OperatingSystem.linux,
       );
       expect(backend.userHome!(), host.home);

@@ -349,4 +349,48 @@ void main() {
     expect(link.path, file);
     expect((link.line, link.column), (5, 9));
   });
+
+  test('a remote terminal\'s links pick up host os and home after hello '
+      'completes', () async {
+    const winFile = r'C:\Users\dev\notes.txt';
+    const posixHomeFile = '/Users/dev/notes.txt';
+    OperatingSystem? hostOs;
+    String? hostHome;
+    final ptys = <FakePty>[];
+    final (:terminal, started: _, exits: _) = _start(
+      root: '',
+      started: ptys,
+      backend: TerminalBackend(
+        launch: fakeTerminalLaunch,
+        start: FakePty.starter(ptys),
+        linkStat: (path) async =>
+            path == winFile || path == posixHomeFile ? false : null,
+        os: () => hostOs,
+        userHome: () => hostHome,
+        supported: true,
+      ),
+    );
+    await pumpEventQueue();
+    // Touch `links` before the connection knows the host's OS or home.
+    ptys.single.emitText('~/notes.txt\r\n');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(
+      (await terminal.links.linkAt(2, 0))?.type,
+      isNot(TerminalLinkType.localFile),
+    );
+
+    // Once hello completes with a macOS host, `~` resolves against its home.
+    hostOs = OperatingSystem.macintosh;
+    hostHome = '/Users/dev';
+    final macLink = (await terminal.links.linkAt(2, 0))!;
+    expect(macLink.type, TerminalLinkType.localFile);
+    expect(macLink.path, posixHomeFile);
+
+    // Switching to a Windows host re-resolves `~` with Windows rules.
+    hostOs = OperatingSystem.windows;
+    hostHome = r'C:\Users\dev';
+    final winLink = (await terminal.links.linkAt(2, 0))!;
+    expect(winLink.type, TerminalLinkType.localFile);
+    expect(winLink.path, winFile);
+  });
 }
