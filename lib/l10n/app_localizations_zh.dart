@@ -2631,6 +2631,108 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolAccessedMcpResource => '已访问 MCP 资源';
 
   @override
+  String get toolCheckingSwarmStatus => '正在查看蜂群状态';
+
+  @override
+  String get toolCheckedSwarmStatus => '已查看蜂群状态';
+
+  @override
+  String get toolAddingSwarmWorker => '正在添加蜂群成员';
+
+  @override
+  String get toolAddedSwarmWorker => '已添加蜂群成员';
+
+  @override
+  String get toolRemovingSwarmWorker => '正在移除蜂群成员';
+
+  @override
+  String get toolRemovedSwarmWorker => '已移除蜂群成员';
+
+  @override
+  String get toolSwitchingWorkerModel => '正在切换成员模型';
+
+  @override
+  String get toolSwitchedWorkerModel => '已切换成员模型';
+
+  @override
+  String get toolListingSwarmModels => '正在列出蜂群模型';
+
+  @override
+  String get toolListedSwarmModels => '已列出蜂群模型';
+
+  @override
+  String get toolNamingSwarm => '正在命名蜂群';
+
+  @override
+  String get toolNamedSwarm => '已命名蜂群';
+
+  @override
+  String get toolUpdatingSwarmChannel => '正在更新蜂群频道';
+
+  @override
+  String get toolUpdatedSwarmChannel => '已更新蜂群频道';
+
+  @override
+  String get toolRunningSwarm => '正在执行蜂群操作';
+
+  @override
+  String get toolSwarm => '蜂群';
+
+  @override
+  String get toolReadingSwarmBoard => '正在读取蜂群消息板';
+
+  @override
+  String get toolReadSwarmBoard => '已读取蜂群消息板';
+
+  @override
+  String get toolWaitingSwarmBoard => '正在等待蜂群消息';
+
+  @override
+  String get toolWaitedSwarmBoard => '已等待蜂群消息';
+
+  @override
+  String get toolReadingBoard => '正在读取消息板';
+
+  @override
+  String get toolReadBoard => '已读取消息板';
+
+  @override
+  String get toolCheckingTeamStatus => '正在查看团队状态';
+
+  @override
+  String get toolCheckedTeamStatus => '已查看团队状态';
+
+  @override
+  String get toolNamingBoard => '正在命名协作板';
+
+  @override
+  String get toolNamedBoard => '已命名协作板';
+
+  @override
+  String get toolPausingMember => '正在暂停';
+
+  @override
+  String get toolPausedMember => '已暂停';
+
+  @override
+  String get toolResumingMember => '正在恢复';
+
+  @override
+  String get toolResumedMember => '已恢复';
+
+  @override
+  String get toolStoppingWorker => '正在停止成员';
+
+  @override
+  String get toolStoppedWorker => '已停止成员';
+
+  @override
+  String get toolManagingTeam => '正在管理协作';
+
+  @override
+  String get toolManagedTeam => '已管理协作';
+
+  @override
   String get goalAdopt => '设为目标';
 
   @override
@@ -2795,6 +2897,16 @@ class AppLocalizationsZh extends AppLocalizations {
       count,
       locale: localeName,
       other: '使用 $count 个工具',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stepsMessaged(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '收发 $count 条信息',
     );
     return '$_temp0';
   }

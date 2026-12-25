@@ -1,8 +1,36 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/orchestrator/orchestrator_board.dart';
 import 'package:baocode/orchestrator/orchestrator_board_io.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _DelayedWorkerIdsStorage extends MemoryOrchestratorBoardStorage {
+  _DelayedWorkerIdsStorage({String? initialWorkerIdsJson}) {
+    if (initialWorkerIdsJson != null) {
+      _initial = initialWorkerIdsJson;
+    }
+  }
+
+  String? _initial;
+  String? _persisted;
+  int readRawCalls = 0;
+  int writeRawCalls = 0;
+
+  @override
+  Future<String?> readRaw(String filename) async {
+    readRawCalls++;
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+    return _persisted ?? _initial;
+  }
+
+  @override
+  Future<void> writeRaw(String filename, String contents) async {
+    writeRawCalls++;
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    _persisted = contents;
+  }
+}
 
 void main() {
   group('formatting & path helpers', () {
@@ -182,6 +210,40 @@ void main() {
       expect(emailIgnored.isAll, isFalse);
     });
 
+    test('strips fenced code blocks and inline backticks before extracting mentions', () {
+      const roster = ['前端', '后端', 'worker-1'];
+
+      final inlineCode = OrchestratorMentions.parseDetailed(
+        'Do not write `@all` or `` `@后端` `` in prose; ping @前端 instead.',
+        roster,
+      );
+      expect(inlineCode.isAll, isFalse);
+      expect(inlineCode.mentions, ['前端']);
+      expect(inlineCode.unknown, isEmpty);
+
+      const fencedText = '''
+@后端 check this example:
+```markdown
+Post `@all` or @前端 or @ghost when testing.
+```
+~~~
+@all @worker-1
+~~~
+Also cc @typo.
+''';
+      final fenced = OrchestratorMentions.parseDetailed(fencedText, roster);
+      expect(fenced.isAll, isFalse);
+      expect(fenced.mentions, ['后端']);
+      expect(fenced.unknown, ['typo']);
+
+      // Unmatched backtick stays literal and does not swallow real mentions.
+      final unmatched = OrchestratorMentions.parse(
+        'stray ` tick then @后端 please look',
+        roster,
+      );
+      expect(unmatched.mentions, ['后端']);
+    });
+
     test('isDoneMessage detects leading [done] with optional mentions only', () {
       expect(OrchestratorMentions.isDoneMessage('[done] finished'), isTrue);
       expect(
@@ -329,6 +391,305 @@ void main() {
       expect(beToCoord.viaAllCount, 1);
       expect(beToCoord.totalCount, 2);
     });
+
+    test('@all resets taskDone for woken non-paused non-killed members, keeping paused and killed untouched', () {
+      final t0 = DateTime.utc(2026, 12, 25, 12, 0, 0);
+      final events = [
+        OrchestratorEvent(
+          seq: 1,
+          ts: t0,
+          type: OrchestratorEventType.spawn,
+          name: 'w1',
+          sessionId: 's1',
+          filesOwned: const ['lib/a/'],
+          brief: 'A',
+        ),
+        OrchestratorEvent(
+          seq: 2,
+          ts: t0.add(const Duration(seconds: 1)),
+          type: OrchestratorEventType.spawn,
+          name: 'w2',
+          sessionId: 's2',
+          filesOwned: const ['lib/b/'],
+          brief: 'B',
+        ),
+        OrchestratorEvent(
+          seq: 3,
+          ts: t0.add(const Duration(seconds: 2)),
+          type: OrchestratorEventType.spawn,
+          name: 'w3',
+          sessionId: 's3',
+          filesOwned: const ['lib/c/'],
+          brief: 'C',
+        ),
+        OrchestratorEvent(
+          seq: 4,
+          ts: t0.add(const Duration(seconds: 3)),
+          type: OrchestratorEventType.post,
+          from: 'w1',
+          text: '@指挥官 [done] A done',
+          mentions: const ['指挥官'],
+          isDone: true,
+        ),
+        OrchestratorEvent(
+          seq: 5,
+          ts: t0.add(const Duration(seconds: 4)),
+          type: OrchestratorEventType.post,
+          from: 'w2',
+          text: '@指挥官 [done] B done',
+          mentions: const ['指挥官'],
+          isDone: true,
+        ),
+        OrchestratorEvent(
+          seq: 6,
+          ts: t0.add(const Duration(seconds: 5)),
+          type: OrchestratorEventType.pause,
+          name: 'w2',
+        ),
+        OrchestratorEvent(
+          seq: 7,
+          ts: t0.add(const Duration(seconds: 6)),
+          type: OrchestratorEventType.kill,
+          name: 'w3',
+        ),
+        // @all broadcast wakes w1 (not paused, not killed), skips w2 (paused) and w3 (killed).
+        OrchestratorEvent(
+          seq: 8,
+          ts: t0.add(const Duration(seconds: 7)),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '@all please rebase on main',
+          isAll: true,
+        ),
+      ];
+
+      final snap = foldOrchestratorBoard(events);
+      final w1 = snap.memberByNameOrSession('w1')!;
+      final w2 = snap.memberByNameOrSession('w2')!;
+      final w3 = snap.memberByNameOrSession('w3')!;
+
+      expect(w1.taskDone, isFalse);
+      expect(w1.holdsWriteLock, isTrue);
+      expect(w2.paused, isTrue);
+      expect(w2.taskDone, isTrue);
+      expect(w2.holdsWriteLock, isFalse);
+      expect(w3.status, OrchestratorLiveStatus.killed);
+      expect(w3.holdsWriteLock, isFalse);
+    });
+
+    test('unread excludes killed members, peer spawn briefs, own posts, and does not inflate lastReadSeq by lastPostSeq', () {
+      final t0 = DateTime.utc(2026, 12, 25, 12, 0, 0);
+      final events = [
+        OrchestratorEvent(
+          seq: 1,
+          ts: t0,
+          type: OrchestratorEventType.spawn,
+          name: 'w1',
+          sessionId: 's1',
+          brief: 'Slice 1',
+        ),
+        // Private spawn brief for w2 must NOT count as unread for w1.
+        OrchestratorEvent(
+          seq: 2,
+          ts: t0.add(const Duration(seconds: 1)),
+          type: OrchestratorEventType.spawn,
+          name: 'w2',
+          sessionId: 's2',
+          brief: 'Slice 2',
+        ),
+        // Peer post from w2 to w1.
+        OrchestratorEvent(
+          seq: 3,
+          ts: t0.add(const Duration(seconds: 2)),
+          type: OrchestratorEventType.post,
+          from: 'w2',
+          text: '@w1 schema changed',
+          mentions: const ['w1'],
+        ),
+        // w1 posts #4 without having read #3.
+        OrchestratorEvent(
+          seq: 4,
+          ts: t0.add(const Duration(seconds: 3)),
+          type: OrchestratorEventType.post,
+          from: 'w1',
+          text: '@指挥官 progress',
+          mentions: const ['指挥官'],
+        ),
+        // Kill w2, then post #6 afterwards.
+        OrchestratorEvent(
+          seq: 5,
+          ts: t0.add(const Duration(seconds: 4)),
+          type: OrchestratorEventType.kill,
+          name: 'w2',
+        ),
+        OrchestratorEvent(
+          seq: 6,
+          ts: t0.add(const Duration(seconds: 5)),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '@all wrap up',
+          isAll: true,
+        ),
+      ];
+
+      final snap = foldOrchestratorBoard(
+        events,
+        lastReadSeq: const {'w1': 1, 'w2': 2},
+      );
+      final w1 = snap.memberByNameOrSession('w1')!;
+      final w2 = snap.memberByNameOrSession('w2')!;
+
+      // w1's real lastReadSeq stays 1 (not 4), unread counts #3 and #6 (NOT #2 spawn brief, NOT #4 own post).
+      expect(w1.lastReadSeq, 1);
+      expect(w1.lastPostSeq, 4);
+      expect(w1.unreadCount, 2);
+
+      // Killed member ALWAYS has unreadCount == 0.
+      expect(w2.status, OrchestratorLiveStatus.killed);
+      expect(w2.unreadCount, 0);
+    });
+
+    test('coordinator [done] with @mention and resume with steering text reset taskDone, while close and killed-only mentions are excluded from unread', () {
+      final t0 = DateTime.utc(2026, 12, 25, 12, 0, 0);
+      final events = [
+        OrchestratorEvent(
+          seq: 1,
+          ts: t0,
+          type: OrchestratorEventType.spawn,
+          name: 'w1',
+          sessionId: 's1',
+          filesOwned: const ['lib/a.dart'],
+          brief: 'task 1',
+        ),
+        OrchestratorEvent(
+          seq: 2,
+          ts: t0.add(const Duration(seconds: 1)),
+          type: OrchestratorEventType.spawn,
+          name: 'w2',
+          sessionId: 's2',
+          brief: 'task 2',
+        ),
+        OrchestratorEvent(
+          seq: 3,
+          ts: t0.add(const Duration(seconds: 2)),
+          type: OrchestratorEventType.kill,
+          name: 'w2',
+        ),
+        OrchestratorEvent(
+          seq: 4,
+          ts: t0.add(const Duration(seconds: 3)),
+          type: OrchestratorEventType.post,
+          from: 'w1',
+          text: '@指挥官 [done] finished',
+          mentions: const [orchestratorCoordinatorName],
+          isDone: true,
+        ),
+        // Coordinator posts [done] WITH @w1 -> wakes w1, so taskDone must reset.
+        OrchestratorEvent(
+          seq: 5,
+          ts: t0.add(const Duration(seconds: 4)),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '[done] @w1 one more tweak',
+          mentions: const ['w1'],
+          isDone: true,
+        ),
+      ];
+
+      final afterCoordDoneMention = foldOrchestratorBoard(events);
+      final w1Reopened = afterCoordDoneMention.memberByNameOrSession('w1')!;
+      expect(w1Reopened.taskDone, isFalse);
+      expect(w1Reopened.holdsWriteLock, isTrue);
+
+      // Mark w1 done again, then resume w1 with steering text -> taskDone resets.
+      final withSteeredResume = [
+        ...events,
+        OrchestratorEvent(
+          seq: 6,
+          ts: t0.add(const Duration(seconds: 5)),
+          type: OrchestratorEventType.post,
+          from: 'w1',
+          text: '@指挥官 [done] tweaked',
+          mentions: const [orchestratorCoordinatorName],
+          isDone: true,
+        ),
+        OrchestratorEvent(
+          seq: 7,
+          ts: t0.add(const Duration(seconds: 6)),
+          type: OrchestratorEventType.resume,
+          name: 'w1',
+          text: 'follow-up fix',
+        ),
+      ];
+      final afterSteeredResume = foldOrchestratorBoard(withSteeredResume);
+      expect(
+        afterSteeredResume.memberByNameOrSession('w1')!.taskDone,
+        isFalse,
+      );
+
+      // Post directed exclusively at killed w2 + coordinator closing [done] +
+      // close event must NOT inflate w1's unread count.
+      final withClosedNoise = [
+        ...withSteeredResume,
+        OrchestratorEvent(
+          seq: 8,
+          ts: t0.add(const Duration(seconds: 7)),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '@w2 probe killed member',
+          mentions: const ['w2'],
+        ),
+        OrchestratorEvent(
+          seq: 9,
+          ts: t0.add(const Duration(seconds: 8)),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '[done] all wrapped up',
+          isDone: true,
+        ),
+        OrchestratorEvent(
+          seq: 10,
+          ts: t0.add(const Duration(seconds: 9)),
+          type: OrchestratorEventType.close,
+          from: orchestratorCoordinatorName,
+          summary: 'Board closed summary',
+        ),
+      ];
+      final afterClose = foldOrchestratorBoard(
+        withClosedNoise,
+        lastReadSeq: const {'w1': 7},
+      );
+      expect(afterClose.memberByNameOrSession('w1')!.unreadCount, 0);
+    });
+
+    test('fold does not silently drop a live active member on duplicate spawn name collision', () {
+      final t0 = DateTime.utc(2026, 12, 25, 12, 0, 0);
+      final events = [
+        OrchestratorEvent(
+          seq: 1,
+          ts: t0,
+          type: OrchestratorEventType.spawn,
+          name: '前端',
+          sessionId: 'sid-1',
+          brief: 'First frontend',
+        ),
+        OrchestratorEvent(
+          seq: 2,
+          ts: t0.add(const Duration(seconds: 1)),
+          type: OrchestratorEventType.spawn,
+          name: '前端',
+          sessionId: 'sid-2',
+          brief: 'Second frontend',
+        ),
+      ];
+
+      final snap = foldOrchestratorBoard(events);
+      expect(snap.members, hasLength(2));
+      expect(snap.members[0].name, '前端');
+      expect(snap.members[0].sessionId, 'sid-1');
+      expect(snap.members[1].name, '前端-2');
+      expect(snap.members[1].sessionId, 'sid-2');
+    });
   });
 
   group('OrchestratorBoardStore disk mutex & worker IDs', () {
@@ -370,6 +731,48 @@ void main() {
       await store.recordWorkerId('worker-sid-2');
       final reloadedIds = await freshStore.loadWorkerIds();
       expect(reloadedIds, containsAll(['worker-sid-1', 'worker-sid-2']));
+    });
+
+    test('coalesces cold-start load and serializes concurrent recordWorkerId / removeWorkerId without dropping entries', () async {
+      final storage = _DelayedWorkerIdsStorage(
+        initialWorkerIdsJson: jsonEncode({
+          'version': 1,
+          'ids': ['preexisting-1', 'preexisting-2'],
+        }),
+      );
+      final store = OrchestratorBoardStore(storage: storage);
+
+      // Fire 10 concurrent cold-start recordWorkerId calls plus loadWorkerIds.
+      await Future.wait([
+        store.loadWorkerIds(),
+        for (var i = 0; i < 10; i++) store.recordWorkerId('concurrent-$i'),
+      ]);
+
+      // Cold start must coalesce into a single storage readRaw call.
+      expect(storage.readRawCalls, 1);
+
+      // Every pre-existing and newly recorded ID must survive in both cache and storage.
+      final expected = {
+        'preexisting-1',
+        'preexisting-2',
+        for (var i = 0; i < 10; i++) 'concurrent-$i',
+      };
+      expect(await store.loadWorkerIds(), expected);
+      final persisted =
+          (jsonDecode(storage._persisted!) as Map)['ids'] as List<Object?>;
+      expect(persisted.toSet(), expected);
+
+      // Concurrent removeWorkerId + recordWorkerId serialize cleanly.
+      await Future.wait([
+        store.removeWorkerId('preexisting-1'),
+        store.recordWorkerId('added-after'),
+        store.removeWorkerId('concurrent-0'),
+      ]);
+      final finalIds = await store.loadWorkerIds();
+      expect(finalIds, contains('added-after'));
+      expect(finalIds, contains('preexisting-2'));
+      expect(finalIds, isNot(contains('preexisting-1')));
+      expect(finalIds, isNot(contains('concurrent-0')));
     });
   });
 }

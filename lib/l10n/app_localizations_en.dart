@@ -2705,6 +2705,108 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolAccessedMcpResource => 'Accessed MCP resource';
 
   @override
+  String get toolCheckingSwarmStatus => 'Checking swarm status';
+
+  @override
+  String get toolCheckedSwarmStatus => 'Checked swarm status';
+
+  @override
+  String get toolAddingSwarmWorker => 'Adding swarm worker';
+
+  @override
+  String get toolAddedSwarmWorker => 'Added swarm worker';
+
+  @override
+  String get toolRemovingSwarmWorker => 'Removing swarm worker';
+
+  @override
+  String get toolRemovedSwarmWorker => 'Removed swarm worker';
+
+  @override
+  String get toolSwitchingWorkerModel => 'Switching worker model';
+
+  @override
+  String get toolSwitchedWorkerModel => 'Switched worker model';
+
+  @override
+  String get toolListingSwarmModels => 'Listing swarm models';
+
+  @override
+  String get toolListedSwarmModels => 'Listed swarm models';
+
+  @override
+  String get toolNamingSwarm => 'Naming swarm';
+
+  @override
+  String get toolNamedSwarm => 'Named swarm';
+
+  @override
+  String get toolUpdatingSwarmChannel => 'Updating swarm channel';
+
+  @override
+  String get toolUpdatedSwarmChannel => 'Updated swarm channel';
+
+  @override
+  String get toolRunningSwarm => 'Running swarm';
+
+  @override
+  String get toolSwarm => 'Swarm';
+
+  @override
+  String get toolReadingSwarmBoard => 'Reading swarm board';
+
+  @override
+  String get toolReadSwarmBoard => 'Read swarm board';
+
+  @override
+  String get toolWaitingSwarmBoard => 'Waiting on swarm board';
+
+  @override
+  String get toolWaitedSwarmBoard => 'Waited on swarm board';
+
+  @override
+  String get toolReadingBoard => 'Reading board';
+
+  @override
+  String get toolReadBoard => 'Read board';
+
+  @override
+  String get toolCheckingTeamStatus => 'Checking team status';
+
+  @override
+  String get toolCheckedTeamStatus => 'Checked team status';
+
+  @override
+  String get toolNamingBoard => 'Naming board';
+
+  @override
+  String get toolNamedBoard => 'Named board';
+
+  @override
+  String get toolPausingMember => 'Pausing';
+
+  @override
+  String get toolPausedMember => 'Paused';
+
+  @override
+  String get toolResumingMember => 'Resuming';
+
+  @override
+  String get toolResumedMember => 'Resumed';
+
+  @override
+  String get toolStoppingWorker => 'Stopping worker';
+
+  @override
+  String get toolStoppedWorker => 'Stopped worker';
+
+  @override
+  String get toolManagingTeam => 'Managing team';
+
+  @override
+  String get toolManagedTeam => 'Managed team';
+
+  @override
   String get goalAdopt => 'Set as goal';
 
   @override
@@ -2878,6 +2980,17 @@ class AppLocalizationsEn extends AppLocalizations {
       locale: localeName,
       other: 'used $count tools',
       one: 'used 1 tool',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stepsMessaged(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'exchanged $count messages',
+      one: 'exchanged 1 message',
     );
     return '$_temp0';
   }

@@ -19,10 +19,20 @@ import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
 import '../ide/selection_bubble.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/plugins/plugin_model_ref.dart'
+    show parsePluginModelRef, pluginDefaultModelId;
 import '../l10n/l10n.dart';
-import '../orchestrator/orchestrator_board.dart' show OrchestratorLiveStatus;
+import '../models/model_provider.dart' show parseModelRef;
+import '../orchestrator/orchestrator_board.dart'
+    show
+        OrchestratorLiveStatus,
+        OrchestratorMemberView,
+        canonicalOrchestratorAgentId,
+        orchestratorCoordinatorName;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntime, OrchestratorRuntimeRegistry;
+import '../swarm/swarm_model.dart' show SwarmMemberRole;
 import '../theme/app_theme.dart';
 import '../theme/pixel_snapped_text_scaler.dart';
 import '../theme/svg_icons.dart';
@@ -52,7 +62,8 @@ import 'side_panel/file_open.dart';
 import 'steadiness.dart';
 import 'step_folds.dart';
 import 'user_message_style.dart';
-import 'widgets/agent_message_block.dart' show ChatKernelScope;
+import 'widgets/agent_message_block.dart'
+    show ChatKernelAvatar, ChatKernelScope, formatAgentModelAndEffort;
 import 'widgets/chat_item_view.dart';
 import 'widgets/chat_minimap.dart';
 import 'widgets/edge_fade_mask.dart';
@@ -151,6 +162,35 @@ class ChatHistoryView extends StatefulWidget {
       (key.currentState as _ChatHistoryViewState?)?._selectionFocusNode
           .requestFocus();
 
+  /// Resolves the active kernel/plugin/provider identifier for [session],
+  /// preferring the selected plugin or provider model ref (e.g.
+  /// `@plugin:antigravity/gemini-4-neon-xhigh` -> `'antigravity'`,
+  /// `@provider/deepseek-v4.1-flash` -> `'@provider/deepseek-v4.1-flash'`)
+  /// before falling back to `session.kernel.id`.
+  static String? resolveSessionKernelId(ChatSession session) {
+    final selected = session.models?.selected.id.trim();
+    if (selected != null && selected.isNotEmpty) {
+      if (parsePluginModelRef(selected) case final pluginRef?) {
+        return pluginRef.pluginId;
+      }
+      if (parseModelRef(selected) != null) {
+        return selected;
+      }
+      if (session.kernel.id == 'claude-code') {
+        final lower = selected.toLowerCase();
+        if (lower != 'default' &&
+            lower != 'sonnet' &&
+            lower != 'opus' &&
+            lower != 'haiku') {
+          return selected;
+        }
+      }
+    } else if (session.swarm != null && session.kernel.id == 'claude-code') {
+      return 'antigravity';
+    }
+    return session.kernel.id;
+  }
+
   /// Shows the find bar of the history [key] is on, looking for [query]
   /// when given (a search's), its first match brought into view.
   static void find(GlobalKey key, {String? query}) =>
@@ -222,6 +262,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// External [OrchestratorRuntime] listened to when viewing a member worker
   /// session (coordinator sessions already forward their own runtime changes).
   OrchestratorRuntime? _boundOrchestrator;
+  int _lastOrchestratorStructureRevision = -1;
 
   /// Date dividers keyed by the item index above which each appears, populated
   /// when a conversation spans at least two local calendar days.
@@ -502,11 +543,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (identical(external, _boundOrchestrator)) return;
     _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
     _boundOrchestrator = external;
+    _lastOrchestratorStructureRevision = external?.structureRevision ?? -1;
     _boundOrchestrator?.addListener(_handleOrchestratorChanged);
   }
 
   void _handleOrchestratorChanged() {
     if (!mounted) return;
+    final rev = _boundOrchestrator?.structureRevision;
+    if (rev != null && rev == _lastOrchestratorStructureRevision) return;
+    _lastOrchestratorStructureRevision = rev ?? -1;
     setState(_refold);
   }
 
@@ -588,7 +633,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     var worked = message.worked;
     var usage = message.usage;
     UsageCost? cost = _turnCosts[prompt];
-    if (_isOrchestratorConversation) {
+    if (_isOrchestratorConversation || message.fromAgent == null) {
       UsageCost? mergedCost;
       if (cost != null) {
         mergedCost = UsageCost()..addAll(cost);
@@ -631,7 +676,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         return at;
       }
     }
-    if (_isOrchestratorConversation) {
+    if (_isOrchestratorConversation || message.fromAgent == null) {
       for (var i = end; i > prompt; i--) {
         if (_feed.itemAt(i) case UserMessageItem(
           queued: false,
@@ -1516,6 +1561,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
     _boundOrchestrator = null;
+    _lastOrchestratorStructureRevision = -1;
     _find
       ..removeListener(_findChanged)
       ..dispose();
@@ -3282,6 +3328,19 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         : null;
   }
 
+  /// Whether the live turn currently streaming was initiated by an inbound
+  /// `<agent-message>` (peer/worker/watchdog wakeup) rather than typed by the
+  /// user.
+  bool get _liveTurnFromAgent {
+    for (var i = _feed.itemCount - 1; i >= 0; i--) {
+      if (_feed.itemAt(i)
+          case UserMessageItem(queued: false, :final fromAgent)) {
+        return fromAgent != null;
+      }
+    }
+    return false;
+  }
+
   void _handleSessionChanged() {
     final prepended = _session?.prependedCount ?? 0;
     final moved = prepended - _prependedSeen;
@@ -3310,9 +3369,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final ended = _wasLive && !_feed.isStreaming;
     _wasLive = _feed.isStreaming;
     if (moved > 0 || ended || startedStreaming) _steady.clear();
-    // A turn the agent took up on its own (a background task's report)
-    // leaves the user reading where they are, the turns they read open.
-    final sent = _feed.isStreaming && !_feed.isUnprompted;
+    // A turn the agent took up on its own (a background task's report or an
+    // inbound `<agent-message>` peer wakeup) leaves the user reading where
+    // they are, the turns they read open.
+    final sent = _feed.isStreaming && !_feed.isUnprompted && !_liveTurnFromAgent;
     _syncOrchestratorBinding();
     _refold();
     // Once folded: what of them is hidden takes no room.
@@ -4322,8 +4382,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Widget _hiddenRow(int index) =>
       _row(index, gap: 0, child: const SizedBox(width: double.infinity));
 
-  double _insetOf(int index) =>
-      _feed.itemAt(index) is UserMessageItem ? 0 : UserMessageBubble.radius;
+  double _insetOf(int index) => switch (_feed.itemAt(index)) {
+    UserMessageItem(fromAgent: null) => 0,
+    _ => UserMessageBubble.radius,
+  };
 
   AgentItem? _agentByName(String name) {
     final bare = name.startsWith('@') ? name.substring(1) : name;
@@ -4450,7 +4512,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       );
                     }(),
                     // Words under it stand apart, as under any step.
-                    if (row.steps == null && row.item && !isStep(item))
+                    if (row.steps == null && row.item && !_isStepRow(item))
                       const SizedBox(height: 10),
                   ],
                   if (row.steps case final fold?)
@@ -4612,15 +4674,21 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _feed.itemAt(index),
   );
 
+  static bool _isHumanPrompt(ChatItem item) =>
+      item is UserMessageItem && item.fromAgent == null;
+
+  static bool _isStepRow(ChatItem item) =>
+      isStep(item) || (item is UserMessageItem && item.fromAgent != null);
+
   double _gapBetween(ChatItem? previous, ChatItem item) {
     if (previous == null) return 0;
-    if (item is UserMessageItem) {
+    if (_isHumanPrompt(item)) {
       return previous is KernelSwitchItem ? 16 : 32;
     }
     if (item is KernelSwitchItem) return 22;
-    if (previous is UserMessageItem) return 14;
-    // Steps follow one another as a list.
-    if (isStep(item) && isStep(previous)) return 0;
+    if (_isHumanPrompt(previous)) return 14;
+    // Steps and peer agent message rows follow one another cleanly as a list.
+    if (_isStepRow(item) && _isStepRow(previous)) return 0;
     return 10;
   }
 
@@ -4678,10 +4746,169 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Widget? _built;
 
   String? get _feedKernelId => switch (widget.feed) {
-    final ChatSession s => s.kernel.id,
-    final SubagentFeed f => f.session.kernel.id,
+    final ChatSession s => ChatHistoryView.resolveSessionKernelId(s),
+    final SubagentFeed f => ChatHistoryView.resolveSessionKernelId(f.session),
     _ => null,
   };
+
+  static String? _resolveSessionModelBadge(ChatSession session) {
+    final selectedId = session.models?.selected.id.trim() ?? '';
+    final pluginRef = parsePluginModelRef(selectedId);
+    final rawModel = pluginRef != null
+        ? (pluginRef.modelId == pluginDefaultModelId ? '' : pluginRef.modelId)
+        : selectedId;
+    var effort = session.selected(KernelChoiceKind.effort)?.trim() ?? '';
+    if (effort.isEmpty && selectedId.isNotEmpty) {
+      effort =
+          session
+              .modelSettings(selectedId)
+              .where((s) => s.kind == KernelChoiceKind.effort)
+              .firstOrNull
+              ?.selected
+              ?.id
+              .trim() ??
+          '';
+    }
+    final formatted = formatAgentModelAndEffort(rawModel, effort);
+    return formatted.isEmpty ? null : formatted;
+  }
+
+  String? get _feedModelBadge => switch (widget.feed) {
+    final ChatSession s => _resolveSessionModelBadge(s),
+    final SubagentFeed f => _resolveSessionModelBadge(f.session),
+    _ => null,
+  };
+
+  Map<String, String> get _feedPeerModels {
+    final owningSession = switch (widget.feed) {
+      final ChatSession s => s,
+      final SubagentFeed f => f.session,
+      _ => null,
+    };
+    final swarm = owningSession?.swarm;
+    final runtime = _resolveOrchestratorRuntime();
+    final orchestrator = runtime?.snapshot;
+    if (swarm == null && orchestrator == null) return const {};
+    final map = <String, String>{};
+
+    if (swarm != null) {
+      for (final member in swarm.members) {
+        final key = ChatKernelScope.normalizePeerKey(member.name);
+        final formatted = formatAgentModelAndEffort(member.model);
+        if (key.isNotEmpty && formatted.isNotEmpty) {
+          map[key] = formatted;
+        }
+      }
+    }
+
+    if (runtime != null && orchestrator != null) {
+      final coordDefaults = runtime.host.coordinatorDefaults();
+      final coordBadge = coordDefaults != null
+          ? formatAgentModelAndEffort(
+              coordDefaults.modelId,
+              coordDefaults.effort,
+            )
+          : (_feedModelBadge ?? '');
+      if (coordBadge.isNotEmpty) {
+        map[ChatKernelScope.normalizePeerKey(orchestratorCoordinatorName)] =
+            coordBadge;
+        map['coordinator'] = coordBadge;
+      }
+      for (final member in orchestrator.members) {
+        final formatted = formatAgentModelAndEffort(
+          member.model,
+          member.effort,
+        );
+        if (formatted.isEmpty) continue;
+        final nameKey = ChatKernelScope.normalizePeerKey(member.name);
+        if (nameKey.isNotEmpty) map[nameKey] = formatted;
+        final sid = member.sessionId?.trim().toLowerCase();
+        if (sid != null && sid.isNotEmpty) map[sid] = formatted;
+      }
+    }
+    return map;
+  }
+
+  static String? _resolveOrchestratorMemberKernel(
+    OrchestratorMemberView member,
+  ) {
+    final model = member.model.trim();
+    final agent = member.agent.trim();
+    if (model.isNotEmpty) {
+      if (parsePluginModelRef(model) case final pluginRef?) {
+        return pluginRef.pluginId;
+      }
+      if (parseModelRef(model) != null) {
+        return model;
+      }
+    }
+    if (agent.isNotEmpty &&
+        canonicalOrchestratorAgentId(agent) != 'claude-code') {
+      return agent;
+    }
+    if (model.isNotEmpty &&
+        model.toLowerCase() != 'default' &&
+        model.toLowerCase() != 'inherit') {
+      return model;
+    }
+    return agent.isNotEmpty ? agent : null;
+  }
+
+  Map<String, String> get _feedPeerKernels {
+    final owningSession = switch (widget.feed) {
+      final ChatSession s => s,
+      final SubagentFeed f => f.session,
+      _ => null,
+    };
+    final swarm = owningSession?.swarm;
+    final orchestrator = _resolveOrchestratorRuntime()?.snapshot;
+    if (swarm == null && orchestrator == null) return const {};
+    final map = <String, String>{};
+
+    if (swarm != null) {
+      final selectedId = owningSession?.models?.selected.id.trim();
+      final selectedPluginRef = parsePluginModelRef(selectedId);
+      String? coordinatorModel;
+      for (final m in swarm.members) {
+        if (m.role == SwarmMemberRole.coordinator) {
+          coordinatorModel = m.model?.trim();
+          break;
+        }
+      }
+      final defaultModel =
+          (selectedPluginRef != null && selectedPluginRef.modelId != 'default')
+          ? selectedPluginRef.modelId.toLowerCase()
+          : coordinatorModel?.toLowerCase();
+      for (final member in swarm.members) {
+        final key = ChatKernelScope.normalizePeerKey(member.name);
+        final rawModel = member.model?.trim();
+        if (key.isEmpty || rawModel == null || rawModel.isEmpty) continue;
+        // When running inside a plugin (e.g. Antigravity) and a worker runs on
+        // the coordinator's default model, let it inherit the plugin icon from
+        // ChatKernelScope rather than overriding with a raw model brand.
+        if (selectedPluginRef != null &&
+            defaultModel != null &&
+            rawModel.toLowerCase() == defaultModel) {
+          continue;
+        }
+        if (ChatKernelAvatar.isRecognizedKernel(rawModel)) {
+          map[key] = rawModel;
+        }
+      }
+    }
+
+    if (orchestrator != null) {
+      for (final member in orchestrator.members) {
+        final kernel = _resolveOrchestratorMemberKernel(member);
+        if (kernel == null) continue;
+        final nameKey = ChatKernelScope.normalizePeerKey(member.name);
+        if (nameKey.isNotEmpty) map[nameKey] = kernel;
+        final sid = member.sessionId?.trim().toLowerCase();
+        if (sid != null && sid.isNotEmpty) map[sid] = kernel;
+      }
+    }
+    return map;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -4697,6 +4924,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // A picture shown whole goes on to the others: ← and →.
     return ChatKernelScope(
       kernelId: _feedKernelId,
+      peerKernels: _feedPeerKernels,
+      modelBadge: _feedModelBadge,
+      peerModels: _feedPeerModels,
       child: ChatImages(
         all: _images,
         child: LayoutBuilder(
@@ -4896,8 +5126,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                       })
                                         if (index != _editingIndex &&
                                             index < _feed.itemCount &&
-                                            _feed.itemAt(index)
-                                                is UserMessageItem)
+                                            _isHumanPrompt(_feed.itemAt(index)))
                                           Positioned.fill(
                                             key: ValueKey(('sticky', index)),
                                             child: _buildSticky(index),

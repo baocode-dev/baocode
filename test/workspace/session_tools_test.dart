@@ -561,6 +561,18 @@ void main() {
       expect(workspace.asidesOf(boss), [same(child), same(grand)]);
     },
   );
+
+  test('plain non-orchestrator mode keeps default auto-report SessionTools instructions', () async {
+    final init = await ClaudeSdkTools.handle({
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'initialize',
+      'params': const <String, Object?>{},
+    }, ClaudeSdkCall(cwd: app));
+    final instructions = (init['result'] as Map)['instructions'] as String;
+    expect(instructions, contains('reports back by itself'));
+    expect(instructions, isNot(contains('BaoCode Orchestrator Mode is active')));
+  });
 }
 
 /// The mock's, each launch under a session id of its own. A message with

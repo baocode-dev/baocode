@@ -64,6 +64,7 @@ class StepsFoldLine extends StatelessWidget {
               StepAction.run => l10n.stepsRan(count),
               StepAction.browse => l10n.stepsBrowsed(count),
               StepAction.use => l10n.stepsUsed(count),
+              StepAction.message => l10n.stepsMessaged(count),
             },
             count,
           ),

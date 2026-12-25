@@ -2108,20 +2108,22 @@ class ClaudeTranslator {
   }) {
     final running = status == ToolStatus.running;
     final action = _string(input['action']) ?? 'read';
+    final isStatus = action != 'wait' && input['status'] == true;
     final since = input['since'];
     final channel = _string(input['channel']);
     final label = action == 'wait'
         ? (running ? 'Waiting on swarm board' : 'Waited on swarm board')
+        : isStatus
+        ? (running ? 'Checking swarm status' : 'Checked swarm status')
         : (running ? 'Reading swarm board' : 'Read swarm board');
-    final target = [
-      if (channel != null && channel != 'main') '#$channel',
-      if (since != null) '#$since+',
-    ].join(' ');
+    final target = channel != null && channel != 'main' ? '#$channel' : '';
+    final detail = since != null ? '#$since+' : null;
     return ToolCallItem(
       kind: ToolKind.message,
       tool: 'SwarmBoard',
       label: label,
       target: target,
+      detail: detail,
       input: input,
       status: status,
       output: output,

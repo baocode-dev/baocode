@@ -297,6 +297,18 @@ class _AgentBucket {
   }
 }
 
+/// Summary of a worker's live probe + folded status used to diff and coalesce
+/// streaming UI notifications in [WorkspaceOrchestratorHost].
+typedef _WorkerLiveSummary = ({
+  OrchestratorLiveStatus status,
+  int stepsCount,
+  String activityText,
+  String? errorText,
+  bool failureIsQuota,
+  bool taskDone,
+  bool paused,
+});
+
 /// Live BaoCode [OrchestratorHostDelegate] connecting the stateless
 /// [OrchestratorRuntime] board to real sidebar-hidden [Workspace] worker
 /// threads, live thread probing, exact plugin-scoped model selection,
@@ -310,6 +322,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     this.pluginManager,
     this.modelProviders,
     this.stallDelay = const Duration(seconds: 4),
+    this.liveThrottleDuration = const Duration(milliseconds: 120),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -322,6 +335,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   /// Debounce duration before the 0-token stall watchdog fires after all
   /// threads settle idle (injectable in tests).
   final Duration stallDelay;
+
+  /// Coalescing window for non-structural streaming activity/step-count
+  /// updates emitted while a worker is streaming (injectable in tests).
+  final Duration liveThrottleDuration;
   final DateTime Function() _clock;
 
   static const int maxStallAlertsPerHead = 3;
@@ -348,9 +365,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   final Map<String, VoidCallback> _workerListeners = {};
   final Map<String, Set<String>> _seenErrorIds = {};
   final Map<String, bool> _workerWasStreaming = {};
+  final Map<String, _WorkerLiveSummary> _lastWorkerSummaries = {};
   final Set<String> _rateLimitInFlight = {};
   final Map<String, Set<String>> _triedFallbackKeys = {};
   final Map<String, List<OrchestratorBoardMessage>> _deferredWorkerWakes = {};
+  Timer? _liveNotifyTimer;
 
   // Coordinator wake queue & streaming tracker.
   AgentThread? _coordinatorBoundThread;
@@ -623,12 +642,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
     _seenErrorIds[memberName] = seenErrors;
     _workerWasStreaming[memberName] = session.isStreaming;
-    _rateLimitInFlight.remove(memberName);
 
     _syncWorkerSessionId(memberName, thread, worktreePath: worktreePath);
     if (_coordinatorThread() case final coord? when coord.isOpen) {
       _ensureCoordinatorListener(coord);
     }
+
+    _lastWorkerSummaries[memberName] = _sampleWorkerSummary(memberName, thread);
 
     void listener() => _onWorkerSessionChanged(memberName, thread);
     _workerListeners[memberName] = listener;
@@ -652,6 +672,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _disposed = true;
     _stallTimer?.cancel();
     _stallTimer = null;
+    _liveNotifyTimer?.cancel();
+    _liveNotifyTimer = null;
     for (final MapEntry(key: name, value: thread) in _workerThreads.entries) {
       final listener = _workerListeners.remove(name);
       if (thread.isOpen) {
@@ -668,6 +690,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _workerListeners.clear();
     _seenErrorIds.clear();
     _workerWasStreaming.clear();
+    _lastWorkerSummaries.clear();
     _rateLimitInFlight.clear();
     _triedFallbackKeys.clear();
     _deferredWorkerWakes.clear();
@@ -676,6 +699,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _coordinatorListener = null;
     _runtime = null;
   }
+
+  @override
+  bool isCoordinatorWorking() => _isCoordinatorStreaming();
 
   @override
   OrchestratorLiveProbe probeMember(String name, String? sessionId) {
@@ -815,6 +841,16 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     int? seq,
   }) async {
     if (_disposed || (_runtime?.snapshot.coordinatorPaused ?? false)) return;
+    final sender = _runtime?.snapshot.memberByNameOrSession(from);
+    if (sender != null && sender.status == OrchestratorLiveStatus.killed) {
+      return;
+    }
+    if (from != 'watchdog' &&
+        seq != null &&
+        _runtime != null &&
+        seq <= _runtime!.lastReadSeqFor(orchestratorCoordinatorName)) {
+      return;
+    }
     final coord = _coordinatorThread();
     if (coord == null || coord.archived) return;
     _ensureCoordinatorListener(coord);
@@ -825,6 +861,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         _pendingCoordinatorWakes.isEmpty &&
         _canDeliverNow(coord.session)) {
       _deliverWakeToCoordinator(coord.session, payload);
+      return;
+    }
+    if (seq != null &&
+        _pendingCoordinatorWakes.any((w) => w.from == from && w.seq == seq)) {
       return;
     }
     _pendingCoordinatorWakes.add(payload);
@@ -896,6 +936,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     // Path B: Cross-kernel restart or rate-limit handover.
+    // Throws OrchestratorGateException on precondition/spawn failure BEFORE
+    // detaching the old worker so `runtime.switchMemberModel` never records a
+    // bogus `model` switch event.
     final replacement = _spawnReplacementWorker(
       member: member,
       targetAgent: targetAgent,
@@ -903,14 +946,6 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       targetEffort: targetEffort,
       reason: reason,
     );
-    if (replacement == null) {
-      return (
-        agentId: targetAgent,
-        modelId: targetModel,
-        effort: targetEffort,
-        newSessionId: null,
-      );
-    }
 
     final rawSid = replacement.session.sessionId ?? replacement.id;
     final newSid = (rawSid != null && rawSid.isNotEmpty)
@@ -933,65 +968,82 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String memberName, {
     required String reason,
   }) async {
-    final runtime = _runtime;
-    if (_disposed || runtime == null) return null;
-    final member = runtime.snapshot.memberByNameOrSession(memberName);
-    if (member == null || member.status == OrchestratorLiveStatus.killed) {
+    _rateLimitInFlight.add(memberName);
+    String? canonicalName;
+    try {
+      final runtime = _runtime;
+      if (_disposed || runtime == null) return null;
+      final member = runtime.snapshot.memberByNameOrSession(memberName);
+      if (member == null || member.status == OrchestratorLiveStatus.killed) {
+        return null;
+      }
+      canonicalName = member.name;
+      _rateLimitInFlight.add(canonicalName);
+
+      final tried = _triedFallbackKeys.putIfAbsent(
+        member.name,
+        () => <String>{},
+      );
+      tried.add(
+        '${canonicalOrchestratorAgentId(member.agent)}::${member.model.trim().toLowerCase()}',
+      );
+
+      final defaults = coordinatorDefaults();
+      final target = selectAutoFallbackTarget(
+        failedAgentId: member.agent,
+        failedModel: member.model,
+        catalog: discoverModels(),
+        coordinatorAgentId: defaults?.agentId,
+        coordinatorModel: defaults?.modelId,
+        triedKeys: tried,
+      );
+
+      if (target == null) {
+        runtime.notifyLiveChanged(structural: true);
+        _scheduleStallCheck();
+        return null;
+      }
+
+      tried.add(
+        '${canonicalOrchestratorAgentId(target.agentId)}::${target.modelId.trim().toLowerCase()}',
+      );
+
+      final replacement = _spawnReplacementWorker(
+        member: member,
+        targetAgent: target.agentId,
+        targetModel: target.modelId,
+        targetEffort: member.effort,
+        reason: 'rate_limit: $reason',
+      );
+
+      final rawSid = replacement.session.sessionId ?? replacement.id;
+      final newSid = (rawSid != null && rawSid.isNotEmpty)
+          ? rawSid
+          : SessionTools.idOf(replacement);
+
+      await runtime.recordModelSwitch(
+        nameOrSession: member.name,
+        agent: target.agentId,
+        model: target.modelId,
+        effort: member.effort,
+        sessionId: newSid,
+        reason: 'rate_limit: $reason',
+      );
+
+      return replacement;
+    } finally {
       _rateLimitInFlight.remove(memberName);
-      return null;
+      if (canonicalName != null) {
+        _rateLimitInFlight.remove(canonicalName);
+      }
     }
-
-    final tried = _triedFallbackKeys.putIfAbsent(member.name, () => <String>{});
-    tried.add(
-      '${canonicalOrchestratorAgentId(member.agent)}::${member.model.trim().toLowerCase()}',
-    );
-
-    final defaults = coordinatorDefaults();
-    final target = selectAutoFallbackTarget(
-      failedAgentId: member.agent,
-      failedModel: member.model,
-      catalog: discoverModels(),
-      coordinatorAgentId: defaults?.agentId,
-      coordinatorModel: defaults?.modelId,
-      triedKeys: tried,
-    );
-
-    if (target == null) {
-      _rateLimitInFlight.remove(member.name);
-      runtime.notifyLiveChanged();
-      _scheduleStallCheck();
-      return null;
-    }
-
-    tried.add(
-      '${canonicalOrchestratorAgentId(target.agentId)}::${target.modelId.trim().toLowerCase()}',
-    );
-
-    final replacement = _spawnReplacementWorker(
-      member: member,
-      targetAgent: target.agentId,
-      targetModel: target.modelId,
-      targetEffort: member.effort,
-      reason: 'rate_limit: $reason',
-    );
-    _rateLimitInFlight.remove(member.name);
-
-    final rawSid = replacement?.session.sessionId ?? replacement?.id;
-    final newSid = (rawSid != null && rawSid.isNotEmpty)
-        ? rawSid
-        : (replacement != null ? SessionTools.idOf(replacement) : null);
-
-    await runtime.recordModelSwitch(
-      nameOrSession: member.name,
-      agent: target.agentId,
-      model: target.modelId,
-      effort: member.effort,
-      sessionId: newSid,
-      reason: 'rate_limit: $reason',
-    );
-
-    return replacement;
   }
+
+  /// Exposes whether [memberName] currently has an active rate-limit handover
+  /// in flight (for unit tests verifying `try/finally` cleanup).
+  @visibleForTesting
+  bool isRateLimitInFlight(String memberName) =>
+      _rateLimitInFlight.contains(memberName);
 
   @override
   Future<void> pauseMember(OrchestratorMemberView member) async {
@@ -1005,7 +1057,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (session.isStreaming) {
       session.stop();
     }
-    _runtime?.notifyLiveChanged();
+    _runtime?.notifyLiveChanged(structural: true);
   }
 
   @override
@@ -1022,7 +1074,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (session.isStreaming) {
       session.stop();
     }
-    _runtime?.notifyLiveChanged();
+    _runtime?.notifyLiveChanged(structural: true);
   }
 
   @override
@@ -1089,8 +1141,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final listener = _workerListeners.remove(member.name);
     _seenErrorIds.remove(member.name);
     _workerWasStreaming.remove(member.name);
+    _lastWorkerSummaries.remove(member.name);
     _rateLimitInFlight.remove(member.name);
     _deferredWorkerWakes.remove(member.name);
+    _pendingCoordinatorWakes.removeWhere((w) => w.from == member.name);
     if (thread != null) {
       SessionTools.unwatchReports(thread);
       if (thread.isOpen && !thread.session.isDisposed) {
@@ -1169,7 +1223,17 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             rateLimitPattern.hasMatch(text) &&
             _rateLimitInFlight.add(memberName)) {
           final firstLine = text.split('\n').first.trim();
-          unawaited(handoverOnRateLimit(memberName, reason: firstLine));
+          unawaited(
+            handoverOnRateLimit(memberName, reason: firstLine).catchError((
+              Object error,
+              StackTrace _,
+            ) {
+              debugPrint(
+                'Orchestrator rate-limit handover failed for $memberName: $error',
+              );
+              return null;
+            }),
+          );
         }
       }
     }
@@ -1180,10 +1244,39 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final isStreaming = session.isStreaming;
     _workerWasStreaming[memberName] = isStreaming;
 
-    runtime.notifyLiveChanged();
+    // Diff the worker's live probe summary against the last notified state so
+    // pure streamed text deltas cause zero notifications, activity/step bursts
+    // coalesce over `liveThrottleDuration`, and status/error transitions notify
+    // immediately as structural changes.
+    final current = _sampleWorkerSummary(memberName, thread);
+    final prev = _lastWorkerSummaries[memberName];
+    if (prev != current) {
+      _lastWorkerSummaries[memberName] = current;
+      final isStructuralTransition =
+          prev == null ||
+          prev.status != current.status ||
+          prev.errorText != current.errorText ||
+          prev.failureIsQuota != current.failureIsQuota ||
+          prev.taskDone != current.taskDone ||
+          prev.paused != current.paused;
+      if (isStructuralTransition) {
+        _liveNotifyTimer?.cancel();
+        _liveNotifyTimer = null;
+        runtime.notifyLiveChanged(structural: true);
+      } else {
+        // Pure activityText / stepsCount tick: keep synchronous snapshot reads
+        // fresh while coalescing listener rebuilds.
+        runtime.invalidateLiveSnapshot();
+        _scheduleCoalescedLiveNotify();
+      }
+    }
 
     if (!isStreaming) {
-      _flushDeferredWorkerWakes(memberName, thread);
+      if (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false) {
+        // Defer outside the synchronous ChatSession/KernelEvent broadcast
+        // callback so `session.send` never re-enters an emitting controller.
+        scheduleMicrotask(() => _flushDeferredWorkerWakes(memberName, thread));
+      }
       if (wasStreaming || _stallTimer == null) {
         _scheduleStallCheck();
       }
@@ -1191,6 +1284,46 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       _stallTimer?.cancel();
       _stallTimer = null;
     }
+  }
+
+  _WorkerLiveSummary _sampleWorkerSummary(
+    String memberName,
+    AgentThread thread,
+  ) {
+    final runtime = _runtime;
+    final member = runtime?.snapshot.memberByNameOrSession(memberName);
+    final sid = thread.isOpen ? (thread.session.sessionId ?? thread.id) : thread.id;
+    final probe = probeMember(memberName, sid);
+    final status = (member?.status == OrchestratorLiveStatus.killed)
+        ? OrchestratorLiveStatus.killed
+        : (!probe.isOpen
+              ? OrchestratorLiveStatus.stopped
+              : (probe.isStreaming
+                    ? OrchestratorLiveStatus.working
+                    : OrchestratorLiveStatus.waiting));
+    return (
+      status: status,
+      stepsCount: probe.stepsCount,
+      activityText: probe.currentActivity,
+      errorText: probe.failure,
+      failureIsQuota: probe.failureIsQuota,
+      taskDone: member?.taskDone ?? false,
+      paused: member?.paused ?? false,
+    );
+  }
+
+  void _scheduleCoalescedLiveNotify() {
+    if (_disposed) return;
+    if (liveThrottleDuration <= Duration.zero) {
+      _runtime?.notifyLiveChanged(structural: false);
+      return;
+    }
+    if (_liveNotifyTimer != null) return;
+    _liveNotifyTimer = Timer(liveThrottleDuration, () {
+      _liveNotifyTimer = null;
+      if (_disposed) return;
+      _runtime?.notifyLiveChanged(structural: false);
+    });
   }
 
   void _flushDeferredWorkerWakes(String memberName, AgentThread thread) {
@@ -1288,42 +1421,54 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     return thread;
   }
 
-  AgentThread? _spawnReplacementWorker({
+  AgentThread _spawnReplacementWorker({
     required OrchestratorMemberView member,
     required String targetAgent,
     required String targetModel,
     required String targetEffort,
     String? reason,
   }) {
-    final oldThread = _workerThreads.remove(member.name);
-    final oldListener = _workerListeners.remove(member.name);
-    String? diffSummary;
-    if (oldThread != null) {
-      // Unwatch `_Reports` BEFORE stopping oldThread so no duplicate failure
-      // report races back to the coordinator.
-      SessionTools.unwatchReports(oldThread);
-      if (oldThread.isOpen && !oldThread.session.isDisposed) {
-        if (oldListener != null) oldThread.session.removeListener(oldListener);
-        if (oldThread.session.fileChanges.isNotEmpty) {
-          diffSummary = oldThread.session.fileChanges
-              .map((c) => '${c.path} (+${c.added} -${c.removed})')
-              .join('\n');
-        }
-        for (final (turnId, _) in List.of(oldThread.session.queued)) {
-          unawaited(oldThread.session.cancelQueued(turnId));
-        }
-        if (oldThread.session.isStreaming) oldThread.session.stop();
-      }
+    // Validate ALL preconditions BEFORE detaching or stopping the old worker
+    // session so a missing project or startup error never orphans the live
+    // worker or records a bogus model switch event.
+    if (_disposed) {
+      throw OrchestratorGateException(
+        code: 'host_disposed',
+        message:
+            'Cannot replace worker "${member.name}": orchestrator host is '
+            'disposed.',
+      );
     }
-
     final project = _resolveProject();
-    if (project == null) return null;
+    if (project == null) {
+      throw OrchestratorGateException(
+        code: 'no_project',
+        message:
+            'Cannot replace worker "${member.name}": no project is bound to '
+            'this orchestration.',
+        nextAction: 'Bind a project directory before switching worker models.',
+      );
+    }
     final workerCwd =
         (member.worktreePath != null && member.worktreePath!.trim().isNotEmpty)
         ? member.worktreePath!.trim()
         : project.path;
     final parentSid = _runtime?.sessionId ?? coordinatorSessionId;
 
+    // Capture uncommitted diff summary read-only before starting replacement.
+    final oldThread = _workerThreads[member.name];
+    String? diffSummary;
+    if (oldThread != null &&
+        oldThread.isOpen &&
+        !oldThread.session.isDisposed &&
+        oldThread.session.fileChanges.isNotEmpty) {
+      diffSummary = oldThread.session.fileChanges
+          .map((c) => '${c.path} (+${c.added} -${c.removed})')
+          .join('\n');
+    }
+
+    // Start the replacement worker BEFORE detaching/stopping `oldThread` so
+    // any spawn exception leaves the existing worker intact.
     final replacement = workspace.startAgent(
       project,
       kernel: _findKernel(targetAgent),
@@ -1334,6 +1479,25 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       hideFromSidebar: true,
       parentSessionId: parentSid,
     );
+
+    final detachedOld = _workerThreads.remove(member.name);
+    final oldListener = _workerListeners.remove(member.name);
+    _lastWorkerSummaries.remove(member.name);
+    if (detachedOld != null) {
+      // Unwatch `_Reports` BEFORE stopping oldThread so no duplicate failure
+      // report races back to the coordinator.
+      SessionTools.unwatchReports(detachedOld);
+      if (detachedOld.isOpen && !detachedOld.session.isDisposed) {
+        if (oldListener != null) {
+          detachedOld.session.removeListener(oldListener);
+        }
+        for (final (turnId, _) in List.of(detachedOld.session.queued)) {
+          unawaited(detachedOld.session.cancelQueued(turnId));
+        }
+        if (detachedOld.session.isStreaming) detachedOld.session.stop();
+      }
+    }
+
     workspace.rename(replacement, member.name);
     applyModelSelection(
       replacement.session,
@@ -1459,13 +1623,63 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final safeFrom = payload.from.replaceAll('"', "'");
     final prefix = payload.seq != null ? 'Board #${payload.seq}: ' : '';
     final reminder = _runtime?.buildCoordinatorReminder();
-    session.send(
+    final turnId = session.send(
       ComposerMessage(
-        text: '<agent-message from="$safeFrom">$prefix${payload.message}</agent-message>',
+        text:
+            '<agent-message from="$safeFrom">$prefix${payload.message}</agent-message>',
       ),
       now: true,
       notes: [?reminder],
     );
+    if (turnId != null && payload.from != 'watchdog' && payload.seq != null) {
+      _runtime?.markCoordinatorDelivered([payload.seq!]);
+    }
+  }
+
+  void _deliverCoordinatorBatch(
+    ChatSession session,
+    List<({String from, String message, int? seq})> payloads,
+  ) {
+    if (payloads.isEmpty) return;
+    if (payloads.length == 1) {
+      _deliverWakeToCoordinator(session, payloads.single);
+      return;
+    }
+    final uniqueSenders = <String>[];
+    for (final item in payloads) {
+      if (!uniqueSenders.contains(item.from)) {
+        uniqueSenders.add(item.from);
+      }
+    }
+    final singleSender = uniqueSenders.length == 1;
+    final fromLabel = singleSender
+        ? uniqueSenders.single
+        : uniqueSenders.join(', ');
+    final safeFrom = fromLabel.replaceAll('"', "'");
+    final body = [
+      for (final item in payloads)
+        if (singleSender)
+          '${item.seq != null ? 'Board #${item.seq}: ' : ''}${item.message}'
+        else
+          '${item.seq != null ? 'Board #${item.seq} (${item.from}): ' : '${item.from}: '}${item.message}',
+    ].join('\n\n');
+    final reminder = _runtime?.buildCoordinatorReminder();
+    final turnId = session.send(
+      ComposerMessage(
+        text: '<agent-message from="$safeFrom">$body</agent-message>',
+      ),
+      now: true,
+      notes: [?reminder],
+    );
+    if (turnId != null) {
+      final deliveredSeqs = [
+        for (final item in payloads)
+          if (item.from != 'watchdog' && item.seq != null) item.seq!,
+      ];
+      if (deliveredSeqs.isNotEmpty) {
+        _runtime?.markCoordinatorDelivered(deliveredSeqs);
+      }
+    }
   }
 
   void _flushCoordinatorWakes() {
@@ -1482,8 +1696,25 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (!coord.isOpen || coord.session.isDisposed) return;
     final session = coord.session;
     if (session.isStreaming || !_canDeliverNow(session)) return;
-    final next = _pendingCoordinatorWakes.removeAt(0);
-    _deliverWakeToCoordinator(session, next);
+    final snap = _runtime?.snapshot;
+    final coordRead =
+        _runtime?.lastReadSeqFor(orchestratorCoordinatorName) ?? 0;
+    final ready = <({String from, String message, int? seq})>[];
+    final seen = <(String, int)>{};
+    while (_pendingCoordinatorWakes.isNotEmpty) {
+      final next = _pendingCoordinatorWakes.removeAt(0);
+      final sender = snap?.memberByNameOrSession(next.from);
+      if (sender != null && sender.status == OrchestratorLiveStatus.killed) {
+        continue;
+      }
+      if (next.from != 'watchdog' && next.seq != null) {
+        if (next.seq! <= coordRead) continue;
+        if (!seen.add((next.from, next.seq!))) continue;
+      }
+      ready.add(next);
+    }
+    if (ready.isEmpty) return;
+    _deliverCoordinatorBatch(session, ready);
   }
 
   bool _isCoordinatorStreaming() {
@@ -1497,7 +1728,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   void _scheduleStallCheck() {
     _stallTimer?.cancel();
     _stallTimer = null;
-    if (_disposed) return;
+    if (_disposed || _pendingCoordinatorWakes.isNotEmpty) return;
     final runtime = _runtime;
     if (runtime == null) return;
     final snap = runtime.snapshot;
@@ -1519,7 +1750,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   void _evaluateStall() {
     _stallTimer = null;
-    if (_disposed) return;
+    if (_disposed || _pendingCoordinatorWakes.isNotEmpty) return;
     final runtime = _runtime;
     if (runtime == null) return;
     final snap = runtime.snapshot;
@@ -1541,7 +1772,15 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     final diagnosis = _diagnoseStall(runtime, snap);
-    if (diagnosis == null) return;
+    if (diagnosis == null) {
+      // Every active worker posted `[done]`, there are no unread messages or
+      // errors, and the coordinator already finished its review turn — close
+      // the board silently instead of appending a noisy watchdog turn.
+      if (_allActiveWorkersDone(snap)) {
+        unawaited(runtime.closeCompletedBoardSilently());
+      }
+      return;
+    }
 
     _stallAlertCountForHead++;
     final alert = OrchestratorStallAlert(
@@ -1564,15 +1803,34 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     );
   }
 
+  static bool _allActiveWorkersDone(OrchestratorSnapshot snap) {
+    var hasActive = false;
+    for (final m in snap.members) {
+      if (m.status == OrchestratorLiveStatus.killed) continue;
+      hasActive = true;
+      if (!m.taskDone) return false;
+    }
+    return hasActive;
+  }
+
   static ({String reason, String? targetName})? _diagnoseStall(
     OrchestratorRuntime runtime,
     OrchestratorSnapshot snap,
   ) {
     // (a) Unread posts for coordinator.
     final coordRead = runtime.lastReadSeqFor(orchestratorCoordinatorName);
+    final killedNames = {
+      for (final m in snap.members)
+        if (m.status == OrchestratorLiveStatus.killed) m.name,
+    };
     OrchestratorBoardMessage? latestUnreadForCoord;
     for (final msg in snap.messages) {
-      if (msg.seq > coordRead && msg.from != orchestratorCoordinatorName) {
+      if (msg.seq > coordRead &&
+          isOrchestratorMessageUnreadFor(
+            msg,
+            orchestratorCoordinatorName,
+            killedMembers: killedNames,
+          )) {
         latestUnreadForCoord = msg;
       }
     }
@@ -1629,7 +1887,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
     }
 
-    // (c) All threads idle with unpaused unfinished tasks (or all done, unclosed).
+    // (c) All threads idle with unpaused unfinished tasks.
     final unfinishedUnpaused = [
       for (final m in snap.members)
         if (m.status != OrchestratorLiveStatus.killed &&
@@ -1646,21 +1904,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       );
     }
 
-    // If remaining unfinished workers are intentionally paused, do not alert.
-    final hasPausedUnfinished = snap.members.any(
-      (m) =>
-          m.status != OrchestratorLiveStatus.killed &&
-          m.paused &&
-          !m.taskDone,
-    );
-    if (hasPausedUnfinished) return null;
-
-    return (
-      reason:
-          'All active workers posted [done] (head #${snap.head}); waiting for '
-          'coordinator to wrap up and close',
-      targetName: orchestratorCoordinatorName,
-    );
+    // All active workers are either intentionally paused or already `[done]`
+    // and reviewed by the coordinator — do not emit a stall watchdog wake.
+    return null;
   }
 
   AgentThread? _resolveLiveWorkerThread(String name, String? sessionId) {
@@ -1680,7 +1926,16 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   }
 
   AgentThread? _coordinatorThread() {
-    final liveSid = _runtime?.sessionId;
+    final runtime = _runtime;
+    if (runtime != null) {
+      for (final thread in workspace.threads) {
+        if (thread.isOpen &&
+            identical(thread.session.orchestratorOrNull, runtime)) {
+          return thread;
+        }
+      }
+    }
+    final liveSid = runtime?.sessionId;
     final targetId = (liveSid != null && liveSid.isNotEmpty)
         ? liveSid
         : coordinatorSessionId;

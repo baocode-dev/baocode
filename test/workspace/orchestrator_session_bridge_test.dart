@@ -12,6 +12,8 @@ import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/plugin_model_ref.dart';
+import 'package:baocode/orchestrator/orchestrator_runtime.dart';
+import 'package:baocode/orchestrator/orchestrator_tools.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/workspace/orchestrator_session_bridge.dart';
 import 'package:baocode/workspace/session_links_host.dart';
@@ -772,6 +774,116 @@ void main() {
         fakeKernel.selectedEfforts['@plugin:antigravity/gemini-4-neon'],
         'xhigh',
       );
+    },
+  );
+
+  test(
+    'parallel session_new TOCTOU prevents duplicate names & overlapping '
+    'files_owned and releases reservation on failed spawn, while orchestrator '
+    'mode suppresses auto-report instructions',
+    () async {
+      final coord = await startCoordinator();
+
+      // Switch to real RuntimeOrchestratorSessionBridge + OrchestratorRuntime.
+      OrchestratorRuntimeRegistry.clear();
+      final runtime = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: coord.id,
+        cwd: app,
+      );
+      runtime.enter();
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      SessionTools.orchestratorBridge = RuntimeOrchestratorSessionBridge(
+        workspace: workspace,
+        runtimeResolver: (sid, cwd) =>
+            (sid == coord.id || cwd == app) ? runtime : null,
+      );
+
+      // Verify MCP initialize instructions in orchestrator mode do NOT
+      // advertise automatic full-reply `_Reports` on worker completion.
+      final init = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 99,
+        'method': 'initialize',
+        'params': const <String, Object?>{},
+      }, ClaudeSdkCall(cwd: app, sessionId: coord.id));
+      final instructions = (init['result'] as Map)['instructions'] as String;
+      expect(instructions, contains('BaoCode Orchestrator Mode is active'));
+      expect(instructions, contains('do NOT send automatic full-reply'));
+      expect(instructions, contains('end your turn'));
+      expect(instructions, isNot(contains('reports back by itself')));
+
+      // 1. Concurrent session_new with identical name + disjoint files_owned
+      //    allocates distinct short names (`frontend`, `frontend-2`).
+      final results = await Future.wait([
+        callTool('session_new', {
+          'name': 'frontend',
+          'files_owned': ['lib/ui/a.dart'],
+          'text': 'slice A (quick)',
+        }, from: coord.id),
+        callTool('session_new', {
+          'name': 'frontend',
+          'files_owned': ['lib/ui/b.dart'],
+          'text': 'slice B (quick)',
+        }, from: coord.id),
+      ]);
+      expect(results[0], startsWith('Started: frontend in app'));
+      expect(results[1], startsWith('Started: frontend-2 in app'));
+      expect(
+        runtime.snapshot.members.map((m) => m.name).toList(),
+        ['frontend', 'frontend-2'],
+      );
+
+      // 2. Concurrent session_new with overlapping files_owned: only one
+      //    succeeds and the racing caller fails with ownership conflict.
+      final raceResults = await Future.wait([
+        callTool('session_new', {
+          'name': 'api-a',
+          'files_owned': ['lib/api/'],
+          'text': 'api 1 (quick)',
+        }, from: coord.id),
+        callTool('session_new', {
+          'name': 'api-b',
+          'files_owned': ['lib/api/auth.dart'],
+          'text': 'api 2 (quick)',
+        }, from: coord.id),
+      ]);
+      expect(raceResults[0], startsWith('Started: api-a in app'));
+      expect(raceResults[1], contains('Ownership conflict'));
+      expect(runtime.snapshot.memberByNameOrSession('api-b'), isNull);
+
+      // 3. Failed session_new (async _newWorktree failure in non-git folder
+      //    before onWorkerSpawned) releases its reservation in finally so a
+      //    subsequent retry reuses the exact name and files_owned!
+      final failed = await callTool('session_new', {
+        'name': 'retry-worker',
+        'files_owned': ['lib/retry/'],
+        'worktree': 'orch/retry',
+        'text': 'should fail worktree (quick)',
+      }, from: coord.id);
+      expect(failed, contains('Not a Git repository'));
+      expect(runtime.snapshot.memberByNameOrSession('retry-worker'), isNull);
+
+      final retried = await callTool('session_new', {
+        'name': 'retry-worker',
+        'files_owned': ['lib/retry/'],
+        'text': 'retry succeeds (quick)',
+      }, from: coord.id);
+      expect(retried, startsWith('Started: retry-worker in app'));
+      expect(runtime.snapshot.memberByNameOrSession('retry-worker'), isNotNull);
+
+      // Let spawned quick workers finish before teardown deletes temp dir.
+      for (final thread in workspace.threads) {
+        if (thread.isOpen && thread.session.isStreaming) {
+          await until(() => !thread.session.isStreaming);
+        }
+      }
     },
   );
 }

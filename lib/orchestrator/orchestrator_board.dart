@@ -728,8 +728,51 @@ class OrchestratorSnapshot {
   );
 }
 
+/// Whether [msg] counts as an unread message for [participant] when
+/// `msg.seq > readSeq`.
+///
+/// Excludes [participant]'s own messages, board close events, coordinator's
+/// board-closing `[done]` summary (without `@mentions`/`@all`), private spawn
+/// briefs belonging to unrelated peers, and posts targeted exclusively at
+/// already-killed members.
+bool isOrchestratorMessageUnreadFor(
+  OrchestratorBoardMessage msg,
+  String participant, {
+  Set<String> killedMembers = const {},
+}) {
+  if (msg.from == participant) return false;
+  if (msg.isClose) return false;
+  if (msg.from == orchestratorCoordinatorName &&
+      msg.isDone &&
+      msg.mentions.isEmpty &&
+      !msg.isAll) {
+    return false;
+  }
+  if (msg.isBrief) {
+    if (participant == orchestratorCoordinatorName) return false;
+    return msg.mentions.any(
+      (target) => target.toLowerCase() == participant.toLowerCase(),
+    );
+  }
+  if (!msg.isAll &&
+      msg.mentions.isNotEmpty &&
+      killedMembers.isNotEmpty &&
+      msg.mentions.every(
+        (target) => killedMembers.any(
+          (killed) => killed.toLowerCase() == target.toLowerCase(),
+        ),
+      )) {
+    return false;
+  }
+  return true;
+}
+
 /// Parses `@mentions`, shard prefixes (`@worker` -> `worker-1`, `worker-2`),
 /// `@指挥官`/`@coordinator`, `@all`, and leading `[done]` completion markers.
+///
+/// Fenced code blocks (```` ```...``` ```` / `~~~...~~~`) and inline backtick
+/// code spans (`` `...` ``) are stripped before extracting mentions so prose or
+/// code examples containing `` `@all` `` never accidentally trigger broadcasts.
 abstract final class OrchestratorMentions {
   static final RegExp _mentionPattern = RegExp(
     r'(?:^|(?<![A-Za-z0-9_.]))@([\p{L}\p{N}_-]+)',
@@ -743,12 +786,127 @@ abstract final class OrchestratorMentions {
   );
 
   static final RegExp _asciiAlnum = RegExp(r'^[A-Za-z0-9_-]$');
+  static final RegExp _fenceOpen = RegExp(r'^ {0,3}(`{3,}|~{3,})');
+
+  /// Removes fenced code blocks and inline backtick code spans, replacing each
+  /// stripped region with whitespace so adjacent tokens do not merge.
+  static String stripCodeSpans(String text) {
+    if (!text.contains('`') && !text.contains('~')) return text;
+
+    // Pass 1: strip fenced code blocks (CommonMark ``` or ~~~ fences).
+    final lines = text.split('\n');
+    final outsideFences = StringBuffer();
+    String? activeFenceChar;
+    var activeFenceLen = 0;
+
+    for (var idx = 0; idx < lines.length; idx++) {
+      final rawLine = lines[idx];
+      final line = rawLine.endsWith('\r')
+          ? rawLine.substring(0, rawLine.length - 1)
+          : rawLine;
+      if (idx > 0) outsideFences.write('\n');
+
+      if (activeFenceChar != null) {
+        final trimmedLeft = _stripUpToThreeLeadingSpaces(line);
+        var run = 0;
+        while (run < trimmedLeft.length && trimmedLeft[run] == activeFenceChar) {
+          run++;
+        }
+        final rest = trimmedLeft.substring(run);
+        if (run >= activeFenceLen && rest.trim().isEmpty) {
+          activeFenceChar = null;
+          activeFenceLen = 0;
+        }
+        outsideFences.write(' ');
+        continue;
+      }
+
+      final match = _fenceOpen.firstMatch(line);
+      if (match != null) {
+        final fence = match.group(1)!;
+        final fenceChar = fence[0];
+        final info = line.substring(match.end);
+        // Backtick info strings cannot contain backticks (CommonMark spec);
+        // otherwise it is an inline code span on this line, not a fenced block.
+        if (fenceChar != '`' || !info.contains('`')) {
+          activeFenceChar = fenceChar;
+          activeFenceLen = fence.length;
+          outsideFences.write(' ');
+          continue;
+        }
+      }
+      outsideFences.write(line);
+    }
+
+    final noFences = outsideFences.toString();
+    if (!noFences.contains('`')) return noFences;
+
+    // Pass 2: strip inline backtick code spans (`...`, ``...``, etc.).
+    final out = StringBuffer();
+    var i = 0;
+    final len = noFences.length;
+    while (i < len) {
+      if (noFences.codeUnitAt(i) != 0x60 /* ` */) {
+        out.writeCharCode(noFences.codeUnitAt(i));
+        i++;
+        continue;
+      }
+      var tickCount = 0;
+      while (i + tickCount < len && noFences.codeUnitAt(i + tickCount) == 0x60) {
+        tickCount++;
+      }
+      // Search for a matching closing run of exact length `tickCount`.
+      var j = i + tickCount;
+      var closeStart = -1;
+      while (j < len) {
+        if (noFences.codeUnitAt(j) == 0x60) {
+          var run = 0;
+          while (j + run < len && noFences.codeUnitAt(j + run) == 0x60) {
+            run++;
+          }
+          if (run == tickCount) {
+            closeStart = j;
+            break;
+          }
+          j += run;
+        } else {
+          j++;
+        }
+      }
+      if (closeStart >= 0) {
+        out.write(' ');
+        i = closeStart + tickCount;
+      } else {
+        // Unmatched backticks are literal characters.
+        out.write(noFences.substring(i, i + tickCount));
+        i += tickCount;
+      }
+    }
+    return out.toString();
+  }
+
+  static String _stripUpToThreeLeadingSpaces(String line) {
+    var i = 0;
+    while (i < line.length && i < 3 && line.codeUnitAt(i) == 0x20) {
+      i++;
+    }
+    return i == 0 ? line : line.substring(i);
+  }
 
   /// Extracts canonical mentioned participant names and whether `@all` is set.
   static ({List<String> mentions, bool isAll}) parse(
     String text,
     Iterable<String> rosterNames,
   ) {
+    final detailed = parseDetailed(text, rosterNames);
+    return (mentions: detailed.mentions, isAll: detailed.isAll);
+  }
+
+  /// Extracts canonical mentioned participant names, `@all`, and any unmatched
+  /// `@tokens` (outside code blocks/inline code spans).
+  static ({List<String> mentions, bool isAll, List<String> unknown})
+  parseDetailed(String text, Iterable<String> rosterNames) {
+    final cleaned = stripCodeSpans(text);
     final roster = <String>[
       for (final r in rosterNames)
         if (r.trim().isNotEmpty) r.trim(),
@@ -759,6 +917,8 @@ abstract final class OrchestratorMentions {
 
     final mentions = <String>[];
     final seen = <String>{};
+    final unknown = <String>[];
+    final seenUnknown = <String>{};
     var isAll = false;
 
     void addMention(String name) {
@@ -767,7 +927,13 @@ abstract final class OrchestratorMentions {
       }
     }
 
-    for (final match in _mentionPattern.allMatches(text)) {
+    void addUnknown(String token) {
+      if (seenUnknown.add(token.toLowerCase())) {
+        unknown.add(token);
+      }
+    }
+
+    for (final match in _mentionPattern.allMatches(cleaned)) {
       final token = match.group(1);
       if (token == null || token.isEmpty) continue;
       final lower = token.toLowerCase();
@@ -810,6 +976,7 @@ abstract final class OrchestratorMentions {
         'all',
       ]..sort((a, b) => b.length.compareTo(a.length));
 
+      var matchedFallback = false;
       for (final candidate in candidates) {
         final candLower = candidate.toLowerCase();
         if (lower.length <= candLower.length || !lower.startsWith(candLower)) {
@@ -828,11 +995,20 @@ abstract final class OrchestratorMentions {
         } else {
           addMention(candidate);
         }
+        matchedFallback = true;
         break;
+      }
+
+      if (!matchedFallback) {
+        addUnknown(token);
       }
     }
 
-    return (mentions: List.unmodifiable(mentions), isAll: isAll);
+    return (
+      mentions: List.unmodifiable(mentions),
+      isAll: isAll,
+      unknown: List.unmodifiable(unknown),
+    );
   }
 
   /// Whether [text] begins with optional `@mentions` followed by `[done]`.
@@ -923,8 +1099,23 @@ OrchestratorSnapshot foldOrchestratorBoard(
         final agentId = canonicalOrchestratorAgentId(
           event.agent ?? 'claude-code',
         );
+        final existing = findMember(rawName);
+        var resolvedName = rawName;
+        if (existing != null && !existing.killed) {
+          // Never silently drop a live active member if a duplicate spawn
+          // event ever lands in the log: preserve the active member and
+          // disambiguate the colliding entry.
+          final taken = {
+            for (final k in membersByName.keys) k.toLowerCase(),
+          };
+          var suffix = 2;
+          while (taken.contains('${rawName.toLowerCase()}-$suffix')) {
+            suffix++;
+          }
+          resolvedName = '$rawName-$suffix';
+        }
         final member = _MutableMember(
-          name: rawName,
+          name: resolvedName,
           sessionId: event.sessionId?.trim().isNotEmpty == true
               ? event.sessionId!.trim()
               : null,
@@ -946,10 +1137,18 @@ OrchestratorSnapshot foldOrchestratorBoard(
           brief: event.brief?.trim() ?? '',
           spawnSeq: event.seq,
         );
-        if (!membersByName.containsKey(rawName)) {
-          memberOrder.add(rawName);
+        if (existing != null && existing.killed && existing.name != resolvedName) {
+          final idx = memberOrder.indexOf(existing.name);
+          if (idx >= 0) {
+            memberOrder[idx] = resolvedName;
+          } else {
+            memberOrder.add(resolvedName);
+          }
+          membersByName.remove(existing.name);
+        } else if (!membersByName.containsKey(resolvedName)) {
+          memberOrder.add(resolvedName);
         }
-        membersByName[rawName] = member;
+        membersByName[resolvedName] = member;
 
         final from = (event.from != null && event.from!.trim().isNotEmpty)
             ? event.from!.trim()
@@ -960,8 +1159,8 @@ OrchestratorSnapshot foldOrchestratorBoard(
             seq: event.seq,
             ts: event.ts,
             from: from,
-            text: briefText.isEmpty ? 'Spawned $rawName' : briefText,
-            mentions: [rawName],
+            text: briefText.isEmpty ? 'Spawned $resolvedName' : briefText,
+            mentions: [resolvedName],
             isBrief: true,
           ),
         );
@@ -983,13 +1182,32 @@ OrchestratorSnapshot foldOrchestratorBoard(
             sender.taskDone = true;
           }
         }
-        // A fresh non-done direct @mention wakes a previously done worker for
-        // follow-up work.
-        if (!event.isDone) {
+        // Any non-close post that wakes a previously [done] member (via direct
+        // @mention or @all broadcast) resets `taskDone = false` for every
+        // wake-eligible (non-killed, non-paused, non-sender) target so
+        // `holdsWriteLock` and stall watchdog's `unfinishedUnpaused` stay in
+        // lockstep with `OrchestratorRuntime.postMessage` wake eligibility.
+        final isCoordinatorClose =
+            from == orchestratorCoordinatorName &&
+            event.isDone &&
+            event.mentions.isEmpty &&
+            !event.isAll;
+        if (!isCoordinatorClose) {
+          if (event.isAll) {
+            for (final target in membersByName.values) {
+              if (!target.killed &&
+                  !target.paused &&
+                  target.name != from &&
+                  target.taskDone) {
+                target.taskDone = false;
+              }
+            }
+          }
           for (final targetName in event.mentions) {
             final target = findMember(targetName);
             if (target != null &&
                 !target.killed &&
+                !target.paused &&
                 target.name != from &&
                 target.taskDone) {
               target.taskDone = false;
@@ -1041,6 +1259,10 @@ OrchestratorSnapshot foldOrchestratorBoard(
           for (final m in membersByName.values) {
             if (!m.killed) m.paused = true;
           }
+        } else if (lowerTarget == 'workers') {
+          for (final m in membersByName.values) {
+            if (!m.killed) m.paused = true;
+          }
         } else if (rawTarget == orchestratorCoordinatorName ||
             lowerTarget == 'coordinator') {
           coordinatorPaused = true;
@@ -1054,18 +1276,31 @@ OrchestratorSnapshot foldOrchestratorBoard(
       case OrchestratorEventType.resume:
         final rawTarget = (event.name ?? event.sessionId ?? '').trim();
         final lowerTarget = rawTarget.toLowerCase();
+        final hasSteering =
+            event.text != null && event.text!.trim().isNotEmpty;
         if (rawTarget.isEmpty || lowerTarget == 'all') {
           coordinatorPaused = false;
           for (final m in membersByName.values) {
-            if (!m.killed) m.paused = false;
+            if (!m.killed && m.paused) {
+              m.paused = false;
+              if (hasSteering) m.taskDone = false;
+            }
+          }
+        } else if (lowerTarget == 'workers') {
+          for (final m in membersByName.values) {
+            if (!m.killed && m.paused) {
+              m.paused = false;
+              if (hasSteering) m.taskDone = false;
+            }
           }
         } else if (rawTarget == orchestratorCoordinatorName ||
             lowerTarget == 'coordinator') {
           coordinatorPaused = false;
         } else {
           final target = findMember(rawTarget);
-          if (target != null) {
+          if (target != null && !target.killed) {
             target.paused = false;
+            if (hasSteering) target.taskDone = false;
           }
         }
 
@@ -1144,6 +1379,10 @@ OrchestratorSnapshot foldOrchestratorBoard(
     });
 
   // Project live member views by combining folded event state + live probes.
+  final killedMemberNames = {
+    for (final m in membersByName.values)
+      if (m.killed) m.name,
+  };
   final members = <OrchestratorMemberView>[];
   for (final name in memberOrder) {
     final m = membersByName[name]!;
@@ -1160,14 +1399,20 @@ OrchestratorSnapshot foldOrchestratorBoard(
                     ? OrchestratorLiveStatus.working
                     : OrchestratorLiveStatus.waiting));
 
-    final effectiveReadSeq = math.max(
-      lastReadSeq[name] ?? 0,
-      math.max(m.spawnSeq, m.lastPostSeq),
-    );
+    // Expose the member's real read cursor (initialized to its own spawnSeq,
+    // never inflated by lastPostSeq so earlier unread peer posts stay visible).
+    final effectiveReadSeq = math.max(lastReadSeq[name] ?? 0, m.spawnSeq);
     var unread = 0;
-    for (final msg in messages) {
-      if (msg.seq > effectiveReadSeq && msg.from != name) {
-        unread++;
+    if (!m.killed) {
+      for (final msg in messages) {
+        if (msg.seq > effectiveReadSeq &&
+            isOrchestratorMessageUnreadFor(
+              msg,
+              name,
+              killedMembers: killedMemberNames,
+            )) {
+          unread++;
+        }
       }
     }
 
@@ -1275,6 +1520,7 @@ class OrchestratorBoardStore {
   final Map<String, Future<void>> _keyQueues = {};
   final Map<String, int> _headSeqCache = {};
   Set<String>? _cachedWorkerIds;
+  Future<Set<String>>? _workerIdsLoadFuture;
 
   /// On-disk path for [key]'s `.board.jsonl` log, or `null` when in memory.
   String? boardPathFor(String key) {
@@ -1368,12 +1614,23 @@ class OrchestratorBoardStore {
     });
   }
 
-  /// Loads persisted internal orchestrator worker session ids so the sidebar
-  /// excludes them unconditionally across restarts.
-  Future<Set<String>> loadWorkerIds() async {
+  Future<Set<String>> _ensureWorkerIdsLoaded() {
     if (_cachedWorkerIds case final cached?) {
-      return Set<String>.of(cached);
+      return Future<Set<String>>.value(cached);
     }
+    final inFlight = _workerIdsLoadFuture;
+    if (inFlight != null) return inFlight;
+    late final Future<Set<String>> load;
+    load = _loadWorkerIdsFromStorage().whenComplete(() {
+      if (identical(_workerIdsLoadFuture, load)) {
+        _workerIdsLoadFuture = null;
+      }
+    });
+    _workerIdsLoadFuture = load;
+    return load;
+  }
+
+  Future<Set<String>> _loadWorkerIdsFromStorage() async {
     final raw = await _storage.readRaw(_workerIdsFile);
     final ids = <String>{};
     if (raw != null && raw.trim().isNotEmpty) {
@@ -1390,23 +1647,99 @@ class OrchestratorBoardStore {
         debugPrint('Failed to decode orchestrator worker ids: $error');
       }
     }
+    final existing = _cachedWorkerIds;
+    if (existing != null) {
+      existing.addAll(ids);
+      return existing;
+    }
     _cachedWorkerIds = ids;
+    return ids;
+  }
+
+  /// Loads persisted internal orchestrator worker session ids so the sidebar
+  /// excludes them unconditionally across restarts.
+  Future<Set<String>> loadWorkerIds() async {
+    final ids = await _ensureWorkerIdsLoaded();
     return Set<String>.of(ids);
   }
 
   /// Records [sessionId] into the persisted sidebar exclusion set.
-  Future<void> recordWorkerId(String sessionId) async {
+  Future<void> recordWorkerId(String sessionId) {
     final trimmed = sessionId.trim();
-    if (trimmed.isEmpty) return;
-    final ids = _cachedWorkerIds ??= await loadWorkerIds();
-    if (!ids.add(trimmed)) return;
-    while (ids.length > _maxWorkerIds) {
-      ids.remove(ids.first);
-    }
-    await _serialize(_workerIdsFile, () async {
+    if (trimmed.isEmpty) return Future<void>.value();
+    return _serialize(_workerIdsFile, () async {
+      final ids = await _ensureWorkerIdsLoaded();
+      if (!ids.add(trimmed)) return;
+      while (ids.length > _maxWorkerIds) {
+        ids.remove(ids.first);
+      }
       await _storage.writeRaw(
         _workerIdsFile,
         jsonEncode({'version': 1, 'ids': ids.toList()}),
+      );
+    });
+  }
+
+  /// Removes [sessionId] from the persisted sidebar exclusion set.
+  Future<void> removeWorkerId(String sessionId) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return Future<void>.value();
+    return _serialize(_workerIdsFile, () async {
+      final ids = await _ensureWorkerIdsLoaded();
+      if (!ids.remove(trimmed)) return;
+      await _storage.writeRaw(
+        _workerIdsFile,
+        jsonEncode({'version': 1, 'ids': ids.toList()}),
+      );
+    });
+  }
+
+  static String _readCursorsFile(String key) => '$key.board.reads.json';
+
+  /// Loads persisted participant read cursors (`name -> lastReadSeq`) for
+  /// [key] so unread counts survive app restarts without polluting the event
+  /// log sequence numbers.
+  Future<Map<String, int>> readReadCursors(String key) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty) return Future<Map<String, int>>.value(const {});
+    final fileName = _readCursorsFile(trimmed);
+    return _serialize(fileName, () async {
+      final raw = await _storage.readRaw(fileName);
+      if (raw == null || raw.trim().isEmpty) return const <String, int>{};
+      try {
+        final decoded = jsonDecode(raw);
+        final cursorsRaw = decoded is Map ? decoded['cursors'] : null;
+        if (cursorsRaw is! Map) return const <String, int>{};
+        final result = <String, int>{};
+        for (final entry in cursorsRaw.entries) {
+          final k = entry.key;
+          final v = entry.value;
+          if (k is String && k.trim().isNotEmpty && v is num && v.toInt() > 0) {
+            result[k.trim()] = v.toInt();
+          }
+        }
+        return result;
+      } on Object catch (error) {
+        debugPrint('Failed to decode orchestrator read cursors: $error');
+        return const <String, int>{};
+      }
+    });
+  }
+
+  /// Persists participant read cursors (`name -> lastReadSeq`) for [key].
+  Future<void> writeReadCursors(String key, Map<String, int> cursors) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty) return Future<void>.value();
+    final fileName = _readCursorsFile(trimmed);
+    final copy = <String, int>{
+      for (final entry in cursors.entries)
+        if (entry.key.trim().isNotEmpty && entry.value > 0)
+          entry.key.trim(): entry.value,
+    };
+    return _serialize(fileName, () async {
+      await _storage.writeRaw(
+        fileName,
+        jsonEncode({'version': 1, 'cursors': copy}),
       );
     });
   }
@@ -1415,5 +1748,6 @@ class OrchestratorBoardStore {
   void clearCache() {
     _headSeqCache.clear();
     _cachedWorkerIds = null;
+    _workerIdsLoadFuture = null;
   }
 }

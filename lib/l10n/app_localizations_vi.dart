@@ -2740,6 +2740,108 @@ class AppLocalizationsVi extends AppLocalizations {
   String get toolAccessedMcpResource => 'Đã truy cập tài nguyên MCP';
 
   @override
+  String get toolCheckingSwarmStatus => 'Đang kiểm tra trạng thái bầy';
+
+  @override
+  String get toolCheckedSwarmStatus => 'Đã kiểm tra trạng thái bầy';
+
+  @override
+  String get toolAddingSwarmWorker => 'Đang thêm thành viên bầy';
+
+  @override
+  String get toolAddedSwarmWorker => 'Đã thêm thành viên bầy';
+
+  @override
+  String get toolRemovingSwarmWorker => 'Đang gỡ thành viên bầy';
+
+  @override
+  String get toolRemovedSwarmWorker => 'Đã gỡ thành viên bầy';
+
+  @override
+  String get toolSwitchingWorkerModel => 'Đang đổi mô hình thành viên';
+
+  @override
+  String get toolSwitchedWorkerModel => 'Đã đổi mô hình thành viên';
+
+  @override
+  String get toolListingSwarmModels => 'Đang liệt kê mô hình bầy';
+
+  @override
+  String get toolListedSwarmModels => 'Đã liệt kê mô hình bầy';
+
+  @override
+  String get toolNamingSwarm => 'Đang đặt tên bầy';
+
+  @override
+  String get toolNamedSwarm => 'Đã đặt tên bầy';
+
+  @override
+  String get toolUpdatingSwarmChannel => 'Đang cập nhật kênh bầy';
+
+  @override
+  String get toolUpdatedSwarmChannel => 'Đã cập nhật kênh bầy';
+
+  @override
+  String get toolRunningSwarm => 'Đang chạy bầy';
+
+  @override
+  String get toolSwarm => 'Bầy';
+
+  @override
+  String get toolReadingSwarmBoard => 'Đang đọc bảng tin bầy';
+
+  @override
+  String get toolReadSwarmBoard => 'Đã đọc bảng tin bầy';
+
+  @override
+  String get toolWaitingSwarmBoard => 'Đang chờ bảng tin bầy';
+
+  @override
+  String get toolWaitedSwarmBoard => 'Đã chờ bảng tin bầy';
+
+  @override
+  String get toolReadingBoard => 'Đang đọc bảng tin';
+
+  @override
+  String get toolReadBoard => 'Đã đọc bảng tin';
+
+  @override
+  String get toolCheckingTeamStatus => 'Đang kiểm tra trạng thái nhóm';
+
+  @override
+  String get toolCheckedTeamStatus => 'Đã kiểm tra trạng thái nhóm';
+
+  @override
+  String get toolNamingBoard => 'Đang đặt tên bảng';
+
+  @override
+  String get toolNamedBoard => 'Đã đặt tên bảng';
+
+  @override
+  String get toolPausingMember => 'Đang tạm dừng';
+
+  @override
+  String get toolPausedMember => 'Đã tạm dừng';
+
+  @override
+  String get toolResumingMember => 'Đang tiếp tục';
+
+  @override
+  String get toolResumedMember => 'Đã tiếp tục';
+
+  @override
+  String get toolStoppingWorker => 'Đang dừng thành viên';
+
+  @override
+  String get toolStoppedWorker => 'Đã dừng thành viên';
+
+  @override
+  String get toolManagingTeam => 'Đang quản lý nhóm';
+
+  @override
+  String get toolManagedTeam => 'Đã quản lý nhóm';
+
+  @override
   String get goalAdopt => 'Đặt làm mục tiêu';
 
   @override
@@ -2913,6 +3015,17 @@ class AppLocalizationsVi extends AppLocalizations {
       locale: localeName,
       other: 'đã dùng $count công cụ',
       one: 'đã dùng 1 công cụ',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stepsMessaged(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'đã trao đổi $count tin nhắn',
+      one: 'đã trao đổi 1 tin nhắn',
     );
     return '$_temp0';
   }

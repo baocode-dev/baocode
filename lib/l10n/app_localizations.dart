@@ -4858,6 +4858,210 @@ abstract class AppLocalizations {
   /// **'Accessed MCP resource'**
   String get toolAccessedMcpResource;
 
+  /// No description provided for @toolCheckingSwarmStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking swarm status'**
+  String get toolCheckingSwarmStatus;
+
+  /// No description provided for @toolCheckedSwarmStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checked swarm status'**
+  String get toolCheckedSwarmStatus;
+
+  /// No description provided for @toolAddingSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Adding swarm worker'**
+  String get toolAddingSwarmWorker;
+
+  /// No description provided for @toolAddedSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Added swarm worker'**
+  String get toolAddedSwarmWorker;
+
+  /// No description provided for @toolRemovingSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Removing swarm worker'**
+  String get toolRemovingSwarmWorker;
+
+  /// No description provided for @toolRemovedSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed swarm worker'**
+  String get toolRemovedSwarmWorker;
+
+  /// No description provided for @toolSwitchingWorkerModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switching worker model'**
+  String get toolSwitchingWorkerModel;
+
+  /// No description provided for @toolSwitchedWorkerModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switched worker model'**
+  String get toolSwitchedWorkerModel;
+
+  /// No description provided for @toolListingSwarmModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Listing swarm models'**
+  String get toolListingSwarmModels;
+
+  /// No description provided for @toolListedSwarmModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Listed swarm models'**
+  String get toolListedSwarmModels;
+
+  /// No description provided for @toolNamingSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Naming swarm'**
+  String get toolNamingSwarm;
+
+  /// No description provided for @toolNamedSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Named swarm'**
+  String get toolNamedSwarm;
+
+  /// No description provided for @toolUpdatingSwarmChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating swarm channel'**
+  String get toolUpdatingSwarmChannel;
+
+  /// No description provided for @toolUpdatedSwarmChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated swarm channel'**
+  String get toolUpdatedSwarmChannel;
+
+  /// No description provided for @toolRunningSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Running swarm'**
+  String get toolRunningSwarm;
+
+  /// No description provided for @toolSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm'**
+  String get toolSwarm;
+
+  /// No description provided for @toolReadingSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading swarm board'**
+  String get toolReadingSwarmBoard;
+
+  /// No description provided for @toolReadSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Read swarm board'**
+  String get toolReadSwarmBoard;
+
+  /// No description provided for @toolWaitingSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting on swarm board'**
+  String get toolWaitingSwarmBoard;
+
+  /// No description provided for @toolWaitedSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Waited on swarm board'**
+  String get toolWaitedSwarmBoard;
+
+  /// No description provided for @toolReadingBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading board'**
+  String get toolReadingBoard;
+
+  /// No description provided for @toolReadBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Read board'**
+  String get toolReadBoard;
+
+  /// No description provided for @toolCheckingTeamStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking team status'**
+  String get toolCheckingTeamStatus;
+
+  /// No description provided for @toolCheckedTeamStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checked team status'**
+  String get toolCheckedTeamStatus;
+
+  /// No description provided for @toolNamingBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Naming board'**
+  String get toolNamingBoard;
+
+  /// No description provided for @toolNamedBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Named board'**
+  String get toolNamedBoard;
+
+  /// No description provided for @toolPausingMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Pausing'**
+  String get toolPausingMember;
+
+  /// No description provided for @toolPausedMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get toolPausedMember;
+
+  /// No description provided for @toolResumingMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Resuming'**
+  String get toolResumingMember;
+
+  /// No description provided for @toolResumedMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Resumed'**
+  String get toolResumedMember;
+
+  /// No description provided for @toolStoppingWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping worker'**
+  String get toolStoppingWorker;
+
+  /// No description provided for @toolStoppedWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped worker'**
+  String get toolStoppedWorker;
+
+  /// No description provided for @toolManagingTeam.
+  ///
+  /// In en, this message translates to:
+  /// **'Managing team'**
+  String get toolManagingTeam;
+
+  /// No description provided for @toolManagedTeam.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed team'**
+  String get toolManagedTeam;
+
   /// Button on a goal the agent proposed: sets it as the session's goal.
   ///
   /// In en, this message translates to:
@@ -5049,6 +5253,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{used 1 tool} other{used {count} tools}}'**
   String stepsUsed(int count);
+
+  /// No description provided for @stepsMessaged.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{exchanged 1 message} other{exchanged {count} messages}}'**
+  String stepsMessaged(int count);
 
   /// Between the parts of a folded run of steps' line.
   ///

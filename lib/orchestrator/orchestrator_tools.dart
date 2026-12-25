@@ -141,7 +141,12 @@ abstract final class OrchestratorTools {
             throw ArgumentError('text is required and must not be empty.');
           }
           final author = _resolveAuthor(runtime, call);
-          final event = await runtime.postMessage(from: author, text: text);
+          final result = await runtime.postMessageWithDelivery(
+            from: author,
+            text: text,
+          );
+          final event = result.event;
+          final delivery = result.delivery;
           final snap = runtime.snapshot;
           return jsonEncode({
             'seq': event.seq,
@@ -151,6 +156,7 @@ abstract final class OrchestratorTools {
             'isDone': event.isDone,
             'closed': snap.closed,
             'head': snap.head,
+            ...delivery.toJson(),
           });
         },
       ),
@@ -160,25 +166,36 @@ abstract final class OrchestratorTools {
         name: boardRead,
         description:
             'Reads messages from the shared orchestration board (advancing '
-            'your read cursor), or returns a live status table of all members '
+            'your read cursor, with optional mine_only / unread_only filters), '
+            'or returns a live status table of the coordinator and all workers '
             'when status=true.',
         inputSchema: _boardReadSchema,
         kind: ToolKind.read,
         offeredIn: offeredIn,
-        summary: (input, _) => input['status'] == true
-            ? 'status'
-            : (input['since'] != null ? 'since #${input['since']}' : 'recent'),
+        summary: (input, _) {
+          if (input['status'] == true) return 'status';
+          final parts = <String>[
+            if (input['since'] != null) 'since #${input['since']}',
+            if (input['unread_only'] == true) 'unread',
+            if (input['mine_only'] == true) 'mine',
+          ];
+          return parts.isEmpty ? 'recent' : parts.join(' ');
+        },
         run: (input, call) async {
           final runtime = resolveRuntime(call);
           final reader = _resolveAuthor(runtime, call);
           final since = (input['since'] as num?)?.toInt() ?? 0;
           final limit = (input['limit'] as num?)?.toInt() ?? 50;
           final status = input['status'] == true;
+          final mineOnly = input['mine_only'] == true;
+          final unreadOnly = input['unread_only'] == true;
           return runtime.readBoard(
             reader: reader,
             since: since,
             limit: limit,
             status: status,
+            mineOnly: mineOnly,
+            unreadOnly: unreadOnly,
           );
         },
       ),
@@ -270,7 +287,27 @@ abstract final class OrchestratorTools {
               });
 
             case 'pause':
-              final target = _nonEmpty(input['session']) ?? 'all';
+              final target = _nonEmpty(input['session']);
+              if (target == null) {
+                throw ArgumentError(
+                  'session is required when action is "pause". '
+                  'Valid values: a worker short name or session id, '
+                  '"workers" (workers only, never pauses coordinator), '
+                  '"$orchestratorCoordinatorName"/"coordinator", or "all".',
+                );
+              }
+              if (target.toLowerCase() == 'workers') {
+                final paused = await runtime.pauseWorkers(
+                  reason: _nonEmpty(input['reason']),
+                );
+                return jsonEncode({
+                  'ok': true,
+                  'target': 'workers',
+                  'paused': paused,
+                  'count': paused.length,
+                  'head': runtime.snapshot.head,
+                });
+              }
               final event = await runtime.pauseMember(
                 target,
                 reason: _nonEmpty(input['reason']),
@@ -283,7 +320,27 @@ abstract final class OrchestratorTools {
               });
 
             case 'resume':
-              final target = _nonEmpty(input['session']) ?? 'all';
+              final target = _nonEmpty(input['session']);
+              if (target == null) {
+                throw ArgumentError(
+                  'session is required when action is "resume". '
+                  'Valid values: a worker short name or session id, '
+                  '"workers" (paused workers only), '
+                  '"$orchestratorCoordinatorName"/"coordinator", or "all".',
+                );
+              }
+              if (target.toLowerCase() == 'workers') {
+                final resumed = await runtime.resumeWorkers(
+                  text: _nonEmpty(input['text']),
+                );
+                return jsonEncode({
+                  'ok': true,
+                  'target': 'workers',
+                  'resumed': resumed,
+                  'count': resumed.length,
+                  'head': runtime.snapshot.head,
+                });
+              }
               final event = await runtime.resumeMember(
                 target,
                 text: _nonEmpty(input['text']),
@@ -443,7 +500,20 @@ abstract final class OrchestratorTools {
       'status': {
         'type': 'boolean',
         'description':
-            'When true, return a live status table of all members instead of messages.',
+            'When true, return a live status table of the coordinator and all '
+            'workers instead of messages.',
+      },
+      'mine_only': {
+        'type': 'boolean',
+        'description':
+            'When true, return only messages mentioning you, @all, or your '
+            'own spawn brief.',
+      },
+      'unread_only': {
+        'type': 'boolean',
+        'description':
+            'When true, return only unread messages with seq greater than '
+            'your lastReadSeq.',
       },
     },
   };
@@ -463,9 +533,9 @@ abstract final class OrchestratorTools {
       'session': {
         'type': 'string',
         'description':
-            'Target member short name, session id, "指挥官"/"coordinator", or '
-            '"all" (required for "model" and "kill"; defaults to "all" for '
-            '"pause"/"resume").',
+            'Target member short name, session id, "workers" (workers only, '
+            'for pause/resume), "指挥官"/"coordinator", or "all" (required for '
+            '"model", "pause", "resume", and "kill").',
       },
       'agent': {
         'type': 'string',
@@ -507,6 +577,15 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
   final Workspace? workspace;
   final OrchestratorRuntime? Function(String? sessionId, String? cwd)?
   runtimeResolver;
+  final Map<OrchestratorSpawnPlan, OrchestratorSpawnReservation>
+  _pendingReservations = Map.identity();
+
+  /// Releases any in-flight spawn reservation associated with [plan] (called
+  /// automatically by `session_new` on spawn failure, or manually in tests).
+  void releaseSpawn(OrchestratorSpawnPlan plan) {
+    SessionTools.releaseSpawnCleanup(plan, run: false);
+    _pendingReservations.remove(plan)?.release();
+  }
 
   OrchestratorRuntime? _resolve(String? sessionId, [String? cwd]) {
     if (runtimeResolver?.call(sessionId, cwd) case final rt?) return rt;
@@ -634,97 +713,103 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     final runtime = _resolve(callerSessionId, callerCwd);
     if (runtime == null || !runtime.isEnabled) return null;
 
-    runtime.validateSpawn(
+    // Atomically validate locks & allocate/reserve shortName + files_owned
+    // synchronously before any async spawn awaits (worktree/fork/startAgent).
+    final reservation = runtime.reserveSpawn(
       callerSessionId: callerSessionId,
+      requestedName: requestedName,
       filesOwned: filesOwned,
     );
 
-    final assignedName = runtime.allocateShortName(requestedName ?? '');
-    final defaults = runtime.host.coordinatorDefaults();
+    try {
+      final assignedName = reservation.assignedName;
+      final normalizedFiles = reservation.filesOwned;
+      final defaults = runtime.host.coordinatorDefaults();
 
-    final trimmedAgent = requestedAgent?.trim() ?? '';
-    final trimmedModel = requestedModel?.trim() ?? '';
-    final trimmedEffort = requestedEffort?.trim() ?? '';
-    final explicitPlugin = parsePluginModelRef(trimmedModel);
+      final trimmedAgent = requestedAgent?.trim() ?? '';
+      final trimmedModel = requestedModel?.trim() ?? '';
+      final trimmedEffort = requestedEffort?.trim() ?? '';
+      final explicitPlugin = parsePluginModelRef(trimmedModel);
 
-    final String agentId;
-    if (trimmedAgent.isNotEmpty) {
-      agentId = canonicalOrchestratorAgentId(trimmedAgent);
-    } else if (explicitPlugin != null) {
-      agentId = canonicalOrchestratorAgentId(explicitPlugin.pluginId);
-    } else if (trimmedModel.isNotEmpty) {
-      agentId = _inferAgentIdForModel(
-        trimmedModel,
-        catalog: runtime.host.discoverModels(),
-        preferredAgentId: defaults?.agentId,
+      final String agentId;
+      if (trimmedAgent.isNotEmpty) {
+        agentId = canonicalOrchestratorAgentId(trimmedAgent);
+      } else if (explicitPlugin != null) {
+        agentId = canonicalOrchestratorAgentId(explicitPlugin.pluginId);
+      } else if (trimmedModel.isNotEmpty) {
+        agentId = _inferAgentIdForModel(
+          trimmedModel,
+          catalog: runtime.host.discoverModels(),
+          preferredAgentId: defaults?.agentId,
+        );
+      } else if (defaults != null && defaults.agentId.isNotEmpty) {
+        agentId = canonicalOrchestratorAgentId(defaults.agentId);
+      } else {
+        agentId = 'claude-code';
+      }
+
+      final String? model;
+      if (trimmedModel.isNotEmpty) {
+        model = explicitPlugin != null &&
+                canonicalOrchestratorAgentId(explicitPlugin.pluginId) == agentId
+            ? explicitPlugin.modelId
+            : trimmedModel;
+      } else if (trimmedAgent.isEmpty &&
+          defaults != null &&
+          defaults.modelId.isNotEmpty) {
+        model = defaults.modelId;
+      } else {
+        model = null;
+      }
+
+      final String? effort;
+      if (trimmedEffort.isNotEmpty) {
+        effort = trimmedEffort;
+      } else if (defaults != null &&
+          defaults.effort.isNotEmpty &&
+          (trimmedModel.isEmpty ||
+              canonicalOrchestratorAgentId(defaults.agentId) == agentId)) {
+        effort = defaults.effort;
+      } else {
+        effort = null;
+      }
+
+      // Worktree is ONLY created when explicitly requested (default = inherit).
+      final worktreeBranch =
+          (requestedWorktree != null && requestedWorktree.trim().isNotEmpty)
+          ? requestedWorktree.trim()
+          : null;
+
+      final workerNote = _buildWorkerIdentityNote(
+        assignedName: assignedName,
+        filesOwned: normalizedFiles,
+        worktreeBranch: worktreeBranch,
+        existingPeers: [
+          orchestratorCoordinatorName,
+          for (final m in runtime.snapshot.members)
+            if (m.status != OrchestratorLiveStatus.killed) m.name,
+        ],
       );
-    } else if (defaults != null && defaults.agentId.isNotEmpty) {
-      agentId = canonicalOrchestratorAgentId(defaults.agentId);
-    } else {
-      agentId = 'claude-code';
+
+      final plan = OrchestratorSpawnPlan(
+        assignedName: assignedName,
+        agentId: agentId,
+        parentSessionId: runtime.sessionId ?? callerSessionId,
+        model: model,
+        effort: effort,
+        worktreeBranch: worktreeBranch,
+        fork: fork,
+        workerSystemNote: workerNote,
+        filesOwned: normalizedFiles,
+        brief: brief?.trim() ?? '',
+      );
+      _pendingReservations[plan] = reservation;
+      SessionTools.registerSpawnCleanup(plan, () => releaseSpawn(plan));
+      return plan;
+    } on Object {
+      reservation.release();
+      rethrow;
     }
-
-    final String? model;
-    if (trimmedModel.isNotEmpty) {
-      model = explicitPlugin != null &&
-              canonicalOrchestratorAgentId(explicitPlugin.pluginId) == agentId
-          ? explicitPlugin.modelId
-          : trimmedModel;
-    } else if (trimmedAgent.isEmpty &&
-        defaults != null &&
-        defaults.modelId.isNotEmpty) {
-      model = defaults.modelId;
-    } else {
-      model = null;
-    }
-
-    final String? effort;
-    if (trimmedEffort.isNotEmpty) {
-      effort = trimmedEffort;
-    } else if (defaults != null &&
-        defaults.effort.isNotEmpty &&
-        (trimmedModel.isEmpty ||
-            canonicalOrchestratorAgentId(defaults.agentId) == agentId)) {
-      effort = defaults.effort;
-    } else {
-      effort = null;
-    }
-
-    // Worktree is ONLY created when explicitly requested (default = inherit).
-    final worktreeBranch =
-        (requestedWorktree != null && requestedWorktree.trim().isNotEmpty)
-        ? requestedWorktree.trim()
-        : null;
-
-    final normalizedFiles = [
-      for (final f in filesOwned)
-        if (normalizeOrchestratorScopePath(f).isNotEmpty)
-          normalizeOrchestratorScopePath(f),
-    ];
-
-    final workerNote = _buildWorkerIdentityNote(
-      assignedName: assignedName,
-      filesOwned: normalizedFiles,
-      worktreeBranch: worktreeBranch,
-      existingPeers: [
-        orchestratorCoordinatorName,
-        for (final m in runtime.snapshot.members)
-          if (m.status != OrchestratorLiveStatus.killed) m.name,
-      ],
-    );
-
-    return OrchestratorSpawnPlan(
-      assignedName: assignedName,
-      agentId: agentId,
-      parentSessionId: runtime.sessionId ?? callerSessionId,
-      model: model,
-      effort: effort,
-      worktreeBranch: worktreeBranch,
-      fork: fork,
-      workerSystemNote: workerNote,
-      filesOwned: normalizedFiles,
-      brief: brief?.trim() ?? '',
-    );
   }
 
   static String _inferAgentIdForModel(
@@ -816,31 +901,38 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     required AgentThread thread,
     String? worktreePath,
   }) async {
-    final runtime = _resolve(callerSessionId);
-    if (runtime == null) return;
-    final rawThreadId = thread.id;
-    final sid = (rawThreadId != null && rawThreadId.isNotEmpty)
-        ? rawThreadId
-        : SessionTools.idOf(thread);
+    final reservation = _pendingReservations.remove(plan);
+    SessionTools.releaseSpawnCleanup(plan, run: false);
+    try {
+      final runtime = _resolve(callerSessionId);
+      if (runtime == null) return;
+      final rawThreadId = thread.id;
+      final sid = (rawThreadId != null && rawThreadId.isNotEmpty)
+          ? rawThreadId
+          : SessionTools.idOf(thread);
 
-    await runtime.recordSpawn(
-      name: plan.assignedName,
-      sessionId: sid,
-      agent: plan.agentId,
-      model: plan.model ?? '',
-      effort: plan.effort ?? '',
-      worktreeBranch: plan.worktreeBranch,
-      worktreePath: worktreePath,
-      filesOwned: plan.filesOwned,
-      brief: plan.brief,
-    );
-
-    if (runtime.host case final WorkspaceOrchestratorHost liveHost) {
-      liveHost.attachWorkerThread(
-        plan.assignedName,
-        thread,
+      await runtime.recordSpawn(
+        name: plan.assignedName,
+        sessionId: sid,
+        agent: plan.agentId,
+        model: plan.model ?? '',
+        effort: plan.effort ?? '',
+        worktreeBranch: plan.worktreeBranch,
         worktreePath: worktreePath,
+        filesOwned: plan.filesOwned,
+        brief: plan.brief,
+        reservation: reservation,
       );
+
+      if (runtime.host case final WorkspaceOrchestratorHost liveHost) {
+        liveHost.attachWorkerThread(
+          plan.assignedName,
+          thread,
+          worktreePath: worktreePath,
+        );
+      }
+    } finally {
+      reservation?.release();
     }
   }
 

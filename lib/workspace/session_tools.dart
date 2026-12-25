@@ -98,12 +98,49 @@ abstract final class SessionTools {
       'without waking or interrupting it; session_models, the models one '
       'can be on, as the user picks them.';
 
+  static const _orchestratorInstructions =
+      'BaoCode Orchestrator Mode is active for this workspace: use '
+      'session_new (coordinator-only) to spawn parallel workers, '
+      'session_models to inspect available agents/models/efforts, '
+      'session_merge (coordinator-only) to merge finished worktree branches, '
+      'and session_read/session_changes to inspect workers passively. '
+      'In Orchestrator Mode, workers do NOT send automatic full-reply '
+      'completion reports — coordination flows exclusively through the shared '
+      'board via board_post (@指挥官 / @name / @all, prefixing [done] when '
+      'finished). After spawning workers via session_new, end your turn and '
+      'wait for automatic @指挥官 board wakeups rather than polling '
+      'board_read or calling session_wait in a loop.';
+
   /// What was sent lately, by whom to whom: the same task not sent twice.
   static final Map<(String?, String), (String, DateTime)> _sent = {};
 
   /// Worktrees created via `session_new`, by thread, for `session_merge`.
   static final Map<AgentThread, ({String path, String branch})> _worktrees =
       Map.identity();
+
+  /// Per-plan abort cleanups registered by the orchestrator bridge so failed
+  /// `session_new` calls release in-flight name/`files_owned` reservations.
+  static final Map<OrchestratorSpawnPlan, void Function()> _spawnCleanups =
+      Map.identity();
+
+  /// Registers a cleanup callback invoked if `session_new` fails before
+  /// [OrchestratorSessionBridge.onWorkerSpawned] completes.
+  static void registerSpawnCleanup(
+    OrchestratorSpawnPlan plan,
+    void Function() cleanup,
+  ) {
+    _spawnCleanups[plan] = cleanup;
+  }
+
+  /// Removes (and optionally invokes when [run] is `true`) any abort cleanup
+  /// registered for [plan].
+  static void releaseSpawnCleanup(
+    OrchestratorSpawnPlan plan, {
+    bool run = false,
+  }) {
+    final cleanup = _spawnCleanups.remove(plan);
+    if (run) cleanup?.call();
+  }
 
   static const _resendAfter = Duration(minutes: 10);
 
@@ -149,10 +186,14 @@ abstract final class SessionTools {
     for (final tool in _tools(workspace)) {
       ClaudeSdkTools.register(tool);
     }
-    ClaudeSdkTools.instructFor(
-      _feature,
-      (cwd) => _offeredIn(workspace, cwd) ? _instructions : null,
-    );
+    ClaudeSdkTools.instructFor(_feature, (cwd) {
+      if (!_offeredIn(workspace, cwd)) return null;
+      if (_botAt(cwd) == null &&
+          (orchestratorBridge?.isOrchestratorActiveInCwd(cwd) ?? false)) {
+        return _orchestratorInstructions;
+      }
+      return _instructions;
+    });
   }
 
   /// Stops automatic `_Reports` completion/failure delivery for [thread]
@@ -180,6 +221,7 @@ abstract final class SessionTools {
     _bots = null;
     _sent.clear();
     _worktrees.clear();
+    _spawnCleanups.clear();
   }
 
   /// A project's agent's with the setting on (or while in Orchestrator Mode);
@@ -483,9 +525,10 @@ abstract final class SessionTools {
             "from the user: in a project of theirs (this one's if none), "
             'with their approvals as yours are, on the model given '
             "(session_models lists them) or else the user's default for new "
-            'conversations. It reports back to you by '
-            'itself once it is done, fails or waits on the user. Only for '
-            'work the user has you hand out.',
+            'conversations. Outside Orchestrator Mode it reports back by '
+            'itself once done, failed, or waiting on the user; in Orchestrator '
+            'Mode updates arrive on the shared board via board_post '
+            '(@mentions) instead. Only for work the user has you hand out.',
         {
           'text': {'type': 'string', 'description': 'The task, in full.'},
           'project': {
@@ -601,93 +644,104 @@ abstract final class SessionTools {
               : null;
 
           if (plan != null) {
-            final worktree = switch (plan.worktreeBranch) {
-              final String branch when branch.trim().isNotEmpty =>
-                await _newWorktree(workspace, project, branch.trim()),
-              _ => null,
-            };
-            final targetKernel = kernelNamed(workspace, plan.agentId);
-            SessionRecord? forkedRecord;
-            final sameKernel =
-                targetKernel == null ||
-                caller == null ||
-                targetKernel.id == caller.kernel.id;
-            if (plan.fork &&
-                caller != null &&
-                sameKernel &&
-                caller.session.canFork) {
-              try {
-                forkedRecord = await caller.session.fork(
-                  title: plan.assignedName,
-                );
-              } on Object {
-                forkedRecord = null;
+            var spawned = false;
+            try {
+              final worktree = switch (plan.worktreeBranch) {
+                final String branch when branch.trim().isNotEmpty =>
+                  await _newWorktree(workspace, project, branch.trim()),
+                _ => null,
+              };
+              final targetKernel = kernelNamed(workspace, plan.agentId);
+              SessionRecord? forkedRecord;
+              final sameKernel =
+                  targetKernel == null ||
+                  caller == null ||
+                  targetKernel.id == caller.kernel.id;
+              if (plan.fork &&
+                  caller != null &&
+                  sameKernel &&
+                  caller.session.canFork) {
+                try {
+                  forkedRecord = await caller.session.fork(
+                    title: plan.assignedName,
+                  );
+                } on Object {
+                  forkedRecord = null;
+                }
+              }
+              final thread = workspace.startAgent(
+                project,
+                kernel:
+                    targetKernel ??
+                    (forkedRecord != null ? caller?.kernel : null),
+                cwd: worktree?.path ?? forkedRecord?.cwd,
+                resume: forkedRecord,
+                approvesAll: true,
+                noQuestions: true,
+                disallowedTools: const [
+                  'AskUserQuestion',
+                  'EnterPlanMode',
+                  'ExitPlanMode',
+                ],
+                hideFromSidebar: true,
+                parentSessionId: plan.parentSessionId,
+              );
+              if (worktree != null) _worktrees[thread] = worktree;
+              if (forkedRecord != null) {
+                await _opened(thread);
+              }
+              final session = thread.session;
+              bridge!.selectModelForAgent(
+                session,
+                plan.agentId,
+                plan.model,
+                effort: plan.effort,
+              );
+              workspace.rename(thread, plan.assignedName);
+              await bridge.onWorkerSpawned(
+                callerSessionId: call.sessionId ?? plan.parentSessionId,
+                plan: plan,
+                thread: thread,
+                worktreePath: worktree?.path,
+              );
+              spawned = true;
+              SessionTools.releaseSpawnCleanup(plan, run: false);
+              final suppressAutoReport = _suppressAutoReport(call, thread);
+              _hand(
+                workspace,
+                call,
+                thread,
+                switch (worktree) {
+                  (:final path, :final branch) =>
+                    'Work in $path (branch $branch, a worktree made for this '
+                        'task): read and edit the files and run the commands '
+                        'there.\n\n$text',
+                  null => text,
+                },
+                replaceSystemNote: plan.workerSystemNote,
+              );
+              return [
+                'Started: ${plan.assignedName} in ${project.name}'
+                    '${switch (_modelOf(thread)) {
+                      final model? => ', on $model',
+                      null => '',
+                    }}.',
+                if (worktree case (:final path, :final branch))
+                  'It works in $path, on the new branch $branch.',
+                if (forkedRecord != null)
+                  'Forked context from caller conversation.',
+                if (suppressAutoReport)
+                  'Updates arrive on the shared board via board_post (@mentions); '
+                      'end your turn once all workers are spawned and wait for '
+                      'automatic @指挥官 wakeups.'
+                else
+                  _toldOf(call.cwd),
+              ].join(' ');
+            } finally {
+              if (!spawned) {
+                SessionTools.releaseSpawnCleanup(plan, run: true);
               }
             }
-            final thread = workspace.startAgent(
-              project,
-              kernel:
-                  targetKernel ??
-                  (forkedRecord != null ? caller?.kernel : null),
-              cwd: worktree?.path ?? forkedRecord?.cwd,
-              resume: forkedRecord,
-              approvesAll: true,
-              noQuestions: true,
-              disallowedTools: const [
-                'AskUserQuestion',
-                'EnterPlanMode',
-                'ExitPlanMode',
-              ],
-              hideFromSidebar: true,
-              parentSessionId: plan.parentSessionId,
-            );
-            if (worktree != null) _worktrees[thread] = worktree;
-            if (forkedRecord != null) {
-              await _opened(thread);
-            }
-            final session = thread.session;
-            bridge!.selectModelForAgent(
-              session,
-              plan.agentId,
-              plan.model,
-              effort: plan.effort,
-            );
-            workspace.rename(thread, plan.assignedName);
-            await bridge.onWorkerSpawned(
-              callerSessionId: call.sessionId ?? plan.parentSessionId,
-              plan: plan,
-              thread: thread,
-              worktreePath: worktree?.path,
-            );
-            final suppressAutoReport = _suppressAutoReport(call, thread);
-            _hand(
-              workspace,
-              call,
-              thread,
-              switch (worktree) {
-                (:final path, :final branch) =>
-                  'Work in $path (branch $branch, a worktree made for this '
-                      'task): read and edit the files and run the commands '
-                      'there.\n\n$text',
-                null => text,
-              },
-              replaceSystemNote: plan.workerSystemNote,
-            );
-            return [
-              'Started: ${plan.assignedName} in ${project.name}'
-                  '${switch (_modelOf(thread)) {
-                    final model? => ', on $model',
-                    null => '',
-                  }}.',
-              if (worktree case (:final path, :final branch))
-                'It works in $path, on the new branch $branch.',
-              if (forkedRecord != null)
-                'Forked context from caller conversation.',
-              if (suppressAutoReport)
-                'Updates arrive on the shared board via board_post (@mentions).'
-              else
-                _toldOf(call.cwd),
-            ].join(' ');
           }
 
           // Checked before anything is made.
@@ -795,9 +849,11 @@ abstract final class SessionTools {
         'Gives another conversation a message, as from the user: it goes '
             'on in its own folder, context and permissions. One with no '
             'process now is resumed; one at work gets it in its queue, its '
-            'turn not cut short. It reports back to you by itself once it '
-            'is done, fails or waits on the user. Not given while it waits '
-            'on the user (they decide that), nor the same message twice. '
+            'turn not cut short. Outside Orchestrator Mode it reports back by '
+            'itself once done, failed, or waiting on the user; in Orchestrator '
+            'Mode prefer board_post (@name) for coordination. Not given while '
+            'it waits on the user (they decide that), nor the same message '
+            'twice. '
             'With [model], it goes on on that model (as the user would pick '
             'it). Only what the user has you hand on.',
         {
@@ -928,9 +984,11 @@ abstract final class SessionTools {
         'session_wait',
         'Waits for other conversations to stop working (done, failed, or '
             'waiting on the user), up to so many seconds: the first of them '
-            'to stop says where it stands, with its whole reply. Those you '
-            'started or wrote to report back by themselves: wait only when '
-            'you have nothing else to do.',
+            'to stop says where it stands, with its whole reply. Outside '
+            'Orchestrator Mode those you started or wrote to report back by '
+            'themselves (wait only when you have nothing else to do); in '
+            'Orchestrator Mode end your turn and wait for automatic '
+            'board_post (@指挥官) wakeups rather than waiting or polling.',
         {
           'session': sessionId,
           'sessions': {

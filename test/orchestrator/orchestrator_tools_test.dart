@@ -15,10 +15,17 @@ class _StubHost extends NoopOrchestratorHostDelegate {
   final List<String> paused = [];
   final List<({String member, String? text})> resumed = [];
   final List<String> stopped = [];
+  int coordinatorPauses = 0;
+  final List<String?> coordinatorResumes = [];
 
   @override
   Future<void> pauseMember(OrchestratorMemberView member) async {
     paused.add(member.name);
+  }
+
+  @override
+  Future<void> pauseCoordinator() async {
+    coordinatorPauses++;
   }
 
   @override
@@ -27,6 +34,11 @@ class _StubHost extends NoopOrchestratorHostDelegate {
     String? text,
   }) async {
     resumed.add((member: member.name, text: text));
+  }
+
+  @override
+  Future<void> resumeCoordinator({String? text}) async {
+    coordinatorResumes.add(text);
   }
 
   @override
@@ -257,6 +269,19 @@ void main() {
     expect(plan.workerSystemNote, contains('board_post'));
     expect(plan.workerSystemNote, contains('[done]'));
 
+    // While plan holds its in-flight reservation, another overlapping spawn is blocked.
+    await expectLater(
+      () => bridge.prepareSpawn(
+        callerSessionId: 'coord-1',
+        callerCwd: '/repo',
+        requestedName: '后端',
+        filesOwned: const ['lib/api/routes.dart'],
+      ),
+      throwsA(isA<OrchestratorOwnershipConflictException>()),
+    );
+    // Release the test-only plan reservation before invoking recordSpawn directly.
+    bridge.releaseSpawn(plan);
+
     await runtime.recordSpawn(
       name: '后端',
       sessionId: 'w-1',
@@ -434,6 +459,162 @@ void main() {
     expect(explicitPluginPlan.model, 'gpt-6.3-astra');
   });
 
+  test('orchestrator_control requires explicit session for pause/resume, supports "workers", and board_post/board_read expose delivery + filters', () async {
+    final host = _StubHost(
+      defaults: (
+        agentId: 'claude-code',
+        modelId: 'claude-opus-4-6',
+        effort: 'high',
+      ),
+      probes: const {
+        '后端': OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+        '前端': OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+      },
+    );
+    final runtime = OrchestratorRuntime(
+      host: host,
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+      sessionId: 'coord-1',
+      cwd: '/repo',
+    );
+    addTearDown(runtime.dispose);
+    runtime.enter();
+
+    await runtime.recordSpawn(
+      name: '后端',
+      sessionId: 'w-be',
+      agent: 'codex',
+      model: 'gpt-5.4-codex',
+      brief: 'API work',
+    );
+    await runtime.recordSpawn(
+      name: '前端',
+      sessionId: 'w-fe',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'UI work',
+    );
+    await runtime.recordSpawn(
+      name: '废弃',
+      sessionId: 'w-dead',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'Old work',
+    );
+    await runtime.recordKill('废弃');
+
+    final tools = {
+      for (final t in OrchestratorTools.buildTools(
+        runtimeResolver: (_) => runtime,
+      ))
+        t.name: t,
+    };
+    const coordCall = ClaudeSdkCall(cwd: '/repo', sessionId: 'coord-1');
+    const feCall = ClaudeSdkCall(cwd: '/repo', sessionId: 'w-fe');
+
+    // Missing session on pause/resume MUST throw an actionable error listing valid values.
+    await expectLater(
+      () => tools['orchestrator_control']!.run({'action': 'pause'}, coordCall),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.message.toString(),
+          'message',
+          allOf(contains('workers'), contains('指挥官'), contains('all')),
+        ),
+      ),
+    );
+    await expectLater(
+      () => tools['orchestrator_control']!.run({'action': 'resume'}, coordCall),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.message.toString(),
+          'message',
+          allOf(contains('workers'), contains('指挥官'), contains('all')),
+        ),
+      ),
+    );
+
+    // Pause ONLY workers via session="workers" -> never touches coordinator!
+    final pauseWorkersRes =
+        jsonDecode(
+              await tools['orchestrator_control']!.run(
+                    {'action': 'pause', 'session': 'workers', 'reason': 'sync'},
+                    coordCall,
+                  )
+                  as String,
+            )
+            as Map;
+    expect(pauseWorkersRes['ok'], isTrue);
+    expect(pauseWorkersRes['target'], 'workers');
+    expect(pauseWorkersRes['paused'], ['后端', '前端']);
+    expect(host.coordinatorPauses, 0);
+    expect(runtime.snapshot.coordinatorPaused, isFalse);
+
+    // Resume ONLY frontend individually, then resume "workers" -> resumes ONLY still-paused 后端.
+    await tools['orchestrator_control']!.run(
+      {'action': 'resume', 'session': '前端'},
+      coordCall,
+    );
+    host.resumed.clear();
+    final resumeWorkersRes =
+        jsonDecode(
+              await tools['orchestrator_control']!.run(
+                    {
+                      'action': 'resume',
+                      'session': 'workers',
+                      'text': 'finish api',
+                    },
+                    coordCall,
+                  )
+                  as String,
+            )
+            as Map;
+    expect(resumeWorkersRes['resumed'], ['后端']);
+    expect(host.coordinatorResumes, isEmpty);
+
+    // Pause 前端 again so board_post can exercise every delivery bucket.
+    await tools['orchestrator_control']!.run(
+      {'action': 'pause', 'session': '前端'},
+      coordCall,
+    );
+
+    final deliveryRes =
+        jsonDecode(
+              await tools['board_post']!.run(
+                    {
+                      'text':
+                          'Ignore `@all` in code; ping @后端 @前端 @废弃 @unknown_peer',
+                    },
+                    coordCall,
+                  )
+                  as String,
+            )
+            as Map;
+    expect(deliveryRes['isAll'], isFalse);
+    expect(deliveryRes['woken'], isEmpty);
+    expect(deliveryRes['deferred'], ['后端']); // working -> deferred
+    expect(deliveryRes['skipped_paused'], ['前端']);
+    expect(deliveryRes['skipped_killed'], ['废弃']);
+    expect(deliveryRes['unknown_mentions'], ['unknown_peer']);
+
+    // board_read tool supports mine_only, unread_only, and coordinator row in status: true.
+    final statusOut =
+        await tools['board_read']!.run({'status': true}, feCall) as String;
+    expect(statusOut, contains('指挥官 | coordinator'));
+    expect(statusOut, contains('前端 | worker'));
+
+    final mineOut =
+        await tools['board_read']!.run({'mine_only': true}, feCall) as String;
+    expect(mineOut, contains('UI work'));
+    expect(mineOut, isNot(contains('API work')));
+
+    final unreadOut =
+        await tools['board_read']!.run({'unread_only': true}, feCall) as String;
+    expect(unreadOut, contains('No new messages'));
+  });
+
   test('OrchestratorSkill documents v3 board tools with zero legacy concepts', () {
     final skill = OrchestratorSkill.text();
     for (final expected in [
@@ -445,6 +626,10 @@ void main() {
       'session_merge',
       'pause',
       'resume',
+      '"workers"',
+      'mine_only',
+      'unread_only',
+      'END your turn',
     ]) {
       expect(skill, contains(expected));
       expect(OrchestratorSkill.serverInstructions, contains(expected));

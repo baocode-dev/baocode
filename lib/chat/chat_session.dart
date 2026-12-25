@@ -170,7 +170,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     draft.addListener(_draftChanged);
     AutoKeepChangesSetting.changes?.addListener(_autoKeepChanged);
-    _orchestrator?.addListener(_orchestratorChanged);
+    if (_orchestrator case final runtime?) {
+      _lastOrchestratorStructureRevision = runtime.structureRevision;
+      runtime.addListener(_orchestratorChanged);
+    }
     _connect(kernel ?? this.kernels.first);
     final restoreId =
         kernelContext.resume?.id ??
@@ -186,6 +189,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   final bool _ownsOrchestrator;
   String? _boundOrchestratorSessionId;
   String? _restoredOrchestratorSessionId;
+  int? _lastOrchestratorStructureRevision;
 
   /// Whether its messages sent while the agent works show where they
   /// were sent ([KernelWorkspace.queuedInPlace]).
@@ -557,6 +561,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       cwd: kernelContext.cwd,
     );
     _boundOrchestratorSessionId = sessionId;
+    _lastOrchestratorStructureRevision = runtime.structureRevision;
     runtime.addListener(_orchestratorChanged);
     return _orchestrator = runtime;
   }
@@ -771,6 +776,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   void _orchestratorChanged() {
     if (_disposed) return;
+    final runtime = _orchestrator;
+    if (runtime == null) return;
+    final rev = runtime.structureRevision;
+    if (rev == _lastOrchestratorStructureRevision) return;
+    _lastOrchestratorStructureRevision = rev;
     _cache.clear();
     notifyListeners();
   }

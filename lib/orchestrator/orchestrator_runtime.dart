@@ -58,6 +58,77 @@ class OrchestratorOwnershipConflictException
   String toString() => '$message $nextAction';
 }
 
+/// Synchronous in-flight spawn reservation held between `prepareSpawn` and
+/// `recordSpawn` (or released on abort) to eliminate concurrent `session_new`
+/// TOCTOU races on short-name deduplication and `files_owned` write locks.
+class OrchestratorSpawnReservation {
+  OrchestratorSpawnReservation._({
+    required this.id,
+    required this.assignedName,
+    required List<String> filesOwned,
+    required void Function() onRelease,
+  }) : filesOwned = List.unmodifiable(filesOwned),
+       _releaseCallback = onRelease;
+
+  final int id;
+  final String assignedName;
+  final List<String> filesOwned;
+  final void Function() _releaseCallback;
+  bool _released = false;
+
+  bool get isReleased => _released;
+
+  void release() {
+    if (_released) return;
+    _released = true;
+    _releaseCallback();
+  }
+}
+
+/// Explicit delivery breakdown returned by `board_post` so the poster sees
+/// exactly which targets were woken, deferred, skipped, or unknown.
+@immutable
+class OrchestratorPostDelivery {
+  OrchestratorPostDelivery({
+    List<String> woken = const [],
+    List<String> deferred = const [],
+    List<String> skippedPaused = const [],
+    List<String> skippedKilled = const [],
+    List<String> unknownMentions = const [],
+  }) : woken = List.unmodifiable(woken),
+       deferred = List.unmodifiable(deferred),
+       skippedPaused = List.unmodifiable(skippedPaused),
+       skippedKilled = List.unmodifiable(skippedKilled),
+       unknownMentions = List.unmodifiable(unknownMentions);
+
+  final List<String> woken;
+  final List<String> deferred;
+  final List<String> skippedPaused;
+  final List<String> skippedKilled;
+  final List<String> unknownMentions;
+
+  Map<String, Object?> toJson() => {
+    'woken': woken,
+    'deferred': deferred,
+    'skipped_paused': skippedPaused,
+    'skipped_killed': skippedKilled,
+    if (unknownMentions.isNotEmpty) 'unknown_mentions': unknownMentions,
+  };
+}
+
+/// Combined board event and delivery outcome returned by
+/// [OrchestratorRuntime.postMessageWithDelivery].
+@immutable
+class OrchestratorPostResult {
+  const OrchestratorPostResult({
+    required this.event,
+    required this.delivery,
+  });
+
+  final OrchestratorEvent event;
+  final OrchestratorPostDelivery delivery;
+}
+
 /// Host bridge injected into [OrchestratorRuntime] connecting the stateless
 /// board engine to live `Workspace` threads, model discovery, wake delivery,
 /// in-place model switching / rate-limit handover, and the 0-token stall
@@ -69,6 +140,9 @@ abstract interface class OrchestratorHostDelegate {
   /// Samples the live execution state of member [name] / [sessionId] directly
   /// from its active thread without mirroring mutable status.
   OrchestratorLiveProbe probeMember(String name, String? sessionId);
+
+  /// Whether the live coordinator session is currently streaming/working.
+  bool isCoordinatorWorking();
 
   /// Returns the live coordinator session's `(agentId, modelId, effort)` for
   /// automatic inheritance when `session_new` omits them.
@@ -206,6 +280,9 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
       probes[name] ??
       (sessionId != null ? probes[sessionId] : null) ??
       OrchestratorLiveProbe.empty;
+
+  @override
+  bool isCoordinatorWorking() => false;
 
   @override
   ({String agentId, String modelId, String effort})? coordinatorDefaults() =>
@@ -487,7 +564,12 @@ class OrchestratorRuntime extends ChangeNotifier {
   final Map<String, String> _liveSessionIds = {};
   final Set<String> _persistedSessionUpgrades = {};
   final List<Future<void>> _pendingBackgroundWrites = [];
+  final Map<int, OrchestratorSpawnReservation> _pendingSpawns = {};
+  int _nextReservationId = 0;
   OrchestratorStallAlert? _stallAlert;
+  OrchestratorSnapshot? _cachedSnapshot;
+  int _structureRevision = 0;
+  String _lastLiveStructuralSignature = '';
   bool _pendingExitNote = false;
   bool _disposed = false;
 
@@ -499,9 +581,15 @@ class OrchestratorRuntime extends ChangeNotifier {
   List<OrchestratorEvent> get events => List.unmodifiable(_events);
   OrchestratorStallAlert? get stallAlert => _stallAlert;
 
+  /// Monotonic structural revision incremented when board events, mode state,
+  /// session binding, stall alerts, or live worker running/idle/error states
+  /// change — NOT on pure streaming activity-text or step-count ticks.
+  int get structureRevision => _structureRevision;
+
   /// Purely derived board snapshot combining [_events], live thread probes,
-  /// reader cursors, and the current stall alert.
-  OrchestratorSnapshot get snapshot => foldOrchestratorBoard(
+  /// reader cursors, and the current stall alert. Memoized until invalidated
+  /// by board event appends, cursor updates, or live state changes.
+  OrchestratorSnapshot get snapshot => _cachedSnapshot ??= foldOrchestratorBoard(
     _events,
     probeMember: host.probeMember,
     lastReadSeq: _lastReadSeq,
@@ -523,6 +611,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_disposed) return;
     _enabled = true;
     _pendingExitNote = false;
+    _bumpStructure();
     OrchestratorRuntimeRegistry.register(
       this,
       sessionId: _sessionId,
@@ -537,6 +626,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_disposed || !_enabled) return;
     _enabled = false;
     _pendingExitNote = true;
+    _bumpStructure();
     _notify();
   }
 
@@ -556,6 +646,9 @@ class OrchestratorRuntime extends ChangeNotifier {
           final buffered = List<OrchestratorEvent>.of(_events);
           unawaited(_migrateEventsToKey(cleanSid, buffered));
         }
+        if (_lastReadSeq.isNotEmpty) {
+          _schedulePersistReadCursors();
+        }
       }
       changed = true;
     }
@@ -571,7 +664,10 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_enabled || _events.isNotEmpty) {
       OrchestratorRuntimeRegistry.promote(this);
     }
-    if (changed) _notify();
+    if (changed) {
+      _bumpStructure();
+      _notify();
+    }
   }
 
   Future<void> _migrateEventsToKey(
@@ -595,17 +691,31 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (cleanSid == null || _disposed) return false;
     final loaded = await boardStore.readEvents(cleanSid);
     if (loaded.isEmpty || _disposed) return false;
+    final loadedCursors = await boardStore.readReadCursors(cleanSid);
+    if (_disposed) return false;
 
     _sessionId = cleanSid;
     _boardKey = cleanSid;
     _events
       ..clear()
       ..addAll(loaded);
+    _lastReadSeq
+      ..clear()
+      ..addAll(loadedCursors);
     _liveSessionIds.clear();
     _persistedSessionUpgrades.clear();
     _stallAlert = null;
+    _bumpStructure();
 
     final snap = snapshot;
+    if (snap.closed &&
+        !_lastReadSeq.containsKey(orchestratorCoordinatorName) &&
+        snap.head > 0) {
+      // Legacy closed boards written before cursor persistence should not
+      // resurface historical worker posts as unread for the coordinator.
+      _lastReadSeq[orchestratorCoordinatorName] = snap.head;
+      _invalidateSnapshot();
+    }
     if (!snap.closed) {
       _enabled = true;
     }
@@ -651,8 +761,43 @@ class OrchestratorRuntime extends ChangeNotifier {
     return event;
   }
 
+  /// Atomically validates [callerSessionId] and [filesOwned] against both
+  /// current active members and active in-flight spawn reservations, allocates
+  /// a unique short name from [requestedName], and reserves both until consumed
+  /// by [recordSpawn] or explicitly released via `reservation.release()`.
+  OrchestratorSpawnReservation reserveSpawn({
+    String? callerSessionId,
+    String? requestedName,
+    List<String> filesOwned = const [],
+  }) {
+    validateSpawn(
+      callerSessionId: callerSessionId,
+      filesOwned: filesOwned,
+    );
+    final assignedName = allocateShortName(requestedName ?? '');
+    final normalizedFiles = [
+      for (final f in filesOwned)
+        if (normalizeOrchestratorScopePath(f).isNotEmpty)
+          normalizeOrchestratorScopePath(f),
+    ];
+    final id = ++_nextReservationId;
+    late final OrchestratorSpawnReservation reservation;
+    reservation = OrchestratorSpawnReservation._(
+      id: id,
+      assignedName: assignedName,
+      filesOwned: normalizedFiles,
+      onRelease: () => _pendingSpawns.remove(id),
+    );
+    _pendingSpawns[id] = reservation;
+    return reservation;
+  }
+
   /// Records a newly spawned worker on the board, binds its session id, and
   /// publishes its initial `#seq` brief message.
+  ///
+  /// Re-verifies duplicate active name and `files_owned` lock conflicts as
+  /// defense-in-depth, consuming [reservation] when supplied (or holding an
+  /// ephemeral in-flight reservation across the async append otherwise).
   Future<OrchestratorEvent> recordSpawn({
     required String name,
     required String sessionId,
@@ -663,8 +808,12 @@ class OrchestratorRuntime extends ChangeNotifier {
     String? worktreePath,
     List<String> filesOwned = const [],
     required String brief,
+    OrchestratorSpawnReservation? reservation,
   }) async {
     final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError.value(name, 'name', 'Worker name must not be empty');
+    }
     final trimmedSid = sessionId.trim();
     final canonicalAgent = canonicalOrchestratorAgentId(agent);
     final normalizedFiles = [
@@ -673,39 +822,92 @@ class OrchestratorRuntime extends ChangeNotifier {
           normalizeOrchestratorScopePath(f),
     ];
 
-    _stallAlert = null;
-    final event = await _append(
-      (seq) => OrchestratorEvent(
-        seq: seq,
-        ts: _clock(),
-        type: OrchestratorEventType.spawn,
-        name: trimmedName,
-        sessionId: trimmedSid,
-        agent: canonicalAgent,
-        model: model.trim(),
-        effort: effort.trim(),
-        worktreeBranch: _nonEmpty(worktreeBranch),
-        worktreePath: _nonEmpty(worktreePath),
-        filesOwned: normalizedFiles,
-        brief: brief.trim(),
-        from: orchestratorCoordinatorName,
-      ),
-    );
-    _lastReadSeq[trimmedName] = event.seq;
-    if (trimmedSid.isNotEmpty) {
-      _liveSessionIds[trimmedName] = trimmedSid;
-      OrchestratorRuntimeRegistry.bindWorkerSession(
-        this,
-        trimmedSid,
-        memberName: trimmedName,
-        worktreePath: _nonEmpty(worktreePath),
-      );
-      unawaited(boardStore.recordWorkerId(trimmedSid));
+    // Defense-in-depth: re-verify duplicate active name & files_owned overlap
+    // against both snapshot members and other in-flight reservations.
+    final lowerName = trimmedName.toLowerCase();
+    for (final active in snapshot.members) {
+      if (active.status != OrchestratorLiveStatus.killed &&
+          active.name.toLowerCase() == lowerName) {
+        throw OrchestratorGateException(
+          code: 'duplicate_member_name',
+          message:
+              'Cannot spawn duplicate active worker name "$trimmedName".',
+          nextAction: 'Allocate a unique short name via allocateShortName().',
+        );
+      }
     }
-    OrchestratorRuntimeRegistry.promote(this);
-    _notify();
-    host.notifyBoardChanged();
-    return event;
+    for (final pending in _pendingSpawns.values) {
+      if (reservation != null && pending.id == reservation.id) continue;
+      if (pending.assignedName.toLowerCase() == lowerName) {
+        throw OrchestratorGateException(
+          code: 'duplicate_member_name',
+          message:
+              'Cannot spawn worker "$trimmedName": name is already reserved '
+              'by another in-flight spawn.',
+          nextAction: 'Allocate a unique short name via allocateShortName().',
+        );
+      }
+    }
+    validateSpawn(
+      filesOwned: normalizedFiles,
+      excludingReservation: reservation,
+    );
+
+    // Hold a synchronous reservation across the async `_append` when the
+    // caller invoked `recordSpawn` directly without `reserveSpawn`.
+    OrchestratorSpawnReservation? ephemeral;
+    if (reservation == null) {
+      final id = ++_nextReservationId;
+      ephemeral = OrchestratorSpawnReservation._(
+        id: id,
+        assignedName: trimmedName,
+        filesOwned: normalizedFiles,
+        onRelease: () => _pendingSpawns.remove(id),
+      );
+      _pendingSpawns[id] = ephemeral;
+    }
+
+    try {
+      _stallAlert = null;
+      final event = await _append(
+        (seq) => OrchestratorEvent(
+          seq: seq,
+          ts: _clock(),
+          type: OrchestratorEventType.spawn,
+          name: trimmedName,
+          sessionId: trimmedSid,
+          agent: canonicalAgent,
+          model: model.trim(),
+          effort: effort.trim(),
+          worktreeBranch: _nonEmpty(worktreeBranch),
+          worktreePath: _nonEmpty(worktreePath),
+          filesOwned: normalizedFiles,
+          brief: brief.trim(),
+          from: orchestratorCoordinatorName,
+        ),
+      );
+      _lastReadSeq[trimmedName] = event.seq;
+      if (trimmedSid.isNotEmpty) {
+        _liveSessionIds[trimmedName] = trimmedSid;
+        OrchestratorRuntimeRegistry.bindWorkerSession(
+          this,
+          trimmedSid,
+          memberName: trimmedName,
+          worktreePath: _nonEmpty(worktreePath),
+        );
+        unawaited(boardStore.recordWorkerId(trimmedSid));
+      }
+      _invalidateSnapshot();
+      // Release reservation ONLY after the spawn event is folded into `_events`.
+      reservation?.release();
+      ephemeral?.release();
+      OrchestratorRuntimeRegistry.promote(this);
+      _notify();
+      host.notifyBoardChanged();
+      return event;
+    } finally {
+      ephemeral?.release();
+    }
   }
 
   /// Updates the live session id for [memberName] when a kernel assigns its
@@ -748,7 +950,21 @@ class OrchestratorRuntime extends ChangeNotifier {
         unawaited(write.whenComplete(() => _pendingBackgroundWrites.remove(write)));
       }
     }
-    if (prev != trimmedSid) _notify();
+    if (prev != trimmedSid) {
+      _bumpStructure();
+      _notify();
+    }
+  }
+
+  void _schedulePersistReadCursors() {
+    final key = _boardKey.trim();
+    if (_disposed || key.isEmpty || _lastReadSeq.isEmpty) return;
+    final write = boardStore.writeReadCursors(
+      key,
+      Map<String, int>.of(_lastReadSeq),
+    );
+    _pendingBackgroundWrites.add(write);
+    unawaited(write.whenComplete(() => _pendingBackgroundWrites.remove(write)));
   }
 
   /// Waits for any background session-id upgrade writes to settle (for tests).
@@ -812,10 +1028,20 @@ class OrchestratorRuntime extends ChangeNotifier {
         RegExp(r'^t\d+$').hasMatch(s);
   }
 
-  /// Appends a `post` event to the board, advances the sender's read cursor,
-  /// closes the board if the coordinator posts `[done]` without `@mentions`,
-  /// and wakes mentioned targets (skipping sender and killed members).
+  /// Appends a `post` event to the board and returns only the persisted
+  /// [OrchestratorEvent]. See [postMessageWithDelivery] for the full delivery
+  /// breakdown (`woken`, `deferred`, `skipped_paused`, `skipped_killed`,
+  /// `unknown_mentions`).
   Future<OrchestratorEvent> postMessage({
+    required String from,
+    required String text,
+  }) async => (await postMessageWithDelivery(from: from, text: text)).event;
+
+  /// Appends a `post` event to the board without swallowing earlier unread peer
+  /// messages, closes the board if the coordinator posts `[done]` without
+  /// `@mentions`, wakes mentioned targets (skipping sender, paused, and killed
+  /// members), and returns both the event and explicit delivery outcome.
+  Future<OrchestratorPostResult> postMessageWithDelivery({
     required String from,
     required String text,
   }) async {
@@ -825,12 +1051,32 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
     final canonicalFrom = _canonicalParticipant(from);
     final preSnap = snapshot;
-    final rosterNames = [
-      for (final m in preSnap.members)
-        if (m.status != OrchestratorLiveStatus.killed) m.name,
-    ];
-    final parsed = OrchestratorMentions.parse(trimmedText, rosterNames);
+    final allMemberNames = [for (final m in preSnap.members) m.name];
+    final parsed = OrchestratorMentions.parseDetailed(
+      trimmedText,
+      allMemberNames,
+    );
     final isDone = OrchestratorMentions.isDoneMessage(trimmedText);
+
+    // Partition parsed mentions into active mentions (recorded on the event)
+    // vs killed members (reported under `skipped_killed`).
+    final activeMentions = <String>[];
+    final skippedKilled = <String>[];
+    final skippedKilledSet = <String>{};
+    for (final mention in parsed.mentions) {
+      if (mention == orchestratorCoordinatorName) {
+        activeMentions.add(mention);
+        continue;
+      }
+      final member = preSnap.memberByNameOrSession(mention);
+      if (member != null && member.status == OrchestratorLiveStatus.killed) {
+        if (skippedKilledSet.add(member.name)) {
+          skippedKilled.add(member.name);
+        }
+      } else {
+        activeMentions.add(mention);
+      }
+    }
 
     _stallAlert = null;
     final event = await _append(
@@ -845,10 +1091,30 @@ class OrchestratorRuntime extends ChangeNotifier {
         isDone: isDone,
       ),
     );
-    _lastReadSeq[canonicalFrom] = math.max(
-      _lastReadSeq[canonicalFrom] ?? 0,
-      event.seq,
+
+    // Do NOT advance the sender's read cursor across earlier unread peer
+    // messages — only advance when no unread messages exist between prevRead
+    // and this newly appended seq.
+    final killedBefore = {
+      for (final m in preSnap.members)
+        if (m.status == OrchestratorLiveStatus.killed) m.name,
+    };
+    final prevRead = lastReadSeqFor(canonicalFrom);
+    final hasEarlierUnread = preSnap.messages.any(
+      (m) =>
+          m.seq > prevRead &&
+          m.seq < event.seq &&
+          isOrchestratorMessageUnreadFor(
+            m,
+            canonicalFrom,
+            killedMembers: killedBefore,
+          ),
     );
+    if (!hasEarlierUnread) {
+      _lastReadSeq[canonicalFrom] = math.max(prevRead, event.seq);
+      _invalidateSnapshot();
+      _schedulePersistReadCursors();
+    }
 
     if (canonicalFrom == orchestratorCoordinatorName &&
         isDone &&
@@ -873,7 +1139,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       ts: event.ts,
       from: canonicalFrom,
       text: trimmedText,
-      mentions: parsed.mentions,
+      mentions: activeMentions,
       isAll: parsed.isAll,
       isDone: isDone,
     );
@@ -881,16 +1147,33 @@ class OrchestratorRuntime extends ChangeNotifier {
     var wakeCoord = false;
     final targetsToWake = <OrchestratorMemberView>[];
     final addedTargets = <String>{};
+    final skippedPaused = <String>[];
+    final skippedPausedSet = <String>{};
+
+    void recordSkippedPaused(String name) {
+      if (skippedPausedSet.add(name)) skippedPaused.add(name);
+    }
+
+    void recordSkippedKilled(String name) {
+      if (skippedKilledSet.add(name)) skippedKilled.add(name);
+    }
 
     if (parsed.isAll) {
-      if (canonicalFrom != orchestratorCoordinatorName &&
-          !postSnap.coordinatorPaused) {
-        wakeCoord = true;
+      if (canonicalFrom != orchestratorCoordinatorName) {
+        if (postSnap.coordinatorPaused) {
+          recordSkippedPaused(orchestratorCoordinatorName);
+        } else {
+          wakeCoord = true;
+        }
       }
       for (final m in postSnap.members) {
-        if (m.status == OrchestratorLiveStatus.killed ||
-            m.paused ||
-            m.name == canonicalFrom) {
+        if (m.name == canonicalFrom) continue;
+        if (m.status == OrchestratorLiveStatus.killed) {
+          recordSkippedKilled(m.name);
+          continue;
+        }
+        if (m.paused) {
+          recordSkippedPaused(m.name);
           continue;
         }
         if (addedTargets.add(m.name)) {
@@ -898,53 +1181,94 @@ class OrchestratorRuntime extends ChangeNotifier {
         }
       }
     } else {
-      for (final mention in parsed.mentions) {
+      for (final mention in activeMentions) {
         if (mention == canonicalFrom) continue;
         if (mention == orchestratorCoordinatorName) {
-          if (!postSnap.coordinatorPaused) {
+          if (postSnap.coordinatorPaused) {
+            recordSkippedPaused(orchestratorCoordinatorName);
+          } else {
             wakeCoord = true;
           }
           continue;
         }
         final member = postSnap.memberByNameOrSession(mention);
-        if (member != null &&
-            member.status != OrchestratorLiveStatus.killed &&
-            !member.paused &&
-            addedTargets.add(member.name)) {
+        if (member == null) continue;
+        if (member.status == OrchestratorLiveStatus.killed) {
+          recordSkippedKilled(member.name);
+          continue;
+        }
+        if (member.paused) {
+          recordSkippedPaused(member.name);
+          continue;
+        }
+        if (addedTargets.add(member.name)) {
           targetsToWake.add(member);
         }
       }
     }
 
+    final woken = <String>[];
+    final deferred = <String>[];
+
     if (wakeCoord) {
+      final coordBusy = host.isCoordinatorWorking();
       try {
         await host.wakeCoordinator(
           from: canonicalFrom,
           message: trimmedText,
           seq: event.seq,
         );
+        if (coordBusy) {
+          deferred.add(orchestratorCoordinatorName);
+        } else {
+          woken.add(orchestratorCoordinatorName);
+        }
       } on Object catch (error) {
         debugPrint('Orchestrator wakeCoordinator failed: $error');
       }
     }
     for (final member in targetsToWake) {
+      final isWorking = member.status == OrchestratorLiveStatus.working;
       try {
         await host.wakeMember(member: member, message: projected);
+        if (isWorking) {
+          deferred.add(member.name);
+        } else {
+          woken.add(member.name);
+        }
       } on Object catch (error) {
         debugPrint('Orchestrator wakeMember(${member.name}) failed: $error');
       }
     }
 
-    return event;
+    return OrchestratorPostResult(
+      event: event,
+      delivery: OrchestratorPostDelivery(
+        woken: woken,
+        deferred: deferred,
+        skippedPaused: skippedPaused,
+        skippedKilled: skippedKilled,
+        unknownMentions: parsed.unknown,
+      ),
+    );
   }
 
   /// Reads recent board posts (updating [reader]'s `lastReadSeq`) or returns a
-  /// live member status table when [status] is `true`.
+  /// live member status table (including the coordinator row) when [status] is
+  /// `true`.
+  ///
+  /// Optional filters:
+  /// - [mineOnly]: only messages mentioning [reader], `@all`, or [reader]'s
+  ///   own spawn brief.
+  /// - [unreadOnly]: only unread messages with `seq > callerLastReadSeq`
+  ///   (excluding [reader]'s own posts and unrelated peers' spawn briefs).
   String readBoard({
     required String reader,
     int since = 0,
     int limit = 50,
     bool status = false,
+    bool mineOnly = false,
+    bool unreadOnly = false,
   }) {
     final canonicalReader = _canonicalParticipant(reader);
     final snap = snapshot;
@@ -964,13 +1288,59 @@ class OrchestratorRuntime extends ChangeNotifier {
           '${alert.targetName != null ? ' (target: ${alert.targetName})' : ''}',
         );
       }
+      buf.writeln(
+        'name | role | status | model | done | lastRead | lastPost | unread | worktree | files_owned',
+      );
+
+      // Always include the coordinator row so workers can discover `@指挥官`
+      // purely from `board_read(status: true)`.
+      final coordDefaults = host.coordinatorDefaults();
+      final coordModelLabel = coordDefaults == null
+          ? ''
+          : formatOrchestratorModelAndEffort(
+              coordDefaults.modelId,
+              coordDefaults.effort,
+            );
+      final coordModelCol = coordDefaults == null
+          ? '-'
+          : (coordModelLabel.isEmpty
+                ? coordDefaults.agentId
+                : '${coordDefaults.agentId}/$coordModelLabel');
+      final coordBaseStatus = host.isCoordinatorWorking()
+          ? OrchestratorLiveStatus.working.name
+          : OrchestratorLiveStatus.waiting.name;
+      final coordStatusCol = snap.coordinatorPaused
+          ? '$coordBaseStatus(paused)'
+          : coordBaseStatus;
+      final coordReadSeq = lastReadSeqFor(orchestratorCoordinatorName);
+      final killedNames = {
+        for (final m in snap.members)
+          if (m.status == OrchestratorLiveStatus.killed) m.name,
+      };
+      var coordLastPostSeq = 0;
+      var coordUnread = 0;
+      for (final msg in snap.messages) {
+        if (msg.from == orchestratorCoordinatorName) {
+          if (msg.seq > coordLastPostSeq) coordLastPostSeq = msg.seq;
+        } else if (msg.seq > coordReadSeq &&
+            isOrchestratorMessageUnreadFor(
+              msg,
+              orchestratorCoordinatorName,
+              killedMembers: killedNames,
+            )) {
+          coordUnread++;
+        }
+      }
+      buf.writeln(
+        '$orchestratorCoordinatorName | coordinator | $coordStatusCol | '
+        '$coordModelCol | ${snap.closed} | #$coordReadSeq | '
+        '#$coordLastPostSeq | $coordUnread | - | -',
+      );
+
       if (snap.members.isEmpty) {
         buf.write('No workers spawned yet.');
         return buf.toString().trimRight();
       }
-      buf.writeln(
-        'name | status | model | done | lastRead | lastPost | unread | worktree | files_owned',
-      );
       for (final m in snap.members) {
         final modelLabel = formatOrchestratorModelAndEffort(m.model, m.effort);
         final modelCol = modelLabel.isEmpty ? m.agent : '${m.agent}/$modelLabel';
@@ -983,7 +1353,7 @@ class OrchestratorRuntime extends ChangeNotifier {
             ? ' | error: ${m.failure}'
             : '';
         buf.writeln(
-          '${m.name} | $statusCol | $modelCol | ${m.taskDone} | '
+          '${m.name} | worker | $statusCol | $modelCol | ${m.taskDone} | '
           '#${m.lastReadSeq} | #${m.lastPostSeq} | ${m.unreadCount} | '
           '$wtCol | $filesCol$failPart',
         );
@@ -992,39 +1362,105 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
 
     final cappedLimit = limit.clamp(1, 200);
-    final after = [
-      for (final m in snap.messages)
-        if (m.seq > since) m,
-    ];
-    if (after.isEmpty) {
+    final callerReadSeq = lastReadSeqFor(canonicalReader);
+    final readerLower = canonicalReader.toLowerCase();
+    final killedNames = {
+      for (final m in snap.members)
+        if (m.status == OrchestratorLiveStatus.killed) m.name,
+    };
+
+    final filtered = <OrchestratorBoardMessage>[];
+    for (final m in snap.messages) {
+      if (m.seq <= since) continue;
+      if (unreadOnly &&
+          (m.seq <= callerReadSeq ||
+              !isOrchestratorMessageUnreadFor(
+                m,
+                canonicalReader,
+                killedMembers: killedNames,
+              ))) {
+        continue;
+      }
+      if (mineOnly) {
+        final mentionsCaller = m.mentions.any(
+          (target) => target.toLowerCase() == readerLower,
+        );
+        if (!m.isAll && !mentionsCaller) continue;
+      }
+      filtered.add(m);
+    }
+
+    if (filtered.isEmpty) {
       return 'No new messages (head: #${snap.head}).';
     }
 
     final List<OrchestratorBoardMessage> selected;
-    final int omitted;
-    if (since > 0) {
-      selected = after.take(cappedLimit).toList();
-      omitted = after.length - selected.length;
-    } else if (after.length > cappedLimit) {
-      selected = after.sublist(after.length - cappedLimit);
-      omitted = 0;
+    final int omittedEarlier;
+    final int omittedLater;
+    if (since > 0 || unreadOnly) {
+      selected = filtered.take(cappedLimit).toList();
+      omittedEarlier = 0;
+      omittedLater = filtered.length - selected.length;
+    } else if (filtered.length > cappedLimit) {
+      omittedEarlier = filtered.length - cappedLimit;
+      selected = filtered.sublist(omittedEarlier);
+      omittedLater = 0;
     } else {
-      selected = after;
-      omitted = 0;
+      selected = filtered;
+      omittedEarlier = 0;
+      omittedLater = 0;
     }
 
     final latestReturned = selected.last.seq;
-    final prevRead = _lastReadSeq[canonicalReader] ?? 0;
-    if (latestReturned > prevRead) {
-      _lastReadSeq[canonicalReader] = latestReturned;
+    final prevRead = callerReadSeq;
+    final int nextReadSeq;
+    if (mineOnly) {
+      final returnedSeqs = {for (final m in selected) m.seq};
+      int? firstSkippedUnread;
+      for (final m in snap.messages) {
+        if (m.seq <= prevRead || m.seq >= latestReturned) continue;
+        if (returnedSeqs.contains(m.seq)) continue;
+        if (isOrchestratorMessageUnreadFor(
+          m,
+          canonicalReader,
+          killedMembers: killedNames,
+        )) {
+          firstSkippedUnread = firstSkippedUnread == null
+              ? m.seq
+              : math.min(firstSkippedUnread, m.seq);
+        }
+      }
+      if (firstSkippedUnread == null) {
+        nextReadSeq = latestReturned;
+      } else {
+        var contiguous = prevRead;
+        for (final m in selected) {
+          if (m.seq < firstSkippedUnread && m.seq > contiguous) {
+            contiguous = m.seq;
+          }
+        }
+        nextReadSeq = contiguous;
+      }
+    } else {
+      nextReadSeq = latestReturned;
+    }
+    if (nextReadSeq > (_lastReadSeq[canonicalReader] ?? 0)) {
+      _lastReadSeq[canonicalReader] = nextReadSeq;
+      _invalidateSnapshot();
+      _schedulePersistReadCursors();
       _notify();
     }
 
+    final todayLocal = _clock().toLocal();
     final buf = StringBuffer();
+    if (omittedEarlier > 0) {
+      buf.writeln(
+        'omitted_earlier: $omittedEarlier '
+        '(showing latest ${selected.length} of ${filtered.length} messages)',
+      );
+    }
     for (final m in selected) {
-      final hh = m.ts.hour.toString().padLeft(2, '0');
-      final mm = m.ts.minute.toString().padLeft(2, '0');
-      final ss = m.ts.second.toString().padLeft(2, '0');
+      final tsLabel = _formatLocalTimestamp(m.ts, todayLocal);
       final targetPart = m.isAll
           ? ' -> @all'
           : (m.mentions.isNotEmpty
@@ -1036,13 +1472,66 @@ class OrchestratorRuntime extends ChangeNotifier {
         if (m.isDone && !m.isClose) 'done',
       ];
       final tagPart = tags.isEmpty ? '' : ' [${tags.join(',')}]';
-      buf.writeln('#${m.seq} [$hh:$mm:$ss] ${m.from}$targetPart$tagPart: ${m.text}');
+      buf.writeln('#${m.seq} [$tsLabel] ${m.from}$targetPart$tagPart: ${m.text}');
     }
-    buf.write(
-      'head: #${snap.head}'
-      '${omitted > 0 ? ' ($omitted more after #${selected.last.seq})' : ''}',
-    );
+
+    final footerParts = <String>[
+      'head: #${snap.head}',
+      'next_since: ${selected.last.seq}',
+      if (omittedEarlier > 0) 'omitted_earlier: $omittedEarlier',
+      if (omittedLater > 0)
+        '$omittedLater more after #${selected.last.seq}',
+    ];
+    buf.write(footerParts.join(' | '));
+
+    // Explain internal non-message events (title/model/pause/resume/merge/kill/
+    // close) when they occupy sequence numbers around or between visible posts.
+    final gapStartSeq = omittedEarlier > 0
+        ? selected.first.seq
+        : (since > 0 ? since + 1 : 1);
+    final hasSeqGap =
+        selected.first.seq > gapStartSeq ||
+        snap.head > selected.last.seq ||
+        _hasInternalSeqJump(selected);
+    if (hasSeqGap) {
+      final msgSeqs = {for (final m in snap.messages) m.seq};
+      final internalTypes = <String>{};
+      for (final e in _events) {
+        if (e.seq >= gapStartSeq && !msgSeqs.contains(e.seq)) {
+          internalTypes.add(e.type.name);
+        }
+      }
+      if (internalTypes.isNotEmpty) {
+        buf.write(
+          '\nnote: sequence gaps correspond to internal non-message events '
+          '(${internalTypes.join('/')}), not missing posts.',
+        );
+      }
+    }
+
     return buf.toString();
+  }
+
+  static String _formatLocalTimestamp(DateTime utcTs, DateTime todayLocal) {
+    final local = utcTs.toLocal();
+    final sameDay =
+        local.year == todayLocal.year &&
+        local.month == todayLocal.month &&
+        local.day == todayLocal.day;
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    final ss = local.second.toString().padLeft(2, '0');
+    if (sameDay) return '$hh:$mm:$ss';
+    final mon = local.month.toString().padLeft(2, '0');
+    final day = local.day.toString().padLeft(2, '0');
+    return '$mon-$day $hh:$mm:$ss';
+  }
+
+  static bool _hasInternalSeqJump(List<OrchestratorBoardMessage> selected) {
+    for (var i = 1; i < selected.length; i++) {
+      if (selected[i].seq - selected[i - 1].seq > 1) return true;
+    }
+    return false;
   }
 
   /// Appends a `model` event recording an in-place model switch or rate-limit
@@ -1083,6 +1572,7 @@ class OrchestratorRuntime extends ChangeNotifier {
         worktreePath: member.worktreePath,
       );
       unawaited(boardStore.recordWorkerId(cleanSid));
+      _invalidateSnapshot();
     }
     _notify();
     host.notifyBoardChanged();
@@ -1132,11 +1622,19 @@ class OrchestratorRuntime extends ChangeNotifier {
   }) async {
     final trimmed = nameOrSession.trim();
     final lower = trimmed.toLowerCase();
-    if (trimmed.isEmpty || lower == 'all') {
+    if (trimmed.isEmpty) {
+      throw ArgumentError.value(
+        nameOrSession,
+        'nameOrSession',
+        'Target session is required for pause.',
+      );
+    }
+    if (lower == 'all') {
       return pauseAll(reason: reason);
     }
     if (trimmed == orchestratorCoordinatorName || lower == 'coordinator') {
-      await host.pauseCoordinator();
+      // Persist the pause event BEFORE stopping the coordinator's active turn
+      // so cancelling the active tool-call turn can never drop the board event.
       _stallAlert = null;
       final event = await _append(
         (seq) => OrchestratorEvent(
@@ -1149,6 +1647,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       );
       _notify();
       host.notifyBoardChanged();
+      await host.pauseCoordinator();
       return event;
     }
 
@@ -1159,6 +1658,7 @@ class OrchestratorRuntime extends ChangeNotifier {
         message: 'Cannot pause killed worker "${member.name}".',
       );
     }
+    _stallAlert = null;
     await host.pauseMember(member);
     final event = await _append(
       (seq) => OrchestratorEvent(
@@ -1183,7 +1683,14 @@ class OrchestratorRuntime extends ChangeNotifier {
   }) async {
     final trimmed = nameOrSession.trim();
     final lower = trimmed.toLowerCase();
-    if (trimmed.isEmpty || lower == 'all') {
+    if (trimmed.isEmpty) {
+      throw ArgumentError.value(
+        nameOrSession,
+        'nameOrSession',
+        'Target session is required for resume.',
+      );
+    }
+    if (lower == 'all') {
       return resumeAll(text: text);
     }
     final cleanText = _nonEmpty(text);
@@ -1229,11 +1736,80 @@ class OrchestratorRuntime extends ChangeNotifier {
     return event;
   }
 
-  /// Pauses the coordinator and every non-killed worker without destroying any
-  /// thread or worktree, appending a `pause(name: "all")` event.
+  /// Pauses ONLY non-killed, currently unpaused workers, persists their `pause`
+  /// events, and NEVER stops the main coordinator. Returns the paused worker
+  /// names.
+  Future<List<String>> pauseWorkers({String? reason}) async {
+    final snap = snapshot;
+    final targets = [
+      for (final m in snap.members)
+        if (m.status != OrchestratorLiveStatus.killed && !m.paused) m,
+    ];
+    if (targets.isEmpty) return const [];
+
+    _stallAlert = null;
+    final cleanReason = _nonEmpty(reason);
+    final pausedNames = <String>[];
+    for (final m in targets) {
+      await host.pauseMember(m);
+      await _append(
+        (seq) => OrchestratorEvent(
+          seq: seq,
+          ts: _clock(),
+          type: OrchestratorEventType.pause,
+          name: m.name,
+          reason: cleanReason,
+        ),
+      );
+      pausedNames.add(m.name);
+    }
+    _notify();
+    host.notifyBoardChanged();
+    return List.unmodifiable(pausedNames);
+  }
+
+  /// Resumes ONLY currently `paused` (non-killed) workers. NEVER wakes idle or
+  /// waiting unpaused workers, and NEVER touches the main coordinator. Returns
+  /// the resumed worker names.
+  Future<List<String>> resumeWorkers({String? text}) async {
+    final preSnap = snapshot;
+    final pausedTargets = [
+      for (final m in preSnap.members)
+        if (m.status != OrchestratorLiveStatus.killed && m.paused) m.name,
+    ];
+    if (pausedTargets.isEmpty) return const [];
+
+    final cleanText = _nonEmpty(text);
+    _stallAlert = null;
+    for (final name in pausedTargets) {
+      await _append(
+        (seq) => OrchestratorEvent(
+          seq: seq,
+          ts: _clock(),
+          type: OrchestratorEventType.resume,
+          name: name,
+          text: cleanText,
+        ),
+      );
+    }
+    _notify();
+
+    final postSnap = snapshot;
+    for (final name in pausedTargets) {
+      final member = postSnap.memberByNameOrSession(name);
+      if (member != null && member.status != OrchestratorLiveStatus.killed) {
+        await host.resumeMember(member: member, text: cleanText);
+      }
+    }
+    host.notifyBoardChanged();
+    return List.unmodifiable(pausedTargets);
+  }
+
+  /// Pauses every non-killed worker FIRST, persists `pause(name: "all")` to the
+  /// board, and ONLY THEN pauses the coordinator so stopping the coordinator's
+  /// active turn can never drop the board event.
   Future<OrchestratorEvent> pauseAll({String? reason}) async {
     final snap = snapshot;
-    await host.pauseCoordinator();
     for (final m in snap.members) {
       if (m.status == OrchestratorLiveStatus.killed) continue;
       await host.pauseMember(m);
@@ -1250,26 +1826,21 @@ class OrchestratorRuntime extends ChangeNotifier {
     );
     _notify();
     host.notifyBoardChanged();
+    await host.pauseCoordinator();
     return event;
   }
 
-  /// Resumes all paused participants (or all non-killed unfinished workers if
-  /// none were explicitly paused), appending a `resume(name: "all")` event.
+  /// Resumes ONLY actually `paused` participants (paused non-killed workers,
+  /// and coordinator only if `coordinatorPaused`). NEVER falls back to waking
+  /// unpaused idle/waiting workers.
   Future<OrchestratorEvent> resumeAll({String? text}) async {
     final preSnap = snapshot;
     final cleanText = _nonEmpty(text);
     final resumeCoord = preSnap.coordinatorPaused;
-    final pausedWorkers = [
+    final targetWorkerNames = [
       for (final m in preSnap.members)
         if (m.status != OrchestratorLiveStatus.killed && m.paused) m.name,
     ];
-    final targetWorkerNames = pausedWorkers.isNotEmpty
-        ? pausedWorkers
-        : [
-            for (final m in preSnap.members)
-              if (m.status != OrchestratorLiveStatus.killed && !m.taskDone)
-                m.name,
-          ];
 
     _stallAlert = null;
     final event = await _append(
@@ -1391,10 +1962,12 @@ class OrchestratorRuntime extends ChangeNotifier {
   }
 
   /// Validates that [callerSessionId] is allowed to spawn a worker and that
-  /// [filesOwned] does not overlap any active member holding a write lock.
+  /// [filesOwned] does not overlap any active member holding a write lock OR
+  /// any in-flight spawn reservation.
   void validateSpawn({
     String? callerSessionId,
     List<String> filesOwned = const [],
+    OrchestratorSpawnReservation? excludingReservation,
   }) {
     final caller = _nonEmpty(callerSessionId);
     if (caller != null &&
@@ -1426,6 +1999,25 @@ class OrchestratorRuntime extends ChangeNotifier {
             throw OrchestratorOwnershipConflictException(
               requestedPath: req,
               conflictingOwnerName: active.name,
+              conflictingPath: owned,
+            );
+          }
+        }
+      }
+    }
+
+    for (final pending in _pendingSpawns.values) {
+      if (excludingReservation != null &&
+          pending.id == excludingReservation.id) {
+        continue;
+      }
+      if (pending.filesOwned.isEmpty) continue;
+      for (final req in normalizedFiles) {
+        for (final owned in pending.filesOwned) {
+          if (orchestratorPathsOverlap(req, owned)) {
+            throw OrchestratorOwnershipConflictException(
+              requestedPath: req,
+              conflictingOwnerName: pending.assignedName,
               conflictingPath: owned,
             );
           }
@@ -1477,7 +2069,8 @@ class OrchestratorRuntime extends ChangeNotifier {
   }
 
   /// Allocates a unique readable short name (e.g. `前端`, `前端-2`) derived from
-  /// [rawName].
+  /// [rawName], accounting for both current board members and active in-flight
+  /// spawn reservations.
   String allocateShortName(String rawName) {
     var base = rawName.trim().replaceAll(RegExp(r'\s+'), '-');
     final lowerBase = base.toLowerCase();
@@ -1489,6 +2082,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
     final taken = {
       for (final m in snapshot.members) m.name.toLowerCase(),
+      for (final r in _pendingSpawns.values) r.assignedName.toLowerCase(),
     };
     if (!taken.contains(base.toLowerCase())) return base;
     var suffix = 2;
@@ -1509,9 +2103,10 @@ class OrchestratorRuntime extends ChangeNotifier {
               '(head #${snap.head}${snap.closed ? ', closed' : ''}): '
               '${snap.members.map((m) => '${m.name}[${m.status.name}${m.paused ? '/paused' : ''}${m.taskDone ? '/done' : ''}]').join(', ')}.';
     return '<system-reminder>BaoCode Orchestrator Mode active (event-sourced board, no plan/confirm gate).\n'
-        '- Answer simple or sequential tasks directly; split genuinely independent parallel work via `session_new(name, text, files_owned?, worktree?, agent?, model?, effort?, fork?)`.\n'
-        '- Model/effort/adapter: omit to inherit your current main conversation model & effort automatically; if the user specifies another model/effort/adapter in chat, call `session_models` to look up exact ids.\n'
-        '- Coordinate via `board_post` (`@name` / `@all` wakes targets, `[done]` finishes), inspect via `board_read(since?, status?)`, manage via `orchestrator_control(title|model|pause|resume|kill)`, merge branches via `session_merge`.$liveLine</system-reminder>';
+        '- Answer simple/sequential tasks directly; split parallel work via `session_new(name, text, files_owned?, worktree?, agent?, model?, effort?, fork?)`.\n'
+        '- After spawning workers, END your turn and wait for automatic `@指挥官` board wakeups — do NOT poll `board_read` in a loop.\n'
+        '- Omit model/effort/agent to inherit your current model & effort; call `session_models` only if another model/adapter is requested.\n'
+        '- Coordinate via `board_post` (`@name`/`@all`; post `[done]` with your final summary to close), inspect via `board_read(since?, mine_only?, unread_only?, status?)`, control via `orchestrator_control(title|model|pause|resume|kill)`, merge via `session_merge`.$liveLine</system-reminder>';
   }
 
   /// Consumes the one-shot note telling the coordinator that Orchestrator Mode
@@ -1528,12 +2123,41 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Immediately stops all running worker sessions.
   void stopAllMembers() {
     host.stopAllMembers();
+    _bumpStructure();
     _notify();
   }
 
+  /// Invalidates the memoized [snapshot] without notifying listeners (used by
+  /// [host] to keep synchronous snapshot reads fresh during throttled activity
+  /// bursts while coalescing UI rebuild notifications).
+  void invalidateLiveSnapshot() {
+    if (_disposed) return;
+    _cachedSnapshot = null;
+  }
+
   /// Called by [host] whenever a live worker thread changes streaming state or
-  /// activity so UI listeners (`OrchestratorBoardDock`) refresh immediately.
-  void notifyLiveChanged() {
+  /// activity so UI listeners (`OrchestratorBoardDock`) refresh.
+  ///
+  /// Pass [structural] `true` for status/error transitions, `false` for pure
+  /// activity-text / step-count ticks, or omit (`null`) to auto-detect live
+  /// structural status/failure transitions.
+  void notifyLiveChanged({bool? structural}) {
+    if (_disposed) return;
+    final prevSnap = _cachedSnapshot;
+    final prevSig = prevSnap != null
+        ? _liveStructuralSignatureOf(prevSnap)
+        : _lastLiveStructuralSignature;
+    _cachedSnapshot = null;
+    if (structural == true) {
+      _structureRevision++;
+      _lastLiveStructuralSignature = '';
+    } else if (structural == null) {
+      final nextSig = _liveStructuralSignatureOf(snapshot);
+      _lastLiveStructuralSignature = nextSig;
+      if (nextSig != prevSig) {
+        _structureRevision++;
+      }
+    }
     _notify();
   }
 
@@ -1541,6 +2165,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   void recordStallAlert(OrchestratorStallAlert alert) {
     if (_disposed) return;
     _stallAlert = alert;
+    _bumpStructure();
     _notify();
   }
 
@@ -1548,7 +2173,77 @@ class OrchestratorRuntime extends ChangeNotifier {
   void clearStallAlert() {
     if (_disposed || _stallAlert == null) return;
     _stallAlert = null;
+    _bumpStructure();
     _notify();
+  }
+
+  /// Marks board post sequence numbers delivered inline to the coordinator via
+  /// `<agent-message>` as read, advancing `_lastReadSeq[指挥官]` only across a
+  /// contiguous prefix so earlier unread peer posts are never swallowed.
+  void markCoordinatorDelivered(Iterable<int> seqs) {
+    if (_disposed) return;
+    final delivered = {
+      for (final s in seqs)
+        if (s > 0) s,
+    };
+    if (delivered.isEmpty) return;
+    final snap = snapshot;
+    final killedNames = {
+      for (final m in snap.members)
+        if (m.status == OrchestratorLiveStatus.killed) m.name,
+    };
+    final prevRead = lastReadSeqFor(orchestratorCoordinatorName);
+    final maxDelivered = delivered.reduce(math.max);
+    if (maxDelivered <= prevRead) return;
+    int? firstUnreadGap;
+    for (final m in snap.messages) {
+      if (m.seq <= prevRead || m.seq >= maxDelivered) continue;
+      if (delivered.contains(m.seq)) continue;
+      if (isOrchestratorMessageUnreadFor(
+        m,
+        orchestratorCoordinatorName,
+        killedMembers: killedNames,
+      )) {
+        firstUnreadGap = firstUnreadGap == null
+            ? m.seq
+            : math.min(firstUnreadGap, m.seq);
+      }
+    }
+    final int nextRead;
+    if (firstUnreadGap == null) {
+      nextRead = maxDelivered;
+    } else {
+      var contiguous = prevRead;
+      for (final s in delivered) {
+        if (s < firstUnreadGap && s > contiguous) contiguous = s;
+      }
+      nextRead = contiguous;
+    }
+    if (nextRead > (_lastReadSeq[orchestratorCoordinatorName] ?? 0)) {
+      _lastReadSeq[orchestratorCoordinatorName] = nextRead;
+      _invalidateSnapshot();
+      _schedulePersistReadCursors();
+    }
+  }
+
+  /// Silently closes a board whose active workers have all posted `[done]` and
+  /// been reviewed by the coordinator, avoiding a noisy extra watchdog turn.
+  Future<OrchestratorEvent?> closeCompletedBoardSilently() async {
+    if (_disposed) return null;
+    final snap = snapshot;
+    if (snap.closed) return null;
+    _stallAlert = null;
+    final event = await _append(
+      (seq) => OrchestratorEvent(
+        seq: seq,
+        ts: _clock(),
+        type: OrchestratorEventType.close,
+        from: orchestratorCoordinatorName,
+      ),
+    );
+    _notify();
+    host.notifyBoardChanged();
+    return event;
   }
 
   /// Whether [sessionId] belongs to a worker in this runtime.
@@ -1586,8 +2281,13 @@ class OrchestratorRuntime extends ChangeNotifier {
 
   /// Returns `lastReadSeq` currently recorded for [participant] (`指挥官` or
   /// worker short name).
-  int lastReadSeqFor(String participant) =>
-      _lastReadSeq[_canonicalParticipant(participant)] ?? 0;
+  int lastReadSeqFor(String participant) {
+    final canonical = _canonicalParticipant(participant);
+    final explicit = _lastReadSeq[canonical] ?? 0;
+    if (canonical == orchestratorCoordinatorName) return explicit;
+    final member = snapshot.memberByNameOrSession(canonical);
+    return member == null ? explicit : math.max(explicit, member.lastReadSeq);
+  }
 
   OrchestratorMemberView _requireMember(String nameOrSession) {
     final snap = snapshot;
@@ -1612,7 +2312,45 @@ class OrchestratorRuntime extends ChangeNotifier {
       return builder(seq);
     });
     _events.add(event);
+    _bumpStructure();
     return event;
+  }
+
+  void _invalidateSnapshot() {
+    _cachedSnapshot = null;
+  }
+
+  void _bumpStructure() {
+    _cachedSnapshot = null;
+    _lastLiveStructuralSignature = '';
+    _structureRevision++;
+  }
+
+  static String _liveStructuralSignatureOf(OrchestratorSnapshot snap) {
+    final buf = StringBuffer()
+      ..write(snap.head)
+      ..write('|')
+      ..write(snap.closed)
+      ..write('|')
+      ..write(snap.coordinatorPaused)
+      ..write('|')
+      ..write(snap.stallAlert?.seq ?? -1);
+    for (final m in snap.members) {
+      buf
+        ..write(';')
+        ..write(m.name)
+        ..write(':')
+        ..write(m.status.index)
+        ..write(':')
+        ..write(m.paused)
+        ..write(':')
+        ..write(m.taskDone)
+        ..write(':')
+        ..write(m.failure ?? '')
+        ..write(':')
+        ..write(m.failureIsQuota);
+    }
+    return buf.toString();
   }
 
   String _canonicalParticipant(String raw) {
@@ -1659,6 +2397,8 @@ class OrchestratorRuntime extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _pendingSpawns.clear();
+    _cachedSnapshot = null;
     host.detachRuntime();
     OrchestratorRuntimeRegistry.unregister(this);
     super.dispose();
