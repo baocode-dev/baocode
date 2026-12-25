@@ -2313,7 +2313,10 @@ class CodexSession implements KernelSession {
       for (let attempt = 0; attempt < 2; attempt++) {
         const approveRemoteTools =
           this.disablesBuiltinTools && !this.serverRejectsRemoteApprovalMode;
-        const attemptMcpConfig = prepareCodexMcpConfig(this.ctx, { approveRemoteTools });
+        const attemptMcpConfig = prepareCodexMcpConfig(this.ctx, {
+          approveRemoteTools,
+          codexHome: accountCodexHome,
+        });
         let initializing = true;
         let attemptClient: CodexClient;
         try {

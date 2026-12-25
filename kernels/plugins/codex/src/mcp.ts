@@ -1,9 +1,12 @@
 import { timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import {
   buildMcpEnvBindings,
   resolveSessionMcpServers,
   type KernelSessionContext,
 } from "@baocode/kernel-sdk";
+import { resolveEffectiveCodexHome } from "./connection.ts";
 
 const VALID_CODEX_MCP_NAME = /^[A-Za-z0-9_-]+$/;
 const FORWARDED_REQUEST_HEADERS = [
@@ -401,13 +404,46 @@ function startTokenHidingRelay(
   };
 }
 
+function readExistingCodexMcpServers(
+  codexHome: string | undefined,
+  log?: (level: "debug" | "info" | "warn" | "error", msg: string) => void,
+): { keys: Set<string>; configPath: string | null } {
+  const keys = new Set<string>();
+  if (!codexHome) return { keys, configPath: null };
+  const configPath = path.join(codexHome, "config.toml");
+  if (!existsSync(configPath)) return { keys, configPath };
+  let raw: string;
+  try {
+    raw = readFileSync(configPath, "utf8");
+  } catch {
+    return { keys, configPath };
+  }
+  try {
+    const parsed = Bun.TOML.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const servers = (parsed as Record<string, unknown>).mcp_servers;
+      if (servers && typeof servers === "object" && !Array.isArray(servers)) {
+        for (const key of Object.keys(servers)) {
+          keys.add(key);
+        }
+      }
+    }
+  } catch (err) {
+    log?.(
+      "debug",
+      `Failed to parse ${configPath} for MCP collision check: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return { keys, configPath };
+}
+
 /**
  * Resolves `ctx.mcpServers` and `ctx.sdkServers` into Codex CLI `-c` inline
  * table overrides and companion environment variables.
  *
- * - Uses inline table overrides (`mcp_servers.<key>={...}`) so each bridged
- *   server cleanly replaces any colliding entry from `~/.codex/config.toml`
- *   without merging `url` with a pre-existing `command` or mutating disk config.
+ * - Skips any server whose key already exists under `mcp_servers` in the
+ *   effective `CODEX_HOME/config.toml` so Codex CLI never merges a bridged
+ *   HTTP `url` onto a native stdio `command` entry and fails to load config.
  * - Keeps bearer tokens and other HTTP header values strictly in environment
  *   variables (`bearer_token_env_var` and `env_http_headers`), never in argv.
  * - When a loopback server URL embeds its bearer token in the path (such as
@@ -415,6 +451,8 @@ function startTokenHidingRelay(
  *   relay path so the bearer token is also absent from CLI argv.
  */
 export interface PrepareCodexMcpOptions {
+  /** Effective `CODEX_HOME` directory used to detect existing `config.toml` MCP servers. */
+  codexHome?: string;
   /**
    * When true (remote workspaces with builtin tools disabled), injects
    * `default_tools_approval_mode = "approve"` on the host `remote` MCP server
@@ -442,9 +480,53 @@ export function prepareCodexMcpConfig(
 
   let relay: { port: number; close(): Promise<void> } | null = null;
   try {
-    const { bindings, env } = buildMcpEnvBindings(resolved.servers);
-    const usedEnvVars = new Set(Object.keys(env));
     const serverKeys = assignCodexServerKeys(resolved.servers.map((s) => s.name));
+    const codexHome =
+      options?.codexHome ??
+      (ctx.host && (ctx.host.pluginDataDir || ctx.host.env)
+        ? resolveEffectiveCodexHome(ctx.host)
+        : undefined);
+    const existing = readExistingCodexMcpServers(codexHome, ctx.host?.log);
+    const sdkNames = new Set(ctx.sdkServers ?? []);
+    const usedKeys = new Set<string>([...existing.keys, ...serverKeys.values()]);
+    const servers = existing.keys.size
+      ? resolved.servers.filter((server) => {
+          const key = serverKeys.get(server.name) ?? sanitizeCodexKeyBase(server.name);
+          if (!existing.keys.has(key)) return true;
+          if (server.name === "remote" || sdkNames.has(server.name)) {
+            let fallback = `${key}_baocode`;
+            let suffix = 2;
+            while (usedKeys.has(fallback)) {
+              fallback = `${key}_baocode_${suffix++}`;
+            }
+            usedKeys.add(fallback);
+            serverKeys.set(server.name, fallback);
+            ctx.host?.log?.(
+              "warn",
+              `MCP server "${server.name}" collides with ${existing.configPath}; keeping BaoCode bridge under key "${fallback}"`,
+            );
+            return true;
+          }
+          serverKeys.delete(server.name);
+          ctx.host?.log?.(
+            "warn",
+            `Skipping MCP server "${server.name}" (key "${key}"): already configured in ${existing.configPath}`,
+          );
+          return false;
+        })
+      : resolved.servers;
+
+    if (servers.length === 0) {
+      return {
+        args: [],
+        env: {},
+        serverKeys,
+        close: resolved.close,
+      };
+    }
+
+    const { bindings, env } = buildMcpEnvBindings(servers);
+    const usedEnvVars = new Set(Object.keys(env));
 
     const relayTimeouts: Required<CodexMcpRelayTimeouts> = options?.relayTimeouts
       ? { ...activeRelayTimeouts, ...options.relayTimeouts }

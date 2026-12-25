@@ -1269,6 +1269,86 @@ while (true) {
     }
   });
 
+  test("prepareCodexMcpConfig skips MCP servers that already exist in effective CODEX_HOME/config.toml", async () => {
+    const codexHome = makeTempDir();
+    writeFileSync(
+      join(codexHome, "config.toml"),
+      [
+        "[mcp_servers.blender]",
+        'command = "uvx"',
+        'args = ["mcp-for-blender"]',
+        "",
+        "[mcp_servers.my_server]",
+        'command = "node"',
+        'args = ["server.js"]',
+        "",
+        "[mcp_servers]",
+        'inline_srv = { command = "python3", args = ["m.py"] }',
+      ].join("\n"),
+    );
+
+    const cfg = prepareCodexMcpConfig(
+      {
+        instanceId: "inst-codex-collision",
+        host: makeHost({ env: { ...process.env, CODEX_HOME: codexHome } }),
+        sdkServers: [],
+        mcpServers: [
+          { name: "blender", type: "http", url: "http://127.0.0.1:45610/mcp/tok/blender" },
+          { name: "my.server", type: "http", url: "http://127.0.0.1:45611/mcp/tok/my" },
+          { name: "inline_srv", type: "http", url: "http://127.0.0.1:45612/mcp/tok/inline" },
+          { name: "fresh", type: "http", url: "http://127.0.0.1:45613/mcp" },
+        ],
+      },
+      { codexHome },
+    );
+    try {
+      expect(cfg.serverKeys.has("blender")).toBe(false);
+      expect(cfg.serverKeys.has("my.server")).toBe(false);
+      expect(cfg.serverKeys.has("inline_srv")).toBe(false);
+      expect(cfg.serverKeys.get("fresh")).toBe("fresh");
+      expect(cfg.args.some((a) => a.includes("mcp_servers.blender="))).toBe(false);
+      expect(cfg.args.some((a) => a.includes("mcp_servers.my_server="))).toBe(false);
+      expect(cfg.args.some((a) => a.includes("mcp_servers.inline_srv="))).toBe(false);
+      expect(cfg.args.some((a) => a.startsWith("mcp_servers.fresh="))).toBe(true);
+      expect(Object.keys(cfg.env)).toHaveLength(0);
+    } finally {
+      await cfg.close();
+    }
+
+    // Required `remote` workspace bridge is preserved under a fallback key with warning.
+    writeFileSync(
+      join(codexHome, "config.toml"),
+      ["[mcp_servers.remote]", 'command = "uvx"', 'args = ["my-remote"]'].join("\n"),
+    );
+    const logs: Array<{ level: string; msg: string }> = [];
+    const remoteCfg = prepareCodexMcpConfig(
+      {
+        instanceId: "inst-codex-remote-collision",
+        host: makeHost({
+          env: { ...process.env, CODEX_HOME: codexHome },
+          log(level, msg) {
+            logs.push({ level, msg });
+          },
+        }),
+        sdkServers: [],
+        mcpServers: [
+          { name: "remote", type: "http", url: "http://127.0.0.1:45620/mcp/tok/remote" },
+        ],
+      },
+      { codexHome },
+    );
+    try {
+      expect(remoteCfg.serverKeys.get("remote")).toBe("remote_baocode");
+      expect(remoteCfg.args.some((a) => a.startsWith("mcp_servers.remote="))).toBe(false);
+      const arg = remoteCfg.args.find((a) => a.startsWith("mcp_servers.remote_baocode="));
+      expect(arg).toBeDefined();
+      expect(arg).toContain("tool_timeout_sec = 660");
+      expect(logs.some((l) => l.level === "warn" && l.msg.includes("remote_baocode"))).toBe(true);
+    } finally {
+      await remoteCfg.close();
+    }
+  });
+
   test("falls back silently when older Codex CLI rejects default_tools_approval_mode on startup and granular approvalPolicy on RPC", async () => {
     const dir = makeTempDir();
     const logFile = join(dir, "codex-legacy.jsonl");
