@@ -156,7 +156,7 @@ class ProcessTransport implements ClaudeCodeTransport {
           // A provider's session: none of the user's own model setup.
           if (launch.env != null)
             for (final name in ClaudeModelVariables.inherited) name: '',
-          ...ClaudeLaunch.environment,
+          ...ClaudeLaunch.environmentFor(cli.environment),
           ...ClaudeEntrypoint.of(launch.env, cli.environment),
           ...ClaudeEnvironment.stateDirectory(cli.environment),
         },
