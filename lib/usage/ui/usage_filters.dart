@@ -9,6 +9,7 @@ import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../chat/widgets/wheel_latch.dart';
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_menu.dart';
+import '../../ide/ide_spinning.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
@@ -425,53 +426,111 @@ class UsageFilterBar extends StatelessWidget {
 }
 
 /// A small round button with an icon: refreshing, resetting the filters.
-class UsageIconButton extends StatelessWidget {
+class UsageIconButton extends StatefulWidget {
   const UsageIconButton({
     super.key,
     required this.icon,
     required this.tooltip,
     required this.onPressed,
+    this.spinning = false,
+    this.spinOnTap,
   });
 
   final IconData icon;
   final String tooltip;
-  final VoidCallback? onPressed;
+  final FutureOr<void> Function()? onPressed;
+  final bool spinning;
+  final bool? spinOnTap;
 
   @override
-  Widget build(BuildContext context) => IdeHover(
-    message: tooltip,
-    child: HoverBuilder(
-      cursor: onPressed == null
-          ? SystemMouseCursors.basic
-          : SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onPressed,
-        child: OpticalControlSurface(
-          tier: OpticalControlTier.ghost,
-          hovered: hovered && onPressed != null,
-          enabled: onPressed != null,
-          width: 26,
-          height: 26,
-          alignment: Alignment.center,
-          borderRadius: BorderRadius.circular(13),
-          fallbackDecoration: BoxDecoration(
-            color: hovered && onPressed != null
-                ? AppColors.hover
-                : Colors.transparent,
+  State<UsageIconButton> createState() => _UsageIconButtonState();
+}
+
+class _UsageIconButtonState extends State<UsageIconButton> {
+  bool _running = false;
+  int _spinTrigger = 0;
+  bool _hasSpun = false;
+
+  bool get _spinOnTap =>
+      widget.spinOnTap ?? IdeRefreshSpin.isRefreshIcon(widget.icon);
+
+  void _handleTap() {
+    final handler = widget.onPressed;
+    if (handler == null || _running) return;
+    if (!_spinOnTap) {
+      final result = handler();
+      if (result is Future<void>) unawaited(result);
+      return;
+    }
+    final result = handler();
+    if (!mounted) return;
+    if (result is Future<void>) {
+      setState(() {
+        _running = true;
+        _hasSpun = true;
+        _spinTrigger++;
+      });
+      unawaited(_track(result));
+    } else {
+      setState(() {
+        _hasSpun = true;
+        _spinTrigger++;
+      });
+    }
+  }
+
+  Future<void> _track(Future<void> future) async {
+    try {
+      await future;
+    } finally {
+      if (mounted) {
+        setState(() => _running = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final spinning = widget.spinning || _running;
+    if (spinning) _hasSpun = true;
+    final enabled = widget.onPressed != null && !_running;
+    final rawIcon = Icon(
+      widget.icon,
+      size: 14,
+      color: enabled || spinning ? AppColors.textMuted : AppColors.textFaint,
+    );
+    final childIcon = _spinOnTap || _hasSpun
+        ? IdeRefreshSpin(
+            spinning: spinning,
+            trigger: _spinTrigger,
+            child: rawIcon,
+          )
+        : rawIcon;
+    return IdeHover(
+      message: widget.tooltip,
+      child: HoverBuilder(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: enabled ? _handleTap : null,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered && enabled,
+            enabled: enabled,
+            width: 26,
+            height: 26,
+            alignment: Alignment.center,
             borderRadius: BorderRadius.circular(13),
-          ),
-          child: Icon(
-            icon,
-            size: 14,
-            color: onPressed == null
-                ? AppColors.textFaint
-                : AppColors.textMuted,
+            fallbackDecoration: BoxDecoration(
+              color: hovered && enabled ? AppColors.hover : Colors.transparent,
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: childIcon,
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// One of a [UsageTabs]': its value, its name, a count after it, a mark

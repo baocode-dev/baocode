@@ -240,7 +240,7 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
         UsageIconButton(
           icon: Codicons.refresh,
           tooltip: l10n.ustatRefresh,
-          onPressed: () => unawaited(_load(force: true)),
+          onPressed: () => _load(force: true),
         ),
       ],
       children: [

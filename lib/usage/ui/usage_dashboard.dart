@@ -391,7 +391,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
         UsageIconButton(
           icon: Codicons.refresh,
           tooltip: l10n.ustatRefresh,
-          onPressed: () => unawaited(_load()),
+          onPressed: _load,
         ),
       ],
       children: [

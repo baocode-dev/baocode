@@ -815,7 +815,7 @@ class AgentSidePanelView extends StatelessWidget {
                     IdePaneAction(
                       icon: Codicons.refresh,
                       tooltip: l10n.cmdRefreshExplorer,
-                      onPressed: () => unawaited(explorer.refresh()),
+                      onPressed: explorer.refresh,
                     ),
                     IdePaneAction(
                       icon: Codicons.collapseAll,

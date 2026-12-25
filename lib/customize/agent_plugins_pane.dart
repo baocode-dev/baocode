@@ -5095,20 +5095,19 @@ class _PluginStatusSection extends StatelessWidget {
   Widget _refreshControl(AppLocalizations l10n, bool loading) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      if (loading) ...[
-        IdeSpinning(
-          Icon(Codicons.loading, size: 13, color: SettingsColors.textSecondary),
-        ),
-        const SizedBox(width: 4),
-      ],
       if (onRefresh case final refresh?)
         IdeActionButton(
           icon: Codicons.refresh,
           tooltip: l10n.commonRefresh,
           iconSize: 14,
+          spinning: loading,
           onPressed: loading || disableActions || runningActionId != null
               ? null
               : refresh,
+        )
+      else if (loading)
+        IdeSpinning(
+          Icon(Codicons.loading, size: 13, color: SettingsColors.textSecondary),
         ),
     ],
   );
@@ -5497,6 +5496,7 @@ class _PluginAccountsSection extends StatelessWidget {
                   label: l10n.modelsRefreshQuota,
                   icon: Codicons.refresh,
                   secondary: true,
+                  spinning: runningActionId == 'account:refreshQuota',
                   onPressed: busy ? null : () => onRefreshQuota(null),
                 ),
               IdeButton(
@@ -5661,15 +5661,7 @@ class _PluginAccountRow extends StatelessWidget {
                   ],
                   IdeActionButton(
                     icon: Codicons.refresh,
-                    iconWidget: refreshing
-                        ? IdeSpinning(
-                            Icon(
-                              Codicons.sync,
-                              size: 14,
-                              color: IdeActionButton.foreground,
-                            ),
-                          )
-                        : null,
+                    spinning: refreshing,
                     tooltip: l10n.modelsAccountRefreshQuota(account.label),
                     iconSize: 14,
                     onPressed: busy ? null : onRefreshQuota,

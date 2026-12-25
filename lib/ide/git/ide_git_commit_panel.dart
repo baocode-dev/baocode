@@ -1673,7 +1673,7 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
             IdeActionButton(
               icon: Codicons.refresh,
               tooltip: l10n.commonRefresh,
-              onPressed: () => unawaited(git?.refresh(force: true)),
+              onPressed: git == null ? null : () => git.refresh(force: true),
             ),
             IdeActionButton(
               icon: Codicons.gitStash,
@@ -1874,13 +1874,11 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
                   IdeActionButton(
                     icon: Codicons.refresh,
                     tooltip: l10n.commonRefresh,
-                    onPressed: () => unawaited(
-                      _run(() async {
-                        for (final git in _repositories) {
-                          await git.refresh(force: true);
-                        }
-                      }),
-                    ),
+                    onPressed: () => _run(() async {
+                      for (final git in _repositories) {
+                        await git.refresh(force: true);
+                      }
+                    }),
                   ),
                   IdeActionButton(
                     icon: Codicons.discard,

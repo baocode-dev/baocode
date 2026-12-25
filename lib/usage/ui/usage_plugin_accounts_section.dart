@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../../chat/widgets/hover_builder.dart';
 import '../../ide/ide_hover.dart';
-import '../../ide/ide_spinning.dart';
 import '../../kernel/agent_kernel.dart' show KernelCapability;
 import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../kernel/plugins/plugin_icon.dart' show buildPluginIcon;
@@ -242,11 +241,7 @@ class _UsagePluginAccountsSectionState
       trailing: IdeActionButton(
         icon: Codicons.refresh,
         iconSize: 13,
-        iconWidget: isRefreshing
-            ? IdeSpinning(
-                Icon(Codicons.sync, size: 13, color: AppColors.textFaint),
-              )
-            : null,
+        spinning: isRefreshing,
         tooltip: l10n.modelsRefreshQuota,
         onPressed: isRefreshing
             ? null

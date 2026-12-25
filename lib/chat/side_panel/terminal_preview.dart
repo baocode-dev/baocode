@@ -259,7 +259,7 @@ class _TerminalPreviewState extends State<TerminalPreview> {
                 IdeActionButton(
                   icon: Codicons.refresh,
                   tooltip: l10n.commonRefresh,
-                  onPressed: () => unawaited(_read()),
+                  onPressed: _read,
                 ),
               if (_canStop || (_running && !task.stoppable))
                 IdeActionButton(

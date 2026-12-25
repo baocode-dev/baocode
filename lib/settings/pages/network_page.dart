@@ -236,6 +236,7 @@ class _NetworkSettingsPageState extends State<NetworkSettingsPage> {
                 label: l10n.networkProxyRefresh,
                 icon: Codicons.refresh,
                 secondary: true,
+                spinning: _route == null,
                 onPressed: _route == null ? null : () => unawaited(_detect()),
               ),
             ),

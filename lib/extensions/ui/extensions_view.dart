@@ -214,9 +214,8 @@ class _ExtensionsViewState extends State<ExtensionsView> {
               IdePaneAction(
                 icon: Codicons.refresh,
                 tooltip: l10n.extsCheckForUpdates,
-                onPressed: () => unawaited(
-                  model.refreshInstalled().then((_) => model.checkUpdates()),
-                ),
+                onPressed: () =>
+                    model.refreshInstalled().then((_) => model.checkUpdates()),
               ),
               IdePaneAction(
                 icon: Codicons.clearAll,

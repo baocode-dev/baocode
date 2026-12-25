@@ -129,6 +129,7 @@ class _UpdatesSettingsPageState extends State<UpdatesSettingsPage> {
                 label: l10n.updateCheckNow,
                 icon: Codicons.refresh,
                 secondary: true,
+                spinning: service?.status == UpdateStatus.checking,
                 onPressed: service == null || busy || mode == UpdateMode.none
                     ? null
                     : () => unawaited(_check()),
