@@ -1825,4 +1825,105 @@ void main() {
     expect(workspace.grid.under(agent(second)), isEmpty);
     expect(workspace.threads, sidebarOrder);
   });
+
+  testWidgets('dragging a pane tab horizontally along its header splits '
+      'left/right; cancelling leaves the layout unchanged', (tester) async {
+    final workspace = await pumpApp(tester, width: 1500);
+    await dropAgent(tester, second, near(gridRect(tester), PaneSide.right));
+    AgentThread agent(String title) =>
+        workspace.threads.firstWhere((thread) => thread.title == title);
+    workspace.select(agent(third));
+    workspace.paneTabs = true;
+    await tester.pumpAndSettle();
+
+    Finder tab(String title) =>
+        find.descendant(of: find.byType(PaneTabs), matching: find.text(title));
+
+    Future<TestGesture> dragAlongHeader(
+      String title,
+      double x, {
+      int pointer = 21,
+    }) async {
+      final start = tester.getCenter(tab(title));
+      final gesture = await tester.startGesture(
+        start,
+        kind: PointerDeviceKind.mouse,
+        pointer: pointer,
+      );
+      await gesture.moveBy(const Offset(12, 0));
+      await tester.pump();
+      await gesture.moveTo(Offset(x, start.dy));
+      await tester.pump();
+      return gesture;
+    }
+
+    var stackPane = tester.getRect(pane(third));
+    final originalGroups = workspace.grid.groups;
+    final headerY = tester.getCenter(tab(third)).dy;
+    expect(headerY, lessThan(stackPane.top + AppMetrics.titleBarHeight));
+
+    // Staying over the middle of the header band shows no preview.
+    var gesture = await dragAlongHeader(
+      third,
+      stackPane.center.dx,
+      pointer: 20,
+    );
+    expect(preview(), findsNothing);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(workspace.grid.groups, originalGroups);
+    expect(workspace.grid.under(agent(third)), [agent(second)]);
+
+    // Dragging horizontally along the header to the right edge shows a preview,
+    // and pressing Esc cancels the drag without changing layout or tabs.
+    gesture = await dragAlongHeader(third, stackPane.right - 20, pointer: 21);
+    expect(preview(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(preview(), findsNothing);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(workspace.grid.groups, originalGroups);
+    expect(workspace.grid.under(agent(third)), [agent(second)]);
+    expect(workspace.current, agent(third));
+
+    // Dragging horizontally along the header to the left edge splits left.
+    gesture = await dragAlongHeader(third, stackPane.left + 20, pointer: 22);
+    expect(preview(), findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(paneTitles(tester), unorderedEquals([first, third, second]));
+    expect(workspace.current, agent(third));
+    expect(workspace.grid.under(agent(second)), isEmpty);
+    expect(
+      tester.getRect(pane(third)).right + ChatGridView.gap,
+      tester.getRect(pane(second)).left,
+    );
+
+    // Restack third over first (which took third's space and focus), then
+    // drag horizontally along the header to the right edge to split right.
+    workspace.closePane(agent(third));
+    await tester.pumpAndSettle();
+    workspace.select(agent(third));
+    await tester.pumpAndSettle();
+    expect(workspace.grid.under(agent(third)), [agent(first)]);
+    stackPane = tester.getRect(pane(third));
+    expect(
+      tester.getCenter(tab(third)).dy,
+      lessThan(stackPane.top + AppMetrics.titleBarHeight),
+    );
+
+    gesture = await dragAlongHeader(third, stackPane.right - 20, pointer: 23);
+    expect(preview(), findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(paneTitles(tester), unorderedEquals([first, third, second]));
+    expect(workspace.current, agent(third));
+    expect(workspace.grid.under(agent(first)), isEmpty);
+    expect(workspace.grid.under(agent(second)), isEmpty);
+    expect(
+      tester.getRect(pane(third)).left,
+      tester.getRect(pane(first)).right + ChatGridView.gap,
+    );
+  });
 }

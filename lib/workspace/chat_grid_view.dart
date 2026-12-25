@@ -76,6 +76,11 @@ class ChatGridView extends StatefulWidget {
   /// a drop goes beside it; further in, in its place.
   static const edgeZone = 1 / 3;
 
+  /// Within this distance from a pane's left or right edge while dragging a
+  /// tab inside its own header, the drag splits horizontally rather than
+  /// treating a slight slip on a tab as a split.
+  static const _headerSplitEdge = 40.0;
+
   @override
   State<ChatGridView> createState() => _ChatGridViewState();
 }
@@ -155,13 +160,18 @@ class _ChatGridViewState extends State<ChatGridView> {
     if (rearrange && identical(thread, target)) return null;
     final ownSlot = detach && identical(grid.ownerOf(thread), target);
     // Still inside its own tab strip: a slight slip on a tab never splits
-    // the pane top/bottom until the pointer leaves the header.
-    if (ownSlot && at.dy < rect.top + AppMetrics.titleBarHeight) return null;
+    // top/bottom or drops on its center, and only dragging to the pane's
+    // left/right edges splits horizontally until the pointer leaves the header.
+    final inOwnHeader = ownSlot && at.dy < rect.top + AppMetrics.titleBarHeight;
     // Removing the moved pane frees its cells before splitting the target.
     final splitGrid = rearrange ? (grid.copy()..remove(thread)) : grid;
     PaneSide? side;
     var nearest = ChatGridView.edgeZone;
     for (final candidate in PaneSide.values) {
+      if (inOwnHeader &&
+          (candidate == PaneSide.top || candidate == PaneSide.bottom)) {
+        continue;
+      }
       if (!splitGrid.canSplit(target, candidate)) continue;
       final away = switch (candidate) {
         PaneSide.left => (at.dx - rect.left) / rect.width,
@@ -169,6 +179,9 @@ class _ChatGridViewState extends State<ChatGridView> {
         PaneSide.top => (at.dy - rect.top) / rect.height,
         PaneSide.bottom => (rect.bottom - at.dy) / rect.height,
       };
+      if (inOwnHeader && away * rect.width > ChatGridView._headerSplitEdge) {
+        continue;
+      }
       if (away < nearest) {
         nearest = away;
         side = candidate;
