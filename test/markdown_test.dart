@@ -8,6 +8,7 @@ import 'package:baocode/chat/side_panel/file_link_menu.dart';
 import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/widgets/inline_code.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
+import 'package:baocode/chat/widgets/selectable_token.dart';
 import 'package:baocode/ide/ide_quick_input.dart' show IdeKeycap;
 import 'package:baocode/theme/material_file_icons.dart';
 
@@ -408,6 +409,142 @@ void main() {
       await pumpMarkdown(tester, r'$$\frac{1}{$$');
       expect(find.textContaining(r'\frac{1}{'), findsOneWidget);
     });
+
+    testWidgets(
+      'inline math in table cells is wide enough for inter-atom spacing and '
+      'layout-builder nodes (#1667)',
+      (tester) async {
+        // Test each formula in its own table so a wider row cannot mask a
+        // narrower row's under-reported intrinsic width.
+        final cases = <(String, bool)>[
+          (r'a+b+c+d+e+f+g', false),
+          (
+            r'\dfrac{1-\cos\omega_0 z^{-1}}{1-2\cos\omega_0 z^{-1}+z^{-2}}',
+            false,
+          ),
+          (r'\ln(ab) = \ln a + \ln b', false),
+          (r'\sqrt{a+b+c}', true),
+          (r'\left(\frac{a}{b}\right)', true),
+        ];
+
+        for (final (tex, needsRelayout) in cases) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 800,
+                  child: MarkdownView('| m |\n| - |\n| \$$tex\$ |'),
+                ),
+              ),
+            ),
+          );
+          if (needsRelayout) await tester.pump();
+
+          final mathFinder = find.byType(Math);
+          expect(mathFinder, findsOneWidget, reason: tex);
+          final mathBox = tester.renderObject<RenderBox>(mathFinder);
+          final paragraphBox = tester.renderObject<RenderBox>(
+            find.ancestor(of: mathFinder, matching: find.byType(RichText)),
+          );
+          final fullWidth = needsRelayout
+              ? mathBox.size.width
+              : mathBox.getDryLayout(const BoxConstraints()).width;
+          expect(fullWidth, greaterThan(0), reason: tex);
+          expect(
+            paragraphBox.size.width,
+            greaterThanOrEqualTo(fullWidth - 0.01),
+            reason: '$tex cell paragraph narrower than laid-out math',
+          );
+          expect(
+            mathBox.size.width,
+            greaterThanOrEqualTo(fullWidth - 0.01),
+            reason: '$tex math box narrower than its unconstrained dry width',
+          );
+          // For formulas with inter-atom spacing or LayoutBuilderPreserveBaseline,
+          // raw Math under-reports its intrinsic width; verify the wrapper fixes it.
+          final tokenBox = tester.renderObject<RenderBox>(
+            find.ancestor(
+              of: mathFinder,
+              matching: find.byType(SelectableToken),
+            ),
+          );
+          expect(
+            tokenBox.getMaxIntrinsicWidth(double.infinity),
+            greaterThanOrEqualTo(fullWidth - 0.01),
+            reason: '$tex wrapper intrinsic width under-reports',
+          );
+          // Skip raw Math intrinsic checks for LayoutBuilderPreserveBaseline
+          // nodes because Flutter throws when calling getMaxIntrinsicWidth on
+          // a LayoutBuilder outside intrinsic debug checks.
+          if (!needsRelayout) {
+            expect(
+              tokenBox.getMaxIntrinsicWidth(double.infinity),
+              greaterThan(mathBox.getMaxIntrinsicWidth(double.infinity)),
+              reason:
+                  '$tex should exceed flutter_math_fork raw intrinsic width',
+            );
+          }
+        }
+
+        // Updating a formula in place resets the cached width so a narrower
+        // replacement shrinks back down cleanly.
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 800,
+                child: MarkdownView(
+                  r'| m |'
+                  '\n| - |\n'
+                  r'| $\sqrt{a+b+c}$ |',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final wideTableWidth = tester.getSize(find.byType(Table)).width;
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 800,
+                child: MarkdownView(
+                  r'| m |'
+                  '\n| - |\n'
+                  r'| $a$ |',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.getSize(find.byType(Table)).width,
+          lessThan(wideTableWidth),
+        );
+
+        // Parse-error fallback inside a table cell also measures cleanly.
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 800,
+                child: MarkdownView(
+                  r'| m |'
+                  '\n| - |\n'
+                  r'| $\frac{1}{$ |',
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(
+          find.textContaining(r'\frac{1}{', findRichText: true),
+          findsOneWidget,
+        );
+      },
+    );
 
     testWidgets(
       r'\operatorname followed by \left or \bigl parses and renders',
@@ -924,9 +1061,8 @@ void main() {
       // Normal long inline links are not restricted by the 999-char label cap.
       final longLabel = 'A中' * 2000;
       final inlineHtml = md.renderToHtml(
-        MarkdownView.document(tags: true).parse(
-          '[$longLabel](https://example.com)',
-        ),
+        MarkdownView.document(tags: true)
+            .parse('[$longLabel](https://example.com)'),
       );
       expect(
         inlineHtml,
@@ -955,11 +1091,17 @@ void main() {
       );
       expect(withRefs, contains('<a href="https://example.com">FOO</a>'));
       expect(withRefs, contains('<a href="https://example.com">bar</a>'));
-      expect(withRefs, contains('<img src="https://example.com/a.png" alt="alt" />'));
+      expect(
+        withRefs,
+        contains('<img src="https://example.com/a.png" alt="alt" />'),
+      );
       expect(withRefs, contains('footnote body'));
 
       // Parsing a message with a link definition must not pollute later parses.
-      expect(MarkdownView.copyText('[leak]\n\n[leak]: https://leak.test'), 'leak');
+      expect(
+        MarkdownView.copyText('[leak]\n\n[leak]: https://leak.test'),
+        'leak',
+      );
       final laterHtml = md.renderToHtml(
         MarkdownView.document(tags: true).parse('[leak]'),
       );
