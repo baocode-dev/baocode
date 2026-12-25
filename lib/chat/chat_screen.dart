@@ -69,6 +69,7 @@ import 'panels/queue_panel.dart';
 import 'panels/todo_panel.dart';
 import 'panels/reply_suggestion_bar.dart';
 import 'panels/reset_credits_hint.dart';
+import 'panels/swarm_stall_banner.dart';
 import 'side_panel/file_link.dart';
 import 'side_panel/file_open.dart';
 import 'stop_confirmation.dart';
@@ -372,6 +373,7 @@ class _ChatScreenState extends State<ChatScreen>
   bool _contextPanelOpen = false;
   bool _mcpPanelOpen = false;
   bool _renaming = false;
+  ({String swarmId, int headSeq})? _resumingSwarmStall;
 
   /// Nothing was sent yet: the composer is in the middle, under [start].
   bool get _starting => widget.start != null && _session.itemCount == 0;
@@ -380,6 +382,9 @@ class _ChatScreenState extends State<ChatScreen>
   /// Lays the screen out anew as the first message moves the composer down
   /// (the rest of the session's changes are the builders' below).
   void _checkStarting() {
+    if (_session.isStreaming || _session.swarm == null) {
+      _resumingSwarmStall = null;
+    }
     if (_starting != _wasStarting) {
       _wasStarting = _starting;
       if (mounted) setState(() {});
@@ -573,6 +578,7 @@ class _ChatScreenState extends State<ChatScreen>
       }
       _layers.clear();
       _leftAgents = null;
+      _resumingSwarmStall = null;
       _session = widget.session ?? ChatSession();
       _ownsSession = widget.session == null;
       _session.attach();
@@ -960,6 +966,7 @@ class _ChatScreenState extends State<ChatScreen>
           ComposerMessage(text: said),
           editor: widget.openEditor,
           from: UserPlace.computer,
+          fromUser: true,
         );
       },
     );
@@ -1395,8 +1402,25 @@ class _ChatScreenState extends State<ChatScreen>
         (trimmed.length == prefix.length ||
             !RegExp(r'[A-Za-z0-9_-]').hasMatch(trimmed[prefix.length]));
     final payload = alreadyPrefixed ? trimmed : '$prefix $trimmed';
-    final sent = _session.send(ComposerMessage(text: payload));
+    final sent = _session.send(ComposerMessage(text: payload), fromUser: true);
     if (sent != null) _back(0);
+  }
+
+  /// Sends a targeted recovery prompt to wake a stalled Antigravity native
+  /// swarm's coordinator.
+  void _resumeStalledSwarm(String prompt) {
+    final trimmed = prompt.trim();
+    final swarm = _session.swarm;
+    if (trimmed.isEmpty || !_session.canSend || swarm == null) return;
+    final key = (swarmId: swarm.swarmId, headSeq: swarm.headSeq);
+    if (_resumingSwarmStall == key) return;
+    _resumingSwarmStall = key;
+    final sent = _session.send(ComposerMessage(text: trimmed));
+    if (sent == null) {
+      _resumingSwarmStall = null;
+      return;
+    }
+    if (_agentShown != null) _back(0);
   }
 
   @override
@@ -1826,6 +1850,21 @@ class _ChatScreenState extends State<ChatScreen>
             // Reset credits of the model's ChatGPT accounts about to
             // expire: a plan to use them.
             ResetCreditsHint(model: _session.selected(KernelChoiceKind.model)),
+            // Antigravity native swarm deadlocked / parked with unresolved
+            // mentions or unread coordinator posts: offer one-click resume.
+            if (_session.swarm case final swarm?
+                when _session.pendingInteraction == null &&
+                    !HealthBanner.shows(_session.health) &&
+                    SwarmStallBanner.shows(
+                      swarm,
+                      isRunning: _session.isStreaming,
+                    ))
+              SwarmStallBanner(
+                stateKey: _session,
+                swarm: swarm,
+                canSend: _session.canSend,
+                onResume: _resumeStalledSwarm,
+              ),
             _PanelSlot(
               child: switch (_session.pendingInteraction) {
                 final request? => InteractionPanel(

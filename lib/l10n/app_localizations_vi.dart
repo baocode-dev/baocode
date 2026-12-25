@@ -2283,6 +2283,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get iconPickerUploaded => 'Đã tải lên';
 
   @override
+  String get iconPickerFoundInProject => 'Tìm thấy trong dự án này';
+
+  @override
   String get iconPickerDeleteFromLibrary => 'Xóa khỏi Thư viện';
 
   @override
@@ -16245,6 +16248,37 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get orchestratorExitDesignAction => 'Thoát thiết kế';
+
+  @override
+  String swarmStallUnanswered(String members, int seq) {
+    return 'Swarm bị treo: $members chưa phản hồi #$seq';
+  }
+
+  @override
+  String swarmStallUnread(int count) {
+    return 'Swarm bị treo: điều phối viên bỏ lỡ $count bài đăng';
+  }
+
+  @override
+  String swarmStallReported(int seq) {
+    return 'Swarm bị treo: bộ giám sát báo treo tại #$seq';
+  }
+
+  @override
+  String swarmStallMemberQuota(String member) {
+    return 'Swarm bị treo: @$member đã hết hạn mức';
+  }
+
+  @override
+  String swarmStallMemberFailed(String member) {
+    return 'Swarm bị treo: @$member dừng do lỗi';
+  }
+
+  @override
+  String get swarmStallResume => 'Tiếp tục';
+
+  @override
+  String get swarmStallDismiss => 'Bỏ qua';
 
   @override
   String get modelsDisplayNames => 'Tên hiển thị mô hình';

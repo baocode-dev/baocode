@@ -423,12 +423,28 @@ class ChatComposerState extends State<ChatComposer>
     return highest + 1;
   }
 
+  /// What the editor started from before any user edit, when opened without
+  /// a previously saved [ChatComposer.draft].
+  String? _initialContent;
+  List<ImageAttachment>? _initialImages;
+
+  /// The content the editor started from, when not restored from a saved
+  /// [ChatComposer.draft].
+  String? get initialContent => _initialContent;
+
+  /// The images the editor started from, when not restored from a saved
+  /// [ChatComposer.draft].
+  List<ImageAttachment>? get initialImages => _initialImages;
+
   @override
   void initState() {
     super.initState();
     _padTrailingTokens();
     _images = _referredImages();
     _hasContent = hasNonWhitespace(_controller.text);
+    final hasSavedDraft = widget.draft?.saved ?? false;
+    _initialContent = hasSavedDraft ? null : _controller.text;
+    _initialImages = hasSavedDraft ? null : List.of(_images);
     _controller.addListener(_handleEditorChanged);
     _focusNode.addListener(_handleFocusChanged);
     widget.draft?.addListener(_handleDraftChanged);
@@ -1820,6 +1836,7 @@ class ChatComposerState extends State<ChatComposer>
       message,
       editor: widget.openEditor,
       from: UserPlace.computer,
+      fromUser: true,
     );
     _pool = {};
     _controller.clear();

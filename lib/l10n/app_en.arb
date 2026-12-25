@@ -1220,6 +1220,7 @@
   "iconPickerUploadHint": "Upload, drop or paste an image: PNG, JPG, WebP, GIF or SVG, up to 5 MB",
   "iconPickerDropHere": "Drop the image here",
   "iconPickerUploaded": "Uploaded",
+  "iconPickerFoundInProject": "Found in this project",
   "iconPickerDeleteFromLibrary": "Delete from Library",
   "iconPickerBrands": "Logos",
   "iconPickerSiteIcon": "Use the site's icon",
@@ -10094,6 +10095,51 @@
   "orchestratorCoordinatorName": "Coordinator",
   "orchestratorFallbackActive": "fallback",
   "orchestratorExitDesignAction": "Exit design",
+  "swarmStallUnanswered": "Swarm stalled: {members} did not reply to #{seq}",
+  "@swarmStallUnanswered": {
+    "placeholders": {
+      "members": {
+        "type": "String"
+      },
+      "seq": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallUnread": "Swarm stalled: coordinator missed {count} board posts",
+  "@swarmStallUnread": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallReported": "Swarm stalled: monitor reported a stall at #{seq}",
+  "@swarmStallReported": {
+    "placeholders": {
+      "seq": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallMemberQuota": "Swarm stalled: @{member} ran out of quota",
+  "@swarmStallMemberQuota": {
+    "placeholders": {
+      "member": {
+        "type": "String"
+      }
+    }
+  },
+  "swarmStallMemberFailed": "Swarm stalled: @{member} stopped with an error",
+  "@swarmStallMemberFailed": {
+    "placeholders": {
+      "member": {
+        "type": "String"
+      }
+    }
+  },
+  "swarmStallResume": "Resume",
+  "swarmStallDismiss": "Dismiss",
   "modelsDisplayNames": "Model Display Names",
   "modelsDisplayNamesDescription": "Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.",
   "modelsDisplayNamesEdit": "Edit",

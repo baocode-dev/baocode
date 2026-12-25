@@ -629,8 +629,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     final effectiveModel = explicitPlugin?.modelId.trim() ?? rawModel;
     final wanted = effectiveModel.toLowerCase();
 
-    if (choice != null &&
-        (canonicalAgent.isNotEmpty || rawModel.isNotEmpty)) {
+    if (choice != null && (canonicalAgent.isNotEmpty || rawModel.isNotEmpty)) {
       KernelOption? match;
       final sessionKernelId = canonicalOrchestratorAgentId(kernel.id);
       final isPluginTarget =
@@ -705,7 +704,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
             pool.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
             pool.where((o) => o.label.toLowerCase() == wanted).firstOrNull ??
             pool
-                .where((o) => parseModelRef(o.id)?.model.toLowerCase() == wanted)
+                .where(
+                  (o) => parseModelRef(o.id)?.model.toLowerCase() == wanted,
+                )
                 .firstOrNull;
       }
 
@@ -720,8 +721,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
 
     if (effortId != null && effortId.trim().isNotEmpty) {
-      final activeModelId =
-          resolvedModelId ?? models?.selected.id ?? rawModel;
+      final activeModelId = resolvedModelId ?? models?.selected.id ?? rawModel;
       if (activeModelId.isNotEmpty) {
         final wantedEffort = effortId.trim().toLowerCase();
         final setting = modelSettings(activeModelId)
@@ -1658,12 +1658,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
   /// shown (each a `<system-reminder>`).
+  /// Monotonic count of direct user sends via [send] with `fromUser: true`
+  /// (including queued sends, excluding `<agent-message>`, automated/bot/
+  /// resume sends, and [editMessage] resends).
+  int get userSendSeq => _userSendSeq;
+  int _userSendSeq = 0;
+
   String? send(
     ComposerMessage message, {
     bool now = false,
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
+    bool fromUser = false,
   }) {
     if (message.isEmpty) return null;
     if (!canSend) return null;
@@ -1686,6 +1693,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       from: from,
       notes: notes,
       trailingNotes: [?orchestratorNote],
+      fromUser: fromUser,
     );
   }
 
@@ -1696,6 +1704,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     UserPlace? from,
     List<String> notes = const [],
     List<String> trailingNotes = const [],
+    bool fromUser = false,
   }) {
     int? targetIndex;
     final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
@@ -1735,12 +1744,18 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         ...trailingNotes,
       ],
     );
+    // Increment before calling the kernel so synchronous listeners see it,
+    // and notify afterward so async kernels (e.g. PluginKernel) close the
+    // history edit box immediately rather than on a later unrelated event.
+    final countsAsUserSend = fromUser && !isAgentMessage;
+    if (countsAsUserSend) _userSendSeq++;
     _kernel.send(turn);
     if (targetIndex != null) {
       if (_kernel case final QueuesMessages kernel) {
         kernel.moveQueued(turn.id, targetIndex);
       }
     }
+    if (countsAsUserSend && !_disposed) notifyListeners();
     return turn.id;
   }
 

@@ -18,7 +18,196 @@ String _said(String text) => '<$_t>$text</$_t>';
 String _btn(String text) => '[$_b:$text]';
 
 void main() {
-  group('in the text (next-button)', () {
+  group('in the text (pure brackets)', () {
+    test('prompts use pure bracket format and drop next-button marker', () {
+      expect(ReplySuggestions.on, contains('[Run the tests first]'));
+      expect(ReplySuggestions.on, isNot(contains(_b)));
+      expect(ReplySuggestions.stillOn, contains('[…] […]'));
+      expect(ReplySuggestions.stillOn, isNot(contains(_b)));
+      expect(ReplySuggestions.off, contains('[…] […]'));
+      expect(ReplySuggestions.off, isNot(contains(_b)));
+    });
+
+    test('Chinese and English space-separated items on last line extract', () {
+      const zh = '改好了，测试都过了。\n\n[选项一] [选项二]\n';
+      expect(ReplySuggestions.strip(zh), '改好了，测试都过了。');
+      expect(ReplySuggestions.of(zh), ['选项一', '选项二']);
+      final item = AssistantTextItem(zh);
+      expect(item.raw, zh);
+      expect(item.text, '改好了，测试都过了。');
+      expect(item.suggestions, ['选项一', '选项二']);
+
+      const en =
+          'Done.\n\n  [Run the tests first]   [Why did the filter fail?]  ';
+      expect(ReplySuggestions.strip(en), 'Done.');
+      expect(ReplySuggestions.of(en), [
+        'Run the tests first',
+        'Why did the filter fail?',
+      ]);
+    });
+
+    test('caps at four valid items', () {
+      const raw = 'ok\n[a] [b] [c] [d] [e]';
+      expect(ReplySuggestions.strip(raw), 'ok');
+      expect(ReplySuggestions.of(raw), ['a', 'b', 'c', 'd']);
+    });
+
+    test('write emits pure brackets for 2+ valid items and falls back for 1', () {
+      expect(ReplySuggestions.write('ok', const []), 'ok');
+
+      final multi = ReplySuggestions.write('ok', ['跑测试', '提交吧']);
+      expect(multi, 'ok\n[跑测试] [提交吧]');
+      expect(ReplySuggestions.strip(multi), 'ok');
+      expect(ReplySuggestions.of(multi), ['跑测试', '提交吧']);
+
+      final single = ReplySuggestions.write('Done.', ['Run the tests']);
+      expect(single, 'Done.\n[$_b:Run the tests]');
+      expect(ReplySuggestions.strip(single), 'Done.');
+      expect(ReplySuggestions.of(single), ['Run the tests']);
+
+      // Non-plain payload falls back to legacy marker for lossless round-trip.
+      final numeric = ReplySuggestions.write('Done.', ['1', '2']);
+      expect(numeric, 'Done.\n[$_b:1] [$_b:2]');
+      expect(ReplySuggestions.of(numeric), ['1', '2']);
+    });
+
+    test('phone codec sends stripped text and suggestions separately', () {
+      const raw = 'ok\n[跑测试] [提交吧]';
+      final json = ChatCodec.encode(AssistantTextItem(raw));
+      expect(json['text'], 'ok');
+      expect(json['suggest'], ['跑测试', '提交吧']);
+      final back = ChatCodec.decode(json) as AssistantTextItem;
+      expect(back.text, 'ok');
+      expect(back.suggestions, ['跑测试', '提交吧']);
+    });
+
+    test('streaming partial pure brackets stay hidden without flashing', () {
+      for (final partial in [
+        '好了\n[',
+        '好了\n[选项',
+        '好了\n[选项一] [',
+        '好了\n[选项一] [选项二',
+        '好了\n[n ',
+      ]) {
+        expect(ReplySuggestions.strip(partial), '好了', reason: partial);
+        expect(ReplySuggestions.of(partial), isEmpty, reason: partial);
+      }
+
+      // Once 2+ items are closed while streaming a 3rd, completed items show.
+      const thirdStreaming = '好了\n[选项一] [选项二] [选项三';
+      expect(ReplySuggestions.strip(thirdStreaming), '好了');
+      expect(ReplySuggestions.of(thirdStreaming), ['选项一', '选项二']);
+
+      // Earlier mid-text block survives while tail streams.
+      const midPlusStreaming = '前文。\n\n[旧建议一] [旧建议二]\n\n补充说明。\n\n[新建议';
+      expect(ReplySuggestions.strip(midPlusStreaming), '前文。\n\n补充说明。');
+      expect(ReplySuggestions.of(midPlusStreaming), ['旧建议一', '旧建议二']);
+    });
+
+    test(
+      'standalone mid-text pure bracket lines are stripped and extracted',
+      () {
+        const raw = '前文。\n\n[装新版手机端到小米19] [先这样]\n\n`mobile` 的 `main` 也已同步。';
+        expect(ReplySuggestions.strip(raw), '前文。\n\n`mobile` 的 `main` 也已同步。');
+        expect(ReplySuggestions.of(raw), ['装新版手机端到小米19', '先这样']);
+
+        // Nested balanced bracket inside suggestion text works.
+        const nested = '好了\n\n[检查裸 [dependence] 联动] [先这样]';
+        expect(ReplySuggestions.strip(nested), '好了');
+        expect(ReplySuggestions.of(nested), ['检查裸 [dependence] 联动', '先这样']);
+      },
+    );
+
+    test('empty brackets are ignored when mixed and kept when alone', () {
+      const mixed = '……正文……\n\n[选项甲] [] [选项乙] [   ] [选项丙]';
+      expect(ReplySuggestions.strip(mixed), '……正文……');
+      expect(ReplySuggestions.of(mixed), ['选项甲', '选项乙', '选项丙']);
+
+      for (final alone in [
+        '正文\n\n[]',
+        '正文\n\n[   ]',
+        '正文\n\n[] []',
+        '正文\n\n[x] [ ]',
+        '正文\n\n[ ] [x]',
+        '正文\n\n[x] [-]',
+      ]) {
+        expect(ReplySuggestions.strip(alone), alone, reason: alone);
+        expect(ReplySuggestions.of(alone), isEmpty, reason: alone);
+      }
+    });
+
+    test('Markdown links, refs, images, code, singletons, and prose stay', () {
+      final cases = [
+        // Markdown links
+        '详见 [link](https://example.com) 说明。',
+        '好了\n[link](https://example.com)',
+        '好了\n[a](https://example.com/1) [b](https://example.com/2)',
+        // Reference links & definitions
+        '好了\n[1]: https://example.com',
+        '好了\n[ref]: https://example.com/doc',
+        '好了\n[foo][bar] [baz][qux]',
+        // Images
+        '好了\n![img](a.png)',
+        '好了\n![a](1.png) ![b](2.png)',
+        // Wiki links / double brackets
+        '好了\n[[foo]] [[bar]]',
+        // Inline code & fenced code blocks
+        '格式是 `[a] [b]`',
+        '格式是 `[选项',
+        '```text\n[a] [b]\n```',
+        '示例：\n```\n[a] [b]',
+        '~~~\n[a] [b]\n~~~',
+        // Single bracketed item & consecutive single-token lines
+        '正文\n\n[TODO]',
+        '正文\n\n[注]',
+        '正文\n\n[继续]',
+        '正文\n\n[TODO]\n[FIXME]',
+        // Checkboxes and list markers
+        '- [ ] 待办\n- [x] 已完成',
+        '好了\n- [a] [b]',
+        '好了\n1. [a] [b]',
+        // Numeric citations
+        '好了\n[1] [2]',
+        // Prose mixed on same line
+        '前文 [选项一] [选项二]',
+        '好了\n[选项一] [选项二] 后面还有字',
+        'a [b',
+        'arr[',
+        // Unclosed bracket followed by newline is not streaming
+        '好了\n[选项\n',
+        // Streaming checkbox / wiki / image prefixes stay
+        '好了\n[ ',
+        '好了\n[x',
+        '好了\n[X',
+        '好了\n[-',
+        '好了\n[[',
+        '好了\n[!',
+        // Overlong item rejects pure bracket line
+        'ok\n[a] [${'x' * (ReplySuggestions.maxLength + 1)}]',
+      ];
+      for (final raw in cases) {
+        expect(ReplySuggestions.strip(raw), raw, reason: raw);
+        expect(ReplySuggestions.of(raw), isEmpty, reason: raw);
+      }
+
+      // Pure brackets after a closed fence still parse.
+      const afterFence = '```dart\nprint(1);\n```\n\n[继续] [停下]';
+      expect(ReplySuggestions.strip(afterFence), '```dart\nprint(1);\n```');
+      expect(ReplySuggestions.of(afterFence), ['继续', '停下']);
+    });
+
+    test('mixed pure brackets and legacy next-button keep tail as winner', () {
+      final pureTail = '正文\n\n${_btn('旧建议')}\n\n[新建议一] [新建议二]';
+      expect(ReplySuggestions.strip(pureTail), '正文');
+      expect(ReplySuggestions.of(pureTail), ['新建议一', '新建议二']);
+
+      final legacyTail = '正文\n\n[旧建议一] [旧建议二]\n\n${_btn('新建议')}';
+      expect(ReplySuggestions.strip(legacyTail), '正文');
+      expect(ReplySuggestions.of(legacyTail), ['新建议']);
+    });
+  });
+
+  group('in the text (legacy next-button compatibility)', () {
     test('space-separated buttons on the last line are extracted', () {
       final raw = '改好了，测试都过了。\n\n${_btn('帮我看看xxx')} ${_btn('创建一个xxx')}\n';
       expect(ReplySuggestions.strip(raw), '改好了，测试都过了。');
@@ -57,8 +246,6 @@ void main() {
       expect(ReplySuggestions.strip(array), array);
       const other = 'a [b';
       expect(ReplySuggestions.strip(other), other);
-      const spaced = '好了\n[n ';
-      expect(ReplySuggestions.strip(spaced), spaced);
       expect(
         ReplySuggestions.strip('好了\n${_btn('a')} 后面还有字'),
         '好了\n${_btn('a')} 后面还有字',
@@ -98,7 +285,7 @@ void main() {
     test('write produces button format and empty list leaves text as is', () {
       expect(ReplySuggestions.write('ok', const []), 'ok');
       final written = ReplySuggestions.write('ok', ['跑测试', '提交吧']);
-      expect(written, 'ok\n[$_b:跑测试] [$_b:提交吧]');
+      expect(written, 'ok\n[跑测试] [提交吧]');
       expect(ReplySuggestions.strip(written), 'ok');
       expect(ReplySuggestions.of(written), ['跑测试', '提交吧']);
     });
