@@ -243,6 +243,7 @@ class UsageLedger extends ChangeNotifier {
   static const detailedKey = 'usage.detailed';
   static const retentionKey = 'usage.retentionDays';
   static const traceKey = 'usage.trace';
+  static const traceDefaultOnMigratedKey = 'usage.traceDefaultOnMigrated';
   static const auxiliaryKey = 'usage.showAuxiliary';
 
   /// The choices of how long to keep them, in days (0: always).
@@ -259,10 +260,10 @@ class UsageLedger extends ChangeNotifier {
   /// Days kept; 0 for always.
   int retentionDays = defaultRetention;
 
-  /// Debugging: each request kept whole as well (UsageTrace), as Claude
-  /// Code sent it, as it went to the upstream and as each answered. Off
-  /// unless turned on: they are large.
-  bool trace = false;
+  /// Raw content: each request kept whole as well (UsageTrace), as Claude
+  /// Code sent it, as it went to the upstream and as each answered. On by
+  /// default until the user turns it off.
+  bool trace = true;
 
   /// Whether the calls beside the conversation ([UsageClass.auxiliary]:
   /// Claude Code's suggestions of the next prompt, titles, pages summed
@@ -279,13 +280,51 @@ class UsageLedger extends ChangeNotifier {
         ];
 
   UserSettings? _settings;
+  GlobalStorage? _storage;
+  bool _migratingTrace = false;
 
   /// Takes its choices from [settings], as they change.
-  void follow(UserSettings settings) {
+  ///
+  /// When [storage] is provided, runs a one-time migration that turns raw
+  /// content recording back on for installations where `usage.trace` was
+  /// previously unset or `false`, until the user manually disables it.
+  void follow(UserSettings settings, {GlobalStorage? storage}) {
     _settings?.removeListener(_read);
     _settings = settings;
+    _storage = storage;
     settings.addListener(_read);
     _read();
+    if (storage != null) _migrateTraceDefaultOn(settings, storage);
+  }
+
+  void _migrateTraceDefaultOn(UserSettings settings, GlobalStorage storage) {
+    if (storage.get<bool>(traceDefaultOnMigratedKey) == true) return;
+    if (settings[traceKey] == false) {
+      _migratingTrace = true;
+      if (!trace) {
+        trace = true;
+        _settingsVersion++;
+        notifyListeners();
+      }
+      unawaited(
+        settings
+            .update(traceKey, null)
+            .then((_) {
+              _migratingTrace = false;
+              return storage.set(traceDefaultOnMigratedKey, true);
+            })
+            .catchError((Object error) {
+              _migratingTrace = false;
+              debugPrint('$traceKey migration failed: $error');
+            }),
+      );
+      return;
+    }
+    unawaited(
+      storage.set(traceDefaultOnMigratedKey, true).catchError((Object error) {
+        debugPrint('$traceDefaultOnMigratedKey not kept: $error');
+      }),
+    );
   }
 
   void _read() {
@@ -297,7 +336,7 @@ class UsageLedger extends ChangeNotifier {
       final num days when days >= 0 => days.toInt(),
       _ => defaultRetention,
     };
-    final tracing = settings[traceKey] == true;
+    final tracing = _migratingTrace ? true : settings[traceKey] != false;
     final auxiliary = settings[auxiliaryKey] == true;
     if (on == enabled &&
         detail == detailed &&
@@ -326,6 +365,20 @@ class UsageLedger extends ChangeNotifier {
 
   /// Keeps [key]'s [value] in settings.json (null: its default).
   Future<void> save(String key, Object? value) async {
+    if (key == traceKey) {
+      _migratingTrace = false;
+      final storage = _storage;
+      if (storage != null &&
+          storage.get<bool>(traceDefaultOnMigratedKey) != true) {
+        unawaited(
+          storage.set(traceDefaultOnMigratedKey, true).catchError((
+            Object error,
+          ) {
+            debugPrint('$traceDefaultOnMigratedKey not kept: $error');
+          }),
+        );
+      }
+    }
     final settings = _settings;
     if (settings == null) {
       switch (key) {
@@ -336,7 +389,7 @@ class UsageLedger extends ChangeNotifier {
         case retentionKey:
           retentionDays = (value as int?) ?? defaultRetention;
         case traceKey:
-          trace = value == true;
+          trace = value != false;
         case auxiliaryKey:
           showAuxiliary = value == true;
       }

@@ -722,7 +722,7 @@ void followSettingsFiles(SettingsFiles files) {
   // user says.
   UsageLedger.current = UsageLedger(
     usageStorageIn(p.join(DataDirectory.current.path, 'usage')),
-  )..follow(files.settings);
+  )..follow(files.settings, storage: files.storage);
   unawaited(UsageLedger.current.prune());
   // The models' prices, the calls' costs worked out from them.
   UsagePrices.current = UsagePrices()..follow(files.settings);

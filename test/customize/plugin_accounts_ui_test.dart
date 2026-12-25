@@ -846,6 +846,247 @@ void main() {
   );
 
   testWidgets(
+    'UsagePluginAccountsSection renders single-account quotas as compact inline rows without duplicate chrome',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final resetIso = DateTime.now()
+          .toUtc()
+          .add(const Duration(days: 2, hours: 1))
+          .toIso8601String();
+      final record = _multiRecord('antigravity', 'Antigravity');
+      final snapshot = PluginAccountsSnapshot(
+        activeAccountId: 'a1',
+        balanceStrategy: 'fill-first',
+        balanceOptions: record.manifest.accounts!.resolvedBalanceOptions,
+        accounts: [
+          PluginAccountInfo(
+            id: 'a1',
+            label: 'ui***np@gmail.com',
+            email: 'ui***np@gmail.com',
+            enabled: true,
+            active: true,
+            quotaGroups: [
+              PluginQuotaGroup(
+                name: const LocalizedText.plain('Gemini Models'),
+                buckets: [
+                  const PluginQuotaBucket(
+                    id: 'g-5h',
+                    window: '5h',
+                    name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                    remainingFraction: 1.0,
+                  ),
+                  PluginQuotaBucket(
+                    id: 'g-week',
+                    window: 'weekly',
+                    name: const LocalizedText({'en': 'Weekly', 'zh': '每周'}),
+                    remainingFraction: 0.95,
+                    resetTime: resetIso,
+                  ),
+                ],
+              ),
+              const PluginQuotaGroup(
+                name: LocalizedText.plain('Claude and GPT models'),
+                buckets: [
+                  PluginQuotaBucket(
+                    id: 'c-5h',
+                    window: '5h',
+                    name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                    remainingFraction: 1.0,
+                  ),
+                  PluginQuotaBucket(
+                    id: 'c-week',
+                    window: 'weekly',
+                    name: LocalizedText({'en': 'Weekly', 'zh': '每周'}),
+                    remainingFraction: 1.0,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      );
+      final manager = _FakeMultiAccountPluginManager(
+        installed: [record],
+        accounts: {'antigravity': snapshot},
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: UsagePluginAccountsSection(manager: manager),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Account identity appears once in the header rather than repeated per bucket.
+      expect(find.text('ui***np@gmail.com'), findsOneWidget);
+      // Single-account mode omits redundant load-balance & count chrome.
+      expect(find.text('1 个账号'), findsNothing);
+      expect(find.text('优先用完第一个'), findsNothing);
+      // Remaining percent and reset time are not duplicated.
+      expect(find.text('95%'), findsOneWidget);
+      expect(find.text('100%'), findsNWidgets(3));
+      expect(find.textContaining('重置'), findsOneWidget);
+
+      // Each quota group renders its windows inline on a single compact row.
+      final geminiRect = tester.getRect(find.text('Gemini Models'));
+      final claudeRect = tester.getRect(find.text('Claude and GPT models'));
+      final weeklyPctRect = tester.getRect(find.text('95%'));
+      expect((geminiRect.center.dy - weeklyPctRect.center.dy).abs(), lessThan(4.0));
+      expect(claudeRect.top, greaterThan(geminiRect.bottom));
+
+      // Ultra-compact overall card height matching UsageRankList rows.
+      final cardRect = tester.getRect(find.byType(UsagePluginAccountsSection));
+      expect(cardRect.height, lessThan(125.0));
+    },
+  );
+
+  testWidgets(
+    'UsagePluginAccountsSection shows each account once across multiple quota pools',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final record = _multiRecord('antigravity', 'Antigravity');
+      final snapshot = PluginAccountsSnapshot(
+        activeAccountId: 'a1',
+        balanceStrategy: 'fill-first',
+        balanceOptions: record.manifest.accounts!.resolvedBalanceOptions,
+        accounts: [
+          PluginAccountInfo(
+            id: 'a1',
+            label: 'acct-one@example.com',
+            enabled: true,
+            active: true,
+            quotaGroups: [
+              const PluginQuotaGroup(
+                name: LocalizedText.plain('Gemini Models'),
+                buckets: [
+                  PluginQuotaBucket(
+                    id: 'g-5h',
+                    window: '5h',
+                    name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                    remainingFraction: 0.8,
+                  ),
+                  PluginQuotaBucket(
+                    id: 'g-week',
+                    window: 'weekly',
+                    name: LocalizedText({'en': 'Weekly', 'zh': '每周'}),
+                    remainingFraction: 0.9,
+                  ),
+                ],
+              ),
+              const PluginQuotaGroup(
+                name: LocalizedText.plain('Claude and GPT models'),
+                buckets: [
+                  PluginQuotaBucket(
+                    id: 'c-5h',
+                    window: '5h',
+                    name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                    remainingFraction: 1.0,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          PluginAccountInfo(
+            id: 'a2',
+            label: 'acct-two@example.com',
+            enabled: true,
+            active: false,
+            quotaGroups: [
+              const PluginQuotaGroup(
+                name: LocalizedText.plain('Gemini Models'),
+                buckets: [
+                  PluginQuotaBucket(
+                    id: 'g-5h',
+                    window: '5h',
+                    name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                    remainingFraction: 1.0,
+                  ),
+                  PluginQuotaBucket(
+                    id: 'g-week',
+                    window: 'weekly',
+                    name: LocalizedText({'en': 'Weekly', 'zh': '每周'}),
+                    remainingFraction: 0.5,
+                  ),
+                ],
+              ),
+              const PluginQuotaGroup(
+                name: LocalizedText.plain('Claude and GPT models'),
+                buckets: [
+                  PluginQuotaBucket(
+                    id: 'c-5h',
+                    window: '5h',
+                    name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                    remainingFraction: 0.6,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      );
+      final manager = _FakeMultiAccountPluginManager(
+        installed: [record],
+        accounts: {'antigravity': snapshot},
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: UsagePluginAccountsSection(manager: manager),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('2 个账号'), findsOneWidget);
+      expect(find.text('acct-one@example.com'), findsOneWidget);
+      expect(find.text('acct-two@example.com'), findsOneWidget);
+      expect(find.text('90%'), findsOneWidget);
+      expect(find.text('70%'), findsOneWidget);
+      expect(find.text('80%'), findsOneWidget);
+
+      // Account count aligns to the right side of the header (beside refresh), not centered.
+      final cardRect = tester.getRect(find.byType(UsagePluginAccountsSection));
+      final countRect = tester.getRect(find.text('2 个账号'));
+      expect(cardRect.right - countRect.right, lessThan(64.0));
+
+      await tester.tap(find.text('acct-two@example.com'));
+      await tester.pumpAndSettle();
+      expect(
+        manager.accountActionCalls.any(
+          (c) =>
+              c.pluginId == 'antigravity' &&
+              c.action == 'activate' &&
+              c.accountId == 'a2',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
     'Antigravity account row aligns full-width quota grid with header and footer in compact 2 columns',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 960);

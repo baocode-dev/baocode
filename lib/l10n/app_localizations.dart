@@ -21969,7 +21969,7 @@ abstract class AppLocalizations {
   /// No description provided for @ustatKeywords.
   ///
   /// In en, this message translates to:
-  /// **'usage statistics tokens cache calls cost dashboard upstream model'**
+  /// **'usage statistics tokens cache calls cost dashboard upstream model raw content'**
   String get ustatKeywords;
 
   /// No description provided for @ustatAll.
@@ -23163,19 +23163,19 @@ abstract class AppLocalizations {
   /// No description provided for @ustatTrace.
   ///
   /// In en, this message translates to:
-  /// **'Debug capture'**
+  /// **'Raw content'**
   String get ustatTrace;
 
   /// No description provided for @ustatTraceDescription.
   ///
   /// In en, this message translates to:
-  /// **'Also keep every request to a custom upstream whole: as Claude Code sent it, as it went to the upstream, the upstream\'s raw answer and what went back; of Claude Code\'s own models, only their answers. Keys are masked. Takes a lot of space: turn it off when done.'**
+  /// **'Keep the raw content of each request: for custom upstreams, the original request, what was sent upstream, the upstream\'s raw response, and what went back; for Claude Code\'s own models, only their answers. Keys are masked. Uses noticeable disk space; clear below or turn off anytime.'**
   String get ustatTraceDescription;
 
   /// No description provided for @ustatTraceTitle.
   ///
   /// In en, this message translates to:
-  /// **'Raw exchange'**
+  /// **'Raw content'**
   String get ustatTraceTitle;
 
   /// No description provided for @ustatTraceLoading.
@@ -23187,7 +23187,7 @@ abstract class AppLocalizations {
   /// No description provided for @ustatTraceGone.
   ///
   /// In en, this message translates to:
-  /// **'The raw exchange was cleared.'**
+  /// **'The raw content was cleared.'**
   String get ustatTraceGone;
 
   /// No description provided for @ustatTraceNone.
@@ -23283,19 +23283,19 @@ abstract class AppLocalizations {
   /// No description provided for @ustatSpaceTraces.
   ///
   /// In en, this message translates to:
-  /// **'; raw exchanges {size} ({count})'**
+  /// **'; raw content {size} ({count})'**
   String ustatSpaceTraces(String size, int count);
 
   /// No description provided for @ustatClearTraces.
   ///
   /// In en, this message translates to:
-  /// **'Clear the raw exchanges only'**
+  /// **'Clear raw content only'**
   String get ustatClearTraces;
 
   /// No description provided for @ustatClearTracesDetail.
   ///
   /// In en, this message translates to:
-  /// **'The calls stay; their raw requests and answers are deleted from this computer.'**
+  /// **'The calls stay; their raw content is deleted from this computer.'**
   String get ustatClearTracesDetail;
 
   /// No description provided for @ustatColumnTotal.

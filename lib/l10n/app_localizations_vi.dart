@@ -14324,20 +14324,20 @@ class AppLocalizationsVi extends AppLocalizations {
       'Đếm các yêu cầu của Claude Code bên cạnh cuộc trò chuyện (gợi ý lời nhắc tiếp theo, đặt tên cho cuộc trò chuyện, tóm tắt một trang web) trong biểu đồ và tổng số. Chúng được giữ theo một trong hai cách.';
 
   @override
-  String get ustatTrace => 'Chụp gỡ lỗi';
+  String get ustatTrace => 'Nội dung gốc';
 
   @override
   String get ustatTraceDescription =>
-      'Ngoài ra, hãy giữ mọi yêu cầu đối với toàn bộ thượng nguồn tùy chỉnh: khi Claude Code gửi nó, khi nó đi lên thượng nguồn, câu trả lời thô của thượng nguồn và những gì quay lại; mô hình riêng của Claude Code, chỉ có câu trả lời của họ. Chìa khóa được che dấu. Tốn nhiều dung lượng: tắt nó khi hoàn tất.';
+      'Lưu nội dung gốc của mỗi yêu cầu: với nguồn tùy chỉnh gồm yêu cầu gốc, nội dung gửi đi, phản hồi thô từ nguồn và kết quả trả về; với mô hình sẵn có của Claude Code chỉ lưu phần trả lời. Khóa bảo mật được che. Tốn khá nhiều dung lượng, có thể dọn bên dưới hoặc tắt bất cứ lúc nào.';
 
   @override
-  String get ustatTraceTitle => 'Trao đổi thô';
+  String get ustatTraceTitle => 'Nội dung gốc';
 
   @override
   String get ustatTraceLoading => 'Đọc…';
 
   @override
-  String get ustatTraceGone => 'Việc trao đổi thô đã bị xóa.';
+  String get ustatTraceGone => 'Nội dung gốc đã bị xóa.';
 
   @override
   String get ustatTraceNone =>
@@ -14396,15 +14396,15 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String ustatSpaceTraces(String size, int count) {
-    return '; trao đổi thô $size ($count)';
+    return '; nội dung gốc $size ($count)';
   }
 
   @override
-  String get ustatClearTraces => 'Chỉ xóa các trao đổi thô';
+  String get ustatClearTraces => 'Chỉ xóa nội dung gốc';
 
   @override
   String get ustatClearTracesDetail =>
-      'Các cuộc gọi ở lại; các yêu cầu và câu trả lời thô của họ sẽ bị xóa khỏi máy tính này.';
+      'Các bản ghi gọi vẫn giữ lại; chỉ xóa nội dung gốc đã lưu trên máy này.';
 
   @override
   String get ustatColumnTotal => 'Tổng cộng';

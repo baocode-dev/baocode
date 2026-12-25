@@ -13508,7 +13508,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get ustatKeywords =>
-      'usage statistics tokens cache calls cost dashboard upstream model';
+      'usage statistics tokens cache calls cost dashboard upstream model raw content';
 
   @override
   String get ustatAll => 'All';
@@ -14261,20 +14261,20 @@ class AppLocalizationsEn extends AppLocalizations {
       'Count Claude Code\'s requests beside the conversation (suggesting the next prompt, naming the conversation, summing up a web page) in the charts and totals. They are kept either way.';
 
   @override
-  String get ustatTrace => 'Debug capture';
+  String get ustatTrace => 'Raw content';
 
   @override
   String get ustatTraceDescription =>
-      'Also keep every request to a custom upstream whole: as Claude Code sent it, as it went to the upstream, the upstream\'s raw answer and what went back; of Claude Code\'s own models, only their answers. Keys are masked. Takes a lot of space: turn it off when done.';
+      'Keep the raw content of each request: for custom upstreams, the original request, what was sent upstream, the upstream\'s raw response, and what went back; for Claude Code\'s own models, only their answers. Keys are masked. Uses noticeable disk space; clear below or turn off anytime.';
 
   @override
-  String get ustatTraceTitle => 'Raw exchange';
+  String get ustatTraceTitle => 'Raw content';
 
   @override
   String get ustatTraceLoading => 'Reading…';
 
   @override
-  String get ustatTraceGone => 'The raw exchange was cleared.';
+  String get ustatTraceGone => 'The raw content was cleared.';
 
   @override
   String get ustatTraceNone =>
@@ -14333,15 +14333,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String ustatSpaceTraces(String size, int count) {
-    return '; raw exchanges $size ($count)';
+    return '; raw content $size ($count)';
   }
 
   @override
-  String get ustatClearTraces => 'Clear the raw exchanges only';
+  String get ustatClearTraces => 'Clear raw content only';
 
   @override
   String get ustatClearTracesDetail =>
-      'The calls stay; their raw requests and answers are deleted from this computer.';
+      'The calls stay; their raw content is deleted from this computer.';
 
   @override
   String get ustatColumnTotal => 'Total';

@@ -12779,7 +12779,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidePanelUsage => '用量';
 
   @override
-  String get ustatKeywords => '用量 统计 调用 token 缓存 看板 上游 模型';
+  String get ustatKeywords => '用量 统计 调用 token 缓存 看板 上游 模型 原始内容';
 
   @override
   String get ustatAll => '全部';
@@ -13472,20 +13472,20 @@ class AppLocalizationsZh extends AppLocalizations {
       '把 Claude Code 在对话之外发的请求（建议下一条提示、起标题、总结网页等）也算进图表和合计。不显示时照样记录。';
 
   @override
-  String get ustatTrace => '调试抓包';
+  String get ustatTrace => '原始内容';
 
   @override
   String get ustatTraceDescription =>
-      '同时完整保存每次发往自定义上游的请求：Claude Code 发来的原文、发给上游的请求、上游的原始返回、返回给 Claude Code 的内容；Claude Code 自带模型只能保存它的返回。密钥会打码。占用空间很大，用完请关闭。';
+      '保存每次请求的原始内容：发往自定义上游时包含请求原文、发给上游的内容、上游返回与最终返回；Claude Code 自带模型仅保存它的返回。密钥会打码，占用空间较大，可在下方清理或按需关闭。';
 
   @override
-  String get ustatTraceTitle => '原始报文';
+  String get ustatTraceTitle => '原始内容';
 
   @override
   String get ustatTraceLoading => '读取中…';
 
   @override
-  String get ustatTraceGone => '原始报文已被清理。';
+  String get ustatTraceGone => '原始内容已被清理。';
 
   @override
   String get ustatTraceNone => '这一段没有内容（请求在此之前已结束）。';
@@ -13542,14 +13542,14 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String ustatSpaceTraces(String size, int count) {
-    return '；其中调试报文 $size（$count 条）';
+    return '；其中原始内容 $size（$count 条）';
   }
 
   @override
-  String get ustatClearTraces => '仅清理调试报文';
+  String get ustatClearTraces => '仅清理原始内容';
 
   @override
-  String get ustatClearTracesDetail => '调用记录保留，只删除本机保存的原始请求与返回。';
+  String get ustatClearTracesDetail => '调用记录保留，只删除本机保存的原始内容。';
 
   @override
   String get ustatColumnTotal => '合计';
