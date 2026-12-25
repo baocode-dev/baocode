@@ -205,7 +205,11 @@ class _Resources {
           sourceExtensionId: 'vscode.${grammar.extension}',
         ),
     ];
-    return _Resources(languages, grammars, manifest.maxTokenizationLineLengthOf);
+    return _Resources(
+      languages,
+      grammars,
+      manifest.maxTokenizationLineLengthOf,
+    );
   }
 
   final TextMateLanguageResources languages;
@@ -610,6 +614,13 @@ class TextMateSyntax {
     return document;
   }
 
+  /// TextMate scope override for standalone code blocks whose language maps
+  /// to an HTML-wrapper grammar by default: VS Code's `php` language maps to
+  /// `text.html.php` (which ignores code outside `<?php` / `<?=` / `<?`), so
+  /// bare PHP snippets without an open tag use `source.php` directly.
+  static String? _colorizeScopeFor(String languageId, String code) =>
+      languageId == 'php' && !code.contains('<?') ? 'source.php' : null;
+
   /// [code] in the language named [language] (an id or alias,
   /// `getLanguageIdByLanguageName`), styled a line at a time, as
   /// `tokenizeToString` colors code blocks in hovers; null when TextMate is
@@ -628,7 +639,12 @@ class TextMateSyntax {
       for (var i = 0; i < document.lineCount; i++)
         code.substring(document.lineStarts[i], document.contentEnds[i]),
     ];
-    final tokens = await _tokenizeFromStart(runtime, languageId, lines);
+    final tokens = await _tokenizeFromStart(
+      runtime,
+      languageId,
+      lines,
+      scopeName: _colorizeScopeFor(languageId, code),
+    );
     if (tokens == null) return null;
     final theme = runtime.theme;
     return [
@@ -641,19 +657,21 @@ class TextMateSyntax {
   @visibleForTesting
   Future<List<Uint32List>?> tokenizeFromStart(
     String languageId,
-    List<String> lines,
-  ) async {
+    List<String> lines, {
+    String? scopeName,
+  }) async {
     final runtime = await _ready();
     return runtime == null
         ? null
-        : _tokenizeFromStart(runtime, languageId, lines);
+        : _tokenizeFromStart(runtime, languageId, lines, scopeName: scopeName);
   }
 
   Future<List<Uint32List>?> _tokenizeFromStart(
     _Runtime runtime,
     String languageId,
-    List<String> lines,
-  ) {
+    List<String> lines, {
+    String? scopeName,
+  }) {
     final requestId = runtime._nextColorize++;
     final result = runtime.colorizing[requestId] = Completer();
     runtime.channel.send(
@@ -663,6 +681,7 @@ class TextMateSyntax {
         runtime.resources.registry.languageIdCodec.encodeLanguageId(languageId),
         runtime.resources.maxTokenizationLineLengthOf(languageId),
         lines,
+        scopeName: scopeName,
       ),
     );
     return result.future;
