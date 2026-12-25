@@ -5326,7 +5326,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                   top: 0,
                   left: _gutter,
                   right: _gutter,
-                  child: _inset > 0 ? _OverRail(child: _findBar()) : _findBar(),
+                  child: ListenableBuilder(
+                    listenable: _find,
+                    builder: (context, _) {
+                      if (!_find.visible) return const SizedBox.shrink();
+                      return _inset > 0
+                          ? _OverRail(child: _findBar())
+                          : _findBar();
+                    },
+                  ),
                 ),
               ],
             ),
@@ -5347,6 +5355,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
 /// [child] where it would be laid out, but in the overlay: over what floats
 /// over the chat (the side panel's rail, which is outside it).
+///
+/// Only mounted while the find bar is visible, and drops its [OverlayPortal]
+/// while the chat is hidden under [TickerMode] disabled (such as an offstage
+/// IDE chat tab), creating a fresh controller when shown again so the desktop
+/// accessibility tree receives the overlay subtree anew rather than keeping a
+/// portal entry whose anchor is hidden (see FloatingLayer).
 class _OverRail extends StatefulWidget {
   const _OverRail({required this.child});
 
@@ -5357,29 +5371,36 @@ class _OverRail extends StatefulWidget {
 }
 
 class _OverRailState extends State<_OverRail> {
-  final _portal = OverlayPortalController()..show();
+  OverlayPortalController? _portal;
 
   @override
-  Widget build(BuildContext context) => OverlayPortal.overlayChildLayoutBuilder(
-    controller: _portal,
-    overlayChildBuilder: (context, info) {
-      final rect = MatrixUtils.transformRect(
-        info.childPaintTransform,
-        Offset.zero & info.childSize,
-      );
-      return Stack(
-        children: [
-          Positioned(
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-            child: widget.child,
-          ),
-        ],
-      );
-    },
-    child: const SizedBox(height: 0),
-  );
+  Widget build(BuildContext context) {
+    if (!TickerMode.valuesOf(context).enabled) {
+      _portal = null;
+      return const SizedBox.shrink();
+    }
+    final portal = _portal ??= OverlayPortalController()..show();
+    return OverlayPortal.overlayChildLayoutBuilder(
+      controller: portal,
+      overlayChildBuilder: (context, info) {
+        final rect = MatrixUtils.transformRect(
+          info.childPaintTransform,
+          Offset.zero & info.childSize,
+        );
+        return Stack(
+          children: [
+            Positioned(
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              child: widget.child,
+            ),
+          ],
+        );
+      },
+      child: const SizedBox(height: 0),
+    );
+  }
 }
 
 /// The conversation's side margin at [width]: roomy in a wide window, and
