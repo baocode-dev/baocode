@@ -23070,6 +23070,18 @@ abstract class AppLocalizations {
   /// **'Auto-Use Reset Credits'**
   String get autoResetCreditsToggle;
 
+  /// No description provided for @modelsUseCreditsAfterFiveHours.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Extra Credits After Five-Hour Limit'**
+  String get modelsUseCreditsAfterFiveHours;
+
+  /// No description provided for @modelsUseCreditsAfterFiveHoursDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.'**
+  String get modelsUseCreditsAfterFiveHoursDescription;
+
   /// No description provided for @modelsResetCredits.
   ///
   /// In en, this message translates to:
