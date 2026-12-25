@@ -2500,4 +2500,40 @@ describe("ACP-to-Claude translator", () => {
     });
     expect(autoElicitContent({ properties: {} })).toBeNull();
   });
+
+  test("buildSwarmSnapshot treats wake_mode anything as waiting", () => {
+    const snap = buildSwarmSnapshot({
+      swarmId: "s-wake-anything",
+      membersJson: JSON.stringify({
+        title: "Debate",
+        members: {
+          coordinator: {
+            conversation_id: "c0",
+            role: "coordinator",
+            phase: "RUNNING",
+            wake_mode: "mentions",
+            last_read_seq: 4,
+            killed: false,
+          },
+          "red-referee": {
+            conversation_id: "c1",
+            role: "worker",
+            phase: "RUNNING",
+            wake_mode: "anything",
+            last_read_seq: 4,
+            killed: false,
+          },
+        },
+      }),
+      boardJsonl: JSON.stringify({
+        seq: 4,
+        agent: "coordinator",
+        kind: "brief",
+        text: "@red-referee Adjudicate.",
+      }),
+    })!;
+
+    expect(snap.memberNamed("red-referee")!.status).toBe("waiting");
+    expect(snap.activeCount).toBe(0);
+  });
 });

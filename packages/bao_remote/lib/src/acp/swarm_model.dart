@@ -375,6 +375,67 @@ class SwarmPlan {
   }
 }
 
+/// Cause of an Antigravity native swarm stall when every live non-auxiliary
+/// member has parked without finishing the job.
+enum SwarmStallKind {
+  /// A live worker failed (error or quota exhaustion) while the rest parked.
+  memberFailed,
+
+  /// The stall monitor posted an unresolved `[stall]` alert on the board.
+  explicitStall,
+
+  /// One or more live workers were `@mentioned` (or briefed) after their last
+  /// post and parked without replying.
+  unansweredMention,
+
+  /// Non-brief board posts exist after the coordinator's `lastReadSeq`.
+  unreadByCoordinator,
+}
+
+/// Diagnostic summary produced by [SwarmSnapshot.stall] when the swarm has
+/// deadlocked or parked mid-task.
+class SwarmStall {
+  const SwarmStall({
+    required this.kind,
+    this.members = const [],
+    this.refSeq,
+    this.unreadCount = 0,
+    this.isQuota = false,
+    this.detail,
+  });
+
+  final SwarmStallKind kind;
+  final List<String> members;
+  final int? refSeq;
+  final int unreadCount;
+  final bool isQuota;
+  final String? detail;
+
+  String? get primaryMember => members.isEmpty ? null : members.first;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SwarmStall &&
+      other.kind == kind &&
+      other.refSeq == refSeq &&
+      other.unreadCount == unreadCount &&
+      other.isQuota == isQuota &&
+      other.detail == detail &&
+      other.members.length == members.length &&
+      [for (var i = 0; i < members.length; i++) other.members[i] == members[i]]
+          .every((same) => same);
+
+  @override
+  int get hashCode => Object.hash(
+    kind,
+    Object.hashAll(members),
+    refSeq,
+    unreadCount,
+    isQuota,
+    detail,
+  );
+}
+
 /// An attention/alert item in `view.json` or derived from member failures.
 class SwarmAttention {
   const SwarmAttention({
@@ -692,7 +753,194 @@ class SwarmSnapshot {
                     .every((m) => m.isKilled)));
   }
 
-  /// System-derived attention items from member errors/quotas, merged with view.
+  /// Default quiet period after the latest board timestamp before inferring
+  /// [SwarmStallKind.unansweredMention] or [SwarmStallKind.unreadByCoordinator]
+  /// so normal short turn handoffs do not flash a stall banner.
+  static const Duration defaultStallGracePeriod = Duration(seconds: 30);
+
+  /// Latest parseable timestamp across [messages], or `null` if none carry one.
+  DateTime? get latestMessageTime {
+    DateTime? latest;
+    for (final msg in messages) {
+      final ts = msg.timestamp;
+      if (ts != null && (latest == null || ts.isAfter(latest))) {
+        latest = ts;
+      }
+    }
+    return latest;
+  }
+
+  /// Diagnoses whether the swarm has stalled/deadlocked with every live member
+  /// parked while work remains unresolved.
+  ///
+  /// Returns `null` while any member is working, when the swarm has completed,
+  /// during [defaultStallGracePeriod] after the latest board timestamp (for
+  /// inferred mention/unread stalls), or when the coordinator has read all
+  /// posts including a worker `[done]` handoff with no newer unresolved
+  /// mentions.
+  SwarmStall? get stall => stallAt();
+
+  /// Same as [stall], evaluated against [now] and [gracePeriod].
+  SwarmStall? stallAt({
+    DateTime? now,
+    Duration gracePeriod = defaultStallGracePeriod,
+  }) {
+    if (messages.isEmpty || isCompleted) return null;
+    if (activeCount > 0 || hasActiveWorkers) return null;
+
+    // Exclude killed and manually stopped / stale historical workers.
+    final liveWorkers = [
+      for (final m in primaryMembers)
+        if (m.role == SwarmMemberRole.worker &&
+            m.status == SwarmMemberStatus.waiting)
+          m,
+    ];
+    if (liveWorkers.isEmpty) return null;
+
+    final coordinator = primaryMembers
+        .where(
+          (m) =>
+              m.role == SwarmMemberRole.coordinator &&
+              m.status == SwarmMemberStatus.waiting,
+        )
+        .firstOrNull;
+    final workerByName = {for (final w in liveWorkers) w.name: w};
+
+    // 1. Live worker failure or quota exhaustion while the swarm has stopped.
+    final failed = [
+      for (final w in liveWorkers)
+        if (w.failure != null && w.failure!.trim().isNotEmpty) w,
+    ];
+    if (failed.isNotEmpty) {
+      final primary = failed.firstWhere(
+        (w) => w.failureIsQuota,
+        orElse: () => failed.first,
+      );
+      return SwarmStall(
+        kind: SwarmStallKind.memberFailed,
+        members: [for (final w in failed) w.name],
+        refSeq: primary.lastPostSeq,
+        isQuota: primary.failureIsQuota,
+        detail: primary.failure,
+      );
+    }
+
+    // 2. Unresolved `[stall]` alert at the highest-seq non-brief board post.
+    SwarmMessage? lastNonBrief;
+    for (final msg in messages) {
+      if (!msg.isBrief &&
+          (lastNonBrief == null || msg.seq >= lastNonBrief.seq)) {
+        lastNonBrief = msg;
+      }
+    }
+    if (lastNonBrief != null && lastNonBrief.isStall) {
+      return SwarmStall(
+        kind: SwarmStallKind.explicitStall,
+        members: [
+          for (final name in lastNonBrief.mentions)
+            if (name == 'coordinator' || workerByName.containsKey(name)) name,
+        ],
+        refSeq: lastNonBrief.seq,
+      );
+    }
+
+    // Wait out the grace period before reporting inferred handoff/unread stalls
+    // when board posts carry timestamps.
+    final latestTime = latestMessageTime;
+    if (latestTime != null && gracePeriod > Duration.zero) {
+      final elapsed = (now ?? DateTime.now()).difference(latestTime);
+      if (elapsed < gracePeriod) return null;
+    }
+
+    final coordRead = coordinator?.lastReadSeq ?? 0;
+    final unreadByCoord = coordinator == null
+        ? 0
+        : messages.where((m) => !m.isBrief && m.seq > coordRead).length;
+
+    // Messages at or before a `[done]` handoff to the coordinator that the
+    // coordinator has already read are considered resolved; earlier peer
+    // mentions before the coordinator's latest non-brief direction are also
+    // superseded.
+    var resolvedDoneSeq = 0;
+    var lastCoordNonBriefSeq = 0;
+    for (final msg in messages) {
+      if (!msg.isBrief &&
+          msg.agent == 'coordinator' &&
+          msg.seq > lastCoordNonBriefSeq) {
+        lastCoordNonBriefSeq = msg.seq;
+      }
+      if (coordinator != null &&
+          msg.isDone &&
+          msg.agent != 'coordinator' &&
+          msg.mentions.contains('coordinator') &&
+          coordRead >= msg.seq &&
+          msg.seq > resolvedDoneSeq) {
+        resolvedDoneSeq = msg.seq;
+      }
+    }
+
+    // 3. Unanswered `@mention` / `@all` (or brief) to a live worker after its
+    // last post. Scan without early breaks so out-of-order sequences never
+    // mask newer unresolved handoffs.
+    SwarmMessage? latestUnansweredMsg;
+    List<String>? latestUnanswered;
+    for (final msg in messages.reversed) {
+      if (msg.seq <= resolvedDoneSeq) continue;
+      if (lastCoordNonBriefSeq > 0 && msg.seq < lastCoordNonBriefSeq) continue;
+      if (msg.isDone || msg.isStall) continue;
+      if (latestUnansweredMsg != null && msg.seq <= latestUnansweredMsg.seq) {
+        continue;
+      }
+      final targets = <String>{
+        ...msg.mentions,
+        if (msg.isAll) ...workerByName.keys,
+      };
+      final unanswered = <String>[];
+      for (final target in targets) {
+        if (target == msg.agent) continue;
+        final worker = workerByName[target];
+        if (worker == null) continue;
+        if ((worker.lastPostSeq ?? 0) < msg.seq) {
+          unanswered.add(worker.name);
+        }
+      }
+      if (unanswered.isNotEmpty) {
+        unanswered.sort((a, b) {
+          final sa = workerByName[a]!.lastPostSeq ?? 0;
+          final sb = workerByName[b]!.lastPostSeq ?? 0;
+          final c = sa.compareTo(sb);
+          return c != 0 ? c : a.compareTo(b);
+        });
+        latestUnansweredMsg = msg;
+        latestUnanswered = unanswered;
+      }
+    }
+    if (latestUnansweredMsg != null && latestUnanswered != null) {
+      return SwarmStall(
+        kind: SwarmStallKind.unansweredMention,
+        members: latestUnanswered,
+        refSeq: latestUnansweredMsg.seq,
+        unreadCount: unreadByCoord,
+      );
+    }
+
+    // 4. Coordinator never read newer non-brief posts before the swarm parked.
+    if (coordinator != null && unreadByCoord > 0 && lastNonBrief != null) {
+      return SwarmStall(
+        kind: SwarmStallKind.unreadByCoordinator,
+        members: const ['coordinator'],
+        refSeq: lastNonBrief.seq,
+        unreadCount: unreadByCoord,
+      );
+    }
+
+    return null;
+  }
+
+  /// Whether the swarm is currently diagnosed as stalled/deadlocked.
+  bool get isStalled => stall != null;
+
+  /// System-derived attention items from member errors/quotas/stalls, merged with view.
   List<SwarmAttention> get allAttention {
     final items = <SwarmAttention>[
       for (final m in members)
@@ -707,6 +955,28 @@ class SwarmSnapshot {
           ),
       ...?overview?.attention,
     ];
+    final currentStall = stall;
+    if (currentStall != null &&
+        currentStall.kind != SwarmStallKind.memberFailed &&
+        !items.any((a) => a.kind == 'stuck')) {
+      items.add(
+        SwarmAttention(
+          id: 'sys-stall',
+          kind: 'stuck',
+          severity: 'high',
+          title: switch (currentStall.kind) {
+            SwarmStallKind.unansweredMention =>
+              '蜂群停滞：@${currentStall.primaryMember} 未响应 #${currentStall.refSeq}',
+            SwarmStallKind.unreadByCoordinator =>
+              '蜂群停滞：协调者有 ${currentStall.unreadCount} 条未读消息',
+            SwarmStallKind.explicitStall => '蜂群停滞：#${currentStall.refSeq} 报告停滞',
+            SwarmStallKind.memberFailed => '',
+          },
+          member: currentStall.primaryMember,
+          refSeq: currentStall.refSeq,
+        ),
+      );
+    }
     return items;
   }
 
@@ -1671,7 +1941,7 @@ SwarmSnapshot buildSwarmSnapshotFromParsed({
       final phase = m['phase'] as String?;
       if (allowUnwrittenWorking && wake == 'working') {
         status = SwarmMemberStatus.working;
-      } else if (wake == 'mentions' || wake == 'any') {
+      } else if (wake == 'mentions' || wake == 'any' || wake == 'anything') {
         status = SwarmMemberStatus.waiting;
       } else if (allowUnwrittenWorking && phase == 'RUNNING') {
         status = SwarmMemberStatus.working;

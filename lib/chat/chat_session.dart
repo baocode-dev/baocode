@@ -1677,12 +1677,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
   /// shown (each a `<system-reminder>`).
+  /// Monotonic count of direct user sends via [send] with `fromUser: true`
+  /// (including queued sends, excluding `<agent-message>`, automated/bot/
+  /// resume sends, and [editMessage] resends).
+  int get userSendSeq => _userSendSeq;
+  int _userSendSeq = 0;
+
   String? send(
     ComposerMessage message, {
     bool now = false,
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
+    bool fromUser = false,
   }) {
     if (message.isEmpty) return null;
     if (!canSend) return null;
@@ -1706,6 +1713,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       notes: notes,
       trailingNotes: [?orchestratorNote],
       restoreEditSlot: true,
+      fromUser: fromUser,
     );
   }
 
@@ -1717,6 +1725,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     List<String> notes = const [],
     List<String> trailingNotes = const [],
     required bool restoreEditSlot,
+    bool fromUser = false,
     String? replaceVisualId,
     int? targetKernelIndex,
   }) {
@@ -1792,12 +1801,18 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     } else if (replaceVisualId != null) {
       _queueOrder.remove(replaceVisualId);
     }
+    // Increment before calling the kernel so synchronous listeners see it,
+    // and notify afterward so async kernels (e.g. PluginKernel) close the
+    // history edit box immediately rather than on a later unrelated event.
+    final countsAsUserSend = fromUser && !isAgentMessage;
+    if (countsAsUserSend) _userSendSeq++;
     _kernel.send(turn);
     if (wasBusy && kernelIndex != null) {
       if (_kernel case final QueuesMessages kernel) {
         kernel.moveQueued(turn.id, kernelIndex);
       }
     }
+    if (countsAsUserSend && !_disposed) notifyListeners();
     return turn.id;
   }
 

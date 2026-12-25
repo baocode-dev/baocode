@@ -878,6 +878,39 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   Future<AgentThread> openFolder(String path) async =>
       create(project: _openProject(path));
 
+  /// Lists local folders without creating an agent or changing the open panes.
+  void addProjectFolders(Iterable<String> paths) {
+    final seen = <String>{};
+    final toOpen = <String>[];
+    for (final path in paths) {
+      final context = RemoteLocation.pathsFor(path);
+      if (!context.isAbsolute(path)) continue;
+      final folder = capitalDrive(context.normalize(path));
+      if (!seen.add(context.canonicalize(folder))) continue;
+      if (isAppFolder(folder)) continue;
+      // Keep the spelling used by existing sessions, including hidden ones.
+      final known = _projects
+          .where(
+            (project) =>
+                project.host == null && context.equals(project.path, folder),
+          )
+          .firstOrNull;
+      if (known != null &&
+          (isAppFolder(known.path) ||
+              _hiding.contains(known.path) ||
+              !isHidden(known))) {
+        continue;
+      }
+      toOpen.add(known?.path ?? folder);
+    }
+    if (toOpen.isEmpty) return;
+    // Open in reverse so `_openProject`'s head inserts keep the drop order.
+    for (final path in toOpen.reversed) {
+      _openProject(path);
+    }
+    notifyListeners();
+  }
+
   /// Has [thread], a new agent nothing was sent to yet, work in [path]
   /// instead: a new agent there (an untouched one reused) takes its pane,
   /// and it goes. [path] is opened as a project if it was not one. What is

@@ -26399,6 +26399,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Exit design'**
   String get orchestratorExitDesignAction;
+
+  /// No description provided for @swarmStallUnanswered.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: {members} did not reply to #{seq}'**
+  String swarmStallUnanswered(String members, int seq);
+
+  /// No description provided for @swarmStallUnread.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: coordinator missed {count} board posts'**
+  String swarmStallUnread(int count);
+
+  /// No description provided for @swarmStallReported.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: monitor reported a stall at #{seq}'**
+  String swarmStallReported(int seq);
+
+  /// No description provided for @swarmStallMemberQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: @{member} ran out of quota'**
+  String swarmStallMemberQuota(String member);
+
+  /// No description provided for @swarmStallMemberFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm stalled: @{member} stopped with an error'**
+  String swarmStallMemberFailed(String member);
+
+  /// No description provided for @swarmStallResume.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume'**
+  String get swarmStallResume;
+
+  /// No description provided for @swarmStallDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get swarmStallDismiss;
 }
 
 class _AppLocalizationsDelegate

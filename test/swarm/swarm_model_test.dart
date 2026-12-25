@@ -1437,6 +1437,739 @@ void main() {
       expect(cards, ['@active-worker']);
     },
   );
+
+  group('SwarmSnapshot.stall deadlock detection', () {
+    test('detects mutual-wait deadlock when mentioned workers park without replying', () {
+      final membersJson = jsonEncode({
+        'title': 'Debate swarm',
+        'members': {
+          'coordinator': {
+            'conversation_id': 'c-coord',
+            'role': 'coordinator',
+            'phase': 'RUNNING',
+            'wake_mode': 'mentions',
+            'last_read_seq': 4,
+            'killed': false,
+          },
+          'bull-proponent': {
+            'conversation_id': 'c-bull',
+            'role': 'worker',
+            'phase': 'RUNNING',
+            'wake_mode': 'anything',
+            'last_read_seq': 12,
+            'killed': false,
+          },
+          'quant-skeptic': {
+            'conversation_id': 'c-quant',
+            'role': 'worker',
+            'phase': 'RUNNING',
+            'wake_mode': 'mentions',
+            'last_read_seq': 12,
+            'killed': false,
+          },
+          'bankroll-architect': {
+            'conversation_id': 'c-bank',
+            'role': 'worker',
+            'phase': 'RUNNING',
+            'wake_mode': 'anything',
+            'last_read_seq': 12,
+            'killed': false,
+          },
+          'red-referee': {
+            'conversation_id': 'c-ref',
+            'role': 'worker',
+            'phase': 'RUNNING',
+            'wake_mode': 'anything',
+            'last_read_seq': 12,
+            'killed': false,
+          },
+        },
+      });
+      final boardJsonl = [
+        jsonEncode({
+          'seq': 1,
+          'agent': 'coordinator',
+          'kind': 'brief',
+          'text': '@bull-proponent Argue pro.',
+        }),
+        jsonEncode({
+          'seq': 4,
+          'agent': 'coordinator',
+          'kind': 'brief',
+          'text': '@red-referee Judge final verdict.',
+        }),
+        jsonEncode({
+          'seq': 5,
+          'agent': 'red-referee',
+          'text': 'Baseline friction report.',
+        }),
+        jsonEncode({
+          'seq': 9,
+          'agent': 'bull-proponent',
+          'text': 'Round 2 rebuttal.',
+        }),
+        jsonEncode({
+          'seq': 11,
+          'agent': 'quant-skeptic',
+          'text': 'Audit complete for @red-referee.',
+        }),
+        jsonEncode({
+          'seq': 12,
+          'agent': 'bankroll-architect',
+          'text': '@bull-proponent @quant-skeptic aligned; please @red-referee issue verdict.',
+        }),
+      ].join('\n');
+
+      final snap = buildSwarmSnapshot(
+        swarmId: 's-deadlock',
+        membersJson: membersJson,
+        boardJsonl: boardJsonl,
+      )!;
+
+      // `wake_mode: "anything"` resolves to waiting, not working.
+      expect(
+        snap.memberNamed('red-referee')!.status,
+        SwarmMemberStatus.waiting,
+      );
+      expect(snap.activeCount, 0);
+      expect(snap.isStalled, isTrue);
+
+      final stall = snap.stall!;
+      expect(stall.kind, SwarmStallKind.unansweredMention);
+      expect(stall.refSeq, 12);
+      // Ordered by oldest lastPostSeq first so the silent referee leads.
+      expect(stall.primaryMember, 'red-referee');
+      expect(stall.members, ['red-referee', 'bull-proponent', 'quant-skeptic']);
+      expect(stall.unreadCount, 4);
+      expect(
+        snap.allAttention.any((a) => a.id == 'sys-stall' && a.kind == 'stuck'),
+        isTrue,
+      );
+    });
+
+    test('does not false-positive once a worker posts @coordinator [done] and coordinator reads it', () {
+      final membersJson = jsonEncode({
+        'title': 'Debate swarm',
+        'members': {
+          'coordinator': {
+            'conversation_id': 'c-coord',
+            'role': 'coordinator',
+            'phase': 'RUNNING',
+            'wake_mode': 'mentions',
+            'last_read_seq': 15,
+            'killed': false,
+          },
+          'bull-proponent': {
+            'conversation_id': 'c-bull',
+            'role': 'worker',
+            'phase': 'RUNNING',
+            'wake_mode': 'mentions',
+            'last_read_seq': 15,
+            'killed': false,
+          },
+          'quant-skeptic': {
+            'conversation_id': 'c-quant',
+            'role': 'worker',
+            'phase': 'RUNNING',
+            'wake_mode': 'mentions',
+            'last_read_seq': 13,
+            'killed': false,
+          },
+          'red-referee': {
+            'conversation_id': 'c-ref',
+            'role': 'worker',
+            'phase': 'RUNNING',
+            'wake_mode': 'mentions',
+            'last_read_seq': 15,
+            'killed': false,
+          },
+        },
+      });
+      final boardJsonl = [
+        jsonEncode({
+          'seq': 11,
+          'agent': 'quant-skeptic',
+          'text': 'Audit complete for @red-referee.',
+        }),
+        jsonEncode({
+          'seq': 12,
+          'agent': 'bankroll-architect',
+          'text': '@bull-proponent @quant-skeptic @red-referee done.',
+        }),
+        jsonEncode({
+          'seq': 13,
+          'agent': 'coordinator',
+          'text': '@red-referee Please issue final verdict.',
+        }),
+        jsonEncode({
+          'seq': 14,
+          'agent': 'red-referee',
+          'text': '@coordinator [done] Final verdict issued.',
+        }),
+        jsonEncode({
+          'seq': 15,
+          'agent': 'bull-proponent',
+          'text': '@coordinator @red-referee [done] Accepted verdict.',
+        }),
+      ].join('\n');
+
+      final snap = buildSwarmSnapshot(
+        swarmId: 's-done',
+        membersJson: membersJson,
+        boardJsonl: boardJsonl,
+      )!;
+      expect(snap.stall, isNull);
+      expect(snap.isStalled, isFalse);
+    });
+
+    test(
+      'detects unread posts when a worker finishes without @coordinator',
+      () {
+        final snap = SwarmSnapshot(
+          swarmId: 's-unread',
+          title: 'Unread Swarm',
+          members: const [
+            SwarmMember(
+              name: 'coordinator',
+              conversationId: 'c0',
+              role: SwarmMemberRole.coordinator,
+              status: SwarmMemberStatus.waiting,
+              lastReadSeq: 1,
+            ),
+            SwarmMember(
+              name: 'parser',
+              conversationId: 'c1',
+              role: SwarmMemberRole.worker,
+              status: SwarmMemberStatus.waiting,
+              lastReadSeq: 2,
+              lastPostSeq: 2,
+            ),
+          ],
+          messages: const [
+            SwarmMessage(
+              seq: 1,
+              agent: 'coordinator',
+              kind: 'brief',
+              text: '@parser Fix it.',
+              mentions: ['parser'],
+            ),
+            SwarmMessage(
+              seq: 2,
+              agent: 'parser',
+              text: '[done] Fixed and tested.',
+            ),
+          ],
+        );
+
+        final stall = snap.stall!;
+        expect(stall.kind, SwarmStallKind.unreadByCoordinator);
+        expect(stall.refSeq, 2);
+        expect(stall.unreadCount, 1);
+      },
+    );
+
+    test('detects monitor [stall] posts and worker failures with priority', () {
+      const baseMembers = [
+        SwarmMember(
+          name: 'coordinator',
+          conversationId: 'c0',
+          role: SwarmMemberRole.coordinator,
+          status: SwarmMemberStatus.waiting,
+          lastReadSeq: 2,
+        ),
+        SwarmMember(
+          name: 'worker-a',
+          conversationId: 'c1',
+          role: SwarmMemberRole.worker,
+          status: SwarmMemberStatus.waiting,
+          lastReadSeq: 2,
+          lastPostSeq: 2,
+        ),
+      ];
+      final monitorStall = SwarmSnapshot(
+        swarmId: 's-mon',
+        title: 'Monitored',
+        members: baseMembers,
+        messages: const [
+          SwarmMessage(
+            seq: 1,
+            agent: 'coordinator',
+            kind: 'brief',
+            text: '@worker-a Start.',
+            mentions: ['worker-a'],
+          ),
+          SwarmMessage(
+            seq: 2,
+            agent: 'monitor',
+            text: '@coordinator [stall] Everyone has been waiting since 14:12.',
+            mentions: ['coordinator'],
+          ),
+        ],
+      );
+      expect(monitorStall.stall?.kind, SwarmStallKind.explicitStall);
+      expect(monitorStall.stall?.refSeq, 2);
+
+      final quotaStall = SwarmSnapshot(
+        swarmId: 's-quota',
+        title: 'Quota',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c0',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 2,
+          ),
+          SwarmMember(
+            name: 'worker-a',
+            conversationId: 'c1',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            failure: 'RESOURCE_EXHAUSTED',
+            failureIsQuota: true,
+          ),
+        ],
+        messages: const [
+          SwarmMessage(
+            seq: 1,
+            agent: 'coordinator',
+            kind: 'brief',
+            text: '@worker-a Start.',
+            mentions: ['worker-a'],
+          ),
+        ],
+      );
+      expect(quotaStall.stall?.kind, SwarmStallKind.memberFailed);
+      expect(quotaStall.stall?.isQuota, isTrue);
+      expect(quotaStall.stall?.primaryMember, 'worker-a');
+      // Already represented by sys-worker-a, no duplicate sys-stall entry.
+      expect(
+        quotaStall.allAttention.where((a) => a.id == 'sys-stall'),
+        isEmpty,
+      );
+    });
+
+    test('returns null while any member is working or swarm is completed', () {
+      final working = SwarmSnapshot(
+        swarmId: 's-work',
+        title: 'Working',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c0',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 1,
+          ),
+          SwarmMember(
+            name: 'worker-a',
+            conversationId: 'c1',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.working,
+            lastReadSeq: 1,
+          ),
+        ],
+        messages: const [
+          SwarmMessage(
+            seq: 1,
+            agent: 'coordinator',
+            kind: 'brief',
+            text: '@worker-a Work.',
+            mentions: ['worker-a'],
+          ),
+        ],
+      );
+      expect(working.stall, isNull);
+
+      final completed = SwarmSnapshot(
+        swarmId: 's-complete',
+        title: 'Done',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c0',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 2,
+          ),
+          SwarmMember(
+            name: 'worker-a',
+            conversationId: 'c1',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 2,
+          ),
+        ],
+        messages: const [
+          SwarmMessage(
+            seq: 1,
+            agent: 'coordinator',
+            kind: 'brief',
+            text: '@worker-a Work.',
+            mentions: ['worker-a'],
+          ),
+          SwarmMessage(seq: 2, agent: 'coordinator', text: '[done] All done.'),
+        ],
+      );
+      expect(completed.stall, isNull);
+    });
+
+    test('respects grace period for inferred stalls but not failures or explicit alerts', () {
+      final t0 = DateTime.utc(2026, 12, 25, 12, 0, 0);
+      final waiting = SwarmSnapshot(
+        swarmId: 's-grace',
+        title: 'Grace',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c0',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 1,
+          ),
+          SwarmMember(
+            name: 'worker-a',
+            conversationId: 'c1',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 1,
+            lastPostSeq: 0,
+          ),
+        ],
+        messages: [
+          SwarmMessage(
+            seq: 1,
+            agent: 'coordinator',
+            kind: 'brief',
+            text: '@worker-a Start.',
+            mentions: const ['worker-a'],
+            timestamp: t0,
+          ),
+        ],
+      );
+
+      expect(waiting.stallAt(now: t0.add(const Duration(seconds: 5))), isNull);
+      expect(waiting.stallAt(now: t0.add(const Duration(seconds: 29))), isNull);
+      expect(
+        waiting.stallAt(now: t0.add(const Duration(seconds: 30)))?.kind,
+        SwarmStallKind.unansweredMention,
+      );
+
+      final unread = SwarmSnapshot(
+        swarmId: 's-grace-unread',
+        title: 'Grace unread',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c0',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 1,
+          ),
+          SwarmMember(
+            name: 'worker-a',
+            conversationId: 'c1',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 2,
+            lastPostSeq: 2,
+          ),
+        ],
+        messages: [
+          SwarmMessage(
+            seq: 1,
+            agent: 'coordinator',
+            kind: 'brief',
+            text: '@worker-a Start.',
+            mentions: const ['worker-a'],
+            timestamp: t0,
+          ),
+          SwarmMessage(
+            seq: 2,
+            agent: 'worker-a',
+            text: '[done] Finished.',
+            timestamp: t0.add(const Duration(seconds: 2)),
+          ),
+        ],
+      );
+      expect(unread.stallAt(now: t0.add(const Duration(seconds: 10))), isNull);
+      expect(
+        unread.stallAt(now: t0.add(const Duration(seconds: 32)))?.kind,
+        SwarmStallKind.unreadByCoordinator,
+      );
+
+      final failedFresh = SwarmSnapshot(
+        swarmId: 's-fail-fresh',
+        title: 'Fail',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c0',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 1,
+          ),
+          SwarmMember(
+            name: 'worker-a',
+            conversationId: 'c1',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            failure: 'Boom',
+          ),
+        ],
+        messages: [
+          SwarmMessage(
+            seq: 1,
+            agent: 'coordinator',
+            kind: 'brief',
+            text: '@worker-a Start.',
+            mentions: const ['worker-a'],
+            timestamp: t0,
+          ),
+        ],
+      );
+      expect(
+        failedFresh.stallAt(now: t0.add(const Duration(seconds: 1)))?.kind,
+        SwarmStallKind.memberFailed,
+      );
+
+      final explicitFresh = SwarmSnapshot(
+        swarmId: 's-explicit-fresh',
+        title: 'Explicit',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c0',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 1,
+          ),
+          SwarmMember(
+            name: 'worker-a',
+            conversationId: 'c1',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+          ),
+        ],
+        messages: [
+          SwarmMessage(
+            seq: 1,
+            agent: 'monitor',
+            text: '@coordinator [stall] Parked.',
+            mentions: const ['coordinator'],
+            timestamp: t0,
+          ),
+        ],
+      );
+      expect(
+        explicitFresh.stallAt(now: t0.add(const Duration(seconds: 1)))?.kind,
+        SwarmStallKind.explicitStall,
+      );
+    });
+
+    test(
+      'excludes stopped workers and stopped coordinator from stall diagnosis',
+      () {
+        final stoppedAll = SwarmSnapshot(
+          swarmId: 's-stopped-all',
+          title: 'Stopped',
+          members: const [
+            SwarmMember(
+              name: 'coordinator',
+              conversationId: 'c0',
+              role: SwarmMemberRole.coordinator,
+              status: SwarmMemberStatus.stopped,
+              lastReadSeq: 1,
+            ),
+            SwarmMember(
+              name: 'worker-a',
+              conversationId: 'c1',
+              role: SwarmMemberRole.worker,
+              status: SwarmMemberStatus.stopped,
+              lastReadSeq: 1,
+              failure: 'old error',
+            ),
+          ],
+          messages: const [
+            SwarmMessage(
+              seq: 1,
+              agent: 'coordinator',
+              kind: 'brief',
+              text: '@worker-a Work.',
+              mentions: ['worker-a'],
+            ),
+          ],
+        );
+        expect(stoppedAll.stall, isNull);
+
+        final stoppedPeer = SwarmSnapshot(
+          swarmId: 's-stopped-peer',
+          title: 'Stopped peer',
+          members: const [
+            SwarmMember(
+              name: 'coordinator',
+              conversationId: 'c0',
+              role: SwarmMemberRole.coordinator,
+              status: SwarmMemberStatus.waiting,
+              lastReadSeq: 2,
+            ),
+            SwarmMember(
+              name: 'worker-stopped',
+              conversationId: 'c1',
+              role: SwarmMemberRole.worker,
+              status: SwarmMemberStatus.stopped,
+              lastReadSeq: 1,
+            ),
+            SwarmMember(
+              name: 'worker-live',
+              conversationId: 'c2',
+              role: SwarmMemberRole.worker,
+              status: SwarmMemberStatus.waiting,
+              lastReadSeq: 2,
+              lastPostSeq: 2,
+            ),
+          ],
+          messages: const [
+            SwarmMessage(
+              seq: 1,
+              agent: 'coordinator',
+              kind: 'brief',
+              text: '@worker-stopped Work.',
+              mentions: ['worker-stopped'],
+            ),
+            SwarmMessage(seq: 2, agent: 'worker-live', text: 'All good.'),
+          ],
+        );
+        expect(stoppedPeer.stall, isNull);
+
+        final stoppedCoord = SwarmSnapshot(
+          swarmId: 's-stopped-coord',
+          title: 'Stopped coord',
+          members: const [
+            SwarmMember(
+              name: 'coordinator',
+              conversationId: 'c0',
+              role: SwarmMemberRole.coordinator,
+              status: SwarmMemberStatus.stopped,
+              lastReadSeq: 1,
+            ),
+            SwarmMember(
+              name: 'worker-a',
+              conversationId: 'c1',
+              role: SwarmMemberRole.worker,
+              status: SwarmMemberStatus.waiting,
+              lastReadSeq: 2,
+              lastPostSeq: 2,
+            ),
+          ],
+          messages: const [
+            SwarmMessage(
+              seq: 1,
+              agent: 'coordinator',
+              kind: 'brief',
+              text: '@worker-a Work.',
+              mentions: ['worker-a'],
+            ),
+            SwarmMessage(seq: 2, agent: 'worker-a', text: 'Finished.'),
+          ],
+        );
+        expect(stoppedCoord.stall, isNull);
+      },
+    );
+
+    test('detects @all handoffs and out-of-order unanswered mentions without early break', () {
+      final atAll = SwarmSnapshot(
+        swarmId: 's-all',
+        title: 'Broadcast',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c0',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 5,
+          ),
+          SwarmMember(
+            name: 'worker-a',
+            conversationId: 'c1',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 5,
+            lastPostSeq: 5,
+          ),
+          SwarmMember(
+            name: 'worker-b',
+            conversationId: 'c2',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 5,
+            lastPostSeq: 2,
+          ),
+        ],
+        messages: const [
+          SwarmMessage(
+            seq: 4,
+            agent: 'coordinator',
+            text: '@all Please confirm readiness.',
+            isAll: true,
+          ),
+          SwarmMessage(seq: 5, agent: 'worker-a', text: 'Ready.'),
+        ],
+      );
+      expect(atAll.stall?.kind, SwarmStallKind.unansweredMention);
+      expect(atAll.stall?.refSeq, 4);
+      expect(atAll.stall?.members, ['worker-b']);
+
+      // Out-of-order messages where a lower-seq [done] sits after a higher-seq
+      // unanswered mention: must continue scanning instead of breaking early.
+      final outOfOrder = SwarmSnapshot(
+        swarmId: 's-ooo',
+        title: 'OOO',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c0',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 14,
+          ),
+          SwarmMember(
+            name: 'worker-a',
+            conversationId: 'c1',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 15,
+            lastPostSeq: 15,
+          ),
+          SwarmMember(
+            name: 'worker-b',
+            conversationId: 'c2',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            lastReadSeq: 15,
+            lastPostSeq: 10,
+          ),
+        ],
+        messages: const [
+          SwarmMessage(
+            seq: 15,
+            agent: 'worker-a',
+            text: '@worker-b Please verify.',
+            mentions: ['worker-b'],
+          ),
+          SwarmMessage(
+            seq: 14,
+            agent: 'worker-a',
+            text: '@coordinator [done] Part A complete.',
+            mentions: ['coordinator'],
+          ),
+        ],
+      );
+      expect(outOfOrder.stall?.kind, SwarmStallKind.unansweredMention);
+      expect(outOfOrder.stall?.refSeq, 15);
+      expect(outOfOrder.stall?.members, ['worker-b']);
+    });
+  });
 }
 
 class _SwarmUpdateTransport implements ClaudeCodeTransport {

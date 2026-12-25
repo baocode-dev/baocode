@@ -12,6 +12,8 @@ export 'package:bao_remote/acp.dart'
         SwarmPlan,
         SwarmPlanThread,
         SwarmSnapshot,
+        SwarmStall,
+        SwarmStallKind,
         SwarmWorkerStep,
         SwarmWorkstream,
         WorkerUsageEntry,
