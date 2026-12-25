@@ -97,7 +97,7 @@ class LinkPath {
   int get hashCode => Object.hash(kind, rtt, relay, addr);
 
   @override
-  String toString() => 'LinkPath(${kind.name}, $rtt, $relay)';
+  String toString() => 'LinkPath(${kind.name}, $rtt, $relay, $addr)';
 }
 
 /// Whether [address] (`ip:port`, `[ip6]:port`) is on a private network:
