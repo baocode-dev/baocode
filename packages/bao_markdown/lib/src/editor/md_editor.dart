@@ -1537,6 +1537,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       ),
     );
     _remote = _windowValue();
+    _pushImeGeometry();
     connection
       ..show()
       ..setEditingState(_remote);
@@ -1916,6 +1917,59 @@ class MarkdownEditorState extends State<MarkdownEditor>
 
   bool _imeGeometryScheduled = false;
 
+  void _onComposite(Layer layer) {
+    if (!layer.attached) return;
+    _pushImeGeometry();
+  }
+
+  /// Tells the platform where the editor, caret, and composing text sit on
+  /// screen so native IME candidate windows anchor next to the caret.
+  ///
+  /// [TextInputConnection] caches the last sent transform and rects, so
+  /// calling this on every composited frame while focused costs zero platform
+  /// messages when stationary and keeps the IME glued to the editor across
+  /// layout glides, ancestor transforms, dock reveals, and window resizes.
+  void _pushImeGeometry() {
+    if (!mounted || !_hasInput) return;
+    final editor = context.findRenderObject();
+    if (editor is! RenderBox || !editor.attached || !editor.hasSize) return;
+    final connection = _connection!;
+    connection.setEditableSizeAndTransform(
+      editor.size,
+      editor.getTransformTo(null),
+    );
+    final selection = controller.selection;
+    if (!selection.isValid) return;
+    final line = controller.lineAt(selection.extentOffset);
+    final box = _boxOf(line);
+    if (box == null) return;
+    final transform = box.getTransformTo(editor);
+    final start = controller.lineStart(line);
+    final caret = MatrixUtils.transformRect(
+      transform,
+      box.caretRect(selection.extentOffset - start),
+    );
+    connection.setCaretRect(caret);
+    final composing = controller.composing;
+    if (controller.isComposing &&
+        controller.lineAt(composing.start) == line) {
+      final rects = box.rectsFor(
+        composing.start - start,
+        math.min(
+          composing.end - start,
+          controller.lines.content(line).length,
+        ),
+      );
+      connection.setComposingRect(
+        rects.isEmpty
+            ? caret
+            : MatrixUtils.transformRect(transform, rects.first),
+      );
+    } else {
+      connection.setComposingRect(caret);
+    }
+  }
+
   /// The platform told where the text and the caret are, for its input
   /// method's window to be by them.
   void _imeGeometrySoon() {
@@ -1923,44 +1977,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
     _imeGeometryScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _imeGeometryScheduled = false;
-      if (!mounted || !_hasInput) return;
-      final editor = context.findRenderObject();
-      if (editor is! RenderBox || !editor.attached || !editor.hasSize) return;
-      final connection = _connection!;
-      connection.setEditableSizeAndTransform(
-        editor.size,
-        editor.getTransformTo(null),
-      );
-      final selection = controller.selection;
-      if (!selection.isValid) return;
-      final line = controller.lineAt(selection.extentOffset);
-      final box = _boxOf(line);
-      if (box == null) return;
-      final transform = box.getTransformTo(editor);
-      final start = controller.lineStart(line);
-      final caret = MatrixUtils.transformRect(
-        transform,
-        box.caretRect(selection.extentOffset - start),
-      );
-      connection.setCaretRect(caret);
-      final composing = controller.composing;
-      if (controller.isComposing &&
-          controller.lineAt(composing.start) == line) {
-        final rects = box.rectsFor(
-          composing.start - start,
-          math.min(
-            composing.end - start,
-            controller.lines.content(line).length,
-          ),
-        );
-        connection.setComposingRect(
-          rects.isEmpty
-              ? caret
-              : MatrixUtils.transformRect(transform, rects.first),
-        );
-      } else {
-        connection.setComposingRect(caret);
-      }
+      _pushImeGeometry();
     });
   }
 
@@ -2616,9 +2633,12 @@ class MarkdownEditorState extends State<MarkdownEditor>
         ],
       );
     }
-    return Actions(
-      actions: _actions,
-      child: Focus(
+    return _ImeTransformTracker(
+      enabled: _focus.hasPrimaryFocus && !widget.readOnly,
+      onComposite: _onComposite,
+      child: Actions(
+        actions: _actions,
+        child: Focus(
         focusNode: _focus,
         onKeyEvent: _key,
         // The scrollbar the app's (none where it has none), over the text
@@ -2687,7 +2707,74 @@ class MarkdownEditorState extends State<MarkdownEditor>
           ScrollableDetails.vertical(controller: scrollController),
         ),
       ),
+    ),
     );
+  }
+}
+
+/// Observes layer compositing (matching Flutter's `EditableText`) so moving or
+/// resizing the editor via ancestor flex/padding/transform animations updates
+/// platform IME geometry even when text and selection do not change and even
+/// across retained [RepaintBoundary] layers.
+class _ImeTransformTracker extends SingleChildRenderObjectWidget {
+  const _ImeTransformTracker({
+    required this.enabled,
+    required this.onComposite,
+    super.child,
+  });
+
+  final bool enabled;
+  final CompositionCallback onComposite;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderImeTransformTracker(enabled, onComposite);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderImeTransformTracker renderObject,
+  ) {
+    renderObject
+      ..onComposite = onComposite
+      ..enabled = enabled;
+  }
+}
+
+class _RenderImeTransformTracker extends RenderProxyBox {
+  _RenderImeTransformTracker(this._enabled, this.onComposite);
+
+  CompositionCallback onComposite;
+  VoidCallback? _cancelCallback;
+
+  bool _enabled;
+  bool get enabled => _enabled;
+  set enabled(bool value) {
+    if (_enabled == value) return;
+    _enabled = value;
+    if (!_enabled) {
+      _cancelCallback?.call();
+      _cancelCallback = null;
+    } else if (_cancelCallback == null) {
+      markNeedsPaint();
+    }
+  }
+
+  @override
+  void detach() {
+    _cancelCallback?.call();
+    _cancelCallback = null;
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    _cancelCallback?.call();
+    _cancelCallback = null;
+    if (_enabled) {
+      _cancelCallback = context.addCompositionCallback(onComposite);
+    }
+    super.paint(context, offset);
   }
 }
 
