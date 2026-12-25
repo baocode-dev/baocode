@@ -827,6 +827,22 @@ class UsagePrices extends ChangeNotifier {
         null => null,
       };
 
+  /// Strips internal `@plugin:<id>/` routing prefixes and `[1m]` / `-YYYYMMDD`
+  /// suffixes so user-configured or wildcard prices match normalized models
+  /// consistently across providers.
+  static String canonicalModelId(String raw) {
+    var value = raw.trim();
+    if (value.startsWith('@plugin:')) {
+      final slash = value.indexOf('/');
+      if (slash >= 0 && slash + 1 < value.length) {
+        value = value.substring(slash + 1).trim();
+      }
+    }
+    return value
+        .replaceFirst(RegExp(r'\[[^\]]*\]$'), '')
+        .replaceFirst(RegExp(r'-\d{8}$'), '');
+  }
+
   /// What [of] works [model]'s price on [upstream] out from: its own, or
   /// another's with the upstream's [rate] (none: as it is); and the key it
   /// is kept by (none: Anthropic's, built in).
@@ -839,13 +855,26 @@ class UsagePrices extends ChangeNotifier {
     if (_pick(_prices[own], at) case final price?) {
       return (price: price, rate: null, key: own);
     }
+    final canonical = canonicalModelId(model);
+    if (canonical != model) {
+      final ownCanonical = key(upstream, canonical);
+      if (_pick(_prices[ownCanonical], at) case final price?) {
+        return (price: price, rate: null, key: ownCanonical);
+      }
+    }
     final rate = _rates[upstream];
     final any = key(null, model);
     if (_pick(_prices[any], at) case final price?) {
       return (price: price, rate: rate, key: any);
     }
+    if (canonical != model) {
+      final anyCanonical = key(null, canonical);
+      if (_pick(_prices[anyCanonical], at) case final price?) {
+        return (price: price, rate: rate, key: anyCanonical);
+      }
+    }
     if (upstream == ClaudePrices.upstream || rate != null) {
-      if (ClaudePrices.of(model) case final price?) {
+      if (ClaudePrices.of(canonical) case final price?) {
         return (price: price, rate: rate, key: null);
       }
     }
@@ -858,9 +887,14 @@ class UsagePrices extends ChangeNotifier {
   /// Whether [of] for ([upstream], [model]) returns the same [ModelPrice] for
   /// every timestamp (at most one price version configured for both the
   /// upstream-specific key and the wildcard key).
-  bool isTimeInvariant(String upstream, String model) =>
-      (_prices[key(upstream, model)]?.length ?? 0) <= 1 &&
-      (_prices[key(null, model)]?.length ?? 0) <= 1;
+  bool isTimeInvariant(String upstream, String model) {
+    final canonical = canonicalModelId(model);
+    return (_prices[key(upstream, model)]?.length ?? 0) <= 1 &&
+        (_prices[key(null, model)]?.length ?? 0) <= 1 &&
+        (canonical == model ||
+            ((_prices[key(upstream, canonical)]?.length ?? 0) <= 1 &&
+                (_prices[key(null, canonical)]?.length ?? 0) <= 1));
+  }
 
   /// What [call] cost: its explicit upstream-reported [UsageCall.costUsd] when
   /// positive, else priced from [priceOf]; null when unpriced.

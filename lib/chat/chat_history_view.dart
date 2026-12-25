@@ -544,25 +544,34 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final isOrchestrator = _isOrchestratorConversation;
     final indices = <int>[];
     final spans = <TurnSpan>[];
+    final ends = <DateTime?>[];
     final count = _feed.itemCount;
     for (var i = 0; i < count; i++) {
       switch (_feed.itemAt(i)) {
-        case UserMessageItem(
-          queued: false,
-          :final fromAgent,
-          :final sentAt,
-          :final worked,
-        ):
+        case final UserMessageItem msg when !msg.queued:
           // For orchestrator runs, internal peer wakeup messages stay folded
           // inside their owning top-level human turn instead of splitting the
           // time window or dropping worker usage when worked is null.
-          if (isOrchestrator && fromAgent != null) break;
+          if (isOrchestrator && msg.fromAgent != null) break;
+          DateTime? wallEnd;
+          if (!isOrchestrator) {
+            for (var j = i + 1; j < count; j++) {
+              final next = _feed.itemAt(j);
+              if (next is UserMessageItem && next.fromAgent == null) break;
+              if (_folds.turnEndingAt(j) == i) {
+                wallEnd = _turnFinishedAt(i, j, msg);
+                break;
+              }
+            }
+          }
           indices.add(i);
-          spans.add((sentAt: sentAt, worked: worked));
+          spans.add((sentAt: msg.sentAt, worked: msg.worked));
+          ends.add(wallEnd);
         case AssistantTextItem(:final at?, :final worked?)
             when _folds.turnEndingAt(i) == null:
           indices.add(i);
           spans.add((sentAt: at.subtract(worked), worked: worked));
+          ends.add(at);
         default:
           break;
       }
@@ -570,7 +579,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final totals = turnUsageOf(
       visibleCalls,
       spans,
-      assignOrphansToFirst: isOrchestrator,
+      turnEnds: isOrchestrator ? null : ends,
     );
     return {
       for (var i = 0; i < indices.length; i++)

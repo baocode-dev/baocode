@@ -513,22 +513,26 @@ class TurnUsageSummary {
 
 /// Attributes [calls] to [turns] with unified token + cost totals.
 ///
-/// When [assignOrphansToFirst] is true (used by orchestrator coordinator
-/// views), calls stamped before the first turn start are attributed to the
-/// first turn instead of being dropped silently.
+/// Calls earlier than the first turn's `sentAt - 500ms` jitter remain
+/// unassigned (still counted in session totals) rather than inflating turn 0.
+/// When [boundFinishedTurns] is true, calls arriving after a turn's
+/// `effectiveStart + worked + 500ms` are excluded rather than absorbed by the
+/// last finished turn.
 List<TurnUsageSummary?> turnUsageOf(
   List<UsageCall> calls,
   List<TurnSpan> turns, {
   UsagePrices? prices,
-  bool assignOrphansToFirst = false,
+  bool boundFinishedTurns = false,
+  List<DateTime?>? turnEnds,
 }) {
   final result = List<TurnUsageSummary?>.filled(turns.length, null);
   if (calls.isEmpty || turns.isEmpty) return result;
   final priced = prices ?? UsagePrices.current;
 
-  // Effective start of each turn with a timestamp: a message queued while the
-  // turn before was still running only takes calls once that turn ends.
-  final starts = <(int, DateTime)>[];
+  // Effective start (and optional end) of each turn with a timestamp: a
+  // message queued while the turn before was still running only takes calls
+  // once that turn ends.
+  final starts = <(int, DateTime, DateTime?)>[];
   DateTime? prevEnd;
   for (var i = 0; i < turns.length; i++) {
     final sent = turns[i].sentAt;
@@ -537,18 +541,19 @@ List<TurnUsageSummary?> turnUsageOf(
       continue;
     }
     final start = prevEnd != null && sent.isBefore(prevEnd) ? prevEnd : sent;
-    starts.add((i, start));
-    prevEnd = switch (turns[i].worked) {
+    final end = switch (turns[i].worked) {
       final worked? => start.add(worked),
       null => null,
     };
+    starts.add((i, start, end));
+    prevEnd = end;
   }
   if (starts.isEmpty) return result;
 
-  // Small tolerance before the first turn for clock jitter between the UI
-  // recording sentAt and the proxy timestamping the first request.
-  const firstJitter = Duration(milliseconds: 500);
-  final earliest = starts.first.$2.subtract(firstJitter);
+  // Small tolerance around turn boundaries for clock jitter between the UI
+  // recording sentAt/worked and the proxy timestamping requests.
+  const jitter = Duration(milliseconds: 500);
+  final earliest = starts.first.$2.subtract(jitter);
   var alreadySorted = true;
   for (var i = 1; i < calls.length; i++) {
     if (calls[i].at.isBefore(calls[i - 1].at)) {
@@ -563,12 +568,19 @@ List<TurnUsageSummary?> turnUsageOf(
   final timeVariant = <(String, String)>{};
   var cursor = 0;
   for (final call in sorted) {
-    if (call.at.isBefore(earliest) && !assignOrphansToFirst) continue;
+    if (call.at.isBefore(earliest)) continue;
     while (cursor + 1 < starts.length &&
         !call.at.isBefore(starts[cursor + 1].$2)) {
       cursor++;
     }
-    final turnIndex = starts[cursor].$1;
+    final (turnIndex, _, workedEnd) = starts[cursor];
+    final explicitEnd = turnEnds != null && turnIndex < turnEnds.length
+        ? turnEnds[turnIndex]
+        : null;
+    final boundEnd = explicitEnd ?? (boundFinishedTurns ? workedEnd : null);
+    if (boundEnd != null && call.at.isAfter(boundEnd.add(jitter))) {
+      continue;
+    }
     final key = (call.provider, call.model);
     final ModelPrice? price;
     if (timeVariant.contains(key)) {

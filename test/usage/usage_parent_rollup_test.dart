@@ -591,20 +591,40 @@ void main() {
     final visible = ledger.shown(merged);
     expect(visible, hasLength(3)); // auxiliary excluded
 
-    final turnTotals = turnUsageOf(
-      visible,
-      [(sentAt: now, worked: null)],
-      prices: prices,
-      assignOrphansToFirst: true,
-    );
+    final turnTotals = turnUsageOf(visible, [
+      (sentAt: now, worked: null),
+    ], prices: prices);
     final t = turnTotals.single!;
-    expect(t.calls, 3);
+    // Orphan call before sentAt - 500ms stays in session total, NOT inflated
+    // into turn 0.
+    expect(t.calls, 2);
     expect(t.workerCalls, 2);
-    expect(t.total, 150 + 600 + 300);
-    expect(t.coordinatorTokens, 150);
+    expect(t.total, 600 + 300);
+    expect(t.coordinatorTokens, 0);
     expect(t.workerTokens, 900);
     expect(t.cost.unpriced, 1);
     expect(t.unpricedModels, {'gpt-5.4-codex'});
+
+    // Finished turn with boundFinishedTurns excludes unrelated calls after end.
+    final bounded = turnUsageOf(
+      visible,
+      [(sentAt: now, worked: const Duration(seconds: 4))],
+      prices: prices,
+      boundFinishedTurns: true,
+    );
+    expect(bounded.single!.calls, 1);
+    expect(bounded.single!.total, 600);
+
+    // Canonical model id normalization matches across provider/suffix variants.
+    final normPrices = UsagePrices({
+      '*/claude-sonnet-4-6': const ModelPrice(input: 3, output: 15),
+    });
+    expect(
+      normPrices
+          .of('custom', '@plugin:cc/claude-sonnet-4-6-20250514[1m]')
+          ?.input,
+      3,
+    );
 
     final reportOff = await UsageTools.reportOf(
       {'session': 'coord-u'},
