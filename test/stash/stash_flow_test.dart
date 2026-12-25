@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
-import 'package:baocode/base/give_way_row.dart';
+import 'package:baocode/settings/user_settings.dart' show GlobalStorage;
 import 'package:baocode/stash/stash_note_editor.dart';
 import 'package:baocode/stash/stash_ai.dart';
+import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/thickness_border.dart';
+import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/chat/composer/composer_files.dart';
 import 'package:baocode/chat/chat_models.dart' show oneLineExcerpt;
@@ -263,39 +267,67 @@ void main() {
     );
     await tester.pumpAndSettle();
     final l10n = englishLocalizations;
-    // The top bar's, not the footer's.
-    final bar = find.byType(GiveWayRow).first;
-    Finder inBar(Finder finder) => find.descendant(of: bar, matching: finder);
+    final header = find.byKey(const ValueKey('stash-window-header'));
+    Finder inHeader(Finder finder) =>
+        find.descendant(of: header, matching: finder);
     final close = find
         .ancestor(
-          of: inBar(find.byIcon(Codicons.close)),
+          of: inHeader(find.byIcon(Codicons.close)),
           matching: find.byType(GestureDetector),
         )
         .first;
 
-    // The list of all beside it: the stash 340 wide.
-    expect(tester.getRect(close).right, lessThanOrEqualTo(560 - 8));
+    // Narrow panel: pin + close stay in the header while note pills collapse
+    // to their icons.
+    tester.view.physicalSize = const Size(380, 600);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(close).right, lessThanOrEqualTo(380 - 8));
     expect(
       tester.getRect(find.byType(PinWindowButton)).right,
       lessThan(tester.getRect(close).left),
     );
-    expect(inBar(find.text(l10n.stashAll)), findsNothing);
-    expect(inBar(find.text(l10n.stashExpand)), findsNothing);
-    expect(inBar(find.byIcon(Codicons.sparkle)), findsOneWidget);
-    // Implement in BaoCode stays, its icon at least: the stash's number
-    // gives way before it.
-    expect(inBar(find.byType(BaoCodeLogo)), findsOneWidget);
-    expect(inBar(find.text('#${note.id}')), findsNothing);
+    expect(inHeader(find.text(l10n.stashExpand)), findsNothing);
+    expect(inHeader(find.byIcon(Codicons.sparkle)), findsOneWidget);
+    expect(inHeader(find.byType(BaoCodeLogo)), findsOneWidget);
 
-    // Wide, their words again.
+    // Wide with sidebar open: sidebar owns collapse toggle + New Stash +
+    // search icon next to filter + grouping; right header holds note actions
+    // + pin/close.
     tester.view.physicalSize = const Size(1200, 600);
     await tester.pumpAndSettle();
-    expect(inBar(find.text(l10n.stashAll)), findsOneWidget);
-    expect(inBar(find.text(l10n.stashNewButton)), findsOneWidget);
-    expect(inBar(find.text(l10n.stashExpand)), findsOneWidget);
-    expect(inBar(find.text(l10n.stashNoProject)), findsOneWidget);
-    expect(inBar(find.text(l10n.stashImplementShort)), findsOneWidget);
+    final toggle = find.byKey(const ValueKey('stash-sidebar-toggle'));
+    expect(toggle, findsOneWidget);
+    final openToggleLeft = tester.getTopLeft(toggle).dx;
+    expect(find.byKey(const ValueKey('stash-sidebar-new')), findsOneWidget);
+    expect(find.byKey(const ValueKey('stash-sidebar-search')), findsOneWidget);
+    expect(find.byKey(const ValueKey('stash-header-search')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('stash-sidebar-grouping')),
+      findsOneWidget,
+    );
+    expect(inHeader(find.text(l10n.stashNewButton)), findsNothing);
+    expect(inHeader(find.text(l10n.stashExpand)), findsOneWidget);
+    expect(inHeader(find.text(l10n.stashNoProject)), findsOneWidget);
+    expect(inHeader(find.text(l10n.stashImplementShort)), findsOneWidget);
     expect(tester.getRect(close).right, 1200 - 8);
+
+    // Collapsing keeps the toggle at the exact same left coordinate and
+    // restores New + search icon in the header.
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(controller.showAll, isFalse);
+    expect(find.byKey(const ValueKey('stash-sidebar-new')), findsNothing);
+    expect(find.byKey(const ValueKey('stash-sidebar-search')), findsNothing);
+    expect(tester.getTopLeft(toggle).dx, closeTo(openToggleLeft, 0.5));
+    expect(inHeader(find.text(l10n.stashNewButton)), findsOneWidget);
+    expect(find.byKey(const ValueKey('stash-header-search')), findsOneWidget);
+
+    // Tapping again re-opens the sidebar.
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(controller.showAll, isTrue);
+    expect(find.byKey(const ValueKey('stash-sidebar-new')), findsOneWidget);
+    expect(find.byKey(const ValueKey('stash-sidebar-search')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
     controller.dispose();
@@ -335,8 +367,10 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
-  testWidgets('the list of all: icons and numbers, picked with the keys, '
-      'selected with Cmd, dragged into an order, deleted', (tester) async {
+  testWidgets('the list of all: plain rows without icons or numbers, island '
+      'editor with thickness border, picked with keys, dragged, deleted', (
+    tester,
+  ) async {
     await setUpFlow(tester);
     tester.view.physicalSize = const Size(900, 600);
     tester.view.devicePixelRatio = 1;
@@ -346,6 +380,7 @@ void main() {
     final third = await store.create(body: 'third [doc.pdf](/tmp/doc.pdf)');
     await controller.edit(third.id);
     controller.showAll = true;
+    controller.panelGrouping = StashPanelGrouping.manual;
     await tester.pumpWidget(
       MaterialApp(
         localizationsDelegates: const [AppLocalizations.delegate],
@@ -358,14 +393,19 @@ void main() {
     Finder row(String title) =>
         find.ancestor(of: find.text(title), matching: find.byType(IdeListRow));
     expect(row('first'), findsOneWidget);
+    // Sidebar rows show neither default note icons nor attachment file icons.
+    expect(
+      find.descendant(of: row('first'), matching: find.byIcon(Codicons.note)),
+      findsNothing,
+    );
     expect(
       find.descendant(
         of: row('third doc.pdf'),
         matching: find.byType(FileIcon),
       ),
-      findsOneWidget,
+      findsNothing,
     );
-    // Its number shows on hover only.
+    // Hovering a sidebar row does not overlay its stash number.
     final number = find.descendant(
       of: row('first'),
       matching: find.text('#${first.id}'),
@@ -374,9 +414,24 @@ void main() {
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: tester.getCenter(row('first')));
     await tester.pump();
-    expect(number, findsOneWidget);
+    expect(number, findsNothing);
     await mouse.removePointer();
     await tester.pump();
+
+    // Right pane editor lives in an island card with ThicknessBorderDecoration.
+    final islandBox = find.byWidgetPredicate(
+      (widget) =>
+          widget is DecoratedBox &&
+          widget.position == DecorationPosition.foreground &&
+          widget.decoration is ThicknessBorderDecoration &&
+          (widget.decoration as ThicknessBorderDecoration).borderRadius ==
+              Islands.radius,
+    );
+    expect(islandBox, findsOneWidget);
+    expect(
+      find.descendant(of: islandBox, matching: find.byType(StashNoteEditor)),
+      findsOneWidget,
+    );
 
     // Clicked: shown, the keyboard left in the list; down goes on.
     await tester.tap(row('second'));
@@ -501,5 +556,272 @@ void main() {
     // Start's delayed panel, made: nothing left pending.
     await tester.pump(const Duration(seconds: 3));
     controller.dispose();
+  });
+
+  testWidgets('panel sidebar is draggable, persists across restarts, resets '
+      'on double-tap, and matches the chat header height', (tester) async {
+    await setUpFlow(tester);
+    tester.view.physicalSize = const Size(900, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final dir = await tester.runAsync(
+      () => Directory.systemTemp.createTemp('stash-panel-width-'),
+    );
+    addTearDown(() async {
+      await tester.runAsync(() => dir!.delete(recursive: true));
+    });
+    final storagePath = '${dir!.path}/storage.json';
+    final storage1 = GlobalStorage(storagePath, debounce: Duration.zero);
+    await tester.runAsync(storage1.load);
+    controller.dispose();
+    controller = StashController(
+      store: store,
+      workspace: workspace,
+      windows: windows,
+      host: StashHost(channel: stashChannel),
+      storage: storage1,
+    );
+    controller.showAll = true;
+    final note = await store.create(body: 'resize me');
+    await controller.edit(note.id);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Material(
+          child: StashPanelView(controller: controller, viewId: 0),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> waitForStorage(bool Function(String text) ready) async {
+      for (var i = 0; i < 60; i++) {
+        await tester.pump();
+        final text = await tester.runAsync(() async {
+          final file = File(storagePath);
+          if (!await file.exists()) return '';
+          return file.readAsString();
+        });
+        if (ready(text ?? '')) return;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+    }
+
+    // Header height matches the chat title bar height (30px on macOS).
+    final header = find.byKey(const ValueKey('stash-window-header'));
+    expect(tester.getSize(header).height, AppMetrics.titleBarHeight);
+
+    final handle = find.byKey(const ValueKey('stash-panel-resize-handle'));
+    expect(handle, findsOneWidget);
+    expect(tester.getTopLeft(handle).dx, closeTo(220, 1));
+
+    // Drag right 60px -> sidebar widens to 280px and persists to storage.
+    await tester.drag(handle, const Offset(60, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(handle).dx, closeTo(280, 1));
+    expect(controller.panelListWidth, closeTo(280, 1));
+
+    // Clamp to min (150) and max (420) bounds.
+    await tester.drag(handle, const Offset(-500, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(handle).dx, closeTo(150, 1));
+
+    await tester.drag(handle, const Offset(600, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(handle).dx, closeTo(420, 1));
+
+    // Settle to 260 and verify reload from a fresh GlobalStorage on disk.
+    await tester.drag(handle, const Offset(-160, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(handle).dx, closeTo(260, 1));
+    await waitForStorage((text) => text.contains('260'));
+
+    // Unmount and recreate from disk to confirm persistence.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+    controller.dispose();
+    storage1.dispose();
+
+    final storage2 = GlobalStorage(storagePath, debounce: Duration.zero);
+    await tester.runAsync(storage2.load);
+    controller = StashController(
+      store: store,
+      workspace: workspace,
+      windows: windows,
+      host: StashHost(channel: stashChannel),
+      storage: storage2,
+    );
+    controller.showAll = true;
+    await controller.edit(note.id);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Material(
+          child: StashPanelView(controller: controller, viewId: 0),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(handle).dx, closeTo(260, 1));
+
+    // Double-tap resets to default width (220px) and clears persisted value.
+    await tester.tap(handle);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(handle);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(handle).dx, closeTo(220, 1));
+    expect(controller.panelListWidth, isNull);
+    await waitForStorage((text) => !text.contains('panelListWidth'));
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+    controller.dispose();
+    storage2.dispose();
+  });
+
+  testWidgets('header search opens Quick Open palette and sidebar groups by '
+      'project, date, status, and manual with persistence', (tester) async {
+    await setUpFlow(tester);
+    tester.view.physicalSize = const Size(900, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final dir = await tester.runAsync(
+      () => Directory.systemTemp.createTemp('stash-panel-group-'),
+    );
+    addTearDown(() async {
+      await tester.runAsync(() => dir!.delete(recursive: true));
+    });
+    final storagePath = '${dir!.path}/storage.json';
+    final storage = GlobalStorage(storagePath, debounce: Duration.zero);
+    await tester.runAsync(storage.load);
+    controller.dispose();
+    controller = StashController(
+      store: store,
+      workspace: workspace,
+      windows: windows,
+      host: StashHost(channel: stashChannel),
+      storage: storage,
+    );
+
+    final projectPath = workspace.projects.first.path;
+    final alpha = await store.create(body: 'alpha release checklist');
+    await store.update(alpha.id, (n) {
+      n.project = projectPath;
+      n.status = StashStatus.requirement;
+    }, touch: false);
+    final beta = await store.create(body: 'beta hotfix notes');
+    await store.update(beta.id, (n) {
+      n.status = StashStatus.done;
+    }, touch: false);
+    await controller.edit(beta.id);
+    controller.showAll = true;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Material(
+          child: StashPanelView(controller: controller, viewId: 0),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = englishLocalizations;
+
+    final groupingTrigger = find.byKey(
+      const ValueKey('stash-sidebar-grouping'),
+    );
+
+    // Default grouping is the flat manual list labeled "Default".
+    expect(controller.panelGrouping, StashPanelGrouping.manual);
+    expect(
+      find.descendant(
+        of: groupingTrigger,
+        matching: find.text(l10n.stashGroupingDefault),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('alpha release checklist'), findsOneWidget);
+
+    // Switch grouping to Date: Today group header shows and folds on tap.
+    await tester.tap(groupingTrigger);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.sidebarGroupingDate));
+    await tester.pumpAndSettle();
+    expect(controller.panelGrouping, StashPanelGrouping.date);
+    final todayGroup = find.byKey(const ValueKey('stash-group-date:today'));
+    expect(todayGroup, findsOneWidget);
+    await tester.tap(todayGroup);
+    await tester.pumpAndSettle();
+    expect(find.text('alpha release checklist'), findsNothing);
+    await tester.tap(todayGroup);
+    await tester.pumpAndSettle();
+    expect(find.text('alpha release checklist'), findsOneWidget);
+
+    // Switch grouping to Project via the sidebar grouping dropdown.
+    await tester.tap(groupingTrigger);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.sidebarGroupingProject));
+    await tester.pumpAndSettle();
+    expect(controller.panelGrouping, StashPanelGrouping.project);
+    expect(
+      find.byKey(ValueKey('stash-group-project:$projectPath')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('stash-group-project:')), findsOneWidget);
+
+    // Switch grouping to Status.
+    await tester.tap(groupingTrigger);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.sidebarGroupingStatus));
+    await tester.pumpAndSettle();
+    expect(controller.panelGrouping, StashPanelGrouping.status);
+    expect(
+      find.byKey(const ValueKey('stash-group-status:requirement')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('stash-group-status:done')),
+      findsOneWidget,
+    );
+
+    // Clicking the sidebar search icon beside filter opens the Quick Open
+    // palette; typing filters and pressing Enter opens the matched note.
+    await tester.tap(find.byKey(const ValueKey('stash-sidebar-search')));
+    await tester.pumpAndSettle();
+    final paletteInput = find.byKey(
+      const ValueKey('stash-search-palette-input'),
+    );
+    expect(paletteInput, findsOneWidget);
+    await tester.enterText(paletteInput, 'alpha');
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(paletteInput, findsNothing);
+    expect(controller.editing, alpha.id);
+
+    // ⌘P / Ctrl+P opens the search palette; Escape closes only the palette,
+    // leaving the panel open.
+    final command = AppPlatform.isMacOS
+        ? LogicalKeyboardKey.metaLeft
+        : LogicalKeyboardKey.controlLeft;
+    await tester.sendKeyDownEvent(command);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+    await tester.sendKeyUpEvent(command);
+    await tester.pumpAndSettle();
+    expect(paletteInput, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(paletteInput, findsNothing);
+    expect(host.log, isNot(contains('hideStash')));
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+    controller.dispose();
+    storage.dispose();
   });
 }

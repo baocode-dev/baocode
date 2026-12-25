@@ -53,10 +53,6 @@ class UpdatesSettingsPage extends StatefulWidget {
 }
 
 class _UpdatesSettingsPageState extends State<UpdatesSettingsPage> {
-  /// Why Restart to Update did not: a [ManualUpdateRequired], or the
-  /// error.
-  Object? _problem;
-
   UpdateService? get _service => widget.updates?.service;
 
   void _write(UpdateMode mode) {
@@ -77,21 +73,19 @@ class _UpdatesSettingsPageState extends State<UpdatesSettingsPage> {
   }
 
   Future<void> _check() async {
-    setState(() => _problem = null);
+    widget.updates?.clearProblem();
     await _service?.check(manual: true);
   }
 
   Future<void> _restart() async {
-    setState(() => _problem = null);
-    final problem = await widget.updates?.restartToUpdate();
-    if (mounted) setState(() => _problem = problem);
+    await widget.updates?.restartToUpdate();
   }
 
   @override
   Widget build(BuildContext context) {
     final settings = widget.settings;
     return ListenableBuilder(
-      listenable: Listenable.merge([?settings, ?_service]),
+      listenable: Listenable.merge([?settings, ?_service, ?widget.updates]),
       builder: (context, _) => _page(
         context,
         _service?.mode ?? UpdateMode.parse(settings?[UpdateMode.settingKey]),
@@ -102,9 +96,11 @@ class _UpdatesSettingsPageState extends State<UpdatesSettingsPage> {
   Widget _page(BuildContext context, UpdateMode mode) {
     final l10n = context.l10n;
     final service = _service;
+    final restarting = widget.updates?.restarting ?? false;
     final busy =
         service?.status == UpdateStatus.checking ||
-        service?.status == UpdateStatus.downloading;
+        service?.status == UpdateStatus.downloading ||
+        restarting;
     final modeName = UpdatesSettingsPage.modeName(context, mode);
     // The new version's, or this one's where it is the newest.
     final noted = service?.release?.manifest ?? service?.installed;
@@ -129,6 +125,7 @@ class _UpdatesSettingsPageState extends State<UpdatesSettingsPage> {
                 label: l10n.updateCheckNow,
                 icon: Codicons.refresh,
                 secondary: true,
+                spinning: service?.status == UpdateStatus.checking,
                 onPressed: service == null || busy || mode == UpdateMode.none
                     ? null
                     : () => unawaited(_check()),
@@ -236,7 +233,9 @@ class _UpdatesSettingsPageState extends State<UpdatesSettingsPage> {
       UpdateStatus.failed => l10n.updateFailed('${service.error}'),
     };
     if (label == null) return null;
-    final problem = _problem;
+    final problem = widget.updates?.lastProblem;
+    final restarting = widget.updates?.restarting ?? false;
+    final updating = service.status == UpdateStatus.downloading || restarting;
     final details = [
       if (release != null && service.isMandatory(release))
         l10n.updateMandatory(version)
@@ -267,9 +266,8 @@ class _UpdatesSettingsPageState extends State<UpdatesSettingsPage> {
                   ),
                 IdeButton(
                   label: l10n.updateRestartNow,
-                  onPressed: service.status == UpdateStatus.downloading
-                      ? null
-                      : () => unawaited(_restart()),
+                  spinning: updating,
+                  onPressed: updating ? null : () => unawaited(_restart()),
                 ),
               ],
             ),

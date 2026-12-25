@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:baocode/icons/brand_logos.dart';
 import 'package:baocode/models/model_brand.dart';
+import 'package:baocode/models/model_icons.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -10,7 +11,7 @@ void main() {
     const cases = {
       'claude-sonnet-4-5': 'claude',
       'anthropic/claude-opus-4.1': 'claude',
-      'claude-fable-5-1-reversed': 'claude',
+      'claude-fable-5-2-reversed': 'claude',
       'gpt-5': 'openai',
       'gpt-6-luna': 'openai',
       'openai/gpt-oss-120b': 'openai',
@@ -41,6 +42,10 @@ void main() {
     expect(ModelBrand.ofModel('my-model'), isNull);
     expect(ModelBrand.ofModel('photo3-large'), isNull);
     expect(ModelBrand.ofModel('foo-o1x'), isNull);
+    // Repeated lookups (hits and misses, mixed case) stay consistent via cache.
+    expect(ModelBrand.ofModel('CLAUDE-SONNET-4-5'), 'claude');
+    expect(ModelBrand.ofModel('DeepSeek-AI/deepseek-v3.1'), 'deepseek');
+    expect(ModelBrand.ofModel('MY-MODEL'), isNull);
   });
 
   test('an upstream is its maker\'s, as its base URL says', () {
@@ -60,6 +65,17 @@ void main() {
     expect(of('https://dashscope.aliyuncs.com/apps/anthropic'), 'qwen');
     expect(of('http://localhost:11434/v1'), 'ollama');
     expect(of('', ProviderProtocol.codex), 'openai');
+    expect(of('', ProviderProtocol.antigravity), isNull);
+    final antigravity = ModelProvider(
+      id: 'agy',
+      name: 'Antigravity',
+      protocol: ProviderProtocol.antigravity,
+    );
+    expect(providerIconOf(antigravity), isNull);
+    expect(
+      bundledSiteLogo(providerSite(antigravity)),
+      'assets/provider_logos/antigravity.png',
+    );
     // A relay's own name is none of theirs.
     expect(of('https://agentrouter.org'), isNull);
     expect(of('https://notanthropic.com'), isNull);

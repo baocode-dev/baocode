@@ -28,6 +28,18 @@ import 'git_service_stub.dart'
 
 export 'package:bao_remote/git.dart';
 
+/// Environment for background Git network operations (auto-fetch) so credential
+/// helpers (Git Credential Manager, askpass) never pop up GUI login dialogs or
+/// browser auth windows.
+const nonInteractiveGitEnvironment = {
+  'GIT_TERMINAL_PROMPT': '0',
+  'GCM_INTERACTIVE': 'never',
+  'GCM_MODAL_PROMPT': 'false',
+  'GIT_ASKPASS': '',
+  'SSH_ASKPASS': '',
+  'SSH_ASKPASS_REQUIRE': 'never',
+};
+
 /// Runs `git` with [arguments] in [workingDirectory]; with [limit], reads
 /// only that many NUL-terminated records of its output (`runGit`'s); [stdin]
 /// is written to it, and [environment] added to its.
@@ -196,13 +208,62 @@ class IdeGitService {
   }
 
   /// The repository's top level, or null when [root] is not in one.
+  ///
+  /// Where Git finds one but refuses to read it (its `.git` belongs to
+  /// another user), the refusal is thrown as an
+  /// [IdeGitDubiousOwnershipException]: the UI offers to mark it safe.
+  ///
+  /// A refusal and no repository both exit 128, and what Git says is
+  /// translated on some systems, so the message cannot tell them apart: ask
+  /// again with the check off. `safe.directory=*` is Git's documented way to
+  /// turn it off. Gits older than the check (before 2.30.3) have nothing to
+  /// turn off; the few weeks of Gits that had the check but not `*` (between
+  /// CVE-2022-24765 and CVE-2022-29187) are taken for no repository.
   Future<String?> repositoryRoot() async {
     if (_repositoryRoot case final known?) return known;
     final output = await _git(['rev-parse', '--show-toplevel'], cwd: root);
-    if (output.exitCode != 0) return null;
     final top = output.stdout.trim();
-    if (top.isEmpty) return null;
-    return _repositoryRoot = pathContext.normalize(top);
+    if (output.exitCode == 0 && top.isNotEmpty) {
+      return _repositoryRoot = pathContext.normalize(top);
+    }
+    final probe = await _git([
+      '-c',
+      'safe.directory=*',
+      'rev-parse',
+      '--show-toplevel',
+    ], cwd: root);
+    final refused = probe.stdout.trim();
+    if (probe.exitCode == 0 && refused.isNotEmpty) {
+      throw IdeGitDubiousOwnershipException(pathContext.normalize(refused));
+    }
+    return null;
+  }
+
+  /// Makes Git read the repository at [path] from now on, whoever owns
+  /// it: `safe.directory` added to the user's Git configuration, as VS
+  /// Code's Manage Unsafe Repositories does.
+  ///
+  /// The entry is added, never replaced: other users' settings stay. Git
+  /// edits the global file from any folder, the refused one included: the
+  /// command is the one Git's own message gives.
+  Future<void> markSafe(String path) async {
+    // Only the top level Git named, never Git's own wildcard: `*` would
+    // trust every repository, not the one the user confirmed.
+    if (path.isEmpty || path == '*') {
+      throw IdeGitException('Not a repository folder to mark safe: $path');
+    }
+    const key = 'safe.directory';
+    final already = await _git(['config', '--global', '--get-all', key]);
+    final entries = already.exitCode == 0
+        ? already.stdout.split('\n').map((line) => line.trim())
+        : const <String>[];
+    // The same folder spelled with another case is the same entry on
+    // Windows, where Git compares it so.
+    if (entries.any((entry) => pathContext.equals(entry, path))) return;
+    _check(
+      await _git(['config', '--global', '--add', key, path]),
+      'Cannot mark the repository at $path safe.',
+    );
   }
 
   /// The folders of the submodules of the repository [root] is in, as its
@@ -292,6 +353,10 @@ class IdeGitService {
 
   /// The status, or null outside a repository: at most [statusLimit]
   /// records, [IdeGitState.didHitLimit] when there were more.
+  ///
+  /// Where Git finds a repository it refuses to read for its ownership,
+  /// this throws [IdeGitDubiousOwnershipException] rather than return null:
+  /// the caller shows why, not "no repository".
   ///
   /// Gits before 2.16 have no `--ignored=matching`, and their plain
   /// `--ignored` lists each file of an ignored folder (`node_modules`): the
@@ -911,12 +976,31 @@ class IdeGitService {
     );
   }
 
-  /// `git fetch <remote> --tags` for one remote, or `git fetch --all
-  /// --tags` for every remote (`git.fetch`/`git.fetchAll`).
-  Future<void> fetch({String? remote}) async {
+  /// `git fetch <remote> [--tags]` for one remote, or `git fetch --all
+  /// [--tags]` for every remote (`git.fetch`/`git.fetchAll`).
+  ///
+  /// When [nonInteractive] is true (background auto-fetch), disables GUI
+  /// credential managers and askpass prompts in addition to terminal prompts so
+  /// an unauthenticated remote fails quietly instead of opening a login dialog.
+  Future<void> fetch({
+    String? remote,
+    bool tags = true,
+    bool nonInteractive = false,
+  }) async {
     await _requireRoot();
     _check(
-      await _git(['fetch', ?remote, if (remote == null) '--all', '--tags']),
+      await _git([
+        if (nonInteractive) ...const [
+          '-c',
+          'credential.interactive=false',
+          '-c',
+          'core.askPass=',
+        ],
+        'fetch',
+        ?remote,
+        if (remote == null) '--all',
+        if (tags) '--tags',
+      ], environment: nonInteractive ? nonInteractiveGitEnvironment : null),
       remote == null ? 'Cannot fetch from all remotes.' : 'Cannot fetch.',
     );
   }

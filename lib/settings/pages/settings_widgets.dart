@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../../base/smooth_scroll.dart';
 import '../../chat/chat_width.dart';
+import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../ide/ide_step_slider.dart';
 import '../../ide/ide_switch.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 
 /// The settings pages' colors, as Cursor's settings have them: the editor's
@@ -299,13 +302,17 @@ class SettingsFolding extends StatelessWidget {
       Semantics(
         button: true,
         expanded: open,
-        child: MouseRegion(
+        child: HoverBuilder(
           cursor: SystemMouseCursors.click,
-          child: GestureDetector(
+          builder: (context, hovered) => GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onToggle,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 8, top: 8, bottom: 8),
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.ghost,
+              scale: SpecularScale.compact,
+              hovered: hovered,
+              padding: const EdgeInsets.all(8),
+              borderRadius: BorderRadius.circular(8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -363,8 +370,12 @@ class SettingsCard extends StatelessWidget {
   static Color get background => SettingsColors.card;
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: BoxDecoration(
+  Widget build(BuildContext context) => OpticalHoverRim.card(
+    borderRadius: BorderRadius.circular(12),
+    frosted: true,
+    showInnerTopHighlight: true,
+    enabled: true,
+    fallbackDecoration: BoxDecoration(
       color: background,
       borderRadius: BorderRadius.circular(12),
       border: switch (themeColors.get('contrastBorder')) {
@@ -628,6 +639,7 @@ class _SettingsTextFieldState extends State<SettingsTextField> {
   }
 
   void _focusChanged() {
+    if (mounted) setState(() {});
     if (!_focus.hasFocus) _submit(_controller.text);
   }
 
@@ -639,6 +651,7 @@ class _SettingsTextFieldState extends State<SettingsTextField> {
 
   @override
   Widget build(BuildContext context) {
+    final optical = ThemeSurfaceStyle.current != null;
     final border = OutlineInputBorder(
       borderRadius: BorderRadius.circular(5),
       borderSide: BorderSide(color: AppColors.borderStrong),
@@ -651,8 +664,9 @@ class _SettingsTextFieldState extends State<SettingsTextField> {
     return Semantics(
       textField: true,
       label: widget.semanticLabel,
-      child: SizedBox(
+      child: OpticalInputSurface.wrap(
         width: widget.width,
+        focused: _focus.hasFocus,
         child: TextField(
           controller: _controller,
           focusNode: _focus,
@@ -667,11 +681,13 @@ class _SettingsTextFieldState extends State<SettingsTextField> {
               horizontal: 8,
               vertical: 6,
             ),
-            border: border,
-            enabledBorder: border,
-            focusedBorder: border.copyWith(
-              borderSide: BorderSide(color: AppColors.accent),
-            ),
+            border: optical ? InputBorder.none : border,
+            enabledBorder: optical ? InputBorder.none : border,
+            focusedBorder: optical
+                ? InputBorder.none
+                : border.copyWith(
+                    borderSide: BorderSide(color: AppColors.accent),
+                  ),
           ),
         ),
       ),
@@ -694,5 +710,99 @@ class SettingsButtons extends StatelessWidget {
         child,
       ],
     ],
+  );
+}
+
+/// One of a few [options] in a pill track, as a row's control.
+class SettingsSegmented<T> extends StatelessWidget {
+  const SettingsSegmented({
+    super.key,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final T value;
+  final List<({T value, String label})> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) => OpticalControlSurface.segmentedTrack(
+    padding: const EdgeInsets.all(3),
+    fallbackPadding: const EdgeInsets.all(2),
+    fallbackDecoration: BoxDecoration(
+      color: AppColors.code,
+      borderRadius: BorderRadius.circular(999),
+      border: Border.all(color: SettingsColors.stroke),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final option in options)
+          _SettingsSegment(
+            label: option.label,
+            selected: option.value == value,
+            onTap: () {
+              if (option.value != value) onChanged(option.value);
+            },
+          ),
+      ],
+    ),
+  );
+}
+
+class _SettingsSegment extends StatelessWidget {
+  const _SettingsSegment({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: selected,
+    label: label,
+    child: HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: OpticalControlSurface.segmentedItem(
+          selected: selected,
+          hovered: hovered,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 5),
+          fallbackPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 4,
+          ),
+          fallbackDecoration: BoxDecoration(
+            color: selected
+                ? Color.alphaBlend(SettingsColors.hover, SettingsColors.card)
+                : hovered
+                ? SettingsColors.hover
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? SettingsColors.stroke : Colors.transparent,
+            ),
+          ),
+          child: Text(
+            label,
+            style: SettingsText.description.copyWith(
+              color: selected || (ThemeSurfaceStyle.current != null && hovered)
+                  ? SettingsColors.textPrimary
+                  : SettingsColors.textSecondary,
+              fontWeight: selected ? FontWeight.w500 : FontWeight.normal,
+              height: 1.2,
+            ),
+          ),
+        ),
+      ),
+    ),
   );
 }

@@ -37,6 +37,23 @@ pub fn encode(payload: &[u8]) -> Result<Vec<u8>, String> {
     Ok(frame)
 }
 
+/// [payload] as a frame without attempting deflate (`flags = 0`), for
+/// already-compressed data such as video frames.
+pub fn encode_raw(payload: &[u8]) -> Result<Vec<u8>, String> {
+    if payload.len() > MAX_MESSAGE {
+        return Err(format!(
+            "message of {} bytes, over {}",
+            payload.len(),
+            MAX_MESSAGE
+        ));
+    }
+    let mut frame = Vec::with_capacity(HEADER + payload.len());
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.push(0);
+    frame.extend_from_slice(payload);
+    Ok(frame)
+}
+
 /// The length and flags a header says.
 pub fn header(bytes: &[u8; HEADER]) -> Result<(usize, u8), String> {
     let len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
@@ -134,5 +151,29 @@ mod tests {
         }
         let body = encoder.finish().unwrap();
         assert!(decode(DEFLATED, body).is_err());
+    }
+
+    #[test]
+    fn raw_skips_deflate_and_round_trips() {
+        let text = "{\"items\":[".to_string() + &"{\"text\":\"hello world\"},".repeat(500) + "]}";
+        let frame = encode_raw(text.as_bytes()).unwrap();
+        assert_eq!(frame.len(), HEADER + text.len());
+        let (len, flags) = header(frame[..HEADER].try_into().unwrap()).unwrap();
+        assert_eq!(len, text.len());
+        assert_eq!(flags, 0);
+        assert_eq!(
+            decode(flags, frame[HEADER..].to_vec()).unwrap(),
+            text.as_bytes()
+        );
+    }
+
+    #[test]
+    fn raw_empty_and_too_long() {
+        let empty = encode_raw(b"").unwrap();
+        assert_eq!(empty, [0, 0, 0, 0, 0]);
+        let (len, flags) = header(empty[..HEADER].try_into().unwrap()).unwrap();
+        assert_eq!((len, flags), (0, 0));
+        assert_eq!(decode(flags, empty[HEADER..].to_vec()).unwrap(), b"");
+        assert!(encode_raw(&vec![0; MAX_MESSAGE + 1]).is_err());
     }
 }

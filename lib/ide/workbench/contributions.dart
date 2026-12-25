@@ -30,12 +30,15 @@ abstract interface class WorkbenchHost {
   /// Opens the file at [path] in an editor, at [range] or [line] and
   /// [column] (one-based) where given, with the keyboard where
   /// [focusEditor] (until the editors are a service of their own).
+  /// With [local], reads and saves [path] on this machine even when the
+  /// workspace is remote.
   Future<void> openFile(
     String path, {
     int? line,
     int? column,
     LspRange? range,
     bool focusEditor,
+    bool local,
   });
 
   /// Hands [path] to the app the system opens it with, telling where it

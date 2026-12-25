@@ -1,19 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
-import '../../base/list_selection.dart';
-import '../../base/smooth_scroll.dart';
 import '../../theme/app_theme.dart';
-import 'finite_selection_edges.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import 'hover_builder.dart';
 import 'hover_scrollbar.dart';
 import 'image_thumbnails.dart' show PreviewClick, PreviewPressScope;
-import 'own_selection.dart';
 import 'scroll_edge_fade.dart';
 import 'shimmer_text.dart';
 import 'wheel_latch.dart';
+import '../selection/chat_selection.dart';
 
 /// Header of a step the agent took, e.g. "Ran  Check the Flutter version":
 /// what it did, then what on, muted. While it is [running] the whole line
@@ -138,7 +136,7 @@ class StepHeader extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (icon case final icon?) ...[
-              SelectionContainer.disabled(child: icon),
+              ChatUnselectable(child: icon),
               const SizedBox(width: 5),
             ],
             // Shrinks in a narrow window rather than overflow.
@@ -147,21 +145,32 @@ class StepHeader extends StatelessWidget {
               SizedBox(width: trailingGap),
               trailing,
             ],
-            if (open != null && hovered) ...[
+            if (open != null) ...[
               const SizedBox(width: 2),
-              SelectionContainer.disabled(
-                child: Icon(
-                  Icons.chevron_right_rounded,
-                  size: 16,
-                  color: AppColors.text,
+              // Reserved slot so showing the chevron on hover never shifts
+              // or re-ellipsizes the line horizontally.
+              ChatUnselectable(
+                child: Opacity(
+                  opacity: hovered ? 1 : 0,
+                  child: Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: AppColors.text,
+                  ),
                 ),
               ),
             ],
-            if (toggle != null && (hovered || expanded)) ...[
+            if (toggle != null) ...[
               const SizedBox(width: 2),
-              // Comes and goes with the hover: kept out of the selection,
-              // which would otherwise re-resolve its edges each time.
-              SelectionContainer.disabled(child: _chevron(hovered)),
+              // Reserved slot so showing the chevron on hover/expand never
+              // shifts text horizontally; kept out of the selection, which
+              // would otherwise re-resolve its edges each time.
+              ChatUnselectable(
+                child: Opacity(
+                  opacity: hovered || expanded ? 1 : 0,
+                  child: _chevron(hovered),
+                ),
+              ),
             ],
           ],
         ),
@@ -300,8 +309,8 @@ class StepBody extends StatefulWidget {
 }
 
 class _StepBodyState extends State<StepBody> {
-  final _controller = SmoothScrollController();
-  final _scrollbarContent = GlobalKey();
+  // Following the output, it holds still under a press that selects.
+  final _controller = HeldTailScrollController();
 
   @override
   void didUpdateWidget(StepBody old) {
@@ -339,26 +348,16 @@ class _StepBodyState extends State<StepBody> {
   @override
   Widget build(BuildContext context) {
     final StepBody(:child, :maxHeight, :padding, :overlay, :header) = widget;
+    final style = ThemeSurfaceStyle.current;
     // The line between the sidebar and the conversation.
-    final line = AppColors.partBorder;
-    // The selection's ends kept as points in the content, not the scroll
-    // view's own: under UI zoom those land away from the pointer once
-    // scrolled (see [ListSelection]).
-    Widget scroll = ListSelection(
+    final line = style?.cardHeaderDividerColor ?? AppColors.partBorder;
+    Widget scroll = SingleChildScrollView(
       controller: _controller,
-      child: SingleChildScrollView(
-        controller: _controller,
-        reverse: widget.followEnd,
-        padding: padding,
-        child: ListSelectionItem(
-          index: 0,
-          child: FiniteSelectionEdges(
-            child: WheelLatch(
-              keep: widget.keepWheel,
-              child: SizedBox(width: double.infinity, child: child),
-            ),
-          ),
-        ),
+      reverse: widget.followEnd,
+      padding: padding,
+      child: WheelLatch(
+        keep: widget.keepWheel,
+        child: SizedBox(width: double.infinity, child: child),
       ),
     );
     if (widget.fadeEdges) {
@@ -369,28 +368,10 @@ class _StepBodyState extends State<StepBody> {
         ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxHeight),
           child: widget.scrollbar
-              ? Listener(
-                  onPointerDown: (event) {
-                    final paint = _scrollbarContent.currentContext
-                        ?.findAncestorRenderObjectOfType<RenderCustomPaint>();
-                    final painter = paint?.foregroundPainter;
-                    if (paint != null &&
-                        painter is ScrollbarPainter &&
-                        painter.hitTestInteractive(
-                          paint.globalToLocal(event.position),
-                          event.kind,
-                        )) {
-                      OwnSelection.takePress(event);
-                    }
-                  },
-                  child: Scrollbar(
-                    controller: _controller,
-                    thumbVisibility: hovered,
-                    child: Builder(
-                      key: _scrollbarContent,
-                      builder: (_) => scroll,
-                    ),
-                  ),
+              ? Scrollbar(
+                  controller: _controller,
+                  thumbVisibility: hovered,
+                  child: scroll,
                 )
               : scroll,
         ),
@@ -420,13 +401,36 @@ class _StepBodyState extends State<StepBody> {
         ],
       );
     }
+    final radius = BorderRadius.circular(8);
+    if (style != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 2, bottom: 6),
+        child: OpticalHoverRim(
+          borderRadius: radius,
+          enabled: false,
+          showStaticRim: true,
+          staticRimTopColor: style.bubbleRimTop,
+          staticRimBottomColor: style.bubbleRimBottom,
+          outsetShadows: null,
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: widget.codeBlock ? null : AppColors.code,
+              borderRadius: radius,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: body,
+          ),
+        ),
+      );
+    }
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(top: 2, bottom: 6),
       decoration: BoxDecoration(
         // A code block's lies on the conversation itself.
         color: widget.codeBlock ? null : AppColors.code,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: radius,
         border: Border.all(color: line),
       ),
       clipBehavior: Clip.antiAlias,

@@ -2,6 +2,10 @@
 /// the last made first, or by number.
 enum StashSort { manual, updated, created, number }
 
+/// How the floating panel's sidebar groups stashes: by project, by date, by
+/// status, or as a flat manually-ordered list.
+enum StashPanelGrouping { project, date, status, manual }
+
 /// Which of the projects' issues are stashes, kept in step with them (see
 /// StashForge.sync): every open one ([all]); only the user's ([mine]:
 /// assigned to them or opened by them); none ([off]: imported, or

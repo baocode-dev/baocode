@@ -14,8 +14,12 @@ TextSpan inlineCodeSpan(String text, TextStyle style) {
         if (parts[i].isNotEmpty)
           i.isOdd
               ? InlineCodeSpan(
-                  text: ' ${parts[i]} ',
                   style: MarkdownView.codeStyle,
+                  children: [
+                    inlineCodePad,
+                    TextSpan(text: parts[i]),
+                    inlineCodePad,
+                  ],
                 )
               : TextSpan(text: parts[i]),
     ],

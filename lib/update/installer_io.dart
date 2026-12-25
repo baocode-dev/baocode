@@ -26,9 +26,10 @@ PlatformUpdates? platformUpdates({required String updatesDirectory}) {
   final UpdateInstaller installer;
   final String platform;
   if (Platform.isMacOS) {
+    final arm64 = Abi.current() == Abi.macosArm64;
     platform = macUpdatePlatform(
-      arm64: Abi.current() == Abi.macosArm64,
-      translated: _translated,
+      arm64: arm64,
+      translated: !arm64 && _translated,
     );
     installer = MacUpdateInstaller(
       executable: executable,
@@ -91,8 +92,10 @@ String macUpdatePlatform({required bool arm64, required bool translated}) =>
 String windowsUpdatePlatform({required bool arm64}) =>
     arm64 ? 'windows-arm64' : 'windows-x64';
 
+bool? _cachedTranslated;
+
 /// Whether Rosetta runs this process: an x64 one on Apple silicon.
-bool get _translated {
+bool get _translated => _cachedTranslated ??= () {
   try {
     final result = Process.runSync('/usr/sbin/sysctl', [
       '-in',
@@ -102,7 +105,7 @@ bool get _translated {
   } on ProcessException {
     return false;
   }
-}
+}();
 
 /// [platformUpdates]'s answer.
 class PlatformUpdates {
@@ -239,9 +242,10 @@ bool windowsPerMachineInstall(
 /// Setup's command line for an update: no questions, the install mode the
 /// one there is, into [directory] (the app's folder, whatever Setup
 /// remembers), once process [pid] (the app) is gone (`/WAITPID`), what
-/// still holds the app's files closed, the app opened after (`/RELAUNCH`),
-/// written to [log]. `/WAITPID` and `/RELAUNCH` are tool/baocode.iss's
-/// own.
+/// still holds the app's files closed, the desktop shortcut left untouched
+/// (`/MERGETASKS=!desktopicon`, so Windows and desktop organizers keep its
+/// position or group), the app opened after (`/RELAUNCH`), written to [log].
+/// `/WAITPID` and `/RELAUNCH` are tool/baocode.iss's own.
 List<String> windowsInstallerArguments({
   required bool perMachine,
   required String directory,
@@ -253,6 +257,7 @@ List<String> windowsInstallerArguments({
   '/NORESTART',
   '/CLOSEAPPLICATIONS',
   '/RELAUNCH',
+  '/MERGETASKS=!desktopicon',
   perMachine ? '/ALLUSERS' : '/CURRENTUSER',
   '/DIR=$directory',
   '/WAITPID=$pid',

@@ -2,17 +2,33 @@
 
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
+#include <cwchar>
 #include <string>
 
 #include "log_folder.h"
 #include "resource.h"
 
+#ifndef WM_DWMCOMPOSITIONCHANGED
+#define WM_DWMCOMPOSITIONCHANGED 0x031E
+#endif
+
 namespace {
+
+// GUID_CONSOLE_DISPLAY_STATE ({6FE69556-704A-47A0-8F24-C28D936FDA47}):
+// notifies on monitor off (0) / on (1) / dimmed (2) — including Modern
+// Standby (S0ix) wakes where Windows does not send PBT_APMRESUME*.
+constexpr GUID kConsoleDisplayStateGuid = {
+    0x6fe69556,
+    0x704a,
+    0x47a0,
+    {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
 
 // The longest the engine blocks waiting for a frame of the content's new
 // size (kWindowResizeTimeout in flutter_windows_view.cc): a move of the
@@ -398,6 +414,12 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
   AskForSystemFrame(window);
+  wts_registered_ =
+      ::WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) !=
+      FALSE;
+  display_power_state_.reset();
+  power_notify_ = ::RegisterPowerSettingNotification(
+      window, &kConsoleDisplayStateGuid, DEVICE_NOTIFY_WINDOW_HANDLE);
 
   return OnCreate();
 }
@@ -433,6 +455,16 @@ Win32Window::MessageHandler(HWND hwnd,
                             LPARAM const lparam) noexcept {
   switch (message) {
     case WM_DESTROY:
+      if (power_notify_ != nullptr) {
+        ::UnregisterPowerSettingNotification(power_notify_);
+        power_notify_ = nullptr;
+      }
+      display_power_state_.reset();
+      if (wts_registered_) {
+        ::WTSUnRegisterSessionNotification(hwnd);
+        wts_registered_ = false;
+      }
+      ::KillTimer(hwnd, kResyncTimer);
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -458,8 +490,10 @@ Win32Window::MessageHandler(HWND hwnd,
       if (child_content_ != nullptr) {
         SetFocus(child_content_);
       }
-      // Back in front: a resync that gave up tries again.
-      if (LOWORD(wparam) != WA_INACTIVE && resync_pending_) {
+      // Back in front: a resync that gave up tries again (skip hidden windows
+      // activated only to host the system tray menu).
+      if (LOWORD(wparam) != WA_INACTIVE && resync_pending_ &&
+          ::IsWindowVisible(hwnd)) {
         resync_attempts_ = 0;
         ScheduleResync(kResyncDelayMilliseconds);
       }
@@ -470,6 +504,48 @@ Win32Window::MessageHandler(HWND hwnd,
         resync_attempts_ = 0;
         ScheduleResync(kResyncDelayMilliseconds);
       }
+      break;
+
+    case WM_DISPLAYCHANGE:
+      // Monitors changed or woke up: even without a WM_SIZE, a display
+      // transition can leave the ANGLE/D3D11 SwapChain stale.
+      RequestResync("display change");
+      break;
+
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+        RequestResync("power resume");
+      } else if (wparam == PBT_POWERSETTINGCHANGE && lparam != 0) {
+        const auto* setting =
+            reinterpret_cast<const POWERBROADCAST_SETTING*>(lparam);
+        if (std::memcmp(&setting->PowerSetting, &kConsoleDisplayStateGuid,
+                        sizeof(GUID)) == 0 &&
+            setting->DataLength >= sizeof(DWORD)) {
+          DWORD state = 0;
+          std::memcpy(&state, setting->Data, sizeof(state));
+          // RegisterPowerSettingNotification delivers the initial state right
+          // away; only resync on a real off (0) -> on (1) display wake.
+          if (display_power_state_.has_value() && *display_power_state_ == 0 &&
+              state == 1) {
+            RequestResync("display power on");
+          }
+          display_power_state_ = state;
+        }
+      }
+      break;
+
+    case WM_WTSSESSION_CHANGE:
+      if (wparam == WTS_SESSION_UNLOCK) {
+        RequestResync("session unlock");
+      } else if (wparam == WTS_CONSOLE_CONNECT) {
+        RequestResync("console connect");
+      } else if (wparam == WTS_REMOTE_CONNECT) {
+        RequestResync("remote connect");
+      }
+      break;
+
+    case WM_DWMCOMPOSITIONCHANGED:
+      RequestResync("dwm composition changed");
       break;
 
     case WM_ENTERSIZEMOVE:
@@ -549,10 +625,7 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
-  RECT frame = GetClientArea();
-
-  MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, true);
+  SizeContent();
 
   // The view covers the client. The backdrop is asked for again once it
   // does: parenting the view is what would otherwise paint over the glass
@@ -608,31 +681,96 @@ RECT Win32Window::GetClientArea() {
 }
 
 void Win32Window::SizeContent() {
-  if (child_content_ == nullptr) {
+  if (child_content_ == nullptr || window_handle_ == nullptr) {
     return;
   }
   const RECT client = GetClientArea();
-  const long long waited = MoveContent(client);
-  if (waited >= kEngineResizeWait.count() && !resync_pending_) {
+  const MoveResult moved = MoveContent(client);
+  if (child_content_ == nullptr || window_handle_ == nullptr ||
+      !::IsWindow(child_content_)) {
+    return;
+  }
+  const RECT after = GetClientArea();
+  const bool size_changed = WidthOf(after) != WidthOf(client) ||
+                            HeightOf(after) != HeightOf(client);
+  if (moved.waited_ms >= kEngineResizeWait.count() && !resync_pending_) {
     LogContent("%p: content %ldx%ld waited %lldms for a frame: resync pending",
-               window_handle_, WidthOf(client), HeightOf(client), waited);
+               window_handle_, WidthOf(client), HeightOf(client),
+               moved.waited_ms);
+    resync_pending_ = true;
+  } else if ((moved.reentered || size_changed) && !resync_pending_) {
+    // Re-entering MoveContent while the engine is blocked in
+    // OnWindowSizeChanged (PollOnce) can let a frame for the superseded size
+    // finish in <100ms and leave the EGL surface locked at that stale size
+    // (flutter/flutter#194679).
+    LogContent("%p: content %ldx%ld re-entered during resize (%lldms, now "
+               "%ldx%ld): resync pending",
+               window_handle_, WidthOf(client), HeightOf(client),
+               moved.waited_ms, WidthOf(after), HeightOf(after));
     resync_pending_ = true;
   }
   // Pending, a quick move clears nothing: back to the size of the engine's
   // surface, the engine does not wait at all.
   if (resync_pending_) {
+    ++resync_gen_;
     resync_attempts_ = 0;
     ScheduleResync(kResyncDelayMilliseconds);
   }
 }
 
-long long Win32Window::MoveContent(const RECT& rect) {
+Win32Window::MoveResult Win32Window::MoveContent(const RECT& rect) {
+  const bool nested = content_move_depth_ > 0;
+  ++content_move_depth_;
+  const uint64_t gen = ++content_move_gen_;
   const auto start = std::chrono::steady_clock::now();
   ::MoveWindow(child_content_, rect.left, rect.top, WidthOf(rect),
                HeightOf(rect), TRUE);
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now() - start)
-      .count();
+  const long long waited =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - start)
+          .count();
+  --content_move_depth_;
+  const bool reentered = nested || content_move_gen_ != gen;
+  return {waited, reentered};
+}
+
+void Win32Window::RequestResync(const char* reason) {
+  if (child_content_ == nullptr || window_handle_ == nullptr) {
+    return;
+  }
+  ++resync_gen_;
+  if (!resync_pending_) {
+    const RECT client = GetClientArea();
+    LogContent("%p: content %ldx%ld resync requested (%s)", window_handle_,
+               WidthOf(client), HeightOf(client),
+               reason != nullptr ? reason : "unknown");
+    resync_pending_ = true;
+  }
+  resync_attempts_ = 0;
+  if (!sizing_ && ::IsWindowVisible(window_handle_) &&
+      !::IsIconic(window_handle_)) {
+    ScheduleResync(kResyncDelayMilliseconds);
+  }
+}
+
+void Win32Window::RequestResyncAllVisible(const char* reason) {
+  ::EnumThreadWindows(
+      ::GetCurrentThreadId(),
+      [](HWND hwnd, LPARAM lparam) -> BOOL {
+        if (!::IsWindowVisible(hwnd) || ::IsIconic(hwnd)) {
+          return TRUE;
+        }
+        wchar_t class_name[64] = {};
+        if (::GetClassNameW(hwnd, class_name, ARRAYSIZE(class_name)) == 0 ||
+            std::wcscmp(class_name, kWindowClassName) != 0) {
+          return TRUE;
+        }
+        if (Win32Window* window = GetThisFromHandle(hwnd)) {
+          window->RequestResync(reinterpret_cast<const char*>(lparam));
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(reason));
 }
 
 void Win32Window::ScheduleResync(UINT milliseconds) {
@@ -652,6 +790,7 @@ void Win32Window::ResyncContent() {
       ::IsIconic(window_handle_)) {
     return;
   }
+  const uint64_t gen = resync_gen_;
   const RECT client = GetClientArea();
   if (HeightOf(client) <= 2) {
     resync_pending_ = false;
@@ -664,15 +803,30 @@ void Win32Window::ResyncContent() {
   ::GetClientRect(child_content_, &content);
   RECT shorter = client;
   shorter.bottom -= HeightOf(content) == HeightOf(client) - 1 ? 2 : 1;
-  const long long waited = MoveContent(shorter);
-  if (waited >= kEngineResizeWait.count()) {
+  const MoveResult first = MoveContent(shorter);
+  if (child_content_ == nullptr || window_handle_ == nullptr ||
+      !::IsWindow(child_content_)) {
+    return;
+  }
+  const RECT after_first = GetClientArea();
+  if (first.reentered || WidthOf(after_first) != WidthOf(client) ||
+      HeightOf(after_first) != HeightOf(client)) {
+    resync_pending_ = true;
+    resync_attempts_ = 0;
+    ScheduleResync(kResyncDelayMilliseconds);
+    LogContent("%p: resync interrupted at %ldx%ld (now %ldx%ld): retrying",
+               window_handle_, WidthOf(shorter), HeightOf(shorter),
+               WidthOf(after_first), HeightOf(after_first));
+    return;
+  }
+  if (first.waited_ms >= kEngineResizeWait.count()) {
     // No frame of it presented in time: the content stays short (a size the
     // engine still waits for, and presents once it can) until a later try.
     resync_attempts_++;
     const bool again = resync_attempts_ < kMaxResyncAttempts;
     LogContent("%p: resync %d: content %ldx%ld waited %lldms for a frame: %s",
                window_handle_, resync_attempts_, WidthOf(shorter),
-               HeightOf(shorter), waited,
+               HeightOf(shorter), first.waited_ms,
                again ? "tried again later"
                      : "tried again as the window is shown or activated");
     if (again) {
@@ -683,12 +837,53 @@ void Win32Window::ResyncContent() {
   }
   // Presented: the engine's surface is no longer the client's size, so the
   // move back is one it waits for too.
-  const long long back = MoveContent(client);
+  const MoveResult back = MoveContent(client);
+  if (child_content_ == nullptr || window_handle_ == nullptr ||
+      !::IsWindow(child_content_)) {
+    return;
+  }
+  const RECT after_back = GetClientArea();
+  if (back.reentered || WidthOf(after_back) != WidthOf(client) ||
+      HeightOf(after_back) != HeightOf(client)) {
+    resync_pending_ = true;
+    resync_attempts_ = 0;
+    ScheduleResync(kResyncDelayMilliseconds);
+    LogContent("%p: resync interrupted returning to %ldx%ld (now %ldx%ld): "
+               "retrying",
+               window_handle_, WidthOf(client), HeightOf(client),
+               WidthOf(after_back), HeightOf(after_back));
+    return;
+  }
+  if (back.waited_ms >= kEngineResizeWait.count()) {
+    // Returning to the client size timed out: keep resync pending so a later
+    // try brings the surface back to the client size.
+    resync_attempts_++;
+    const bool again = resync_attempts_ < kMaxResyncAttempts;
+    LogContent("%p: resync %d: return to %ldx%ld waited %lldms for a frame: %s",
+               window_handle_, resync_attempts_, WidthOf(client),
+               HeightOf(client), back.waited_ms,
+               again ? "tried again later"
+                     : "tried again as the window is shown or activated");
+    if (again) {
+      ScheduleResync((std::min)(kMaxResyncDelayMilliseconds,
+                                kResyncDelayMilliseconds << resync_attempts_));
+    }
+    return;
+  }
+  if (resync_gen_ != gen) {
+    resync_pending_ = true;
+    resync_attempts_ = 0;
+    ScheduleResync(kResyncDelayMilliseconds);
+    LogContent("%p: resync superseded while completing %ldx%ld: retrying",
+               window_handle_, WidthOf(client), HeightOf(client));
+    return;
+  }
   resync_pending_ = false;
   LogContent("%p: resynced: content %ldx%ld in %lldms, back to %ldx%ld in "
              "%lldms",
-             window_handle_, WidthOf(shorter), HeightOf(shorter), waited,
-             WidthOf(client), HeightOf(client), back);
+             window_handle_, WidthOf(shorter), HeightOf(shorter),
+             first.waited_ms, WidthOf(client), HeightOf(client),
+             back.waited_ms);
 }
 
 HWND Win32Window::GetHandle() {
@@ -808,19 +1003,32 @@ void Win32Window::CheckFrameShown() {
     return;
   }
   // What DWM leaves out of the border at each side is its invisible part;
-  // the rest it shows, the outline its last pixel.
+  // the rest it shows, the outline its last pixels. The outline grows with
+  // the dpi (2 px at 150%: 2 of 11 or 13 shown, on builds 26100 and 26200),
+  // so it is most of the border shown that counts (6 of 9 on build 22000):
+  // taken for more, an outline moved the border inside where it was
+  // invisible — the content's outer pixels then resized the window, the
+  // scrollbar at the right edge among them, and could not be pressed.
   const SIZE border = ResizeBorder();
   const LONG shown = std::max({border.cx - (frame.left - bounds.left),
                                border.cx - (bounds.right - frame.right),
                                border.cy - (bounds.bottom - frame.bottom)});
-  if (shown <= 1) {
+  const bool inside = shown * 2 > std::max(border.cx, border.cy);
+  // Either way, once for each measure (the first time the window shows, and
+  // on a screen of another dpi): what the check decides on which systems is
+  // there to see in the logs, not only where it moves the border.
+  if (shown != frame_logged_.cx || border.cx != frame_logged_.cy) {
+    frame_logged_ = {shown, border.cx};
+    LogContent(
+        "frame: DWM shows %ld px of the %ld px border outside the client at "
+        "dpi %u (window %ld,%ld,%ld,%ld; shown %ld,%ld,%ld,%ld): border %s",
+        shown, border.cx, FlutterDesktopGetDpiForHWND(window), bounds.left,
+        bounds.top, bounds.right, bounds.bottom, frame.left, frame.top,
+        frame.right, frame.bottom, inside ? "inside" : "outside");
+  }
+  if (!inside) {
     return;
   }
-  LogContent(
-      "frame: DWM shows %ld px of the %ld px border outside the client "
-      "(window %ld,%ld,%ld,%ld; shown %ld,%ld,%ld,%ld): border inside",
-      shown, border.cx, bounds.left, bounds.top, bounds.right, bounds.bottom,
-      frame.left, frame.top, frame.right, frame.bottom);
   frame_inside_ = true;
   ::SetWindowPos(window, nullptr, 0, 0, 0, 0,
                  SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../chat/chat_models.dart';
 import '../agent_kernel.dart';
+import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import 'codex_transport.dart';
@@ -159,11 +160,18 @@ class CodexKernel
     _turn = turn.id;
     _turnStarted = DateTime.now();
     emit(TurnStarted(nextSeq, turn.id));
+    final fromAgent = ClaudeTranslator.agentMessage(turn.text);
     emit(
       ItemUpserted(
         nextSeq,
         turn.id,
-        UserMessageItem(text: turn.text, images: turn.images),
+        UserMessageItem(
+          text: fromAgent?.text ?? turn.text,
+          images: turn.images,
+          sentAt: _turnStarted,
+          fromAgent: fromAgent?.from,
+          fromSession: fromAgent?.session,
+        ),
       ),
     );
     unawaited(_start(turn));
@@ -409,7 +417,7 @@ class CodexKernel
           ItemCompleted(
             nextSeq,
             id,
-            item: AssistantTextItem(item['text'] as String),
+            item: AssistantTextItem(item['text'] as String, at: DateTime.now()),
           ),
         );
       case 'commandExecution':
@@ -551,6 +559,7 @@ class CodexKernel
           final started? => DateTime.now().difference(started),
           null => null,
         },
+        finishedAt: DateTime.now(),
       ),
     );
   }

@@ -7,7 +7,8 @@ import 'package:baocode/ide/git/git_repository.dart';
 import 'package:baocode/ide/git/repository_scan.dart';
 import 'package:baocode/ide/ide_color_theme_picker.dart';
 import 'package:baocode/ide/ide_commands.dart';
-import 'package:baocode/chat/composer/composer_files.dart' show CodeReference;
+import 'package:baocode/chat/composer/composer_files.dart'
+    show CodeReference, ComposerFile;
 import 'package:baocode/debug/service/debug_service.dart';
 import 'package:baocode/ide/extensions/ide_extensions.dart';
 import 'package:baocode/ide/ide_workbench.dart';
@@ -179,6 +180,8 @@ Future<IdeWorkspace> pumpWorkbench(
   Set<String> ignoredRecommendations = const {},
   ValueChanged<String>? onIgnoreRecommendation,
   IdeGitRepository? git,
+  // [files]' in-memory service unless given (a remote one's, say).
+  IdeFileService? fileService,
   IdeTextSearch? textSearch,
   IdeCommitMessageModel? commitMessage,
   ValueChanged<bool>? onPinnedChanged,
@@ -202,6 +205,7 @@ Future<IdeWorkspace> pumpWorkbench(
   DebugService? debugService,
   TerminalTasks? terminalTasks,
   ValueChanged<String>? onAskInChat,
+  ValueChanged<List<ComposerFile>>? onAddToChat,
   ValueChanged<List<CodeReference>>? onAddCodeToChat,
   List<IdeCommand> commands = const [],
 }) async {
@@ -209,9 +213,12 @@ Future<IdeWorkspace> pumpWorkbench(
   tester.view.devicePixelRatio = 1;
   final workspace = IdeWorkspace(
     testRoot,
-    files: TreeFiles({
-      for (final MapEntry(:key, :value) in files.entries) inRoot(key): value,
-    }),
+    files:
+        fileService ??
+        TreeFiles({
+          for (final MapEntry(:key, :value) in files.entries)
+            inRoot(key): value,
+        }),
     languages: languages,
     git: git,
     // A multi-folder workspace's: its folders (in the project).
@@ -238,6 +245,7 @@ Future<IdeWorkspace> pumpWorkbench(
         onAddFolder: onAddFolder,
         onRemoveFolder: onRemoveFolder,
         onAskInChat: onAskInChat,
+        onAddToChat: onAddToChat,
         onAddCodeToChat: onAddCodeToChat,
         commands: commands,
         visible: true,

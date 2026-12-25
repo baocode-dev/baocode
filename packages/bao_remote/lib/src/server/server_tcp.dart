@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../protocol.dart';
+import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_server.dart';
 
@@ -55,11 +57,45 @@ class ServerTcp {
         _close(paramsOf(params)['conn'] as int, tell: false);
   }
 
+  /// Backpressure watermarks on [ResumableChannel.unackedLength]: pause TCP
+  /// socket reads above [highWatermark] or while unlinked, and resume once
+  /// unacked bytes drain to [lowWatermark].
+  static const highWatermark = 8 << 20;
+  static const lowWatermark = 4 << 20;
+
   final RpcPeer _peer;
   final Map<int, ServerSocket> _listeners = {};
   final Map<int, Socket> _connections = {};
+  final Map<int, StreamSubscription<Uint8List>> _subscriptions = {};
+  final Set<int> _paused = {};
+  ResumableChannel? _channel;
   int _nextId = 0;
   int _nextConnection = 0;
+
+  void attachChannel(ResumableChannel channel) {
+    _channel?.removeDrainListener(_maybeResume);
+    _channel = channel;
+    channel.addDrainListener(_maybeResume);
+  }
+
+  bool get _shouldPause {
+    final channel = _channel;
+    if (channel == null) return false;
+    return !channel.linked || channel.unackedLength >= highWatermark;
+  }
+
+  void _maybeResume() {
+    final channel = _channel;
+    if (channel == null ||
+        !channel.linked ||
+        channel.unackedLength > lowWatermark) {
+      return;
+    }
+    for (final conn in [..._paused]) {
+      _paused.remove(conn);
+      _subscriptions[conn]?.resume();
+    }
+  }
 
   void _accepted(int listener, Socket socket) {
     final conn = ++_nextConnection;
@@ -73,17 +109,29 @@ class ServerTcp {
     // Reset by the other end: told by listen's onError, not to go unhandled
     // (which would end the server, and with it a session's all).
     unawaited(socket.done.then<void>((_) {}, onError: (Object _) {}));
-    socket.listen(
-      (data) => _peer.notify(RemoteProtocol.tcpData, {
-        'conn': conn,
-        'data': encodeBytes(data),
-      }),
+    late final StreamSubscription<Uint8List> sub;
+    sub = socket.listen(
+      (data) {
+        _peer.notify(RemoteProtocol.tcpData, {
+          'conn': conn,
+          'data': encodeBytes(data),
+        });
+        if (_shouldPause && _paused.add(conn)) {
+          sub.pause();
+        }
+      },
       onError: (Object _) => _close(conn, tell: true),
       onDone: () => _close(conn, tell: true),
     );
+    _subscriptions[conn] = sub;
+    if (_shouldPause && _paused.add(conn)) {
+      sub.pause();
+    }
   }
 
   void _close(int conn, {required bool tell}) {
+    _paused.remove(conn);
+    unawaited(_subscriptions.remove(conn)?.cancel());
     final socket = _connections.remove(conn);
     if (socket == null) return;
     socket.destroy();
@@ -91,6 +139,8 @@ class ServerTcp {
   }
 
   Future<void> closeAll() async {
+    _channel?.removeDrainListener(_maybeResume);
+    _channel = null;
     for (final conn in [..._connections.keys]) {
       _close(conn, tell: false);
     }

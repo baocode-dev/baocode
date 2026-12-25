@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:baocode/chat/composer/composer_mock_data.dart';
 import 'package:baocode/chat/composer/file_mentions.dart';
 import 'package:baocode/ide/file_service.dart';
@@ -23,7 +25,11 @@ void main() {
     '/home/me/Notebook.txt': '',
   });
 
-  FileMentions mentions({List<String>? roots, String root = app}) {
+  FileMentions mentions({
+    List<String>? roots,
+    String root = app,
+    String? Function()? home,
+  }) {
     final index = IdeFileIndex(
       files,
       root,
@@ -41,7 +47,7 @@ void main() {
       files: files,
       paths: paths,
       index: index,
-      home: '/home/me',
+      home: home ?? () => '/home/me',
     );
   }
 
@@ -82,8 +88,11 @@ void main() {
     );
     // The project's own folder is not one of them.
     expect(
-      (await mentions().suggest('app', root: app, kernel: (_) async => []))
-          .where((s) => s.kind == SuggestionKind.folder),
+      (await mentions().suggest(
+        'app',
+        root: app,
+        kernel: (_) async => [],
+      )).where((s) => s.kind == SuggestionKind.folder),
       isEmpty,
     );
   });
@@ -153,4 +162,315 @@ void main() {
       ['/home/me/notes/.hidden'],
     );
   });
+
+  test('resolves ~ dynamically once a remote host learns its home', () async {
+    String? remoteHome;
+    var kernelCalled = false;
+    final mention = mentions(home: () => remoteHome);
+    expect(
+      await mention.suggest(
+        '~/',
+        root: app,
+        kernel: (_) async {
+          kernelCalled = true;
+          return [const FileSuggestion('pages/')];
+        },
+      ),
+      isEmpty,
+    );
+    expect(kernelCalled, isFalse);
+
+    remoteHome = '/home/me';
+    final found = await mention.suggest('~/', root: app);
+    expect(found.map((s) => (s.kind, s.label, s.detail)), [
+      (SuggestionKind.folder, 'notes', '~'),
+      (SuggestionKind.file, 'Notebook.txt', '~'),
+    ]);
+
+    // Repeated slashes after ~ stay under home, and .. segments normalize.
+    final doubleSlash = await mention.suggest('~//', root: app);
+    expect(doubleSlash.map((s) => s.value), [
+      '/home/me/notes',
+      '/home/me/Notebook.txt',
+    ]);
+    final normalized = await mention.suggest('~/notes/../', root: app);
+    expect(normalized.map((s) => s.value), [
+      '/home/me/notes',
+      '/home/me/Notebook.txt',
+    ]);
+  });
+
+  test('lists direct entries for relative directory paths', () async {
+    final mention = mentions();
+    final pages = await mention.suggest('pages/', root: app);
+    expect(pages.map((s) => (s.kind, s.label, s.value)), [
+      (SuggestionKind.folder, 'order', 'pages/order'),
+    ]);
+
+    final order = await mention.suggest('pages/order/', root: app);
+    expect(order.map((s) => s.value), [
+      'pages/order/fridge-confirm.vue',
+      'pages/order/list.vue',
+    ]);
+
+    final dot = await mention.suggest('./', root: app);
+    expect(dot.map((s) => (s.kind, s.label, s.detail)), [
+      (SuggestionKind.folder, 'pages', '.'),
+    ]);
+
+    final parent = await mention.suggest('../', root: app);
+    expect(parent.map((s) => (s.kind, s.label, s.detail)), [
+      (SuggestionKind.folder, 'app', '..'),
+      (SuggestionKind.folder, 'lib', '..'),
+    ]);
+  });
+
+  test('finds hidden and unindexed files via relative prefix fallback', () async {
+    final allFiles = TreeFiles({
+      '$app/pages/order/list.vue': '',
+      '$app/pages/order/.hidden': '',
+      '$app/.config/settings.json': '',
+      '$app/src/app.config/other.dart': '',
+    });
+    final index = IdeFileIndex(
+      allFiles,
+      app,
+      pathContext: paths,
+      // Exclude dotfiles and .config from the project index.
+      lister: (_, _) async => IdeFileListing([
+        '$app/pages/order/list.vue',
+        '$app/src/app.config/other.dart',
+      ]),
+    );
+    addTearDown(index.dispose);
+    final mention = FileMentions(
+      files: allFiles,
+      paths: paths,
+      index: index,
+      home: () => '/home/me',
+    );
+
+    // Even though list.vue contains '.', typing pages/order/. surfaces .hidden
+    // first.
+    final dot = await mention.suggest('pages/order/.', root: app);
+    expect(dot.first.value, 'pages/order/.hidden');
+
+    final hidden = await mention.suggest('pages/order/.h', root: app);
+    expect(hidden.map((s) => s.value), ['pages/order/.hidden']);
+
+    // Unindexed hidden directory prefix works even when another indexed path
+    // contains '.config'.
+    final config = await mention.suggest('.config/set', root: app);
+    expect(config.first.value, '.config/settings.json');
+  });
+
+  test(
+    'normalizes Windows paths and keeps leading / from escaping root',
+    () async {
+      final winPaths = p.Context(style: p.Style.windows);
+      const winRoot = r'C:\code\app';
+      const winHome = r'C:\Users\me';
+      final winFiles = _PathContextFiles(winPaths, {
+        r'C:\code\app\pages\order\list.vue',
+        r'C:\code\lib\util.dart',
+        r'C:\Users\me\docs\todo.md',
+        r'C:\top.txt',
+      });
+      final index = IdeFileIndex(
+        winFiles,
+        winRoot,
+        pathContext: winPaths,
+        lister: (_, _) async =>
+            IdeFileListing([r'C:\code\app\pages\order\list.vue']),
+      );
+      addTearDown(index.dispose);
+      final mention = FileMentions(
+        files: winFiles,
+        paths: winPaths,
+        index: index,
+        home: () => winHome,
+      );
+
+      // Forward-slash ~/docs/ normalizes to clean Windows separators.
+      final homeDocs = await mention.suggest('~/docs/', root: winRoot);
+      expect(homeDocs.map((s) => (s.label, s.detail, s.value)), [
+        ('todo.md', '~/docs', r'C:\Users\me\docs\todo.md'),
+      ]);
+
+      final backslashHome = await mention.suggest(r'~\', root: winRoot);
+      expect(backslashHome.map((s) => (s.kind, s.label, s.detail)), [
+        (SuggestionKind.folder, 'docs', '~'),
+      ]);
+
+      final drive = await mention.suggest(r'C:\', root: winRoot);
+      expect(drive.map((s) => (s.label, s.detail)), [
+        ('code', r'C:\'),
+        ('Users', r'C:\'),
+        ('top.txt', r'C:\'),
+      ]);
+
+      final rel = await mention.suggest(r'pages\', root: winRoot);
+      expect(rel.map((s) => (s.kind, s.label, s.value)), [
+        (SuggestionKind.folder, 'order', r'pages\order'),
+      ]);
+
+      final parent = await mention.suggest(r'..\', root: winRoot);
+      expect(parent.map((s) => (s.label, s.detail)), [
+        ('app', '..'),
+        ('lib', '..'),
+      ]);
+
+      // Leading / on Windows stays in the project index instead of listing C:\.
+      final slash = await mention.suggest('/', root: winRoot);
+      expect(slash.map((s) => s.value), [r'pages\order\list.vue']);
+    },
+  );
+
+  test(
+    'finds empty and gitignored root folders and files by plain name (#1441)',
+    () async {
+      final allFiles = TreeFiles({
+        '$app/lib/builder.dart': '',
+        '$app/build/app.js': '',
+        '$app/.env': '',
+      })..folders.add('$app/empty');
+      final index = IdeFileIndex(
+        allFiles,
+        app,
+        pathContext: paths,
+        // Simulate git ls-files excluding build/, .env, and empty folders.
+        lister: (_, _) async => IdeFileListing(['$app/lib/builder.dart']),
+      );
+      addTearDown(index.dispose);
+      final mention = FileMentions(
+        files: allFiles,
+        paths: paths,
+        index: index,
+        home: () => '/home/me',
+      );
+
+      final empty = await mention.suggest('empty', root: app);
+      expect(empty.map((s) => (s.kind, s.label, s.detail, s.value)), [
+        (SuggestionKind.folder, 'empty', '', 'empty'),
+      ]);
+
+      // Ignored root folder still ranks ahead of indexed prefix matches.
+      final build = await mention.suggest('build', root: app);
+      expect(build.first.kind, SuggestionKind.folder);
+      expect(build.first.label, 'build');
+      expect(build.first.value, 'build');
+      expect(build.map((s) => s.value), contains('lib/builder.dart'));
+
+      // Hidden root entries appear only when the query starts with '.'.
+      expect(await mention.suggest('env', root: app), isEmpty);
+      final env = await mention.suggest('.env', root: app);
+      expect(env.map((s) => (s.kind, s.value)), [
+        (SuggestionKind.file, '.env'),
+      ]);
+    },
+  );
+
+  test(
+    'caches directory listings across keystrokes, coalesces concurrent calls, '
+    'expires past TTL, and retries after failures (#1441)',
+    () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final flakyFiles = _CountingFiles(paths, {
+        '$app/notes/alpha.md',
+        '$app/notes/alpine.md',
+      });
+      final index = IdeFileIndex(
+        flakyFiles,
+        app,
+        pathContext: paths,
+        lister: (_, _) async => IdeFileListing(const []),
+      );
+      addTearDown(index.dispose);
+      final mention = FileMentions(
+        files: flakyFiles,
+        paths: paths,
+        index: index,
+        home: () => '/home/me',
+        now: () => now,
+      );
+
+      // Consecutive keystrokes share a single directory list call.
+      await mention.suggest('./no', root: app);
+      await mention.suggest('./not', root: app);
+      await mention.suggest('./note', root: app);
+      expect(flakyFiles.listCalls, 1);
+
+      // Concurrent requests while in flight also share one call.
+      final gate = Completer<void>();
+      flakyFiles.gate = gate.future;
+      final sub = mention.suggest('notes/a', root: app);
+      final sub2 = mention.suggest('notes/al', root: app);
+      await Future<void>.delayed(Duration.zero);
+      expect(flakyFiles.listCalls, 2);
+      gate.complete();
+      flakyFiles.gate = null;
+      expect((await sub).map((s) => s.label), ['alpha.md', 'alpine.md']);
+      expect((await sub2).map((s) => s.label), ['alpha.md', 'alpine.md']);
+      expect(flakyFiles.listCalls, 2);
+
+      // Past TTL, the directory is listed again.
+      now = now.add(const Duration(seconds: 6));
+      await mention.suggest('./no', root: app);
+      expect(flakyFiles.listCalls, 3);
+
+      // Failures are not cached so the next attempt retries.
+      flakyFiles.failNext = true;
+      now = now.add(const Duration(seconds: 6));
+      expect(await mention.suggest('./no', root: app), isEmpty);
+      expect(flakyFiles.listCalls, 4);
+      final recovered = await mention.suggest('./no', root: app);
+      expect(recovered.map((s) => s.label), ['notes']);
+      expect(flakyFiles.listCalls, 5);
+    },
+  );
+}
+
+class _CountingFiles extends _PathContextFiles {
+  _CountingFiles(super.paths, super.files);
+
+  Future<void>? gate;
+  bool failNext = false;
+
+  @override
+  Future<List<IdeFile>> list(String directory) async {
+    listCalls++;
+    if (gate case final wait?) await wait;
+    if (failNext) {
+      failNext = false;
+      throw StateError('transient ssh failure');
+    }
+    return super.list(directory);
+  }
+}
+
+class _PathContextFiles extends TreeFiles {
+  _PathContextFiles(this.paths, Iterable<String> files)
+    : super({for (final f in files) f: ''});
+
+  final p.Context paths;
+
+  @override
+  Future<List<IdeFile>> list(String directory) async {
+    final children = <String, bool>{};
+    for (final path in contents.keys) {
+      if (!paths.isWithin(directory, path)) continue;
+      final first = paths.split(paths.relative(path, from: directory)).first;
+      final child = paths.join(directory, first);
+      children[child] = child != path;
+    }
+    final entries = [
+      for (final MapEntry(key: path, value: isDirectory) in children.entries)
+        IdeFile(path, paths.basename(path), isDirectory: isDirectory),
+    ];
+    entries.sort((a, b) {
+      if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return entries;
+  }
 }

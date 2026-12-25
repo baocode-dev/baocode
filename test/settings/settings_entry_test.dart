@@ -117,25 +117,26 @@ void main() {
     tester,
   ) async {
     await _pumpApp(tester);
-    final gear = find.descendant(
+    final settings = find.descendant(
       of: find.byType(Sidebar),
       matching: find.byWidgetPredicate(
-        (widget) =>
-            widget is SidebarIconButton && widget.icon == Codicons.settingsGear,
+        (widget) => widget is IdeHover && widget.message == 'Settings (⌘,)',
       ),
     );
-    // Its label the title; its hover with the keys.
-    expect(tester.widget<SidebarIconButton>(gear).tooltip, 'Settings');
+    // Its label the title; its icon the gear; its hover with the keys.
+    expect(settings, findsOneWidget);
+    expect(
+      find.descendant(of: settings, matching: find.text('Settings')),
+      findsOneWidget,
+    );
     expect(
       find.descendant(
-        of: gear,
-        matching: find.byWidgetPredicate(
-          (widget) => widget is IdeHover && widget.message == 'Settings (⌘,)',
-        ),
+        of: settings,
+        matching: find.byIcon(Codicons.settingsGear),
       ),
       findsOneWidget,
     );
-    await tester.tap(gear);
+    await tester.tap(settings);
     await tester.pumpAndSettle();
     expect(_section(tester), SettingsSection.general);
     await _press(tester, LogicalKeyboardKey.escape);

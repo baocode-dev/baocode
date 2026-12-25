@@ -7,6 +7,7 @@ import '../../ide/ide_spinning.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 
 /// Inline editor for a title, with it all selected: Enter or leaving it
@@ -91,10 +92,6 @@ class _InlineRenameFieldState extends State<InlineRenameField> {
 
   @override
   void dispose() {
-    // Out before this goes, in the same frame it would be torn down with
-    // its anchor's semantics already sent as gone — an update the desktop
-    // engines reject (see FloatingLayer's comment).
-    if (_portal.isShowing) _portal.hide();
     _controller.dispose();
     _focus.dispose();
     super.dispose();
@@ -371,11 +368,14 @@ class _InlineRenameFieldState extends State<InlineRenameField> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _pick(index),
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: highlighted,
           height: 24,
           margin: const EdgeInsets.symmetric(horizontal: 4),
           padding: const EdgeInsets.symmetric(horizontal: 6),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(5),
+          fallbackDecoration: BoxDecoration(
             color: highlighted ? IdeMenuColors.selectionBackground : null,
             borderRadius: BorderRadius.circular(3),
           ),

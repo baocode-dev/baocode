@@ -1,8 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
+import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
+import '../compaction_text.dart';
 import 'markdown_view.dart';
 
 /// A line from the runtime rather than the agent: a compaction divider, a
@@ -14,30 +18,53 @@ class NoticeRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final text = item.text;
+    final text = switch (item.compaction) {
+      final note? => note.describe(context.l10n),
+      null => item.text,
+    };
     switch (item.kind) {
       case NoticeKind.compaction:
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            children: [
-              Expanded(child: Divider(color: AppColors.partBorder)),
-              const SizedBox(width: 10),
-              Icon(
-                Icons.compress_rounded,
-                size: 13,
-                color: AppColors.textFaint,
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  text,
-                  style: TextStyle(color: AppColors.textFaint, fontSize: 12),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(child: Divider(color: AppColors.partBorder)),
-            ],
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // Keep the label non-flex so both Expanded dividers split all
+              // remaining width evenly instead of sharing flex with a loose
+              // Flexible (which leaves unused space on the right).
+              const fixedWidth = 10 + 13 + 6 + 10;
+              final minDivider = constraints.maxWidth >= 160 ? 24.0 : 8.0;
+              final maxLabelWidth = constraints.maxWidth.isFinite
+                  ? math.max(
+                      0.0,
+                      constraints.maxWidth - fixedWidth - minDivider * 2,
+                    )
+                  : double.infinity;
+              return Row(
+                children: [
+                  Expanded(child: Divider(color: AppColors.partBorder)),
+                  const SizedBox(width: 10),
+                  Icon(
+                    Icons.compress_rounded,
+                    size: 13,
+                    color: AppColors.textFaint,
+                  ),
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxLabelWidth),
+                    child: Text(
+                      text,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: AppColors.textFaint,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(child: Divider(color: AppColors.partBorder)),
+                ],
+              );
+            },
           ),
         );
       case NoticeKind.command:

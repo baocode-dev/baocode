@@ -6,7 +6,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../../chat/composer/composer_files.dart' show CodeReference;
+import '../../chat/composer/composer_files.dart'
+    show CodeReference, ComposerFile;
 import '../workbench/contributions.dart';
 import 'editors.dart';
 import 'layout.dart';
@@ -16,6 +17,7 @@ class ChatService {
     required this.host,
     required this.layout,
     required this.editors,
+    this._addFiles,
     required this._addCode,
     required this._ask,
     required this._back,
@@ -25,14 +27,23 @@ class ChatService {
   final LayoutService layout;
   final EditorService editors;
 
-  /// The app's: code into the composer, a question into it, the
+  /// The app's: files, code and questions into the composer, the
   /// conversation in the IDE's place. None where the window has no chat.
+  final ValueChanged<List<ComposerFile>>? Function()? _addFiles;
   final ValueChanged<List<CodeReference>>? Function() _addCode;
   final ValueChanged<String>? Function() _ask;
   final VoidCallback Function() _back;
 
+  bool get canAddFiles => _addFiles?.call() != null;
   bool get canAddCode => _addCode() != null;
   bool get canAsk => _ask() != null;
+
+  /// [files] in the chat's composer, the chat shown.
+  void addFiles(List<ComposerFile> files) {
+    if (files.isEmpty) return;
+    if (!layout.chatShown) layout.toggleChat();
+    _addFiles?.call()?.call(files);
+  }
 
   /// The editor's lines selected in the chat's composer, the chat shown
   /// and the keyboard in it (as Cursor's ⌘L).

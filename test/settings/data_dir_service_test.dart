@@ -41,6 +41,9 @@ void main() {
       ('workspaces/w1/web.code-workspace', '{"folders": []}'),
       ('logs/errors.log', '--- BaoCode 1.0.1 ---\n'),
       ('extensions/extensions.json', '[]'),
+      // Installed kernel plugins and the managed Bun runtime (see data_dir.dart).
+      ('kernels/installed.json', '[]'),
+      ('tools/bun/installed.json', '{}'),
       // The browser plugin's profile (see lib/browser/).
       ('browser/profile/Default/Cookies', 'chromium'),
       // The pictures agents made (see lib/images/).
@@ -187,6 +190,8 @@ void main() {
       'images',
       'images/2026-10-17',
       'images/2026-10-17/a-fox-120000.png',
+      'kernels',
+      'kernels/installed.json',
       'keymaps',
       'keymaps/vim.json',
       'language-packs',
@@ -207,6 +212,9 @@ void main() {
       'state',
       'state/state.json',
       'state/storage.json',
+      'tools',
+      'tools/bun',
+      'tools/bun/installed.json',
       'workspaces',
       'workspaces/w1',
       'workspaces/w1/web.code-workspace',
@@ -220,8 +228,8 @@ void main() {
       Link(p.join(target, 'servers', 'tool-link')).targetSync(),
       p.join(target, 'servers', 'tool', 'bin', 'tool'),
     );
-    expect(progress.first, (0, 18));
-    expect(progress.last, (18, 18));
+    expect(progress.first, (0, 20));
+    expect(progress.last, (20, 20));
     // The old folder is as it was: the web view's files included.
     expect(File(p.join(current, 'Cookies')).existsSync(), isTrue);
     expect(File(p.join(current, 'state', 'state.json')).existsSync(), isTrue);
@@ -283,7 +291,7 @@ void main() {
       File(p.join(target, 'icons', 'index.json')).readAsStringSync(),
       '[{"id": "a"}]',
     );
-    expect(progress.last, (18, 18));
+    expect(progress.last, (20, 20));
     expect(jsonDecode(pointer().readAsStringSync())['dataDir'], target);
   });
 

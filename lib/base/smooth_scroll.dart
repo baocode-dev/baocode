@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../theme/pixel_snapped_text_scaler.dart';
+
 /// The app's scrolling: Material's, but on macOS with no bounce at the
 /// ends ([EdgeStopScrollPhysics]). The editors, which keep their own
 /// offsets, fling by the same physics (`TrackpadFling`).
@@ -268,14 +270,42 @@ class WheelScrollActivity extends ScrollActivity {
 
   late final Ticker _ticker;
   bool _disposed = false;
+  // Sub-pixel remainder carried between frames when snapping to device pixels
+  // on Windows so the total distance scrolled never drifts.
+  double _residual = 0;
+
+  double? _pixelRatio(ScrollPosition position) {
+    final context = position.context.notificationContext;
+    if (context == null) return null;
+    final scaler = MediaQuery.maybeTextScalerOf(context);
+    return scaler == null ? null : PixelSnappedTextScaler.ratioFrom(scaler);
+  }
 
   void _tick(Duration _) {
     final position = delegate as ScrollPosition;
-    final to = position.pixels + glide.step();
-    final kept = to.clamp(position.minScrollExtent, position.maxScrollExtent);
-    delegate.setPixels(kept);
+    final raw = position.pixels + _residual + glide.step();
+    final min = position.minScrollExtent;
+    final max = position.maxScrollExtent;
+    final clamped = raw.clamp(min, max);
+    final dpr = _pixelRatio(position);
+    final double target;
+    if (dpr == null) {
+      target = clamped;
+      _residual = 0;
+    } else if (clamped <= min) {
+      target = min;
+      _residual = 0;
+    } else if (clamped >= max) {
+      target = PixelSnappedTextScaler.floorPixel(max, dpr).clamp(min, max);
+      _residual = 0;
+    } else {
+      final bottom = PixelSnappedTextScaler.floorPixel(max, dpr).clamp(min, max);
+      target = PixelSnappedTextScaler.snapPixel(clamped, dpr).clamp(min, bottom);
+      _residual = clamped - target;
+    }
+    delegate.setPixels(target);
     if (_disposed) return; // Stopped by what the move set off.
-    if (glide.done || kept != to) delegate.goBallistic(0);
+    if (glide.done || clamped != raw) delegate.goBallistic(0);
   }
 
   @override

@@ -1,0 +1,2014 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../chat/chat_models.dart';
+import '../chat/chat_session.dart';
+import '../kernel/agent_kernel.dart'
+    show KernelChoiceKind, KernelDescriptor, SessionRecord;
+import '../kernel/kernel_types.dart'
+    show
+        ApprovalAnswer,
+        ApprovalDecision,
+        ApprovalRequest,
+        KernelOption,
+        QuestionAnswer,
+        QuestionRequest;
+import '../kernel/plugins/kernel_plugin_manager.dart';
+import '../models/model_provider.dart';
+import '../models/model_providers.dart';
+import '../workspace/orchestrator_session_bridge.dart'
+    show OrchestratorAgentModels, OrchestratorModelEntry;
+import '../workspace/session_tools.dart';
+import '../workspace/workspace.dart';
+import 'orchestrator_runtime.dart';
+
+/// Selected replacement `(agentId, modelId)` chosen when a worker hits rate
+/// limits / quota errors.
+typedef AutoFallbackTarget = ({String agentId, String modelId});
+
+/// Discovers real available agents/kernels, plugins, custom providers, models,
+/// and effort levels across BaoCode's [Workspace], [KernelPluginManager], and
+/// [ModelProviders].
+abstract final class OrchestratorAgentCatalog {
+  static List<OrchestratorAgentModels> discover({
+    Workspace? workspace,
+    KernelPluginManager? pluginManager,
+    ModelProviders? modelProviders,
+    String? selectedModelId,
+  }) {
+    final manager = pluginManager ?? KernelPluginManager.current;
+    final providers = modelProviders ?? ModelProviders.current;
+    final currentSession = workspace?.current?.isOpen == true
+        ? workspace!.current!.session
+        : null;
+    final activeSelected =
+        selectedModelId ?? currentSession?.models?.selected.id;
+    final freshDefault = workspace?.newAgentModel;
+
+    final byId = <String, _AgentBucket>{};
+
+    _AgentBucket bucketFor(
+      String rawId, {
+      required String label,
+      required String source,
+      bool available = true,
+    }) {
+      final id = canonicalOrchestratorAgentId(rawId);
+      return byId.putIfAbsent(
+        id,
+        () => _AgentBucket(
+          id: id,
+          label: label.trim().isEmpty
+              ? defaultOrchestratorAgentLabel(id)
+              : label.trim(),
+          source: source,
+          available: available,
+        ),
+      );
+    }
+
+    // 1. Registered workspace kernels (Claude Code + active plugin kernels).
+    for (final kernel in workspace?.kernels ?? const <KernelDescriptor>[]) {
+      final isBuiltin = kernel.id == 'claude-code';
+      final bucket = bucketFor(
+        kernel.id,
+        label: kernel.label,
+        source: isBuiltin ? 'builtin' : 'plugin',
+      );
+      if (isBuiltin) {
+        final currentModels = currentSession?.kernel.id == 'claude-code'
+            ? currentSession?.models?.options
+            : null;
+        if (currentModels != null) {
+          for (final opt in currentModels) {
+            final pluginRef = parsePluginModelRef(opt.id);
+            final pluginId =
+                parsePluginGroupId(opt.group?.id) ?? pluginRef?.pluginId;
+            final effortSetting = currentSession
+                ?.modelSettings(opt.id)
+                .where((s) => s.kind == KernelChoiceKind.effort)
+                .firstOrNull;
+            final efforts = <String>[
+              for (final e in effortSetting?.options ?? const []) e.id,
+            ];
+            if (pluginId != null) {
+              final rawModelId = pluginRef?.modelId ?? opt.id;
+              if (rawModelId == pluginDefaultModelId) continue;
+              final pluginLabel =
+                  manager?.installedById(pluginId)?.manifest.label ??
+                  opt.group?.label ??
+                  defaultOrchestratorAgentLabel(pluginId);
+              final pluginBucket = bucketFor(
+                pluginId,
+                label: pluginLabel,
+                source: 'plugin',
+              );
+              pluginBucket.addModel(
+                OrchestratorModelEntry(
+                  id: rawModelId,
+                  label: opt.label,
+                  efforts: efforts,
+                  isSelected: activeSelected == opt.id,
+                  isDefaultForNew: freshDefault == opt.id,
+                ),
+              );
+              continue;
+            }
+            bucket.addModel(
+              OrchestratorModelEntry(
+                id: opt.id,
+                label: opt.label,
+                efforts: efforts,
+                groupId: opt.group?.id ?? '',
+                groupLabel: opt.group?.label ?? '',
+                isSelected: activeSelected == opt.id,
+                isDefaultForNew: freshDefault == opt.id,
+              ),
+            );
+          }
+        }
+      } else if (manager != null) {
+        final effortsMap = manager.cachedEffortsOf(kernel.id);
+        final wildcardEfforts = effortsMap['*'] ?? const [];
+        for (final opt in manager.cachedModelsOf(kernel.id)) {
+          final modelEfforts = effortsMap[opt.id] ?? wildcardEfforts;
+          final refId = pluginModelRef(kernel.id, opt.id);
+          bucket.addModel(
+            OrchestratorModelEntry(
+              id: opt.id,
+              label: opt.label,
+              efforts: [for (final e in modelEfforts) e.id],
+              isSelected: activeSelected == opt.id || activeSelected == refId,
+              isDefaultForNew:
+                  freshDefault == opt.id || freshDefault == refId,
+            ),
+          );
+        }
+      }
+    }
+
+    // 2. Enabled kernel plugins (Codex, Antigravity, custom ACP plugins).
+    if (manager != null) {
+      final probes = manager.cliProbes;
+      for (final record in manager.enabledPlugins) {
+        final probe = probes[record.id];
+        final bucket = bucketFor(
+          record.id,
+          label: record.manifest.label,
+          source: 'plugin',
+          available: probe?.available ?? true,
+        );
+        final effortsMap = manager.cachedEffortsOf(record.id);
+        final wildcardEfforts = effortsMap['*'] ?? const [];
+        for (final opt in manager.cachedModelsOf(record.id)) {
+          final modelEfforts = effortsMap[opt.id] ?? wildcardEfforts;
+          final refId = pluginModelRef(record.id, opt.id);
+          bucket.addModel(
+            OrchestratorModelEntry(
+              id: opt.id,
+              label: opt.label,
+              efforts: [for (final e in modelEfforts) e.id],
+              isSelected: activeSelected == opt.id || activeSelected == refId,
+              isDefaultForNew:
+                  freshDefault == opt.id || freshDefault == refId,
+            ),
+          );
+        }
+      }
+    }
+
+    // 3. Enabled custom/OAuth model providers (Settings → Models).
+    for (final provider in providers.enabled) {
+      final targetId = switch (provider.protocol) {
+        ProviderProtocol.codex => 'codex',
+        ProviderProtocol.antigravity => 'antigravity',
+        _ => 'claude-code',
+      };
+      final bucket = bucketFor(
+        targetId,
+        label: targetId == 'claude-code'
+            ? 'Claude Code'
+            : (provider.name.trim().isEmpty
+                  ? defaultOrchestratorAgentLabel(targetId)
+                  : provider.name),
+        source: targetId == 'claude-code' ? 'builtin' : 'provider',
+      );
+      for (final model in provider.models) {
+        if (!model.enabled || model.kind != ModelKind.chat) continue;
+        final fullRef = modelRef(provider.id, model.id);
+        if (targetId == 'claude-code' && bucket.hasModel(fullRef)) {
+          continue;
+        }
+        final entryId = targetId == 'claude-code' ? fullRef : model.id;
+        bucket.addModel(
+          OrchestratorModelEntry(
+            id: entryId,
+            label: provider.labelOf(model),
+            efforts: model.effortLevels,
+            groupId: targetId == 'claude-code' ? provider.id : '',
+            groupLabel: targetId == 'claude-code' ? provider.name : '',
+            isSelected: activeSelected == entryId || activeSelected == model.id,
+            isDefaultForNew:
+                freshDefault == entryId || freshDefault == model.id,
+          ),
+        );
+      }
+    }
+
+    // Ensure Claude Code is always represented.
+    final claude = bucketFor(
+      'claude-code',
+      label: 'Claude Code',
+      source: 'builtin',
+    );
+    if (claude.models.isEmpty) {
+      claude
+        ..addModel(
+          const OrchestratorModelEntry(
+            id: 'claude-opus-4-6',
+            label: 'claude-opus-4-6',
+          ),
+        )
+        ..addModel(
+          const OrchestratorModelEntry(
+            id: 'claude-sonnet-4-6',
+            label: 'claude-sonnet-4-6',
+          ),
+        );
+    }
+
+    for (final entry in byId.values) {
+      if (entry.models.isNotEmpty) continue;
+      for (final fallback in _defaultModelsFor(entry.id)) {
+        entry.addModel(fallback);
+      }
+    }
+
+    return [
+      for (final bucket in byId.values)
+        OrchestratorAgentModels(
+          agentId: bucket.id,
+          agentLabel: bucket.label,
+          available: bucket.available,
+          source: bucket.source,
+          models: List.unmodifiable(bucket.models),
+        ),
+    ];
+  }
+
+  static List<OrchestratorModelEntry> _defaultModelsFor(String agentId) {
+    return switch (agentId) {
+      'codex' => const [
+        OrchestratorModelEntry(id: 'gpt-5.4-codex', label: 'gpt-5.4-codex'),
+        OrchestratorModelEntry(id: 'gpt-5.4-mini', label: 'gpt-5.4-mini'),
+      ],
+      'antigravity' => const [
+        OrchestratorModelEntry(id: 'gemini-4-neon', label: 'gemini-4-neon'),
+        OrchestratorModelEntry(id: 'gemini-4-carbon', label: 'gemini-4-carbon'),
+      ],
+      _ => const [],
+    };
+  }
+}
+
+class _AgentBucket {
+  _AgentBucket({
+    required this.id,
+    required this.label,
+    required this.source,
+    required this.available,
+  });
+
+  final String id;
+  final String label;
+  final String source;
+  final bool available;
+  final List<OrchestratorModelEntry> models = [];
+  final Set<String> _seenModelIds = {};
+
+  bool hasModel(String id) => _seenModelIds.contains(id.toLowerCase());
+
+  void addModel(OrchestratorModelEntry option) {
+    if (option.id.isEmpty) return;
+    if (_seenModelIds.add(option.id.toLowerCase())) {
+      models.add(option);
+    }
+  }
+}
+
+/// Summary of a worker's live probe + folded status used to diff and coalesce
+/// streaming UI notifications in [WorkspaceOrchestratorHost].
+typedef _WorkerLiveSummary = ({
+  OrchestratorLiveStatus status,
+  int stepsCount,
+  String activityText,
+  String? errorText,
+  bool failureIsQuota,
+  bool taskDone,
+  bool paused,
+});
+
+/// Live BaoCode [OrchestratorHostDelegate] connecting the stateless
+/// [OrchestratorRuntime] board to real sidebar-hidden [Workspace] worker
+/// threads, live thread probing, exact plugin-scoped model selection,
+/// wake delivery, in-place switching / rate-limit handover, and the 0-token
+/// stall watchdog.
+class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
+  WorkspaceOrchestratorHost({
+    required this.workspace,
+    this.coordinatorSessionId,
+    this.cwd,
+    this.pluginManager,
+    this.modelProviders,
+    this.stallDelay = const Duration(seconds: 4),
+    this.liveThrottleDuration = const Duration(milliseconds: 120),
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final Workspace workspace;
+  final String? coordinatorSessionId;
+  final String? cwd;
+  final KernelPluginManager? pluginManager;
+  final ModelProviders? modelProviders;
+
+  /// Debounce duration before the 0-token stall watchdog fires after all
+  /// threads settle idle (injectable in tests).
+  final Duration stallDelay;
+
+  /// Coalescing window for non-structural streaming activity/step-count
+  /// updates emitted while a worker is streaming (injectable in tests).
+  final Duration liveThrottleDuration;
+  final DateTime Function() _clock;
+
+  static const int maxStallAlertsPerHead = 3;
+
+  static const List<String> _unattendedDisallowedTools = [
+    'AskUserQuestion',
+    'EnterPlanMode',
+    'ExitPlanMode',
+  ];
+
+  /// Pattern matching rate-limit / quota / capacity error notices emitted by
+  /// Claude Code, Codex, Antigravity, or custom providers.
+  static final RegExp rateLimitPattern = RegExp(
+    r'(?:429|rate[\s_-]?limit|quota|usage\s+limit|limit\s+reached|'
+    r'too\s+many\s+requests|overloaded|capacity|insufficient_quota|限流)',
+    caseSensitive: false,
+  );
+
+  OrchestratorRuntime? _runtime;
+  bool _disposed = false;
+
+  // Live worker thread bindings (non-authoritative; status is always probed).
+  final Map<String, AgentThread> _workerThreads = {};
+  final Map<String, VoidCallback> _workerListeners = {};
+  final Map<String, Set<String>> _seenErrorIds = {};
+  final Map<String, bool> _workerWasStreaming = {};
+  final Map<String, _WorkerLiveSummary> _lastWorkerSummaries = {};
+  final Set<String> _rateLimitInFlight = {};
+  final Map<String, Set<String>> _triedFallbackKeys = {};
+  final Map<String, List<OrchestratorBoardMessage>> _deferredWorkerWakes = {};
+  Timer? _liveNotifyTimer;
+
+  // Coordinator wake queue & streaming tracker.
+  AgentThread? _coordinatorBoundThread;
+  VoidCallback? _coordinatorListener;
+  bool _coordinatorWasStreaming = false;
+  final List<({String from, String message, int? seq})>
+  _pendingCoordinatorWakes = [];
+
+  // 0-token stall watchdog state.
+  Timer? _stallTimer;
+  int _stallAlertHead = -1;
+  int _stallAlertCountForHead = 0;
+
+  static bool _canDeliverNow(ChatSession session) =>
+      !session.isDisposed &&
+      !session.loadingHistory &&
+      session.pendingInteraction == null &&
+      !session.canStartPlan &&
+      session.canSend;
+
+  /// Resolves the exact [KernelOption] matching [agentId] + [modelId] inside
+  /// [options].
+  ///
+  /// When targeting a non-`claude-code` agent (e.g. `codex`, `antigravity`),
+  /// ALWAYS checks `@plugin:<agentId>/<modelId>` (or `@plugin:<agentId>/default`
+  /// when [modelId] is empty) FIRST before any bare fallback — permanently
+  /// preventing `@provider/<name>` vs `@plugin:<agent>/<name>` collisions.
+  static KernelOption? resolveModelSelection(
+    List<KernelOption> options, {
+    required String agentId,
+    String? modelId,
+    String? sessionKernelId,
+  }) {
+    if (options.isEmpty) return null;
+    final rawModel = modelId?.trim() ?? '';
+    final explicitPlugin = parsePluginModelRef(rawModel);
+    final canonicalAgent = explicitPlugin != null
+        ? canonicalOrchestratorAgentId(explicitPlugin.pluginId)
+        : (agentId.trim().isNotEmpty
+              ? canonicalOrchestratorAgentId(agentId)
+              : '');
+    final effectiveModel = explicitPlugin?.modelId.trim() ?? rawModel;
+    final wanted = effectiveModel.toLowerCase();
+    final kernelId = (sessionKernelId == null || sessionKernelId.trim().isEmpty)
+        ? ''
+        : canonicalOrchestratorAgentId(sessionKernelId);
+
+    if (canonicalAgent.isNotEmpty && canonicalAgent != 'claude-code') {
+      final pluginOptions = [
+        for (final o in options)
+          if (parsePluginModelRef(o.id)?.pluginId.toLowerCase() ==
+                  canonicalAgent ||
+              parsePluginGroupId(o.group?.id)?.toLowerCase() == canonicalAgent)
+            o,
+      ];
+      if (pluginOptions.isNotEmpty) {
+        if (wanted.isNotEmpty) {
+          final exactRef = pluginModelRef(
+            canonicalAgent,
+            effectiveModel,
+          ).toLowerCase();
+          final direct =
+              pluginOptions
+                  .where((o) => o.id.toLowerCase() == exactRef)
+                  .firstOrNull ??
+              pluginOptions
+                  .where(
+                    (o) =>
+                        parsePluginModelRef(o.id)?.modelId.toLowerCase() ==
+                        wanted,
+                  )
+                  .firstOrNull ??
+              pluginOptions
+                  .where((o) => o.id.toLowerCase() == wanted)
+                  .firstOrNull ??
+              pluginOptions
+                  .where((o) => o.label.toLowerCase() == wanted)
+                  .firstOrNull;
+          if (direct != null) return direct;
+        }
+        final defaultRef = pluginModelRef(canonicalAgent).toLowerCase();
+        return pluginOptions
+                .where((o) => o.id.toLowerCase() == defaultRef)
+                .firstOrNull ??
+            pluginOptions
+                .where(
+                  (o) =>
+                      parsePluginModelRef(o.id)?.modelId.toLowerCase() ==
+                      pluginDefaultModelId,
+                )
+                .firstOrNull ??
+            pluginOptions.first;
+      }
+
+      // No `@plugin:<agent>/*` options exist: only fall back to bare id/label
+      // when running directly on that native plugin kernel or on a test/mock
+      // kernel that exposes no `@plugin:` options at all.
+      if (wanted.isNotEmpty &&
+          (kernelId == canonicalAgent ||
+              !options.any((o) => parsePluginModelRef(o.id) != null))) {
+        return options
+                .where((o) => o.id.toLowerCase() == wanted)
+                .firstOrNull ??
+            options.where((o) => o.label.toLowerCase() == wanted).firstOrNull;
+      }
+      return null;
+    }
+
+    if (wanted.isEmpty) return null;
+    final pool = canonicalAgent == 'claude-code'
+        ? [
+            for (final o in options)
+              if (parsePluginModelRef(o.id) == null) o,
+          ]
+        : options;
+    final rawLower = rawModel.toLowerCase();
+    return pool.where((o) => o.id.toLowerCase() == rawLower).firstOrNull ??
+        pool.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
+        pool.where((o) => o.label.toLowerCase() == wanted).firstOrNull ??
+        pool
+            .where((o) => parseModelRef(o.id)?.model.toLowerCase() == wanted)
+            .firstOrNull;
+  }
+
+  /// Applies [resolveModelSelection] and optional [effort] directly to
+  /// [session].
+  static KernelOption? applyModelSelection(
+    ChatSession session, {
+    required String agentId,
+    String? modelId,
+    String? effort,
+  }) {
+    final choice = session.models;
+    KernelOption? matched;
+    var modelChanged = false;
+    if (choice != null) {
+      matched = resolveModelSelection(
+        choice.options,
+        agentId: agentId,
+        modelId: modelId,
+        sessionKernelId: session.kernel.id,
+      );
+      if (matched != null && choice.selected.id != matched.id) {
+        choice.onSelected(matched);
+        modelChanged = true;
+      }
+    }
+
+    final wantedEffort = effort?.trim().toLowerCase() ?? '';
+    if (wantedEffort.isNotEmpty) {
+      final activeModelId =
+          matched?.id ?? choice?.selected.id ?? modelId?.trim() ?? '';
+      if (activeModelId.isNotEmpty) {
+        final setting = session
+            .modelSettings(activeModelId)
+            .where((s) => s.kind == KernelChoiceKind.effort)
+            .firstOrNull;
+        if (setting != null) {
+          final opt =
+              setting.options
+                  .where((o) => o.id.toLowerCase() == wantedEffort)
+                  .firstOrNull ??
+              setting.options
+                  .where((o) => o.label.toLowerCase() == wantedEffort)
+                  .firstOrNull;
+          if (opt != null && (modelChanged || setting.selected?.id != opt.id)) {
+            setting.onSelected(opt);
+          }
+        }
+      }
+    }
+    return matched;
+  }
+
+  /// Selects a fallback `(agentId, modelId)` on a distinct upstream when a
+  /// worker encounters a 429 / quota failure.
+  static AutoFallbackTarget? selectAutoFallbackTarget({
+    required String failedAgentId,
+    required String failedModel,
+    required List<OrchestratorAgentModels> catalog,
+    String? coordinatorAgentId,
+    String? coordinatorModel,
+    Set<String> triedKeys = const {},
+  }) {
+    String keyOf(String agentId, String model) =>
+        '${canonicalOrchestratorAgentId(agentId)}::${model.trim().toLowerCase()}';
+
+    String upstreamOf(String agentId, String model) {
+      final ref = parseModelRef(model.trim());
+      if (ref != null && ref.provider.isNotEmpty) {
+        return 'provider:${ref.provider.toLowerCase()}';
+      }
+      final canon = canonicalOrchestratorAgentId(agentId);
+      final lower = model.trim().toLowerCase();
+      for (final agent in catalog) {
+        if (canonicalOrchestratorAgentId(agent.agentId) != canon) continue;
+        for (final m in agent.models) {
+          if (m.id.toLowerCase() == lower && m.groupId.isNotEmpty) {
+            return 'group:${m.groupId.toLowerCase()}';
+          }
+        }
+      }
+      return 'agent:$canon';
+    }
+
+    final failedUp = upstreamOf(failedAgentId, failedModel);
+    final excluded = <String>{
+      ...triedKeys,
+      keyOf(failedAgentId, failedModel),
+    };
+
+    if (coordinatorAgentId != null &&
+        coordinatorAgentId.trim().isNotEmpty &&
+        coordinatorModel != null &&
+        coordinatorModel.trim().isNotEmpty) {
+      final cAgent = canonicalOrchestratorAgentId(coordinatorAgentId);
+      final cModel = coordinatorModel.trim();
+      if (!excluded.contains(keyOf(cAgent, cModel)) &&
+          upstreamOf(cAgent, cModel) != failedUp) {
+        return (agentId: cAgent, modelId: cModel);
+      }
+    }
+
+    for (final agent in catalog) {
+      if (!agent.available) continue;
+      for (final m in agent.models) {
+        if (!excluded.contains(keyOf(agent.agentId, m.id)) &&
+            upstreamOf(agent.agentId, m.id) != failedUp) {
+          return (agentId: agent.agentId, modelId: m.id);
+        }
+      }
+    }
+
+    for (final agent in catalog) {
+      if (!agent.available) continue;
+      for (final m in agent.models) {
+        if (!excluded.contains(keyOf(agent.agentId, m.id))) {
+          return (agentId: agent.agentId, modelId: m.id);
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /// Attaches live thread observation (auto-resolving unattended prompts,
+  /// syncing async session UUIDs, detecting quota failures, and feeding live
+  /// updates + the 0-token stall watchdog) for [memberName].
+  void attachWorkerThread(
+    String memberName,
+    AgentThread thread, {
+    String? worktreePath,
+  }) {
+    final prevThread = _workerThreads[memberName];
+    final prevListener = _workerListeners.remove(memberName);
+    if (prevThread != null && prevListener != null && prevThread.isOpen) {
+      prevThread.session.removeListener(prevListener);
+    }
+
+    _workerThreads[memberName] = thread;
+    final session = thread.session;
+    final seenErrors = <String>{};
+    for (var i = 0; i < session.itemCount; i++) {
+      final id = session.itemIdAt(i);
+      if (id != null &&
+          id.isNotEmpty &&
+          session.itemAt(i) is NoticeItem) {
+        seenErrors.add(id);
+      }
+    }
+    _seenErrorIds[memberName] = seenErrors;
+    _workerWasStreaming[memberName] = session.isStreaming;
+
+    _syncWorkerSessionId(memberName, thread, worktreePath: worktreePath);
+    if (_coordinatorThread() case final coord? when coord.isOpen) {
+      _ensureCoordinatorListener(coord);
+    }
+
+    _lastWorkerSummaries[memberName] = _sampleWorkerSummary(memberName, thread);
+
+    void listener() => _onWorkerSessionChanged(memberName, thread);
+    _workerListeners[memberName] = listener;
+    session.addListener(listener);
+  }
+
+  /// Returns the live [AgentThread] currently backing [memberName], if open.
+  AgentThread? threadForMember(String memberName) => _workerThreads[memberName];
+
+  @override
+  void attachRuntime(OrchestratorRuntime runtime) {
+    _runtime = runtime;
+    _disposed = false;
+    if (_coordinatorThread() case final coord? when coord.isOpen) {
+      _ensureCoordinatorListener(coord);
+    }
+  }
+
+  @override
+  void detachRuntime() {
+    _disposed = true;
+    _stallTimer?.cancel();
+    _stallTimer = null;
+    _liveNotifyTimer?.cancel();
+    _liveNotifyTimer = null;
+    for (final MapEntry(key: name, value: thread) in _workerThreads.entries) {
+      final listener = _workerListeners.remove(name);
+      if (thread.isOpen) {
+        if (listener != null) thread.session.removeListener(listener);
+        if (thread.session.isStreaming) thread.session.stop();
+      }
+    }
+    if (_coordinatorBoundThread case final coord? when coord.isOpen) {
+      if (_coordinatorListener case final listener?) {
+        coord.session.removeListener(listener);
+      }
+    }
+    _workerThreads.clear();
+    _workerListeners.clear();
+    _seenErrorIds.clear();
+    _workerWasStreaming.clear();
+    _lastWorkerSummaries.clear();
+    _rateLimitInFlight.clear();
+    _triedFallbackKeys.clear();
+    _deferredWorkerWakes.clear();
+    _pendingCoordinatorWakes.clear();
+    _coordinatorBoundThread = null;
+    _coordinatorListener = null;
+    _runtime = null;
+  }
+
+  @override
+  bool isCoordinatorWorking() => _isCoordinatorStreaming();
+
+  @override
+  OrchestratorLiveProbe probeMember(String name, String? sessionId) {
+    final thread = _resolveLiveWorkerThread(name, sessionId);
+    if (thread == null || !thread.isOpen || thread.session.isDisposed) {
+      return OrchestratorLiveProbe.empty;
+    }
+    final session = thread.session;
+    var stepsCount = 0;
+    var currentActivity = '';
+    for (var i = 0; i < session.itemCount; i++) {
+      final item = session.itemAt(i);
+      if (item case final ToolCallItem call) {
+        stepsCount++;
+        final kind = switch (call.kind) {
+          ToolKind.read || ToolKind.grep || ToolKind.listDir => 'read',
+          ToolKind.edit => 'edit',
+          ToolKind.command => 'run',
+          _ => 'tool',
+        };
+        final detail = call.path?.isNotEmpty == true
+            ? call.path!
+            : (call.target.isNotEmpty ? call.target : (call.label ?? kind));
+        currentActivity = '$kind: $detail';
+      }
+    }
+
+    String? failure;
+    var failureIsQuota = false;
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      final item = session.itemAt(i);
+      if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
+        final firstLine = text.split('\n').first.trim();
+        failure = firstLine.length > 240
+            ? '${firstLine.substring(0, 240)}…'
+            : firstLine;
+        failureIsQuota = rateLimitPattern.hasMatch(text);
+        break;
+      }
+      if (item is UserMessageItem || item is AssistantTextItem) {
+        break;
+      }
+    }
+
+    return OrchestratorLiveProbe(
+      isOpen: true,
+      isStreaming: session.isStreaming,
+      stepsCount: stepsCount,
+      currentActivity: currentActivity,
+      failure: failure,
+      failureIsQuota: failureIsQuota,
+    );
+  }
+
+  @override
+  ({String agentId, String modelId, String effort})? coordinatorDefaults() {
+    final coord = _coordinatorThread();
+    if (coord == null || !coord.isOpen || coord.session.isDisposed) return null;
+    final session = coord.session;
+    final selectedId = session.models?.selected.id.trim() ?? '';
+    final pluginRef = parsePluginModelRef(selectedId);
+    final agentId = pluginRef != null
+        ? canonicalOrchestratorAgentId(pluginRef.pluginId)
+        : canonicalOrchestratorAgentId(session.kernel.id);
+    final modelId = pluginRef != null
+        ? (pluginRef.modelId == pluginDefaultModelId ? '' : pluginRef.modelId)
+        : selectedId;
+    var effort = session.selected(KernelChoiceKind.effort)?.trim() ?? '';
+    if (effort.isEmpty && selectedId.isNotEmpty) {
+      effort =
+          session
+              .modelSettings(selectedId)
+              .where((s) => s.kind == KernelChoiceKind.effort)
+              .firstOrNull
+              ?.selected
+              ?.id
+              .trim() ??
+          '';
+    }
+    return (agentId: agentId, modelId: modelId, effort: effort);
+  }
+
+  @override
+  List<OrchestratorAgentModels> discoverModels() {
+    final coord = _coordinatorThread();
+    final selected = coord?.isOpen == true
+        ? coord!.session.models?.selected.id
+        : null;
+    return OrchestratorAgentCatalog.discover(
+      workspace: workspace,
+      pluginManager: pluginManager,
+      modelProviders: modelProviders,
+      selectedModelId: selected,
+    );
+  }
+
+  @override
+  Future<void> wakeMember({
+    required OrchestratorMemberView member,
+    required OrchestratorBoardMessage message,
+  }) async {
+    if (_disposed ||
+        member.status == OrchestratorLiveStatus.killed ||
+        member.paused) {
+      return;
+    }
+    final existing = _resolveLiveWorkerThread(member.name, member.sessionId);
+
+    // Never interrupt a working target: defer the wake until its current turn
+    // finishes (and skip it then if it already read past `message.seq`).
+    if (existing != null &&
+        existing.isOpen &&
+        !existing.session.isDisposed &&
+        existing.session.isStreaming) {
+      (_deferredWorkerWakes[member.name] ??= []).add(message);
+      return;
+    }
+
+    final thread = existing != null && existing.isOpen && !existing.session.isDisposed
+        ? existing
+        : _reviveWorkerThread(member);
+    if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
+
+    final session = thread.session;
+    if (!_canDeliverNow(session)) {
+      (_deferredWorkerWakes[member.name] ??= []).add(message);
+      return;
+    }
+
+    _deliverBoardWakeToWorker(session, member, message);
+  }
+
+  @override
+  Future<void> wakeCoordinator({
+    required String from,
+    required String message,
+    int? seq,
+  }) async {
+    if (_disposed || (_runtime?.snapshot.coordinatorPaused ?? false)) return;
+    final sender = _runtime?.snapshot.memberByNameOrSession(from);
+    if (sender != null && sender.status == OrchestratorLiveStatus.killed) {
+      return;
+    }
+    if (from != 'watchdog' &&
+        seq != null &&
+        _runtime != null &&
+        seq <= _runtime!.lastReadSeqFor(orchestratorCoordinatorName)) {
+      return;
+    }
+    final coord = _coordinatorThread();
+    if (coord == null || coord.archived) return;
+    _ensureCoordinatorListener(coord);
+    final payload = (from: from, message: message, seq: seq);
+
+    if (coord.isOpen &&
+        !coord.session.isStreaming &&
+        _pendingCoordinatorWakes.isEmpty &&
+        _canDeliverNow(coord.session)) {
+      _deliverWakeToCoordinator(coord.session, payload);
+      return;
+    }
+    if (seq != null &&
+        _pendingCoordinatorWakes.any((w) => w.from == from && w.seq == seq)) {
+      return;
+    }
+    _pendingCoordinatorWakes.add(payload);
+    if (coord.isOpen &&
+        !coord.session.isStreaming &&
+        _canDeliverNow(coord.session)) {
+      scheduleMicrotask(_flushCoordinatorWakes);
+    }
+  }
+
+  @override
+  Future<({String agentId, String modelId, String effort, String? newSessionId})>
+  switchMemberModel({
+    required OrchestratorMemberView member,
+    String? agentId,
+    String? modelId,
+    String? effort,
+    String? reason,
+  }) async {
+    final targetAgent = (agentId != null && agentId.trim().isNotEmpty)
+        ? canonicalOrchestratorAgentId(agentId)
+        : member.agent;
+    final targetModel = (modelId != null && modelId.trim().isNotEmpty)
+        ? modelId.trim()
+        : member.model;
+    final targetEffort = effort != null ? effort.trim() : member.effort;
+
+    final existing = _resolveLiveWorkerThread(member.name, member.sessionId);
+    final hasLiveThread =
+        existing != null && existing.isOpen && !existing.session.isDisposed;
+
+    var requiresRestart = reason != null && reason.trim().isNotEmpty;
+    if (!requiresRestart && hasLiveThread) {
+      final session = existing.session;
+      final targetKernel = _findKernel(targetAgent);
+      final kernelDiffers =
+          targetKernel != null && targetKernel.id != session.kernel.id;
+      final matchedOpt = resolveModelSelection(
+        session.models?.options ?? const [],
+        agentId: targetAgent,
+        modelId: targetModel,
+        sessionKernelId: session.kernel.id,
+      );
+      if (kernelDiffers ||
+          (matchedOpt != null && session.switchRestarts(matchedOpt.id))) {
+        requiresRestart = true;
+      }
+    }
+
+    // Path A: In-place switch preserving full conversation context.
+    if (hasLiveThread && !requiresRestart) {
+      final session = existing.session;
+      final matched = applyModelSelection(
+        session,
+        agentId: targetAgent,
+        modelId: targetModel,
+        effort: targetEffort.isNotEmpty ? targetEffort : null,
+      );
+      final resolvedModel = _stripPluginPrefix(
+        matched?.id ?? targetModel,
+        targetAgent,
+      );
+      return (
+        agentId: targetAgent,
+        modelId: resolvedModel,
+        effort: targetEffort,
+        newSessionId: null,
+      );
+    }
+
+    // Path B: Cross-kernel restart or rate-limit handover.
+    // Throws OrchestratorGateException on precondition/spawn failure BEFORE
+    // detaching the old worker so `runtime.switchMemberModel` never records a
+    // bogus `model` switch event.
+    final replacement = _spawnReplacementWorker(
+      member: member,
+      targetAgent: targetAgent,
+      targetModel: targetModel,
+      targetEffort: targetEffort,
+      reason: reason,
+    );
+
+    final rawSid = replacement.session.sessionId ?? replacement.id;
+    final newSid = (rawSid != null && rawSid.isNotEmpty)
+        ? rawSid
+        : SessionTools.idOf(replacement);
+    final selectedId = replacement.session.models?.selected.id ?? targetModel;
+    final resolvedModel = _stripPluginPrefix(selectedId, targetAgent);
+    return (
+      agentId: targetAgent,
+      modelId: resolvedModel.isEmpty ? targetModel : resolvedModel,
+      effort: targetEffort,
+      newSessionId: newSid,
+    );
+  }
+
+  /// Automatic 429 / quota handover: selects a distinct fallback upstream,
+  /// replaces the worker in the same cwd/worktree keeping its short name, and
+  /// appends a `model` event with `reason`.
+  Future<AgentThread?> handoverOnRateLimit(
+    String memberName, {
+    required String reason,
+  }) async {
+    _rateLimitInFlight.add(memberName);
+    String? canonicalName;
+    try {
+      final runtime = _runtime;
+      if (_disposed || runtime == null) return null;
+      final member = runtime.snapshot.memberByNameOrSession(memberName);
+      if (member == null || member.status == OrchestratorLiveStatus.killed) {
+        return null;
+      }
+      canonicalName = member.name;
+      _rateLimitInFlight.add(canonicalName);
+
+      final tried = _triedFallbackKeys.putIfAbsent(
+        member.name,
+        () => <String>{},
+      );
+      tried.add(
+        '${canonicalOrchestratorAgentId(member.agent)}::${member.model.trim().toLowerCase()}',
+      );
+
+      final defaults = coordinatorDefaults();
+      final target = selectAutoFallbackTarget(
+        failedAgentId: member.agent,
+        failedModel: member.model,
+        catalog: discoverModels(),
+        coordinatorAgentId: defaults?.agentId,
+        coordinatorModel: defaults?.modelId,
+        triedKeys: tried,
+      );
+
+      if (target == null) {
+        runtime.notifyLiveChanged(structural: true);
+        _scheduleStallCheck();
+        return null;
+      }
+
+      tried.add(
+        '${canonicalOrchestratorAgentId(target.agentId)}::${target.modelId.trim().toLowerCase()}',
+      );
+
+      final replacement = _spawnReplacementWorker(
+        member: member,
+        targetAgent: target.agentId,
+        targetModel: target.modelId,
+        targetEffort: member.effort,
+        reason: 'rate_limit: $reason',
+      );
+
+      final rawSid = replacement.session.sessionId ?? replacement.id;
+      final newSid = (rawSid != null && rawSid.isNotEmpty)
+          ? rawSid
+          : SessionTools.idOf(replacement);
+
+      await runtime.recordModelSwitch(
+        nameOrSession: member.name,
+        agent: target.agentId,
+        model: target.modelId,
+        effort: member.effort,
+        sessionId: newSid,
+        reason: 'rate_limit: $reason',
+      );
+
+      return replacement;
+    } finally {
+      _rateLimitInFlight.remove(memberName);
+      if (canonicalName != null) {
+        _rateLimitInFlight.remove(canonicalName);
+      }
+    }
+  }
+
+  /// Exposes whether [memberName] currently has an active rate-limit handover
+  /// in flight (for unit tests verifying `try/finally` cleanup).
+  @visibleForTesting
+  bool isRateLimitInFlight(String memberName) =>
+      _rateLimitInFlight.contains(memberName);
+
+  @override
+  Future<void> pauseMember(OrchestratorMemberView member) async {
+    _deferredWorkerWakes.remove(member.name);
+    final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
+    if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
+    final session = thread.session;
+    for (final (turnId, _) in List.of(session.queued)) {
+      unawaited(session.cancelQueued(turnId));
+    }
+    if (session.isStreaming) {
+      session.stop();
+    }
+    _runtime?.notifyLiveChanged(structural: true);
+  }
+
+  @override
+  Future<void> pauseCoordinator() async {
+    _pendingCoordinatorWakes.clear();
+    _stallTimer?.cancel();
+    _stallTimer = null;
+    final coord = _coordinatorThread();
+    if (coord == null || !coord.isOpen || coord.session.isDisposed) return;
+    final session = coord.session;
+    for (final (turnId, _) in List.of(session.queued)) {
+      unawaited(session.cancelQueued(turnId));
+    }
+    if (session.isStreaming) {
+      session.stop();
+    }
+    _runtime?.notifyLiveChanged(structural: true);
+  }
+
+  @override
+  Future<void> resumeMember({
+    required OrchestratorMemberView member,
+    String? text,
+  }) async {
+    if (_disposed || member.status == OrchestratorLiveStatus.killed) return;
+    final existing = _resolveLiveWorkerThread(member.name, member.sessionId);
+    final thread =
+        existing != null && existing.isOpen && !existing.session.isDisposed
+        ? existing
+        : _reviveWorkerThread(member);
+    if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
+
+    final session = thread.session;
+    final trimmed = text?.trim() ?? '';
+    final prompt = trimmed.isNotEmpty
+        ? trimmed
+        : 'Resume your task for "${member.name}" from where you left off. '
+              'Call `board_read(since: ${member.lastReadSeq})` if needed and '
+              'post `@$orchestratorCoordinatorName [done] <summary>` when finished.';
+    session.send(
+      ComposerMessage(
+        text:
+            '<agent-message from="$orchestratorCoordinatorName">$prompt</agent-message>',
+      ),
+      now: true,
+      notes: [
+        '<system-reminder>$orchestratorInternalSessionMarker'
+            'Your worker session "${member.name}" has been resumed. Continue '
+            'directly without repeating completed work; coordinate via '
+            '`board_post` / `board_read` and never ask the user questions.'
+            '</system-reminder>',
+      ],
+    );
+  }
+
+  @override
+  Future<void> resumeCoordinator({String? text}) async {
+    if (_disposed) return;
+    final coord = _coordinatorThread();
+    if (coord == null || coord.archived || !coord.isOpen || coord.session.isDisposed) {
+      return;
+    }
+    _ensureCoordinatorListener(coord);
+    final trimmed = text?.trim() ?? '';
+    final head = _runtime?.snapshot.head ?? 0;
+    final prompt = trimmed.isNotEmpty
+        ? trimmed
+        : 'Orchestration resumed (board head #$head). Continue coordinating '
+              'or call `board_read(status: true)` to inspect team status.';
+    final reminder = _runtime?.buildCoordinatorReminder();
+    coord.session.send(
+      ComposerMessage(text: prompt),
+      now: true,
+      notes: [?reminder],
+    );
+  }
+
+  @override
+  Future<void> stopMember(OrchestratorMemberView member) async {
+    final thread = _workerThreads.remove(member.name);
+    final listener = _workerListeners.remove(member.name);
+    _seenErrorIds.remove(member.name);
+    _workerWasStreaming.remove(member.name);
+    _lastWorkerSummaries.remove(member.name);
+    _rateLimitInFlight.remove(member.name);
+    _deferredWorkerWakes.remove(member.name);
+    _pendingCoordinatorWakes.removeWhere((w) => w.from == member.name);
+    if (thread != null) {
+      SessionTools.unwatchReports(thread);
+      if (thread.isOpen && !thread.session.isDisposed) {
+        if (listener != null) thread.session.removeListener(listener);
+        for (final (turnId, _) in List.of(thread.session.queued)) {
+          unawaited(thread.session.cancelQueued(turnId));
+        }
+        if (thread.session.isStreaming) thread.session.stop();
+      }
+    }
+  }
+
+  @override
+  void stopAllMembers() {
+    _stallTimer?.cancel();
+    _stallTimer = null;
+    _deferredWorkerWakes.clear();
+    _pendingCoordinatorWakes.clear();
+    for (final thread in List.of(_workerThreads.values)) {
+      if (!thread.isOpen || thread.session.isDisposed) continue;
+      final session = thread.session;
+      for (final (turnId, _) in List.of(session.queued)) {
+        unawaited(session.cancelQueued(turnId));
+      }
+      if (session.isStreaming) session.stop();
+    }
+  }
+
+  @override
+  void notifyBoardChanged() {
+    if (_disposed) return;
+    final runtime = _runtime;
+    if (runtime == null) return;
+    final head = runtime.snapshot.head;
+    if (head != _stallAlertHead) {
+      _stallAlertHead = head;
+      _stallAlertCountForHead = 0;
+    }
+    _scheduleStallCheck();
+  }
+
+  // --- Internal worker observation, wake, replacement, and watchdog ---------
+
+  void _onWorkerSessionChanged(String memberName, AgentThread thread) {
+    final runtime = _runtime;
+    if (_disposed || runtime == null || !thread.isOpen) return;
+    if (!identical(_workerThreads[memberName], thread)) return;
+    final session = thread.session;
+    if (session.isDisposed) return;
+
+    // Auto-resolve stray interactive prompts in unattended background workers.
+    if (session.pendingInteraction case final pending?) {
+      final requestId = pending.id;
+      scheduleMicrotask(() {
+        if (session.isDisposed || session.pendingInteraction?.id != requestId) {
+          return;
+        }
+        switch (pending) {
+          case QuestionRequest():
+            session.answer(const QuestionAnswer([], skipped: true));
+          case ApprovalRequest():
+            session.answer(const ApprovalAnswer(ApprovalDecision.allowOnce));
+        }
+      });
+    }
+
+    _syncWorkerSessionId(memberName, thread);
+
+    // Watch for newly emitted rate-limit / quota errors.
+    final seenErrors = _seenErrorIds.putIfAbsent(memberName, () => <String>{});
+    for (var i = 0; i < session.itemCount; i++) {
+      final item = session.itemAt(i);
+      if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
+        final itemId = session.itemIdAt(i) ?? 'err-$i';
+        if (seenErrors.add(itemId) &&
+            rateLimitPattern.hasMatch(text) &&
+            _rateLimitInFlight.add(memberName)) {
+          final firstLine = text.split('\n').first.trim();
+          unawaited(
+            handoverOnRateLimit(memberName, reason: firstLine).catchError((
+              Object error,
+              StackTrace _,
+            ) {
+              debugPrint(
+                'Orchestrator rate-limit handover failed for $memberName: $error',
+              );
+              return null;
+            }),
+          );
+        }
+      }
+    }
+
+    if (!identical(_workerThreads[memberName], thread)) return;
+
+    final wasStreaming = _workerWasStreaming[memberName] ?? false;
+    final isStreaming = session.isStreaming;
+    _workerWasStreaming[memberName] = isStreaming;
+
+    // Diff the worker's live probe summary against the last notified state so
+    // pure streamed text deltas cause zero notifications, activity/step bursts
+    // coalesce over `liveThrottleDuration`, and status/error transitions notify
+    // immediately as structural changes.
+    final current = _sampleWorkerSummary(memberName, thread);
+    final prev = _lastWorkerSummaries[memberName];
+    if (prev != current) {
+      _lastWorkerSummaries[memberName] = current;
+      final isStructuralTransition =
+          prev == null ||
+          prev.status != current.status ||
+          prev.errorText != current.errorText ||
+          prev.failureIsQuota != current.failureIsQuota ||
+          prev.taskDone != current.taskDone ||
+          prev.paused != current.paused;
+      if (isStructuralTransition) {
+        _liveNotifyTimer?.cancel();
+        _liveNotifyTimer = null;
+        runtime.notifyLiveChanged(structural: true);
+      } else {
+        // Pure activityText / stepsCount tick: keep synchronous snapshot reads
+        // fresh while coalescing listener rebuilds.
+        runtime.invalidateLiveSnapshot();
+        _scheduleCoalescedLiveNotify();
+      }
+    }
+
+    if (!isStreaming) {
+      if (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false) {
+        // Defer outside the synchronous ChatSession/KernelEvent broadcast
+        // callback so `session.send` never re-enters an emitting controller.
+        scheduleMicrotask(() => _flushDeferredWorkerWakes(memberName, thread));
+      }
+      if (wasStreaming || _stallTimer == null) {
+        _scheduleStallCheck();
+      }
+    } else {
+      _stallTimer?.cancel();
+      _stallTimer = null;
+    }
+  }
+
+  _WorkerLiveSummary _sampleWorkerSummary(
+    String memberName,
+    AgentThread thread,
+  ) {
+    final runtime = _runtime;
+    final member = runtime?.snapshot.memberByNameOrSession(memberName);
+    final sid = thread.isOpen ? (thread.session.sessionId ?? thread.id) : thread.id;
+    final probe = probeMember(memberName, sid);
+    final status = (member?.status == OrchestratorLiveStatus.killed)
+        ? OrchestratorLiveStatus.killed
+        : (!probe.isOpen
+              ? OrchestratorLiveStatus.stopped
+              : (probe.isStreaming
+                    ? OrchestratorLiveStatus.working
+                    : OrchestratorLiveStatus.waiting));
+    return (
+      status: status,
+      stepsCount: probe.stepsCount,
+      activityText: probe.currentActivity,
+      errorText: probe.failure,
+      failureIsQuota: probe.failureIsQuota,
+      taskDone: member?.taskDone ?? false,
+      paused: member?.paused ?? false,
+    );
+  }
+
+  void _scheduleCoalescedLiveNotify() {
+    if (_disposed) return;
+    if (liveThrottleDuration <= Duration.zero) {
+      _runtime?.notifyLiveChanged(structural: false);
+      return;
+    }
+    if (_liveNotifyTimer != null) return;
+    _liveNotifyTimer = Timer(liveThrottleDuration, () {
+      _liveNotifyTimer = null;
+      if (_disposed) return;
+      _runtime?.notifyLiveChanged(structural: false);
+    });
+  }
+
+  void _flushDeferredWorkerWakes(String memberName, AgentThread thread) {
+    final queue = _deferredWorkerWakes[memberName];
+    if (queue == null || queue.isEmpty) return;
+    if (!thread.isOpen || thread.session.isDisposed) return;
+    final session = thread.session;
+    if (session.isStreaming || !_canDeliverNow(session)) return;
+    final runtime = _runtime;
+    if (runtime == null) return;
+    final member = runtime.snapshot.memberByNameOrSession(memberName);
+    if (member == null ||
+        member.status == OrchestratorLiveStatus.killed ||
+        member.paused) {
+      _deferredWorkerWakes.remove(memberName);
+      return;
+    }
+
+    final readSeq = runtime.lastReadSeqFor(member.name);
+    final unread = [
+      for (final msg in queue)
+        if (msg.seq > readSeq) msg,
+    ];
+    _deferredWorkerWakes.remove(memberName);
+    if (unread.isEmpty) return;
+    _deliverBoardWakeToWorker(session, member, unread.last);
+  }
+
+  void _deliverBoardWakeToWorker(
+    ChatSession session,
+    OrchestratorMemberView member,
+    OrchestratorBoardMessage message,
+  ) {
+    final safeFrom = message.from.replaceAll('"', "'");
+    session.send(
+      ComposerMessage(
+        text:
+            '<agent-message from="$safeFrom">'
+            'Board #${message.seq}: ${message.text}</agent-message>',
+      ),
+      now: true,
+      notes: [
+        '<system-reminder>$orchestratorInternalSessionMarker'
+            'You are "${member.name}" on the shared BaoCode orchestration board. '
+            'Use `board_read(since: ${member.lastReadSeq})` if you need full context, '
+            'and reply via `board_post` (mention `@${message.from}` or `@指挥官`; '
+            'prefix `[done]` once your task is complete). Do NOT ask the user questions.'
+            '</system-reminder>',
+      ],
+    );
+  }
+
+  AgentThread? _reviveWorkerThread(OrchestratorMemberView member) {
+    final project = _resolveProject();
+    if (project == null) return null;
+    final workerCwd =
+        (member.worktreePath != null && member.worktreePath!.trim().isNotEmpty)
+        ? member.worktreePath!.trim()
+        : project.path;
+    final parentSid = _runtime?.sessionId ?? coordinatorSessionId;
+    final resumableId = _isResumableSessionId(member.sessionId)
+        ? member.sessionId!.trim()
+        : null;
+
+    final thread = workspace.startAgent(
+      project,
+      kernel: _findKernel(member.agent),
+      cwd: workerCwd,
+      resume: resumableId == null
+          ? null
+          : SessionRecord(
+              id: resumableId,
+              title: member.name,
+              updatedAt: _clock(),
+              cwd: workerCwd,
+            ),
+      approvesAll: true,
+      noQuestions: true,
+      disallowedTools: _unattendedDisallowedTools,
+      hideFromSidebar: true,
+      parentSessionId: parentSid,
+    );
+    workspace.rename(thread, member.name);
+    applyModelSelection(
+      thread.session,
+      agentId: member.agent,
+      modelId: member.model.isNotEmpty ? member.model : null,
+      effort: member.effort.isNotEmpty ? member.effort : null,
+    );
+    attachWorkerThread(
+      member.name,
+      thread,
+      worktreePath: member.worktreePath,
+    );
+    return thread;
+  }
+
+  AgentThread _spawnReplacementWorker({
+    required OrchestratorMemberView member,
+    required String targetAgent,
+    required String targetModel,
+    required String targetEffort,
+    String? reason,
+  }) {
+    // Validate ALL preconditions BEFORE detaching or stopping the old worker
+    // session so a missing project or startup error never orphans the live
+    // worker or records a bogus model switch event.
+    if (_disposed) {
+      throw OrchestratorGateException(
+        code: 'host_disposed',
+        message:
+            'Cannot replace worker "${member.name}": orchestrator host is '
+            'disposed.',
+      );
+    }
+    final project = _resolveProject();
+    if (project == null) {
+      throw OrchestratorGateException(
+        code: 'no_project',
+        message:
+            'Cannot replace worker "${member.name}": no project is bound to '
+            'this orchestration.',
+        nextAction: 'Bind a project directory before switching worker models.',
+      );
+    }
+    final workerCwd =
+        (member.worktreePath != null && member.worktreePath!.trim().isNotEmpty)
+        ? member.worktreePath!.trim()
+        : project.path;
+    final parentSid = _runtime?.sessionId ?? coordinatorSessionId;
+
+    // Capture uncommitted diff summary read-only before starting replacement.
+    final oldThread = _workerThreads[member.name];
+    String? diffSummary;
+    if (oldThread != null &&
+        oldThread.isOpen &&
+        !oldThread.session.isDisposed &&
+        oldThread.session.fileChanges.isNotEmpty) {
+      diffSummary = oldThread.session.fileChanges
+          .map((c) => '${c.path} (+${c.added} -${c.removed})')
+          .join('\n');
+    }
+
+    // Start the replacement worker BEFORE detaching/stopping `oldThread` so
+    // any spawn exception leaves the existing worker intact.
+    final replacement = workspace.startAgent(
+      project,
+      kernel: _findKernel(targetAgent),
+      cwd: workerCwd,
+      approvesAll: true,
+      noQuestions: true,
+      disallowedTools: _unattendedDisallowedTools,
+      hideFromSidebar: true,
+      parentSessionId: parentSid,
+    );
+
+    final detachedOld = _workerThreads.remove(member.name);
+    final oldListener = _workerListeners.remove(member.name);
+    _lastWorkerSummaries.remove(member.name);
+    if (detachedOld != null) {
+      // Unwatch `_Reports` BEFORE stopping oldThread so no duplicate failure
+      // report races back to the coordinator.
+      SessionTools.unwatchReports(detachedOld);
+      if (detachedOld.isOpen && !detachedOld.session.isDisposed) {
+        if (oldListener != null) {
+          detachedOld.session.removeListener(oldListener);
+        }
+        for (final (turnId, _) in List.of(detachedOld.session.queued)) {
+          unawaited(detachedOld.session.cancelQueued(turnId));
+        }
+        if (detachedOld.session.isStreaming) detachedOld.session.stop();
+      }
+    }
+
+    workspace.rename(replacement, member.name);
+    applyModelSelection(
+      replacement.session,
+      agentId: targetAgent,
+      modelId: targetModel.isNotEmpty ? targetModel : null,
+      effort: targetEffort.isNotEmpty ? targetEffort : null,
+    );
+    attachWorkerThread(
+      member.name,
+      replacement,
+      worktreePath: member.worktreePath,
+    );
+
+    final headSeq = _runtime?.snapshot.head ?? 0;
+    final buf = StringBuffer()
+      ..writeln(
+        reason != null && reason.isNotEmpty
+            ? 'Handover for "${member.name}" ($reason). Continue unfinished work in $workerCwd without repeating completed edits.'
+            : 'Model switched for "${member.name}". Continue your work in $workerCwd without repeating completed edits.',
+      );
+    if (member.brief.isNotEmpty) {
+      buf.writeln('Original task: ${member.brief}');
+    }
+    if (headSeq > 0) {
+      buf.writeln('Board head is #$headSeq — call `board_read()` for shared context.');
+    }
+    if (diffSummary != null && diffSummary.isNotEmpty) {
+      buf
+        ..writeln('Existing uncommitted edits:')
+        ..writeln(diffSummary);
+    }
+
+    final safeParent = parentSid?.replaceAll('"', "'");
+    replacement.session.send(
+      ComposerMessage(
+        text:
+            '<agent-message from="$orchestratorCoordinatorName"'
+            '${safeParent == null || safeParent.isEmpty ? '' : ' session="$safeParent"'}>'
+            '${buf.toString().trim()}</agent-message>',
+      ),
+      now: true,
+      notes: [
+        '<system-reminder>$orchestratorInternalSessionMarker'
+            'You are "${member.name}" continuing after a model switch/handover. '
+            '${member.filesOwned.isNotEmpty ? 'Owned files: ${member.filesOwned.join(', ')}. ' : ''}'
+            'Coordinate via `board_post` (`@指挥官 [done] <summary>` when finished) and `board_read`. '
+            'You are in an unattended full-permission background session; never ask the user questions.'
+            '</system-reminder>',
+      ],
+    );
+
+    return replacement;
+  }
+
+  void _syncWorkerSessionId(
+    String memberName,
+    AgentThread thread, {
+    String? worktreePath,
+  }) {
+    final runtime = _runtime;
+    if (runtime == null) return;
+    final rawSid = thread.session.sessionId ?? thread.id;
+    final sid = (rawSid != null && rawSid.isNotEmpty)
+        ? rawSid
+        : SessionTools.idOf(thread);
+    workspace.markOrchestratorWorkerSession(sid);
+    final parentSid = runtime.sessionId ?? coordinatorSessionId;
+    if (parentSid != null && parentSid.isNotEmpty) {
+      workspace.recordOrchestratorParentSession(sid, parentSid);
+    }
+    runtime.updateMemberSessionId(
+      memberName,
+      sid,
+      worktreePath: worktreePath,
+    );
+  }
+
+  void _ensureCoordinatorListener(AgentThread coordinator) {
+    if (identical(_coordinatorBoundThread, coordinator) &&
+        _coordinatorListener != null) {
+      return;
+    }
+    if (_coordinatorBoundThread case final old? when old.isOpen) {
+      if (_coordinatorListener case final listener?) {
+        old.session.removeListener(listener);
+      }
+    }
+    _coordinatorBoundThread = coordinator;
+    _coordinatorWasStreaming =
+        coordinator.isOpen && coordinator.session.isStreaming;
+
+    void listener() {
+      if (_disposed || !coordinator.isOpen || coordinator.session.isDisposed) {
+        return;
+      }
+      final isStreaming = coordinator.session.isStreaming;
+      final wasStreaming = _coordinatorWasStreaming;
+      _coordinatorWasStreaming = isStreaming;
+
+      if (!isStreaming) {
+        if (_pendingCoordinatorWakes.isNotEmpty) {
+          scheduleMicrotask(_flushCoordinatorWakes);
+        }
+        if (wasStreaming || _stallTimer == null) {
+          _scheduleStallCheck();
+        }
+      } else {
+        _stallTimer?.cancel();
+        _stallTimer = null;
+      }
+    }
+
+    _coordinatorListener = listener;
+    if (coordinator.isOpen) {
+      coordinator.session.addListener(listener);
+    }
+  }
+
+  void _deliverWakeToCoordinator(
+    ChatSession session,
+    ({String from, String message, int? seq}) payload,
+  ) {
+    final safeFrom = payload.from.replaceAll('"', "'");
+    final prefix = payload.seq != null ? 'Board #${payload.seq}: ' : '';
+    final reminder = _runtime?.buildCoordinatorReminder();
+    final turnId = session.send(
+      ComposerMessage(
+        text:
+            '<agent-message from="$safeFrom">$prefix${payload.message}</agent-message>',
+      ),
+      now: true,
+      notes: [?reminder],
+    );
+    if (turnId != null && payload.from != 'watchdog' && payload.seq != null) {
+      _runtime?.markCoordinatorDelivered([payload.seq!]);
+    }
+  }
+
+  void _deliverCoordinatorBatch(
+    ChatSession session,
+    List<({String from, String message, int? seq})> payloads,
+  ) {
+    if (payloads.isEmpty) return;
+    if (payloads.length == 1) {
+      _deliverWakeToCoordinator(session, payloads.single);
+      return;
+    }
+    final uniqueSenders = <String>[];
+    for (final item in payloads) {
+      if (!uniqueSenders.contains(item.from)) {
+        uniqueSenders.add(item.from);
+      }
+    }
+    final singleSender = uniqueSenders.length == 1;
+    final fromLabel = singleSender
+        ? uniqueSenders.single
+        : uniqueSenders.join(', ');
+    final safeFrom = fromLabel.replaceAll('"', "'");
+    final body = [
+      for (final item in payloads)
+        if (singleSender)
+          '${item.seq != null ? 'Board #${item.seq}: ' : ''}${item.message}'
+        else
+          '${item.seq != null ? 'Board #${item.seq} (${item.from}): ' : '${item.from}: '}${item.message}',
+    ].join('\n\n');
+    final reminder = _runtime?.buildCoordinatorReminder();
+    final turnId = session.send(
+      ComposerMessage(
+        text: '<agent-message from="$safeFrom">$body</agent-message>',
+      ),
+      now: true,
+      notes: [?reminder],
+    );
+    if (turnId != null) {
+      final deliveredSeqs = [
+        for (final item in payloads)
+          if (item.from != 'watchdog' && item.seq != null) item.seq!,
+      ];
+      if (deliveredSeqs.isNotEmpty) {
+        _runtime?.markCoordinatorDelivered(deliveredSeqs);
+      }
+    }
+  }
+
+  void _flushCoordinatorWakes() {
+    if (_disposed || _pendingCoordinatorWakes.isEmpty) return;
+    if (_runtime?.snapshot.coordinatorPaused ?? false) {
+      _pendingCoordinatorWakes.clear();
+      return;
+    }
+    final coord = _coordinatorBoundThread ?? _coordinatorThread();
+    if (coord == null || coord.archived) {
+      _pendingCoordinatorWakes.clear();
+      return;
+    }
+    if (!coord.isOpen || coord.session.isDisposed) return;
+    final session = coord.session;
+    if (session.isStreaming || !_canDeliverNow(session)) return;
+    final snap = _runtime?.snapshot;
+    final coordRead =
+        _runtime?.lastReadSeqFor(orchestratorCoordinatorName) ?? 0;
+    final ready = <({String from, String message, int? seq})>[];
+    final seen = <(String, int)>{};
+    while (_pendingCoordinatorWakes.isNotEmpty) {
+      final next = _pendingCoordinatorWakes.removeAt(0);
+      final sender = snap?.memberByNameOrSession(next.from);
+      if (sender != null && sender.status == OrchestratorLiveStatus.killed) {
+        continue;
+      }
+      if (next.from != 'watchdog' && next.seq != null) {
+        if (next.seq! <= coordRead) continue;
+        if (!seen.add((next.from, next.seq!))) continue;
+      }
+      ready.add(next);
+    }
+    if (ready.isEmpty) return;
+    _deliverCoordinatorBatch(session, ready);
+  }
+
+  bool _isCoordinatorStreaming() {
+    final coord = _coordinatorThread();
+    if (coord == null || !coord.isOpen || coord.session.isDisposed) {
+      return false;
+    }
+    return coord.session.isStreaming;
+  }
+
+  void _scheduleStallCheck() {
+    _stallTimer?.cancel();
+    _stallTimer = null;
+    if (_disposed || _pendingCoordinatorWakes.isNotEmpty) return;
+    final runtime = _runtime;
+    if (runtime == null) return;
+    final snap = runtime.snapshot;
+    if (snap.closed ||
+        snap.coordinatorPaused ||
+        snap.members.isEmpty ||
+        snap.activeMemberCount == 0) {
+      return;
+    }
+    if (snap.runningCount > 0 || _isCoordinatorStreaming()) {
+      return;
+    }
+    if (_stallAlertHead == snap.head &&
+        _stallAlertCountForHead >= maxStallAlertsPerHead) {
+      return;
+    }
+    _stallTimer = Timer(stallDelay, _evaluateStall);
+  }
+
+  void _evaluateStall() {
+    _stallTimer = null;
+    if (_disposed || _pendingCoordinatorWakes.isNotEmpty) return;
+    final runtime = _runtime;
+    if (runtime == null) return;
+    final snap = runtime.snapshot;
+    if (snap.closed ||
+        snap.coordinatorPaused ||
+        snap.members.isEmpty ||
+        snap.activeMemberCount == 0) {
+      return;
+    }
+    if (snap.runningCount > 0 || _isCoordinatorStreaming()) {
+      return;
+    }
+    if (_stallAlertHead != snap.head) {
+      _stallAlertHead = snap.head;
+      _stallAlertCountForHead = 0;
+    }
+    if (_stallAlertCountForHead >= maxStallAlertsPerHead) {
+      return;
+    }
+
+    final diagnosis = _diagnoseStall(runtime, snap);
+    if (diagnosis == null) {
+      // Every active worker posted `[done]`, there are no unread messages or
+      // errors, and the coordinator already finished its review turn — close
+      // the board silently instead of appending a noisy watchdog turn.
+      if (_allActiveWorkersDone(snap)) {
+        unawaited(runtime.closeCompletedBoardSilently());
+      }
+      return;
+    }
+
+    _stallAlertCountForHead++;
+    final alert = OrchestratorStallAlert(
+      seq: snap.head,
+      reason: diagnosis.reason,
+      targetName: diagnosis.targetName,
+      createdAt: _clock(),
+    );
+    runtime.recordStallAlert(alert);
+
+    unawaited(
+      wakeCoordinator(
+        from: 'watchdog',
+        message:
+            '[Stall Watchdog #${snap.head}] ${diagnosis.reason}. '
+            'Inspect via `board_read(status: true)`, nudge/switch/kill stuck '
+            'workers, or post `[done]` to close.',
+        seq: snap.head,
+      ),
+    );
+  }
+
+  static bool _allActiveWorkersDone(OrchestratorSnapshot snap) {
+    var hasActive = false;
+    for (final m in snap.members) {
+      if (m.status == OrchestratorLiveStatus.killed) continue;
+      hasActive = true;
+      if (!m.taskDone) return false;
+    }
+    return hasActive;
+  }
+
+  static ({String reason, String? targetName})? _diagnoseStall(
+    OrchestratorRuntime runtime,
+    OrchestratorSnapshot snap,
+  ) {
+    // (a) Unread posts for coordinator.
+    final coordRead = runtime.lastReadSeqFor(orchestratorCoordinatorName);
+    final killedNames = {
+      for (final m in snap.members)
+        if (m.status == OrchestratorLiveStatus.killed) m.name,
+    };
+    OrchestratorBoardMessage? latestUnreadForCoord;
+    for (final msg in snap.messages) {
+      if (msg.seq > coordRead &&
+          isOrchestratorMessageUnreadFor(
+            msg,
+            orchestratorCoordinatorName,
+            killedMembers: killedNames,
+          )) {
+        latestUnreadForCoord = msg;
+      }
+    }
+    if (latestUnreadForCoord != null) {
+      return (
+        reason:
+            'Unread board post #${latestUnreadForCoord.seq} from '
+            '"${latestUnreadForCoord.from}" awaiting coordinator review',
+        targetName: latestUnreadForCoord.from,
+      );
+    }
+
+    // (b) Member error / quota failure or unanswered @mention (ignoring paused).
+    for (final m in snap.members) {
+      if (m.status == OrchestratorLiveStatus.killed || m.paused) continue;
+      if (m.failure != null && m.failure!.isNotEmpty) {
+        return (
+          reason: m.failureIsQuota
+              ? 'Worker "${m.name}" hit quota/rate limit: ${m.failure}'
+              : 'Worker "${m.name}" stopped with error: ${m.failure}',
+          targetName: m.name,
+        );
+      }
+    }
+
+    for (var i = snap.messages.length - 1; i >= 0; i--) {
+      final msg = snap.messages[i];
+      final targets = msg.isAll
+          ? [
+              for (final m in snap.members)
+                if (m.status != OrchestratorLiveStatus.killed &&
+                    !m.paused &&
+                    m.name != msg.from)
+                  m.name,
+            ]
+          : msg.mentions;
+      for (final target in targets) {
+        if (target == orchestratorCoordinatorName || target == msg.from) {
+          continue;
+        }
+        final member = snap.memberByNameOrSession(target);
+        if (member != null &&
+            member.status != OrchestratorLiveStatus.killed &&
+            !member.paused &&
+            !member.taskDone &&
+            member.lastPostSeq < msg.seq) {
+          return (
+            reason:
+                'Unanswered @${member.name} from "${msg.from}" (#${msg.seq}); '
+                'worker is ${member.status.name}',
+            targetName: member.name,
+          );
+        }
+      }
+    }
+
+    // (c) All threads idle with unpaused unfinished tasks.
+    final unfinishedUnpaused = [
+      for (final m in snap.members)
+        if (m.status != OrchestratorLiveStatus.killed &&
+            !m.paused &&
+            !m.taskDone)
+          m.name,
+    ];
+    if (unfinishedUnpaused.isNotEmpty) {
+      return (
+        reason:
+            'All threads idle while ${unfinishedUnpaused.length} worker(s) have not '
+            'posted [done]: ${unfinishedUnpaused.join(', ')}',
+        targetName: unfinishedUnpaused.first,
+      );
+    }
+
+    // All active workers are either intentionally paused or already `[done]`
+    // and reviewed by the coordinator — do not emit a stall watchdog wake.
+    return null;
+  }
+
+  AgentThread? _resolveLiveWorkerThread(String name, String? sessionId) {
+    if (_workerThreads[name] case final t? when t.isOpen) return t;
+    final sid = sessionId?.trim();
+    if (sid != null && sid.isNotEmpty) {
+      for (final thread in workspace.threads) {
+        if (!thread.isOpen) continue;
+        if (thread.id == sid ||
+            thread.session.sessionId == sid ||
+            SessionTools.idOf(thread) == sid) {
+          return thread;
+        }
+      }
+    }
+    return null;
+  }
+
+  AgentThread? _coordinatorThread() {
+    final runtime = _runtime;
+    if (runtime != null) {
+      for (final thread in workspace.threads) {
+        if (thread.isOpen &&
+            identical(thread.session.orchestratorOrNull, runtime)) {
+          return thread;
+        }
+      }
+    }
+    final liveSid = runtime?.sessionId;
+    final targetId = (liveSid != null && liveSid.isNotEmpty)
+        ? liveSid
+        : coordinatorSessionId;
+    if (targetId != null && targetId.isNotEmpty) {
+      for (final thread in workspace.threads) {
+        if (thread.id == targetId ||
+            (thread.isOpen && thread.session.sessionId == targetId) ||
+            SessionTools.idOf(thread) == targetId) {
+          return thread;
+        }
+      }
+    }
+    final dir = _runtime?.cwd ?? cwd;
+    if (dir != null && dir.trim().isNotEmpty) {
+      final current = workspace.current;
+      if (current != null && current.project.path == dir && !current.archived) {
+        return current;
+      }
+      for (final thread in workspace.threads) {
+        if (thread.project.path == dir &&
+            !thread.archived &&
+            !workspace.isOrchestratorWorkerThread(thread)) {
+          return thread;
+        }
+      }
+    }
+    return workspace.current;
+  }
+
+  Project? _resolveProject() {
+    final coord = _coordinatorThread();
+    if (coord != null) return coord.project;
+    final dir = _runtime?.cwd ?? cwd;
+    if (dir != null && dir.trim().isNotEmpty) {
+      return workspace.projectAt(dir);
+    }
+    return workspace.current?.project;
+  }
+
+  KernelDescriptor? _findKernel(String agentId) {
+    final canonical = canonicalOrchestratorAgentId(agentId);
+    for (final kernel in workspace.kernels) {
+      if (canonicalOrchestratorAgentId(kernel.id) == canonical ||
+          kernel.id.toLowerCase() == agentId.toLowerCase()) {
+        return kernel;
+      }
+    }
+    final manager = pluginManager ?? KernelPluginManager.current;
+    if (manager?.findByKernelId(agentId) case final plugin?) {
+      for (final kernel in workspace.kernels) {
+        if (kernel.id == plugin.id) return kernel;
+      }
+    }
+    return null;
+  }
+
+  static bool _isResumableSessionId(String? sessionId) {
+    final id = sessionId?.trim() ?? '';
+    if (id.isEmpty) return false;
+    return !id.startsWith('new-') &&
+        !id.startsWith('orch-worker-') &&
+        !id.startsWith('detached-') &&
+        !id.startsWith('sim-') &&
+        !RegExp(r'^t\d+$').hasMatch(id);
+  }
+
+  static String _stripPluginPrefix(String rawModel, String agentId) {
+    final ref = parsePluginModelRef(rawModel.trim());
+    if (ref != null &&
+        canonicalOrchestratorAgentId(ref.pluginId) ==
+            canonicalOrchestratorAgentId(agentId)) {
+      return ref.modelId == pluginDefaultModelId ? '' : ref.modelId;
+    }
+    return rawModel.trim();
+  }
+}

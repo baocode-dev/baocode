@@ -82,6 +82,22 @@ class BrowserSettingsPage extends StatelessWidget {
     );
   }
 
+  /// Has the agents use [browser] by default from now on, and keeps that in
+  /// settings.json ([BrowserBridge.preferredKey]) when the connection has a
+  /// persistable identity.
+  void _use(BrowserConnection browser) {
+    final preferred = bridge.select(browser);
+    final settings = this.settings;
+    if (preferred == null || settings == null) return;
+    unawaited(
+      settings.update(BrowserBridge.preferredKey, preferred).catchError((
+        Object error,
+      ) {
+        debugPrint('${BrowserBridge.preferredKey} not kept: $error');
+      }),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([bridge, kept]),
@@ -113,9 +129,30 @@ class BrowserSettingsPage extends StatelessWidget {
           if (bridge.enabled)
             SettingsGroup(
               title: l10n.browserSettingsStatus,
+              description: l10n.browserSettingsStatusDescription,
               children: [
-                for (final (label, description) in status(l10n, bridge))
-                  SettingsRow(label: label, description: description),
+                for (final (label, description, browser) in status(
+                  l10n,
+                  bridge,
+                ))
+                  SettingsRow(
+                    label: label,
+                    description: description,
+                    trailing:
+                        browser == null ||
+                            (browser.preferenceId == null &&
+                                bridge.browsers.length <= 1)
+                        ? null
+                        : IdeButton(
+                            label: bridge.isActive(browser)
+                                ? l10n.browserSettingsUsing
+                                : l10n.browserSettingsUse,
+                            secondary: true,
+                            onPressed: bridge.isActive(browser)
+                                ? null
+                                : () => _use(browser),
+                          ),
+                  ),
               ],
             ),
           if (bridge.enabled)
@@ -188,14 +225,15 @@ class BrowserSettingsPage extends StatelessWidget {
     );
   }
 
-  /// What the status group says, a row each: the browsers connected and
+  /// What the status group says, a row each: the browsers connected (each
+  /// with which it is, to choose it), the one chosen but not connected,
   /// those whose extension speaks another protocol, or why there is none.
   @visibleForTesting
-  static List<(String, String?)> status(
+  static List<(String, String?, BrowserConnection?)> status(
     AppLocalizations l10n,
     BrowserBridge bridge,
   ) {
-    if (bridge.otherApp) return [(l10n.browserOtherApp, null)];
+    if (bridge.otherApp) return [(l10n.browserOtherApp, null, null)];
     final browsers = bridge.browsers;
     final mismatched = bridge.mismatched;
     if (browsers.isEmpty && mismatched.isEmpty) {
@@ -204,39 +242,66 @@ class BrowserSettingsPage extends StatelessWidget {
             ? (
                 l10n.browserSettingsNotRunning,
                 l10n.browserSettingsNotRunningDescription,
+                null,
               )
             : (
                 l10n.browserSettingsNotInstalled,
                 l10n.browserSettingsNotInstalledDescription,
+                null,
               ),
         if (bridge.sandboxedBrowsers)
           (
             l10n.browserSettingsSandboxed,
             l10n.browserSettingsSandboxedDescription,
+            null,
           ),
       ];
     }
     return [
       for (final browser in browsers)
         (
-          l10n.browserSettingsConnected(browser.browser ?? ''),
-          l10n.browserSettingsExtensionVersion(browser.version ?? '?'),
+          l10n.browserSettingsConnected(bridge.labelOf(browser)),
+          _details(browser, l10n),
+          browser,
+        ),
+      if (bridge.preferredLabel case final chosen?
+          when bridge.chosen == null && bridge.active != null)
+        (
+          l10n.browserSettingsChosenMissing,
+          l10n.browserSettingsChosenMissingDescription(
+            chosen,
+            bridge.labelOf(bridge.active!),
+          ),
+          null,
         ),
       for (final browser in browsers)
         if (browser.fileAccess == false)
           (
             l10n.browserSettingsNoFileAccess,
-            l10n.browserSettingsNoFileAccessDescription,
+            '${bridge.labelOf(browser)}: '
+                '${l10n.browserSettingsNoFileAccessDescription}',
+            null,
           ),
       for (final browser in mismatched)
         (
-          l10n.browserSettingsIncompatible(browser.browser ?? ''),
+          l10n.browserSettingsIncompatible(browser.displayName),
           browser.protocol < BrowserBridge.protocol
               ? l10n.browserSettingsExtensionOld
               : l10n.browserSettingsAppOld,
+          null,
         ),
     ];
   }
+
+  /// A connected browser's row under its name: its engine, its profile
+  /// folder (when known), its executable and its extension's version, ` · `
+  /// between.
+  static String _details(BrowserConnection browser, AppLocalizations l10n) => [
+    ?browser.engine,
+    ?browser.profileDir,
+    ?browser.executable,
+    l10n.browserSettingsExtensionVersion(browser.version ?? '?'),
+  ].join(' · ');
 }
 
 /// Said above every settings page while the debugging history is over

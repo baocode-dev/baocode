@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -286,5 +287,135 @@ void main() {
       File('pubspec.yaml').readAsStringSync(),
       contains('asset: assets/codicons/codicon.ttf'),
     );
+  });
+
+  testWidgets(
+    'refresh IdeActionButton spins while async work runs and settles cleanly',
+    (tester) async {
+      final pending = Completer<void>();
+      var calls = 0;
+      await pump(
+        tester,
+        IdeActionButton(
+          icon: Codicons.refresh,
+          tooltip: 'Refresh',
+          onPressed: () {
+            calls++;
+            return calls == 1 ? pending.future : Future<void>.value();
+          },
+        ),
+      );
+      RotationTransition spinner() => tester.widget<RotationTransition>(
+        find.descendant(
+          of: find.byType(IdeActionButton),
+          matching: find.byType(RotationTransition),
+        ),
+      );
+
+      expect(spinner().turns.value, 0);
+      await tester.tap(find.byIcon(Codicons.refresh));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(calls, 1);
+      expect(spinner().turns.value, greaterThan(0));
+
+      // Duplicate taps are ignored while the async refresh is still in flight.
+      await tester.tap(find.byIcon(Codicons.refresh));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(calls, 1);
+      expect(spinner().turns.value, greaterThan(0));
+
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(spinner().turns.value, 0);
+
+      // Re-enabled once finished.
+      await tester.tap(find.byIcon(Codicons.refresh));
+      await tester.pumpAndSettle();
+      expect(calls, 2);
+      expect(spinner().turns.value, 0);
+    },
+  );
+
+  testWidgets('refresh IdeActionButton spins once on synchronous tap', (
+    tester,
+  ) async {
+    var calls = 0;
+    await pump(
+      tester,
+      IdeActionButton(
+        icon: Codicons.refresh,
+        tooltip: 'Refresh',
+        onPressed: () => calls++,
+      ),
+    );
+    await tester.tap(find.byIcon(Codicons.refresh));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(calls, 1);
+    final spinner = tester.widget<RotationTransition>(
+      find.descendant(
+        of: find.byType(IdeActionButton),
+        matching: find.byType(RotationTransition),
+      ),
+    );
+    expect(spinner.turns.value, greaterThan(0));
+    await tester.pumpAndSettle();
+    expect(spinner.turns.value, 0);
+  });
+
+  testWidgets('non-refresh IdeActionButton does not spin on tap', (
+    tester,
+  ) async {
+    var calls = 0;
+    await pump(
+      tester,
+      IdeActionButton(
+        icon: Codicons.trash,
+        tooltip: 'Delete',
+        onPressed: () => calls++,
+      ),
+    );
+    await tester.tap(find.byIcon(Codicons.trash));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(calls, 1);
+    expect(
+      find.descendant(
+        of: find.byType(IdeActionButton),
+        matching: find.byType(RotationTransition),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('refresh IdeActionButton stays still with reduced motion', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: IdeActionButton(
+                icon: Codicons.refresh,
+                tooltip: 'Refresh',
+                onPressed: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byIcon(Codicons.refresh));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    final spinner = tester.widget<RotationTransition>(
+      find.descendant(
+        of: find.byType(IdeActionButton),
+        matching: find.byType(RotationTransition),
+      ),
+    );
+    expect(spinner.turns.value, 0);
   });
 }

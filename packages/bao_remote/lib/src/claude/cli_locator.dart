@@ -86,8 +86,24 @@ abstract final class CliLocator {
             runnable(candidate) &&
             !onWindowsDrive(_realPath(candidate)) &&
             seen.add(_realPath(candidate)))
-          ClaudeCli(candidate, environment),
+          ClaudeCli(candidate, _withDirectoryOnPath(environment, candidate)),
     ];
+  }
+
+  /// [environment] with [executable]'s directory on `PATH` if it was found in
+  /// a fallback install folder (e.g. nvm, npm-global, bun) outside the shell's
+  /// `PATH`, so `#!/usr/bin/env node` shims find their sibling `node` binary.
+  static Map<String, String> _withDirectoryOnPath(
+    Map<String, String> environment,
+    String executable,
+  ) {
+    if (Platform.isWindows) return environment;
+    final dir = p.posix.dirname(executable);
+    if (dir.isEmpty || dir == '.') return environment;
+    final current = environment['PATH'] ?? '';
+    final entries = current.split(':');
+    if (entries.contains(dir)) return environment;
+    return {...environment, 'PATH': current.isEmpty ? dir : '$dir:$current'};
   }
 
   /// Under WSL, where Windows' drives are mounted (`/mnt/c`, …), from
@@ -246,14 +262,65 @@ abstract final class CliLocator {
         p.join(home, '.local', 'bin', 'claude.exe'),
       ];
     }
+    final nvmDir = switch (environment['NVM_DIR']) {
+      final dir? when dir.isNotEmpty => dir,
+      _ => '$home/.nvm',
+    };
     return [
       for (final dir in path.split(':'))
         if (dir.isNotEmpty) '$dir/claude',
-      '$home/.claude/local/claude',
-      '$home/.local/bin/claude',
+      if (home.isNotEmpty) ...[
+        '$home/.claude/local/claude',
+        '$home/.local/bin/claude',
+        '$home/.npm-global/bin/claude',
+        '$home/.volta/bin/claude',
+        '$home/.bun/bin/claude',
+        '$home/.local/share/pnpm/claude',
+        '$home/.local/share/mise/shims/claude',
+        '$home/.asdf/shims/claude',
+        '$home/.local/share/fnm/aliases/default/bin/claude',
+        '$home/.fnm/aliases/default/bin/claude',
+        ..._nvmCandidates(nvmDir),
+      ],
       '/opt/homebrew/bin/claude',
+      '/home/linuxbrew/.linuxbrew/bin/claude',
       '/usr/local/bin/claude',
     ];
+  }
+
+  /// `claude` binaries under `$NVM_DIR/versions/node/*/bin/claude`, newest
+  /// Node version first, for shells whose non-interactive login skipped nvm's
+  /// rc init.
+  static List<String> _nvmCandidates(String nvmDir) {
+    final root = Directory('$nvmDir/versions/node');
+    if (!root.existsSync()) return const [];
+    try {
+      final versions = <String>[
+        for (final entry in root.listSync())
+          if (entry is Directory) p.posix.basename(entry.path),
+      ]..sort((a, b) => _compareSemver(b, a));
+      return [
+        for (final version in versions)
+          '$nvmDir/versions/node/$version/bin/claude',
+      ];
+    } on FileSystemException {
+      return const [];
+    }
+  }
+
+  static int _compareSemver(String a, String b) {
+    List<int> parts(String s) => [
+      for (final part in s.replaceFirst(RegExp(r'^v'), '').split('.'))
+        int.tryParse(part) ?? 0,
+    ];
+    final pa = parts(a);
+    final pb = parts(b);
+    final count = pa.length > pb.length ? pa.length : pb.length;
+    for (var i = 0; i < count; i++) {
+      final diff = (i < pa.length ? pa[i] : 0) - (i < pb.length ? pb[i] : 0);
+      if (diff != 0) return diff;
+    }
+    return a.compareTo(b);
   }
 
   /// The native build the npm shim at [shim] forwards to, or the shim itself

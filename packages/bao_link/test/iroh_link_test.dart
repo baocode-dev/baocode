@@ -1,12 +1,33 @@
 // The link over real iroh endpoints: on the loopback always; through real
 // baocode-relay processes (dev mode) when BAOCODE_RELAY names its binary.
+import 'dart:async';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:bao_link/bao_link_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// [info]'s port on the loopback.
 List<String> loopback(LinkNodeInfo info) => ['127.0.0.1:${info.port}'];
+
+/// A file larger than one message may be (32 MiB), sent in pieces.
+const hugeSize = 36 << 20;
+
+/// Bytes that do not deflate, as a video's.
+final noise = () {
+  final random = Random(7);
+  return Uint8List.fromList([
+    for (var i = 0; i < 3 << 20; i++) random.nextInt(256),
+  ]);
+}();
+
+Stream<Uint8List> hugePieces() async* {
+  for (var sent = 0; sent < hugeSize; sent += noise.length) {
+    final length = min(hugeSize - sent, noise.length);
+    yield Uint8List.sublistView(noise, 0, length);
+  }
+}
 
 /// A desktop's answers: a big file, and events while it goes.
 LinkRequestHandler desktopAnswers(LinkPeer Function() peer) =>
@@ -20,6 +41,14 @@ LinkRequestHandler desktopAnswers(LinkPeer Function() peer) =>
             peer().emit(LinkEvents.state, {'n': i});
           }
           return {'text': 'y' * (3 << 20)};
+        case LinkMethods.download:
+          return LinkPieces(hugeSize, hugePieces());
+        case LinkMethods.uploadPieces:
+          var got = 0;
+          await for (final piece in LinkPeer.piecesOf(params)!.bytes) {
+            got += piece.length;
+          }
+          return {'got': got};
       }
       throw const LinkRemoteException('unknown', 'no');
     };
@@ -64,6 +93,39 @@ Future<void> exercise(
   expect(((read! as Map)['text'] as String).length, 3 << 20);
   await Future<void>.delayed(const Duration(milliseconds: 200));
   expect(events, [for (var i = 0; i < 50; i++) i]);
+
+  // A file larger than a message, each way, the control stream answering
+  // while it goes.
+  final down = await phone.fetch(LinkMethods.download) as LinkPieces;
+  expect(down.size, hugeSize);
+  var got = 0;
+  final hello = phone.call(LinkMethods.hello);
+  await for (final piece in down.bytes) {
+    expect(piece.length, lessThanOrEqualTo(LinkLimits.piece));
+    got += piece.length;
+  }
+  expect(got, hugeSize);
+  expect(await hello, {'device': 'mac'});
+  expect(
+    await phone.callWithPieces(
+      LinkMethods.uploadPieces,
+      const {},
+      hugeSize,
+      hugePieces(),
+    ),
+    {'got': hugeSize},
+  );
+  // Turned down by one that reads none of them (a desktop before pieces):
+  // its answer at once, not a send held back by flow control till it
+  // times out.
+  final turnedDown = Stopwatch()..start();
+  await expectLater(
+    phone.callWithPieces('uploadLater', const {}, hugeSize, hugePieces()),
+    throwsA(
+      isA<LinkRemoteException>().having((e) => e.code, 'code', 'unknown'),
+    ),
+  );
+  expect(turnedDown.elapsed, lessThan(const Duration(seconds: 5)));
   await phone.close();
   await theirs.done;
 }
@@ -102,6 +164,109 @@ void main() {
     await node.close();
   });
 
+  group('resolveDialAddrs', () {
+    test('skips DNS lookup completely for literal IP lists', () async {
+      var calls = 0;
+      final result = await resolveDialAddrs(
+        const ['192.168.1.5:47100', '[2001:db8::7]:47100'],
+        hasRelays: false,
+        timeout: const Duration(seconds: 10),
+        lookupHost:
+            (host, {InternetAddressType type = InternetAddressType.any}) async {
+              calls++;
+              return const [];
+            },
+      );
+      expect(calls, 0);
+      expect(result, const ['192.168.1.5:47100', '[2001:db8::7]:47100']);
+    });
+
+    test('resolves dual-stack A and AAAA, strips IPv6 zone, and degrades on failure', () async {
+      final result = await resolveDialAddrs(
+        const [
+          '192.168.1.5:47100',
+          'home.example.com:51000',
+          'broken.example.com:51000',
+        ],
+        hasRelays: true,
+        timeout: const Duration(seconds: 12),
+        lookupHost:
+            (host, {InternetAddressType type = InternetAddressType.any}) async {
+              expect(type, InternetAddressType.any);
+              if (host == 'home.example.com') {
+                return [
+                  InternetAddress('203.0.113.7'),
+                  InternetAddress('fe80::1%en0'),
+                  InternetAddress('2001:db8::7'),
+                  InternetAddress('203.0.113.7'),
+                ];
+              }
+              throw const SocketException('NXDOMAIN');
+            },
+      );
+      expect(result, const [
+        '192.168.1.5:47100',
+        '203.0.113.7:51000',
+        '[fe80::1]:51000',
+        '[2001:db8::7]:51000',
+      ]);
+    });
+
+    test(
+      'bounds DNS wait when other paths exist without blocking dial',
+      () async {
+        final watch = Stopwatch()..start();
+        final result = await resolveDialAddrs(
+          const ['192.168.1.5:47100', 'slow.example.com:47100'],
+          hasRelays: false,
+          timeout: const Duration(milliseconds: 600),
+          lookupHost: (
+            host, {
+            InternetAddressType type = InternetAddressType.any,
+          }) => Completer<List<InternetAddress>>().future,
+        );
+        watch.stop();
+        expect(result, const ['192.168.1.5:47100']);
+        expect(watch.elapsed, lessThan(const Duration(milliseconds: 500)));
+      },
+    );
+  });
+
+  test(
+    'dials a domain name (localhost) over loopback with portmap disabled',
+    () async {
+      final desktopId = LinkIdentity.generate();
+      final desktopNode = await IrohLinkNode.bind(
+        identity: desktopId,
+        relays: const [],
+        accept: true,
+        portmap: false,
+      );
+      final phoneNode = await IrohLinkNode.bind(
+        identity: LinkIdentity.generate(),
+        relays: const [],
+        portmap: false,
+      );
+      addTearDown(() async {
+        await phoneNode.close();
+        await desktopNode.close();
+      });
+
+      final accepted = desktopNode.incoming.first;
+      final info = await desktopNode.info();
+      final connection = await phoneNode.connect(
+        LinkAddress(desktopId.id, addrs: ['localhost:${info.port}']),
+        timeout: const Duration(seconds: 10),
+      );
+      final theirs = await accepted;
+      expect(connection.remote, desktopId.id);
+      expect(theirs.remote, phoneNode.id);
+      expect((await connection.path()).kind, LinkPathKind.lan);
+      connection.close();
+      await theirs.closed;
+    },
+  );
+
   test('on the loopback: a direct path, a big file beside events', () async {
     final desktopId = LinkIdentity.generate();
     final desktopNode = await IrohLinkNode.bind(
@@ -125,6 +290,133 @@ void main() {
     await phoneNode.close();
     await desktopNode.close();
   });
+
+  test(
+    'on the loopback: duplex screen channel with sendRaw beside control RPCs',
+    () async {
+      final desktopId = LinkIdentity.generate();
+      final desktopNode = await IrohLinkNode.bind(
+        identity: desktopId,
+        relays: const [],
+        accept: true,
+      );
+      final phoneNode = await IrohLinkNode.bind(
+        identity: LinkIdentity.generate(),
+        relays: const [],
+      );
+      addTearDown(() async {
+        await phoneNode.close();
+        await desktopNode.close();
+      });
+
+      final serverFrames = <Uint8List>[];
+      final serverPeerReady = Completer<LinkPeer>();
+      final serverChannelReady = Completer<LinkChannel>();
+      desktopNode.incoming.listen((connection) async {
+        final peer = await LinkPeer.accept(
+          connection,
+          onRequest: (method, params) => switch (method) {
+            LinkMethods.hello => {'device': 'mac'},
+            LinkMethods.screenStatus => {'enabled': true, 'canControl': true},
+            _ => throw const LinkRemoteException(LinkErrors.unknown, 'no'),
+          },
+          onChannel: (method, params, channel) async {
+            if (method != LinkMethods.screenStream) {
+              throw const LinkRemoteException(LinkErrors.unknown, 'no channel');
+            }
+            if (!serverChannelReady.isCompleted) {
+              serverChannelReady.complete(channel);
+            }
+            channel.incoming.listen(serverFrames.add, onError: (Object _) {});
+            return {'ok': true, 'codec': 'h264', 'mode': params['mode']};
+          },
+        );
+        if (!serverPeerReady.isCompleted) serverPeerReady.complete(peer);
+      });
+
+      final info = await desktopNode.info();
+      final address = LinkAddress(desktopId.id, addrs: loopback(info));
+      final connection = await phoneNode.connect(address);
+      final phone = await LinkPeer.connect(connection);
+      expect(await phone.call(LinkMethods.hello), {'device': 'mac'});
+      final serverPeer = await serverPeerReady.future;
+
+      // Unknown channel method returns LinkRemoteException('unknown').
+      await expectLater(
+        phone.openChannel('noSuchChannel'),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unknown,
+          ),
+        ),
+      );
+
+      // Open duplex screen channel and stream raw video-like frames while
+      // sending control RPCs concurrently.
+      final clientChannel = await phone.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      expect(clientChannel.handshake, {
+        'ok': true,
+        'codec': 'h264',
+        'mode': 'preview',
+      });
+      final serverChannel = await serverChannelReady.future;
+
+      final clientFrames = <Uint8List>[];
+      final allReceived = Completer<void>();
+      final sub = clientChannel.incoming.listen((frame) {
+        clientFrames.add(frame);
+        if (clientFrames.length == 20 && !allReceived.isCompleted) {
+          allReceived.complete();
+        }
+      }, onError: (Object _) {});
+
+      final sendingFrames = () async {
+        for (var i = 0; i < 20; i++) {
+          final frame = Uint8List(32 * 1024);
+          frame[0] = 0x01;
+          frame[1] = i;
+          await serverChannel.sendRaw(frame);
+        }
+      }();
+
+      // Interleave uplink input events and control RPCs during video burst.
+      for (var i = 0; i < 5; i++) {
+        await clientChannel.sendRaw(Uint8List.fromList([0x10, 0x01, i]));
+        expect(await phone.call(LinkMethods.screenStatus), {
+          'enabled': true,
+          'canControl': true,
+        });
+      }
+
+      await sendingFrames;
+      await allReceived.future.timeout(const Duration(seconds: 10));
+      expect(clientFrames, hasLength(20));
+      for (var i = 0; i < 20; i++) {
+        expect(clientFrames[i][0], 0x01);
+        expect(clientFrames[i][1], i);
+        expect(clientFrames[i].length, 32 * 1024);
+      }
+
+      // Wait briefly for all 5 uplink events to land on server.
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (serverFrames.length < 5 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(serverFrames, [
+        for (var i = 0; i < 5; i++) Uint8List.fromList([0x10, 0x01, i]),
+      ]);
+
+      await clientChannel.close();
+      await serverChannel.done.timeout(const Duration(seconds: 5));
+      await sub.cancel();
+      await phone.close();
+      await serverPeer.done;
+    },
+  );
 
   final relay = Platform.environment['BAOCODE_RELAY'];
   group(

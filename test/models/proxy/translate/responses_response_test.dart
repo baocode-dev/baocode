@@ -418,6 +418,19 @@ void main() {
       expect(payload.get('error.type').string, 'overloaded_error');
       expect(payload.get('error.message').string, 'overloaded_error');
     });
+
+    test('response.failed is an error, not a silent end', () {
+      final out = translate([
+        'data: {"type":"response.created","response":{"id":"resp_1","model":"m"}}',
+        'data: {"type":"response.failed","response":{"id":"resp_1","status":"failed","error":{"type":"invalid_request_error","param":"input","code":"context_length_exceeded","message":"Your input exceeds the context window of this model."}}}',
+      ]);
+      final payload = firstPayloadForEvent(out.last, 'error')!;
+      expect(payload.get('error.type').string, 'invalid_request_error');
+      expect(
+        payload.get('error.message').string,
+        'Your input exceeds the context window of this model.',
+      );
+    });
   });
 
   group('function calls', () {
@@ -1267,5 +1280,48 @@ void main() {
     expect(blocks[1].arguments, '{"file_path":"x"}');
     expect(stopReason(outputs), 'tool_use');
     expect(messageDelta(outputs)!.get('usage.output_tokens').integer, 7);
+  });
+
+  group('message ids', () {
+    String startId(List<String> outputs) => firstPayloadForEvent(
+      outputs.join(),
+      'message_start',
+    )!.get('message.id').string;
+
+    test('a reply keeps the non-empty id its upstream gave it', () {
+      final withModel = translate([
+        'data: {"type":"response.created","response":{"id":"resp_abc","model":"gpt-5"}}',
+      ]);
+      expect(startId(withModel), 'resp_abc');
+
+      final withoutModel = translate([
+        'data: {"type":"response.created","response":{"id":"resp_0","object":"response","status":"in_progress"}}',
+      ]);
+      expect(startId(withoutModel), 'resp_0');
+    });
+
+    test('a reply whose upstream gives an empty id gets a unique msg_ id', () {
+      const empty =
+          'data: {"type":"response.created","response":{"id":"","object":"response","status":"in_progress"}}';
+      final first = startId(translate([empty]));
+      final second = startId(translate([empty]));
+      expect(first, startsWith('msg_'));
+      expect(second, startsWith('msg_'));
+      expect(first, isNot(second));
+    });
+
+    test('a whole reply with an empty id gets a unique msg_ id too', () {
+      final first = convertResponsesResponseToClaudeNonStream(
+        '{"messages":[]}',
+        '{"type":"response.completed","response":{"id":"","status":"completed"}}',
+      )!;
+      final second = convertResponsesResponseToClaudeNonStream(
+        '{"messages":[]}',
+        '{"type":"response.completed","response":{"status":"completed"}}',
+      )!;
+      expect(first['id'], startsWith('msg_'));
+      expect(second['id'], startsWith('msg_'));
+      expect(first['id'], isNot(second['id']));
+    });
   });
 }

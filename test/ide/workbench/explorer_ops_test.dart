@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:baocode/chat/composer/composer_files.dart';
 import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/theme/codicons.dart';
@@ -328,5 +329,49 @@ void main() {
     );
     expect(ideIncrementFileName('lib', isFolder: true), 'lib copy');
     expect(ideIncrementFileName('v1.2', isFolder: true), 'v1.2 copy');
+  });
+
+  testWidgets('context menu Add to Chat sends files, folders and '
+      'multi-selection and shows the chat pane', (tester) async {
+    final added = <List<ComposerFile>>[];
+    await pumpWorkbench(tester, files, onAddToChat: added.add);
+    await tester.pumpAndSettle();
+
+    // Right-clicking empty space below the rows has no Add to Chat.
+    await rightClick(tester, find.byType(IdeExplorer));
+    expect(find.text('Add to Chat'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // A folder sends ComposerFile(..., directory: true) and shows the chat.
+    await rightClick(tester, row('lib'));
+    expect(find.text('Add to Chat'), findsOneWidget);
+    await tester.tap(find.text('Add to Chat'));
+    await tester.pumpAndSettle();
+    expect(added, [
+      [ComposerFile(inRoot('lib'), directory: true)],
+    ]);
+    expect(find.byKey(chatKey), findsOneWidget);
+
+    // A file sends ComposerFile(..., directory: false).
+    await rightClick(tester, row('README.md'));
+    await tester.tap(find.text('Add to Chat'));
+    await tester.pumpAndSettle();
+    expect(added.last, [ComposerFile(inRoot('README.md'))]);
+
+    // Multi-selection sends all selected targets.
+    await tester.tap(row('lib'));
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.tap(row('README.md'));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    await rightClick(tester, row('README.md'));
+    await tester.tap(find.text('Add to Chat'));
+    await tester.pumpAndSettle();
+    expect(added.last, [
+      ComposerFile(inRoot('lib'), directory: true),
+      ComposerFile(inRoot('README.md')),
+    ]);
   });
 }

@@ -331,6 +331,7 @@ class UsageCall {
     this.serverTools = const {},
     this.stream = true,
     this.session,
+    this.parentSessionId,
     this.requestClass = UsageClass.main,
     this.agentId,
     this.parentAgentId,
@@ -343,6 +344,7 @@ class UsageCall {
     this.cacheWrite = 0,
     this.cacheWriteLong = 0,
     this.reasoning = 0,
+    this.costUsd,
     this.stopReason,
     this.context,
     this.messages = 0,
@@ -358,6 +360,7 @@ class UsageCall {
     this.responseBytes = 0,
     this.traceId,
     this.quota = const {},
+    this.quotaResetsAt = const {},
   });
 
   /// When it was asked.
@@ -407,6 +410,11 @@ class UsageCall {
 
   /// Claude Code's session: the conversation's.
   final String? session;
+
+  /// Coordinator session id that owns this child session (e.g. an orchestrator
+  /// worker) so token and cost usage rolls up into the parent conversation.
+  final String? parentSessionId;
+
   final UsageClass requestClass;
 
   /// The subagent's, and the one that started it.
@@ -433,6 +441,9 @@ class UsageCall {
 
   /// Of [output], the reasoning (where the upstream tells it).
   final int reasoning;
+
+  /// Explicit cost reported directly by the upstream/plugin, in USD.
+  final double? costUsd;
   final String? stopReason;
 
   /// What filled its context.
@@ -472,6 +483,7 @@ class UsageCall {
   /// A Claude plan's limits as they stood after it, by window
   /// (`five_hour`, `seven_day`…), 0 to 1.
   final Map<String, double> quota;
+  final Map<String, DateTime> quotaResetsAt;
 
   /// All of its input: read, written and neither.
   int get prompt => input + cacheRead + cacheWrite;
@@ -523,6 +535,7 @@ class UsageCall {
     if (serverTools.isNotEmpty) 'sv': serverTools,
     if (!stream) 's': false,
     'sid': ?session,
+    'psid': ?parentSessionId,
     if (requestClass != UsageClass.main) 'c': requestClass.key,
     'aid': ?agentId,
     'paid': ?parentAgentId,
@@ -535,6 +548,7 @@ class UsageCall {
     if (cacheWrite > 0) 'cw': cacheWrite,
     if (cacheWriteLong > 0) 'cw1': cacheWriteLong,
     if (reasoning > 0) 'rt': reasoning,
+    'usd': ?costUsd,
     'sr': ?stopReason,
     if (context?.toJson() case final context? when context.isNotEmpty)
       'cx': context,
@@ -553,6 +567,11 @@ class UsageCall {
     if (requestBytes > 0) 'qb': requestBytes,
     if (responseBytes > 0) 'ab': responseBytes,
     'tid': ?traceId,
+    if (quotaResetsAt.isNotEmpty)
+      'qr': {
+        for (final entry in quotaResetsAt.entries)
+          entry.key: entry.value.toUtc().toIso8601String(),
+      },
     if (quota.isNotEmpty)
       'q': {
         for (final MapEntry(:key, :value) in quota.entries)
@@ -612,6 +631,7 @@ class UsageCall {
       serverTools: usageCounts(json['sv']),
       stream: json['s'] != false,
       session: text('sid'),
+      parentSessionId: text('psid'),
       requestClass: UsageClass.parse(text('c')) ?? UsageClass.main,
       agentId: text('aid'),
       parentAgentId: text('paid'),
@@ -624,6 +644,10 @@ class UsageCall {
       cacheWrite: count('cw'),
       cacheWriteLong: count('cw1'),
       reasoning: count('rt'),
+      costUsd: switch (json['usd']) {
+        final num value when value.isFinite && value >= 0 => value.toDouble(),
+        _ => null,
+      },
       stopReason: text('sr'),
       context: UsageContext.fromJson(json['cx'], shapes: shapes),
       messages: count('nm'),
@@ -638,6 +662,14 @@ class UsageCall {
       requestBytes: count('qb'),
       responseBytes: count('ab'),
       traceId: text('tid'),
+      quotaResetsAt: switch (json['qr']) {
+        final Map<Object?, Object?> times => {
+          for (final MapEntry(:key, :value) in times.entries)
+            if (key is String && value is String)
+              key: ?DateTime.tryParse(value),
+        },
+        _ => const {},
+      },
       quota: switch (json['q']) {
         final Map<Object?, Object?> quota => {
           for (final MapEntry(:key, :value) in quota.entries)
@@ -669,6 +701,7 @@ class UsageCall {
     serverTools: serverTools,
     stream: stream,
     session: session,
+    parentSessionId: parentSessionId,
     requestClass: requestClass,
     agentId: agentId,
     parentAgentId: parentAgentId,
@@ -680,6 +713,7 @@ class UsageCall {
     cacheWrite: cacheWrite,
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
+    costUsd: costUsd,
     stopReason: stopReason,
     messages: messages,
     toolCount: toolCount,
@@ -688,58 +722,15 @@ class UsageCall {
     account: account,
     traceId: traceId,
     quota: quota,
+    quotaResetsAt: quotaResetsAt,
   );
 
-  UsageCall labeled({String? sessionTitle, String? project, String? task}) =>
-      UsageCall(
-        at: at,
-        duration: duration,
-        headers: headers,
-        firstToken: firstToken,
-        status: status,
-        error: error,
-        provider: provider,
-        providerName: providerName,
-        protocol: protocol,
-        model: model,
-        upstreamModel: upstreamModel,
-        effort: effort,
-        fast: fast,
-        serviceTier: serviceTier,
-        geo: geo,
-        serverTools: serverTools,
-        stream: stream,
-        session: session,
-        requestClass: requestClass,
-        agentId: agentId,
-        parentAgentId: parentAgentId,
-        agentType: agentType,
-        promptId: promptId,
-        compacted: compacted,
-        input: input,
-        output: output,
-        cacheRead: cacheRead,
-        cacheWrite: cacheWrite,
-        cacheWriteLong: cacheWriteLong,
-        reasoning: reasoning,
-        stopReason: stopReason,
-        context: context,
-        messages: messages,
-        toolCount: toolCount,
-        toolResults: toolResults,
-        toolCalls: toolCalls,
-        toolTimes: toolTimes,
-        sessionTitle: sessionTitle,
-        project: project,
-        task: task,
-        account: account,
-        requestBytes: requestBytes,
-        responseBytes: responseBytes,
-        traceId: traceId,
-        quota: quota,
-      );
-
-  UsageCall withQuota(Map<String, double> quota) => UsageCall(
+  UsageCall labeled({
+    String? sessionTitle,
+    String? project,
+    String? task,
+    String? parentSessionId,
+  }) => UsageCall(
     at: at,
     duration: duration,
     headers: headers,
@@ -758,6 +749,7 @@ class UsageCall {
     serverTools: serverTools,
     stream: stream,
     session: session,
+    parentSessionId: parentSessionId ?? this.parentSessionId,
     requestClass: requestClass,
     agentId: agentId,
     parentAgentId: parentAgentId,
@@ -770,6 +762,7 @@ class UsageCall {
     cacheWrite: cacheWrite,
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
+    costUsd: costUsd,
     stopReason: stopReason,
     context: context,
     messages: messages,
@@ -785,5 +778,60 @@ class UsageCall {
     responseBytes: responseBytes,
     traceId: traceId,
     quota: quota,
+    quotaResetsAt: quotaResetsAt,
+  );
+
+  UsageCall withQuota(
+    Map<String, double> quota,
+    Map<String, DateTime> quotaResetsAt,
+  ) => UsageCall(
+    at: at,
+    duration: duration,
+    headers: headers,
+    firstToken: firstToken,
+    status: status,
+    error: error,
+    provider: provider,
+    providerName: providerName,
+    protocol: protocol,
+    model: model,
+    upstreamModel: upstreamModel,
+    effort: effort,
+    fast: fast,
+    serviceTier: serviceTier,
+    geo: geo,
+    serverTools: serverTools,
+    stream: stream,
+    session: session,
+    parentSessionId: parentSessionId,
+    requestClass: requestClass,
+    agentId: agentId,
+    parentAgentId: parentAgentId,
+    agentType: agentType,
+    promptId: promptId,
+    compacted: compacted,
+    input: input,
+    output: output,
+    cacheRead: cacheRead,
+    cacheWrite: cacheWrite,
+    cacheWriteLong: cacheWriteLong,
+    reasoning: reasoning,
+    costUsd: costUsd,
+    stopReason: stopReason,
+    context: context,
+    messages: messages,
+    toolCount: toolCount,
+    toolResults: toolResults,
+    toolCalls: toolCalls,
+    toolTimes: toolTimes,
+    sessionTitle: sessionTitle,
+    project: project,
+    task: task,
+    account: account,
+    requestBytes: requestBytes,
+    responseBytes: responseBytes,
+    traceId: traceId,
+    quota: quota,
+    quotaResetsAt: quotaResetsAt,
   );
 }

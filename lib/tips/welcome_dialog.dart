@@ -3,10 +3,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../ide/ide_modal.dart';
 import '../ide/ide_spinning.dart';
-import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 
@@ -16,28 +17,7 @@ import '../workspace/window_controls.dart';
 Future<void> showWelcomeDialog(
   BuildContext context, {
   required WidgetBuilder builder,
-}) => showGeneralDialog<void>(
-  context: context,
-  barrierDismissible: false,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x59000000),
-  transitionDuration: const Duration(milliseconds: 280),
-  transitionBuilder: (context, animation, _, child) {
-    final curved = CurvedAnimation(
-      parent: animation,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeInCubic,
-    );
-    return FadeTransition(
-      opacity: curved,
-      child: ScaleTransition(
-        scale: Tween(begin: .96, end: 1.0).animate(curved),
-        child: child,
-      ),
-    );
-  },
-  pageBuilder: (context, _, _) => builder(context),
-);
+}) => showIdeModal<void>(context, barrierDismissible: false, builder: builder);
 
 /// A welcome's card: its [picture] on the left, beside what it says, which
 /// scrolls in a short window, and its [footer] under that, which stays; on
@@ -74,7 +54,6 @@ class WelcomeFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final border = themeColors.get('widget.border') ?? AppColors.border;
     final size = MediaQuery.sizeOf(context);
     final wide = !stacked && size.width >= _pictureWidth + _textWidth + 48;
     final glow = AppColors.accent.withValues(alpha: .10);
@@ -120,7 +99,7 @@ class WelcomeFrame extends StatelessWidget {
         child: Center(
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: wide
                   ? _pictureWidth + _textWidth
                   : stacked
@@ -134,20 +113,22 @@ class WelcomeFrame extends StatelessWidget {
                   size.height - 2 * (WindowControls.headerInset + 8),
                 ),
               ),
-              decoration: BoxDecoration(
-                color: themeColors['editorWidget.background'],
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: border),
+              borderRadius: BorderRadius.circular(IdeModal.cornerRadius),
+              enableHoverRim: true,
+              fallbackDecoration: BoxDecoration(
+                color: IdeModal.surfaceOf(context),
+                borderRadius: BorderRadius.circular(IdeModal.cornerRadius),
+                border: Border.all(color: IdeModal.borderColor),
                 boxShadow: const [
                   BoxShadow(
                     color: Color(0x33000000),
-                    blurRadius: 40,
-                    offset: Offset(0, 16),
+                    blurRadius: 32,
+                    offset: Offset(0, 12),
                   ),
                 ],
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(15),
+                borderRadius: BorderRadius.circular(IdeModal.cornerRadius - 1),
                 child: wide
                     // The picture as tall as the text beside it.
                     ? Stack(

@@ -7,6 +7,8 @@ import '../../chat/widgets/hover_builder.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart' show SpecularScale;
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'usage_style.dart';
 import '../../theme/svg_icons.dart';
@@ -37,8 +39,13 @@ class UsageCard extends StatelessWidget {
       Color.alphaBlend(AppColors.text.withValues(alpha: 0.035), AppColors.code);
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: BoxDecoration(
+  Widget build(BuildContext context) => OpticalHoverRim.card(
+    borderRadius: const BorderRadius.all(Radius.circular(12)),
+    frosted: true,
+    showInnerTopHighlight: true,
+    backgroundColor: color,
+    padding: padding,
+    fallbackDecoration: BoxDecoration(
       color: color ?? background,
       borderRadius: BorderRadius.circular(12),
       border: switch (themeColors.get('contrastBorder')) {
@@ -46,7 +53,6 @@ class UsageCard extends StatelessWidget {
         null => null,
       },
     ),
-    padding: padding,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -106,9 +112,14 @@ class UsageStatTile extends StatelessWidget {
   final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => OpticalHoverRim.card(
+    scale: SpecularScale.compact,
+    borderRadius: const BorderRadius.all(Radius.circular(12)),
+    frosted: true,
+    showInnerTopHighlight: true,
+    enabled: true,
     padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
-    decoration: BoxDecoration(
+    fallbackDecoration: BoxDecoration(
       color: UsageCard.background,
       borderRadius: BorderRadius.circular(12),
     ),
@@ -1407,9 +1418,14 @@ class _RankRow extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: hovered && onTap != null,
+        selected: selected,
+        enabled: onTap != null,
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(6),
+        fallbackDecoration: BoxDecoration(
           color: selected
               ? AppColors.accent.withValues(alpha: 0.10)
               : hovered && onTap != null
@@ -1722,13 +1738,18 @@ class _UsageStackBarState extends State<UsageStackBar> {
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: widget._taps(i) ? () => widget.onTap!(i) : null,
-                        child: Container(
+                        child: OpticalControlSurface(
+                          tier: OpticalControlTier.row,
+                          hovered: _hovered == i && widget._taps(i),
+                          selected: widget.selected.contains(i),
+                          enabled: widget._taps(i),
                           width: width,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 4,
                             vertical: 3,
                           ),
-                          decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(4),
+                          fallbackDecoration: BoxDecoration(
                             color: widget.selected.contains(i)
                                 ? AppColors.accent.withValues(alpha: 0.14)
                                 : _hovered == i && widget._taps(i)

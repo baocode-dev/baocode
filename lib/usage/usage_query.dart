@@ -33,7 +33,9 @@ class UsageFilter {
       (providers.isEmpty || providers.contains(call.provider)) &&
       (models.isEmpty || models.contains(call.model)) &&
       (classes.isEmpty || classes.contains(call.requestClass)) &&
-      (session == null || call.session == session) &&
+      (session == null ||
+          call.session == session ||
+          call.parentSessionId == session) &&
       (agents.isEmpty || agents.contains(call.agentKey)) &&
       (!failedOnly || call.failed);
 
@@ -76,6 +78,7 @@ class UsageTotals {
   int output = 0;
   int cacheRead = 0;
   int cacheWrite = 0;
+  int _cachePrompt = 0;
   int reasoning = 0;
   int toolCalls = 0;
   int durationMs = 0;
@@ -94,18 +97,22 @@ class UsageTotals {
   final UsageCost cost = UsageCost();
 
   /// Counts [call], at [price] (none: unpriced).
-  void add(UsageCall call, [ModelPrice? price]) {
+  ///
+  /// [cacheReported]: whether [call]'s upstream and model are known to report
+  /// cache counts (default: whether [call] itself has any cache read or
+  /// write). Calls whose upstream and model never report cache counts stay
+  /// out of [cacheHitRate]'s denominator so they are not counted as misses.
+  void add(UsageCall call, [ModelPrice? price, bool? cacheReported]) {
     calls++;
-    if (price != null) {
-      cost.addCall(call, price);
-    } else if (call.total > 0) {
-      cost.unpriced++;
-    }
+    cost.addMeasured(call, price);
     if (call.failed) failed++;
     input += call.input;
     output += call.output;
     cacheRead += call.cacheRead;
     cacheWrite += call.cacheWrite;
+    if ((cacheReported ?? false) || call.cacheRead > 0 || call.cacheWrite > 0) {
+      _cachePrompt += call.prompt;
+    }
     reasoning += call.reasoning;
     durationMs += call.duration.inMilliseconds;
     for (final count in call.toolCalls.values) {
@@ -129,8 +136,15 @@ class UsageTotals {
   int get prompt => input + cacheRead + cacheWrite;
   int get total => prompt + output;
 
-  /// Of the input, how much was read from the cache.
-  double get cacheHitRate => prompt == 0 ? 0 : cacheRead / prompt;
+  /// Prompt tokens of calls whose upstream and model report cache counts:
+  /// the denominator of [cacheHitRate].
+  int get cachePrompt => _cachePrompt;
+
+  /// Of the input from calls that report cache counts, how much was read
+  /// from the cache; null when none of them report cache or their prompt is
+  /// empty.
+  double? get cacheHitRate =>
+      _cachePrompt == 0 ? null : cacheRead / _cachePrompt;
   double get errorRate => calls == 0 ? 0 : failed / calls;
 
   Duration? get averageFirstToken => _firstTokens == 0
@@ -222,6 +236,24 @@ class UsageSummary {
   final Map<String, String> providers = {};
   final Set<String> models = {};
 
+  /// `(provider, model)` pairs observed reporting non-zero cache tokens
+  /// among all calls passed to [of].
+  final Set<(String, String)> _cacheReported = {};
+
+  /// Whether [call]'s upstream and model have been seen reporting cache
+  /// counts, or [call] itself reports them.
+  bool reportsCache(UsageCall call) =>
+      call.cacheRead > 0 ||
+      call.cacheWrite > 0 ||
+      _cacheReported.contains((call.provider, call.model));
+
+  /// [call]'s cache hit rate, or null when its prompt is empty or its
+  /// upstream and model are not known to report cache counts.
+  double? cacheHitRateOf(UsageCall call) =>
+      call.prompt == 0 || !reportsCache(call)
+      ? null
+      : call.cacheRead / call.prompt;
+
   /// Groups of [map], the largest (by tokens) first.
   static List<UsageGroup> ranked(Map<String, UsageGroup> map) =>
       map.values.toList()
@@ -305,6 +337,9 @@ class UsageSummary {
     final chosen = step ?? stepFor(end.difference(start));
     final summary = UsageSummary._(calls, chosen);
     for (final call in all) {
+      if (call.cacheRead > 0 || call.cacheWrite > 0) {
+        summary._cacheReported.add((call.provider, call.model));
+      }
       if ((filter.from == null || !call.at.isBefore(filter.from!)) &&
           (filter.until == null || call.at.isBefore(filter.until!))) {
         summary.providers[call.provider] =
@@ -325,7 +360,8 @@ class UsageSummary {
     var bucket = 0;
     for (final call in calls) {
       final price = priced.priceOf(call);
-      summary.totals.add(call, price);
+      final cacheReported = summary.reportsCache(call);
+      summary.totals.add(call, price, cacheReported);
       while (bucket < buckets.length - 1 &&
           !call.at.isBefore(buckets[bucket].end)) {
         bucket++;
@@ -333,7 +369,7 @@ class UsageSummary {
       if (buckets.isNotEmpty &&
           !call.at.isBefore(buckets[bucket].start) &&
           call.at.isBefore(buckets[bucket].end)) {
-        buckets[bucket].totals.add(call, price);
+        buckets[bucket].totals.add(call, price, cacheReported);
       }
       final upstream = call.providerName ?? call.provider;
       final model = summary.byModel[call.model] ??= UsageGroup(
@@ -349,32 +385,40 @@ class UsageSummary {
           !named.split(' · ').contains(upstream)) {
         model.detail = '$named · $upstream';
       }
-      model.totals.add(call, price);
+      model.totals.add(call, price, cacheReported);
       (summary.byProvider[call.provider] ??= UsageGroup(
         call.provider,
         label: call.providerName,
-      )).totals.add(call, price);
-      (summary.byClass[call.requestClass] ??= UsageTotals()).add(call, price);
-      if (call.session case final session?) {
+      )).totals.add(call, price, cacheReported);
+      (summary.byClass[call.requestClass] ??= UsageTotals()).add(
+        call,
+        price,
+        cacheReported,
+      );
+      if ((call.parentSessionId ?? call.session) case final session?) {
         final group = summary.bySession[session] ??= UsageGroup(session);
         // As last named: it may have been renamed, or named only after
         // its first requests (kept as 'New Chat' by older versions).
-        if (call.sessionTitle case final title? when title != 'New Chat') {
-          group.label = title;
+        // Do not let a rolled-up child worker's title overwrite the
+        // coordinator conversation's title.
+        if (call.parentSessionId == null &&
+            call.sessionTitle != null &&
+            call.sessionTitle != 'New Chat') {
+          group.label = call.sessionTitle;
         }
         group.detail ??= call.project;
-        group.totals.add(call, price);
+        group.totals.add(call, price, cacheReported);
       }
       final agent = summary.byAgent[call.agentKey] ??= UsageGroup(
         call.agentKey,
       );
       agent.label ??= call.agentType;
       agent.detail ??= call.task;
-      agent.totals.add(call, price);
+      agent.totals.add(call, price, cacheReported);
       if (call.promptId case final prompt?) {
         (summary.byPrompt[prompt] ??= UsageGroup(
           prompt,
-        )).totals.add(call, price);
+        )).totals.add(call, price, cacheReported);
       }
       for (final MapEntry(:key, :value) in call.toolCalls.entries) {
         (summary.byTool[key] ??= UsageToolTotals(key)).calls += value;
@@ -388,4 +432,84 @@ class UsageSummary {
     }
     return summary;
   }
+}
+
+/// A turn's start (when the user sent its message) and how long it ran, for
+/// attributing a session's [UsageCall]s to the turn they ran in.
+typedef TurnSpan = ({DateTime? sentAt, Duration? worked});
+
+/// What each turn in [turns] cost at [prices], from a session's [calls].
+///
+/// Each turn takes the calls from its [TurnSpan.sentAt] (pushed to the
+/// previous turn's end when queued while it ran) up to the next turn's start.
+/// A turn without [TurnSpan.sentAt], or with no matching calls, has null.
+List<UsageCost?> turnCostsOf(
+  List<UsageCall> calls,
+  List<TurnSpan> turns, {
+  UsagePrices? prices,
+}) {
+  final result = List<UsageCost?>.filled(turns.length, null);
+  if (calls.isEmpty || turns.isEmpty) return result;
+  final priced = prices ?? UsagePrices.current;
+
+  // Effective start of each turn with a timestamp: a message queued while the
+  // turn before was still running only takes calls once that turn ends.
+  final starts = <(int, DateTime)>[];
+  DateTime? prevEnd;
+  for (var i = 0; i < turns.length; i++) {
+    final sent = turns[i].sentAt;
+    if (sent == null) {
+      prevEnd = null;
+      continue;
+    }
+    final start = prevEnd != null && sent.isBefore(prevEnd) ? prevEnd : sent;
+    starts.add((i, start));
+    prevEnd = switch (turns[i].worked) {
+      final worked? => start.add(worked),
+      null => null,
+    };
+  }
+  if (starts.isEmpty) return result;
+
+  // Small tolerance before the first turn for clock jitter between the UI
+  // recording sentAt and the proxy timestamping the first request.
+  const firstJitter = Duration(milliseconds: 500);
+  final earliest = starts.first.$2.subtract(firstJitter);
+  var alreadySorted = true;
+  for (var i = 1; i < calls.length; i++) {
+    if (calls[i].at.isBefore(calls[i - 1].at)) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  final sorted = alreadySorted
+      ? calls
+      : (List.of(calls)..sort((a, b) => a.at.compareTo(b.at)));
+  final priceCache = <(String, String), ModelPrice?>{};
+  final timeVariant = <(String, String)>{};
+  var cursor = 0;
+  for (final call in sorted) {
+    if (call.at.isBefore(earliest)) continue;
+    while (cursor + 1 < starts.length &&
+        !call.at.isBefore(starts[cursor + 1].$2)) {
+      cursor++;
+    }
+    final turnIndex = starts[cursor].$1;
+    final key = (call.provider, call.model);
+    final ModelPrice? price;
+    if (timeVariant.contains(key)) {
+      price = priced.priceOf(call);
+    } else if (priceCache.containsKey(key)) {
+      price = priceCache[key];
+    } else if (priced.isTimeInvariant(call.provider, call.model)) {
+      price = priceCache[key] = priced.priceOf(call);
+    } else {
+      timeVariant.add(key);
+      price = priced.priceOf(call);
+    }
+    if ((call.costUsd ?? 0) > 0 || price != null || call.total > 0) {
+      (result[turnIndex] ??= UsageCost()).addMeasured(call, price);
+    }
+  }
+  return result;
 }

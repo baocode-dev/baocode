@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../workspace/window_controls.dart';
@@ -128,6 +129,8 @@ class _FloatingLayerState extends State<FloatingLayer>
   /// with it the entry's, so that nothing of the entry is sent then.
   Widget? _shown;
 
+  bool _tickerEnabled = true;
+
   @override
   void initState() {
     super.initState();
@@ -172,7 +175,36 @@ class _FloatingLayerState extends State<FloatingLayer>
     SchedulerBinding.instance.addPostFrameCallback((_) => _watchClip());
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    if (!_tickerEnabled &&
+        !widget.visible &&
+        (!_controller.isDismissed || _content != null || _portal.isShowing)) {
+      _dismissImmediately();
+    }
+  }
+
+  void _dismissImmediately() {
+    _clipped = false;
+    _controller.value = 0;
+    _content = null;
+    _shown = null;
+    _hidePortal();
+  }
+
+  bool _hasOffstageAncestor() {
+    final anchor = context.findRenderObject();
+    if (anchor is! RenderBox || !anchor.attached) return true;
+    for (RenderObject? node = anchor; node != null; node = node.parent) {
+      if (node is RenderOffstage && node.offstage) return true;
+    }
+    return false;
+  }
+
   bool _anchorHidden() {
+    if (_hasOffstageAncestor()) return true;
     final anchor = context.findRenderObject();
     final overlay = Overlay.maybeOf(context)?.context.findRenderObject();
     if (anchor is! RenderBox ||
@@ -218,6 +250,8 @@ class _FloatingLayerState extends State<FloatingLayer>
         // Part-way in, so the very first frame already shows it: the
         // transition should not add a frame of latency.
         _controller.forward(from: math.max(_controller.value, 0.2));
+      } else if (!_tickerEnabled) {
+        _dismissImmediately();
       } else {
         _controller.reverse();
       }
@@ -277,7 +311,8 @@ class _FloatingLayerState extends State<FloatingLayer>
       Offset.zero & info.childSize,
     );
     if (widget.hideWhenClipped &&
-        isAnchorHidden(childRect, _clipRect(childRect))) {
+        (_hasOffstageAncestor() ||
+            isAnchorHidden(childRect, _clipRect(childRect)))) {
       _hideWhileClipped();
       // Out of sight at once, its semantics as they were.
       return Opacity(

@@ -128,7 +128,7 @@ class WriteTool extends Tool with _Editing {
     final hunks = diffLines(before.text, content);
     return ToolOutput(
       'Wrote $path. The changed part, as Read numbers it:\n'
-      '${_changedSnippet(content, hunks)}',
+      '${changedSnippet(content, hunks)}',
       result: {
         'type': 'update',
         'filePath': path,
@@ -142,7 +142,7 @@ class WriteTool extends Tool with _Editing {
 }
 
 /// The lines about the first change of [hunks] in [content], numbered.
-String _changedSnippet(String content, List<Hunk> hunks) {
+String changedSnippet(String content, List<Hunk> hunks) {
   final lines = content.split('\n');
   if (hunks.isEmpty) {
     return numberLines(lines.take(10).toList(), 1);
@@ -164,6 +164,16 @@ class _Replacement {
   final String newString;
   final bool replaceAll;
 }
+
+/// [content] with [oldString] replaced by [newString], or what is wrong with
+/// it. Falls back to typographic-quote normalization when an exact match is
+/// absent, and consumes the trailing newline when deleting a single whole line.
+(String?, String?) applyTextReplacement(
+  String content, {
+  required String oldString,
+  required String newString,
+  bool replaceAll = false,
+}) => _apply(content, _Replacement(oldString, newString, replaceAll));
 
 /// [content] with [edit] made, or what is wrong with it.
 (String?, String?) _apply(String content, _Replacement edit) {
@@ -356,7 +366,7 @@ class EditTool extends Tool with _Editing {
     final hunks = diffLines(original, updated);
     return ToolOutput(
       'Changed $path. The part around the change, as Read numbers it:\n'
-      '${replaceAll ? _changedSnippet(updated, hunks) : snippetAround(updated, replacement)}',
+      '${replaceAll ? changedSnippet(updated, hunks) : snippetAround(updated, replacement)}',
       result: {
         'filePath': path,
         'oldString': old,

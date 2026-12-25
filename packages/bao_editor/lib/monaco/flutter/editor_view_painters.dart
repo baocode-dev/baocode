@@ -164,11 +164,17 @@ class EditorGutterGlyphs {
   EditorGutterGlyphs({
     required this.style,
     required this.textScaler,
+    this.devicePixelRatio,
     required Color foreground,
     required Color activeForeground,
     required Color placeholderForeground,
   }) {
-    final strut = StrutStyle.fromTextStyle(style, forceStrutHeight: true);
+    final resolved = snappedEditorStrut(
+      style,
+      textScaler,
+      devicePixelRatio: devicePixelRatio,
+    );
+    final strut = resolved.strut;
     TextPainter shape(String text, Color color) => TextPainter(
       text: TextSpan(
         text: text,
@@ -187,10 +193,13 @@ class EditorGutterGlyphs {
       0,
       (width, painter) => math.max(width, painter.width),
     );
-    lineHeight = _digits.first.height;
+    lineHeight = devicePixelRatio != null
+        ? resolved.lineHeight
+        : _digits.first.height;
     key = (
       style,
       textScaler,
+      devicePixelRatio,
       foreground,
       activeForeground,
       placeholderForeground,
@@ -199,6 +208,7 @@ class EditorGutterGlyphs {
 
   final TextStyle style;
   final TextScaler textScaler;
+  final double? devicePixelRatio;
   late final List<TextPainter> _digits;
   late final List<TextPainter> _activeDigits;
   late final TextPainter ellipsis;
@@ -216,10 +226,14 @@ class EditorGutterGlyphs {
   }) {
     final digits = active ? _activeDigits : _digits;
     final text = '$number';
+    final snappedTop = snapToDevicePixel(top, devicePixelRatio);
     var x = right - text.length * digitWidth;
     for (var i = 0; i < text.length; i++) {
       final painter = digits[text.codeUnitAt(i) - 0x30];
-      painter.paint(canvas, Offset(x + (digitWidth - painter.width) / 2, top));
+      painter.paint(
+        canvas,
+        Offset(x + (digitWidth - painter.width) / 2, snappedTop),
+      );
       x += digitWidth;
     }
   }
@@ -359,6 +373,7 @@ class EditorOverlayPainter extends CustomPainter {
     required this.guideCache,
     required this.tabSize,
     required this.occurrences,
+    this.suppressCurrentLine = false,
   });
 
   final ViewportLayout layout;
@@ -377,6 +392,7 @@ class EditorOverlayPainter extends CustomPainter {
   final IndentGuideCache guideCache;
   final int tabSize;
   final bool occurrences;
+  final bool suppressCurrentLine;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -415,21 +431,23 @@ class EditorOverlayPainter extends CustomPainter {
         if (selection.isValid && selection.isCollapsed)
           snapshot.positionAtOffset(selection.extentOffset).lineNumber,
     };
-    for (final line in cursorLines) {
-      if (layout.hiddenLines.isHidden(line)) continue;
-      final band = lineBand(line);
-      if (band.bottom < 0 || band.top > contentRect.height) continue;
-      final background = theme.currentLineBackground;
-      if (background != null) {
-        canvas.drawRect(band, paint..color = background);
+    if (!suppressCurrentLine) {
+      for (final line in cursorLines) {
+        if (layout.hiddenLines.isHidden(line)) continue;
+        final band = lineBand(line);
+        if (band.bottom < 0 || band.top > contentRect.height) continue;
+        final background = theme.currentLineBackground;
+        if (background != null) {
+          canvas.drawRect(band, paint..color = background);
+        }
+        canvas.drawRect(
+          band.deflate(1),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..color = theme.currentLineBorder,
+        );
       }
-      canvas.drawRect(
-        band.deflate(1),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..color = theme.currentLineBorder,
-      );
     }
 
     // Decorations (backgrounds and borders; underlines paint over text).
@@ -715,7 +733,8 @@ class EditorOverlayPainter extends CustomPainter {
       old.foldingVersion != foldingVersion ||
       old.indentGuides != indentGuides ||
       old.tabSize != tabSize ||
-      old.occurrences != occurrences;
+      old.occurrences != occurrences ||
+      old.suppressCurrentLine != suppressCurrentLine;
 }
 
 /// Whitespace rendering (Monaco `renderWhitespace`).
@@ -793,7 +812,13 @@ class EditorTextPainter extends CustomPainter {
         );
         glyphs.ellipsis.paint(
           canvas,
-          Offset(rect.left + 4, layout.lineTop(line) - scrollTop),
+          Offset(
+            rect.left + 4,
+            snapToDevicePixel(
+              layout.lineTop(line) - scrollTop,
+              layout.devicePixelRatio,
+            ),
+          ),
         );
       }
     }
@@ -888,7 +913,10 @@ class EditorTextPainter extends CustomPainter {
       canvas,
       Offset(
         left + decoration.afterMargin,
-        row.top + (layout.lineHeight - painter.height) / 2,
+        snapToDevicePixel(
+          row.top + (layout.lineHeight - painter.height) / 2,
+          layout.devicePixelRatio,
+        ),
       ),
     );
     painter.dispose();
@@ -1048,7 +1076,7 @@ class EditorCaretPainter extends CustomPainter {
     if (offset < contentEnd) {
       final unit = text.codeUnitAt(offset);
       final pair = unit >= 0xD800 && unit <= 0xDBFF && offset + 1 < contentEnd;
-      next = text.substring(offset, offset + (pair ? 2 : 1));
+      next = displayText(text.substring(offset, offset + (pair ? 2 : 1)));
     }
     var left = caret.left;
     var width = layout.spaceWidth;
@@ -1195,8 +1223,12 @@ class EditorGutterPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     final lineHeight = layout.lineHeight;
+    final pixelRatio = layout.devicePixelRatio;
     for (final line in layout.visibleLineNumbers) {
-      final top = layout.lineTop(line) - scrollTop;
+      final top = snapToDevicePixel(
+        layout.lineTop(line) - scrollTop,
+        pixelRatio,
+      );
       if (numberOf(line) case final number?) {
         // Upstream's relative current line number is left aligned.
         final relativeCurrent =
@@ -1208,7 +1240,10 @@ class EditorGutterPainter extends CustomPainter {
           relativeCurrent
               ? geometry.lineNumbersLeft + '$number'.length * glyphs.digitWidth
               : geometry.annotationsLeft,
-          top + (lineHeight - glyphs.lineHeight) / 2,
+          snapToDevicePixel(
+            top + (lineHeight - glyphs.lineHeight) / 2,
+            pixelRatio,
+          ),
           active: activeLines.contains(line),
         );
       }
@@ -1419,4 +1454,79 @@ class EditorGutterPainter extends CustomPainter {
       old.foldingEnabled != foldingEnabled ||
       old.decorations != decorations ||
       old.annotations != annotations;
+}
+
+/// Evaluates the smooth breathing intensity in `[0, 1]` for a normalized
+/// animation progress [t] in `[0, 1]`: breathes from editor background (`0`)
+/// to highlight (`1`), back to background (`0`), and settles at highlight (`1`)
+/// until the user interacts.
+double revealPulseIntensity(double t) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return 0.5 * (1 - math.cos(3 * math.pi * t));
+}
+
+/// Paints a breathing selection-style highlight band across revealed target
+/// lines `[firstLine..lastLine]` (one-based) in [contentRect].
+class EditorRevealPulsePainter extends CustomPainter {
+  EditorRevealPulsePainter({
+    required this.layout,
+    required this.contentRect,
+    required this.scrollTop,
+    required this.firstLine,
+    required this.lastLine,
+    required this.color,
+    required this.progress,
+  }) : super(repaint: progress);
+
+  final ViewportLayout layout;
+  final Rect contentRect;
+  final double scrollTop;
+  final int firstLine;
+  final int lastLine;
+  final Color color;
+  final ValueListenable<double> progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (contentRect.isEmpty) return;
+    final intensity = revealPulseIntensity(progress.value);
+    if (intensity <= 0.001) return;
+    final lineCount = layout.snapshot.lineCount;
+    if (lineCount <= 0) return;
+    final first = firstLine.clamp(1, lineCount);
+    final last = lastLine.clamp(first, lineCount);
+    int? visFirst;
+    int? visLast;
+    for (var line = first; line <= last; line++) {
+      if (!layout.hiddenLines.isHidden(line)) {
+        visFirst ??= line;
+        visLast = line;
+      }
+    }
+    if (visFirst == null || visLast == null) return;
+    final top = layout.lineTop(visFirst) - scrollTop;
+    final bottom =
+        layout.lineTop(visLast) + layout.lineRowsHeight(visLast) - scrollTop;
+    if (bottom < 0 || top > contentRect.height) return;
+
+    canvas.save();
+    canvas.clipRect(contentRect);
+    canvas.translate(contentRect.left, contentRect.top);
+    canvas.drawRect(
+      Rect.fromLTRB(0, top, contentRect.width, bottom),
+      Paint()..color = color.withValues(alpha: color.a * intensity),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant EditorRevealPulsePainter old) =>
+      old.layout != layout ||
+      old.contentRect != contentRect ||
+      old.scrollTop != scrollTop ||
+      old.firstLine != firstLine ||
+      old.lastLine != lastLine ||
+      old.color != color ||
+      old.progress != progress;
 }

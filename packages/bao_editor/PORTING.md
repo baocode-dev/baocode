@@ -393,16 +393,17 @@ Catalog and installer:
   copied components; each extension's `cgmanifest.json` is copied next to
   its files.
 - Deviation (2026-10-08): `installedExtensions` adds marketplace extensions
-  for languages VS Code has no grammar for, as if installed: Vue - Official
-  (vuejs/language-tools, pinned commit, MIT, its license at the end of
-  `LICENSE.txt`). They come after the built-in ones, as `extensionCmp`
-  sorts installed extensions. Only their listed languages (`vue`) are
+  for languages VS Code has no grammar for, as if installed: Even Better TOML
+  (tamasfe/taplo, pinned commit, MIT) and Vue - Official
+  (vuejs/language-tools, pinned commit, MIT), their licenses at the end of
+  `LICENSE.txt`. They come after the built-in ones, as `extensionCmp`
+  sorts installed extensions. Only their listed languages (`toml`, `vue`) are
   taken, not Vue's configurations for `html`, `markdown` and `jade`, and
-  their injections only into those languages' grammars: Vue's would also
-  reach `text.html.derivative` (VS Code's HTML grammar), `text.pug` and
-  Markdown, which then no longer match the colorize results. `manifest.json`
+  their injections only into those languages' grammars: their Markdown/HTML/Pug
+  injections would change the built-in colorize results. `manifest.json`
   records where they come from (`installedExtensions`), for the fixture
-  generator's raw-grammar check; `extra/App.vue` is their parity sample.
+  generator's raw-grammar check; `extra/Cargo.toml` and `extra/App.vue` are
+  their parity samples.
 - `manifest.json` order is VS Code's registration order: `plaintext` first
   (`modesRegistry.ts`, no `extension` key), then the extensions by folder
   name as `extensionCmp` (`extensionDescriptionRegistry.ts`) sorts them,

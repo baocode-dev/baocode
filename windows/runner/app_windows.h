@@ -84,6 +84,7 @@ class IdeWindow : public ViewWindow {
 //   close viewId                  closes it (the main one: hides it)
 //   focus viewId                  shows it in front, the keyboard's
 //   hide viewId                   hides it
+//   minimize viewId               minimizes it (taskbar button left)
 //   setTitle {viewId, title}      the taskbar's and Alt+Tab's title
 //   setEdited {viewId, edited}    (macOS' dot; nothing here)
 //   frame viewId                  {x, y, width, height, maximized,
@@ -182,6 +183,10 @@ class AppWindows : public WindowObserver {
   // was left so (see PlaceMain).
   int MainShowCommand(int show);
 
+  // Whether Flutter has already shown or hidden the main window itself
+  // (focus or hide on view 0): the first-frame callback then leaves it alone.
+  bool MainVisibilityHandled() const { return main_visibility_handled_; }
+
   // Where the main window is, and how big, for the next launch (see
   // PlaceMain).
   void KeepMainFrame();
@@ -200,6 +205,7 @@ class AppWindows : public WindowObserver {
   std::optional<int64_t> Create(const flutter::EncodableMap& arguments);
   void Close(int64_t view_id);
   void Hide(int64_t view_id);
+  void Minimize(int64_t view_id);
 
   // The stash's panel: a window kept over every other, with no taskbar
   // button and no place in Alt+Tab, made once and hidden between uses.
@@ -221,6 +227,7 @@ class AppWindows : public WindowObserver {
   flutter::BinaryMessenger* messenger_;
   HWND main_;
   bool maximize_main_on_show_ = false;
+  bool main_visibility_handled_ = false;
   bool started_ = false;
   Attention* attention_ = nullptr;
   std::map<int64_t, std::unique_ptr<IdeWindow>> windows_;

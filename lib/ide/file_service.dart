@@ -6,6 +6,7 @@ import 'package:bao_remote/search.dart';
 import 'package:path/path.dart' as p;
 
 import '../l10n/app_localizations.dart';
+import 'lsp/lsp_protocol.dart' show LspSourceException;
 import 'file_service_stub.dart'
     if (dart.library.io) 'file_service_io.dart'
     as platform;
@@ -48,6 +49,77 @@ abstract interface class IdeFileService {
   /// Makes the file [path] of [bytes] (a picture pasted beside a
   /// document); throws [IdeFileExistsException] when [path] exists.
   Future<void> writeBytes(String path, Uint8List bytes);
+}
+
+/// A file service that decodes and writes text files with character encodings
+/// (UTF-8, UTF-8 with BOM, UTF-16 LE/BE, GBK, GB18030, Shift JIS, Big5, …).
+abstract interface class IdeEncodedFiles implements IdeFileService {
+  /// Reads [path] as text, decoded with [encoding] when specified or
+  /// auto-detected (falling back to [defaultEncoding]).
+  Future<DecodedFileText> readEncoded(
+    String path, {
+    bool force = false,
+    String? encoding,
+    String defaultEncoding = TextEncodings.utf8Id,
+    bool autoGuess = true,
+  });
+
+  /// Writes [text] to [path], encoded with [encoding] (or the file's
+  /// previously read/written encoding when null).
+  Future<void> writeEncoded(
+    String path,
+    String text, {
+    String? expectedText,
+    String? encoding,
+  });
+}
+
+/// Reads [path] through [files] with encoding support when [files] implements
+/// [IdeEncodedFiles], falling back to [IdeFileService.read] otherwise.
+Future<DecodedFileText> readEncodedThrough(
+  IdeFileService files,
+  String path, {
+  bool force = false,
+  String? encoding,
+  String defaultEncoding = TextEncodings.utf8Id,
+  bool autoGuess = true,
+}) async {
+  if (files is IdeEncodedFiles) {
+    return files.readEncoded(
+      path,
+      force: force,
+      encoding: encoding,
+      defaultEncoding: defaultEncoding,
+      autoGuess: autoGuess,
+    );
+  }
+  final text = await files.read(path, force: force);
+  final resolved = encoding != null && encoding.isNotEmpty
+      ? TextEncodings.normalizeId(encoding)
+      : (text.startsWith('\uFEFF')
+            ? TextEncodings.utf8BomId
+            : TextEncodings.utf8Id);
+  return DecodedFileText(text, encoding: resolved);
+}
+
+/// Writes [text] to [path] through [files] with encoding support when [files]
+/// implements [IdeEncodedFiles], falling back to [IdeFileService.write].
+Future<void> writeEncodedThrough(
+  IdeFileService files,
+  String path,
+  String text, {
+  String? expectedText,
+  String? encoding,
+}) {
+  if (files is IdeEncodedFiles) {
+    return files.writeEncoded(
+      path,
+      text,
+      expectedText: expectedText,
+      encoding: encoding,
+    );
+  }
+  return files.write(path, text, expectedText: expectedText);
 }
 
 /// A file service of files on another machine (a remote project's host):
@@ -104,6 +176,8 @@ String localizedFileError(
   AppLocalizations l10n,
   Object error,
 ) => switch (error) {
+  LspSourceException(:final name, :final cause) =>
+    '${l10n.langSourceReadFailed(name)}\n${cause ?? l10n.langSourceUnavailable}',
   IdeFileConflictException(:final path) => l10n.fileErrorConflict(path),
   IdeFileNotFoundException(:final path) => l10n.fileErrorNotFound(path),
   IdeBinaryFileException(:final path) => l10n.fileErrorBinary(path),
@@ -120,6 +194,10 @@ Future<Uint8List> readFileBytes(String path) => platform.readFileBytes(path);
 
 /// How many bytes [path] takes, a file of this machine's.
 Future<int> fileByteSize(String path) => platform.fileByteSize(path);
+
+/// A lightweight version token for [path] on this machine (modified time and
+/// byte size), or null when it does not exist or cannot be stat'd.
+Future<Object?> fileStamp(String path) => platform.fileStamp(path);
 
 /// How many bytes [path] takes through [files], as [readBytesThrough]
 /// reads it; null where that cannot be told.
@@ -241,6 +319,85 @@ Future<Uint8List> readBytesThrough(IdeFileService files, String path) async {
   if (files is IdeHostFiles) return files.readBytes(path);
   return utf8.encode(await files.read(path, force: true));
 }
+
+/// [path]'s bytes through [files], a stretch of at most [length] at a time
+/// as they are listened for, and how many there are: a file of any size,
+/// not held whole (but from a host that reads none in stretches).
+Future<({int size, Stream<Uint8List> bytes})> readPiecesThrough(
+  IdeFileService files,
+  String path, {
+  int length = 1024 * 1024,
+}) async {
+  if (files is platform.LocalIdeFileService) {
+    return platform.readFilePieces(path, length);
+  }
+  if (files is IdeRangeFiles) {
+    final ranges = files as IdeRangeFiles;
+    final first = await ranges.readRange(path, 0, length);
+    final size = first.size;
+    Stream<Uint8List> bytes() async* {
+      var offset = first.bytes.length;
+      yield first.bytes;
+      while (offset < size) {
+        final want = size - offset < length ? size - offset : length;
+        final (:bytes, size: _) = await ranges.readRange(path, offset, want);
+        if (bytes.isEmpty) break;
+        offset += bytes.length;
+        yield bytes;
+      }
+    }
+
+    return (size: size, bytes: bytes());
+  }
+  final bytes = await readBytesThrough(files, path);
+  return (size: bytes.length, bytes: Stream.value(bytes));
+}
+
+/// [bytes] written to [path] through [files] as they come: here straight
+/// to disk, on a host a stretch at a time where it can be; nothing left of
+/// it when they fail.
+Future<void> writePiecesThrough(
+  IdeFileService files,
+  String path,
+  Stream<Uint8List> bytes,
+) async {
+  if (files is platform.LocalIdeFileService) {
+    return platform.writeFilePieces(path, bytes);
+  }
+  if (files is IdeRangeFiles) {
+    final ranges = files as IdeRangeFiles;
+    var offset = 0;
+    var made = false;
+    try {
+      await for (final piece in bytes) {
+        if (!made) {
+          await files.writeBytes(path, piece);
+          made = true;
+        } else {
+          await ranges.appendBytes(path, offset, piece);
+        }
+        offset += piece.length;
+      }
+      if (!made) await files.writeBytes(path, Uint8List(0));
+    } on Object {
+      if (made) await files.delete(path).catchError((Object _) {});
+      rethrow;
+    }
+    return;
+  }
+  final all = BytesBuilder(copy: false);
+  await bytes.forEach(all.add);
+  await files.writeBytes(path, all.takeBytes());
+}
+
+/// Whether [files] are this machine's: [listLocalProjectFiles] lists them.
+bool isLocalFileService(IdeFileService files) =>
+    files is platform.LocalIdeFileService;
+
+/// As [listProjectFiles] for a local project, on the calling isolate: for
+/// one that is not the UI's.
+IdeFileListing listLocalProjectFiles(String root, int limit) =>
+    platform.listProjectFilesSync(root, ideIndexExcludedDirectories, limit);
 
 /// Every regular file under [root], skipping [ideIndexExcludedDirectories],
 /// at most [limit]. Local projects are walked on a background isolate;

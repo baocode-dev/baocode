@@ -10,6 +10,7 @@ import '../permissions/shell_command.dart';
 import '../util/ids.dart';
 import '../util/json.dart';
 import '../util/processes.dart';
+import '../util/windows_paths.dart';
 import 'tool.dart';
 
 /// Runs a shell command.
@@ -46,16 +47,23 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
 - End commit messages and pull request descriptions with the attribution lines the conversation gives in a <system-reminder>, when it gives any.''';
 
   /// What the shell is, where it is not what a model expects of the
-  /// platform: BaoCode Bash on Windows.
-  static String _shellNote(AgentSession session) => session.shell.baoBash
-      ? '- The shell is bash (BaoCode Bash), with `rg`, `grep`, `sed`, `awk`, `find`, `xargs`, `jq`, `tar` and the other usual Unix tools built in. Write paths as `C:\\x`, `C:/x` or `/c/x`: all name the same file. Windows programs on the PATH run as usual.\n'
-      : '';
+  /// platform: BaoCode Bash or PowerShell on Windows.
+  static String _shellNote(AgentSession session) => switch (session.shell) {
+    Shell(baoBash: true) => '- ${Shell.baoBashNote}\n',
+    Shell(kind: ShellKind.powershell) => '- ${Shell.powershellNote}\n',
+    _ => '',
+  };
 
   /// How to search, with what this machine has: a model told of `rg`
   /// where there is none spends a call finding that out, and one left to
   /// cmd.exe's own writes scripts to search with.
   static String _search(AgentSession session) {
     final posix = session.shell.posix;
+    if (session.shell.kind == ShellKind.powershell) {
+      return session.fileIndex.ripgrep != null
+          ? "To find files and what is in them, search here: `rg` for text, `rg --files -g '<glob>'` for names. Search rather than write a script to."
+          : 'To find files and what is in them, search here (ripgrep is not installed): `Get-ChildItem -Recurse -File | Select-String -Pattern "text"` for text, `Get-ChildItem -Recurse -Filter "*name*"` for names. Search rather than write a script to.';
+    }
     if (session.shell.baoBash || session.fileIndex.ripgrep != null) {
       return posix
           ? "To find files and what is in them, search here: `rg` (or `grep -rn`) for text, `rg --files -g '<glob>'` (or `find`) for names. Search rather than write a script to."
@@ -270,8 +278,8 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
     final maxOutput =
         asInt(session.environment['BASH_MAX_OUTPUT_LENGTH']) ??
         defaultMaxOutput;
-    final stdout = _truncate(_trimEnd(running.stdout.toString()), maxOutput);
-    final stderr = _truncate(_trimEnd(running.stderr.toString()), maxOutput);
+    final stdout = truncateOutput(_trimEnd(running.stdout.toString()), maxOutput);
+    final stderr = truncateOutput(_trimEnd(running.stderr.toString()), maxOutput);
     final parts = <String>[
       if (stdout.isNotEmpty) stdout,
       if (stderr.isNotEmpty) stderr,
@@ -280,7 +288,7 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
     if (timedOut) {
       text = [
         if (text.isNotEmpty) text,
-        'Command timed out after ${_seconds(timeout)}',
+        'Command timed out after ${formatDuration(timeout)}',
       ].join('\n');
     } else if (interrupted) {
       text = [if (text.isNotEmpty) text, 'Command was interrupted'].join('\n');
@@ -330,8 +338,11 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
     return Duration(milliseconds: asked.clamp(1000, maxMs));
   }
 
-  static String _seconds(Duration duration) =>
-      duration.inMinutes >= 1 && duration.inSeconds % 60 == 0
+  /// Formats a command timeout [duration] for display (`2m`, `30s`, `250ms`).
+  static String formatDuration(Duration duration) =>
+      duration.inMilliseconds < 1000
+      ? '${duration.inMilliseconds}ms'
+      : duration.inMinutes >= 1 && duration.inSeconds % 60 == 0
       ? '${duration.inMinutes}m'
       : '${duration.inSeconds}s';
 
@@ -351,6 +362,8 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
       // Left in the temp folder.
     }
     if (ended == null || ended.isEmpty) return null;
+    // Git Bash's `pwd`: `/c/x`.
+    if (Platform.isWindows) ended = windowsDrivePath(ended);
     final permissions = context.session.permissions;
     if (permissions.inWorkingDirectories(ended) ||
         _sameDirectory(ended, context.cwd)) {
@@ -373,14 +386,28 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
 
   static String _trimEnd(String text) => text.replaceFirst(RegExp(r'\s+$'), '');
 
-  /// [text] cut to [max] characters, from its middle.
-  static String _truncate(String text, int max) {
+  /// [text] cut to [max] characters, from its middle, without splitting UTF-16
+  /// surrogate pairs.
+  static String truncateOutput(String text, int max) {
     if (text.length <= max) return text;
-    final head = text.substring(0, max ~/ 2);
-    final tail = text.substring(text.length - max ~/ 2);
-    final dropped = '\n'
-        .allMatches(text.substring(max ~/ 2, text.length - max ~/ 2))
-        .length;
+    var headEnd = max ~/ 2;
+    if (headEnd > 0 &&
+        headEnd < text.length &&
+        text.codeUnitAt(headEnd - 1) >= 0xD800 &&
+        text.codeUnitAt(headEnd - 1) <= 0xDBFF) {
+      headEnd--;
+    }
+    var tailStart = text.length - max ~/ 2;
+    if (tailStart < headEnd) tailStart = headEnd;
+    if (tailStart > 0 &&
+        tailStart < text.length &&
+        text.codeUnitAt(tailStart) >= 0xDC00 &&
+        text.codeUnitAt(tailStart) <= 0xDFFF) {
+      tailStart++;
+    }
+    final head = text.substring(0, headEnd);
+    final tail = text.substring(tailStart);
+    final dropped = '\n'.allMatches(text.substring(headEnd, tailStart)).length;
     return '$head\n\n... [$dropped lines truncated] ...\n\n$tail';
   }
 }

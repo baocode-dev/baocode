@@ -47,6 +47,16 @@ import 'default_keybindings.dart' show CommandInfo;
 
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
 
+enum ComposerSendShortcut {
+  enter,
+  ctrlEnter;
+
+  static const settingKey = 'chat.composer.sendShortcut';
+
+  static ComposerSendShortcut fromSetting(Object? value) =>
+      value == ctrlEnter.name ? ctrlEnter : enter;
+}
+
 /// The chat's command ids.
 abstract final class ChatCommandIds {
   // The window's: its agents and panes.
@@ -310,6 +320,13 @@ const _tool =
     '${ChatContextKeys.hasToolConfirmation} && !textInputFocus || '
     '${ChatContextKeys.hasToolConfirmation} && $_input';
 
+/// The default Send binding omitted when only Ctrl+Enter / Cmd+Enter sends.
+const chatSubmitEnter = KeybindingEntry(
+  key: 'enter',
+  command: ChatCommandIds.submit,
+  when: _input,
+);
+
 /// Their default keybindings, as keybindings.json writes them: of a
 /// command's, the last is the one shown.
 final List<KeybindingEntry> chatExtraKeybindings = [
@@ -425,16 +442,16 @@ final List<KeybindingEntry> chatExtraKeybindings = [
       when: _window,
     ),
   // Search: over Go to File and Show All Commands in the chat layout (the
-  // IDE keeps them), ⇧⌘P the one shown.
+  // IDE keeps them), ⌘P / Ctrl+P the one shown (matching the IDE).
   const KeybindingEntry(
-    key: 'ctrl+p',
-    mac: 'cmd+p',
+    key: 'ctrl+shift+p',
+    mac: 'shift+cmd+p',
     command: ChatCommandIds.search,
     when: _window,
   ),
   const KeybindingEntry(
-    key: 'ctrl+shift+p',
-    mac: 'shift+cmd+p',
+    key: 'ctrl+p',
+    mac: 'cmd+p',
     command: ChatCommandIds.search,
     when: _window,
   ),
@@ -514,14 +531,6 @@ final List<KeybindingEntry> chatExtraKeybindings = [
     when: _input,
   ),
   const KeybindingEntry(
-    key: 'escape',
-    command: ChatCommandIds.cancel,
-    when:
-        '$_input && ${ChatContextKeys.requestInProgress} && '
-        '!${ChatContextKeys.currentlyEditing} && '
-        '!${ChatContextKeys.suggestWidgetVisible}',
-  ),
-  const KeybindingEntry(
     key: 'ctrl+escape',
     mac: 'cmd+escape',
     win: 'alt+backspace',
@@ -573,10 +582,13 @@ final List<KeybindingEntry> chatExtraKeybindings = [
   ),
   // Its input's.
   const KeybindingEntry(
-    key: 'enter',
+    key: 'ctrl+enter',
+    mac: 'cmd+enter',
     command: ChatCommandIds.submit,
-    when: _input,
+    // Approving a pending tool request takes precedence over sending a draft.
+    when: '$_input && !${ChatContextKeys.hasToolConfirmation}',
   ),
+  chatSubmitEnter,
   const KeybindingEntry(
     key: 'escape',
     command: ChatCommandIds.cancelEdit,

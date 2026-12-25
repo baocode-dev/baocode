@@ -266,4 +266,105 @@ void main() {
     expect(UsageSkill.stale('${UsageSkill.marker}\nold', text), isTrue);
     expect(UsageSkill.stale('my own skill', text), isFalse);
   });
+
+  test('explicit UsageCall.costUsd round-trips and takes precedence over UsagePrices', () async {
+    final reported = UsageCall(
+      at: now,
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'amp',
+      providerName: 'Amp',
+      protocol: 'plugin',
+      model: 'claude-sonnet-4-6',
+      session: 's-plug',
+      input: 1000000,
+      output: 100000,
+      reasoning: 25000,
+      costUsd: 0.042,
+    );
+    final decoded = UsageCall.decode(reported.encode())!;
+    expect(decoded.costUsd, 0.042);
+    expect(decoded.brief.costUsd, 0.042);
+    expect(decoded.labeled(sessionTitle: 'Hi').costUsd, 0.042);
+    expect(decoded.withQuota(const {'five_hour': 0.2}, const {}).costUsd, 0.042);
+
+    final unpriced = UsageCall(
+      at: now.add(const Duration(seconds: 10)),
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'codex',
+      providerName: 'Codex',
+      protocol: 'plugin',
+      model: 'gpt-5.4',
+      session: 's-plug',
+      input: 1000000,
+      output: 0,
+    );
+    final costOnly = UsageCall(
+      at: now.add(const Duration(seconds: 20)),
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'gemini',
+      providerName: 'Gemini CLI',
+      protocol: 'plugin',
+      model: 'gemini-2.5-pro',
+      session: 's-plug',
+      costUsd: 0.01,
+    );
+
+    final prices = UsagePrices({
+      '*/claude-sonnet-4-6': const ModelPrice(input: 3, output: 15),
+      'codex/gpt-5.4': const ModelPrice(input: 2, output: 8),
+    });
+    // Explicit costUsd wins over configured table price; codex falls back to table.
+    expect(prices.callCost(reported), (amount: 0.042, currency: 'USD'));
+    expect(prices.callCost(unpriced), (amount: 2.0, currency: 'USD'));
+    expect(prices.callCost(costOnly), (amount: 0.01, currency: 'USD'));
+
+    final summary = UsageSummary.of(
+      [reported, unpriced, costOnly],
+      const UsageFilter(),
+      prices: prices,
+    );
+    expect(summary.totals.cost.byCurrency['USD'], closeTo(2.052, 1e-9));
+    expect(summary.totals.cost.unpriced, 0);
+    expect(summary.totals.cost.parts['USD']!.total, closeTo(2.052, 1e-9));
+    expect(summary.providers, {
+      'amp': 'Amp',
+      'codex': 'Codex',
+      'gemini': 'Gemini CLI',
+    });
+
+    final turns = turnCostsOf(
+      [reported, costOnly],
+      [(sentAt: now, worked: const Duration(seconds: 5))],
+      prices: prices,
+    );
+    expect(turns.single!.byCurrency['USD'], closeTo(0.052, 1e-9));
+
+    final ledger = UsageLedger(MemoryUsageStorage(), clock: () => now);
+    ledger.record(reported);
+    final report = await UsageTools.reportOf(
+      const {'session': 's-plug'},
+      current: 's-plug',
+      ledger: ledger,
+      prices: prices,
+      now: now,
+    );
+    final latest = (report['latestCalls']! as List).single as Map;
+    expect(latest['upstream'], 'Amp');
+    expect(latest['reasoning'], 25000);
+    expect(latest['cost'], {'USD': 0.042});
+
+    final priceReport = await UsageTools.pricesOf(
+      const {},
+      ledger: ledger,
+      prices: prices,
+      now: now,
+    );
+    final seen = (priceReport['modelsCalledLast30Days']! as List).single as Map;
+    expect(seen['upstream'], 'amp');
+    expect(seen['upstreamName'], 'Amp');
+    ledger.dispose();
+  });
 }

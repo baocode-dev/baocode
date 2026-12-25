@@ -91,10 +91,18 @@ final _trailing = RegExp(r'[.:]$');
   String path;
   int end;
   if (start < text.length && text[start] == '"') {
-    final close = text.indexOf('"', start + 1);
+    var close = -1;
+    for (var i = start + 1; i < text.length; i++) {
+      final code = text.codeUnitAt(i);
+      if (code == 0x0A) return null; // '\n'
+      if (code == 0x22) {
+        // '"'
+        close = i;
+        break;
+      }
+    }
     if (close < 0) return null;
     path = text.substring(start + 1, close);
-    if (path.contains('\n')) return null;
     end = close + 1;
   } else {
     end = start;
@@ -123,6 +131,10 @@ sealed class AppendedText {
 
   /// How the message's text refers to it, in brackets.
   String get reference;
+
+  /// The line over its [content] after the message's text: its
+  /// [reference], and what it is where that does not say.
+  String get header => reference;
 
   /// What goes after the message's text.
   String get content;
@@ -192,6 +204,11 @@ class CodeReference extends AppendedText {
 /// `[Pasted text #1 +120 lines]`, as Claude Code's own input does, and
 /// carries it after its text (see [codeAppendix]); or, longer still, where
 /// it is kept ([file], see PasteStore).
+///
+/// Or text [quoted] from the conversation (its selection's Quote), which
+/// goes as a paste does, whatever its length: `[Quote #1]`, numbered apart
+/// from the pastes, and said to be the user's quote where it goes after the
+/// message's text.
 @immutable
 class PastedText extends AppendedText {
   const PastedText({
@@ -199,10 +216,14 @@ class PastedText extends AppendedText {
     required this.text,
     this.file,
     this.lines,
+    this.quoted = false,
   });
 
-  /// Of the pastes in the message, from 1.
+  /// Of the pastes in the message (or of its quotes), from 1.
   final int number;
+
+  /// Quoted from the conversation, not pasted.
+  final bool quoted;
 
   /// What was pasted; empty for one kept in a [file], until read.
   final String text;
@@ -215,12 +236,22 @@ class PastedText extends AppendedText {
   final int? lines;
 
   /// This, kept at [path].
-  PastedText storedAt(String path) =>
-      PastedText(number: number, text: '', file: path, lines: extraLines);
+  PastedText storedAt(String path) => PastedText(
+    number: number,
+    text: '',
+    file: path,
+    lines: extraLines,
+    quoted: quoted,
+  );
 
-  /// This, as the message's paste [number].
-  PastedText numbered(int number) =>
-      PastedText(number: number, text: text, file: file, lines: lines);
+  /// This, as the message's paste (or quote) [number].
+  PastedText numbered(int number) => PastedText(
+    number: number,
+    text: text,
+    file: file,
+    lines: lines,
+    quoted: quoted,
+  );
 
   /// Pasted as a tag past this many characters…
   static const maxLength = 1000;
@@ -230,24 +261,32 @@ class PastedText extends AppendedText {
 
   /// Whether pasting [text] puts it in as a tag rather than as text.
   static bool isLong(String text) =>
-      text.length > maxLength || '\n'.allMatches(text).length > maxLineBreaks;
+      text.length > maxLength || hasMoreNewlinesThan(text, maxLineBreaks);
 
   /// Its line breaks, the last one aside: the lines past the first.
   int get extraLines {
     if (lines case final lines?) return lines;
-    final trimmed = text.endsWith('\n')
-        ? text.substring(0, text.length - 1)
-        : text;
-    return '\n'.allMatches(trimmed).length;
+    return countExtraLines(text);
   }
 
-  /// `[Pasted text #1 +120 lines]`, or `[Pasted text #1]` for one line.
+  /// `[Pasted text #1 +120 lines]`, or `[Pasted text #1]` for one line; a
+  /// quote's, `[Quote #1]`.
   @override
   String get reference => switch (extraLines) {
+    _ when quoted => '[Quote #$number]',
     0 => '[Pasted text #$number]',
     1 => '[Pasted text #$number +1 line]',
     final lines => '[Pasted text #$number +$lines lines]',
   };
+
+  /// A quote's says whose it is and where from, for the agent to take it
+  /// as the user's pointing at those words, not as text to work on.
+  @override
+  String get header => quoted ? '$reference $quoteNote' : reference;
+
+  static const quoteNote =
+      '(text the user selected and quoted from the '
+      'conversation)';
 
   /// The text, or where it is kept (see [keptNote]).
   @override
@@ -271,6 +310,7 @@ class PastedText extends AppendedText {
     'text': text,
     'file': ?file,
     'lines': ?lines,
+    if (quoted) 'quoted': true,
   };
 
   static PastedText fromJson(Map<String, Object?> json) => PastedText(
@@ -278,6 +318,7 @@ class PastedText extends AppendedText {
     text: json['text'] as String,
     file: json['file'] as String?,
     lines: json['lines'] as int?,
+    quoted: json['quoted'] == true,
   );
 
   @override
@@ -286,10 +327,11 @@ class PastedText extends AppendedText {
       other.number == number &&
       other.text == text &&
       other.file == file &&
-      other.lines == lines;
+      other.lines == lines &&
+      other.quoted == quoted;
 
   @override
-  int get hashCode => Object.hash(number, text, file, lines);
+  int get hashCode => Object.hash(number, text, file, lines, quoted);
 }
 
 /// A stash (see lib/stash/), put in the composer by `@` or dragged there:
@@ -362,21 +404,22 @@ abstract final class CopiedCode {
     return normalized(last.code) == normalized(text) ? last : null;
   }
 
-  @visibleForTesting
+  /// A copy that does not refer to a host file supersedes the old reference.
   static void clear() => _last = null;
 }
 
 /// The code (and long pastes) a message refers to, as it is sent after the
 /// message's text: after an empty line, each reference in brackets on a
-/// line of its own, then its lines between fences of backticks; a paste
-/// kept in a file, where it is (see [PastedText.keptNote]).
+/// line of its own (its [AppendedText.header]), then its lines between
+/// fences of backticks; a paste kept in a file, where it is (see
+/// [PastedText.keptNote]).
 String codeAppendix(Iterable<AppendedText> references) {
   final buffer = StringBuffer();
   for (final reference in references) {
     if (reference case PastedText(file: _?)) {
       buffer
         ..write('\n\n')
-        ..write(reference.reference)
+        ..write(reference.header)
         ..write('\n')
         ..write(reference.content);
       continue;
@@ -386,7 +429,7 @@ String codeAppendix(Iterable<AppendedText> references) {
     if (code.endsWith('\n')) code = code.substring(0, code.length - 1);
     buffer
       ..write('\n\n')
-      ..write(reference.reference)
+      ..write(reference.header)
       ..write('\n')
       ..write(fence)
       ..write('\n')
@@ -428,40 +471,96 @@ String _fenceFor(String code) {
 
 final _referenceLine = RegExp(r'^\[(.+):(\d+)(?:-(\d+))?\]$');
 final _pastedLine = RegExp(r'^\[Pasted text #(\d+)(?: \+(\d+) lines?)?\]$');
+final _quoteLine = RegExp(
+  '^\\[Quote #(\\d+)\\] ${RegExp.escape(PastedText.quoteNote)}\$',
+);
 final _stashLine = RegExp(r'^\[Stash #(\d+)\]$');
+
+/// Whether [text] has strictly more than [limit] `\n` line breaks, without
+/// scanning the rest of [text] once exceeded.
+bool hasMoreNewlinesThan(String text, int limit) {
+  var count = 0;
+  var at = 0;
+  while (true) {
+    final nl = text.indexOf('\n', at);
+    if (nl < 0) return false;
+    if (++count > limit) return true;
+    at = nl + 1;
+  }
+}
+
+/// Counts line breaks in [text], ignoring a single trailing `\n`.
+int countExtraLines(String text) {
+  final end = text.endsWith('\n') ? text.length - 1 : text.length;
+  var count = 0;
+  var at = 0;
+  while (at < end) {
+    final nl = text.indexOf('\n', at);
+    if (nl < 0 || nl >= end) break;
+    count++;
+    at = nl + 1;
+  }
+  return count;
+}
+
+bool _isOnlyBackticks(String line) {
+  if (line.length < 3) return false;
+  for (var i = 0; i < line.length; i++) {
+    if (line.codeUnitAt(i) != 0x60) return false;
+  }
+  return true;
+}
 
 /// The last block of a [codeAppendix] at the end of [text], and the text
 /// before it; null when it does not end in one.
 ({String body, AppendedText reference})? _lastBlock(String text) {
-  final lines = text.split('\n');
+  final lastNl = text.lastIndexOf('\n');
+  final lastLine = lastNl < 0 ? text : text.substring(lastNl + 1);
   // A paste kept in a file: an empty line, its reference, where it is.
-  if (PastedText._keptNote.firstMatch(lines.last) case final kept?
-      when lines.length >= 3 && lines[lines.length - 3].isEmpty) {
-    final match = _pastedLine.firstMatch(lines[lines.length - 2]);
+  if (PastedText._keptNote.firstMatch(lastLine) case final kept?) {
+    if (lastNl <= 0) return null;
+    final headerNl = text.lastIndexOf('\n', lastNl - 1);
+    if (headerNl < 0) return null;
+    // The line before header must be empty (at index 0 or preceded by '\n').
+    if (headerNl > 0 && text.codeUnitAt(headerNl - 1) != 0x0A) return null;
+    final header = text.substring(headerNl + 1, lastNl);
+    final quote = _quoteLine.firstMatch(header);
+    final match = quote ?? _pastedLine.firstMatch(header);
     if (match == null) return null;
     return (
-      body: lines.sublist(0, lines.length - 3).join('\n'),
+      body: headerNl == 0 ? '' : text.substring(0, headerNl - 1),
       reference: PastedText(
         number: int.parse(match[1]!),
         text: '',
         file: kept[1],
-        lines: int.parse(match[2] ?? '0'),
+        lines: quote == null ? int.parse(match[2] ?? '0') : null,
+        quoted: quote != null,
       ),
     );
   }
-  final fence = lines.last;
-  if (fence.length < 3 || fence.replaceAll('`', '').isNotEmpty) return null;
+  if (!_isOnlyBackticks(lastLine) || lastNl <= 0) return null;
+  final fence = lastLine;
   // No line of the code is the fence (see [_fenceFor]).
-  final open = lines.lastIndexOf(fence, lines.length - 2);
+  final needle = '\n$fence\n';
+  final found = text.lastIndexOf(needle, lastNl);
+  if (found < 2) return null;
   // An empty line, the reference, the opening fence.
-  if (open < 3 || lines[open - 2].isNotEmpty) return null;
-  final header = lines[open - 1];
-  final content = lines.sublist(open + 1, lines.length - 1).join('\n');
+  final headerNl = text.lastIndexOf('\n', found - 1);
+  if (headerNl < 1 || text.codeUnitAt(headerNl - 1) != 0x0A) return null;
+  final header = text.substring(headerNl + 1, found);
+  final openEnd = found + 1 + fence.length;
+  final content = openEnd >= lastNl ? '' : text.substring(openEnd + 1, lastNl);
   final AppendedText reference;
   if (_pastedLine.firstMatch(header) case final match?) {
     reference = PastedText(number: int.parse(match[1]!), text: content);
     // Its count of lines is the text's own.
     if (reference.reference != header) return null;
+  } else if (_quoteLine.firstMatch(header) case final match?) {
+    reference = PastedText(
+      number: int.parse(match[1]!),
+      text: content,
+      quoted: true,
+    );
   } else if (_stashLine.firstMatch(header) case final match?) {
     reference = StashReference(id: int.parse(match[1]!), text: content);
   } else if (_referenceLine.firstMatch(header) case final match?) {
@@ -475,5 +574,5 @@ final _stashLine = RegExp(r'^\[Stash #(\d+)\]$');
   } else {
     return null;
   }
-  return (body: lines.sublist(0, open - 2).join('\n'), reference: reference);
+  return (body: text.substring(0, headerNl - 1), reference: reference);
 }

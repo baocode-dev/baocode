@@ -57,13 +57,24 @@ enum ChatMinimapElasticity {
   String get setting => name;
 }
 
+/// Which side of the column a minimap is on.
+enum ChatMinimapSide {
+  left,
+  right;
+
+  /// As settings.json has it: its name.
+  String get setting => name;
+}
+
 /// A conversation's minimap, as an editor's: every row of the history
 /// sampled down to strokes (its lines of text, the user's messages, code,
 /// steps), the part in view under a drop of liquid glass that follows it
 /// (shown while the history is scrolled, or the pointer is over it), and a
-/// press or a drag on it scrolls there. In the margin left of the column
-/// when there is room for it (not in a narrow pane), and once the
-/// conversation is long ([longAfter]).
+/// press or a drag on it scrolls there. In the margin beside the column, on
+/// the [side] chosen, when there is room for it (not in a narrow pane), and
+/// once the conversation is long ([longAfter]). Where the side panel's rail
+/// floats over that margin's top (see [ChatColumnInset.rail]), under it
+/// instead, in line with it.
 ///
 /// Light to keep: an item is sampled once, and again only when it changes
 /// (a changed item is a new one); only the strokes in sight are painted, and
@@ -71,6 +82,7 @@ enum ChatMinimapElasticity {
 class ChatMinimap extends StatefulWidget {
   const ChatMinimap({
     super.key,
+    this.cacheKey,
     required this.rowCount,
     required this.rowAt,
     required this.span,
@@ -80,12 +92,22 @@ class ChatMinimap extends StatefulWidget {
     required this.scrolling,
     required this.onSeek,
     required this.onSeekEnd,
+    this.at = ChatMinimapSide.left,
     this.onPointerDown,
     this.onPointerSignal,
     this.onPointerPanZoomStart,
     this.onPointerPanZoomUpdate,
     this.onPointerPanZoomEnd,
   });
+
+  /// Optional identity key (typically the conversation's [ChatFeed]) used
+  /// to retain sampled row layouts across widget recreation when switching
+  /// between conversations.
+  final Object? cacheKey;
+
+  /// The side of the column it is on: the one the column keeps its room
+  /// on.
+  final ChatMinimapSide at;
 
   final int rowCount;
   final ChatMinimapRow Function(int index) rowAt;
@@ -125,16 +147,17 @@ class ChatMinimap extends StatefulWidget {
   static const _narrow = 24.0;
   static const _outset = 3.0;
 
-  /// The least kept between it and the history's left edge, and between it
-  /// and the column (more, for the text to breathe beside it); the most
-  /// between it and the column, however roomy the margin.
+  /// The least kept between it and the history's edge, and between it and
+  /// the column (more, for the text to breathe beside it); the most between
+  /// it and the column, however roomy the margin.
   static const _edgeGap = 12.0;
   static const _columnGap = 20.0;
   static const _maxColumnGap = 32.0;
 
-  /// The margin it takes left of a conversation's column, from the
+  /// The margin it takes beside a conversation's column, from the
   /// conversation's edge: a column with a minimap leaves it clear while it
-  /// can (see [ChatColumn.room]); at the right it reaches the margin.
+  /// can (see [ChatColumn.room]); on the other side it reaches the margin
+  /// (at the left, level with the composer).
   static const room = _edgeGap + _narrow + _columnGap;
 
   /// The least a column keeps of its width to leave [room]; narrower than
@@ -158,20 +181,29 @@ class ChatMinimap extends StatefulWidget {
   /// Kept above and below it.
   static const _inset = 14.0;
 
-  /// Where its track is beside [column] (the history's): its left and
-  /// width; null where the margin has no room for it.
+  /// Where its track is beside [column] (the history's, [width] wide), on
+  /// [side]: its left and width; null where the margin has no room for it.
   static ({double left, double width})? besides(
-    ({double left, double width}) column,
-  ) {
+    ({double left, double width}) column, {
+    required double width,
+    ChatMinimapSide side = ChatMinimapSide.left,
+  }) {
     if (column.width <= 0) return null;
-    final spare = column.left - _narrow;
+    final right = side == ChatMinimapSide.right;
+    final margin = right ? width - column.left - column.width : column.left;
+    final spare = margin - _narrow;
     if (spare < _edgeGap + _columnGap) return null;
     // Half way, within bounds: never nearer the edge than [_edgeGap].
     final gap = math.min(
       (spare / 2).clamp(_columnGap, _maxColumnGap),
       spare - _edgeGap,
     );
-    return (left: column.left - gap - _narrow, width: _narrow);
+    return (
+      left: right
+          ? column.left + column.width + gap
+          : column.left - gap - _narrow,
+      width: _narrow,
+    );
   }
 
   /// settings.json's `chat.minimap`: whether a conversation in the agents'
@@ -240,13 +272,33 @@ class ChatMinimap extends StatefulWidget {
   static Object? elasticitySetting(ChatMinimapElasticity level) =>
       level == defaultElasticity ? null : level.setting;
 
-  /// Sets [enabled], [glass] and [elasticity] from [read] now and whenever
-  /// [changes] notifies.
+  /// settings.json's `chat.minimapSide`: which side of the column it is on,
+  /// as Settings → Appearance sets it. Unset: [defaultSide].
+  static const sideKey = 'chat.minimapSide';
+  static const defaultSide = ChatMinimapSide.left;
+
+  static final ValueNotifier<ChatMinimapSide> side = ValueNotifier(defaultSide);
+
+  /// [value] as settings.json has it; [defaultSide] when it is none.
+  static ChatMinimapSide parseSide(Object? value) =>
+      ChatMinimapSide.values
+          .where((side) => side.setting == value)
+          .firstOrNull ??
+      defaultSide;
+
+  /// [value] as settings.json keeps it; null (not written) for
+  /// [defaultSide].
+  static Object? sideSetting(ChatMinimapSide value) =>
+      value == defaultSide ? null : value.setting;
+
+  /// Sets [enabled], [glass], [elasticity] and [side] from [read] now and
+  /// whenever [changes] notifies.
   static void follow(Listenable changes, Object? Function(String key) read) {
     void update() {
       enabled.value = parse(read(settingKey));
       glass.value = parseGlass(read(glassKey));
       elasticity.value = parseElasticity(read(elasticityKey));
+      side.value = parseSide(read(sideKey));
     }
 
     update();
@@ -260,6 +312,13 @@ class ChatMinimap extends StatefulWidget {
 class _ChatMinimapState extends State<ChatMinimap>
     with TickerProviderStateMixin {
   // --- Samples ---------------------------------------------------------------
+
+  /// Retained sampled rows per conversation key so switching back skips
+  /// re-sampling unchanged items.
+  static final Expando<
+    ({double width, UserMessageStyle style, Map<ChatItem, _Sample> samples})
+  >
+  _sampleCache = Expando('chat minimap samples');
 
   /// Each item's, as last sampled: a changed item is a new one.
   Map<ChatItem, _Sample> _samples = Map.identity();
@@ -286,7 +345,12 @@ class _ChatMinimapState extends State<ChatMinimap>
     final width = math.max(160.0, (columnWidth / 16).round() * 16.0);
     final style = UserMessageStyle.current.value;
     if (width != _columnWidth || style != _style) {
-      _samples = Map.identity();
+      final key = widget.cacheKey;
+      final cached = key == null ? null : _sampleCache[key];
+      _samples =
+          cached != null && cached.width == width && cached.style == style
+          ? cached.samples
+          : Map.identity();
       _columnWidth = width;
       _style = style;
       _stale = true;
@@ -327,6 +391,9 @@ class _ChatMinimapState extends State<ChatMinimap>
     }
     if (same < common || count != _rows.length) _dropTilesFrom(tops[same]);
     _samples = samples;
+    if (widget.cacheKey case final key?) {
+      _sampleCache[key] = (width: width, style: style, samples: samples);
+    }
     _rows = rows;
     _tops = tops;
   }
@@ -387,6 +454,128 @@ class _ChatMinimapState extends State<ChatMinimap>
 
   /// Its width, as last placed.
   double _width = ChatMinimap._narrow;
+
+  // --- Under the rail --------------------------------------------------------
+  //
+  // The side panel's rail floats over the top of the conversation's margin
+  // (see ChatColumnInset.rail). A minimap on that side is under it, at any
+  // width: in line with it, from below it, the two one column of the
+  // margin's. How far the rail is from that edge of the box, and down from
+  // its top, is the same however wide the window is and however zoomed: it
+  // is read off the two once laid out (after a frame the minimap is built
+  // in, and as the rail changes), and the minimap is placed from the edge
+  // as it is laid out, in the same frame as the rail.
+
+  /// Last measured clearance per [ChatRail] so switching conversations starts
+  /// under the rail on Frame 1 without flashing over it and jumping down.
+  static final Expando<({ChatMinimapSide side, double below, double? fromEdge})>
+  _railClearance = Expando('chat minimap rail clearance');
+
+  /// How far down past [ChatMinimap._inset] it starts.
+  double _underRail = 0;
+
+  /// How far the rail's middle is from the box's edge on its side, where
+  /// the minimap is under it; null where it is not.
+  double? _railFromEdge;
+
+  /// Whether [_underRail] and [_railFromEdge] have been resolved for [_rail].
+  bool _railResolved = false;
+
+  ChatRail? _rail;
+
+  void _seedRailClearance(ChatRail? rail) {
+    if (rail == null) {
+      _underRail = 0;
+      _railFromEdge = null;
+      _railResolved = true;
+      return;
+    }
+    if (_railClearance[rail] case final kept? when kept.side == widget.at) {
+      _underRail = kept.below;
+      _railFromEdge = kept.fromEdge;
+      _railResolved = true;
+    } else {
+      _underRail = 0;
+      _railFromEdge = null;
+      _railResolved = false;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final rail = ChatColumnInset.railOf(context);
+    if (rail != _rail) {
+      _rail?.removeListener(_railChanged);
+      _rail = rail?..addListener(_railChanged);
+      _seedRailClearance(rail);
+    }
+  }
+
+  /// The rail tells it changed after the frame it did in, all laid out:
+  /// looked at then and there.
+  void _railChanged() {
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.postFrameCallbacks) {
+      if (mounted) _clearRail();
+    } else {
+      _clearRailSoon();
+    }
+  }
+
+  bool _railScheduled = false;
+
+  void _clearRailSoon() {
+    if (_railScheduled) return;
+    _railScheduled = true;
+    SchedulerBinding.instance
+      ..addPostFrameCallback((_) {
+        _railScheduled = false;
+        if (mounted) _clearRail();
+      })
+      // One more frame for it, or nothing would come to look until
+      // something else moved.
+      ..ensureVisualUpdate();
+  }
+
+  /// [_railFromEdge] and [_underRail], as the rail is: on the minimap's
+  /// side of the box, or not.
+  void _clearRail() {
+    final box = context.findRenderObject();
+    var below = 0.0;
+    double? fromEdge;
+    final railBox = _rail?.box;
+    if (railBox != null && box is RenderBox && box.attached && box.hasSize) {
+      // In the box's own units, both as laid out in the same frame.
+      final at = MatrixUtils.transformRect(
+        railBox.getTransformTo(box),
+        Offset.zero & railBox.size,
+      );
+      final right = at.center.dx > box.size.width / 2;
+      if (right == (widget.at == ChatMinimapSide.right)) {
+        fromEdge = right ? box.size.width - at.center.dx : at.center.dx;
+        below = math.max(0.0, at.bottom + _railGap - ChatMinimap._inset);
+      }
+      _railClearance[_rail!] = (
+        side: widget.at,
+        below: below,
+        fromEdge: fromEdge,
+      );
+    }
+    final resolved = true;
+    if (below != _underRail ||
+        fromEdge != _railFromEdge ||
+        resolved != _railResolved) {
+      setState(() {
+        _underRail = below;
+        _railFromEdge = fromEdge;
+        _railResolved = resolved;
+      });
+    }
+  }
+
+  /// Kept between the rail and the top of the minimap.
+  static const _railGap = 10.0;
 
   // --- Showing the glass -----------------------------------------------------
   //
@@ -684,7 +873,9 @@ class _ChatMinimapState extends State<ChatMinimap>
       _lit = row;
       _lighting.forward(from: 0);
     }
-    _peek.value = row == null ? null : (row: row, at: at + ChatMinimap._inset);
+    _peek.value = row == null
+        ? null
+        : (row: row, at: at + ChatMinimap._inset + _underRail);
   }
 
   /// [_snap] after this frame: the marks have been painted where they are
@@ -772,10 +963,12 @@ class _ChatMinimapState extends State<ChatMinimap>
   void didUpdateWidget(ChatMinimap oldWidget) {
     super.didUpdateWidget(oldWidget);
     _stale = true;
+    if (oldWidget.at != widget.at) _seedRailClearance(_rail);
   }
 
   @override
   void dispose() {
+    _rail?.removeListener(_railChanged);
     _ticker.dispose();
     _conceal?.cancel();
     _dropTilesFrom(double.negativeInfinity);
@@ -793,33 +986,59 @@ class _ChatMinimapState extends State<ChatMinimap>
     _pixelRatio = MediaQuery.devicePixelRatioOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final column = widget.columnIn(constraints.maxWidth);
-        final place = ChatMinimap.besides(column);
+        final width = constraints.maxWidth;
+        final column = widget.columnIn(width);
+        final right = widget.at == ChatMinimapSide.right;
+        final place = ChatMinimap.besides(
+          column,
+          width: width,
+          side: widget.at,
+        );
         final fits = place != null;
         // Out of sight, nothing is sampled.
         if (place != null) {
           _sync(column.width);
           _width = place.width;
         }
+        final top = ChatMinimap._inset + _underRail;
         _viewHeight = math.max(
           0.0,
-          constraints.maxHeight - 2 * ChatMinimap._inset,
+          constraints.maxHeight - top - ChatMinimap._inset,
         );
-        final shown = fits && widget.long && widget.rowCount > 0;
-        final left = math.max(0.0, place?.left ?? 0);
+        final shown =
+            fits &&
+            widget.long &&
+            widget.rowCount > 0 &&
+            (_rail == null || _railResolved);
+        // Under the rail, in line with it; else beside the column.
+        final left = math.max(0.0, switch ((place, _railFromEdge)) {
+          (_?, final edge?) => (right ? width - edge : edge) - _width / 2,
+          _ => place?.left ?? 0,
+        });
+        // The pointer's reach: out toward the edge as far as the margin
+        // goes, in toward the column a little.
         final out = math.max(
           0.0,
-          math.min(_reachOut, left - ChatMinimap._outset),
+          math.min(
+            _reachOut,
+            right
+                ? width - left - _width - ChatMinimap._outset
+                : left - ChatMinimap._outset,
+          ),
         );
+        final from = left - ChatMinimap._outset - (right ? _reachIn : out);
+        final to =
+            left + _width + ChatMinimap._outset + (right ? out : _reachIn);
+        if (fits) _clearRailSoon();
         return Stack(
           children: [
             // Wide enough for the glass, which is wider than the track, and
             // a little more for the pointer.
             Positioned(
-              left: left - ChatMinimap._outset - out,
-              top: ChatMinimap._inset,
+              left: from,
+              top: top,
               bottom: ChatMinimap._inset,
-              width: _width + 2 * ChatMinimap._outset + out + _reachIn,
+              width: to - from,
               child: IgnorePointer(
                 ignoring: !shown,
                 child: AnimatedOpacity(
@@ -854,7 +1073,9 @@ class _ChatMinimapState extends State<ChatMinimap>
                       onPointerPanZoomUpdate: widget.onPointerPanZoomUpdate,
                       onPointerPanZoomEnd: widget.onPointerPanZoomEnd,
                       child: Padding(
-                        padding: EdgeInsets.only(left: out, right: _reachIn),
+                        padding: right
+                            ? EdgeInsets.only(left: _reachIn, right: out)
+                            : EdgeInsets.only(left: out, right: _reachIn),
                         child: RepaintBoundary(
                           child: CustomPaint(
                             painter: _MinimapPainter(
@@ -882,7 +1103,11 @@ class _ChatMinimapState extends State<ChatMinimap>
                 child: IgnorePointer(
                   child: _Peek(
                     target: _peek,
-                    left: left + _width + ChatMinimap._outset + 10,
+                    // From the side the minimap is on.
+                    start: right
+                        ? width - left + ChatMinimap._outset + 10
+                        : left + _width + ChatMinimap._outset + 10,
+                    fromRight: right,
                     maxWidth: math.min(440.0, column.width * 0.8),
                     content: _peekAt,
                   ),
@@ -1531,18 +1756,22 @@ class _Repaint extends ChangeNotifier {
 }
 
 /// A user's message beside the minimap, as [target] says: its [content],
-/// [left] in, the message's first line level with its mark. It comes at once (a breath of a fade),
-/// glides from one message to the next, and goes as quickly.
+/// [start] in from the left (from the right, [fromRight]: the minimap's
+/// side), the message's first line level with its mark. It comes at once
+/// (a breath of a fade), glides from one message to the next, and goes as
+/// quickly.
 class _Peek extends StatefulWidget {
   const _Peek({
     required this.target,
-    required this.left,
+    required this.start,
+    this.fromRight = false,
     required this.maxWidth,
     required this.content,
   });
 
   final ValueListenable<({int row, double at})?> target;
-  final double left;
+  final double start;
+  final bool fromRight;
   final double maxWidth;
   final ({Widget card, double firstLine}) Function(int row) content;
 
@@ -1644,14 +1873,16 @@ class _PeekState extends State<_Peek> with TickerProviderStateMixin {
         final fade = Curves.easeOut.transform(_fade.value);
         return CustomSingleChildLayout(
           delegate: _PeekLayout(
-            widget.left,
+            widget.start,
             _at - content.firstLine,
             widget.maxWidth,
+            fromRight: widget.fromRight,
           ),
           child: Opacity(
             opacity: fade,
             child: Transform.translate(
-              offset: Offset(-4 * (1 - fade), 0),
+              // Out from the minimap.
+              offset: Offset((widget.fromRight ? 4 : -4) * (1 - fade), 0),
               child: child,
             ),
           ),
@@ -1662,14 +1893,16 @@ class _PeekState extends State<_Peek> with TickerProviderStateMixin {
   }
 }
 
-/// The peek [left] in, its top at [top] as far as the box lets it (8
-/// from its edges), at most [maxWidth] wide.
+/// The peek [start] in from the left (the right, [fromRight]), its top at
+/// [top] as far as the box lets it (8 from its edges), at most [maxWidth]
+/// wide.
 class _PeekLayout extends SingleChildLayoutDelegate {
-  _PeekLayout(this.left, this.top, this.maxWidth);
+  _PeekLayout(this.start, this.top, this.maxWidth, {this.fromRight = false});
 
-  final double left;
+  final double start;
   final double top;
   final double maxWidth;
+  final bool fromRight;
 
   static const _margin = 8.0;
 
@@ -1678,14 +1911,14 @@ class _PeekLayout extends SingleChildLayoutDelegate {
       BoxConstraints(
         maxWidth: math.max(
           0.0,
-          math.min(maxWidth, constraints.maxWidth - left - _margin),
+          math.min(maxWidth, constraints.maxWidth - start - _margin),
         ),
         maxHeight: math.max(0.0, constraints.maxHeight - 2 * _margin),
       );
 
   @override
   Offset getPositionForChild(Size size, Size childSize) => Offset(
-    left,
+    fromRight ? size.width - start - childSize.width : start,
     top.clamp(
       _margin,
       math.max(_margin, size.height - childSize.height - _margin),
@@ -1694,7 +1927,8 @@ class _PeekLayout extends SingleChildLayoutDelegate {
 
   @override
   bool shouldRelayout(_PeekLayout oldDelegate) =>
-      oldDelegate.left != left ||
+      oldDelegate.start != start ||
+      oldDelegate.fromRight != fromRight ||
       oldDelegate.top != top ||
       oldDelegate.maxWidth != maxWidth;
 }
@@ -1941,6 +2175,8 @@ class _Sampler {
             math.min(text.length, 60).toDouble(),
             tone: kind == NoticeKind.error ? _Tone.removed : _Tone.faint,
           );
+        case KernelSwitchItem():
+          _step(28, tone: _Tone.faint);
         case LiveStatusItem(:final label):
           _step(label.length.toDouble());
       }
@@ -2039,10 +2275,20 @@ class _Sampler {
     final most = bubbles ? width * 0.85 : width;
     // As the bubble shows it: what goes after its text (a long paste, lines
     // of a file) only as the tag in it, and of a long one its first lines.
-    final lines = splitCodeAppendix(item.text).body.trimRight().split('\n');
+    final body = splitCodeAppendix(item.text).body.trimRight();
+    const collapsed = UserMessageBubble.collapsedLines;
+    const maxSampleLines = 32;
     var widest = item.images.length * (thumb + 6);
-    for (final line in lines) {
+    var sampled = 0;
+    var at = 0;
+    while (at <= body.length && sampled < maxSampleLines) {
+      final nl = body.indexOf('\n', at);
+      final end = nl < 0 ? body.length : nl;
+      final line = body.substring(at, end);
       widest = math.max(widest, _units(line) * _char);
+      sampled++;
+      if (nl < 0 || widest >= most) break;
+      at = nl + 1;
     }
     final bubble = bubbles
         ? math.min(most, math.max(widest, 40) + 2 * padX)
@@ -2052,11 +2298,16 @@ class _Sampler {
     if (item.images.isNotEmpty) _y += (thumb + 8) * _scale;
     final room = math.max(_char * 4, bubble - 2 * padX);
     var rows = 0;
-    for (final line in lines) {
+    at = 0;
+    while (at <= body.length) {
+      final nl = body.indexOf('\n', at);
+      final end = nl < 0 ? body.length : nl;
+      final line = body.substring(at, end);
       rows += math.max(1, (_units(line) * _char / room).ceil());
+      if (rows > collapsed + 1 || nl < 0) break;
+      at = nl + 1;
     }
     // Up to one line more than it collapses to shows whole.
-    const collapsed = UserMessageBubble.collapsedLines;
     if (rows > collapsed + 1) rows = collapsed;
     _y += (rows * _line + padY) * _scale;
     _userAt = (top + _y) / 2;

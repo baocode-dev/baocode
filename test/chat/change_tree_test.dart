@@ -12,6 +12,9 @@ void main() {
   Future<void> pump(
     WidgetTester tester,
     List<FileChange> changes, {
+    VoidCallback? onKeepAll,
+    VoidCallback? onUndoAll,
+    VoidCallback? onKeepPermanently,
     ValueChanged<List<FileChange>>? onKeep,
     ValueChanged<List<FileChange>>? onUndo,
     ValueChanged<FileChange>? onOpen,
@@ -27,8 +30,9 @@ void main() {
               tasks: const [],
               changes: changes,
               root: '/p',
-              onKeep: () {},
-              onUndo: () {},
+              onKeep: onKeepAll ?? () {},
+              onUndo: onUndoAll ?? () {},
+              onKeepPermanently: onKeepPermanently,
               onKeepFiles: onKeep ?? (_) {},
               onUndoFiles: onUndo,
               onOpenFile: onOpen,
@@ -271,5 +275,43 @@ void main() {
       await tester.pumpAndSettle();
       expect(treeRows(tester), 2);
     });
+  });
+
+  testWidgets('changed files header context menu offers Keep all, Undo all, '
+      'and Always accept', (tester) async {
+    var keptAll = 0;
+    var undoneAll = 0;
+    var alwaysAccepted = 0;
+    await pump(
+      tester,
+      changes,
+      onKeepAll: () => keptAll++,
+      onUndoAll: () => undoneAll++,
+      onKeepPermanently: () => alwaysAccepted++,
+    );
+
+    Future<void> rightClick(Finder target) async {
+      await tester.tap(target, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+    }
+
+    await rightClick(find.textContaining('changed'));
+    expect(find.text('Keep all'), findsNWidgets(2));
+    expect(find.text('Undo all'), findsNWidgets(2));
+    expect(find.text('Always accept'), findsOneWidget);
+
+    await tester.tap(find.text('Always accept'));
+    await tester.pumpAndSettle();
+    expect(alwaysAccepted, 1);
+
+    await rightClick(find.text('Keep all'));
+    await tester.tap(find.text('Keep all').last);
+    await tester.pumpAndSettle();
+    expect(keptAll, 1);
+
+    await rightClick(find.textContaining('changed'));
+    await tester.tap(find.text('Undo all').last);
+    await tester.pumpAndSettle();
+    expect(undoneAll, 1);
   });
 }

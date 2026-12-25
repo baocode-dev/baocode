@@ -10,11 +10,27 @@ import 'ssh_launcher.dart' show SshTarget;
 /// [retry] when it asked the same just before in that `ssh`, the answer
 /// given then refused.
 class SshPrompt {
-  const SshPrompt(this.target, this.text, {this.retry = false});
+  const SshPrompt(
+    this.target,
+    this.text, {
+    this.retry = false,
+    this.expired,
+    this.interactive = true,
+  });
 
   final SshTarget target;
   final String text;
   final bool retry;
+
+  /// Completes once the `ssh` run that asked this prompt has ended, so an
+  /// open sign-in dialog can dismiss itself instead of staying on screen.
+  final Future<void>? expired;
+
+  /// Whether the caller may show a modal dialog to ask the user. False during
+  /// background auto-reconnects (and background startup restores) so saved
+  /// passwords still work silently while OTP / interactive sign-in prompts
+  /// defer until the user clicks reconnect.
+  final bool interactive;
 
   /// Whether `ssh` asks to accept a host key it does not know (`yes/no`):
   /// not a sign-in, and not left to the user here (see [SshLauncher]).
@@ -70,10 +86,14 @@ esac
 ''';
 
   /// [script] on Windows: `ssh` runs `askpass.cmd`, which hands the prompt
-  /// to [powershellScript] (no `sh` there).
+  /// to [powershellScript] (no `sh` there). Windows PowerShell by its full
+  /// path where it is there: a `powershell.exe` before it on the PATH may
+  /// be an alias that no longer opens (6FMBDDY1).
   static const windowsScript =
       '@echo off\r\n'
-      'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass '
+      'set "ps=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"\r\n'
+      'if not exist "%ps%" set "ps=powershell.exe"\r\n'
+      '"%ps%" -NoProfile -NonInteractive -ExecutionPolicy Bypass '
       '-File "%~dp0askpass.ps1" %*\r\n'
       'exit /b %ERRORLEVEL%\r\n';
 
@@ -128,7 +148,11 @@ exit 0
 
   /// A run of `ssh` for [target], its prompts answered by [prompter]
   /// until it is [AskpassRun.close]d.
-  Future<AskpassRun> start(SshTarget target, SshPrompter prompter) async {
+  Future<AskpassRun> start(
+    SshTarget target,
+    SshPrompter prompter, {
+    bool interactive = true,
+  }) async {
     final root = await _folder;
     final folder = await Directory(p.join(root.path, '${_runs++}')).create();
     return AskpassRun._(
@@ -137,6 +161,7 @@ exit 0
       folder,
       p.join(root.path, _scriptName),
       pollInterval,
+      interactive: interactive,
     );
   }
 }
@@ -148,13 +173,14 @@ class AskpassRun {
     this._prompter,
     this._folder,
     String script,
-    Duration interval,
-  ) : environment = {
-        'SSH_ASKPASS': script,
-        // Even with no display (OpenSSH 8.4 and later).
-        'SSH_ASKPASS_REQUIRE': 'force',
-        'BAOCODE_ASKPASS_DIR': _folder.path,
-      } {
+    Duration interval, {
+    required this.interactive,
+  }) : environment = {
+         'SSH_ASKPASS': script,
+         // Even with no display (OpenSSH 8.4 and later).
+         'SSH_ASKPASS_REQUIRE': 'force',
+         'BAOCODE_ASKPASS_DIR': _folder.path,
+       } {
     _timer = Timer.periodic(interval, (_) => _poll());
   }
 
@@ -162,17 +188,33 @@ class AskpassRun {
   final SshPrompter _prompter;
   final Directory _folder;
 
+  /// Whether prompts in this run are allowed to show an interactive dialog.
+  final bool interactive;
+
   /// For `ssh`'s environment.
   final Map<String, String> environment;
 
   late final Timer _timer;
   final Set<String> _answering = {};
+  final Completer<void> _done = Completer<void>();
   String? _last;
   bool _closed = false;
 
-  /// Whether a prompt went unanswered: the user cancelled.
+  /// Whether a prompt went unanswered: the user cancelled, or [interactive]
+  /// was false and the prompt required user input.
   bool get cancelled => _cancelled;
   bool _cancelled = false;
+
+  /// Whether a silent ([interactive] == false) run hit a prompt requiring
+  /// user input (such as a one-time code or unstored password).
+  bool get needsInteraction => !interactive && _cancelled;
+
+  /// Whether `ssh` asked a sign-in question (not a host key) during this run.
+  bool get prompted => _prompted;
+  bool _prompted = false;
+
+  /// Whether a sign-in prompt is still waiting for an answer.
+  bool get waiting => _answering.isNotEmpty;
 
   /// Told once, when the user cancels: `ssh` would take the cancel as a
   /// wrong answer and ask again, so its run is ended (see SshLauncher).
@@ -206,15 +248,24 @@ class AskpassRun {
     try {
       final text = await prompt.readAsString();
       await prompt.delete();
-      final asked = SshPrompt(target, text, retry: text == _last);
+      final asked = SshPrompt(
+        target,
+        text,
+        retry: text == _last,
+        expired: _done.future,
+        interactive: interactive,
+      );
       _last = text;
       // Cancelled once, the user is not asked again in this run; a host
       // key is not accepted here: refused, as BatchMode would.
-      answer = _cancelled
-          ? null
-          : asked.isHostKey
-          ? 'no'
-          : await _prompter(asked);
+      if (_cancelled) {
+        answer = null;
+      } else if (asked.isHostKey) {
+        answer = 'no';
+      } else {
+        _prompted = true;
+        answer = await _prompter(asked);
+      }
     } on Object {
       answer = null;
     } finally {
@@ -240,6 +291,7 @@ class AskpassRun {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    if (!_done.isCompleted) _done.complete();
     _timer.cancel();
     try {
       await _folder.delete(recursive: true);

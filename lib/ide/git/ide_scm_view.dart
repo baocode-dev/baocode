@@ -48,6 +48,8 @@ import '../../settings/user_settings.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../../workspace/islands.dart';
@@ -69,7 +71,6 @@ import '../save_copy.dart';
 import 'commit_message.dart';
 import 'git_graph_painter.dart';
 import 'git_model.dart';
-import 'git_review.dart';
 import 'git_repository.dart';
 import 'git_service.dart';
 import 'git_branch_tree.dart' show IdeGitFavoriteBranches;
@@ -161,20 +162,6 @@ class IdeScmSession {
   /// Whether the commit panel lists the ignored files.
   bool showIgnored = false;
 
-  /// `baocode.git.aiReview`: the model reviews a commit before it is made.
-  bool get aiReview => _choice('baocode.git.aiReview', false);
-  set aiReview(bool value) => _choose('baocode.git.aiReview', value);
-
-  /// What the last review found; null when there is none to show.
-  List<IdeGitReviewProblem>? review;
-
-  /// Completes to stop the review under way; null when none is.
-  Completer<void>? reviewing;
-
-  /// The commit the review holds back (with Push, or not), done when
-  /// committed anyway; null when none waits.
-  bool? reviewHeldPush;
-
   /// The list's focused row, selection and anchor, kept while the view is
   /// away (the Git log left for the editor) to be where they were.
   String? listSelected;
@@ -221,7 +208,6 @@ class IdeScmSession {
 
   void dispose() {
     generating?.complete();
-    reviewing?.complete();
     message.dispose();
     graph.dispose();
     log.dispose();
@@ -811,7 +797,28 @@ class IdeScmViewState extends State<IdeScmView>
   }
 
   void _report(Object error) {
-    if (mounted) widget.notifications.notify(IdeSeverity.error, '$error');
+    if (!mounted) return;
+    final git = _git;
+    // A push refused because the remote moved on: offer the pull-then-push
+    // [IdeGitRepository.sync] here, so the user need not hunt through the
+    // menus for Fetch/Pull and retry. Only when the branch has an upstream,
+    // since [IdeGitRepository.sync] is a no-op without one.
+    if (git != null &&
+        git.state?.head.upstream != null &&
+        isGitPushRejected(error)) {
+      widget.notifications.notify(
+        IdeSeverity.error,
+        '$error',
+        primary: [
+          IdeNotificationAction(
+            context.l10n.scmSyncChanges,
+            () => unawaited(_run(git.sync)),
+          ),
+        ],
+      );
+      return;
+    }
+    widget.notifications.notify(IdeSeverity.error, '$error');
   }
 
   Future<void> _run(Future<void> Function() operation) async {
@@ -891,7 +898,7 @@ class IdeScmViewState extends State<IdeScmView>
               IdePaneAction(
                 icon: Codicons.refresh,
                 tooltip: l10n.commonRefresh,
-                onPressed: () => unawaited(_refreshRepositories()),
+                onPressed: _refreshRepositories,
               ),
               IdeMenuButton(
                 icon: Codicons.ellipsis,
@@ -917,23 +924,13 @@ class IdeScmViewState extends State<IdeScmView>
                 IdeMenuButton(
                   icon: Codicons.gitBranch,
                   tooltip: l10n.scmGraphBranches,
-                  entries: () => [
-                    IdeMenuAction(
-                      l10n.scmGraphCurrentBranch,
-                      checked: git.graphBranch == ideGraphCurrentBranch,
-                      onSelected: () => git.graphBranch = ideGraphCurrentBranch,
-                    ),
-                    IdeMenuAction(
-                      l10n.scmGraphAllBranches,
-                      checked: git.graphBranch == null,
-                      onSelected: () => git.graphBranch = null,
-                    ),
-                  ],
+                  entries: () =>
+                      ideGitGraphBranchEntries(context, git, onError: _report),
                 ),
                 IdePaneAction(
                   icon: Codicons.refresh,
                   tooltip: l10n.commonRefresh,
-                  onPressed: () => unawaited(git.refresh()),
+                  onPressed: git.refresh,
                 ),
               ],
               body: _graphList(git),
@@ -2334,7 +2331,7 @@ class IdeScmViewState extends State<IdeScmView>
             _InlineAction(
               icon: Codicons.refresh,
               tooltip: l10n.commonRefresh,
-              onPressed: () => unawaited(_run(git.refresh)),
+              onPressed: () => _run(git.refresh),
             ),
             _InlineAction(
               icon: Codicons.ellipsis,
@@ -3337,14 +3334,21 @@ class IdeGitGraph extends StatelessWidget {
           // What is behind the circles: the row's list color over the side
           // bar (media/scm.css).
           final colors = themeColors;
+          final style = ThemeSurfaceStyle.current;
           final background = Color.alphaBlend(
-            selected
-                ? colors[controller.focusNode.hasFocus
-                      ? 'list.activeSelectionBackground'
-                      : 'list.inactiveSelectionBackground']
-                : hovered
-                ? colors['list.hoverBackground']
-                : Colors.transparent,
+            style != null
+                ? (selected
+                      ? style.selectedFillStart
+                      : hovered
+                      ? style.hoverFillStart
+                      : Colors.transparent)
+                : (selected
+                      ? colors[controller.focusNode.hasFocus
+                            ? 'list.activeSelectionBackground'
+                            : 'list.inactiveSelectionBackground']
+                      : hovered
+                      ? colors['list.hoverBackground']
+                      : Colors.transparent),
             this.background ??
                 IslandSurface.colorOf(context) ??
                 AppColors.background,
@@ -3492,7 +3496,7 @@ class _InlineAction extends StatelessWidget {
 
   final IconData icon;
   final String tooltip;
-  final VoidCallback onPressed;
+  final FutureOr<void> Function() onPressed;
 
   @override
   Widget build(BuildContext context) => IdeActionButton(
@@ -3681,10 +3685,15 @@ class _SplitButtonState extends State<_SplitButton> {
       ),
     );
     final onDropdown = widget.onDropdown;
+    final style = ThemeSurfaceStyle.current;
     return Opacity(
-      opacity: enabled ? 1 : .4,
-      child: Container(
-        decoration: BoxDecoration(
+      opacity: enabled || style != null ? 1 : .4,
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.primary,
+        hovered: _hoverMain || _hoverDropdown,
+        enabled: enabled,
+        borderRadius: BorderRadius.circular(6),
+        fallbackDecoration: BoxDecoration(
           border: Border.all(color: border),
           borderRadius: BorderRadius.circular(4),
         ),
@@ -3695,7 +3704,7 @@ class _SplitButtonState extends State<_SplitButton> {
               Container(
                 width: 1,
                 height: 26,
-                color: background,
+                color: style != null ? Colors.transparent : background,
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: ColoredBox(color: colors['button.separator']),
               ),

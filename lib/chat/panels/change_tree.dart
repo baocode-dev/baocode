@@ -14,6 +14,7 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
 
@@ -215,6 +216,7 @@ class ChangeTreeState extends State<ChangeTree> {
     final rows = _rows;
     if (rows.isEmpty) return const SizedBox.shrink();
 
+    final styled = ThemeSurfaceStyle.current != null;
     final rowHeight = IdeListColors.rowHeight;
     return SizedBox(
       height: (widget.height ?? defaultHeight).clamp(
@@ -223,7 +225,9 @@ class ChangeTreeState extends State<ChangeTree> {
       ),
       child: ListView.builder(
         controller: _scroll,
-        padding: EdgeInsets.zero,
+        padding: styled
+            ? const EdgeInsets.symmetric(horizontal: 2)
+            : EdgeInsets.zero,
         itemExtent: rowHeight,
         itemCount: rows.length,
         itemBuilder: (context, index) => switch (rows[index]) {
@@ -297,6 +301,7 @@ class ChangeTreeState extends State<ChangeTree> {
     return IdeListRow(
       key: ValueKey('folder:${folder.path}'),
       tooltip: _paths.relative(folder.path, from: widget.root),
+      enableHoverRim: false,
       onTap: () => _toggle(folder.path),
       onContextMenu: (position) => _showMenu(position, row.changes),
       builder: (context, hovered) => Padding(
@@ -351,6 +356,7 @@ class ChangeTreeState extends State<ChangeTree> {
     return IdeListRow(
       key: ValueKey(change.path),
       tooltip: ['$relative • $kind', ?note].join('\n'),
+      enableHoverRim: false,
       onTap: open == null ? null : () => open(change),
       onContextMenu: (position) => _showMenu(position, [change], file: change),
       builder: (context, hovered) => Padding(

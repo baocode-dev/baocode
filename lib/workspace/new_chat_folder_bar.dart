@@ -17,6 +17,8 @@ import '../platform/desktop_dir.dart'
     if (dart.library.io) '../platform/desktop_dir_io.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'window_controls.dart';
 import 'workspace.dart';
@@ -36,9 +38,14 @@ class NewChatFolderBar extends StatelessWidget {
   final AgentThread thread;
 
   /// Open Remote Project…: walks the user to a folder on an SSH host (on
-  /// [host], given one), then gives its location to the function given.
-  /// None, none offered.
-  final void Function(ValueChanged<String> onOpen, {String? host})? openRemote;
+  /// [host], given one, from its [directory]), then gives its location to
+  /// the function given. None, none offered.
+  final void Function(
+    ValueChanged<String> onOpen, {
+    String? host,
+    String? directory,
+  })?
+  openRemote;
 
   /// The menu's row for Open Remote Project….
   static const _openRemoteId = 'baocode.remote.openFolder';
@@ -71,7 +78,19 @@ class NewChatFolderBar extends StatelessWidget {
 
   void _moveTo(String path) => workspace.moveNew(thread, path);
 
+  /// The button's: a folder of the host the agent is to work on, from the
+  /// one holding where it is now; else this machine's.
   Future<void> _pick() async {
+    final location = thread.project.path;
+    if ((openRemote, thread.project.host) case (final open?, final host?)) {
+      open(
+        _moveTo,
+        host: host,
+        directory: RemoteLocation.pathsOf(location)
+            .dirname(RemoteLocation.pathOf(location)),
+      );
+      return;
+    }
     final path = await pickDirectory();
     if (path != null) workspace.moveNew(thread, path);
   }
@@ -291,7 +310,11 @@ class NewChatFolderBar extends StatelessWidget {
           const SizedBox(width: 2),
           _Button(
             icon: Codicons.folderOpened,
-            label: l10n.newChatOpenFrom(fileManager),
+            // On a host, its folders: not this machine's file manager.
+            label: l10n.newChatOpenFrom(switch (current.host) {
+              final host? when openRemote != null => workspace.hostLabel(host),
+              _ => fileManager,
+            }),
             onTap: _pick,
           ),
         ],
@@ -316,11 +339,13 @@ class _Button extends StatelessWidget {
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
           onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
             height: 22,
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(11),
+            fallbackDecoration: BoxDecoration(
               color: hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
@@ -329,11 +354,22 @@ class _Button extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 13, color: AppColors.textMuted),
+                Icon(
+                  icon,
+                  size: 13,
+                  color: ThemeSurfaceStyle.current != null && hovered
+                      ? AppColors.textPrimary
+                      : AppColors.textMuted,
+                ),
                 const SizedBox(width: 4),
                 Text(
                   label,
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+                  style: TextStyle(
+                    color: ThemeSurfaceStyle.current != null && hovered
+                        ? AppColors.textPrimary
+                        : AppColors.textMuted,
+                    fontSize: 12,
+                  ),
                 ),
               ],
             ),

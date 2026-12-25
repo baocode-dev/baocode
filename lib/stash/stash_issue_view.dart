@@ -8,6 +8,7 @@ import '../forge/forge_ref.dart';
 import '../forge/forge_view.dart';
 import '../ide/ide_button.dart';
 import '../ide/ide_menu.dart';
+import '../ide/ide_modal.dart';
 import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../settings/pages/model_dialogs.dart' show ModelDialogFrame;
@@ -369,13 +370,11 @@ Future<void> showStashIssueDialog(
   required StashForge forge,
   required StashNote note,
   ForgeRepo? repo,
-}) => showGeneralDialog<void>(
-  context: context,
+}) => showIdeModal<void>(
+  context,
   barrierDismissible: false,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) =>
+  alignment: const Alignment(0, -0.5),
+  builder: (context) =>
       StashIssueDialog(forge: forge, note: note, repo: repo),
 );
 

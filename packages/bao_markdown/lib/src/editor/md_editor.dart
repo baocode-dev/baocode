@@ -53,10 +53,13 @@ class MarkdownEditor extends StatefulWidget {
     this.physics,
     this.onKey,
     this.onPaste,
+    this.onCopy,
     this.onPasteCopy,
     this.colorize,
     this.onClick,
     this.revealsLinks = true,
+    this.hideHtmlComments = false,
+    this.hideFrontMatter = false,
     this.keyboardAppearance = Brightness.light,
     this.textAlign = TextAlign.start,
   });
@@ -88,6 +91,11 @@ class MarkdownEditor extends StatefulWidget {
   /// put in as it is.
   final Future<bool> Function()? onPaste;
 
+  /// A copy of this editor's text, before it goes on the clipboard: its
+  /// markdown as another editor of its kind is to paste it (e.g. carrying
+  /// the images its references point to); as it is without.
+  final String Function(String markdown)? onCopy;
+
   /// A paste of what an editor of its kind copied: its markdown as it is
   /// to go in (its tags numbered on from those here, say); as it is
   /// without.
@@ -105,6 +113,14 @@ class MarkdownEditor extends StatefulWidget {
   /// elsewhere, its text edited as it shows (where it goes, by a bubble
   /// over it, say), nothing moving as the caret comes in.
   final bool revealsLinks;
+
+  /// Hides block and inline HTML comments (`<!-- … -->`) whenever the caret is
+  /// outside them, without altering the underlying markdown text.
+  final bool hideHtmlComments;
+
+  /// Hides YAML front matter (`--- … ---`) and any immediately following blank
+  /// separator lines in preview mode without altering the underlying text.
+  final bool hideFrontMatter;
 
   final Brightness keyboardAppearance;
 
@@ -157,12 +173,34 @@ typedef _RowKey = (
   bool bottom,
   Object? code,
   String? source,
+  bool hidden,
   int definitions,
   int look,
 );
 
+/// Block chrome a row asks the sliver to paint behind it, merged across
+/// contiguous lines so multi-line boxes and bars have no sub-pixel seams.
+@immutable
+class _RowChrome {
+  const _RowChrome({
+    this.codeBox = false,
+    this.codeTop = false,
+    this.codeBottom = false,
+    this.codeLeft = 0,
+    this.quoteDepth = 0,
+  });
+
+  static const none = _RowChrome();
+
+  final bool codeBox;
+  final bool codeTop;
+  final bool codeBottom;
+  final double codeLeft;
+  final int quoteDepth;
+}
+
 class MarkdownEditorState extends State<MarkdownEditor>
-    with SingleTickerProviderStateMixin, TextInputClient, DeltaTextInputClient {
+    with TickerProviderStateMixin, TextInputClient, DeltaTextInputClient {
   MarkdownController get controller => widget.controller;
 
   late final MdPaintState _paint = MdPaintState(controller, widget.style);
@@ -177,7 +215,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
   final GlobalKey _scrollKey = GlobalKey();
 
   /// Rows built, by their lines' ids: built again when their key changes.
-  final Map<int, (_RowKey, Widget, MdLineDisplay?)> _rows = {};
+  final Map<int, (_RowKey, Widget, MdLineDisplay?, _RowChrome)> _rows = {};
 
   /// Changes when what all rows are built with does (style, scale…).
   int _look = 0;
@@ -185,6 +223,18 @@ class MarkdownEditorState extends State<MarkdownEditor>
   _Reveal? _reveal;
   int _seenVersion = -1;
   TextSelection _seenSelection = const TextSelection.collapsed(offset: -1);
+
+  // Breathing border pulse for revealed line ranges.
+  AnimationController? _pulseController;
+  (int, int)? _pulseRange;
+  bool _skipNextCaretReveal = false;
+  static const Duration _pulseDuration = Duration(milliseconds: 1800);
+
+  /// The zero-based line range currently highlighted by a reveal pulse, if any.
+  ({int first, int last})? get revealPulseLines => switch (_pulseRange) {
+    (final first, final last) => (first: first, last: last),
+    null => null,
+  };
 
   @override
   void initState() {
@@ -224,8 +274,10 @@ class MarkdownEditorState extends State<MarkdownEditor>
       _paint.controller = widget.controller;
       _rows.clear();
       _highlighted.clear();
+      _clearRevealPulse();
       _seenVersion = controller.textVersion;
       _seenSelection = controller.selection;
+      _look++;
       _syncRemote();
     }
     if (oldWidget.focusNode != widget.focusNode) {
@@ -244,7 +296,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
     if (oldWidget.style != widget.style ||
         oldWidget.embeds != widget.embeds ||
         oldWidget.readOnly != widget.readOnly ||
-        oldWidget.colorize != widget.colorize) {
+        oldWidget.colorize != widget.colorize ||
+        oldWidget.hideHtmlComments != widget.hideHtmlComments ||
+        oldWidget.hideFrontMatter != widget.hideFrontMatter) {
       _paint.style = widget.style;
       _paint.changed();
       _look++;
@@ -267,6 +321,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
     _colorTimer?.cancel();
     _list.dispose();
     _autoscroll?.dispose();
+    _pulseController?.dispose();
     _ownFocus?.dispose();
     _ownScroll?.dispose();
     _paint.dispose();
@@ -284,10 +339,12 @@ class MarkdownEditorState extends State<MarkdownEditor>
     _seenSelection = selection;
     _paint.changed();
     if (textChanged) {
+      _clearRevealPulse();
       if (_rows.length > controller.lines.lineCount + 512) _pruneRows();
       setState(() {});
-    } else if (selectionChanged && _computeReveal() != _reveal) {
-      setState(() {});
+    } else if (selectionChanged) {
+      if (!_skipNextCaretReveal) _clearRevealPulse();
+      if (_computeReveal() != _reveal) setState(() {});
     }
     if (selectionChanged && _focus.hasPrimaryFocus) _enterTableSoon();
     if (selectionChanged || textChanged) {
@@ -325,6 +382,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
   }
 
   bool get hasFocus => _focus.hasFocus;
+  bool get hasPrimaryFocus => _focus.hasPrimaryFocus;
 
   // --- Tables ------------------------------------------------------------------------
 
@@ -497,6 +555,22 @@ class MarkdownEditorState extends State<MarkdownEditor>
     return _startsShownBlock(first, controller.infoOf(first));
   }
 
+  bool _isHiddenComment(int line, MdLineInfo info) =>
+      widget.hideHtmlComments && info.kind == MdLineKind.html && info.comment;
+
+  bool _isHiddenFrontMatter(int line, MdLineInfo info) {
+    if (!widget.hideFrontMatter) return false;
+    if (info.kind == MdLineKind.frontMatter) return true;
+    if (info.kind == MdLineKind.blank && line > 0) {
+      var prev = line - 1;
+      while (prev > 0 && controller.infoOf(prev).kind == MdLineKind.blank) {
+        prev--;
+      }
+      if (controller.infoOf(prev).kind == MdLineKind.frontMatter) return true;
+    }
+    return false;
+  }
+
   _RowKey _keyOf(int index) {
     final lines = controller.lines;
     final info = controller.infoOf(index);
@@ -531,6 +605,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
         controller.lineEnd(last),
       );
     }
+    final hidden =
+        _isHiddenFrontMatter(index, info) ||
+        (!inBlock && _isHiddenComment(index, info));
     return (
       text,
       info,
@@ -540,6 +617,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       bottom,
       code,
       source,
+      hidden,
       info.hasInline ? controller.blocks.definitionsVersion : 0,
       _look,
     );
@@ -550,9 +628,15 @@ class MarkdownEditorState extends State<MarkdownEditor>
     final key = _keyOf(index);
     final cached = _rows[id];
     if (cached != null && cached.$1 == key) return cached.$2;
-    final (row, display) = _buildRow(context, index, id, key);
-    _rows[id] = (key, row, display);
+    final (row, display, chrome) = _buildRow(context, index, id, key);
+    _rows[id] = (key, row, display, chrome);
     return row;
+  }
+
+  _RowChrome _chromeOf(int index) {
+    final lines = controller.lines;
+    if (index < 0 || index >= lines.lineCount) return _RowChrome.none;
+    return _rows[lines.idOf(index)]?.$4 ?? _RowChrome.none;
   }
 
   /// What [index]'s line shows now (as its row does).
@@ -582,6 +666,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       revealed: _revealed,
       blockRevealed:
           key.$4 || (_isBlockLine(info) && !_inShownBlock(index, info)),
+      hideHtmlComments: widget.hideHtmlComments,
       isAtomic: (run) => widget.embeds.isAtomic(run, content),
       atomic: (run, textStyle) => widget.embeds.inline(
         context,
@@ -597,11 +682,16 @@ class MarkdownEditorState extends State<MarkdownEditor>
     );
   }
 
+  /// The line box of [style]'s text, whatever fonts its glyphs fall back
+  /// on; with [force] off, the least it is.
+  static StrutStyle _strutOf(TextStyle style, {bool force = true}) =>
+      StrutStyle.fromTextStyle(style, forceStrutHeight: force);
+
   /// A table's or math's line: shown as written where no widget is.
   static bool _isBlockLine(MdLineInfo info) =>
       info.isTable || info.isMath || info.kind == MdLineKind.mathLine;
 
-  (Widget, MdLineDisplay?) _buildRow(
+  (Widget, MdLineDisplay?, _RowChrome) _buildRow(
     BuildContext context,
     int index,
     int id,
@@ -614,14 +704,16 @@ class MarkdownEditorState extends State<MarkdownEditor>
     final fontSize = scaler.scale(lineStyle.fontSize ?? 14);
     final lineHeight = fontSize * (lineStyle.height ?? 1.2);
     final inBlock = key.$4;
-    // Shown by its block's first line, or not at all: nothing of its own.
-    if (key.$8 == null &&
-        !inBlock &&
-        (_inShownBlock(index, info) ||
-            info.kind == MdLineKind.setextUnderline)) {
+    // Shown by its block's first line, or hidden/collapsed: nothing of its own.
+    if (key.$9 ||
+        (key.$8 == null &&
+            !inBlock &&
+            (_inShownBlock(index, info) ||
+                info.kind == MdLineKind.setextUnderline))) {
       return (
         KeyedSubtree(key: ValueKey(id), child: const SizedBox.shrink()),
         null,
+        _RowChrome.none,
       );
     }
     MdLineDisplay? display;
@@ -681,6 +773,12 @@ class MarkdownEditorState extends State<MarkdownEditor>
           textAlign: widget.textAlign,
           textScaler: scaler,
           softWrap: true,
+          // As high as its text's font makes it, whatever falls back on
+          // others: Chinese on Windows (Microsoft YaHei UI) and a space (the
+          // text's font) sit on baselines apart, a line of both taller than
+          // one of either, and typing a space moved the text. At least that
+          // where a widget is, a picture higher than a line.
+          strutStyle: _strutOf(lineStyle, force: !display.hasWidgets),
         ),
       );
     }
@@ -733,29 +831,23 @@ class MarkdownEditorState extends State<MarkdownEditor>
       );
     }
 
-    // A code block's slice of its box.
+    // A code block's slice of its box (painted continuously by the sliver
+    // so adjacent rows never show sub-pixel seams).
     final top = key.$5;
     final bottom = key.$6;
-    if ((info.isFence || info.kind == MdLineKind.indentedCode) &&
-        key.$8 == null) {
+    final hasCodeBox =
+        (info.isFence || info.kind == MdLineKind.indentedCode) &&
+        key.$8 == null;
+    if (hasCodeBox) {
       final padding = style.codeBlockPadding;
-      content = CustomPaint(
-        painter: _CodeBoxPainter(
-          top: top,
-          bottom: bottom,
-          color: style.codeBlockBackground,
-          border: style.codeBlockBorder,
-          radius: style.codeBlockRadius,
+      content = Padding(
+        padding: EdgeInsets.fromLTRB(
+          padding.left,
+          top ? padding.top : 0,
+          padding.right,
+          bottom ? padding.bottom : 0,
         ),
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(
-            padding.left,
-            top ? padding.top : 0,
-            padding.right,
-            bottom ? padding.bottom : 0,
-          ),
-          child: content,
-        ),
+        child: content,
       );
       content = Padding(
         padding: EdgeInsets.only(top: top ? 4 : 0, bottom: bottom ? 4 : 0),
@@ -781,19 +873,12 @@ class MarkdownEditorState extends State<MarkdownEditor>
       );
     }
 
+    final quoteIndent =
+        info.quoteDepth * (style.quoteBarWidth + style.quoteIndent);
     if (info.quoteDepth > 0) {
-      final step = style.quoteBarWidth + style.quoteIndent;
-      content = CustomPaint(
-        painter: _QuoteBarsPainter(
-          depth: info.quoteDepth,
-          color: style.quoteBar,
-          width: style.quoteBarWidth,
-          step: step,
-        ),
-        child: Padding(
-          padding: EdgeInsets.only(left: info.quoteDepth * step),
-          child: content,
-        ),
+      content = Padding(
+        padding: EdgeInsets.only(left: quoteIndent),
+        child: content,
       );
     }
 
@@ -815,7 +900,16 @@ class MarkdownEditorState extends State<MarkdownEditor>
         );
       }
     }
-    return (KeyedSubtree(key: ValueKey(id), child: content), display);
+    final chrome = hasCodeBox || info.quoteDepth > 0
+        ? _RowChrome(
+            codeBox: hasCodeBox,
+            codeTop: top,
+            codeBottom: bottom,
+            codeLeft: quoteIndent + indent,
+            quoteDepth: info.quoteDepth,
+          )
+        : _RowChrome.none;
+    return (KeyedSubtree(key: ValueKey(id), child: content), display, chrome);
   }
 
   int? _indexOfKey(Key key) {
@@ -911,7 +1005,8 @@ class MarkdownEditorState extends State<MarkdownEditor>
   final ListController _list = ListController();
 
   /// How tall line [index] is, before it is laid out: its text's lines at
-  /// about a character's width each.
+  /// about a character's width each. Inline atoms count as a short chip rather
+  /// than their raw payload length.
   double _estimate(int? index, double width) {
     final style = widget.style.text;
     final fontSize = style.fontSize ?? 14;
@@ -919,9 +1014,24 @@ class MarkdownEditorState extends State<MarkdownEditor>
     if (index == null || index >= controller.lines.lineCount) {
       return lineHeight;
     }
-    final length = controller.lines.content(index).length;
+    final length = _estimatedLength(controller.lines.content(index));
     final perLine = math.max(1.0, width / (fontSize * 0.6));
     return lineHeight * math.max(1, (length / perLine).ceil());
+  }
+
+  static int _estimatedLength(String line) {
+    var at = line.indexOf(MdAtoms.open);
+    if (at < 0) return line.length;
+    var length = line.length;
+    while (at >= 0) {
+      final end = line.indexOf(MdAtoms.close, at + 1);
+      if (end < 0) break;
+      final again = line.lastIndexOf(MdAtoms.open, end);
+      final span = end + 1 - again;
+      if (span > 16) length -= span - 16;
+      at = line.indexOf(MdAtoms.open, end + 1);
+    }
+    return length;
   }
 
   RenderMdLine? _boxOf(int line) {
@@ -1032,15 +1142,20 @@ class MarkdownEditorState extends State<MarkdownEditor>
     _showCaretScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _showCaretScheduled = false;
+      if (_skipNextCaretReveal) {
+        _skipNextCaretReveal = false;
+        return;
+      }
       if (!mounted) return;
       final selection = controller.selection;
       if (selection.isValid) ensureVisible(selection.extentOffset);
     });
   }
 
-  /// Scrolled to [offset] where it is out of view: to its line's estimated
-  /// place where it is not laid out, then to it once it is.
-  void ensureVisible(int offset, {int tries = 3}) {
+  /// Scrolled to [offset] where it is out of view (or centered when [center]):
+  /// to its line's estimated place where it is not laid out, then to it once
+  /// it is.
+  void ensureVisible(int offset, {int tries = 3, bool center = false}) {
     if (!scrollController.hasClients) return;
     final position = scrollController.position;
     final viewport = _viewport;
@@ -1056,7 +1171,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
       const margin = 8.0;
       final height = viewport.size.height;
       var target = position.pixels;
-      if (rect.top < margin) {
+      if (center) {
+        target += rect.center.dy - height / 2;
+      } else if (rect.top < margin) {
         target += rect.top - margin;
       } else if (rect.bottom > height - margin) {
         target += math.min(rect.bottom - height + margin, rect.top - margin);
@@ -1075,7 +1192,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       );
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ensureVisible(offset, tries: tries - 1);
+      if (mounted) ensureVisible(offset, tries: tries - 1, center: center);
     });
   }
 
@@ -1086,14 +1203,71 @@ class MarkdownEditorState extends State<MarkdownEditor>
   }
 
   /// Scrolled to [line], at the top of the view ([alignment] 0) or as far
-  /// down it as [alignment] says.
-  void revealLine(int line, {double alignment = 0}) {
+  /// down it as [alignment] says. Smoothly glides when [animate] is true.
+  void revealLine(int line, {double alignment = 0, bool animate = false}) {
     if (!_list.isAttached || !scrollController.hasClients) return;
-    _list.jumpToItem(
-      index: line.clamp(0, controller.lines.lineCount - 1),
+    final target = line.clamp(0, controller.lines.lineCount - 1);
+    if (animate) _skipNextCaretReveal = true;
+    if (!animate ||
+        !TickerMode.valuesOf(context).enabled ||
+        MediaQuery.disableAnimationsOf(context)) {
+      _list.jumpToItem(
+        index: target,
+        scrollController: scrollController,
+        alignment: alignment,
+      );
+      return;
+    }
+    _list.animateToItem(
+      index: target,
       scrollController: scrollController,
       alignment: alignment,
+      duration: (estimatedDistance) {
+        final ms = (240 + (estimatedDistance.abs() / 2200 * 180).clamp(0, 180))
+            .round();
+        return Duration(milliseconds: ms);
+      },
+      curve: (_) => Curves.easeOutCubic,
     );
+  }
+
+  /// Scrolls to `[startLine..endLine]` (zero-based) and optionally plays a
+  /// breathing border highlight over those lines.
+  void revealRange(
+    int startLine,
+    int endLine, {
+    double alignment = 0.35,
+    bool animate = false,
+    bool pulse = false,
+  }) {
+    final maxLine = controller.lines.lineCount - 1;
+    if (maxLine < 0) return;
+    final first = startLine.clamp(0, maxLine);
+    final last = endLine.clamp(first, maxLine);
+    revealLine(first, alignment: alignment, animate: animate);
+    if (pulse) _startRevealPulse(first, last);
+  }
+
+  void _startRevealPulse(int first, int last) {
+    _pulseRange = (first, last);
+    final anim = _pulseController ??= AnimationController(
+      vsync: this,
+      duration: _pulseDuration,
+    );
+    if (!TickerMode.valuesOf(context).enabled ||
+        MediaQuery.disableAnimationsOf(context)) {
+      anim.value = 1;
+    } else {
+      anim.forward(from: 0);
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _clearRevealPulse() {
+    _pulseController?.stop();
+    if (_pulseRange == null) return;
+    _pulseRange = null;
+    if (mounted) setState(() {});
   }
 
   /// The line box (a wrapped line's) [column] is in, in [box]'s.
@@ -1379,6 +1553,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       ),
     );
     _remote = _windowValue();
+    _pushImeGeometry();
     connection
       ..show()
       ..setEditingState(_remote);
@@ -1429,13 +1604,50 @@ class MarkdownEditorState extends State<MarkdownEditor>
         : math.min(lines.lineCount - 1, controller.lineAt(selection.end) + 1);
     var start = lines.lineStart(first);
     var end = lines.lineEnd(last);
-    var told = _tell(start, end);
+    late MdTold told;
     _remoteCaretOnly = false;
-    if (told.text.length > _toldAtMost) {
+    // Selecting across thousands of lines (e.g. Select All on a huge text):
+    // skip building a multi-megabyte window just to discard it below.
+    if (!whole && first < last && end - start > _toldAtMost * 4) {
       final line = controller.lineAt(selection.extentOffset);
       first = last = line;
       start = lines.lineStart(line);
       end = lines.lineEnd(line);
+      told = _tell(start, end);
+      _remoteCaretOnly = !selection.isCollapsed;
+    } else {
+      told = _tell(start, end);
+      if (told.text.length > _toldAtMost) {
+        final line = controller.lineAt(selection.extentOffset);
+        first = last = line;
+        start = lines.lineStart(line);
+        end = lines.lineEnd(line);
+        told = _tell(start, end);
+        _remoteCaretOnly = !selection.isCollapsed;
+      }
+    }
+    // Even a single line can exceed [_toldAtMost] (e.g. minified JSON):
+    // slice around the caret so the platform IME never receives megabytes.
+    if (told.text.length > _toldAtMost) {
+      const half = _toldAtMost ~/ 2;
+      final caret = selection.extentOffset.clamp(start, end);
+      final lineText = controller.substring(start, end);
+      final localCaret = caret - start;
+      var localStart = math.max(0, localCaret - half);
+      var localEnd = math.min(lineText.length, localCaret + half);
+      localStart = _snapOutOfAtom(lineText, localStart, forward: false);
+      localEnd = _snapOutOfAtom(lineText, localEnd, forward: true);
+      if (localStart > 0 && _isTrail(lineText.codeUnitAt(localStart))) {
+        localStart--;
+      }
+      if (localEnd < lineText.length &&
+          localEnd > localStart &&
+          _isLead(lineText.codeUnitAt(localEnd - 1))) {
+        localEnd++;
+      }
+      final base = start;
+      start = base + localStart;
+      end = base + localEnd;
       told = _tell(start, end);
       _remoteCaretOnly = !selection.isCollapsed;
     }
@@ -1473,6 +1685,18 @@ class MarkdownEditorState extends State<MarkdownEditor>
   /// [start] to [end] of the text as the platform is told of it.
   MdTold _tell(int start, int end) =>
       MdTold.of(controller.substring(start, end), start: start);
+
+  /// Moves [offset] outside any atom in [text] so slicing never splits one.
+  static int _snapOutOfAtom(String text, int offset, {required bool forward}) {
+    if (offset <= 0 || offset >= text.length) return offset;
+    final open = text.lastIndexOf(MdAtoms.open, offset - 1);
+    if (open < 0) return offset;
+    final close = text.lastIndexOf(MdAtoms.close, offset - 1);
+    if (close > open) return offset;
+    if (!forward) return open;
+    final end = text.indexOf(MdAtoms.close, offset);
+    return end >= 0 ? end + 1 : text.length;
+  }
 
   /// Tells the platform of the text where it differs from what it has.
   void _syncRemote() {
@@ -1758,6 +1982,55 @@ class MarkdownEditorState extends State<MarkdownEditor>
 
   bool _imeGeometryScheduled = false;
 
+  void _onComposite(Layer layer) {
+    if (!layer.attached) return;
+    _pushImeGeometry();
+  }
+
+  /// Tells the platform where the editor, caret, and composing text sit on
+  /// screen so native IME candidate windows anchor next to the caret.
+  ///
+  /// [TextInputConnection] caches the last sent transform and rects, so
+  /// calling this on every composited frame while focused costs zero platform
+  /// messages when stationary and keeps the IME glued to the editor across
+  /// layout glides, ancestor transforms, dock reveals, and window resizes.
+  void _pushImeGeometry() {
+    if (!mounted || !_hasInput) return;
+    final editor = context.findRenderObject();
+    if (editor is! RenderBox || !editor.attached || !editor.hasSize) return;
+    final connection = _connection!;
+    connection.setEditableSizeAndTransform(
+      editor.size,
+      editor.getTransformTo(null),
+    );
+    final selection = controller.selection;
+    if (!selection.isValid) return;
+    final line = controller.lineAt(selection.extentOffset);
+    final box = _boxOf(line);
+    if (box == null) return;
+    final transform = box.getTransformTo(editor);
+    final start = controller.lineStart(line);
+    final caret = MatrixUtils.transformRect(
+      transform,
+      box.caretRect(selection.extentOffset - start),
+    );
+    connection.setCaretRect(caret);
+    final composing = controller.composing;
+    if (controller.isComposing && controller.lineAt(composing.start) == line) {
+      final rects = box.rectsFor(
+        composing.start - start,
+        math.min(composing.end - start, controller.lines.content(line).length),
+      );
+      connection.setComposingRect(
+        rects.isEmpty
+            ? caret
+            : MatrixUtils.transformRect(transform, rects.first),
+      );
+    } else {
+      connection.setComposingRect(caret);
+    }
+  }
+
   /// The platform told where the text and the caret are, for its input
   /// method's window to be by them.
   void _imeGeometrySoon() {
@@ -1765,44 +2038,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
     _imeGeometryScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _imeGeometryScheduled = false;
-      if (!mounted || !_hasInput) return;
-      final editor = context.findRenderObject();
-      if (editor is! RenderBox || !editor.hasSize) return;
-      final connection = _connection!;
-      connection.setEditableSizeAndTransform(
-        editor.size,
-        editor.getTransformTo(null),
-      );
-      final selection = controller.selection;
-      if (!selection.isValid) return;
-      final line = controller.lineAt(selection.extentOffset);
-      final box = _boxOf(line);
-      if (box == null) return;
-      final transform = box.getTransformTo(editor);
-      final start = controller.lineStart(line);
-      final caret = MatrixUtils.transformRect(
-        transform,
-        box.caretRect(selection.extentOffset - start),
-      );
-      connection.setCaretRect(caret);
-      final composing = controller.composing;
-      if (controller.isComposing &&
-          controller.lineAt(composing.start) == line) {
-        final rects = box.rectsFor(
-          composing.start - start,
-          math.min(
-            composing.end - start,
-            controller.lines.content(line).length,
-          ),
-        );
-        connection.setComposingRect(
-          rects.isEmpty
-              ? caret
-              : MatrixUtils.transformRect(transform, rects.first),
-        );
-      } else {
-        connection.setComposingRect(caret);
-      }
+      _pushImeGeometry();
     });
   }
 
@@ -1840,6 +2076,18 @@ class MarkdownEditorState extends State<MarkdownEditor>
               MdLineKind.item) {
         _insert('\t');
       }
+      return KeyEventResult.handled;
+    }
+    // Ctrl+Y redoes too off Apple's, as Windows has it (and the Edit menu
+    // says): the defaults have only Ctrl+Shift+Z.
+    if (key == LogicalKeyboardKey.keyY &&
+        keyboard.isControlPressed &&
+        !keyboard.isShiftPressed &&
+        !keyboard.isMetaPressed &&
+        !keyboard.isAltPressed &&
+        defaultTargetPlatform != TargetPlatform.macOS &&
+        defaultTargetPlatform != TargetPlatform.iOS) {
+      controller.redo();
       return KeyEventResult.handled;
     }
     // Home and End to the line's ends, Shift selecting to them, as an
@@ -2147,9 +2395,10 @@ class MarkdownEditorState extends State<MarkdownEditor>
   Future<void> copy({bool cut = false}) async {
     final selection = controller.selection;
     if (!selection.isValid || selection.isCollapsed) return;
+    final raw = controller.substring(selection.start, selection.end);
     final clip = MdClip(
       plain: plainText(selection.start, selection.end),
-      markdown: controller.substring(selection.start, selection.end),
+      markdown: widget.onCopy?.call(raw) ?? raw,
       fromPlain: controller.plain,
     );
     if (cut && !widget.readOnly) {
@@ -2400,6 +2649,16 @@ class MarkdownEditorState extends State<MarkdownEditor>
           // A jump far off (to the caret, by the scrollbar) lays out the
           // lines it lands on, not all those before them.
           sliver: _KeepTopLine(
+            style: widget.style,
+            chromeOf: _chromeOf,
+            repaintVersion: (
+              controller.textVersion,
+              _look,
+              _reveal,
+              _pulseRange,
+            ),
+            pulseRange: _pulseRange,
+            pulseProgress: _pulseController,
             sliver: SuperSliverList(
               listController: _list,
               extentEstimation: _estimate,
@@ -2427,76 +2686,163 @@ class MarkdownEditorState extends State<MarkdownEditor>
                 widget.placeholder!,
                 style: widget.style.text.merge(widget.style.placeholder),
                 textScaler: _scaler,
+                // Where the text typed in shows, its first line's.
+                strutStyle: _strutOf(widget.style.text),
               ),
             ),
           ),
         ],
       );
     }
-    return Actions(
-      actions: _actions,
-      child: Focus(
-        focusNode: _focus,
-        onKeyEvent: _key,
-        // The scrollbar the app's (none where it has none), over the text
-        // but not under its cursor: an arrow there, not the I-beam.
-        child: behavior.buildScrollbar(
-          context,
-          MouseRegion(
-            cursor: SystemMouseCursors.text,
-            child: RawGestureDetector(
-              behavior: HitTestBehavior.translucent,
-              gestures: {
-                _MouseSelect:
-                    GestureRecognizerFactoryWithHandlers<_MouseSelect>(
-                      () => _MouseSelect(_allows),
-                      (recognizer) => recognizer
-                        ..dragStartBehavior = DragStartBehavior.down
-                        ..onTapDown = _tapDown
-                        ..onTapUp = _tapUp
-                        ..onDragStart = _dragStart
-                        ..onDragUpdate = _dragUpdate
-                        ..onDragEnd = _dragEnd
-                        ..onCancel = _dragCancel,
+    return _ImeTransformTracker(
+      enabled: _focus.hasPrimaryFocus && !widget.readOnly,
+      onComposite: _onComposite,
+      child: Actions(
+        actions: _actions,
+        child: Focus(
+          focusNode: _focus,
+          onKeyEvent: _key,
+          // The scrollbar the app's (none where it has none), over the text
+          // but not under its cursor: an arrow there, not the I-beam.
+          child: behavior.buildScrollbar(
+            context,
+            MouseRegion(
+              cursor: SystemMouseCursors.text,
+              child: Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerDown: (_) => _clearRevealPulse(),
+                onPointerSignal: (_) => _clearRevealPulse(),
+                child: RawGestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  gestures: {
+                    _MouseSelect:
+                        GestureRecognizerFactoryWithHandlers<_MouseSelect>(
+                          () => _MouseSelect(_allows),
+                          (recognizer) => recognizer
+                            ..dragStartBehavior = DragStartBehavior.down
+                            ..onTapDown = _tapDown
+                            ..onTapUp = _tapUp
+                            ..onDragStart = _dragStart
+                            ..onDragUpdate = _dragUpdate
+                            ..onDragEnd = _dragEnd
+                            ..onCancel = _dragCancel,
+                        ),
+                    _TouchTap: GestureRecognizerFactoryWithHandlers<_TouchTap>(
+                      () => _TouchTap(_allows),
+                      (recognizer) => recognizer.onTapUp = (details) {
+                        if (!_focus.hasPrimaryFocus) _focus.requestFocus();
+                        _ensureInput('a tap');
+                        final at = offsetAt(details.globalPosition);
+                        if (at == null || (widget.onClick?.call(at) ?? false)) {
+                          return;
+                        }
+                        _moveTo(at, extend: false);
+                      },
                     ),
-                _TouchTap: GestureRecognizerFactoryWithHandlers<_TouchTap>(
-                  () => _TouchTap(_allows),
-                  (recognizer) => recognizer.onTapUp = (details) {
-                    if (!_focus.hasPrimaryFocus) _focus.requestFocus();
-                    _ensureInput('a tap');
-                    final at = offsetAt(details.globalPosition);
-                    if (at == null || (widget.onClick?.call(at) ?? false)) {
-                      return;
-                    }
-                    _moveTo(at, extend: false);
+                    _TouchHold:
+                        GestureRecognizerFactoryWithHandlers<_TouchHold>(
+                          () => _TouchHold(_allows),
+                          (recognizer) =>
+                              recognizer.onLongPressStart = (details) {
+                                if (!_focus.hasPrimaryFocus) {
+                                  _focus.requestFocus();
+                                }
+                                final at = offsetAt(details.globalPosition);
+                                if (at == null) return;
+                                final (start, end) = _wordAt(at);
+                                _select(
+                                  TextSelection(
+                                    baseOffset: start,
+                                    extentOffset: end,
+                                  ),
+                                );
+                              },
+                        ),
                   },
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (notification) {
+                      if (notification is UserScrollNotification) {
+                        _clearRevealPulse();
+                      }
+                      _imeGeometrySoon();
+                      return false;
+                    },
+                    child: scroll,
+                  ),
                 ),
-                _TouchHold: GestureRecognizerFactoryWithHandlers<_TouchHold>(
-                  () => _TouchHold(_allows),
-                  (recognizer) => recognizer.onLongPressStart = (details) {
-                    if (!_focus.hasPrimaryFocus) _focus.requestFocus();
-                    final at = offsetAt(details.globalPosition);
-                    if (at == null) return;
-                    final (start, end) = _wordAt(at);
-                    _select(
-                      TextSelection(baseOffset: start, extentOffset: end),
-                    );
-                  },
-                ),
-              },
-              child: NotificationListener<ScrollNotification>(
-                onNotification: (_) {
-                  _imeGeometrySoon();
-                  return false;
-                },
-                child: scroll,
               ),
             ),
+            ScrollableDetails.vertical(controller: scrollController),
           ),
-          ScrollableDetails.vertical(controller: scrollController),
         ),
       ),
     );
+  }
+}
+
+/// Observes layer compositing (matching Flutter's `EditableText`) so moving or
+/// resizing the editor via ancestor flex/padding/transform animations updates
+/// platform IME geometry even when text and selection do not change and even
+/// across retained [RepaintBoundary] layers.
+class _ImeTransformTracker extends SingleChildRenderObjectWidget {
+  const _ImeTransformTracker({
+    required this.enabled,
+    required this.onComposite,
+    super.child,
+  });
+
+  final bool enabled;
+  final CompositionCallback onComposite;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderImeTransformTracker(enabled, onComposite);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderImeTransformTracker renderObject,
+  ) {
+    renderObject
+      ..onComposite = onComposite
+      ..enabled = enabled;
+  }
+}
+
+class _RenderImeTransformTracker extends RenderProxyBox {
+  _RenderImeTransformTracker(this._enabled, this.onComposite);
+
+  CompositionCallback onComposite;
+  VoidCallback? _cancelCallback;
+
+  bool _enabled;
+  bool get enabled => _enabled;
+  set enabled(bool value) {
+    if (_enabled == value) return;
+    _enabled = value;
+    if (!_enabled) {
+      _cancelCallback?.call();
+      _cancelCallback = null;
+    } else if (_cancelCallback == null) {
+      markNeedsPaint();
+    }
+  }
+
+  @override
+  void detach() {
+    _cancelCallback?.call();
+    _cancelCallback = null;
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    _cancelCallback?.call();
+    _cancelCallback = null;
+    if (_enabled) {
+      _cancelCallback = context.addCompositionCallback(onComposite);
+    }
+    super.paint(context, offset);
   }
 }
 
@@ -2504,14 +2850,105 @@ class MarkdownEditorState extends State<MarkdownEditor>
 /// change height after they were laid out (an image shown once it is
 /// read, a diagram once drawn): the list moves the view only for lines it
 /// lays out anew, and the lines under them would jump down.
+///
+/// Also paints contiguous multi-line block chrome (code block boxes, quote
+/// bars, and reveal pulses) once per visible block behind the rows, avoiding
+/// sub-pixel anti-aliasing seams between adjacent line repaint boundaries.
 class _KeepTopLine extends SingleChildRenderObjectWidget {
-  const _KeepTopLine({required Widget sliver}) : super(child: sliver);
+  const _KeepTopLine({
+    required this.style,
+    required this.chromeOf,
+    required this.repaintVersion,
+    required this.pulseRange,
+    required this.pulseProgress,
+    required Widget sliver,
+  }) : super(child: sliver);
+
+  final MarkdownEditorStyle style;
+  final _RowChrome Function(int index) chromeOf;
+  final Object repaintVersion;
+  final (int, int)? pulseRange;
+  final Animation<double>? pulseProgress;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderKeepTopLine();
+  RenderObject createRenderObject(BuildContext context) => _RenderKeepTopLine(
+    style,
+    chromeOf,
+    repaintVersion,
+    pulseRange,
+    pulseProgress,
+  );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderKeepTopLine renderObject,
+  ) {
+    renderObject
+      ..style = style
+      ..chromeOf = chromeOf
+      ..repaintVersion = repaintVersion
+      ..pulseRange = pulseRange
+      ..pulseProgress = pulseProgress;
+  }
 }
 
 class _RenderKeepTopLine extends RenderProxySliver {
+  _RenderKeepTopLine(
+    this._style,
+    this._chromeOf,
+    this._repaintVersion,
+    this._pulseRange,
+    this._pulseProgress,
+  );
+
+  MarkdownEditorStyle _style;
+  set style(MarkdownEditorStyle value) {
+    if (value == _style) return;
+    _style = value;
+    markNeedsPaint();
+  }
+
+  _RowChrome Function(int index) _chromeOf;
+  set chromeOf(_RowChrome Function(int index) value) {
+    _chromeOf = value;
+  }
+
+  Object _repaintVersion;
+  set repaintVersion(Object value) {
+    if (value == _repaintVersion) return;
+    _repaintVersion = value;
+    markNeedsPaint();
+  }
+
+  (int, int)? _pulseRange;
+  set pulseRange((int, int)? value) {
+    if (value == _pulseRange) return;
+    _pulseRange = value;
+    markNeedsPaint();
+  }
+
+  Animation<double>? _pulseProgress;
+  set pulseProgress(Animation<double>? value) {
+    if (identical(value, _pulseProgress)) return;
+    if (attached) _pulseProgress?.removeListener(markNeedsPaint);
+    _pulseProgress = value;
+    if (attached) _pulseProgress?.addListener(markNeedsPaint);
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _pulseProgress?.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _pulseProgress?.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
   @override
   void performLayout() {
     final list = child;
@@ -2541,6 +2978,210 @@ class _RenderKeepTopLine extends RenderProxySliver {
     if (shift.abs() > precisionErrorTolerance) {
       geometry = SliverGeometry(scrollOffsetCorrection: shift);
     }
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final list = child;
+    if (list is RenderSliverMultiBoxAdaptor && list.firstChild != null) {
+      final canvas = context.canvas;
+      _paintPulse(canvas, list, offset);
+      _paintQuoteBars(canvas, list, offset);
+      _paintCodeBoxes(canvas, list, offset);
+    }
+    super.paint(context, offset);
+  }
+
+  void _paintPulse(
+    Canvas canvas,
+    RenderSliverMultiBoxAdaptor list,
+    Offset offset,
+  ) {
+    final range = _pulseRange;
+    final progress = _pulseProgress;
+    if (range == null || progress == null) return;
+    final intensity = _mdRevealPulseIntensity(progress.value);
+    if (intensity <= 0.001) return;
+    final (first, last) = range;
+    double? topY;
+    double? bottomY;
+    var hasTop = false;
+    var hasBottom = false;
+    var width = 0.0;
+    for (var box = list.firstChild; box != null; box = list.childAfter(box)) {
+      if (list.childScrollOffset(box) == null) continue;
+      final index = list.indexOf(box);
+      if (index < first) continue;
+      if (index > last) break;
+      final y = list.childMainAxisPosition(box);
+      final endY = y + box.size.height;
+      topY ??= y;
+      bottomY = endY;
+      if (index == first) hasTop = true;
+      if (index == last) hasBottom = true;
+      if (box.size.width > width) width = box.size.width;
+    }
+    if (topY == null || bottomY == null || bottomY <= topY || width <= 0) {
+      return;
+    }
+    if (bottomY <= 0 || topY >= constraints.remainingPaintExtent) return;
+    const radius = 3.0;
+    final rect = Rect.fromLTRB(
+      offset.dx - 4,
+      offset.dy + topY,
+      offset.dx + width + 4,
+      offset.dy + bottomY,
+    );
+    final shape = RRect.fromRectAndCorners(
+      rect,
+      topLeft: hasTop ? const Radius.circular(radius) : Radius.zero,
+      topRight: hasTop ? const Radius.circular(radius) : Radius.zero,
+      bottomLeft: hasBottom ? const Radius.circular(radius) : Radius.zero,
+      bottomRight: hasBottom ? const Radius.circular(radius) : Radius.zero,
+    );
+    final color = _style.codeBackground;
+    canvas.drawRRect(
+      shape,
+      Paint()..color = color.withValues(alpha: color.a * intensity),
+    );
+  }
+
+  void _paintQuoteBars(
+    Canvas canvas,
+    RenderSliverMultiBoxAdaptor list,
+    Offset offset,
+  ) {
+    final barWidth = _style.quoteBarWidth;
+    final step = barWidth + _style.quoteIndent;
+    final remaining = constraints.remainingPaintExtent;
+    Paint? paint;
+    List<double?>? openTop;
+    List<double?>? openBottom;
+    var lastIndex = -1;
+
+    void flushLevel(int level) {
+      final topY = openTop![level];
+      final bottomY = openBottom![level];
+      openTop[level] = null;
+      openBottom[level] = null;
+      if (topY == null || bottomY == null || bottomY <= topY) return;
+      if (bottomY <= 0 || topY >= remaining) return;
+      paint ??= Paint()..color = _style.quoteBar;
+      canvas.drawRect(
+        Rect.fromLTRB(
+          offset.dx + level * step,
+          offset.dy + topY,
+          offset.dx + level * step + barWidth,
+          offset.dy + bottomY,
+        ),
+        paint!,
+      );
+    }
+
+    void flushFrom(int depth) {
+      final tops = openTop;
+      if (tops == null) return;
+      for (var i = depth; i < tops.length; i++) {
+        if (tops[i] != null) flushLevel(i);
+      }
+    }
+
+    for (var box = list.firstChild; box != null; box = list.childAfter(box)) {
+      if (list.childScrollOffset(box) == null) continue;
+      final index = list.indexOf(box);
+      if (lastIndex >= 0 && index != lastIndex + 1) flushFrom(0);
+      lastIndex = index;
+      final depth = _chromeOf(index).quoteDepth;
+      flushFrom(depth);
+      if (depth <= 0) continue;
+      final y = list.childMainAxisPosition(box);
+      final endY = y + box.size.height;
+      openTop ??= [];
+      openBottom ??= [];
+      while (openTop.length < depth) {
+        openTop.add(null);
+        openBottom.add(null);
+      }
+      for (var i = 0; i < depth; i++) {
+        openTop[i] ??= y;
+        openBottom[i] = endY;
+      }
+    }
+    flushFrom(0);
+  }
+
+  void _paintCodeBoxes(
+    Canvas canvas,
+    RenderSliverMultiBoxAdaptor list,
+    Offset offset,
+  ) {
+    final remaining = constraints.remainingPaintExtent;
+    var inRun = false;
+    var lastIndex = -1;
+    var runLeft = 0.0;
+    var runRight = 0.0;
+    var runTopY = 0.0;
+    var runBottomY = 0.0;
+    var runHasTop = false;
+    var runHasBottom = false;
+
+    void flush() {
+      if (!inRun) return;
+      inRun = false;
+      if (runBottomY <= runTopY || runRight <= runLeft) return;
+      if (runBottomY <= 0 || runTopY >= remaining) return;
+      _drawCodeBox(
+        canvas,
+        Rect.fromLTRB(
+          offset.dx + runLeft,
+          offset.dy + runTopY,
+          offset.dx + runRight,
+          offset.dy + runBottomY,
+        ),
+        top: runHasTop,
+        bottom: runHasBottom,
+        color: _style.codeBlockBackground,
+        border: _style.codeBlockBorder,
+        radius: _style.codeBlockRadius,
+      );
+    }
+
+    for (var box = list.firstChild; box != null; box = list.childAfter(box)) {
+      if (list.childScrollOffset(box) == null) continue;
+      final index = list.indexOf(box);
+      final chrome = _chromeOf(index);
+      if (!chrome.codeBox) {
+        flush();
+        continue;
+      }
+      final y = list.childMainAxisPosition(box);
+      final extent = box.size.height;
+      final sliceTop = y + (chrome.codeTop ? 4.0 : 0.0);
+      final sliceBottom = y + extent - (chrome.codeBottom ? 4.0 : 0.0);
+      final sliceRight = box.size.width;
+      final continues =
+          inRun &&
+          index == lastIndex + 1 &&
+          !runHasBottom &&
+          !chrome.codeTop &&
+          chrome.codeLeft == runLeft &&
+          sliceRight == runRight;
+      if (!continues) {
+        flush();
+        inRun = true;
+        runLeft = chrome.codeLeft;
+        runRight = sliceRight;
+        runTopY = sliceTop;
+        runBottomY = sliceBottom;
+        runHasTop = chrome.codeTop;
+        runHasBottom = chrome.codeBottom;
+      } else {
+        runBottomY = sliceBottom;
+        runHasBottom = chrome.codeBottom;
+      }
+      lastIndex = index;
+    }
+    flush();
   }
 }
 
@@ -2603,124 +3244,115 @@ class _TouchHold extends LongPressGestureRecognizer {
       _allows(event) && super.isPointerAllowed(event);
 }
 
-/// A code block's box, a line's slice of it: its top (rounded) on the
-/// first line's, its bottom on the last's, its sides on all.
-class _CodeBoxPainter extends CustomPainter {
-  const _CodeBoxPainter({
-    required this.top,
-    required this.bottom,
-    required this.color,
-    required this.border,
-    required this.radius,
-  });
+/// Paints a code block's box (its rounded top and/or bottom ends when those
+/// boundaries are in view, and continuous side borders throughout).
+void _drawCodeBox(
+  Canvas canvas,
+  Rect rect, {
+  required bool top,
+  required bool bottom,
+  required Color color,
+  required Color border,
+  required double radius,
+}) {
+  if (rect.isEmpty) return;
+  final corner = Radius.circular(radius);
+  final minHeight = (top ? radius : 0.0) + (bottom ? radius : 0.0);
+  final needsClip = !(top && bottom) && rect.height < minHeight;
+  final drawRect = needsClip
+      ? (top
+            ? Rect.fromLTRB(rect.left, rect.top, rect.right, rect.top + radius)
+            : Rect.fromLTRB(
+                rect.left,
+                rect.bottom - radius,
+                rect.right,
+                rect.bottom,
+              ))
+      : rect;
 
-  final bool top;
-  final bool bottom;
-  final Color color;
-  final Color border;
-  final double radius;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final shape = RRect.fromRectAndCorners(
-      rect,
-      topLeft: top ? Radius.circular(radius) : Radius.zero,
-      topRight: top ? Radius.circular(radius) : Radius.zero,
-      bottomLeft: bottom ? Radius.circular(radius) : Radius.zero,
-      bottomRight: bottom ? Radius.circular(radius) : Radius.zero,
-    );
-    canvas.drawRRect(shape, Paint()..color = color);
-    final stroke = Paint()
-      ..color = border
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
-    final inset = shape.deflate(0.5);
-    final path = Path();
-    // The sides, and the ends this slice has.
-    if (top && bottom) {
-      path.addRRect(inset);
-    } else {
-      final left = inset.left;
-      final right = inset.right;
-      if (top) {
-        path
-          ..moveTo(left, size.height)
-          ..lineTo(left, inset.top + radius)
-          ..arcToPoint(
-            Offset(left + radius, inset.top),
-            radius: Radius.circular(radius),
-          )
-          ..lineTo(right - radius, inset.top)
-          ..arcToPoint(
-            Offset(right, inset.top + radius),
-            radius: Radius.circular(radius),
-          )
-          ..lineTo(right, size.height);
-      } else if (bottom) {
-        path
-          ..moveTo(left, 0)
-          ..lineTo(left, inset.bottom - radius)
-          ..arcToPoint(
-            Offset(left + radius, inset.bottom),
-            radius: Radius.circular(radius),
-            clockwise: false,
-          )
-          ..lineTo(right - radius, inset.bottom)
-          ..arcToPoint(
-            Offset(right, inset.bottom - radius),
-            radius: Radius.circular(radius),
-            clockwise: false,
-          )
-          ..lineTo(right, 0);
-      } else {
-        path
-          ..moveTo(left, 0)
-          ..lineTo(left, size.height)
-          ..moveTo(right, 0)
-          ..lineTo(right, size.height);
-      }
-    }
-    canvas.drawPath(path, stroke);
+  if (needsClip) {
+    canvas
+      ..save()
+      ..clipRect(rect);
   }
 
-  @override
-  bool shouldRepaint(_CodeBoxPainter old) =>
-      old.top != top ||
-      old.bottom != bottom ||
-      old.color != color ||
-      old.border != border ||
-      old.radius != radius;
+  final shape = RRect.fromRectAndCorners(
+    drawRect,
+    topLeft: top ? corner : Radius.zero,
+    topRight: top ? corner : Radius.zero,
+    bottomLeft: bottom ? corner : Radius.zero,
+    bottomRight: bottom ? corner : Radius.zero,
+  );
+  canvas.drawRRect(shape, Paint()..color = color);
+
+  if (border.a > 0) {
+    final inset = shape.deflate(0.5);
+    if (inset.width > 0 && inset.height > 0) {
+      final stroke = Paint()
+        ..color = border
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1;
+      final path = Path();
+      if (top && bottom) {
+        path.addRRect(inset);
+      } else {
+        final left = inset.left;
+        final right = inset.right;
+        final r = math.min(math.max(0.0, radius - 0.5), inset.width / 2);
+        final arc = Radius.circular(r);
+        if (top) {
+          path
+            ..moveTo(left, drawRect.bottom)
+            ..lineTo(left, inset.top + r);
+          if (r > 0) {
+            path.arcToPoint(Offset(left + r, inset.top), radius: arc);
+          }
+          path.lineTo(right - r, inset.top);
+          if (r > 0) {
+            path.arcToPoint(Offset(right, inset.top + r), radius: arc);
+          }
+          path.lineTo(right, drawRect.bottom);
+        } else if (bottom) {
+          path
+            ..moveTo(left, drawRect.top)
+            ..lineTo(left, inset.bottom - r);
+          if (r > 0) {
+            path.arcToPoint(
+              Offset(left + r, inset.bottom),
+              radius: arc,
+              clockwise: false,
+            );
+          }
+          path.lineTo(right - r, inset.bottom);
+          if (r > 0) {
+            path.arcToPoint(
+              Offset(right, inset.bottom - r),
+              radius: arc,
+              clockwise: false,
+            );
+          }
+          path.lineTo(right, drawRect.top);
+        } else {
+          path
+            ..moveTo(left, drawRect.top)
+            ..lineTo(left, drawRect.bottom)
+            ..moveTo(right, drawRect.top)
+            ..lineTo(right, drawRect.bottom);
+        }
+      }
+      canvas.drawPath(path, stroke);
+    }
+  }
+
+  if (needsClip) {
+    canvas.restore();
+  }
 }
 
-/// A quote's bars, one for each level it is quoted in.
-class _QuoteBarsPainter extends CustomPainter {
-  const _QuoteBarsPainter({
-    required this.depth,
-    required this.color,
-    required this.width,
-    required this.step,
-  });
-
-  final int depth;
-  final Color color;
-  final double width;
-  final double step;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = color;
-    for (var i = 0; i < depth; i++) {
-      canvas.drawRect(Rect.fromLTWH(i * step, 0, width, size.height), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_QuoteBarsPainter old) =>
-      old.depth != depth ||
-      old.color != color ||
-      old.width != width ||
-      old.step != step;
+double _mdRevealPulseIntensity(double t) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return 0.5 * (1 - math.cos(3 * math.pi * t));
 }
 
 /// A widget in the editor's text with taps of its own (a chip's): the

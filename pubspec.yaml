@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.9.6+32
+version: 2.0.18+51
 
 environment:
   sdk: ^3.13.4
@@ -33,6 +33,8 @@ workspace:
   - packages/bao_pty
   - packages/bao_remote
   - packages/bao_sampler
+  - packages/bao_screen
+  - packages/bao_websearch
   - packages/bao_xterm
 
 # Dependencies specify other packages that your package needs in order to work.
@@ -54,6 +56,10 @@ dependencies:
     path: packages/bao_remote
   bao_sampler:
     path: packages/bao_sampler
+  bao_screen:
+    path: packages/bao_screen
+  bao_websearch:
+    path: packages/bao_websearch
   bao_xterm:
     path: packages/bao_xterm
   # The names project icons are kept under (lib/icons/icon_library.dart).
@@ -75,7 +81,7 @@ dependencies:
   html: ^0.15.0
   # Imported by the gen-l10n output (lib/l10n/app_localizations*.dart).
   intl: any
-  markdown: ^7.3.1
+  markdown: ^7.4.0
   mermaid_core: 0.3.0
   mermaid_flutter: 0.3.0
   path: ^1.9.1
@@ -85,6 +91,7 @@ dependencies:
   quill_native_bridge: ^11.0.0
   super_sliver_list: ^0.4.1
   xml: ^7.0.1
+  image: ^4.13.1
 
 dev_dependencies:
   flutter_test:
@@ -122,6 +129,9 @@ flutter:
     # Models' and their makers' logos, in one color (lib/icons/brand_logos.dart;
     # each says where it is from).
     - assets/model_icons/
+    # Antigravity's own logo, in its colors (antigravity.google's
+    # assets/image/antigravity-logo.png; lib/models/model_icons.dart).
+    - assets/provider_logos/
     # The app's icon (macos/Runner/Assets.xcassets' 128 px one), for About.
     - assets/branding/
     # Built-in keymaps: VS Code keymap extensions' keybindings (lib/keybindings/keymap.dart).
@@ -132,6 +142,11 @@ flutter:
     # Emojibase's emoji, for project icons (tool/generate_emoji.mjs).
     - assets/emoji/
     - assets/network/
+    # The demo conversation new users first see (tool/welcome_demo/export_test.dart).
+    - assets/welcome/
+    # Bundled Bun kernel host runtime, official plugins archive, and catalog
+    # (tool/bundle_kernel_host.dart).
+    - assets/kernel_host/
     # VS Code TextMate grammars and color themes (tool/generate_textmate_assets.mjs).
 
   # VS Code's icon font (tool/generate_codicons.mjs; lib/theme/codicons.dart).

@@ -81,13 +81,25 @@ class SubagentFeed extends ChangeNotifier implements ChatFeed {
             if (agent.prompt case final prompt? when prompt.isNotEmpty)
               UserMessageItem(
                 text: prompt,
+                sentAt: agent.startedAt,
                 worked: agent.status == CommandStatus.succeeded
                     ? agent.duration
+                    : null,
+                finishedAt:
+                    agent.status == CommandStatus.succeeded &&
+                        agent.startedAt != null &&
+                        agent.duration != null
+                    ? agent.startedAt!.add(agent.duration!)
                     : null,
               ),
             ...agent.children,
             if (agent.result case final result? when result.isNotEmpty)
-              AssistantTextItem(result),
+              AssistantTextItem(
+                result,
+                at: agent.startedAt != null && agent.duration != null
+                    ? agent.startedAt!.add(agent.duration!)
+                    : null,
+              ),
             if (agent.status == CommandStatus.running)
               const LiveStatusItem('Planning next move', whimsical: true),
           ];

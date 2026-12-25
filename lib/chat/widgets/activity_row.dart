@@ -6,10 +6,13 @@ import 'package:flutter/material.dart';
 import '../../base/step_clock.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
+import 'fade_curve.dart';
 import 'markdown_view.dart';
 import 'step_header.dart';
 import 'thinking_spark.dart';
+import '../selection/chat_selection.dart';
 
 /// What the agent is busy with out of sight, after Claude's spark: typed
 /// out, then dots counting up behind it ("Compacting conversation..").
@@ -116,7 +119,7 @@ class ActivityRow extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const SelectionContainer.disabled(child: ThinkingSpark(size: 15)),
+            const ChatUnselectable(child: ThinkingSpark(size: 15)),
             const SizedBox(width: 6),
             Flexible(
               child: _Musing(
@@ -495,7 +498,10 @@ class _MusingState extends State<_Musing> {
 
   @override
   Widget build(BuildContext context) {
-    final style = DefaultTextStyle.of(context).style.merge(_style);
+    final surfaceStyle = ThemeSurfaceStyle.current;
+    final style = DefaultTextStyle.of(context).style
+        .merge(_style)
+        .copyWith(color: surfaceStyle != null ? AppColors.textMuted : null);
     if (_still) {
       return Text(
         _phrase,
@@ -505,12 +511,13 @@ class _MusingState extends State<_Musing> {
       );
     }
     final scaler = MediaQuery.textScalerOf(context);
-    final color = style.color ?? AppColors.text;
+    final baseColor = style.color ?? AppColors.text;
+    final glyphColor = surfaceStyle != null ? Colors.white : baseColor;
     return LayoutBuilder(
       builder: (context, constraints) {
         final text = '$_phrase$_dots';
         _layOut(text, style, scaler, constraints.maxWidth);
-        return AnimatedBuilder(
+        Widget textLayer = AnimatedBuilder(
           animation: _redraw,
           builder: (context, _) {
             final t = math.min(_drawnAt, _cycle.toDouble());
@@ -520,8 +527,8 @@ class _MusingState extends State<_Musing> {
                 TextSpan(
                   text: _phrase[i],
                   style: TextStyle(
-                    color: color.withValues(
-                      alpha: color.a * fade * _letterAt(i, t),
+                    color: glyphColor.withValues(
+                      alpha: glyphColor.a * fade * _letterAt(i, t),
                     ),
                   ),
                 ),
@@ -529,27 +536,46 @@ class _MusingState extends State<_Musing> {
                 TextSpan(
                   text: _dots[k],
                   style: TextStyle(
-                    color: color.withValues(
-                      alpha: color.a * fade * _dotAt(k, t),
+                    color: glyphColor.withValues(
+                      alpha: glyphColor.a * fade * _dotAt(k, t),
                     ),
                   ),
                 ),
             ];
-            return Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Text.rich(
-                  TextSpan(children: spans),
-                  style: style,
-                  textScaler: scaler,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (_caretShown(t)) _caret(t),
-              ],
+            return Text.rich(
+              TextSpan(children: spans),
+              style: style,
+              textScaler: scaler,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             );
           },
         );
+        if (surfaceStyle != null) {
+          // srcATop preserves per-glyph typing/dot alpha while sweeping the
+          // indigo-to-white optical shimmer across the live label without
+          // rebuilding TextSpans or re-laying out glyphs at 30Hz.
+          textLayer = OpticalShimmerMask(
+            repaint: _clock,
+            blendMode: BlendMode.srcATop,
+            shaderBuilder: (bounds) => surfaceStyle
+                .shimmerGradient(_clock.time, base: baseColor, still: false)
+                .createShader(bounds),
+            child: RepaintBoundary(child: textLayer),
+          );
+        }
+        final stack = AnimatedBuilder(
+          animation: _redraw,
+          child: textLayer,
+          builder: (context, child) {
+            final t = math.min(_drawnAt, _cycle.toDouble());
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [child!, if (_caretShown(t)) _caret(t, surfaceStyle)],
+            );
+          },
+        );
+        return RepaintBoundary(child: stack);
       },
     );
   }
@@ -557,7 +583,7 @@ class _MusingState extends State<_Musing> {
   /// The caret at [_caretX], as tall as the letters and centered on them,
   /// from the baseline: the line's box has room below them (and more,
   /// falling back on a font for Han).
-  Widget _caret(double t) {
+  Widget _caret(double t, ThemeSurfaceStyle? surfaceStyle) {
     final height = _fontSize;
     return Positioned(
       key: const ValueKey('cursor'),
@@ -569,7 +595,7 @@ class _MusingState extends State<_Musing> {
           width: 2,
           height: height,
           decoration: BoxDecoration(
-            color: _style.color,
+            color: surfaceStyle?.shimmerAccentColor ?? _style.color,
             borderRadius: BorderRadius.circular(1),
           ),
         ),
@@ -589,5 +615,8 @@ String localizedActivityLabel(String label, AppLocalizations l10n) =>
     switch (label) {
       'Compacting conversation' => l10n.activityCompacting,
       'Planning next move' => l10n.activityPlanning,
+      'Retrying request' => l10n.activityRetrying,
+      'Running tool' => l10n.activityRunningTool,
+      'Waiting for subagent' => l10n.activityWaitingSubagent,
       _ => label,
     };

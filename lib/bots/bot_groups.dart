@@ -934,9 +934,10 @@ class BotGroups extends ChangeNotifier {
       return;
     }
     final session = tell == null ? _sessionOf(bot) : null;
-    // At work, here or elsewhere, or about to be: another has it.
+    // At work, here or elsewhere, or about to be: another has it; with
+    // none free, kept for it until it is done.
     if (_busy(member, session) case final busy?) {
-      return _instead(found, member, 'is $busy');
+      return _instead(found, member, 'is $busy', busy: true);
     }
     final messages = _messages[group] ?? const <LinkGroupMessage>[];
     final told = (room.told[member] ?? 0).clamp(0, messages.length);
@@ -1028,8 +1029,14 @@ class BotGroups extends ChangeNotifier {
 
   /// [member] cannot take [group]'s conversation ([why]): it goes to one
   /// of the others who is free, not the one who passed it if another is,
-  /// told why; to no one, with none free or no passes left.
-  void _instead(BotGroup group, String member, String why) {
+  /// told why; with none free, kept for [member] if it was only [busy],
+  /// else to no one (or with no passes left).
+  void _instead(
+    BotGroup group,
+    String member,
+    String why, {
+    bool busy = false,
+  }) {
     final room = _room(group.id);
     if (room.holder != member) return;
     room
@@ -1054,7 +1061,11 @@ class BotGroups extends ChangeNotifier {
         if (id != room.from) id,
     ];
     final pick = others.isNotEmpty ? others : free;
-    if (pick.isEmpty || room.left <= 0) return notifyListeners();
+    if (pick.isEmpty) {
+      if (busy) room.holder = member;
+      return notifyListeners();
+    }
+    if (room.left <= 0) return notifyListeners();
     room
       ..left -= 1
       ..instead = '$meant, but $who $why';

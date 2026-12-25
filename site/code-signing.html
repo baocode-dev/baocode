@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BaoCode: Code signing policy</title>
+<meta name="description" content="BaoCode's code signing policy, team roles, and privacy statement for signed open-source releases.">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="/head.js"></script>
+<link rel="alternate" hreflang="en" href="https://baocode.dev/code-signing">
+<link rel="alternate" hreflang="zh" href="https://baocode.dev/zh/code-signing">
+</head>
+<body>
+<canvas class="grid" aria-hidden="true"></canvas>
+<svg class="sprite" aria-hidden="true">
+  <!-- Lucide (ISC), https://lucide.dev -->
+  <symbol id="ic-github" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5c.08-1.25-.27-2.48-1-3.5c.28-1.15.28-2.35 0-3.5c0 0-1 0-3 1.5c-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5c-.39.49-.68 1.05-.85 1.65S8.93 17.38 9 18v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></g></symbol>
+</svg>
+<header class="top">
+  <a class="brand" href="/"><img src="icon.png" alt="">BaoCode</a>
+  <a href="/download">Download</a>
+  <a href="/changelog">Changelog</a>
+  <a href="https://github.com/baocode-dev/baocode"><svg class="ic" aria-hidden="true"><use href="#ic-github"/></svg>GitHub</a>
+  <button class="theme" type="button" data-theme-toggle aria-label="Appearance: system" data-tip="Appearance: system"></button>
+  <a class="lang" href="/zh/code-signing" hreflang="zh" lang="zh-CN">中文</a>
+</header>
+
+<main class="page">
+  <h1>Code signing policy</h1>
+  <p class="meta"><span>Updated 30 November 2026</span></p>
+
+  <p>Free code signing provided by <a href="https://signpath.io/" target="_blank" rel="noopener">SignPath.io</a>, certificate by <a href="https://signpath.org/" target="_blank" rel="noopener">SignPath Foundation</a>.</p>
+
+  <p>Every Windows release of BaoCode is built from our public source repository by GitHub Actions (<code>.github/workflows/release.yml</code>) and requires explicit maintainer approval before code signing.</p>
+
+  <h2 class="plain">Team roles</h2>
+  <ul>
+    <li><strong>Committers and reviewers:</strong> <a href="https://github.com/orgs/baocode-dev/people?query=role%3Aowner" target="_blank" rel="noopener">baocode-dev Owners</a> (<code>@leookun</code>, <code>@kun6687</code>). All pull requests from external contributors are reviewed by a maintainer before merging.</li>
+    <li><strong>Approvers:</strong> <a href="https://github.com/orgs/baocode-dev/people?query=role%3Aowner" target="_blank" rel="noopener">baocode-dev Owners</a> (<code>@leookun</code>, <code>@kun6687</code>), who explicitly review and approve each release signing request.</li>
+  </ul>
+  <p>All maintainers use multi-factor authentication on GitHub and SignPath.</p>
+
+  <h2 class="plain">Privacy policy</h2>
+  <p>This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.</p>
+  <p>In normal use, BaoCode only communicates with networked services you configure or enable:</p>
+  <ul>
+    <li><strong>AI model providers and agents:</strong> prompts, files, and tool outputs you share in a conversation are sent to the coding agent or model provider you choose (such as Anthropic for Claude Code, OpenAI, or any custom endpoint you configure), under that provider’s own privacy policy.</li>
+    <li><strong>Remote hosts and mobile pairing:</strong> SSH remote connections go directly to hosts you specify; optional mobile pairing is end-to-end encrypted over LAN or relay only when enabled by you (see <a href="/mobile-privacy">Mobile privacy</a>).</li>
+    <li><strong>Browser extension:</strong> communicates only with BaoCode on your local computer over native messaging (see <a href="/browser-privacy">Extension privacy</a>).</li>
+    <li><strong>Automatic updates:</strong> checks <code>dl.baocode.dev</code> for release metadata when automatic updates are enabled; this can be turned off in Settings.</li>
+  </ul>
+  <p>BaoCode contains no analytics, telemetry, tracking, or advertising.</p>
+
+  <h2 class="plain">Questions</h2>
+  <p>BaoCode is open source under GPL-3.0: <a href="https://github.com/baocode-dev/baocode" target="_blank" rel="noopener">view the source on GitHub</a>, or <a href="https://github.com/baocode-dev/baocode/issues" target="_blank" rel="noopener">open an issue</a>.</p>
+</main>
+<script src="site.js"></script>
+</body>
+</html>

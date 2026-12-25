@@ -10,6 +10,8 @@ import '../../keybindings/chat_keybindings.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/usage_breakdown.dart';
 import '../../usage/ui/usage_style.dart';
@@ -31,11 +33,17 @@ class ContextUsagePanel extends StatefulWidget {
     required this.usage,
     required this.onClose,
     this.stats,
+    this.onRefreshUsage,
+    this.onCompact,
   });
 
   final ContextUsage usage;
   final UsageStats? stats;
   final VoidCallback onClose;
+  final VoidCallback? onRefreshUsage;
+
+  /// Null while the next message cannot be sent (a turn runs and cannot queue).
+  final VoidCallback? onCompact;
 
   static String _format(int tokens) => tokens >= 1000000
       ? '${(tokens / 1000000).toStringAsFixed(1)}M'
@@ -305,6 +313,21 @@ class _ContextUsagePanelState extends State<ContextUsagePanel>
             ),
           ),
           const SizedBox(width: 8),
+          // Sends `/compact`: the same as typing it, without the composer.
+          if (widget.onCompact case final onCompact?) ...[
+            GestureDetector(
+              onTap: onCompact,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: Text(
+                  l10n.usageCompactContext,
+                  maxLines: 1,
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
           // With the keys of Toggle Context Panel, which closes it too
           // (none by default).
           IdeHover(
@@ -313,14 +336,25 @@ class _ContextUsagePanelState extends State<ContextUsagePanel>
               ChatCommandIds.toggleContextPanel,
               const {ChatContextKeys.inChat: true},
             ),
-            child: GestureDetector(
-              onTap: widget.onClose,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Icon(
-                  Icons.close_rounded,
-                  size: 15,
-                  color: AppColors.textMuted,
+            child: HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onClose,
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.ghost,
+                  hovered: hovered,
+                  padding: ThemeSurfaceStyle.current != null
+                      ? const EdgeInsets.all(2)
+                      : null,
+                  borderRadius: BorderRadius.circular(4),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 15,
+                    color: ThemeSurfaceStyle.current != null && hovered
+                        ? AppColors.textPrimary
+                        : AppColors.textMuted,
+                  ),
                 ),
               ),
             ),
@@ -442,7 +476,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel>
               const SizedBox(height: 12),
               Divider(height: 1, color: AppColors.partBorder),
               const SizedBox(height: 10),
-              _PlanUsage(stats: stats),
+              _PlanUsage(stats: stats, onRefresh: widget.onRefreshUsage),
             ],
           ],
         ),
@@ -484,10 +518,15 @@ class _PartCell extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: hovered,
+          selected: picked && onTap != null,
+          enabled: onTap != null,
           height: 24,
           padding: const EdgeInsets.symmetric(horizontal: 4),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(5),
+          fallbackDecoration: BoxDecoration(
             color: picked
                 ? AppColors.accent.withValues(alpha: 0.14)
                 : hovered && onTap != null
@@ -533,7 +572,9 @@ class _PartCell extends StatelessWidget {
                     : Icon(
                         picked ? Codicons.chevronUp : Codicons.chevronDown,
                         size: 11,
-                        color: AppColors.textFaint,
+                        color: ThemeSurfaceStyle.current != null && picked
+                            ? AppColors.accent
+                            : AppColors.textFaint,
                       ),
               ),
             ],
@@ -634,32 +675,57 @@ class _PromptCacheMeter extends StatelessWidget {
 
 /// The account's limits, one row each, and what the session cost.
 class _PlanUsage extends StatelessWidget {
-  const _PlanUsage({required this.stats});
+  const _PlanUsage({required this.stats, this.onRefresh});
 
   final UsageStats stats;
+  final VoidCallback? onRefresh;
 
   @override
   Widget build(BuildContext context) {
+    final checking = stats.limitsState == LimitsState.checking;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            Expanded(
-              child: Text(
-                context.l10n.usagePlanUsage,
-                style: TextStyle(
-                  color: AppColors.text,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
+            Text(
+              context.l10n.usagePlanUsage,
+              style: TextStyle(
+                color: AppColors.text,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
               ),
             ),
-            if (stats.costUsd case final cost?)
+            if (onRefresh case final refresh?) ...[
+              const SizedBox(width: 4),
+              IdeActionButton(
+                icon: Codicons.refresh,
+                iconSize: 13,
+                spinning: checking,
+                tooltip: context.l10n.modelsRefreshQuota,
+                onPressed: checking ? null : refresh,
+              ),
+            ],
+            if (stats.account case final account? when account.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  account,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                ),
+              ),
+            ] else
+              const Spacer(),
+            if (stats.costUsd case final cost?) ...[
+              if (stats.account != null && stats.account!.isNotEmpty)
+                const SizedBox(width: 8),
               _Stat(
                 label: context.l10n.usageThisSession,
                 value: '\$${cost.toStringAsFixed(2)}',
               ),
+            ],
           ],
         ),
         for (final limit in stats.limits) ...[

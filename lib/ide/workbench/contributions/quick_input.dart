@@ -19,8 +19,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/widgets.dart';
-
 import '../../../l10n/l10n.dart';
 import '../../ide_quick_input.dart';
 import '../../ide_quick_open.dart';
@@ -360,14 +358,7 @@ class QuickInputContribution extends WorkbenchRegistrations {
         // background (upstream `openEditor(editor, {preserveFocus})`).
         onOpen: (doc, {required inBackground}) {
           if (!workspace.documents.contains(doc)) return;
-          unawaited(
-            editors.select(doc).then((_) {
-              if (inBackground || editors.host.context == null) return;
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (editors.host.context != null) editors.focus();
-              });
-            }),
-          );
+          unawaited(editors.select(doc, focusEditor: !inBackground));
         },
         l10n: context.l10n,
       );

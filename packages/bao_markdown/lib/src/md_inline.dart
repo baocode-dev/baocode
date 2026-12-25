@@ -529,6 +529,13 @@ class _InlineParser {
         }
       }
     }
+    if (rest.startsWith('<!--')) {
+      final close = rest.indexOf('-->', 4);
+      if (close >= 0) {
+        final end = i + close + 3;
+        return MdInline(MdInlineKind.rawHtml, i, end, i, end, tag: '!--');
+      }
+    }
     if (_anyTag.matchAsPrefix(rest) case final tag?) {
       final end = i + tag[0]!.length;
       return MdInline(MdInlineKind.rawHtml, i, end, i, end);

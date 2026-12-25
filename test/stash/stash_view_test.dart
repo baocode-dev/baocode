@@ -1,7 +1,15 @@
 import 'dart:async';
 
+import 'package:baocode/chat/chat_width.dart';
+import 'package:baocode/customize/agent_plugins_pane.dart'
+    show PluginDetailFrame;
+import 'package:baocode/customize/plugins_view.dart' show CompactSearchField;
+import 'package:baocode/settings/pages/settings_widgets.dart'
+    show SettingsCard, SettingsColors;
+import 'package:baocode/workspace/workspace_page_header.dart'
+    show WorkspaceSearchHeader;
 import 'package:baocode/forge/forge_accounts.dart';
-import 'package:baocode/ide/ide_list.dart' show IdeListColors;
+import 'package:baocode/icons/brand_logos.dart' show BaoCodeLogo;
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/secret_store.dart';
@@ -19,6 +27,9 @@ import 'package:baocode/stash/stash_view.dart';
 import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/theme_optical_widgets.dart';
+import 'package:baocode/theme/theme_surface_style.dart';
+import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -216,7 +227,7 @@ void main() {
     }
     expect(models.actionsModel, ModelProviders.followAuxiliary);
     expect(controller.clarifying(note.id), isTrue);
-    expect(find.text('Clarifying…'), findsWidgets);
+    expect(find.text(englishLocalizations.stashCancelClarify), findsOneWidget);
 
     answer.complete('The button is hidden.');
     await tester.pumpAndSettle();
@@ -276,11 +287,7 @@ void main() {
 
   testWidgets('New writes a stash here, its text with the keyboard; a '
       'draft left blank gone on with (#147)', (tester) async {
-    final newButton = find.byWidgetPredicate(
-      (widget) =>
-          widget is SidebarIconButton &&
-          widget.tooltip == englishLocalizations.stashNewTooltip,
-    );
+    final newButton = find.text(englishLocalizations.stashNewButton);
     Future<void> tapNew() async {
       await tester.tap(newButton);
       for (var i = 0; i < 5; i++) {
@@ -326,29 +333,41 @@ void main() {
     expect(store.byId(id)!.isDraft, isTrue);
   });
 
-  testWidgets('the line between the cards and the stash drags, the width '
-      'kept; a double click puts it back', (tester) async {
+  testWidgets('Stash centers grouped SettingsCard rows without a split sash '
+      'and returns from detail on Back or Esc', (tester) async {
     final note = await tester.runAsync(() => store.create(body: 'something'));
-    await pumpView(tester, open: note!.id);
-    final sash = find.byKey(const ValueKey('stash-sash'));
-    final before = tester.getTopLeft(sash).dx;
-    await tester.drag(sash, const Offset(-150, 0));
+    final prevWidth = ChatWidth.current.value;
+    ChatWidth.current.value = ChatWidth.fallback;
+    addTearDown(() => ChatWidth.current.value = prevWidth);
+    await pumpView(tester);
+    tester.view.physicalSize = const Size(2000, 800);
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sash).dx, closeTo(before - 150, 1));
-    final kept = controller.detailWidth;
-    expect(kept, isNotNull);
 
-    // The cards keep their least.
-    await tester.drag(sash, const Offset(-2000, 0));
-    await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sash).dx, greaterThanOrEqualTo(320));
+    expect(find.byKey(const ValueKey('stash-sash')), findsNothing);
+    expect(find.byType(WorkspaceSearchHeader), findsNothing);
+    expect(find.byType(StashDetail), findsNothing);
+    final cardRect = tester.getRect(find.byType(SettingsCard).first);
+    expect(cardRect.width, ChatWidth.fallback);
+    expect(cardRect.left, (2000 - ChatWidth.fallback) / 2);
 
-    await tester.tap(sash);
-    await tester.pump(const Duration(milliseconds: 50));
-    await tester.tap(sash);
+    ChatWidth.current.value = double.infinity;
+    await tester.pump();
+    final fullRect = tester.getRect(find.byType(SettingsCard).first);
+    expect(fullRect.left, 24);
+    expect(fullRect.width, 2000 - 48);
+    ChatWidth.current.value = ChatWidth.fallback;
+    await tester.pump();
+
+    await tester.tap(find.text('something'));
     await tester.pumpAndSettle();
-    expect(controller.detailWidth, isNull);
-    expect(tester.getTopLeft(sash).dx, closeTo(before, 1));
+    expect(find.byType(StashDetail), findsOneWidget);
+    expect(find.byType(PluginDetailFrame), findsOneWidget);
+    expect(tester.widget<StashDetail>(find.byType(StashDetail)).id, note!.id);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(StashDetail), findsNothing);
+    expect(find.text('something'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -388,8 +407,8 @@ void main() {
       isTrue,
     );
 
-    // Done checked too, the menu left open.
-    await tester.tap(find.text('Not done'));
+    // Done checked via the status dropdown, the menu left open.
+    await tester.tap(find.text('Any status'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Done').last);
     await tester.pump(const Duration(milliseconds: 300));
@@ -418,64 +437,49 @@ void main() {
     expect(card('Alpha'), findsNothing);
     expect(card('Beta'), findsOneWidget);
 
-    // Shown from elsewhere: the filters let it be seen, those picked kept.
+    // Shown from elsewhere: opens detail and widens filters, keeping saved ones.
     tester.state<StashViewState>(find.byType(StashView)).show(ids[0]);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(tester.widget<StashDetail>(find.byType(StashDetail)).id, ids[0]);
+    await tester.tap(find.bySemanticsLabel('Back'));
+    await tester.pumpAndSettle();
     expect(card('Alpha'), findsOneWidget);
     expect(find.text('Any project'), findsOneWidget);
     expect(controller.filters?['projects'], hasLength(2));
     await unmount(tester);
   });
 
-  testWidgets('the card shown is drawn as the explorer\'s selected file; '
-      'another shown, the other cards are left as they were', (tester) async {
+  testWidgets('⌘-click selects rows for the floating batch bar and filtering '
+      'prunes hidden selections', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     final ids = await tester.runAsync(
       () async => [
         for (final title in ['First', 'Second', 'Third'])
           (await store.create(body: '$title\n\nmore')).id,
       ],
     );
-    // Not collected: none to be merged, which would ask the AI.
     await tester.runAsync(() async {
       for (final id in ids!) {
         await store.update(id, (note) => note.status = StashStatus.requirement);
       }
     });
-    await pumpView(tester, open: ids![0]);
-    Finder card(String title) => find.descendant(
-      of: find.byWidgetPredicate((widget) => widget is Draggable),
-      matching: find.text(title),
-    );
-    Color? fill(String title) =>
-        (tester
-                    .widget<Container>(
-                      find
-                          .ancestor(
-                            of: card(title),
-                            matching: find.byWidgetPredicate(
-                              (widget) =>
-                                  widget is Container &&
-                                  widget.decoration is BoxDecoration,
-                            ),
-                          )
-                          .last,
-                    )
-                    .decoration!
-                as BoxDecoration)
-            .color;
-    expect(fill('First'), IdeListColors.activeSelection);
-    expect(fill('Second'), isNot(IdeListColors.activeSelection));
-    final third = tester.element(card('Third')).widget;
+    await pumpView(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.tap(find.text('First'));
+    await tester.pump();
+    await tester.tap(find.text('Second'));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+    expect(find.text(englishLocalizations.stashPicked(2)), findsOneWidget);
+    expect(find.text(englishLocalizations.stashMerge), findsOneWidget);
 
-    await tester.tap(card('Second'));
-    await tester.pumpAndSettle();
-    expect(fill('Second'), IdeListColors.activeSelection);
-    expect(fill('First'), isNot(IdeListColors.activeSelection));
-    expect(StashNoteEditorState.showing(ids[1]), isNotNull);
-    // Not built anew.
-    expect(identical(tester.element(card('Third')).widget, third), isTrue);
+    // Filtering out selected rows clears them so batch actions stay safe.
+    await tester.enterText(find.byType(TextField).first, 'Third');
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text(englishLocalizations.stashPicked(2)), findsNothing);
+    expect(find.text(englishLocalizations.stashMerge), findsNothing);
     await unmount(tester);
+    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('the row shows the conversation it was last worked on in, '
@@ -522,12 +526,8 @@ void main() {
     AgentThread? opened;
     await pumpView(tester, onOpenAgent: (thread) => opened = thread);
 
-    final chip = find.byType(StashThreadInline);
-    expect(chip, findsOneWidget);
-    Finder inChip(String text) =>
-        find.descendant(of: chip, matching: find.text(text));
-    expect(inChip(thread.title), findsOneWidget);
-    expect(inChip('+1'), findsOneWidget);
+    expect(find.byIcon(Codicons.comment), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
     // What its agent said, on hover.
     expect(
       find.byWidgetPredicate(
@@ -538,12 +538,11 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Uploads fail'), findsOneWidget);
-    // A click on it is the row's: the stash opens, not the conversation.
-    await tester.tap(chip);
+    expect(find.byKey(const ValueKey('stash-sash')), findsNothing);
+    // Tapping the row opens the stash detail, not the conversation directly.
+    await tester.tap(find.text('Uploads fail'));
     expect(opened, isNull);
-    // Sliding in.
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     final list = find.byType(StashThreadList);
     Finder inList(String text) =>
         find.descendant(of: list, matching: find.text(text));
@@ -590,6 +589,13 @@ void main() {
     await mouse.addPointer(location: Offset.zero);
     await mouse.moveTo(tester.getCenter(row));
     await tester.pump();
+    final rowContainer = tester.widget<AnimatedContainer>(
+      find.ancestor(of: row, matching: find.byType(AnimatedContainer)).first,
+    );
+    expect(
+      (rowContainer.decoration! as BoxDecoration).color,
+      SettingsColors.hover,
+    );
     Finder action(String tooltip) => find.byWidgetPredicate(
       (widget) => widget is IdeHover && widget.message == tooltip,
     );
@@ -616,7 +622,6 @@ void main() {
     );
     final ids = (await tester.runAsync(() async {
       final quiet = await store.create(body: 'Quiet one');
-      // News, but not about the user: not counted, quieter.
       await store.update(quiet.id, (note) {
         note.issue = 'https://github.com/o/r/issues/4';
         note.issues.add(
@@ -625,7 +630,6 @@ void main() {
             state: 'open',
           ),
         );
-        note.tell(StashNews.changed, mine: false);
       });
       final told = await store.create(body: 'Told one');
       await store.update(told.id, (note) {
@@ -639,14 +643,21 @@ void main() {
           ),
         );
         note.issue = 'https://github.com/o/r/issues/3';
-        note.tell(StashNews.commented, mine: true);
+        note.tell(StashNews.commented);
       });
       return [quiet.id, told.id];
     }))!;
     await pumpView(tester);
     expect(find.text('1 update'), findsOneWidget);
-    expect(controller.store.byId(ids.first)!.news, StashNews.changed);
-    expect(find.textContaining('2 comments'), findsOneWidget);
+    expect(controller.store.byId(ids.first)!.news, isNull);
+    expect(find.text('#3'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is IdeHover && '${widget.message}'.contains('2 comments'),
+      ),
+      findsOneWidget,
+    );
 
     // Only those with news, then all again.
     await tester.tap(find.text('1 update'));
@@ -656,15 +667,17 @@ void main() {
     await tester.pump();
     expect(find.text('Quiet one'), findsOneWidget);
 
-    await tester.tap(find.text('Told one'));
+    await tester.tap(find.text('Told one').first);
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
     expect(store.byId(ids.last)!.news, isNull);
-    expect(store.byId(ids.first)!.news, StashNews.changed);
-    expect(find.text('1 update'), findsNothing);
+    expect(store.byId(ids.first)!.news, isNull);
     // Still said in the stash while it shows.
     expect(find.text('New comments'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 update'), findsNothing);
     await unmount(tester);
   });
 
@@ -694,7 +707,7 @@ void main() {
           ),
         );
         note.issue = 'https://github.com/o/r/issues/5';
-        note.tell(StashNews.closed, mine: true);
+        note.tell(StashNews.closed);
       });
       return closed.id;
     }))!;
@@ -703,9 +716,9 @@ void main() {
     expect(find.text('Closed one'), findsNothing);
 
     await tester.tap(find.text('1 update'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('Open one'), findsNothing);
-    await tester.tap(find.text('Closed one'));
+    await tester.tap(find.text('Closed one').first);
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
@@ -741,6 +754,13 @@ void main() {
     await tester.pump();
     expect(find.byType(StashDetail), findsOneWidget);
     expect(find.text('Clarify'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(StashDetail),
+        matching: find.byType(BaoCodeLogo),
+      ),
+      findsNothing,
+    );
     // In a tab: closed with it, no button of its own.
     expect(find.byIcon(Codicons.close), findsNothing);
     expect(StashNoteEditorState.showing(note.id)?.markdown, 'see the sidebar');
@@ -773,12 +793,289 @@ void main() {
     );
     await tester.pump();
     final toggle = tester.getRect(find.byIcon(Codicons.layoutSidebarLeftOff));
-    final title = tester.getRect(find.text(englishLocalizations.stashTitle));
+    final title = tester.getRect(
+      find.text(englishLocalizations.stashTitle).first,
+    );
     expect(toggle.left, greaterThanOrEqualTo(AppMetrics.trafficLightsWidth));
     expect(toggle.right, lessThanOrEqualTo(title.left));
     await unmount(tester);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets(
+    'stash utility actions live in the overflow menu beside the new button',
+    (tester) async {
+      var openedHotkey = false;
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Material(
+            child: StashView(
+              controller: controller,
+              onClose: () {},
+              onOpenAgent: (_) {},
+              onHotkeySettings: () => openedHotkey = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final add = find.byIcon(Codicons.add);
+      final more = find.byWidgetPredicate(
+        (w) =>
+            w is SidebarIconButton &&
+            w.icon == Codicons.ellipsis &&
+            w.tooltip == englishLocalizations.stashMore,
+      );
+      expect(add, findsOneWidget);
+      expect(more, findsOneWidget);
+      expect(find.byIcon(Codicons.folderOpened), findsNothing);
+      expect(
+        (tester.getCenter(add).dy - tester.getCenter(more).dy).abs(),
+        lessThan(2),
+      );
+
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(englishLocalizations.revealInFileManager),
+        findsOneWidget,
+      );
+      expect(find.text(englishLocalizations.stashHotkeyGlobal), findsOneWidget);
+
+      await tester.tap(find.text(englishLocalizations.stashHotkeyGlobal));
+      await tester.pumpAndSettle();
+      expect(openedHotkey, isTrue);
+
+      await unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'stash search ignores active IME composing and debounces before filtering',
+    (tester) async {
+      await tester.runAsync(() async {
+        await store.create(body: 'Alpha note');
+        final beta = await store.create(body: 'Beta note');
+        // Avoid two collected notes triggering background merge suggestion.
+        await store.update(beta.id, (n) => n.status = StashStatus.requirement);
+      });
+      await pumpView(tester);
+      expect(find.text('Alpha note'), findsOneWidget);
+      final inList = find.descendant(
+        of: find.byType(CustomScrollView),
+        matching: find.text('Beta note'),
+      );
+      expect(inList, findsOneWidget);
+
+      final field = tester.widget<TextField>(find.byType(TextField).first);
+      final query = field.controller!;
+
+      // Active IME composing (e.g. half-typed pinyin) does not filter or show
+      // the AI search button.
+      query.value = const TextEditingValue(
+        text: 'a',
+        selection: TextSelection.collapsed(offset: 1),
+        composing: TextRange(start: 0, end: 1),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(inList, findsOneWidget);
+      expect(find.text(englishLocalizations.stashAiSearch), findsNothing);
+
+      // Committed text waits for the debounce delay before filtering.
+      query.value = const TextEditingValue(
+        text: 'Alpha',
+        selection: TextSelection.collapsed(offset: 5),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(inList, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(inList, findsNothing);
+      expect(find.text(englishLocalizations.stashAiSearch), findsOneWidget);
+
+      // Clearing restores the list immediately without waiting for debounce.
+      query.clear();
+      await tester.pump();
+      expect(inList, findsOneWidget);
+
+      await unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'stash search field keeps constant size across focus and input changes',
+    (tester) async {
+      final prevWidth = ChatWidth.current.value;
+      ChatWidth.current.value = ChatWidth.fallback;
+      addTearDown(() => ChatWidth.current.value = prevWidth);
+      await pumpView(tester);
+      final boxFinder = find.byType(CompactSearchField);
+      final searchFinder = find.byType(TextField).first;
+      final editableFinder = find.byType(EditableText).first;
+      final iconFinder = find.descendant(
+        of: boxFinder,
+        matching: find.byIcon(Codicons.search),
+      );
+      final field = tester.widget<TextField>(searchFinder);
+
+      final idleRect = tester.getRect(boxFinder);
+      final idleEditable = tester.getRect(editableFinder);
+      final idleIcon = tester.getRect(iconFinder);
+      expect(idleRect.size, const Size(280, 32));
+
+      // Focus without text: outer rect, icon, and text baseline stay fixed.
+      await tester.tap(boxFinder);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(tester.getRect(boxFinder), idleRect);
+      expect(tester.getRect(iconFinder), idleIcon);
+      expect(tester.getRect(editableFinder).left, idleEditable.left);
+      expect(tester.getRect(editableFinder).top, idleEditable.top);
+      expect(tester.getRect(editableFinder).height, idleEditable.height);
+
+      // Typing shows the inline AI search pill without resizing the field.
+      await tester.enterText(searchFinder, 'hello');
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text(englishLocalizations.stashAiSearch), findsOneWidget);
+      expect(tester.getRect(boxFinder), idleRect);
+      expect(tester.getRect(iconFinder), idleIcon);
+      expect(tester.getRect(editableFinder).top, idleEditable.top);
+
+      // Blurring while filled and clearing both keep the same size.
+      field.focusNode!.unfocus();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(tester.getRect(boxFinder), idleRect);
+      expect(tester.getRect(iconFinder), idleIcon);
+
+      field.controller!.clear();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(tester.getRect(boxFinder), idleRect);
+      expect(tester.getRect(iconFinder), idleIcon);
+
+      // Stays on a single header row at default desktop ChatWidth.
+      final titleCenterY = tester
+          .getCenter(find.text(englishLocalizations.stashTitle).last)
+          .dy;
+      expect(
+        (tester.getCenter(boxFinder).dy - titleCenterY).abs(),
+        lessThan(12),
+      );
+
+      await unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'floating batch bar and drag feedback use OpticalDialogSurface only under optical themes',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final previous = WorkbenchThemeService.instance;
+      final themes = WorkbenchThemeService()
+        ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+      WorkbenchThemeService.instance = themes;
+      addTearDown(() async {
+        debugDefaultTargetPlatformOverride = null;
+        WorkbenchThemeService.instance = previous;
+        themes.dispose();
+      });
+      await tester.runAsync(themes.initialize);
+
+      final ids = await tester.runAsync(
+        () async => [
+          for (final title in ['First', 'Second'])
+            (await store.create(body: '$title\n\nmore')).id,
+        ],
+      );
+      await tester.runAsync(() async {
+        for (final id in ids!) {
+          await store.update(
+            id,
+            (note) => note.status = StashStatus.requirement,
+          );
+        }
+      });
+
+      await pumpView(tester);
+
+      // Drag feedback uses OpticalDialogSurface with elev2Shadows and zero blur.
+      final dragStart = tester.getCenter(find.text('First').first);
+      final drag = await tester.startGesture(dragStart);
+      await drag.moveBy(const Offset(40, 40));
+      await tester.pump();
+      final dragLabelFinder = find.text('#${ids!.first} First');
+      expect(dragLabelFinder, findsOneWidget);
+      final dragSurfaceFinder = find.ancestor(
+        of: dragLabelFinder,
+        matching: find.byType(OpticalDialogSurface),
+      );
+      expect(dragSurfaceFinder, findsOneWidget);
+      final dragSurface = tester.widget<OpticalDialogSurface>(
+        dragSurfaceFinder,
+      );
+      expect(
+        dragSurface.shadows,
+        ThemeSurfaceStyle.obsidianIndigo.elev2Shadows,
+      );
+      expect(dragSurface.enableHoverRim, isFalse);
+      expect(find.byType(BackdropFilter), findsNothing);
+      await drag.up();
+      await tester.pump();
+
+      // Floating batch bar uses OpticalDialogSurface with elev2Shadows.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.tap(find.text('First'));
+      await tester.pump();
+      await tester.tap(find.text('Second'));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      final batchSurfaceFinder = find.ancestor(
+        of: find.text(englishLocalizations.stashPicked(2)),
+        matching: find.byType(OpticalDialogSurface),
+      );
+      expect(batchSurfaceFinder, findsOneWidget);
+      final batchSurface = tester.widget<OpticalDialogSurface>(
+        batchSurfaceFinder,
+      );
+      expect(
+        batchSurface.shadows,
+        ThemeSurfaceStyle.obsidianIndigo.elev2Shadows,
+      );
+      expect(find.byType(BackdropFilter), findsNothing);
+
+      // Switching back to Bao Dark short-circuits both to non-optical fallbacks.
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pump();
+      expect(
+        find.ancestor(
+          of: find.text(englishLocalizations.stashPicked(2)),
+          matching: find.byType(OpticalDialogSurface),
+        ),
+        findsNothing,
+      );
+      final fallbackDrag = await tester.startGesture(dragStart);
+      await fallbackDrag.moveBy(const Offset(40, 40));
+      await tester.pump();
+      expect(dragLabelFinder, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: dragLabelFinder,
+          matching: find.byType(OpticalDialogSurface),
+        ),
+        findsNothing,
+      );
+      await fallbackDrag.up();
+      await tester.pump();
+
+      await unmount(tester);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
 }
 
 void _noop() {}

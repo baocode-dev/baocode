@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -10,7 +11,9 @@ import '../chat/panels/limit_reset_panel.dart' show resetTime;
 import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart' show IdeMenuColors;
-import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/agent_kernel.dart' show KernelCapability, KernelChoiceKind;
+import '../kernel/kernel_types.dart' show KernelOption;
+import '../kernel/plugins/kernel_plugin_manager.dart';
 import '../l10n/l10n.dart';
 import '../models/codex/codex_quota_format.dart';
 import '../models/codex/codex_service.dart';
@@ -18,8 +21,11 @@ import '../models/codex/codex_usage.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import '../models/model_runtime.dart' show codexService;
+import '../models/plugin_quota_windows.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 /// Under the composer: its branch and, on a model of ChatGPT accounts,
@@ -29,6 +35,45 @@ import '../theme/workbench_theme.dart' show themeColors;
 /// Kept fresh while shown: the account a reply came from by its headers,
 /// the others asked again each [CodexService.usageMaxAge], and as a
 /// window of one starts over.
+typedef _PluginQuotaTarget = ({
+  KernelPluginManager manager,
+  String pluginId,
+  String? modelId,
+  String? host,
+});
+
+bool _pluginHasQuota(
+  KernelPluginManager manager,
+  String pluginId,
+  String? host,
+) {
+  final record = manager.findByKernelId(pluginId);
+  if (record != null) {
+    if (!record.enabled) return false;
+    if (record.manifest.capabilities.contains(KernelCapability.quota) ||
+        record.manifest.capabilities.contains(KernelCapability.accounts)) {
+      return true;
+    }
+  }
+  final canonicalId = record?.id ?? pluginId;
+  return manager.quotaOf(canonicalId, host: host) != null ||
+      manager.accountsOf(canonicalId, host: host) != null;
+}
+
+bool _pluginUsesAccounts(
+  KernelPluginManager manager,
+  String pluginId,
+  String? host,
+) {
+  final record = manager.findByKernelId(pluginId);
+  if (record != null &&
+      record.enabled &&
+      record.manifest.capabilities.contains(KernelCapability.accounts)) {
+    return true;
+  }
+  return manager.accountsOf(record?.id ?? pluginId, host: host) != null;
+}
+
 class ChatQuotaBar extends StatefulWidget {
   const ChatQuotaBar({
     super.key,
@@ -36,12 +81,14 @@ class ChatQuotaBar extends StatefulWidget {
     required this.branch,
     this.providers,
     this.codex,
+    this.plugins,
   });
 
   final ChatSession session;
   final Widget branch;
   final ModelProviders? providers;
   final CodexService? codex;
+  final KernelPluginManager? plugins;
 
   @override
   State<ChatQuotaBar> createState() => _ChatQuotaBarState();
@@ -51,12 +98,21 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     with WidgetsBindingObserver {
   late ModelProviders _providers;
   late CodexService _codex;
+  KernelPluginManager? _plugins;
+  Listenable? _pluginQuotaChanges;
 
   /// The provider of the model picked, when its accounts are shown.
   String? _providerId;
+
+  /// The plugin (`<pluginId>\u0000<host>`) picked, when its quota is shown.
+  String? _pluginKey;
+  String? _modelId;
   Timer? _poll;
   Timer? _reset;
   bool _hidden = false;
+  final ValueNotifier<bool> _refreshing = ValueNotifier<bool>(false);
+  int _refreshingCount = 0;
+  bool _disposed = false;
 
   @override
   void initState() {
@@ -71,14 +127,37 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     widget.session.addListener(_sessionChanged);
     _providers.addListener(_providersChanged);
     _codex.addListener(_quotaChanged);
+    KernelPluginManager.currentChanges.addListener(_currentPluginsChanged);
+    _attachPlugins(widget.plugins ?? KernelPluginManager.current);
     _providerId = _provider?.id;
+    _pluginKey = _pluginKeyOf(_pluginTarget);
+    _modelId = _model;
     _watch();
+  }
+
+  void _attachPlugins(KernelPluginManager? next) {
+    if (identical(_plugins, next)) return;
+    _detachPlugins();
+    _plugins = next;
+    if (next == null) return;
+    next.addListener(_pluginsChanged);
+    _pluginQuotaChanges = next.quotaChanges;
+    _pluginQuotaChanges!.addListener(_quotaChanged);
+  }
+
+  void _detachPlugins() {
+    _plugins?.removeListener(_pluginsChanged);
+    _pluginQuotaChanges?.removeListener(_quotaChanged);
+    _plugins = null;
+    _pluginQuotaChanges = null;
   }
 
   void _unlisten(ChatSession session) {
     session.removeListener(_sessionChanged);
     _providers.removeListener(_providersChanged);
     _codex.removeListener(_quotaChanged);
+    KernelPluginManager.currentChanges.removeListener(_currentPluginsChanged);
+    _detachPlugins();
   }
 
   @override
@@ -86,7 +165,8 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.session != widget.session ||
         oldWidget.providers != widget.providers ||
-        oldWidget.codex != widget.codex) {
+        oldWidget.codex != widget.codex ||
+        oldWidget.plugins != widget.plugins) {
       _unlisten(oldWidget.session);
       _listen();
     }
@@ -94,16 +174,21 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
 
   @override
   void dispose() {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _unlisten(widget.session);
     _poll?.cancel();
     _reset?.cancel();
+    _refreshing.dispose();
     super.dispose();
   }
 
-  /// The provider of the model picked, when it has ChatGPT accounts.
+  /// The provider of the model picked, when it has quota shown here
+  /// (ChatGPT or Antigravity Cloud Code accounts).
   ModelProvider? get _provider {
-    final ref = parseModelRef(widget.session.selected(KernelChoiceKind.model));
+    final raw = widget.session.selected(KernelChoiceKind.model);
+    if (parsePluginModelRef(raw) != null) return null;
+    final ref = parseModelRef(raw);
     return switch (_providers.provider(ref?.provider)) {
       final provider?
           when provider.protocol.usesAccounts && provider.accounts.isNotEmpty =>
@@ -112,12 +197,55 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     };
   }
 
-  /// The session tells of each streamed word: only another provider
-  /// picked matters here; the account a reply took, the quota tells.
+  /// The plugin of the model picked, when it supports or reports quota.
+  _PluginQuotaTarget? get _pluginTarget {
+    final manager = _plugins;
+    if (manager == null) return null;
+    final ref = parsePluginModelRef(
+      widget.session.selected(KernelChoiceKind.model),
+    );
+    if (ref == null) return null;
+    // Plugins run locally on desktop even for remote SSH/WSL projects.
+    const String? host = null;
+    final record = manager.findByKernelId(ref.pluginId);
+    final canonicalId = record?.id ?? ref.pluginId;
+    if (!_pluginHasQuota(manager, canonicalId, host)) return null;
+    return (
+      manager: manager,
+      pluginId: canonicalId,
+      modelId: ref.modelId,
+      host: host,
+    );
+  }
+
+  static String? _pluginKeyOf(_PluginQuotaTarget? target) =>
+      target == null ? null : '${target.pluginId}\u0000${target.host ?? ''}';
+
+  /// The model picked, by its id at its provider or plugin.
+  String? get _model {
+    final raw = widget.session.selected(KernelChoiceKind.model);
+    if (parsePluginModelRef(raw) case final ref?) return ref.modelId;
+    return parseModelRef(raw)?.model;
+  }
+
+  /// The session tells of each streamed word: only another provider, plugin, or
+  /// model picked matters here (the windows shown are the model's, where
+  /// an account's quota is of some); the account a reply took, the quota
+  /// tells.
   void _sessionChanged() {
     final id = _provider?.id;
-    if (id == _providerId) return;
+    final pluginKey = _pluginKeyOf(_pluginTarget);
+    final model = _model;
+    if (id == _providerId && pluginKey == _pluginKey && model == _modelId) {
+      return;
+    }
+    _modelId = model;
+    if (id == _providerId && pluginKey == _pluginKey) {
+      setState(() {});
+      return;
+    }
     _providerId = id;
+    _pluginKey = pluginKey;
     setState(() {});
     _watch();
   }
@@ -129,8 +257,23 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     _watch();
   }
 
+  void _currentPluginsChanged() {
+    if (widget.plugins != null || !mounted) return;
+    _attachPlugins(KernelPluginManager.current);
+    _pluginsChanged();
+  }
+
+  void _pluginsChanged() {
+    final nextKey = _pluginKeyOf(_pluginTarget);
+    final changedTarget = nextKey != _pluginKey;
+    _pluginKey = nextKey;
+    if (mounted) setState(() {});
+    if (changedTarget) _watch();
+  }
+
   /// One learned may start over at another time.
   void _quotaChanged() {
+    if (!mounted) return;
     setState(() {});
     _watch(ask: false);
   }
@@ -151,30 +294,85 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   /// starts over. None while the app is hidden.
   void _watch({bool ask = true}) {
     final provider = _provider;
-    if (provider == null || _hidden) {
+    final plugin = provider == null ? _pluginTarget : null;
+    if ((provider == null && plugin == null) || _hidden) {
       _poll?.cancel();
       _poll = null;
       _reset?.cancel();
       _reset = null;
       return;
     }
-    if (ask) _refresh(provider);
+    if (ask) {
+      if (provider != null) {
+        unawaited(_refreshProvider(provider));
+      } else if (plugin != null) {
+        final key = _pluginKeyOf(plugin);
+        // Defer out of initState/didUpdateWidget/listener ticks because
+        // KernelPluginManager.refreshPluginQuota notifies synchronously.
+        scheduleMicrotask(() {
+          if (!mounted || _hidden || _pluginKeyOf(_pluginTarget) != key) return;
+          unawaited(_refreshPlugin(plugin));
+        });
+      }
+    }
     _poll ??= Timer.periodic(CodexService.usageMaxAge, (_) {
-      if (_provider case final provider?) _refresh(provider);
+      if (_provider case final p?) {
+        unawaited(_refreshProvider(p));
+      } else if (_pluginTarget case final t?) {
+        unawaited(_refreshPlugin(t));
+      }
     });
     _reset?.cancel();
     _reset = null;
     final now = DateTime.now();
     DateTime? next;
-    for (final account in provider.accounts) {
-      for (final at in [
-        ?_codex.limitedUntil(provider.id, account.id),
+    if (plugin != null) {
+      final accounts = plugin.manager.accountsOf(
+        plugin.pluginId,
+        host: plugin.host,
+      );
+      if (accounts != null && accounts.accounts.isNotEmpty) {
+        for (final account in accounts.accounts) {
+          final acctQuota = account.quotaSnapshot;
+          for (final at in [
+            ?account.limitedUntilDateTime,
+            for (final window
+                in acctQuota == null
+                    ? const <CodexWindow>[]
+                    : pluginQuotaWindows(acctQuota))
+              ?window.resetsAt,
+          ]) {
+            if (at.isAfter(now) && (next == null || at.isBefore(next))) {
+              next = at;
+            }
+          }
+        }
+      } else {
+        final quota = plugin.manager.quotaOf(
+          plugin.pluginId,
+          host: plugin.host,
+        );
         for (final window
-            in _codex.usage(provider.id, account.id)?.windows ??
-                const <CodexWindow>[])
-          ?window.resetsAt,
-      ]) {
-        if (at.isAfter(now) && (next == null || at.isBefore(next))) next = at;
+            in quota == null
+                ? const <CodexWindow>[]
+                : pluginQuotaWindows(quota)) {
+          if (window.resetsAt case final at?
+              when at.isAfter(now) && (next == null || at.isBefore(next))) {
+            next = at;
+          }
+        }
+      }
+    } else if (provider != null) {
+      for (final account in provider.accounts) {
+        for (final at in [
+          ?_codex.limitedUntil(provider.id, account.id),
+          for (final window
+              in _codex.usage(provider.id, account.id)?.windows ??
+                  const <CodexWindow>[])
+            ?window.resetsAt,
+        ]) {
+          if (at.isAfter(now) && (next == null || at.isBefore(next))) next = at;
+        }
       }
     }
     // Further on, the poll is there first.
@@ -188,19 +386,71 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     }
   }
 
-  void _refresh(ModelProvider provider, {bool force = false}) {
-    unawaited(
-      _codex.refreshUsage(provider, force: force).catchError((Object error) {
-        // Each account's failure is kept as its error.
-        debugPrint('Quota of ${provider.name} not asked: $error');
-      }),
-    );
+  Future<void> _refreshPlugin(
+    _PluginQuotaTarget plugin, {
+    bool force = false,
+  }) async {
+    if (_pluginUsesAccounts(plugin.manager, plugin.pluginId, plugin.host)) {
+      await plugin.manager
+          .refreshPluginAccounts(
+            plugin.pluginId,
+            refresh: force,
+            host: plugin.host,
+          )
+          .catchError((Object error) {
+            debugPrint(
+              'Accounts of plugin ${plugin.pluginId} not asked: $error',
+            );
+            return null;
+          });
+      return;
+    }
+    await plugin.manager
+        .refreshPluginQuota(plugin.pluginId, force: force, host: plugin.host)
+        .catchError((Object error) {
+          debugPrint('Quota of plugin ${plugin.pluginId} not asked: $error');
+          return null;
+        });
+  }
+
+  Future<void> _refreshProvider(
+    ModelProvider provider, {
+    bool force = false,
+  }) async {
+    await _codex.refreshUsage(provider, force: force).catchError((
+      Object error,
+    ) {
+      // Each account's failure is kept as its error.
+      debugPrint('Quota of ${provider.name} not asked: $error');
+    });
+  }
+
+  Future<void> _refreshManual(
+    ModelProvider? provider,
+    _PluginQuotaTarget? plugin,
+  ) async {
+    if (provider == null && plugin == null) return;
+    _refreshingCount++;
+    if (!_disposed) _refreshing.value = true;
+    try {
+      if (provider != null) {
+        await _refreshProvider(provider, force: true);
+      } else if (plugin != null) {
+        await _refreshPlugin(plugin, force: true);
+      }
+    } finally {
+      _refreshingCount--;
+      if (!_disposed) _refreshing.value = _refreshingCount > 0;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = _provider;
-    if (provider == null) return widget.branch;
+    final plugin = provider == null ? _pluginTarget : null;
+    if (provider == null && plugin == null) return widget.branch;
+    final sessionOptions =
+        widget.session.models?.options ?? const <KernelOption>[];
     return LayoutBuilder(
       builder: (context, constraints) => Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -218,9 +468,14 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
               constraints: BoxConstraints(maxWidth: constraints.maxWidth - 2),
               child: _QuotaPill(
                 provider: provider,
+                plugin: plugin,
                 codex: _codex,
                 session: widget.session.sessionId,
-                onRefresh: () => _refresh(provider, force: true),
+                model: _model,
+                rawModel: widget.session.selected(KernelChoiceKind.model),
+                sessionOptions: sessionOptions,
+                refreshing: _refreshing,
+                onRefresh: () => _refreshManual(provider, plugin),
               ),
             ),
           ),
@@ -234,15 +489,28 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
 class _QuotaPill extends StatefulWidget {
   const _QuotaPill({
     required this.provider,
+    required this.plugin,
     required this.codex,
     required this.session,
+    required this.model,
+    required this.rawModel,
+    required this.sessionOptions,
+    required this.refreshing,
     required this.onRefresh,
   });
 
-  final ModelProvider provider;
+  final ModelProvider? provider;
+  final _PluginQuotaTarget? plugin;
   final CodexService codex;
   final String? session;
-  final VoidCallback onRefresh;
+
+  /// The model picked: where an account's quota is of some models
+  /// (Antigravity's groups), only those it draws on show.
+  final String? model;
+  final String? rawModel;
+  final List<KernelOption> sessionOptions;
+  final ValueListenable<bool> refreshing;
+  final Future<void> Function() onRefresh;
 
   @override
   State<_QuotaPill> createState() => _QuotaPillState();
@@ -286,56 +554,212 @@ class _QuotaPillState extends State<_QuotaPill> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final locale =
+        Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
     final provider = widget.provider;
+    final plugin = widget.plugin;
     final codex = widget.codex;
     final now = DateTime.now();
-    final inUse = [
-      for (final account in provider.accounts)
-        if (account.enabled && !codex.signedOut(provider.id, account.id))
-          account,
-    ];
-    final free = inUse
-        .where((account) => codex.limitedUntil(provider.id, account.id) == null)
-        .length;
-    final current = codex.accountFor(provider, session: widget.session);
-    final back = codex.backAt(provider);
-    final usage = current == null ? null : codex.usage(provider.id, current.id);
+    final String heading;
     final String label;
     final bool warn;
-    if (back != null) {
-      warn = true;
-      label = l10n.quotaBarAllOut(resetTime(back.toLocal(), l10n, now: now));
-    } else if (current == null) {
-      warn = true;
-      label = l10n.quotaBarNone;
-    } else {
-      label = [
-        if (provider.accounts.length > 1)
-          ?_names(provider.accounts)[current.id],
-        if (usage == null || usage.windows.isEmpty)
-          l10n.modelsAccountQuotaUnknown
-        else
-          for (final (window, fallback) in [
-            (usage.primary, l10n.modelsQuotaShortWindow),
-            (usage.secondary, l10n.modelsQuotaLongWindow),
-          ])
-            if (window != null)
+    if (plugin != null) {
+      final manager = plugin.manager;
+      final record = manager.findByKernelId(plugin.pluginId);
+      heading =
+          record?.manifest.labelFor(locale) ??
+          manager.endpointOf(plugin.pluginId)?.label ??
+          plugin.pluginId;
+      final options = <KernelOption>[
+        ...manager.cachedModelsOf(plugin.pluginId, host: plugin.host),
+        ...widget.sessionOptions,
+      ];
+      final accountsSnap = manager.accountsOf(
+        plugin.pluginId,
+        host: plugin.host,
+      );
+      if (accountsSnap != null && accountsSnap.accounts.isNotEmpty) {
+        final inUse = [
+          for (final account in accountsSnap.accounts)
+            if (account.enabled &&
+                account.status != PluginAccountStatus.signedOut)
+              account,
+        ];
+        DateTime? untilFor(PluginAccountInfo account) {
+          final acctQuota = account.quotaSnapshot;
+          final w = acctQuota == null
+              ? const <CodexWindow>[]
+              : pluginQuotaWindowsFor(
+                  acctQuota,
+                  widget.rawModel ?? widget.model,
+                  options: options,
+                  locale: locale,
+                );
+          final wu = pluginQuotaLimitedUntil(w, now);
+          final eu = account.limitedUntilDateTime;
+          if (eu != null && eu.isAfter(now)) {
+            return wu == null || eu.isAfter(wu) ? eu : wu;
+          }
+          return wu;
+        }
+
+        final free = inUse.where((a) => untilFor(a) == null).length;
+        DateTime? back;
+        if (inUse.isNotEmpty && free == 0) {
+          for (final a in inUse) {
+            final u = untilFor(a);
+            if (u != null && (back == null || u.isBefore(back))) back = u;
+          }
+        }
+        final current =
+            accountsSnap.activeAccount ??
+            (inUse.isNotEmpty ? inUse.first : null);
+        if (back != null) {
+          warn = true;
+          label = l10n.quotaBarAllOut(
+            resetTime(back.toLocal(), l10n, now: now),
+          );
+        } else if (current == null) {
+          warn = true;
+          label = l10n.quotaBarNone;
+        } else {
+          final acctQuota = current.quotaSnapshot;
+          final windows = acctQuota == null
+              ? const <CodexWindow>[]
+              : pluginQuotaWindowsFor(
+                  acctQuota,
+                  widget.rawModel ?? widget.model,
+                  options: options,
+                  locale: locale,
+                );
+          final codexUsage = acctQuota == null
+              ? null
+              : pluginQuotaToCodexUsage(acctQuota, locale: locale, now: now);
+          final shortLabel = current.label.characters.length > 16
+              ? '${current.label.characters.take(15)}…'
+              : current.label;
+          label = [
+            if (accountsSnap.accounts.length > 1) shortLabel,
+            if (codexUsage == null || windows.isEmpty)
+              l10n.modelsAccountQuotaUnknown
+            else
+              for (final (i, window) in windows.indexed)
+                l10n.quotaBarWindowLeft(
+                  quotaLabelBeforeText(
+                    l10n,
+                    _windowName(l10n, codexUsage, window, i),
+                  ),
+                  window.leftPercent.round(),
+                ),
+            if (inUse.length > 1) l10n.quotaBarAvailable(free, inUse.length),
+          ].join(' · ');
+          warn = windows.any((window) => window.usedPercent >= 90);
+        }
+      } else {
+        final quota = manager.quotaOf(plugin.pluginId, host: plugin.host);
+        final windows = quota == null
+            ? const <CodexWindow>[]
+            : pluginQuotaWindowsFor(
+                quota,
+                widget.rawModel ?? widget.model,
+                options: options,
+                locale: locale,
+              );
+        final until = pluginQuotaLimitedUntil(windows, now);
+        if (until != null) {
+          warn = true;
+          label = l10n.quotaBarBackAt(
+            resetTime(until.toLocal(), l10n, now: now),
+          );
+        } else if (quota == null || windows.isEmpty) {
+          warn = false;
+          label = l10n.modelsAccountQuotaUnknown;
+        } else {
+          final codexUsage = pluginQuotaToCodexUsage(
+            quota,
+            locale: locale,
+            now: now,
+          );
+          label = [
+            for (final (i, window) in windows.indexed)
               l10n.quotaBarWindowLeft(
-                _windowName(l10n, window, fallback),
+                quotaLabelBeforeText(
+                  l10n,
+                  _windowName(l10n, codexUsage, window, i),
+                ),
                 window.leftPercent.round(),
               ),
-        if (inUse.length > 1) l10n.quotaBarAvailable(free, inUse.length),
-      ].join(' · ');
-      warn = (usage?.mostUsed ?? 0) >= 90;
+          ].join(' · ');
+          warn = windows.any((window) => window.usedPercent >= 90);
+        }
+      }
+    } else {
+      final activeProvider = provider!;
+      heading = activeProvider.name;
+      final inUse = [
+        for (final account in activeProvider.accounts)
+          if (account.enabled &&
+              !codex.signedOut(activeProvider.id, account.id))
+            account,
+      ];
+      final free = inUse
+          .where(
+            (account) =>
+                codex.limitedUntilFor(
+                  activeProvider.id,
+                  account.id,
+                  model: widget.model,
+                ) ==
+                null,
+          )
+          .length;
+      final current = codex.accountForModel(
+        activeProvider,
+        session: widget.session,
+        model: widget.model,
+      );
+      final back = codex.backAtFor(activeProvider, model: widget.model);
+      final usage = current == null
+          ? null
+          : codex.usage(activeProvider.id, current.id);
+      if (back != null) {
+        warn = true;
+        label = l10n.quotaBarAllOut(resetTime(back.toLocal(), l10n, now: now));
+      } else if (current == null) {
+        warn = true;
+        label = l10n.quotaBarNone;
+      } else {
+        label = [
+          if (activeProvider.accounts.length > 1)
+            ?_names(activeProvider.accounts)[current.id],
+          if (usage == null || usage.windows.isEmpty)
+            l10n.modelsAccountQuotaUnknown
+          else
+            for (final (i, window) in usage.windowsFor(widget.model).indexed)
+              l10n.quotaBarWindowLeft(
+                quotaLabelBeforeText(l10n, _windowName(l10n, usage, window, i)),
+                window.leftPercent.round(),
+              ),
+          if (inUse.length > 1) l10n.quotaBarAvailable(free, inUse.length),
+        ].join(' · ');
+        warn = (usage?.windowsFor(widget.model) ?? const <CodexWindow>[]).any(
+          (window) => window.usedPercent >= 90,
+        );
+      }
     }
     final color = warn ? AppColors.caution : AppColors.textFaint;
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     Widget pill = HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => Container(
+      builder: (context, hovered) => OpticalControlSurface(
+        tier: OpticalControlTier.menuTrigger,
+        hovered: hovered,
+        selected: _open,
         height: 22,
         padding: const EdgeInsets.symmetric(horizontal: 6),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(11),
+        fallbackDecoration: BoxDecoration(
           color: _open
               ? colors['toolbar.activeBackground']
               : hovered
@@ -349,7 +773,9 @@ class _QuotaPillState extends State<_QuotaPill> {
             Icon(
               warn ? Codicons.warning : Codicons.dashboard,
               size: 13,
-              color: color,
+              color: !warn && style != null && (_open || hovered)
+                  ? AppColors.textPrimary
+                  : color,
             ),
             const SizedBox(width: 4),
             Flexible(
@@ -357,7 +783,12 @@ class _QuotaPillState extends State<_QuotaPill> {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: color, fontSize: 12),
+                style: TextStyle(
+                  color: !warn && style != null && (_open || hovered)
+                      ? AppColors.textPrimary
+                      : color,
+                  fontSize: 12,
+                ),
               ),
             ),
           ],
@@ -385,7 +816,7 @@ class _QuotaPillState extends State<_QuotaPill> {
         },
         child: Semantics(
           button: true,
-          label: '${provider.name}: $label',
+          label: '$heading: $label',
           excludeSemantics: true,
           child: pill,
         ),
@@ -397,8 +828,13 @@ class _QuotaPillState extends State<_QuotaPill> {
       onTapOutside: () => _setOpen(false),
       builder: (context) => _QuotaPanel(
         provider: provider,
+        plugin: plugin,
         codex: codex,
         session: widget.session,
+        model: widget.model,
+        rawModel: widget.rawModel,
+        sessionOptions: widget.sessionOptions,
+        refreshing: widget.refreshing,
         onRefresh: widget.onRefresh,
       ),
       child: TapRegion(groupId: _tapRegion, child: pill),
@@ -406,39 +842,222 @@ class _QuotaPillState extends State<_QuotaPill> {
   }
 }
 
-String _windowName(AppLocalizations l10n, CodexWindow? window, String other) {
-  final name = quotaWindowName(l10n, window?.minutes);
-  return name.isEmpty ? other : name;
-}
+/// [window]'s name, the [index]th of [usage]'s shown: as long as it is,
+/// and of what; else the shorter or the longer.
+String _windowName(
+  AppLocalizations l10n,
+  CodexUsage usage,
+  CodexWindow window,
+  int index,
+) => quotaWindowLabel(
+  l10n,
+  window,
+  fallback: identical(window, usage.secondary) || index > 0
+      ? l10n.modelsQuotaLongWindow
+      : l10n.modelsQuotaShortWindow,
+);
 
 /// Each account, how much of each window it has left and when that
 /// starts over; the conversation's marked.
 class _QuotaPanel extends StatelessWidget {
   const _QuotaPanel({
     required this.provider,
+    required this.plugin,
     required this.codex,
     required this.session,
+    required this.model,
+    required this.rawModel,
+    required this.sessionOptions,
+    required this.refreshing,
     required this.onRefresh,
   });
 
-  final ModelProvider provider;
+  final ModelProvider? provider;
+  final _PluginQuotaTarget? plugin;
   final CodexService codex;
   final String? session;
-  final VoidCallback onRefresh;
+  final String? model;
+  final String? rawModel;
+  final List<KernelOption> sessionOptions;
+  final ValueListenable<bool> refreshing;
+  final Future<void> Function() onRefresh;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final locale =
+        Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
+    final plugin = this.plugin;
+    final listenable = plugin != null
+        ? Listenable.merge([
+            plugin.manager,
+            plugin.manager.quotaChanges,
+            refreshing,
+          ])
+        : Listenable.merge([codex, refreshing]);
     // Its quota as it comes: in the overlay, it is not built again with
     // the pill.
     return ListenableBuilder(
-      listenable: codex,
+      listenable: listenable,
       builder: (context, _) {
-        final current = codex.accountFor(provider, session: session)?.id;
-        return Container(
-          width: 320,
+        final String heading;
+        final String? current;
+        String? pluginAccount;
+        CodexUsage? pluginUsage;
+        String? pluginError;
+        DateTime? pluginLimited;
+        PluginAccountsSnapshot? pluginAccounts;
+        List<KernelOption> pluginOptions = const [];
+        if (plugin != null) {
+          final manager = plugin.manager;
+          final record = manager.findByKernelId(plugin.pluginId);
+          heading =
+              record?.manifest.labelFor(locale) ??
+              manager.endpointOf(plugin.pluginId)?.label ??
+              plugin.pluginId;
+          pluginOptions = <KernelOption>[
+            ...manager.cachedModelsOf(plugin.pluginId, host: plugin.host),
+            ...sessionOptions,
+          ];
+          pluginAccounts = manager.accountsOf(
+            plugin.pluginId,
+            host: plugin.host,
+          );
+          current = pluginAccounts?.activeAccount?.id;
+          if (pluginAccounts == null || pluginAccounts.accounts.isEmpty) {
+            final quota = manager.quotaOf(plugin.pluginId, host: plugin.host);
+            pluginUsage = quota == null
+                ? null
+                : pluginQuotaToCodexUsage(quota, locale: locale);
+            final rawEmail =
+                quota?.account?.trim() ??
+                manager
+                    .statusOf(plugin.pluginId, host: plugin.host)
+                    ?.account
+                    ?.trim();
+            pluginAccount = rawEmail != null && rawEmail.isNotEmpty
+                ? maskPluginAccount(rawEmail)
+                : heading;
+            pluginError = manager.quotaError(
+              plugin.pluginId,
+              host: plugin.host,
+            );
+            pluginLimited = quota == null
+                ? null
+                : pluginQuotaLimitedUntil(
+                    pluginQuotaWindowsFor(
+                      quota,
+                      rawModel ?? model,
+                      options: pluginOptions,
+                      locale: locale,
+                    ),
+                    DateTime.now(),
+                  );
+          }
+        } else {
+          final activeProvider = provider!;
+          heading = activeProvider.name;
+          current = codex
+              .accountForModel(activeProvider, session: session, model: model)
+              ?.id;
+        }
+        final entries =
+            <
+              ({
+                Key? key,
+                ProviderAccount account,
+                bool current,
+                CodexUsage? usage,
+                String? error,
+                DateTime? limitedUntil,
+              })
+            >[];
+        if (plugin != null &&
+            pluginAccounts != null &&
+            pluginAccounts.accounts.isNotEmpty) {
+          for (final account in pluginAccounts.accounts) {
+            final acctQuota = account.quotaSnapshot;
+            final acctUsage = acctQuota == null
+                ? null
+                : pluginQuotaToCodexUsage(acctQuota, locale: locale);
+            final now = DateTime.now();
+            final wu = acctQuota == null
+                ? null
+                : pluginQuotaLimitedUntil(
+                    pluginQuotaWindowsFor(
+                      acctQuota,
+                      rawModel ?? model,
+                      options: pluginOptions,
+                      locale: locale,
+                    ),
+                    now,
+                  );
+            final eu = account.limitedUntilDateTime;
+            final limited =
+                eu != null && eu.isAfter(now) && (wu == null || eu.isAfter(wu))
+                ? eu
+                : wu;
+            entries.add((
+              key: ValueKey('plugin:${plugin.pluginId}:${account.id}'),
+              account: ProviderAccount(
+                id: account.id,
+                email: maskPluginAccount(account.label),
+                plan: account.plan,
+                enabled:
+                    account.enabled &&
+                    account.status != PluginAccountStatus.signedOut,
+              ),
+              current: account.id == current,
+              usage: acctUsage,
+              error: account.error,
+              limitedUntil: limited,
+            ));
+          }
+        } else if (plugin != null) {
+          entries.add((
+            key: null,
+            account: ProviderAccount(
+              id: 'plugin:${plugin.pluginId}',
+              email: pluginAccount ?? heading,
+            ),
+            current: false,
+            usage: pluginUsage,
+            error: pluginError,
+            limitedUntil: pluginLimited,
+          ));
+        } else {
+          for (final account in provider!.accounts) {
+            entries.add((
+              key: ValueKey(account.id),
+              account: account,
+              current: account.id == current,
+              usage: codex.usage(provider!.id, account.id),
+              error: codex.error(provider!.id, account.id),
+              limitedUntil: codex.limitedUntilFor(
+                provider!.id,
+                account.id,
+                model: model,
+              ),
+            ));
+          }
+        }
+        final hasNamedWindows =
+            provider?.protocol == ProviderProtocol.antigravity ||
+            entries.any(
+              (entry) =>
+                  entry.usage?.windows.any((w) => w.name != null) ?? false,
+            );
+        final labelWidth = hasNamedWindows ? 128.0 : 56.0;
+        final panelWidth = hasNamedWindows ? 424.0 : 352.0;
+        return OpticalDialogSurface.wrap(
+          width: panelWidth,
           constraints: const BoxConstraints(maxHeight: 420),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          showTopHighlight: false,
+          showTopAura: false,
+          enableHoverRim: true,
+          shadows: ThemeSurfaceStyle.current?.menuShadows,
+          fallbackDecoration: BoxDecoration(
             color: IdeMenuColors.background,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: IdeMenuColors.border),
@@ -454,7 +1073,7 @@ class _QuotaPanel extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        provider.name,
+                        heading,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -468,6 +1087,17 @@ class _QuotaPanel extends StatelessWidget {
                       icon: Codicons.refresh,
                       tooltip: l10n.quotaBarRefresh,
                       iconSize: 14,
+                      spinning:
+                          refreshing.value ||
+                          (plugin != null &&
+                              (plugin.manager.isLoadingAccounts(
+                                    plugin.pluginId,
+                                    host: plugin.host,
+                                  ) ||
+                                  plugin.manager.isLoadingQuota(
+                                    plugin.pluginId,
+                                    host: plugin.host,
+                                  ))),
                       onPressed: onRefresh,
                     ),
                   ],
@@ -480,17 +1110,15 @@ class _QuotaPanel extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      for (final account in provider.accounts)
+                      for (final entry in entries)
                         _AccountQuota(
-                          key: ValueKey(account.id),
-                          account: account,
-                          current: account.id == current,
-                          usage: codex.usage(provider.id, account.id),
-                          error: codex.error(provider.id, account.id),
-                          limitedUntil: codex.limitedUntil(
-                            provider.id,
-                            account.id,
-                          ),
+                          key: entry.key,
+                          account: entry.account,
+                          current: entry.current,
+                          usage: entry.usage,
+                          error: entry.error,
+                          limitedUntil: entry.limitedUntil,
+                          labelWidth: labelWidth,
                         ),
                     ],
                   ),
@@ -512,6 +1140,7 @@ class _AccountQuota extends StatelessWidget {
     required this.usage,
     required this.error,
     required this.limitedUntil,
+    required this.labelWidth,
   });
 
   final ProviderAccount account;
@@ -519,6 +1148,7 @@ class _AccountQuota extends StatelessWidget {
   final CodexUsage? usage;
   final String? error;
   final DateTime? limitedUntil;
+  final double labelWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -569,15 +1199,12 @@ class _AccountQuota extends StatelessWidget {
             if (usage == null || usage.windows.isEmpty)
               Text(l10n.modelsAccountQuotaUnknown, style: faint)
             else
-              for (final (window, fallback) in [
-                (usage.primary, l10n.modelsQuotaShortWindow),
-                (usage.secondary, l10n.modelsQuotaLongWindow),
-              ])
-                if (window != null)
-                  _WindowLine(
-                    name: _windowName(l10n, window, fallback),
-                    window: window,
-                  ),
+              for (final (i, window) in usage.windows.indexed)
+                _WindowLine(
+                  name: _windowName(l10n, usage, window, i),
+                  window: window,
+                  labelWidth: labelWidth,
+                ),
             if (error case final error?)
               Text(
                 error,
@@ -604,10 +1231,15 @@ class _AccountQuota extends StatelessWidget {
 
 /// A window: a bar of what is left, how much, and when it starts over.
 class _WindowLine extends StatelessWidget {
-  const _WindowLine({required this.name, required this.window});
+  const _WindowLine({
+    required this.name,
+    required this.window,
+    required this.labelWidth,
+  });
 
   final String name;
   final CodexWindow window;
+  final double labelWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -624,7 +1256,7 @@ class _WindowLine extends StatelessWidget {
       child: Row(
         children: [
           SizedBox(
-            width: 52,
+            width: labelWidth,
             child: Text(
               name,
               maxLines: 1,
@@ -632,8 +1264,9 @@ class _WindowLine extends StatelessWidget {
               style: style,
             ),
           ),
+          const SizedBox(width: 8),
           Container(
-            width: 72,
+            width: 64,
             height: 4,
             alignment: AlignmentDirectional.centerStart,
             decoration: BoxDecoration(
@@ -660,7 +1293,9 @@ class _WindowLine extends StatelessWidget {
               ].join(' · '),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: style,
+              style: style.copyWith(
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],

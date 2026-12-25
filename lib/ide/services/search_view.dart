@@ -168,7 +168,7 @@ class SearchViewService
     layout.showView(IdeSideView.search);
     session.requestFocus();
     if (option<bool>('triggerSearch') ?? false) {
-      session.search(workspace.root);
+      session.search(workspace.root, roots: workspace.roots);
     }
   }
 
@@ -197,11 +197,11 @@ class SearchViewService
   void focusResult({required bool next}) {
     if (!visible) layout.showView(IdeSideView.search);
     final row = session.selectMatch(next: next);
-    final match = row?.$2;
-    if (row == null || match == null) return;
+    if (row == null) return;
+    final match = row.match;
     unawaited(
       editors.open(
-        row.$1.path,
+        row.file.path,
         range: LspRange(
           LspPosition(match.line, match.start),
           LspPosition(match.line, match.end),
@@ -240,6 +240,7 @@ class SearchViewService
         session.includes.text.isNotEmpty || session.excludes.text.isNotEmpty,
       'viewHasSomeCollapsibleResult' =>
         session.results.isNotEmpty && session.anyExpanded,
+      'inTreeView' => session.viewAsTree,
       'inputBoxFocus' ||
       'searchInputBoxFocus' ||
       'replaceInputBoxFocus' ||

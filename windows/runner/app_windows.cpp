@@ -381,6 +381,7 @@ HWND AppWindows::FrontWindow() const {
 
 void AppWindows::Focus(int64_t view_id) {
   if (view_id == 0) {
+    main_visibility_handled_ = true;
     BringToFront(main_, MainShowCommand(SW_SHOW));
     return;
   }
@@ -428,7 +429,7 @@ void CALLBACK AppWindows::HoldBackTimer(HWND window, UINT message,
   // Flutter never started its windows, or none of them showed: the main
   // window is what the user has.
   if (!windows->started_ || windows->ShownWindows().empty()) {
-    BringToFront(windows->main_, windows->MainShowCommand(SW_SHOWNORMAL));
+    BringToFront(windows->main_, windows->MainShowCommand(SW_SHOW));
   }
 }
 
@@ -464,7 +465,14 @@ void AppWindows::PlaceMain() {
 
 int AppWindows::MainShowCommand(int show) {
   const bool maximize = std::exchange(maximize_main_on_show_, false);
-  return maximize && !::IsWindowVisible(main_) ? SW_SHOWMAXIMIZED : show;
+  if (maximize && !::IsWindowVisible(main_)) {
+    return SW_SHOWMAXIMIZED;
+  }
+  // Never unmaximize a main window that is already shown maximized.
+  if (show == SW_SHOWNORMAL && ::IsWindowVisible(main_) && ::IsZoomed(main_)) {
+    return SW_SHOW;
+  }
+  return show;
 }
 
 void AppWindows::KeepMainFrame() {
@@ -582,6 +590,13 @@ void AppWindows::HandleMethodCall(
   if (method == "hide") {
     if (id) {
       Hide(*id);
+    }
+    result->Success();
+    return;
+  }
+  if (method == "minimize") {
+    if (id) {
+      Minimize(*id);
     }
     result->Success();
     return;
@@ -876,8 +891,17 @@ void AppWindows::ClosePendingWindows() {
 }
 
 void AppWindows::Hide(int64_t view_id) {
+  if (view_id == 0) {
+    main_visibility_handled_ = true;
+  }
   if (const HWND window = HandleOf(view_id)) {
     ::ShowWindow(window, SW_HIDE);
+  }
+}
+
+void AppWindows::Minimize(int64_t view_id) {
+  if (const HWND window = HandleOf(view_id)) {
+    ::ShowWindow(window, SW_MINIMIZE);
   }
 }
 

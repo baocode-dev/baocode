@@ -15,7 +15,9 @@ import '../ide/file_service.dart';
 import '../ide/git/git_service.dart';
 import '../ide/host_paths.dart';
 import '../ide/lsp/lsp_process.dart';
+import '../ide/lsp/lsp_workspace_resolver.dart' show lspWatchExcludedDirs;
 import '../ide/search/text_search.dart';
+import '../ide/terminal/links/terminal_link_parsing.dart';
 import '../ide/terminal/pty.dart';
 import '../ide/terminal/terminal_instance.dart';
 import '../ide/terminal/terminal_profiles.dart';
@@ -105,7 +107,8 @@ void _awaitClient(
 }
 
 /// The files of the project at [root] on [host].
-class RemoteIdeFileService implements IdeHostFiles, IdeRangeFiles {
+class RemoteIdeFileService
+    implements IdeHostFiles, IdeRangeFiles, IdeEncodedFiles {
   RemoteIdeFileService(this.host, this.root);
 
   final SshHost host;
@@ -122,8 +125,38 @@ class RemoteIdeFileService implements IdeHostFiles, IdeRangeFiles {
       (await _client).read(root, path, force: force);
 
   @override
+  Future<DecodedFileText> readEncoded(
+    String path, {
+    bool force = false,
+    String? encoding,
+    String defaultEncoding = TextEncodings.utf8Id,
+    bool autoGuess = true,
+  }) async => (await _client).readEncoded(
+    root,
+    path,
+    force: force,
+    encoding: encoding,
+    defaultEncoding: defaultEncoding,
+    autoGuess: autoGuess,
+  );
+
+  @override
   Future<void> write(String path, String text, {String? expectedText}) async =>
       (await _client).write(root, path, text, expectedText: expectedText);
+
+  @override
+  Future<void> writeEncoded(
+    String path,
+    String text, {
+    String? expectedText,
+    String? encoding,
+  }) async => (await _client).writeEncoded(
+    root,
+    path,
+    text,
+    expectedText: expectedText,
+    encoding: encoding,
+  );
 
   @override
   Future<void> create(String path, {bool directory = false}) async =>
@@ -267,11 +300,23 @@ TerminalBackend remoteTerminalBackend(SshHost host) => TerminalBackend(
   },
   linkStat: (path) async {
     try {
-      return await (await host.ready).stat(path) != null;
+      return switch (await (await host.ready).stat(path)) {
+        null => null,
+        'directory' => true,
+        _ => false,
+      };
     } on Object {
       return null;
     }
   },
+  // The host's paths, not this machine's: a WSL distribution's terminals
+  // are Linux, a Mac's are macOS, and a Windows host's are Windows.
+  os: () => switch (host.hello?.platform.os) {
+    'win' => OperatingSystem.windows,
+    'darwin' => OperatingSystem.macintosh,
+    _ => OperatingSystem.linux,
+  },
+  userHome: () => host.home,
   supported: true,
 );
 
@@ -329,7 +374,7 @@ class RemotePtyAdapter extends Pty {
 }
 
 /// A language server's process on the remote host.
-class RemoteLspProcess implements LspProcess {
+class RemoteLspProcess implements HibernatableLspProcess {
   RemoteLspProcess(this._process);
 
   final RemoteProcess _process;
@@ -354,7 +399,10 @@ class RemoteLspProcess implements LspProcess {
   Future<int> get exitCode => _process.exitCode;
 
   @override
-  bool get stopRequested => _stopRequested;
+  bool get hibernatedRemotely => _process.exitReason == 'idle_unlinked';
+
+  @override
+  bool get stopRequested => _stopRequested || hibernatedRemotely;
 
   @override
   void kill({bool force = false}) {
@@ -373,6 +421,8 @@ LspProcessStarter remoteLspStarter(SshHost host) => (launch) async {
         launch.arguments,
         cwd: launch.workingDirectory,
         environment: launch.environment.isEmpty ? null : launch.environment,
+        role: 'lsp',
+        serverId: launch.serverId,
       ),
     );
   } on RemoteException catch (error) {
@@ -388,8 +438,10 @@ LspDirectoryWatcher remoteLspWatcher(SshHost host) =>
     (root) =>
         resilientStream(
           host,
-          (client) =>
-              client.watchTree(root, excluded: ideIndexExcludedDirectories),
+          (client) => client.watchTree(
+            root,
+            excluded: {...ideIndexExcludedDirectories, ...lspWatchExcludedDirs},
+          ),
         ).map(
           (event) => LspFileEvent(event.path, switch (event.change) {
             WatchChange.created => LspFileChangeType.created,

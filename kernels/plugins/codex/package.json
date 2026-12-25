@@ -1,0 +1,134 @@
+{
+  "name": "@baocode/kernel-codex",
+  "version": "0.2.9",
+  "description": "BaoCode kernel plugin for OpenAI Codex CLI (native app-server JSON-RPC)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 2,
+    "id": "codex",
+    "label": "Codex",
+    "description": {
+      "en": "OpenAI Codex CLI with native app-server streaming, plans, approvals, subagents, MCP and account quotas",
+      "zh": "基于原生 app-server 的 OpenAI Codex CLI，支持流式对话、计划、审批、子代理、MCP 与账号额度",
+      "vi": "OpenAI Codex CLI qua app-server gốc với kế hoạch, phê duyệt, tác nhân phụ, MCP và hạn mức tài khoản"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "mode",
+      "permission",
+      "effort",
+      "contextSize",
+      "fast",
+      "commands",
+      "context",
+      "usage",
+      "backgroundTasks",
+      "watchEdits",
+      "rewind",
+      "rename",
+      "images",
+      "catalog",
+      "mcp",
+      "subagents",
+      "quota",
+      "accounts",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "accounts": {
+      "strategies": [
+        "manual",
+        "fill-first",
+        "round-robin",
+        "most-remaining"
+      ],
+      "defaultStrategy": "manual",
+      "canToggle": true,
+      "canActivate": true,
+      "canRename": true,
+      "canReorder": true,
+      "supportsConcurrent": true
+    },
+    "supportsRemote": true,
+    "cli": {
+      "binary": "codex",
+      "installCommand": "npm install -g @openai/codex",
+      "homepage": "https://github.com/openai/codex",
+      "loginHint": {
+        "en": "Run `codex login` in a terminal.",
+        "zh": "在终端中运行 `codex login` 登录。",
+        "vi": "Chạy `codex login` trong terminal để đăng nhập."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional Codex CLI executable. Otherwise use PATH, the managed install or the local macOS desktop CLI.",
+          "zh": "可选的 Codex CLI 路径。默认依次查找 PATH、插件管理的安装和 macOS 桌面端附带的 CLI。",
+          "vi": "Để trống để tìm CLI qua PATH, bản được quản lý hoặc ứng dụng macOS."
+        },
+        "pathKind": "file"
+      },
+      "contextWindow": {
+        "type": "number",
+        "title": {
+          "en": "Default context window",
+          "zh": "默认上下文窗口",
+          "vi": "Cửa sổ ngữ cảnh mặc định"
+        },
+        "description": {
+          "en": "Optional token limit passed as `model_context_window` when the model picker context is set to Default (for example `872000`).",
+          "zh": "可选的默认上下文 token 上限，在模型选择器上下文为默认时通过 `model_context_window` 传入（例如 `872000`）。",
+          "vi": "Giới hạn token tùy chọn truyền qua `model_context_window` khi ngữ cảnh trong bộ chọn mô hình ở mức Mặc định (ví dụ `872000`)."
+        },
+        "placeholder": "872000"
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended after `codex app-server --stdio` (for example `-c model_reasoning_summary=auto`).",
+          "zh": "附加在 `codex app-server --stdio` 之后的额外 CLI 参数（例如 `-c model_reasoning_summary=auto`）。",
+          "vi": "Các tham số CLI bổ sung được thêm sau `codex app-server --stdio` (ví dụ `-c model_reasoning_summary=auto`)."
+        }
+      }
+    },
+    "protocolMode": "events"
+  }
+}

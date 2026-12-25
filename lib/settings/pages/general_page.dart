@@ -5,18 +5,28 @@ import 'package:flutter/material.dart';
 
 import '../../bash_exe/bao_bash.dart';
 import '../../bash_exe/bao_bash_view.dart';
+import '../../ide/explorer_compact_folders.dart';
 import '../../ide/explorer_excludes.dart';
+import '../../ide/file_encoding.dart';
+import '../../ide/file_service.dart' show TextEncodings;
+import '../../ide/git/commit_message.dart' show CommitMessagePromptSetting;
+import '../../ide/git/git_repository.dart' show GitAutoFetchSetting;
+import '../../ide/terminal/terminal_clipboard.dart'
+    show TerminalCopyOnSelection;
 import '../../ide/ide_button.dart';
+import '../../ide/ide_input.dart';
 import '../../ide/ide_menu.dart';
 import '../../ide/ide_notifications.dart' show IdeSeverity;
 import '../../kernel/claude_code/claude_core_setting.dart';
 import '../../kernel/claude_code/claude_path_setting.dart';
 import '../../kernel/commit_attribution.dart';
 import '../../kernel/prompt_suggestions.dart';
+import '../../chat/auto_keep_changes_setting.dart';
 import '../../chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import '../../chat/rewind_files_setting.dart';
 import '../../chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
 import '../../kernel/queued_messages.dart';
+import '../../keybindings/chat_keybindings.dart' show ComposerSendShortcut;
 import '../../l10n/l10n.dart';
 import '../../platform/app_platform.dart';
 import '../../platform/context_menu.dart';
@@ -38,7 +48,8 @@ import 'settings_widgets.dart';
 /// agents write credit (`chat.commitAttribution` in settings.json), when a
 /// message sent while the agent works is taken up (`chat.queuedMessages`),
 /// whether the next prompt is suggested after each turn
-/// (`chat.promptSuggestions`), whether the composer has its Polish button
+/// (`chat.promptSuggestions`), how the composer sends messages
+/// (`chat.composer.sendShortcut`), whether the composer has its Polish button
 /// (`chat.composer.polish`), whether the turn under way shows its time,
 /// speed and tokens (`chat.liveTurnStats`), the Claude Code to run
 /// (`claudeCode.path`), BaoCode Bash on Windows, the `code` shell command, and Open with BaoCode in Finder's or
@@ -51,6 +62,7 @@ class GeneralSettingsPage extends StatelessWidget {
     this.tips,
     this.claudeStatus,
     this.bash,
+    this.installActions,
   });
 
   /// settings.json; none under test, where choices are not kept.
@@ -65,6 +77,10 @@ class GeneralSettingsPage extends StatelessWidget {
 
   /// The feature tips: those not on yet are listed first.
   final FeatureTipsController? tips;
+
+  /// Persisted state for install/uninstall actions on this page (`code` shell
+  /// command and system context menu) across settings section switches.
+  final GeneralInstallActionsController? installActions;
 
   static String attributionName(BuildContext context, CommitAttribution value) {
     final l10n = context.l10n;
@@ -217,6 +233,53 @@ class GeneralSettingsPage extends StatelessWidget {
     );
   }
 
+  static const _autoFetchChoices = [
+    Duration.zero,
+    Duration(minutes: 1),
+    Duration(minutes: 3),
+    Duration(minutes: 5),
+    Duration(minutes: 10),
+  ];
+
+  static String _autoFetchLabel(BuildContext context, Duration interval) {
+    final l10n = context.l10n;
+    if (interval <= Duration.zero) return l10n.gitAutoFetchOff;
+    if (interval.inSeconds % 60 == 0) {
+      return l10n.gitAutoFetchMinutes(interval.inMinutes);
+    }
+    return l10n.gitAutoFetchSeconds(interval.inSeconds);
+  }
+
+  Widget _gitAutoFetchRow(BuildContext context) {
+    final l10n = context.l10n;
+    final current = GitAutoFetchSetting.parse(
+      settings?[GitAutoFetchSetting.settingKey],
+    );
+    final shown = _autoFetchLabel(context, current);
+    return SettingsRow(
+      label: l10n.gitAutoFetchSetting,
+      description: l10n.gitAutoFetchSettingDescription,
+      trailing: SettingsDropdown(
+        current: shown,
+        semanticLabel: l10n.generalSettingsWindowLabel(
+          l10n.gitAutoFetchSetting,
+          shown,
+        ),
+        entries: () => [
+          for (final choice in _autoFetchChoices)
+            IdeMenuAction(
+              _autoFetchLabel(context, choice),
+              checked: choice == current,
+              onSelected: () => _write(
+                GitAutoFetchSetting.settingKey,
+                GitAutoFetchSetting.setting(choice),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   void _write(String key, Object? value) {
     final settings = this.settings;
     if (settings == null) return;
@@ -275,7 +338,13 @@ class GeneralSettingsPage extends StatelessWidget {
     final l10n = context.l10n;
     final settings = this.settings;
     return ListenableBuilder(
-      listenable: settings ?? Listenable.merge(const []),
+      listenable: Listenable.merge([
+        ?settings,
+        TerminalCopyOnSelection.on,
+        ExplorerCompactFolders.on,
+        FileEncodingSettings.defaultEncoding,
+        FileEncodingSettings.autoGuess,
+      ]),
       builder: (context, _) {
         final current = CommitAttribution.parse(
           settings?[CommitAttribution.settingKey],
@@ -373,6 +442,43 @@ class GeneralSettingsPage extends StatelessWidget {
                   },
                 ),
                 SettingsSwitchRow(
+                  label: l10n.generalSettingsAutoKeepChanges,
+                  description: l10n.generalSettingsAutoKeepChangesDescription,
+                  value: AutoKeepChangesSetting.enabled(
+                    settings?[AutoKeepChangesSetting.settingKey],
+                  ),
+                  onChanged: (on) => _write(
+                    AutoKeepChangesSetting.settingKey,
+                    on ? AutoKeepChangesSetting.on : null,
+                  ),
+                ),
+                SettingsRow(
+                  label: l10n.generalSettingsComposerSendShortcut,
+                  description:
+                      l10n.generalSettingsComposerSendShortcutDescription,
+                  trailing: SettingsSegmented<ComposerSendShortcut>(
+                    value: ComposerSendShortcut.fromSetting(
+                      settings?[ComposerSendShortcut.settingKey],
+                    ),
+                    options: [
+                      (
+                        value: ComposerSendShortcut.enter,
+                        label: l10n.generalSettingsComposerSendEnter,
+                      ),
+                      (
+                        value: ComposerSendShortcut.ctrlEnter,
+                        label: AppPlatform.isMacOS
+                            ? l10n.generalSettingsComposerSendCmdEnter
+                            : l10n.generalSettingsComposerSendCtrlEnter,
+                      ),
+                    ],
+                    onChanged: (value) => _write(
+                      ComposerSendShortcut.settingKey,
+                      value == ComposerSendShortcut.enter ? null : value.name,
+                    ),
+                  ),
+                ),
+                SettingsSwitchRow(
                   label: l10n.generalSettingsPromptSuggestions,
                   description: l10n.generalSettingsPromptSuggestionsDescription,
                   value: PromptSuggestions.enabled(
@@ -389,8 +495,10 @@ class GeneralSettingsPage extends StatelessWidget {
                   value: SessionToolsSetting.enabled(
                     settings?[SessionToolsSetting.settingKey],
                   ),
-                  onChanged: (on) =>
-                      _write(SessionToolsSetting.settingKey, on ? true : null),
+                  onChanged: (on) => _write(
+                    SessionToolsSetting.settingKey,
+                    on ? null : SessionToolsSetting.off,
+                  ),
                 ),
                 SettingsSwitchRow(
                   label: l10n.generalSettingsComposerPolish,
@@ -452,9 +560,7 @@ class GeneralSettingsPage extends StatelessWidget {
             if (bash case final bash?)
               SettingsGroup(
                 title: l10n.generalSettingsCommandLine,
-                children: [
-                  SettingsCard(children: [BaoBashSetting(bash: bash)]),
-                ],
+                children: [CommandLineSettings(bash: bash)],
               ),
             SettingsGroup(
               title: l10n.generalSettingsWindows,
@@ -481,14 +587,131 @@ class GeneralSettingsPage extends StatelessWidget {
                         ),
                       ),
                     ),
+                    SettingsSwitchRow(
+                      label: l10n.explorerCompactFoldersSetting,
+                      description:
+                          l10n.explorerCompactFoldersSettingDescription,
+                      value: ExplorerCompactFolders.on.value,
+                      onChanged: (on) {
+                        ExplorerCompactFolders.on.value = on;
+                        if (settings != null) {
+                          _write(
+                            ExplorerCompactFolders.settingKey,
+                            ExplorerCompactFolders.setting(on),
+                          );
+                        } else {
+                          ExplorerCompactFolders.set(on);
+                        }
+                      },
+                    ),
+                    _gitAutoFetchRow(context),
+                    Builder(
+                      builder: (context) {
+                        final currentEncoding = settings != null
+                            ? FileEncodingSettings.parseEncoding(
+                                settings[FileEncodingSettings.encodingKey],
+                              )
+                            : FileEncodingSettings.defaultEncoding.value;
+                        final encodingLabel = TextEncodings.labelLongOf(
+                          currentEncoding,
+                        );
+                        return SettingsRow(
+                          label: l10n.generalSettingsFileEncoding,
+                          description:
+                              l10n.generalSettingsFileEncodingDescription,
+                          trailing: SettingsDropdown(
+                            current: encodingLabel,
+                            width: 240,
+                            semanticLabel: l10n
+                                .generalSettingsFileEncodingLabel(
+                                  encodingLabel,
+                                ),
+                            entries: () => [
+                              for (final info in TextEncodings.all)
+                                IdeMenuAction(
+                                  info.labelLong,
+                                  checked: info.id == currentEncoding,
+                                  onSelected: () {
+                                    FileEncodingSettings.defaultEncoding.value =
+                                        info.id;
+                                    if (settings != null) {
+                                      _write(
+                                        FileEncodingSettings.encodingKey,
+                                        info.id == TextEncodings.utf8Id
+                                            ? null
+                                            : info.id,
+                                      );
+                                    } else {
+                                      FileEncodingSettings.setDefaultEncoding(
+                                        info.id,
+                                      );
+                                    }
+                                  },
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    SettingsSwitchRow(
+                      label: l10n.generalSettingsAutoGuessEncoding,
+                      description:
+                          l10n.generalSettingsAutoGuessEncodingDescription,
+                      value: settings != null
+                          ? FileEncodingSettings.parseAutoGuess(
+                              settings[FileEncodingSettings.autoGuessKey],
+                            )
+                          : FileEncodingSettings.autoGuess.value,
+                      onChanged: (on) {
+                        FileEncodingSettings.autoGuess.value = on;
+                        if (settings != null) {
+                          _write(
+                            FileEncodingSettings.autoGuessKey,
+                            on ? null : false,
+                          );
+                        } else {
+                          FileEncodingSettings.setAutoGuess(on);
+                        }
+                      },
+                    ),
+                    _GitCommitMessagePromptSetting(
+                      value: CommitMessagePromptSetting.parse(
+                        settings?[CommitMessagePromptSetting.settingKey],
+                      ),
+                      onSubmitted: (value) => _write(
+                        CommitMessagePromptSetting.settingKey,
+                        CommitMessagePromptSetting.setting(value),
+                      ),
+                    ),
+                    SettingsSwitchRow(
+                      label: l10n.terminalCopyOnSelectionSetting,
+                      description:
+                          l10n.terminalCopyOnSelectionSettingDescription,
+                      value: TerminalCopyOnSelection.on.value,
+                      onChanged: (on) {
+                        TerminalCopyOnSelection.on.value = on;
+                        if (settings != null) {
+                          _write(
+                            TerminalCopyOnSelection.settingKey,
+                            TerminalCopyOnSelection.setting(on),
+                          );
+                        } else {
+                          TerminalCopyOnSelection.set(on);
+                        }
+                      },
+                    ),
                   ],
                 ),
               ],
             ),
             if (ShellCommand.supported)
-              const SettingsCard(children: [_ShellCommandSetting()]),
+              SettingsCard(
+                children: [_ShellCommandSetting(controller: installActions)],
+              ),
             if (ContextMenu.supported)
-              const SettingsCard(children: [_ContextMenuSetting()]),
+              SettingsCard(
+                children: [_ContextMenuSetting(controller: installActions)],
+              ),
           ],
         );
       },
@@ -496,213 +719,318 @@ class GeneralSettingsPage extends StatelessWidget {
   }
 }
 
+/// Persists in-flight status and last outcome for Settings → General system
+/// integration install actions (`code` CLI command and Finder/Explorer context
+/// menu) across Settings tab switches.
+class GeneralInstallActionsController extends ChangeNotifier {
+  ShellCommandStatus? shellStatus;
+  bool shellInstalling = false;
+  bool shellUninstalling = false;
+  ShellCommandOutcome? shellOutcome;
+
+  ContextMenuStatus? contextMenuStatus;
+  bool contextMenuInstalling = false;
+  bool contextMenuUninstalling = false;
+  String? contextMenuError;
+
+  bool _disposed = false;
+
+  bool get shellBusy => shellInstalling || shellUninstalling;
+  bool get contextMenuBusy => contextMenuInstalling || contextMenuUninstalling;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  Future<void> refreshShellStatus() async {
+    final status = await ShellCommand.status();
+    shellStatus = status;
+    _notify();
+  }
+
+  Future<void> runShellCommand(
+    BuildContext context,
+    Future<ShellCommandOutcome?> Function(BuildContext) action, {
+    required bool installing,
+  }) async {
+    if (shellBusy) return;
+    shellInstalling = installing;
+    shellUninstalling = !installing;
+    shellOutcome = null;
+    _notify();
+    try {
+      shellOutcome = await action(context);
+    } finally {
+      shellInstalling = false;
+      shellUninstalling = false;
+      _notify();
+    }
+    await refreshShellStatus();
+  }
+
+  Future<void> refreshContextMenuStatus() async {
+    ContextMenuStatus status;
+    try {
+      status = await ContextMenu.status();
+    } on ContextMenuException catch (error) {
+      status = ContextMenuStatus.off;
+      contextMenuError = error.message;
+    }
+    contextMenuStatus = status;
+    _notify();
+  }
+
+  Future<void> runContextMenu(
+    Future<void> Function() action, {
+    required bool installing,
+  }) async {
+    if (contextMenuBusy) return;
+    contextMenuInstalling = installing;
+    contextMenuUninstalling = !installing;
+    contextMenuError = null;
+    _notify();
+    try {
+      await action();
+    } on ContextMenuException catch (failure) {
+      contextMenuError = failure.message;
+    } on Object catch (failure) {
+      contextMenuError = '$failure';
+    } finally {
+      contextMenuInstalling = false;
+      contextMenuUninstalling = false;
+      _notify();
+    }
+    await refreshContextMenuStatus();
+  }
+}
+
 /// Whether the `code` command is installed, and the buttons to install or
 /// remove it; what that came to, under them.
 class _ShellCommandSetting extends StatefulWidget {
-  const _ShellCommandSetting();
+  const _ShellCommandSetting({this.controller});
+
+  final GeneralInstallActionsController? controller;
 
   @override
   State<_ShellCommandSetting> createState() => _ShellCommandSettingState();
 }
 
 class _ShellCommandSettingState extends State<_ShellCommandSetting> {
-  ShellCommandStatus? _status;
-  bool _busy = false;
-  ShellCommandOutcome? _outcome;
+  late GeneralInstallActionsController _controller =
+      widget.controller ?? GeneralInstallActionsController();
+  late bool _ownsController = widget.controller == null;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_read());
-  }
-
-  Future<void> _read() async {
-    final status = await ShellCommand.status();
-    if (mounted) setState(() => _status = status);
-  }
-
-  Future<void> _run(
-    Future<ShellCommandOutcome?> Function(BuildContext) action,
-  ) async {
-    setState(() {
-      _busy = true;
-      _outcome = null;
-    });
-    final outcome = await action(context);
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _outcome = outcome;
-    });
-    await _read();
+    unawaited(_controller.refreshShellStatus());
   }
 
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final status = _status;
-    final outcome = _outcome;
-    return SettingsRow(
-      label: l10n.generalSettingsShellCommand,
-      description: l10n.generalSettingsShellCommandDescription(
-        ShellCommand.location,
-      ),
-      below: [
-        if (status != null)
-          Text(switch (status) {
-            ShellCommandStatus.installed =>
-              l10n.generalSettingsShellCommandInstalled,
-            ShellCommandStatus.occupied =>
-              l10n.generalSettingsShellCommandOccupied,
-            _ => l10n.generalSettingsShellCommandNotInstalled,
-          }, style: SettingsText.description),
-        if (outcome != null)
-          SelectableText(
-            outcome.message,
-            style: outcome.severity == IdeSeverity.error
-                ? SettingsText.description.copyWith(
-                    color: themeColors['errorForeground'],
-                  )
-                : SettingsText.description,
-          ),
-      ],
-      trailing: SettingsButtons(
-        children: [
-          IdeButton(
-            label: l10n.generalSettingsShellCommandInstall,
-            onPressed: _busy || status == null
-                ? null
-                : () => unawaited(_run(installShellCommand)),
-          ),
-          IdeButton(
-            label: l10n.generalSettingsShellCommandUninstall,
-            secondary: true,
-            onPressed: _busy || status != ShellCommandStatus.installed
-                ? null
-                : () => unawaited(_run(uninstallShellCommand)),
-          ),
-        ],
-      ),
-    );
+  void didUpdateWidget(_ShellCommandSetting oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      if (_ownsController) _controller.dispose();
+      _controller = widget.controller ?? GeneralInstallActionsController();
+      _ownsController = widget.controller == null;
+      unawaited(_controller.refreshShellStatus());
+    }
   }
+
+  @override
+  void dispose() {
+    if (_ownsController) _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _controller,
+    builder: (context, _) {
+      final l10n = context.l10n;
+      final status = _controller.shellStatus;
+      final outcome = _controller.shellOutcome;
+      final busy = _controller.shellBusy;
+      return SettingsRow(
+        label: l10n.generalSettingsShellCommand,
+        description: l10n.generalSettingsShellCommandDescription(
+          ShellCommand.location,
+        ),
+        below: [
+          if (status != null)
+            Text(switch (status) {
+              ShellCommandStatus.installed =>
+                l10n.generalSettingsShellCommandInstalled,
+              ShellCommandStatus.occupied =>
+                l10n.generalSettingsShellCommandOccupied,
+              _ => l10n.generalSettingsShellCommandNotInstalled,
+            }, style: SettingsText.description),
+          if (outcome != null)
+            SelectableText(
+              outcome.message,
+              style: outcome.severity == IdeSeverity.error
+                  ? SettingsText.description.copyWith(
+                      color: themeColors['errorForeground'],
+                    )
+                  : SettingsText.description,
+            ),
+        ],
+        trailing: SettingsButtons(
+          children: [
+            IdeButton(
+              label: l10n.generalSettingsShellCommandInstall,
+              spinning: _controller.shellInstalling,
+              onPressed: busy || status == null
+                  ? null
+                  : () => unawaited(
+                      _controller.runShellCommand(
+                        context,
+                        installShellCommand,
+                        installing: true,
+                      ),
+                    ),
+            ),
+            IdeButton(
+              label: l10n.generalSettingsShellCommandUninstall,
+              secondary: true,
+              spinning: _controller.shellUninstalling,
+              onPressed: busy || status != ShellCommandStatus.installed
+                  ? null
+                  : () => unawaited(
+                      _controller.runShellCommand(
+                        context,
+                        uninstallShellCommand,
+                        installing: false,
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 /// Whether Open with BaoCode and Open with Fast Ide are in the system's
 /// context menu (see ContextMenu), and the buttons to turn them on or off
 /// (and, on macOS, System Settings' extensions); what failed, under them.
 class _ContextMenuSetting extends StatefulWidget {
-  const _ContextMenuSetting();
+  const _ContextMenuSetting({this.controller});
+
+  final GeneralInstallActionsController? controller;
 
   @override
   State<_ContextMenuSetting> createState() => _ContextMenuSettingState();
 }
 
 class _ContextMenuSettingState extends State<_ContextMenuSetting> {
-  ContextMenuStatus? _status;
-  bool _busy = false;
-  String? _error;
+  late GeneralInstallActionsController _controller =
+      widget.controller ?? GeneralInstallActionsController();
+  late bool _ownsController = widget.controller == null;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_read());
-  }
-
-  Future<void> _read() async {
-    ContextMenuStatus status;
-    try {
-      status = await ContextMenu.status();
-    } on ContextMenuException catch (error) {
-      status = ContextMenuStatus.off;
-      _error = error.message;
-    }
-    if (mounted) setState(() => _status = status);
-  }
-
-  Future<void> _run(Future<void> Function() action) async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    String? error;
-    try {
-      await action();
-    } on ContextMenuException catch (failure) {
-      error = failure.message;
-    } on Object catch (failure) {
-      error = '$failure';
-    }
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _error = error;
-    });
-    await _read();
+    unawaited(_controller.refreshContextMenuStatus());
   }
 
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final status = _status;
-    final error = _error;
-    final openSystemSettings = ContextMenu.openSystemSettings;
-    final ready = !_busy && status != null;
-    return SettingsRow(
-      label: AppPlatform.isMacOS
-          ? l10n.generalSettingsContextMenuFinder
-          : l10n.generalSettingsContextMenuExplorer,
-      description: [
-        l10n.generalSettingsContextMenuDescription,
-        if (AppPlatform.isMacOS) l10n.generalSettingsContextMenuMacNote,
-      ].join(' '),
-      below: [
-        if (status != null)
-          Text(switch (status) {
-            ContextMenuStatus.on => l10n.generalSettingsContextMenuOn,
-            ContextMenuStatus.off => l10n.generalSettingsContextMenuOff,
-            ContextMenuStatus.unsupported =>
-              l10n.generalSettingsContextMenuUnsupported,
-          }, style: SettingsText.description),
-        if (error != null)
-          SelectableText(
-            l10n.generalSettingsContextMenuFailed(error),
-            style: SettingsText.description.copyWith(
-              color: themeColors['errorForeground'],
-            ),
-          ),
-      ],
-      trailing: SettingsButtons(
-        children: [
-          IdeButton(
-            label: l10n.generalSettingsContextMenuTurnOn,
-            onPressed: ready && status == ContextMenuStatus.off
-                ? () => unawaited(
-                    _run(
-                      () => ContextMenu.install((
-                        agent: l10n.contextMenuOpenWith('BaoCode'),
-                        ide: l10n.contextMenuOpenWith('Fast Ide'),
-                      )),
-                    ),
-                  )
-                : null,
-          ),
-          IdeButton(
-            label: l10n.generalSettingsContextMenuTurnOff,
-            secondary: true,
-            onPressed: ready && status == ContextMenuStatus.on
-                ? () => unawaited(_run(ContextMenu.uninstall))
-                : null,
-          ),
-          if (openSystemSettings != null)
-            IdeButton(
-              label: l10n.generalSettingsContextMenuSystemSettings,
-              secondary: true,
-              onPressed: () => unawaited(openSystemSettings()),
+  void didUpdateWidget(_ContextMenuSetting oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      if (_ownsController) _controller.dispose();
+      _controller = widget.controller ?? GeneralInstallActionsController();
+      _ownsController = widget.controller == null;
+      unawaited(_controller.refreshContextMenuStatus());
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_ownsController) _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _controller,
+    builder: (context, _) {
+      final l10n = context.l10n;
+      final status = _controller.contextMenuStatus;
+      final error = _controller.contextMenuError;
+      final openSystemSettings = ContextMenu.openSystemSettings;
+      final ready = !_controller.contextMenuBusy && status != null;
+      return SettingsRow(
+        label: AppPlatform.isMacOS
+            ? l10n.generalSettingsContextMenuFinder
+            : l10n.generalSettingsContextMenuExplorer,
+        description: [
+          l10n.generalSettingsContextMenuDescription,
+          if (AppPlatform.isMacOS) l10n.generalSettingsContextMenuMacNote,
+        ].join(' '),
+        below: [
+          if (status != null)
+            Text(switch (status) {
+              ContextMenuStatus.on => l10n.generalSettingsContextMenuOn,
+              ContextMenuStatus.off => l10n.generalSettingsContextMenuOff,
+              ContextMenuStatus.unsupported =>
+                l10n.generalSettingsContextMenuUnsupported,
+            }, style: SettingsText.description),
+          if (error != null)
+            SelectableText(
+              l10n.generalSettingsContextMenuFailed(error),
+              style: SettingsText.description.copyWith(
+                color: themeColors['errorForeground'],
+              ),
             ),
         ],
-      ),
-    );
-  }
+        trailing: SettingsButtons(
+          children: [
+            IdeButton(
+              label: l10n.generalSettingsContextMenuTurnOn,
+              spinning: _controller.contextMenuInstalling,
+              onPressed: ready && status == ContextMenuStatus.off
+                  ? () => unawaited(
+                      _controller.runContextMenu(
+                        () => ContextMenu.install((
+                          agent: l10n.contextMenuOpenWith('BaoCode'),
+                          ide: l10n.contextMenuOpenWith('Fast Ide'),
+                        )),
+                        installing: true,
+                      ),
+                    )
+                  : null,
+            ),
+            IdeButton(
+              label: l10n.generalSettingsContextMenuTurnOff,
+              secondary: true,
+              spinning: _controller.contextMenuUninstalling,
+              onPressed: ready && status == ContextMenuStatus.on
+                  ? () => unawaited(
+                      _controller.runContextMenu(
+                        ContextMenu.uninstall,
+                        installing: false,
+                      ),
+                    )
+                  : null,
+            ),
+            if (openSystemSettings != null)
+              IdeButton(
+                label: l10n.generalSettingsContextMenuSystemSettings,
+                secondary: true,
+                onPressed: () => unawaited(openSystemSettings()),
+              ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 /// The Claude Code to run: the path set (none for the newest found), and
@@ -780,6 +1108,130 @@ class _ClaudePathSettingState extends State<_ClaudePathSetting> {
         semanticLabel: 'Claude Code ${l10n.claudePathSetting}',
         width: 260,
         onSubmitted: widget.onChanged,
+      ),
+    );
+  }
+}
+
+/// Custom rules for Generate Commit Message (`git.commitMessagePrompt`):
+/// multiline input saved on blur or dispose, with a Reset button while set.
+class _GitCommitMessagePromptSetting extends StatefulWidget {
+  const _GitCommitMessagePromptSetting({
+    required this.value,
+    required this.onSubmitted,
+  });
+
+  final String value;
+  final ValueChanged<String> onSubmitted;
+
+  @override
+  State<_GitCommitMessagePromptSetting> createState() =>
+      _GitCommitMessagePromptSettingState();
+}
+
+class _GitCommitMessagePromptSettingState
+    extends State<_GitCommitMessagePromptSetting> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.value,
+  );
+  final FocusNode _focus = FocusNode();
+  late String _committed = widget.value;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_focusChanged);
+  }
+
+  @override
+  void didUpdateWidget(_GitCommitMessagePromptSetting old) {
+    super.didUpdateWidget(old);
+    if (widget.value != old.value && !_focus.hasFocus) {
+      _controller.text = widget.value;
+      _committed = widget.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _focus.removeListener(_focusChanged);
+    final text = _controller.text;
+    if (text != _committed) {
+      final submit = widget.onSubmitted;
+      scheduleMicrotask(() => submit(text));
+    }
+    _focus.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _focusChanged() {
+    if (!_focus.hasFocus) _commit();
+  }
+
+  void _commit() {
+    final text = _controller.text;
+    if (text == _committed) return;
+    _committed = text;
+    widget.onSubmitted(text);
+  }
+
+  void _reset() {
+    _controller.clear();
+    _committed = '';
+    widget.onSubmitted('');
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final hasText = _controller.text.trim().isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l10n.gitCommitMessagePromptSetting,
+                      style: SettingsText.label,
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      l10n.gitCommitMessagePromptSettingDescription,
+                      style: SettingsText.description,
+                    ),
+                  ],
+                ),
+              ),
+              if (hasText) ...[
+                const SizedBox(width: 12),
+                IdeButton(
+                  label: l10n.gitCommitMessagePromptReset,
+                  secondary: true,
+                  onPressed: _reset,
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          IdeInputBox(
+            controller: _controller,
+            focusNode: _focus,
+            placeholder: l10n.gitCommitMessagePromptPlaceholder,
+            semanticsLabel: l10n.gitCommitMessagePromptSetting,
+            minLines: 4,
+            maxLines: 10,
+            onChanged: (_) => setState(() {}),
+          ),
+        ],
       ),
     );
   }

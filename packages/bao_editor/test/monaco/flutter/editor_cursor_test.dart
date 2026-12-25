@@ -9,6 +9,7 @@ import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
 import 'package:bao_editor/monaco/flutter/language_assets.dart';
 import 'package:bao_editor/monaco/flutter/language_configuration_assets.dart';
 import 'package:bao_editor/monaco/vs/editor/common/languages/language_configuration.dart';
+import 'package:bao_editor/monaco/vs/editor/common/languages/language_configuration_registry.dart';
 
 const _assets = MonacoLanguageAssets();
 
@@ -629,6 +630,63 @@ void main() {
       final c = _controller('a');
       expect(c.toggleLineComment(), isFalse);
     });
+
+    test('uses per-position commentsAt for embedded languages', () async {
+      const vueComments = CommentsConfiguration(
+        blockCommentStartToken: '<!--',
+        blockCommentEndToken: '-->',
+      );
+      const tsComments = CommentsConfiguration(
+        lineCommentToken: '//',
+        blockCommentStartToken: '/*',
+        blockCommentEndToken: '*/',
+      );
+      const cssComments = CommentsConfiguration(
+        blockCommentStartToken: '/*',
+        blockCommentEndToken: '*/',
+      );
+      final c = _controller(
+        '  <div>hi</div>\n  const x = 1;\n  color: red;',
+        language: const LanguageConfiguration(
+          comments: CommentRule(blockComment: ('<!--', '-->')),
+        ),
+      )..tabSize = 2;
+      c.commentsAt = (line, col) => switch (line) {
+        1 => vueComments,
+        2 => tsComments,
+        3 => cssComments,
+        _ => null,
+      };
+
+      // Line 1 (<template>): block comment fallback `<!-- -->`
+      c.select(4, 4);
+      expect(c.toggleLineComment(), isTrue);
+      expect(c.value.text, '  <!-- <div>hi</div> -->\n  const x = 1;\n  color: red;');
+      expect(c.toggleLineComment(), isTrue);
+      expect(c.value.text, '  <div>hi</div>\n  const x = 1;\n  color: red;');
+
+      // Line 2 (<script>): `//` line comment
+      c.select(20, 20);
+      expect(c.toggleLineComment(), isTrue);
+      expect(c.value.text, '  <div>hi</div>\n  // const x = 1;\n  color: red;');
+      expect(c.toggleLineComment(), isTrue);
+      expect(c.value.text, '  <div>hi</div>\n  const x = 1;\n  color: red;');
+
+      // Line 3 (<style>): `/* */` CSS block comment fallback
+      c.select(35, 35);
+      expect(c.toggleLineComment(), isTrue);
+      expect(c.value.text, '  <div>hi</div>\n  const x = 1;\n  /* color: red; */');
+      expect(c.toggleLineComment(), isTrue);
+      expect(c.value.text, '  <div>hi</div>\n  const x = 1;\n  color: red;');
+
+      // Block comment on line 2 uses `/* */`, not top-level `<!-- -->`.
+      final constStart = c.value.text.indexOf('const');
+      c.select(constStart, constStart + 5);
+      expect(c.toggleBlockComment(), isTrue);
+      expect(c.value.text, '  <div>hi</div>\n  /* const */ x = 1;\n  color: red;');
+      expect(c.toggleBlockComment(), isTrue);
+      expect(c.value.text, '  <div>hi</div>\n  const x = 1;\n  color: red;');
+    });
   });
 
   group('line operations', () {
@@ -702,6 +760,14 @@ void main() {
       );
       final conf = await languageConfigurationForPath('lib/main.py');
       expect(conf?.comments?.lineComment?.comment, '#');
+
+      // TextMate-only languages fall back to VS Code's bundled configurations.
+      final vue = await languageConfigurationForPath('src/App.vue');
+      expect(vue?.comments?.blockComment, ('<!--', '-->'));
+      final toml = await languageConfigurationForPath('Cargo.toml');
+      expect(toml?.comments?.lineComment?.comment, '#');
+      final jsonc = await languageConfigurationForPath('settings.jsonc');
+      expect(jsonc?.comments?.lineComment?.comment, '//');
     });
 
     test('accepts list and string shapes', () {

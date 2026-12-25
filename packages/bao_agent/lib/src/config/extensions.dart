@@ -236,11 +236,20 @@ class PromptCommand {
 }
 
 /// The commands and skills of the user, the project and the plugins.
+///
+/// When [includeSyncedSkills] is true, also scans
+/// `<configDir>/skills/synced/<bucket>/<skill>/SKILL.md` (after direct user
+/// skills). [extraSkillDirs] are additional `<skill>/SKILL.md` directories
+/// (such as enabled BaoCode plugins' bundled skills or projected remote skill
+/// folders), deduplicated case-insensitively by name and by canonical path
+/// against earlier entries.
 List<PromptCommand> loadPromptCommands({
   required AgentPaths paths,
   required String cwd,
   required List<Plugin> plugins,
   List<String> additional = const [],
+  List<String> extraSkillDirs = const [],
+  bool includeSyncedSkills = false,
 }) {
   final found = <String, PromptCommand>{};
   void add(PromptCommand command) =>
@@ -261,6 +270,9 @@ List<PromptCommand> loadPromptCommands({
     _commands(p.join(dir, 'commands'), 'project', null).forEach(add);
   }
   _skills(p.join(paths.configDir, 'skills'), 'user', null).forEach(add);
+  if (includeSyncedSkills) {
+    _syncedSkills(p.join(paths.configDir, 'skills', 'synced')).forEach(add);
+  }
   _commands(p.join(paths.configDir, 'commands'), 'user', null).forEach(add);
   for (final plugin in plugins) {
     for (final dir in plugin.folders('skills', 'skills')) {
@@ -268,6 +280,20 @@ List<PromptCommand> loadPromptCommands({
     }
     for (final dir in plugin.folders('commands', 'commands')) {
       _commands(dir, 'plugin', plugin).forEach(add);
+    }
+  }
+  if (extraSkillDirs.isNotEmpty) {
+    final seenNames = {for (final cmd in found.values) cmd.name.toLowerCase()};
+    final seenPaths = {for (final cmd in found.values) _realPath(cmd.path)};
+    for (final dir in extraSkillDirs) {
+      for (final skill in _skills(dir, 'plugin', null)) {
+        final lower = skill.name.toLowerCase();
+        final real = _realPath(skill.path);
+        if (seenPaths.contains(real) || seenNames.contains(lower)) continue;
+        seenPaths.add(real);
+        seenNames.add(lower);
+        found[skill.name] = skill;
+      }
     }
   }
   return found.values.toList();
@@ -327,12 +353,15 @@ List<PromptCommand> _commands(String folder, String source, Plugin? plugin) {
   return out;
 }
 
-List<PromptCommand> _skills(String folder, String source, Plugin? plugin) {
-  final dir = Directory(folder);
-  if (!dir.existsSync()) return const [];
-  final out = <PromptCommand>[];
-  final entries = [
-    for (final entry in dir.listSync(followLinks: true))
+List<Directory> _childDirs(Directory dir) {
+  final List<FileSystemEntity> listed;
+  try {
+    listed = dir.listSync(followLinks: true);
+  } on FileSystemException {
+    return const [];
+  }
+  return [
+    for (final entry in listed)
       if (entry is Directory)
         entry
       // One the listing could not follow (a Windows junction or link to a
@@ -340,37 +369,75 @@ List<PromptCommand> _skills(String folder, String source, Plugin? plugin) {
       else if (entry is Link && FileSystemEntity.isDirectorySync(entry.path))
         Directory(entry.path),
   ]..sort((a, b) => a.path.compareTo(b.path));
-  for (final skillDir in entries) {
-    final file = File(p.join(skillDir.path, 'SKILL.md'));
-    if (!file.existsSync()) continue;
-    final String text;
-    try {
-      text = file.readAsStringSync();
-    } on FileSystemException {
-      continue;
+}
+
+List<PromptCommand> _syncedSkills(String syncedRoot) {
+  final dir = Directory(syncedRoot);
+  if (!dir.existsSync()) return const [];
+  final out = <PromptCommand>[];
+  for (final bucket in _childDirs(dir)) {
+    if (p.basename(bucket.path).startsWith('.')) continue;
+    for (final skill in _skills(bucket.path, 'synced', null)) {
+      if (p.basename(skill.baseDir).startsWith('.')) continue;
+      out.add(skill);
     }
-    final front = Frontmatter.parse(text);
-    final base = front.string('name') ?? p.basename(skillDir.path);
-    final name = plugin == null ? base : '${plugin.name}:$base';
-    out.add(
-      PromptCommand(
-        name: name,
-        description:
-            front.string('description') ?? _firstLine(front.body) ?? name,
-        body: front.body,
-        path: file.path,
-        source: source,
-        isSkill: true,
-        origin: plugin?.name ?? source,
-        argumentHint: front.string('argument-hint'),
-        allowedTools: front.list('allowed-tools') ?? const [],
-        model: front.string('model'),
-        modelInvocable: !(front.flag('disable-model-invocation') ?? false),
-        userInvocable: front.flag('user-invocable') ?? true,
-        whenToUse: front.string('when_to_use') ?? front.string('when-to-use'),
-        plugin: plugin,
-      ),
-    );
+  }
+  return out;
+}
+
+String _realPath(String path) {
+  try {
+    return File(path).resolveSymbolicLinksSync();
+  } on FileSystemException {
+    return p.normalize(path);
+  }
+}
+
+PromptCommand? _readSkillDir(
+  Directory skillDir,
+  String source,
+  Plugin? plugin,
+) {
+  final file = File(p.join(skillDir.path, 'SKILL.md'));
+  if (!file.existsSync()) return null;
+  final String text;
+  try {
+    text = file.readAsStringSync();
+  } on FileSystemException {
+    return null;
+  }
+  final front = Frontmatter.parse(text);
+  final base = front.string('name') ?? p.basename(skillDir.path);
+  final name = plugin == null ? base : '${plugin.name}:$base';
+  return PromptCommand(
+    name: name,
+    description: front.string('description') ?? _firstLine(front.body) ?? name,
+    body: front.body,
+    path: file.path,
+    source: source,
+    isSkill: true,
+    origin: plugin?.name ?? source,
+    argumentHint: front.string('argument-hint'),
+    allowedTools: front.list('allowed-tools') ?? const [],
+    model: front.string('model'),
+    modelInvocable: !(front.flag('disable-model-invocation') ?? false),
+    userInvocable: front.flag('user-invocable') ?? true,
+    whenToUse: front.string('when_to_use') ?? front.string('when-to-use'),
+    plugin: plugin,
+  );
+}
+
+List<PromptCommand> _skills(String folder, String source, Plugin? plugin) {
+  final dir = Directory(folder);
+  if (!dir.existsSync()) return const [];
+  if (_readSkillDir(dir, source, plugin) case final direct?) {
+    return [direct];
+  }
+  final out = <PromptCommand>[];
+  for (final skillDir in _childDirs(dir)) {
+    if (_readSkillDir(skillDir, source, plugin) case final skill?) {
+      out.add(skill);
+    }
   }
   return out;
 }

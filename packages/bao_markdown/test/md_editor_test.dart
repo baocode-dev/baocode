@@ -257,6 +257,57 @@ void main() {
     expect(state.caretRect(4)!.height, moreOrLessEquals(before.height));
   }, skip: !File(system).existsSync());
 
+  const chinese = '/System/Library/Fonts/Hiragino Sans GB.ttc';
+  testWidgets('a space after Chinese (another font, other metrics) moves '
+      'neither the text nor its caret', (tester) async {
+    await tester.runAsync(() async {
+      for (final (family, path) in [('System', system), ('Chinese', chinese)]) {
+        final bytes = File(path).readAsBytesSync();
+        await (FontLoader(
+          family,
+        )..addFont(Future.value(ByteData.sublistView(bytes)))).load();
+      }
+    });
+    final controller = MarkdownController(
+      text: '你好',
+      selection: const TextSelection.collapsed(offset: 2),
+    );
+    final state = await _pump(
+      tester,
+      controller,
+      style: const MarkdownEditorStyle(
+        text: TextStyle(
+          fontFamily: 'System',
+          fontFamilyFallback: ['Chinese'],
+          fontSize: 13.5,
+          height: 1.5,
+          leadingDistribution: TextLeadingDistribution.even,
+          color: Color(0xFF000000),
+        ),
+      ),
+    );
+    Rect glyph() {
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.byType(RichText).first,
+      );
+      final box = paragraph
+          .getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 1),
+          )
+          .single
+          .toRect();
+      return box.shift(paragraph.localToGlobal(Offset.zero));
+    }
+
+    final text = glyph();
+    final caret = state.caretRect(0)!;
+    controller.replace(2, 2, ' ');
+    await tester.pump();
+    expect(controller.text, '你好 ');
+    expect(glyph(), text);
+    expect(state.caretRect(0), caret);
+  }, skip: !File(system).existsSync() || !File(chinese).existsSync());
+
   testWidgets('code\'s ground is painted under the selection, not with its '
       'text (which would cover the selection)', (tester) async {
     final controller = MarkdownController(text: 'a `code` b');
@@ -705,6 +756,43 @@ void main() {
     );
   });
 
+  testWidgets('committing identical composing text clears composing and '
+      're-enables Backspace', (tester) async {
+    final controller = MarkdownController();
+    final state = await _pump(tester, controller);
+    state.requestFocus();
+    await tester.pump();
+    state.updateEditingValueWithDeltas([
+      const TextEditingDeltaInsertion(
+        oldText: '',
+        textInserted: 'abc',
+        insertionOffset: 0,
+        selection: TextSelection.collapsed(offset: 3),
+        composing: TextRange(start: 0, end: 3),
+      ),
+    ]);
+    expect(controller.text, 'abc');
+    expect(controller.isComposing, isTrue);
+
+    // Committing raw ASCII in a Chinese IME sends a replacement whose text
+    // and selection are unchanged, differing only in clearing composing.
+    state.updateEditingValueWithDeltas([
+      const TextEditingDeltaReplacement(
+        oldText: 'abc',
+        replacementText: 'abc',
+        replacedRange: TextRange(start: 0, end: 3),
+        selection: TextSelection.collapsed(offset: 3),
+        composing: TextRange.empty,
+      ),
+    ]);
+    await tester.pump();
+    expect(controller.isComposing, isFalse);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pump();
+    expect(controller.text, 'ab');
+  });
+
   testWidgets('what an input method put in a while ago it replaces there', (
     tester,
   ) async {
@@ -973,6 +1061,162 @@ void main() {
       // By as much as the line grew.
       expect(scroll.offset, greaterThan(80 + 250));
       scroll.dispose();
+    },
+  );
+
+  testWidgets(
+    'IME transform tracks editor movement from layout shifts and retained RepaintBoundary without typing',
+    (tester) async {
+      final controller = MarkdownController();
+      final focus = FocusNode();
+      final topSpacer = ValueNotifier<double>(120);
+      final slideY = ValueNotifier<double>(0);
+      addTearDown(() {
+        controller.dispose();
+        focus.dispose();
+        topSpacer.dispose();
+        slideY.dispose();
+      });
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: ValueListenableBuilder<double>(
+            valueListenable: topSpacer,
+            builder: (context, spacer, _) => ValueListenableBuilder<double>(
+              valueListenable: slideY,
+              builder: (context, dy, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(height: spacer),
+                  Transform.translate(
+                    offset: Offset(0, dy),
+                    // Retained RepaintBoundary mimics ChatComposer's
+                    // OpticalRepaintBoundary around MarkdownEditor.
+                    child: RepaintBoundary(
+                      child: SizedBox(
+                        height: 80,
+                        child: MarkdownEditor(
+                          controller: controller,
+                          style: _style,
+                          focusNode: focus,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      double? lastTransformY() {
+        final calls = tester.testTextInput.log
+            .where((c) => c.method == 'TextInput.setEditableSizeAndTransform')
+            .toList();
+        if (calls.isEmpty) return null;
+        final args = calls.last.arguments as Map<Object?, Object?>;
+        final matrix = (args['transform'] as List<Object?>).cast<num>();
+        return matrix[13].toDouble();
+      }
+
+      focus.requestFocus();
+      await tester.pump();
+      expect(lastTransformY(), closeTo(120, 0.5));
+
+      // Move editor downward via layout change (like empty-chat centered
+      // composer gliding to the bottom when entering Orchestrator Mode)
+      // WITHOUT changing text or selection.
+      tester.testTextInput.log.clear();
+      topSpacer.value = 460;
+      await tester.pump();
+      expect(lastTransformY(), closeTo(460, 0.5));
+
+      // Stationary re-composite sends zero duplicate platform calls.
+      tester.testTextInput.log.clear();
+      await tester.pump();
+      expect(
+        tester.testTextInput.log.where(
+          (c) => c.method == 'TextInput.setEditableSizeAndTransform',
+        ),
+        isEmpty,
+      );
+
+      // Moving via ancestor Transform over a retained RepaintBoundary also
+      // pushes the updated screen position immediately.
+      slideY.value = 48;
+      await tester.pump();
+      expect(lastTransformY(), closeTo(508, 0.5));
+
+      // Unfocusing cancels tracking so later layout moves send nothing.
+      focus.unfocus();
+      await tester.pump();
+      tester.testTextInput.log.clear();
+      topSpacer.value = 200;
+      await tester.pump();
+      expect(
+        tester.testTextInput.log.where(
+          (c) => c.method == 'TextInput.setEditableSizeAndTransform',
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'IME window stays bounded on a single massive line and on Select All over '
+    '20,000 lines',
+    (tester) async {
+      final focus = FocusNode();
+      final singleHugeLine = 'a' * 50000;
+      final controller = MarkdownController(
+        text: singleHugeLine,
+        plain: true,
+        selection: const TextSelection.collapsed(offset: 25000),
+      );
+      addTearDown(() {
+        focus.dispose();
+        controller.dispose();
+      });
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox(
+            height: 120,
+            child: MarkdownEditor(
+              controller: controller,
+              style: _style,
+              focusNode: focus,
+            ),
+          ),
+        ),
+      );
+      focus.requestFocus();
+      await tester.pump();
+
+      final editor = tester.state<MarkdownEditorState>(
+        find.byType(MarkdownEditor),
+      );
+      expect(
+        editor.currentTextEditingValue!.text.length,
+        lessThanOrEqualTo(4200),
+      );
+
+      // Select all over 20,000 lines also stays bounded.
+      final manyLines = List.generate(20000, (i) => 'line $i').join('\n');
+      controller.replace(
+        0,
+        controller.length,
+        manyLines,
+        selection: TextSelection(baseOffset: 0, extentOffset: manyLines.length),
+      );
+      await tester.pump();
+      expect(
+        editor.currentTextEditingValue!.text.length,
+        lessThanOrEqualTo(4200),
+      );
     },
   );
 }

@@ -3,10 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../chat/chat_models.dart' show ImageAttachment;
 import '../../models/launch_environment.dart';
+import '../../models/model_provider.dart';
+import '../../models/model_providers.dart';
 import '../../network/network_proxy_io.dart';
+import '../../network/tls.dart';
 import '../../usage/usage_ledger.dart';
 import 'claude_core_setting.dart';
 import 'claude_environment.dart';
@@ -124,7 +128,8 @@ Future<(String, int)> _run(
   ClaudeHaikuTools? tools,
   void Function()? onStart,
 }) async {
-  if (ClaudeCore.current() == ClaudeCore.builtin) {
+  if (ClaudeCore.current() == ClaudeCore.builtin ||
+      claudeHaikuBuiltinOnly(env, model)) {
     return _runBuiltin(
       system,
       prompt,
@@ -138,20 +143,35 @@ Future<(String, int)> _run(
       onStart: onStart,
     );
   }
+  var cancelled = false;
+  Process? started;
+  unawaited(
+    cancel?.then((_) {
+      cancelled = true;
+      started?.kill();
+    }),
+  );
   final cli = await LocalClaude.locate(install: false);
+  if (cancelled) throw const ClaudeHaikuCancelled();
   // In a file: it may hold a provider's key, and a shell (Windows') would
-  // mangle it on the command line.
+  // mangle it on the command line. Disable commit/PR attribution so auxiliary
+  // calls (such as Generate Commit Message) never pick up agent signatures.
   final settings = {
+    'attribution': const {'commit': '', 'pr': ''},
     'env': ?env,
     // A provider's model, not swapped for one of Claude's (#219).
     if (env != null && model != null)
       'availableModels': allowedModels(env, [model]),
     ...?tools?.settings,
   };
-  final settingsFile = settings.isEmpty
-      ? null
-      : await ClaudeSettingsFile.write(settings);
+  final settingsFile = await ClaudeSettingsFile.write(settings);
   final proxy = await NetworkProxy.instance.environment();
+  // The machine's own certificates, as the app's requests trust them.
+  final certificates = await nodeCertificatesEnvironment(cli.environment);
+  if (cancelled) {
+    await ClaudeSettingsFile.delete(settingsFile);
+    throw const ClaudeHaikuCancelled();
+  }
   final Process process;
   try {
     process = await Process.start(
@@ -173,30 +193,31 @@ Future<(String, int)> _run(
       environment: {
         ...cli.environment,
         ...proxy,
+        ...certificates,
         if (env != null)
           for (final name in ClaudeModelVariables.inherited) name: '',
+        ...ClaudeEntrypoint.of(env, cli.environment),
         ...ClaudeEnvironment.stateDirectory(cli.environment),
       },
       includeParentEnvironment: Platform.isWindows,
       runInShell: cli.throughShell,
     );
   } on ProcessException catch (error) {
-    if (settingsFile != null) await ClaudeSettingsFile.delete(settingsFile);
+    await ClaudeSettingsFile.delete(settingsFile);
     throw ClaudeHaikuException('Claude Code could not start: ${error.message}');
   }
-  onStart?.call();
-  if (settingsFile != null) {
-    unawaited(
-      process.exitCode.then((_) => ClaudeSettingsFile.delete(settingsFile)),
-    );
-  }
-  var cancelled = false;
+  started = process;
   unawaited(
-    cancel?.then((_) {
-      cancelled = true;
-      process.kill();
-    }),
+    process.exitCode.then((_) => ClaudeSettingsFile.delete(settingsFile)),
   );
+  if (cancelled) {
+    process.kill();
+    unawaited(process.stdin.close().catchError((Object _) {}));
+    unawaited(process.stdout.drain<void>().catchError((Object _) {}));
+    unawaited(process.stderr.drain<void>().catchError((Object _) {}));
+    throw const ClaudeHaikuCancelled();
+  }
+  onStart?.call();
   final stdout = process.stdout
       .transform(const Utf8Decoder(allowMalformed: true))
       .transform(const LineSplitter())
@@ -235,8 +256,17 @@ Future<(String, int)> _runBuiltin(
   required void Function(String line) onLine,
   void Function()? onStart,
 }) async {
+  var cancelled = false;
+  final ended = Completer<int>();
+  unawaited(
+    cancel?.then((_) {
+      cancelled = true;
+      if (!ended.isCompleted) ended.complete(130);
+    }),
+  );
   final base = await ClaudeEnvironment.of();
   final proxy = await NetworkProxy.instance.environment();
+  if (cancelled) throw const ClaudeHaikuCancelled();
   final environment = <String, String>{...base, ...proxy};
   if (env != null) {
     for (final name in ClaudeModelVariables.inherited) {
@@ -255,6 +285,7 @@ Future<(String, int)> _runBuiltin(
     permissionMode: 'dontAsk',
     persist: false,
     flagSettings: {
+      'attribution': const {'commit': '', 'pr': ''},
       'env': ?env,
       if (env != null && model != null)
         'availableModels': allowedModels(env, [model]),
@@ -273,8 +304,11 @@ Future<(String, int)> _runBuiltin(
   } on Object catch (error) {
     throw ClaudeHaikuException('The built-in core could not start: $error');
   }
+  if (cancelled) {
+    agent.close();
+    throw const ClaudeHaikuCancelled();
+  }
   onStart?.call();
-  final ended = Completer<int>();
   final subscription = agent.messages.listen(
     (line) {
       final isResult = line['type'] == 'result';
@@ -286,13 +320,6 @@ Future<(String, int)> _runBuiltin(
     onDone: () {
       if (!ended.isCompleted) ended.complete(1);
     },
-  );
-  var cancelled = false;
-  unawaited(
-    cancel?.then((_) {
-      cancelled = true;
-      if (!ended.isCompleted) ended.complete(130);
-    }),
   );
   agent.write(
     message
@@ -315,4 +342,28 @@ Future<(String, int)> _runBuiltin(
     unawaited(subscription.cancel());
     agent.close();
   }
+}
+
+/// Whether [env] points Claude Code at an upstream only BaoCode's own core
+/// runs on, through the proxy's `/p/<provider>`, or [model] is one of
+/// such an upstream's (Antigravity's: see ModelProviders.builtinCoreOnly).
+@visibleForTesting
+bool claudeHaikuBuiltinOnly(
+  Map<String, String>? env,
+  String? model, {
+  ModelProviders? providers,
+}) {
+  providers ??= ModelProviders.current;
+  if (parseModelRef(model) case (:final provider, model: _)
+      when providers.provider(provider)?.protocol ==
+          ProviderProtocol.antigravity) {
+    return true;
+  }
+  final base = env?[ClaudeModelVariables.baseUrl];
+  if (base == null) return false;
+  final segments = Uri.tryParse(base)?.pathSegments ?? const [];
+  final at = segments.indexOf('p');
+  if (at < 0 || at + 1 >= segments.length) return false;
+  final provider = providers.provider(segments[at + 1]);
+  return provider != null && providers.builtinCoreOnly(provider);
 }

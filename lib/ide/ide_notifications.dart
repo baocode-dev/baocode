@@ -31,6 +31,8 @@ import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_button.dart';
 import 'ide_hover.dart';
@@ -460,9 +462,14 @@ class _Toast extends StatelessWidget {
         translation: Offset(0, 1 - t),
         child: Opacity(opacity: t, child: child),
       ),
-      child: Container(
+      child: OpticalDialogSurface.wrap(
         width: width,
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        showTopHighlight: false,
+        showTopAura: false,
+        enableHoverRim: true,
+        shadows: ThemeSurfaceStyle.current?.elev2Shadows,
+        fallbackDecoration: BoxDecoration(
           color: IdeNotificationColors.background,
           border: border == null ? null : Border.all(color: border),
           borderRadius: BorderRadius.circular(4),
@@ -548,7 +555,7 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
           },
           child: Focus(
             focusNode: _focus,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: math.min(
                 IdeNotificationToasts.maxWidth,
                 constraints.maxWidth,
@@ -556,7 +563,11 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
               constraints: BoxConstraints(
                 maxHeight: math.max(120, constraints.maxHeight),
               ),
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              showTopAura: false,
+              enableHoverRim: true,
+              shadows: ThemeSurfaceStyle.current?.menuShadows,
+              fallbackDecoration: BoxDecoration(
                 color: IdeNotificationColors.background,
                 border: Border.all(color: IdeNotificationColors.centerBorder),
                 borderRadius: BorderRadius.circular(4),
@@ -570,7 +581,20 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
                   children: [
                     Container(
                       height: 35,
-                      color: IdeNotificationColors.centerHeaderBackground,
+                      decoration: BoxDecoration(
+                        color: ThemeSurfaceStyle.current != null
+                            ? null
+                            : IdeNotificationColors.centerHeaderBackground,
+                        border: ThemeSurfaceStyle.current != null
+                            ? Border(
+                                bottom: BorderSide(
+                                  color: ThemeSurfaceStyle
+                                      .current!
+                                      .cardHeaderDividerColor,
+                                ),
+                              )
+                            : null,
+                      ),
                       padding: const EdgeInsets.only(left: 8, right: 5),
                       child: Row(
                         children: [
@@ -614,7 +638,11 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
                                     ? null
                                     : Border(
                                         bottom: BorderSide(
-                                          color: IdeNotificationColors.border,
+                                          color:
+                                              ThemeSurfaceStyle
+                                                  .current
+                                                  ?.cardHeaderDividerColor ??
+                                              IdeNotificationColors.border,
                                         ),
                                       ),
                               ),

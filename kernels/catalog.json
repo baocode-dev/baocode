@@ -1,0 +1,106 @@
+[
+  {
+    "id": "codex",
+    "name": "@baocode/kernel-codex",
+    "label": "Codex",
+    "description": {
+      "en": "OpenAI Codex CLI with native app-server streaming, plans, approvals, subagents, MCP and account quotas",
+      "zh": "基于原生 app-server 的 OpenAI Codex CLI，支持流式对话、计划、审批、子代理、MCP 与账号额度",
+      "vi": "OpenAI Codex CLI qua app-server gốc với kế hoạch, phê duyệt, tác nhân phụ, MCP và hạn mức tài khoản"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:codex",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "codex",
+      "installCommand": "npm install -g @openai/codex",
+      "homepage": "https://github.com/openai/codex",
+      "loginHint": {
+        "en": "Run `codex login` in a terminal.",
+        "zh": "在终端中运行 `codex login` 登录。",
+        "vi": "Chạy `codex login` trong terminal để đăng nhập."
+      }
+    },
+    "tier": "1",
+    "protocol": "codex-app-server",
+    "capabilities": [
+      "model",
+      "mode",
+      "permission",
+      "effort",
+      "contextSize",
+      "fast",
+      "commands",
+      "context",
+      "usage",
+      "backgroundTasks",
+      "watchEdits",
+      "rewind",
+      "rename",
+      "images",
+      "catalog",
+      "mcp",
+      "subagents",
+      "quota",
+      "accounts",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel"
+    ],
+    "version": "0.2.9",
+    "protocolMode": "events"
+  },
+  {
+    "id": "antigravity",
+    "name": "@baocode/kernel-antigravity",
+    "version": "0.1.6",
+    "label": "Antigravity",
+    "description": {
+      "en": "Google's official Antigravity CLI coding agent over ACP with managed updates, quota tracking, swarm, and remote support",
+      "zh": "Google 官方 Antigravity CLI 编程助手（基于 ACP），支持自动更新、用量查询、协作与远程主机运行",
+      "vi": "Trợ lý lập trình Google Antigravity CLI chính thức qua ACP với cập nhật tự động, theo dõi hạn mức, cộng tác và hỗ trợ máy chủ từ xa"
+    },
+    "icon": {
+      "image": "./icon.png"
+    },
+    "source": "bundled:antigravity",
+    "bundled": true,
+    "supportsRemote": true,
+    "tier": "1",
+    "protocol": "acp",
+    "protocolMode": "claude-stream",
+    "legacyKernelIds": [
+      "antigravity-acp"
+    ],
+    "capabilities": [
+      "model",
+      "mode",
+      "permission",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "backgroundTasks",
+      "queue",
+      "watchEdits",
+      "images",
+      "mcp",
+      "startPlans",
+      "swarm",
+      "subagents",
+      "quota",
+      "accounts",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel",
+      "claudeStream"
+    ]
+  }
+]

@@ -14,6 +14,8 @@ import '../hooks/hooks.dart';
 import '../prompts/system_prompt.dart';
 import '../prompts/task_prompts.dart';
 import '../tools/file_state.dart';
+import '../tools/pdf_info.dart';
+import '../tools/read_tool.dart';
 import '../tools/skill_tool.dart';
 import '../util/cancel.dart';
 import '../util/ids.dart';
@@ -227,7 +229,11 @@ class AgentEngine {
   late final Future<void> _ready;
   Future<void>? _mcpReady;
 
-  final Map<String, Completer<Map<String, Object?>>> _pending = {};
+  final Map<
+    String,
+    ({Completer<Map<String, Object?>> done, CancelToken? cancel})
+  >
+  _pending = {};
   final List<_Queued> _queue = [];
   _Turn? _turn;
   bool _closed = false;
@@ -305,8 +311,8 @@ class AgentEngine {
     _closed = true;
     _turn?.cancel.cancel('closed');
     for (final pending in _pending.values) {
-      if (!pending.isCompleted) {
-        pending.completeError(const Cancelled('closed'));
+      if (!pending.done.isCompleted) {
+        pending.done.completeError(const Cancelled('closed'));
       }
     }
     _pending.clear();
@@ -345,13 +351,13 @@ class AgentEngine {
         final response = asMap(message['response']);
         final id = asString(response['request_id']);
         final pending = id == null ? null : _pending.remove(id);
-        if (pending == null || pending.isCompleted) return;
+        if (pending == null || pending.done.isCompleted) return;
         if (response['subtype'] == 'error') {
-          pending.completeError(
+          pending.done.completeError(
             StateError('${response['error'] ?? 'refused'}'),
           );
         } else {
-          pending.complete(asMap(response['response']));
+          pending.done.complete(asMap(response['response']));
         }
       case 'control_cancel_request':
         // The host gave up on one of its requests: nothing to stop here.
@@ -362,12 +368,28 @@ class AgentEngine {
   /// Sends the host a request, and waits for its answer.
   Future<Map<String, Object?>> _hostRequest(
     String subtype,
-    Map<String, Object?> fields,
-  ) {
+    Map<String, Object?> fields, {
+    CancelToken? cancel,
+  }) {
     if (_closed) return Future.error(const Cancelled('closed'));
+    if (cancel != null && cancel.isCancelled) {
+      return Future.error(Cancelled(cancel.reason));
+    }
     final id = randomId(16);
     final done = Completer<Map<String, Object?>>();
-    _pending[id] = done;
+    _pending[id] = (done: done, cancel: cancel);
+    if (cancel != null) {
+      unawaited(
+        cancel.whenCancelled.then((_) {
+          final entry = _pending.remove(id);
+          if (entry == null) return;
+          _send({'type': 'control_cancel_request', 'request_id': id});
+          if (!entry.done.isCompleted) {
+            entry.done.completeError(Cancelled(cancel.reason));
+          }
+        }),
+      );
+    }
     _send({
       'type': 'control_request',
       'request_id': id,
@@ -376,12 +398,16 @@ class AgentEngine {
     return done.future;
   }
 
-  /// Tells the host its pending requests are moot (the turn stopped).
+  /// Tells the host pending requests of the interrupted turn are moot,
+  /// leaving requests owned by running background subagents alone.
   void _cancelHostRequests() {
-    for (final MapEntry(key: id, value: done) in [..._pending.entries]) {
+    for (final MapEntry(key: id, value: entry) in [..._pending.entries]) {
+      if (entry.cancel case final cancel? when !cancel.isCancelled) continue;
       _send({'type': 'control_cancel_request', 'request_id': id});
       _pending.remove(id);
-      if (!done.isCompleted) done.completeError(const Cancelled('interrupted'));
+      if (!entry.done.isCompleted) {
+        entry.done.completeError(const Cancelled('interrupted'));
+      }
     }
   }
 
@@ -679,7 +705,11 @@ class AgentEngine {
       'fast_mode_state': 'off',
       'fast_mode_disabled_reason': 'unsupported',
       'session_state': _turn == null ? 'idle' : 'running',
-      'capabilities': const ['interrupt_send_now_v1', 'ui_surface_v1'],
+      'capabilities': const [
+        'interrupt_send_now_v1',
+        'interrupt_spares_background_v1',
+        'ui_surface_v1',
+      ],
     };
   }
 
@@ -698,6 +728,7 @@ class AgentEngine {
   /// What the main agent is told besides the conversation.
   AgentPrompt _mainPrompt(ToolSet tools) => session.context.main(
     own: options.systemPrompt,
+    core: options.coreSystemPrompt,
     appended: [?options.appendSystemPrompt, ?_appendedByHost],
     notes: [
       if (_startContext case final start?)
@@ -829,6 +860,7 @@ class AgentEngine {
       'capabilities': const [
         'msg_lifecycle_v1',
         'interrupt_send_now_v1',
+        'interrupt_spares_background_v1',
         'ui_surface_v1',
       ],
       'analytics_disabled': true,
@@ -849,7 +881,6 @@ class AgentEngine {
       await _mcpReady?.timeout(const Duration(seconds: 5), onTimeout: () {});
       _emitInit();
       for (final queued in batch) {
-        if (queued.own) continue;
         session.emit({
           ...queued.message,
           'type': 'user',
@@ -857,6 +888,7 @@ class AgentEngine {
           'parent_tool_use_id': null,
           'isReplay': true,
         });
+        if (queued.own) continue;
         session.emit({
           'type': 'command_lifecycle',
           'command_uuid': queued.uuid,
@@ -990,7 +1022,9 @@ class AgentEngine {
       'duration_api_ms': result.apiDuration.inMilliseconds,
       'num_turns': result.requests,
       'result': error ? (result.error ?? 'Error') : result.lastText,
-      'stop_reason': result.reason == 'end_turn' ? 'end_turn' : null,
+      'stop_reason':
+          result.stopReason ??
+          (result.reason == 'end_turn' ? 'end_turn' : null),
       'total_cost_usd': session.totalCost,
       'usage': {
         'input_tokens': 0,
@@ -1115,9 +1149,27 @@ class AgentEngine {
         '(`ls ${_quote(path)}`):\n${entries.map((e) => '- $e').join('\n')}';
   }
 
+  /// A PDF the user mentioned: how to read it, by its pages where it has
+  /// many.
+  String _pdfMention(File file) {
+    final pages = pdfPageCount(file.readAsBytesSync(), path: file.path);
+    if (pages != null && pages <= ReadTool.pdfPagesWhole) {
+      return 'The user mentioned the PDF ${file.path} ($pages pages): read '
+          'it with the Read tool.';
+    }
+    return 'The user mentioned the PDF ${file.path}'
+        '${pages == null ? '' : ' ($pages pages)'}. This PDF is too large to '
+        'read all at once. You MUST use the Read tool with the pages '
+        'parameter to read specific page ranges (e.g., pages: "1-5"). Do NOT '
+        'call Read without the pages parameter or it will fail. Start by '
+        'reading the first few pages to understand the structure, then read '
+        'more as needed. Maximum ${ReadTool.pdfPagesAtOnce} pages per request.';
+  }
+
   String? _fileMention(String path, int? from, int? to) {
     try {
       final file = File(path);
+      if (p.extension(path).toLowerCase() == '.pdf') return _pdfMention(file);
       if (file.lengthSync() > 256 * 1024) {
         return 'The user mentioned $path. It is too large to include: read it '
             'with the Read tool (offset and limit) as needed.';
@@ -1134,6 +1186,7 @@ class AgentEngine {
         modified: file.lastModifiedSync(),
         offset: from == null ? null : start,
         limit: from == null && end == all.length ? null : end - start + 1,
+        shownBy: ReadTool.mentioned,
       );
       final input = {
         'file_path': path,
@@ -1649,12 +1702,21 @@ class AgentEngine {
     final words = args.split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
     final action = words.firstOrNull;
     final target = words.skip(1).join(' ');
+    String summary(String name) {
+      final server = mcp.servers[name];
+      if (server == null) return '$name: gone';
+      final status = '$name: ${server.status}';
+      if (!server.connected) return status;
+      if (server.error case final error?) return '$status, $error';
+      final count = server.tools.length;
+      return '$status ($count ${count == 1 ? 'tool' : 'tools'})';
+    }
+
     if (action == null) {
       if (mcp.servers.isEmpty) return 'No MCP servers are set up.';
       return [
         'MCP servers:',
-        for (final server in mcp.servers.values)
-          '- ${server.name}: ${server.status}',
+        for (final name in mcp.servers.keys) '- ${summary(name)}',
       ].join('\n');
     }
     if (!const {'reconnect', 'enable', 'disable'}.contains(action)) {
@@ -1672,7 +1734,7 @@ class AgentEngine {
       } else {
         await mcp.toggle(name, action == 'enable');
       }
-      done.add('$name: ${mcp.servers[name]?.status ?? 'gone'}');
+      done.add(summary(name));
     }
     return done.join('\n');
   }
@@ -1826,7 +1888,7 @@ class AgentEngine {
                       'callback_id': id,
                       'input': input,
                       'tool_use_id': ?input['tool_use_id'],
-                    });
+                    }, cancel: cancel);
                     return HookRunner.parseOutput(event, jsonEncode(answer));
                   },
                 ),
@@ -1998,6 +2060,7 @@ class AgentEngine {
     // Kept as the conversation's branch from here: the next message
     // follows the one before the target.
     session.lastUsage = null;
+    session.mainRun.readFiles.forgetShown();
     return {'rewound': true};
   }
 

@@ -1,10 +1,14 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:path/path.dart' as p;
 
 import '../l10n/app_localizations.dart';
 import '../platform/app_paths.dart';
 import '../platform/data_dir.dart';
+
+/// What [DataDirectoryService] is currently running for the settings page.
+enum DataDirectoryBusyKind { checking, copying }
 
 /// What a folder the data could move to holds.
 enum DataDirectoryContents {
@@ -114,7 +118,7 @@ Future<T> retryWhileInUse<T>(
 /// Only the app's own entries ([DataDirectory.items]) are ever copied or
 /// removed: the folder holds other programs' files too (the web views'
 /// `Cookies`, `GPUCache`, `Local Storage`…).
-class DataDirectoryService {
+class DataDirectoryService extends ChangeNotifier {
   DataDirectoryService({
     DataDirectory? current,
     Map<String, String>? environment,
@@ -122,6 +126,152 @@ class DataDirectoryService {
   }) : current = current ?? DataDirectory.current,
        environment = environment ?? Platform.environment,
        home = home ?? _defaultHome(environment);
+
+  DataDirectoryBusyKind? _busyKind;
+  int? _copyDone;
+  int? _copyTotal;
+  DataDirectoryTarget? _draft;
+  DataDirectoryTarget? _targetError;
+  Object? _error;
+  bool _clearingCheckpoints = false;
+  bool _disposed = false;
+
+  /// Active operation (checking a chosen folder or copying data to it).
+  DataDirectoryBusyKind? get busyKind => _busyKind;
+
+  /// Whether checking or copying is currently in flight.
+  bool get busy => _busyKind != null;
+
+  /// Files copied so far during [DataDirectoryBusyKind.copying].
+  int? get copyDone => _copyDone;
+
+  /// Total files to copy during [DataDirectoryBusyKind.copying].
+  int? get copyTotal => _copyTotal;
+
+  /// Normalized copy progress in `[0, 1]`, or null when indeterminate.
+  double? get copyProgress => switch ((_copyDone, _copyTotal)) {
+    (final done?, final total?) when total > 0 => done / total,
+    _ => null,
+  };
+
+  /// The folder picked, checked, and not yet saved.
+  DataDirectoryTarget? get draft => _draft;
+
+  /// Whether checkpoints are currently being cleared.
+  bool get clearingCheckpoints => _clearingCheckpoints;
+
+  /// Last check or migration error, formatted in [l10n]'s language.
+  String? localizedError(AppLocalizations l10n) {
+    if (_targetError case final target?) return target.localizedError(l10n);
+    if (_error case final error?) {
+      return switch (error) {
+        FileSystemException(:final path?) when isFileInUse(error) =>
+          l10n.dataDirMoveInUse(path),
+        _ => l10n.dataDirMoveFailed('$error'),
+      };
+    }
+    return null;
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  /// Checks [path] while tracking busy state, draft target, and errors across
+  /// page navigation.
+  Future<DataDirectoryTarget?> propose(
+    String path, {
+    bool create = false,
+  }) async {
+    if (_busyKind != null) return null;
+    _busyKind = DataDirectoryBusyKind.checking;
+    _copyDone = null;
+    _copyTotal = null;
+    _targetError = null;
+    _error = null;
+    _draft = null;
+    _notify();
+    try {
+      final target = await check(path, create: create);
+      if (target.ok) {
+        _draft = target;
+      } else {
+        _targetError = target;
+      }
+      return target;
+    } on Object catch (error) {
+      _error = error;
+      return null;
+    } finally {
+      _busyKind = null;
+      _notify();
+    }
+  }
+
+  /// Discards [draft] when no check or copy is in flight.
+  void cancelDraft() {
+    if (_busyKind != null || _draft == null) return;
+    _draft = null;
+    _notify();
+  }
+
+  /// Copies the app's data to [draft] (or points at existing data there),
+  /// tracking progress and errors across page navigation. Returns true when
+  /// the new folder has been committed for the next restart.
+  Future<bool> applyDraft() async {
+    final target = _draft;
+    if (target == null || _busyKind != null) return false;
+    _busyKind = DataDirectoryBusyKind.copying;
+    _copyDone = null;
+    _copyTotal = null;
+    _targetError = null;
+    _error = null;
+    _notify();
+    try {
+      if (target.contents == DataDirectoryContents.baocodeData) {
+        await useAsIs(target.path);
+      } else {
+        await migrate(
+          target.path,
+          onProgress: (done, total) {
+            _copyDone = done;
+            _copyTotal = total;
+            _notify();
+          },
+        );
+      }
+      _draft = null;
+      return true;
+    } on Object catch (error) {
+      _error = error;
+      return false;
+    } finally {
+      _busyKind = null;
+      _copyDone = null;
+      _copyTotal = null;
+      _notify();
+    }
+  }
+
+  /// Runs [clear] while persisting the clearing-in-progress state across page
+  /// switches.
+  Future<void> runClearCheckpoints(Future<void> Function() clear) async {
+    if (_clearingCheckpoints) return;
+    _clearingCheckpoints = true;
+    _notify();
+    try {
+      await clear();
+    } finally {
+      _clearingCheckpoints = false;
+      _notify();
+    }
+  }
 
   /// The user's home; under `flutter test` (and no [environment] given) a
   /// temporary folder instead, as [DataDirectory.current] is, so no test

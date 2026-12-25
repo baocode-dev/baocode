@@ -1,0 +1,14 @@
+{
+  "name": "@baocode/kernels-workspace",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "workspaces": [
+    "sdk",
+    "acp",
+    "host",
+    "plugins/*"
+  ],
+  "scripts": {
+    "test": "bun test"
+  }
+}

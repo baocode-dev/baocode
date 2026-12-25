@@ -357,7 +357,8 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
     _change = -1;
     final document = EditorDocumentModel(text);
     _modified = EditorSurfaceController(document: document)
-      ..onCopy = widget.onCopy;
+      ..onCopy = widget.onCopy
+      ..commentsAt = (line, column) => _highlight?.commentsAt(line, column);
     _original = IdeDiffOriginal(() async => widget.original)
       ..text.value = widget.original;
     _diff = IdeOriginalDiff(
@@ -596,7 +597,7 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
     if (_revealed || mappings == null) return;
     _revealed = true;
     if (widget.line case final line?) {
-      _revealLine(line);
+      _revealLine(line, animate: true, pulse: true);
       return;
     }
     if (mappings.isEmpty) {
@@ -606,13 +607,19 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
     _showChange(widget.start == IdeDiffStart.last ? mappings.length - 1 : 0);
   }
 
-  void _revealLine(int line) {
+  void _revealLine(int line, {bool animate = false, bool pulse = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final snapshot = _modified.document.snapshot;
       final at = (line - 1).clamp(0, snapshot.lineCount - 1);
       final offset = snapshot.lineStarts[at];
-      _view?.revealRange(offset, offset, center: true);
+      _view?.revealRange(
+        offset,
+        offset,
+        center: true,
+        animate: animate,
+        pulse: pulse,
+      );
       _viewTick.value++;
       _placed = true;
       _readyIf();

@@ -64,8 +64,63 @@ class _CountingSecretStore implements SecretStore {
   Future<void> delete(String id) async => value = null;
 }
 
+/// A system without its keychain: the tool it goes through is missing.
+class _NoKeychain implements SecretStore {
+  @override
+  Future<String?> read(String id) =>
+      throw const ProcessException('security', [], 'No such file');
+
+  @override
+  Future<void> write(String id, String value) =>
+      throw ArgumentError('Failed to load dynamic library crypt32.dll');
+
+  @override
+  Future<void> delete(String id) =>
+      throw const SecretStoreException('no keychain here');
+}
+
+const _loginKeychain = '/Users/me/Library/Keychains/login.keychain-db';
+
 void main() {
   group('ModelProvider', () {
+    test('models listed by name, or in the order the user put them', () {
+      const byName = ModelProvider(
+        id: 'gw',
+        name: 'Gateway',
+        baseUrl: 'https://gw.example.com',
+        models: [
+          ProviderModel(id: 'b'),
+          ProviderModel(id: 'a'),
+          ProviderModel(id: 'c', enabled: false),
+        ],
+      );
+      expect(byName.sortedModels.map((m) => m.id), ['a', 'b', 'c']);
+      final ordered = byName.copyWith(modelsOrdered: true);
+      expect(ordered.sortedModels.map((m) => m.id), ['b', 'a', 'c']);
+      expect(ordered.enabledModels.map((m) => m.id), ['b', 'a']);
+      final kept = ModelProvider.fromJson(ordered.toJson())!;
+      expect(kept.modelsOrdered, isTrue);
+      expect(kept.sortedModels.map((m) => m.id), ['b', 'a', 'c']);
+      expect(byName.toJson().containsKey('modelsOrdered'), isFalse);
+    });
+
+    test('models put in another order start no session anew', () {
+      const provider = ModelProvider(
+        id: 'gw',
+        name: 'Gateway',
+        baseUrl: 'https://gw.example.com',
+        models: [
+          ProviderModel(id: 'a', protocol: ProviderProtocol.openaiChat),
+          ProviderModel(id: 'b', endpointUrl: 'https://b.example.com/v1'),
+        ],
+      );
+      final moved = provider.copyWith(
+        models: provider.models.reversed.toList(),
+        modelsOrdered: true,
+      );
+      expect(moved.launchFingerprint, provider.launchFingerprint);
+    });
+
     test('labelOf tells apart the models going by one name', () {
       const terra = 'GPT-6.1 Terra';
       const provider = ModelProvider(
@@ -120,14 +175,12 @@ void main() {
         preserveThinking: true,
         promptCacheKey: false,
         env: {'A': '1'},
-        clientVersion: '0.170.0',
         icon: BrandIcon('deepseek'),
       );
       final back = ModelProvider.fromJson(provider.toJson())!;
       expect(back.toJson(), provider.toJson());
       expect(back.models.single, provider.models.single);
       expect(back.roles, provider.roles);
-      expect(back.clientVersion, '0.170.0');
       expect(back.icon, const BrandIcon('deepseek'));
       // A logo this version does not have is none.
       expect(
@@ -214,19 +267,6 @@ void main() {
       );
     });
 
-    test('a Codex version that is not one is read as none', () {
-      ModelProvider read(Object? version) =>
-          ModelProvider.fromJson({'id': 'p', 'clientVersion': version})!;
-      expect(read(' 0.170.0 ').clientVersion, '0.170.0');
-      expect(read('').clientVersion, isNull);
-      expect(read('0.1\r\nx: y').clientVersion, isNull);
-      expect(read(170).clientVersion, isNull);
-      expect(
-        const ModelProvider(id: 'p', name: 'P').toJson(),
-        isNot(contains('clientVersion')),
-      );
-    });
-
     test('leaves defaults out of JSON, and reads what it does not know as '
         'them', () {
       expect(const ProviderModel(id: 'm').toJson(), {'id': 'm'});
@@ -259,6 +299,11 @@ void main() {
       expect(model.initialEffort, 'high');
       expect(model.contextOptions, [64000, 131072, 1000000]);
       expect(model.initialContext, 131072);
+      // Its own window in place of the one offered shown as the same.
+      expect(
+        const ProviderModel(id: 'm', contextWindow: 1048576).contextOptions,
+        [200000, 256000, 300000, 400000, 500000, 800000, 1048576],
+      );
       expect(const ProviderModel(id: 'm', efforts: []).initialEffort, isNull);
       expect(
         const ProviderModel(id: 'm', contexts: [64000]).initialContext,
@@ -670,6 +715,65 @@ void main() {
       providers.reportError('gw', null);
       expect(providers.error('gw'), isNull);
     });
+
+    test(
+      'reorders upstreams, keeps omitted ones after, and marks them ordered',
+      () async {
+        final settings = <String, Object?>{};
+        final a = _gateway;
+        const b = ModelProvider(
+          id: 'an',
+          name: 'Anthropic',
+          baseUrl: 'https://api.anthropic.com',
+          models: [ProviderModel(id: 'claude-sonnet-4-5')],
+        );
+        const c = ModelProvider(
+          id: 'ds',
+          name: 'DeepSeek',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: 'https://api.deepseek.com',
+          models: [ProviderModel(id: 'deepseek-chat')],
+        );
+        final single = ModelProviders.memory(providers: [a]);
+        await single.reorder(['an', 'gw']);
+        expect(single.providersOrdered, isFalse);
+
+        late final ModelProviders store;
+        store = ModelProviders(
+          read: (key) => settings[key],
+          write: (key, value) async {
+            if (value == null) {
+              settings.remove(key);
+            } else {
+              settings[key] = value;
+            }
+          },
+        );
+        await store.save(a);
+        await store.save(b);
+        await store.save(c);
+        expect(store.providersOrdered, isFalse);
+
+        // Unknown or repeated ids are skipped; omitted upstreams stay after.
+        await store.reorder(['ds', 'missing', 'ds', 'gw']);
+        expect(store.providersOrdered, isTrue);
+        expect(store.providers.map((p) => p.id), ['ds', 'gw', 'an']);
+        expect(store.enabled.map((p) => p.id), ['ds', 'gw', 'an']);
+        expect(store.proxyModelRefs, [
+          '@ds/deepseek-chat',
+          '@gw/gpt-5',
+          '@an/claude-sonnet-4-5',
+        ]);
+
+        // Reloaded from settings: order and ordered flag remain.
+        final reloaded = ModelProviders(
+          read: (key) => settings[key],
+          write: (key, value) async => settings[key] = value,
+        );
+        expect(reloaded.providersOrdered, isTrue);
+        expect(reloaded.providers.map((p) => p.id), ['ds', 'gw', 'an']);
+      },
+    );
   });
 
   group('upstream', () {
@@ -770,6 +874,126 @@ void main() {
         'https://x.example/v4/responses',
       );
       expect(UpstreamUrls.conversation(at('https://x.example')), isNull);
+    });
+
+    test('Gemini base URLs, model paths, endpoints and placeholders', () {
+      expect(
+        UpstreamUrls.geminiBase('https://generativelanguage.googleapis.com'),
+        'https://generativelanguage.googleapis.com/v1beta',
+      );
+      expect(
+        UpstreamUrls.geminiBase(
+          'https://generativelanguage.googleapis.com/v1beta/',
+        ),
+        'https://generativelanguage.googleapis.com/v1beta',
+      );
+      expect(
+        UpstreamUrls.geminiBase(
+          'https://generativelanguage.googleapis.com/v1beta/openai',
+        ),
+        'https://generativelanguage.googleapis.com/v1beta',
+      );
+      expect(
+        UpstreamUrls.geminiBase(
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse',
+        ),
+        'https://generativelanguage.googleapis.com/v1beta',
+      );
+      expect(
+        UpstreamUrls.geminiBase('https://relay.example/v1beta/models'),
+        'https://relay.example/v1beta',
+      );
+      expect(
+        UpstreamUrls.geminiBase('https://relay.example/gemini'),
+        'https://relay.example/gemini',
+      );
+      expect(
+        UpstreamUrls.geminiBase('https://relay.example/proxy/v1'),
+        'https://relay.example/proxy/v1',
+      );
+
+      expect(UpstreamUrls.geminiModelPath('gemini-2.5-pro'), 'gemini-2.5-pro');
+      expect(
+        UpstreamUrls.geminiModelPath('models/gemini-2.5-pro'),
+        'gemini-2.5-pro',
+      );
+      expect(
+        UpstreamUrls.geminiModelPath('example/model-demo'),
+        'example/model-demo',
+      );
+      expect(UpstreamUrls.geminiModelPath('../secret'), '..%2Fsecret');
+      expect(UpstreamUrls.geminiModelPath('a//b'), 'a%2F%2Fb');
+
+      final bare = at('https://relay.example', ProviderProtocol.gemini);
+      expect(UpstreamUrls.models(bare).map((u) => '$u'), [
+        'https://relay.example/v1beta/models',
+        'https://relay.example/v1/models',
+      ]);
+      expect(
+        UpstreamUrls.models(
+          at('https://relay.example/proxy/v1beta', ProviderProtocol.gemini),
+        ).map((u) => '$u'),
+        [
+          'https://relay.example/proxy/v1beta/models',
+          'https://relay.example/proxy/v1/models',
+          'https://relay.example/v1/models',
+        ],
+      );
+      expect(
+        UpstreamUrls.models(
+          at('https://relay.example/v1', ProviderProtocol.gemini),
+        ).map((u) => '$u'),
+        ['https://relay.example/v1/models'],
+      );
+      expect(
+        '${UpstreamUrls.geminiEndpoint(bare, model: 'gemini-4-carbon')}',
+        'https://relay.example/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse',
+      );
+      expect(
+        '${UpstreamUrls.geminiEndpoint(bare, model: 'example/model-demo', stream: false)}',
+        'https://relay.example/v1beta/models/example/model-demo:generateContent',
+      );
+      expect(
+        UpstreamUrls.endpointPlaceholder(bare, byBase: true),
+        'https://relay.example/v1beta/models/{model}:streamGenerateContent?alt=sse',
+      );
+      expect(
+        UpstreamUrls.endpointPlaceholder(bare, model: 'gemini-4-carbon'),
+        'https://relay.example/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse',
+      );
+
+      // Custom endpoint URL: full method URL, {model} template, or base URL.
+      final full = bare.copyWith(
+        endpointUrl: () =>
+            'https://custom.example/v1beta/models/fixed:generateContent',
+      );
+      expect(
+        '${UpstreamUrls.geminiEndpoint(full, model: 'ignored')}',
+        'https://custom.example/v1beta/models/fixed:generateContent',
+      );
+      final templated = bare.copyWith(
+        endpointUrl: () =>
+            'https://custom.example/alt/{model}:streamGenerateContent?alt=sse',
+      );
+      expect(
+        '${UpstreamUrls.geminiEndpoint(templated, model: 'vendor/g3')}',
+        'https://custom.example/alt/vendor/g3:streamGenerateContent?alt=sse',
+      );
+      final customBase = bare.copyWith(
+        endpointUrl: () => 'https://custom.example/gemini-proxy',
+      );
+      expect(
+        '${UpstreamUrls.geminiEndpoint(customBase, model: 'gemini-3-flash')}',
+        'https://custom.example/gemini-proxy/models/gemini-3-flash:streamGenerateContent?alt=sse',
+      );
+
+      // Serialization and reserved auth header.
+      expect(ProviderProtocol.parse('gemini'), ProviderProtocol.gemini);
+      expect(ProviderProtocol.forModels, contains(ProviderProtocol.gemini));
+      expect(ProviderProtocol.gemini.proxied, isTrue);
+      expect(ProviderProtocol.gemini.selectable, isTrue);
+      expect(ProviderProtocol.gemini.usesAccounts, isFalse);
+      expect(isSettableHeader('x-goog-api-key'), isFalse);
     });
 
     test('an upstream\'s own addresses over its base URL\'s, a model\'s '
@@ -897,6 +1121,16 @@ void main() {
           ),
           {'user-agent': claudeCodeUserAgent, 'authorization': 'Bearer k'},
         );
+        expect(
+          upstreamHeaders(
+            at(
+              'https://generativelanguage.googleapis.com/v1beta',
+              ProviderProtocol.gemini,
+            ),
+            'k',
+          ),
+          {'user-agent': claudeCodeUserAgent, 'x-goog-api-key': 'k'},
+        );
         expect(upstreamHeaders(at('https://gw.example'), ''), {
           'user-agent': claudeCodeUserAgent,
           'anthropic-version': '2023-06-01',
@@ -1017,6 +1251,29 @@ void main() {
         }).single.id,
         'llama3',
       );
+
+      final gemini = parseModelList({
+        'models': [
+          {
+            'name': 'models/gemini-2.5-pro',
+            'displayName': 'Gemini 2.5 Pro',
+            'inputTokenLimit': 1048576,
+            'supportedGenerationMethods': ['generateContent', 'countTokens'],
+          },
+          {
+            'name': 'models/text-embedding-004',
+            'displayName': 'Text Embedding 004',
+            'supportedGenerationMethods': ['embedContent'],
+          },
+          {'name': 'models/gemini-relay-custom'},
+        ],
+      });
+      expect(gemini.map((m) => m.id), [
+        'gemini-2.5-pro',
+        'gemini-relay-custom',
+      ]);
+      expect(gemini.first.label, 'Gemini 2.5 Pro');
+      expect(gemini.first.contextWindow, 1048576);
       expect(parseModelList('nope'), isEmpty);
     });
 
@@ -1061,6 +1318,13 @@ void main() {
       );
       expect(upstreamErrorMessage(502, ''), 'HTTP 502');
       expect(upstreamErrorMessage(500, 'oops'), 'HTTP 500: oops');
+      expect(
+        upstreamErrorMessage(
+          400,
+          '[{"error":{"code":400,"message":"API key not valid"}}]',
+        ),
+        'HTTP 400: API key not valid',
+      );
       expect(anthropicError(429, 'slow down'), {
         'type': 'error',
         'error': {'type': 'rate_limit_error', 'message': 'slow down'},
@@ -1095,6 +1359,7 @@ void main() {
         // The provider's own extra environment goes last.
         'ANTHROPIC_MODEL': 'override',
         'ANTHROPIC_DEFAULT_OPUS_MODEL': 'big',
+        'ANTHROPIC_DEFAULT_FABLE_MODEL': 'big',
         'ANTHROPIC_DEFAULT_SONNET_MODEL': 'big',
         'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'small',
         'CLAUDE_CODE_SUBAGENT_MODEL': 'sub',
@@ -1255,11 +1520,33 @@ void main() {
       expect(env['ANTHROPIC_BASE_URL'], 'http://127.0.0.1:5000/p/a');
       expect(env.values, isNot(contains('sk-ant')));
       expect(env['ANTHROPIC_DEFAULT_OPUS_MODEL'], '@gw/gpt-5');
+      expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL'], 'claude-opus-4-5');
       // Its own, by its id.
       expect(env['ANTHROPIC_DEFAULT_SONNET_MODEL'], 'claude-opus-4-5');
       expect(env['ANTHROPIC_DEFAULT_HAIKU_MODEL'], '@ds/deepseek-chat');
       expect(env['CLAUDE_CODE_SUBAGENT_MODEL'], '');
       expect(env['CLAUDE_CODE_ALWAYS_ENABLE_EFFORT'], '1');
+    });
+
+    test('Fable tier is mapped, allowed, and cleared from inherited env', () {
+      final env = launchEnvironment(
+        provider: const ModelProvider(
+          id: 'a',
+          name: 'A',
+          baseUrl: 'https://api.anthropic.com',
+        ),
+        model: 'custom-model',
+        key: 'sk-ant',
+      );
+      expect(env[ClaudeModelVariables.fable], 'custom-model');
+      expect(
+        allowedModels(const {'ANTHROPIC_DEFAULT_FABLE_MODEL': 'fable-m'}, []),
+        containsAll(['fable-m', 'fable']),
+      );
+      expect(
+        ClaudeModelVariables.inherited,
+        contains(ClaudeModelVariables.fable),
+      );
     });
 
     test('a model at an endpoint of its own: through the proxy, the '
@@ -1437,6 +1724,39 @@ void main() {
         'high',
       );
     });
+
+    test('CLAUDE_CODE_AUTO_COMPACT_WINDOW is cleared whenever autocompact is '
+        'picked, and CLAUDE_CODE_DISABLE_1M_CONTEXT when above 200K', () {
+      // Unset autocompact: leaves user env untouched.
+      final none =
+          const ClaudeLaunch(cwd: '/p').settings['env'] as Map<String, Object?>;
+      expect(none.containsKey('CLAUDE_CODE_AUTO_COMPACT_WINDOW'), isFalse);
+      expect(none.containsKey('CLAUDE_CODE_DISABLE_1M_CONTEXT'), isFalse);
+
+      // 200K picked: clears auto-compact window override only.
+      final standard =
+          const ClaudeLaunch(cwd: '/p', autocompact: 200000).settings['env']
+              as Map<String, Object?>;
+      expect(standard['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '');
+      expect(standard.containsKey('CLAUDE_CODE_DISABLE_1M_CONTEXT'), isFalse);
+
+      // 1M picked: clears both auto-compact window and 1M disable override.
+      final million =
+          const ClaudeLaunch(cwd: '/p', autocompact: 1000000).settings['env']
+              as Map<String, Object?>;
+      expect(million['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '');
+      expect(million['CLAUDE_CODE_DISABLE_1M_CONTEXT'], '');
+
+      // Explicit provider env still wins over the cleared default.
+      final explicit =
+          const ClaudeLaunch(
+                cwd: '/p',
+                autocompact: 1000000,
+                env: {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '500000'},
+              ).settings['env']
+              as Map<String, Object?>;
+      expect(explicit['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '500000');
+    });
   });
 
   group('the keychain', () {
@@ -1447,6 +1767,9 @@ void main() {
       final store = KeychainSecretStore(
         run: (executable, arguments, {input}) async {
           expect(executable, '/usr/bin/security');
+          if (arguments.first == 'default-keychain') {
+            return ProcessResult(0, 0, '    "$_loginKeychain"\n', '');
+          }
           calls.add((arguments, input));
           return ProcessResult(0, exitCode, stdout, '');
         },
@@ -1455,7 +1778,8 @@ void main() {
       expect(calls.single.$1, ['-i']);
       expect(
         calls.single.$2,
-        'add-generic-password -U -s BaoCode -a "provider.gw" -X 736b2dc3a9\n',
+        'add-generic-password -U -s BaoCode -a "provider.gw" -X 736b2dc3a9 '
+        '"$_loginKeychain"\n',
       );
       expect(calls.single.$1.join(' '), isNot(contains('sk-')));
 
@@ -1468,6 +1792,7 @@ void main() {
         '-a',
         'provider.gw',
         '-w',
+        _loginKeychain,
       ]);
 
       exitCode = 44;
@@ -1476,6 +1801,75 @@ void main() {
 
       exitCode = 1;
       expect(store.read('provider.gw'), throwsA(isA<SecretStoreException>()));
+    });
+
+    test('macOS: the default keychain off the search list', () async {
+      // The item in the default keychain, which the search list does not
+      // name: unnamed, find says none and add -U meets it (-25299).
+      final items = <String, String>{};
+      final store = KeychainSecretStore(
+        run: (executable, arguments, {input}) async {
+          if (arguments.first == 'default-keychain') {
+            return ProcessResult(0, 0, '    "$_loginKeychain"\n', '');
+          }
+          final named = arguments.last == _loginKeychain;
+          switch (arguments.first) {
+            case 'find-generic-password':
+              final value = named ? items[arguments[4]] : null;
+              return value == null
+                  ? ProcessResult(0, 44, '', 'could not be found')
+                  : ProcessResult(0, 0, '$value\n', '');
+            case 'delete-generic-password':
+              final had = named && items.remove(arguments[4]) != null;
+              return ProcessResult(0, had ? 0 : 44, '', '');
+            default:
+              expect(input, endsWith('"$_loginKeychain"\n'));
+              items['provider.gw'] = 'sk-new';
+              return ProcessResult(0, 0, '', '');
+          }
+        },
+      );
+      items['provider.gw'] = 'sk-old';
+      expect(await store.read('provider.gw'), 'sk-old');
+      await store.write('provider.gw', 'sk-new');
+      expect(await store.read('provider.gw'), 'sk-new');
+      await store.delete('provider.gw');
+      expect(items, isEmpty);
+      expect(await store.read('provider.gw'), isNull);
+    });
+
+    test('macOS: an item add -U does not find is replaced', () async {
+      final inputs = <String?>[];
+      var deleted = false;
+      final store = KeychainSecretStore(
+        run: (executable, arguments, {input}) async {
+          if (arguments.first == 'default-keychain') {
+            return ProcessResult(0, 1, '', 'no default');
+          }
+          if (arguments.first == 'delete-generic-password') {
+            deleted = true;
+            return ProcessResult(0, 0, '', '');
+          }
+          inputs.add(input);
+          return deleted
+              ? ProcessResult(0, 0, '', '')
+              : ProcessResult(
+                  0,
+                  45,
+                  '',
+                  'security: SecKeychainItemCreateFromContent (<default>): '
+                      'The specified item already exists in the keychain.\n'
+                      'add-generic-password: returned -25299\n',
+                );
+        },
+      );
+      await store.write('provider.gw', 'sk');
+      expect(deleted, isTrue);
+      expect(inputs, hasLength(2));
+      expect(
+        inputs.last,
+        'add-generic-password -U -s BaoCode -a "provider.gw" -X 736b\n',
+      );
     });
 
     test('elsewhere, a file only the user reads', () async {
@@ -1491,6 +1885,131 @@ void main() {
       }
       await store.delete('provider.gw');
       expect(await store.read('provider.gw'), isNull);
+    });
+
+    test('without a keychain, the key goes to the file', () async {
+      final file = MemorySecretStore();
+      final store = FallbackSecretStore(_NoKeychain(), fallback: file);
+      await store.write('provider.gw', 'sk');
+      expect(await file.read('provider.gw'), 'sk');
+      expect(await store.read('provider.gw'), 'sk');
+      await store.delete('provider.gw');
+      expect(await file.read('provider.gw'), isNull);
+      // Nowhere at all: the keychain's failure is said.
+      expect(store.read('provider.gw'), throwsA(isA<SecretStoreException>()));
+    });
+
+    test('a keychain that takes the key again leaves no file', () async {
+      final keychain = MemorySecretStore();
+      final file = MemorySecretStore({'provider.gw': 'old'});
+      final store = FallbackSecretStore(keychain, fallback: file);
+      await store.write('provider.gw', 'sk');
+      expect(await keychain.read('provider.gw'), 'sk');
+      expect(await file.read('provider.gw'), isNull);
+      expect(await store.read('provider.gw'), 'sk');
+    });
+
+    test('Linux without secret-tool keeps the key in the fallback file '
+        'across restarts', () async {
+      final folder = Directory.systemTemp.createTempSync('secrets-linux-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final dir = '${folder.path}/s';
+      Future<ProcessResult> noTool(
+        String executable,
+        List<String> arguments, {
+        String? input,
+      }) async {
+        expect(executable, 'which');
+        expect(arguments, ['secret-tool']);
+        return ProcessResult(0, 1, '', '');
+      }
+
+      final store = FallbackSecretStore(
+        SecretServiceStore(run: noTool),
+        fallback: FileSecretStore(dir),
+      );
+      await store.write('provider.gw', 'sk-linux');
+      expect(File('$dir/provider.gw').existsSync(), isTrue);
+      if (!Platform.isWindows) {
+        final mode = File('$dir/provider.gw').statSync().mode;
+        expect(mode & 0x3f, 0, reason: 'no access for group or others');
+      }
+
+      // Simulated restart with fresh store instances.
+      final restarted = FallbackSecretStore(
+        SecretServiceStore(run: noTool),
+        fallback: FileSecretStore(dir),
+      );
+      expect(await restarted.read('provider.gw'), 'sk-linux');
+      expect(await restarted.read('provider.missing'), isNull);
+
+      await restarted.delete('provider.gw');
+      expect(await restarted.read('provider.gw'), isNull);
+      expect(File('$dir/provider.gw').existsSync(), isFalse);
+    });
+
+    test('Linux with failing secret-tool falls back to the file and surfaces '
+        'read errors when no fallback exists', () async {
+      final folder = Directory.systemTemp.createTempSync('secrets-dbus-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final dir = '${folder.path}/s';
+      var keyringUp = false;
+      final keyring = <String, String>{};
+      Future<ProcessResult> secretTool(
+        String executable,
+        List<String> arguments, {
+        String? input,
+      }) async {
+        if (executable == 'which') {
+          return ProcessResult(0, 0, '/usr/bin/st', '');
+        }
+        if (!keyringUp) {
+          return ProcessResult(0, 1, '', 'Cannot autolaunch D-Bus');
+        }
+        final id = arguments[arguments.indexOf('account') + 1];
+        switch (arguments.first) {
+          case 'store':
+            keyring[id] = input!;
+            return ProcessResult(0, 0, '', '');
+          case 'lookup':
+            final value = keyring[id];
+            return value == null
+                ? ProcessResult(0, 1, '', '')
+                : ProcessResult(0, 0, value, '');
+          case 'clear':
+            keyring.remove(id);
+            return ProcessResult(0, 0, '', '');
+          default:
+            return ProcessResult(0, 1, '', 'unexpected');
+        }
+      }
+
+      // Keyring down: falls back to file and survives restart even while
+      // `lookup` fails with stderr.
+      final store = FallbackSecretStore(
+        SecretServiceStore(run: secretTool),
+        fallback: FileSecretStore(dir),
+      );
+      await store.write('provider.gw', 'sk-fallback');
+      final restarted = FallbackSecretStore(
+        SecretServiceStore(run: secretTool),
+        fallback: FileSecretStore(dir),
+      );
+      expect(await restarted.read('provider.gw'), 'sk-fallback');
+
+      // Keyring comes back: writing clears the fallback file.
+      keyringUp = true;
+      await restarted.write('provider.gw', 'sk-keyring');
+      expect(keyring['provider.gw'], 'sk-keyring');
+      expect(File('$dir/provider.gw').existsSync(), isFalse);
+      expect(await restarted.read('provider.gw'), 'sk-keyring');
+
+      // Keyring locks again with no fallback file: error is surfaced.
+      keyringUp = false;
+      expect(
+        restarted.read('provider.gw'),
+        throwsA(isA<SecretStoreException>()),
+      );
     });
   });
 
@@ -1636,6 +2155,178 @@ void main() {
         ),
       );
       expect(asked, ['/anthropic/v1/models', '/v1/models']);
+    });
+
+    test(
+      'Gemini lists models with x-goog-api-key and follows nextPageToken',
+      () async {
+        final geminiServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final queries = <String>[];
+        final headers = <String?>[];
+        geminiServer.listen((request) async {
+          queries.add('${request.uri.path}?${request.uri.query}');
+          headers.add(request.headers.value('x-goog-api-key'));
+          final token = request.uri.queryParameters['pageToken'];
+          if (token == null) {
+            request.response.write(
+              jsonEncode({
+                'models': [
+                  {
+                    'name': 'models/gemini-2.5-pro',
+                    'displayName': 'Gemini 2.5 Pro',
+                    'inputTokenLimit': 1048576,
+                    'supportedGenerationMethods': ['generateContent'],
+                  },
+                  {
+                    'name': 'models/embedding-001',
+                    'supportedGenerationMethods': ['embedContent'],
+                  },
+                ],
+                'nextPageToken': 'page-2',
+              }),
+            );
+          } else {
+            request.response.write(
+              jsonEncode({
+                'models': [
+                  {
+                    'name': 'models/gemini-3-flash',
+                    'supportedGenerationMethods': ['generateContent'],
+                  },
+                ],
+              }),
+            );
+          }
+          await request.response.close();
+        });
+        try {
+          final models = await listUpstreamModels(
+            ModelProvider(
+              id: 'gm',
+              name: 'Gemini',
+              protocol: ProviderProtocol.gemini,
+              baseUrl: 'http://127.0.0.1:${geminiServer.port}',
+            ),
+            'g-key',
+          );
+          expect(models.map((m) => m.id), ['gemini-2.5-pro', 'gemini-3-flash']);
+          expect(headers, ['g-key', 'g-key']);
+          expect(queries, [
+            '/v1beta/models?pageSize=1000',
+            '/v1beta/models?pageSize=1000&pageToken=page-2',
+          ]);
+        } finally {
+          await geminiServer.close(force: true);
+        }
+      },
+    );
+
+    test('Gemini falls back to /v1/models with Bearer auth when a relay '
+        'returns 404 for /v1beta/models', () async {
+      final relayServer = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      final seen = <(String, String?, String?)>[];
+      relayServer.listen((request) async {
+        seen.add((
+          '${request.uri.path}${request.uri.hasQuery ? '?${request.uri.query}' : ''}',
+          request.headers.value('x-goog-api-key'),
+          request.headers.value('authorization'),
+        ));
+        if (request.uri.path == '/v1beta/models') {
+          request.response
+            ..statusCode = 404
+            ..write(
+              jsonEncode({
+                'error': {'message': 'Invalid URL (GET /v1beta/models)'},
+              }),
+            );
+        } else if (request.uri.path == '/v1/models') {
+          if (request.headers.value('authorization') != 'Bearer relay-key') {
+            request.response
+              ..statusCode = 401
+              ..write(
+                jsonEncode({
+                  'error': {'message': 'missing token'},
+                }),
+              );
+          } else {
+            request.response.write(
+              jsonEncode({
+                'data': [
+                  {'id': 'gemini-2.5-pro'},
+                  {'id': 'gemini-3-flash'},
+                ],
+              }),
+            );
+          }
+        } else {
+          request.response.statusCode = 404;
+        }
+        await request.response.close();
+      });
+      try {
+        final base = 'http://127.0.0.1:${relayServer.port}/v1beta';
+        final models = await listUpstreamModels(
+          ModelProvider(
+            id: 'gm-relay',
+            name: 'Gemini Relay',
+            protocol: ProviderProtocol.gemini,
+            baseUrl: base,
+          ),
+          'relay-key',
+        );
+        expect(models.map((m) => m.id), ['gemini-2.5-pro', 'gemini-3-flash']);
+        expect(seen, [
+          ('/v1beta/models?pageSize=1000', 'relay-key', null),
+          ('/v1/models', null, 'Bearer relay-key'),
+        ]);
+
+        // Also works when the user enters /v1/models directly as custom URL.
+        seen.clear();
+        final custom = await listUpstreamModels(
+          ModelProvider(
+            id: 'gm-relay-custom',
+            name: 'Gemini Relay Custom',
+            protocol: ProviderProtocol.gemini,
+            baseUrl: base,
+            modelsUrl: 'http://127.0.0.1:${relayServer.port}/v1/models',
+          ),
+          'relay-key',
+        );
+        expect(custom.map((m) => m.id), ['gemini-2.5-pro', 'gemini-3-flash']);
+        expect(seen.last, ('/v1/models', null, 'Bearer relay-key'));
+      } finally {
+        await relayServer.close(force: true);
+      }
+    });
+  });
+
+  group('ClaudeEntrypoint', () {
+    test('names BaoCode on the user\'s own Claude sign-in', () {
+      expect(ClaudeEntrypoint.of(null), {'CLAUDE_CODE_ENTRYPOINT': 'baocode'});
+      expect(
+        ClaudeEntrypoint.of(null, {'PATH': '/bin', 'ANTHROPIC_API_KEY': ''}),
+        {'CLAUDE_CODE_ENTRYPOINT': 'baocode'},
+      );
+    });
+
+    test('not on a provider, a key, another server or a cloud', () {
+      expect(ClaudeEntrypoint.of({'ANTHROPIC_BASE_URL': 'http://x'}), isEmpty);
+      for (final name in [
+        'ANTHROPIC_BASE_URL',
+        'ANTHROPIC_AUTH_TOKEN',
+        'ANTHROPIC_API_KEY',
+        'CLAUDE_CODE_USE_BEDROCK',
+        'CLAUDE_CODE_USE_VERTEX',
+        'CLAUDE_CODE_USE_FOUNDRY',
+      ]) {
+        expect(ClaudeEntrypoint.of(null, {name: '1'}), isEmpty, reason: name);
+      }
     });
   });
 }

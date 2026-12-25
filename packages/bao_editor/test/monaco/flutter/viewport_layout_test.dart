@@ -276,6 +276,42 @@ void main() {
     );
   });
 
+  test('control characters and unusual line terminators stay on one row', () {
+    // The paragraph would break at these (a vertical tab, form feed, NEL,
+    // line and paragraph separators), the model does not: like Monaco, they
+    // show as symbols, one code unit each.
+    const text = 'a\x0Bb\x0Cc\u0085d\u2028e\u2029f\x01g\x7Fh\uFEFFi';
+    final plain = layout('x');
+    final geometry = layout(text);
+    final styled = layout(
+      text,
+      styledLines: {
+        1: const [
+          TextSpan(
+            text: 'a\x0Bb\x0Cc\u0085',
+            style: TextStyle(color: Color(0xffff0000)),
+          ),
+          TextSpan(text: 'd\u2028e\u2029f\x01g\x7Fh\uFEFFi'),
+        ],
+      },
+    );
+    addTearDown(() {
+      plain.dispose();
+      geometry.dispose();
+      styled.dispose();
+    });
+    for (final shaped in [geometry, styled]) {
+      expect(shaped.rows.single.height, plain.rows.single.height);
+      expect(shaped.contentHeight, plain.contentHeight);
+      final y = shaped.caretRect(0).top;
+      for (var offset = 1; offset <= text.length; offset++) {
+        final caret = shaped.caretRect(offset);
+        expect(caret.top, y);
+        expect(caret.left, greaterThan(shaped.caretRect(offset - 1).left));
+      }
+    }
+  });
+
   test('text scaling changes measured advances, heights and wrapping', () {
     final plain = layout('WW WW WW', viewport: const Size(80, 180), wrap: true);
     final scaled = layout(
@@ -836,6 +872,113 @@ void main() {
       addTearDown(zoned.dispose);
       expect(zoned.zoneTop(0), h);
       expect(zoned.lineTop(4), 2 * h);
+    });
+  });
+
+  group('large documents wrap without shaping every line', () {
+    test('past 5,000 lines wrap as the same lines do on a small document', () {
+      final head = [
+        'WW WW WW WW WW WW WW WW',
+        '中😀中😀中😀 mix a\tb\tc',
+        'a\tb\tc\td\te\tf',
+        '',
+        List.filled(30, 'word').join(' '),
+        'x',
+      ].join('\n');
+      final filler = List.filled(5000, 'x').join('\n');
+      for (final scaler in [
+        TextScaler.noScaling,
+        const TextScaler.linear(2),
+      ]) {
+        for (final size in const [Size(40, 200), Size(60, 200), Size(200, 200)]) {
+          final small = ViewportLayout(
+            snapshot: DocumentSnapshot(head),
+            style: style,
+            textScaler: scaler,
+            viewportSize: size,
+            wrap: true,
+            tabSize: 4,
+          );
+          final big = ViewportLayout(
+            snapshot: DocumentSnapshot('$head\n$filler'),
+            style: style,
+            textScaler: scaler,
+            viewportSize: size,
+            wrap: true,
+            tabSize: 4,
+          );
+          addTearDown(small.dispose);
+          addTearDown(big.dispose);
+          expect(big.rows.length, greaterThan(5000));
+          // The 5,000 one-row filler lines were counted, not shaped.
+          expect(big.shapedLineCount, lessThanOrEqualTo(20));
+          for (var line = 1; line <= 6; line++) {
+            expect(
+              big.lineTop(line),
+              closeTo(small.lineTop(line), 1e-9),
+              reason: 'line $line top, $scaler, $size',
+            );
+            expect(
+              big.lineRowsHeight(line),
+              closeTo(small.lineRowsHeight(line), 1e-9),
+              reason: 'line $line height, $scaler, $size',
+            );
+          }
+          for (var i = 0; i < small.rows.length; i++) {
+            final a = small.rows[i];
+            final b = big.rows[i];
+            expect(b.lineNumber, a.lineNumber);
+            expect(b.startOffset, a.startOffset);
+            expect(b.endOffset, a.endOffset);
+            expect(b.top, closeTo(a.top, 1e-9));
+            expect(b.height, closeTo(a.height, 1e-9));
+            expect(b.left, closeTo(a.left, 1e-9));
+            expect(b.width, closeTo(a.width, 1e-9));
+          }
+          expect(
+            big.lineTop(5006),
+            closeTo(small.contentHeight + 4999 * small.lineHeight, 1e-9),
+          );
+          final row = small.rows[small.rows.length ~/ 2];
+          final at = Offset(1, row.top + row.height / 2);
+          expect(big.hitTest(at), small.hitTest(at));
+          for (var offset = 0; offset < small.snapshot.text.length; offset += 7) {
+            expect(
+              big.caretRect(offset).top,
+              closeTo(small.caretRect(offset).top, 1e-9),
+              reason: 'caret at $offset, $scaler, $size',
+            );
+          }
+        }
+      }
+    });
+  });
+
+  group('device pixel snapping', () {
+    test('snaps line height and every line top onto whole device pixels', () {
+      for (final dpr in [0.9, 1.125, 1.25, 1.5]) {
+        final snapped = ViewportLayout(
+          snapshot: DocumentSnapshot(
+            List.generate(40, (i) => 'line $i').join('\n'),
+          ),
+          style: const TextStyle(fontSize: 12, height: 1.4),
+          viewportSize: const Size(300, 400),
+          devicePixelRatio: dpr,
+        );
+        addTearDown(snapped.dispose);
+        final physicalLine = snapped.lineHeight * dpr;
+        expect(physicalLine, closeTo(physicalLine.roundToDouble(), 1e-6));
+        for (var line = 1; line <= 40; line++) {
+          final physicalTop = snapped.lineTop(line) * dpr;
+          expect(physicalTop, closeTo(physicalTop.roundToDouble(), 1e-5));
+        }
+      }
+    });
+
+    test('snapToDevicePixel rounds to nearest physical pixel when active', () {
+      expect(snapToDevicePixel(10.4, 0.9) * 0.9, closeTo(9, 1e-9));
+      expect(snapToDevicePixel(10.4, null), 10.4);
+      expect(snapToDevicePixel(10.4, 0), 10.4);
     });
   });
 }

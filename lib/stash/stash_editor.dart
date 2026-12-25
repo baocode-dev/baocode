@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:bao_markdown/bao_markdown.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
+import 'package:flutter/gestures.dart'
+    show PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -23,10 +25,13 @@ import '../forge/forge_view.dart' show ForgeStateIcon;
 import '../ide/ide_dialog.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart';
+import '../ide/ide_modal.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/material_file_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
@@ -191,7 +196,7 @@ class StashEditor extends StatefulWidget {
   final EdgeInsets padding;
 
   /// [text] made clearer (see StashAi.polish); none hides the bar's AI.
-  final Future<String?> Function(String text)? onPolish;
+  final MarkdownPolish? onPolish;
   final bool readOnly;
 
   @override
@@ -482,10 +487,15 @@ class StashEditorState extends State<StashEditor> implements FileDropDelegate {
                   },
                   child: GestureDetector(
                     onTap: () => _acceptRef(i),
-                    child: Container(
+                    child: OpticalControlSurface(
+                      tier: OpticalControlTier.row,
+                      hovered: i == _refHighlighted,
+                      selected: i == _refHighlighted,
+                      showLeftSelectionArc: i == _refHighlighted,
                       height: 28,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
-                      decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(5),
+                      fallbackDecoration: BoxDecoration(
                         color: i == _refHighlighted
                             ? themeColors['editorSuggestWidget.selectedBackground']
                             : Colors.transparent,
@@ -1650,7 +1660,7 @@ class StashAttachments extends StatefulWidget {
     super.key,
     required this.controller,
     required this.store,
-    this.padding = const EdgeInsets.fromLTRB(20, 4, 20, 8),
+    this.padding = const EdgeInsets.fromLTRB(16, 16, 16, 14),
   });
 
   final MarkdownController controller;
@@ -1664,6 +1674,7 @@ class StashAttachments extends StatefulWidget {
 }
 
 class _StashAttachmentsState extends State<StashAttachments> {
+  final ScrollController _scroll = ScrollController();
   List<StashAttachment> _found = const [];
   int _version = -1;
 
@@ -1682,12 +1693,14 @@ class _StashAttachmentsState extends State<StashAttachments> {
       widget.controller.addListener(_changed);
       _version = -1;
       _found = _read();
+      if (_scroll.hasClients) _scroll.jumpTo(0);
     }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_changed);
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -1704,26 +1717,63 @@ class _StashAttachmentsState extends State<StashAttachments> {
     setState(() => _found = found);
   }
 
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !_scroll.hasClients) return;
+    if (event.scrollDelta.dx != 0 || event.scrollDelta.dy == 0) return;
+    final position = _scroll.position;
+    if (position.maxScrollExtent <= 0) return;
+    final target = (_scroll.offset + event.scrollDelta.dy).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (target != _scroll.offset) _scroll.jumpTo(target);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_found.isEmpty) return const SizedBox.shrink();
+    final theme = ScrollbarTheme.of(context);
+    final scrollbarPadding = EdgeInsets.only(
+      left: widget.padding.left,
+      right: widget.padding.right,
+      bottom: 2,
+    );
     return SizedBox(
       height: StashAttachments.tileSize + widget.padding.vertical,
-      child: ScrollEdgeFade(
-        axis: Axis.horizontal,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          padding: widget.padding,
-          itemCount: _found.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 8),
-          itemBuilder: (context, index) => _AttachmentTile(
-            attachment: _found[index],
-            store: widget.store,
-            gallery: [
-              for (final found in _found)
-                if (found.picture && !isRemoteStashPicture(found.path))
-                  widget.store.absolute(found.path),
-            ],
+      child: Listener(
+        onPointerSignal: _handlePointerSignal,
+        child: RawScrollbar(
+          key: const ValueKey('stash-attachments-scrollbar'),
+          controller: _scroll,
+          thumbVisibility: true,
+          interactive: true,
+          padding: scrollbarPadding,
+          thickness: 5,
+          radius: theme.radius ?? const Radius.circular(3),
+          thumbColor: theme.thumbColor?.resolve(const {}),
+          minThumbLength: theme.minThumbLength ?? 24,
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context)
+                .copyWith(scrollbars: false),
+            child: ScrollEdgeFade(
+              axis: Axis.horizontal,
+              child: ListView.separated(
+                controller: _scroll,
+                scrollDirection: Axis.horizontal,
+                padding: widget.padding,
+                itemCount: _found.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) => _AttachmentTile(
+                  attachment: _found[index],
+                  store: widget.store,
+                  gallery: [
+                    for (final found in _found)
+                      if (found.picture && !isRemoteStashPicture(found.path))
+                        widget.store.absolute(found.path),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -1974,101 +2024,65 @@ Future<String?> showStashTextDialog(
   int lines = 4,
 }) {
   final controller = TextEditingController(text: text);
-  return showGeneralDialog<String>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: context.l10n.commonDismiss,
-    barrierColor: const Color(0x80000000),
-    transitionDuration: Duration.zero,
-    pageBuilder: (context, _, _) {
+  return showIdeModal<String>(
+    context,
+    builder: (context) {
       final l10n = context.l10n;
-      return Center(
-        child: Container(
-          width: 520,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: themeColors['editorWidget.background'],
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: themeColors['editorWidget.border']),
+      return IdeModal(
+        maxWidth: 520,
+        title: title,
+        actions: [
+          _DialogButton(
+            label: l10n.commonCancel,
+            onTap: () => Navigator.of(context).pop(),
           ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
+          _DialogButton(
+            label: l10n.commonOk,
+            primary: true,
+            onTap: () => Navigator.of(context).pop(controller.text),
+          ),
+        ],
+        child: Shortcuts(
+          shortcuts: const {
+            SingleActivator(LogicalKeyboardKey.enter, meta: true):
+                _SubmitIntent(),
+            SingleActivator(LogicalKeyboardKey.enter, control: true):
+                _SubmitIntent(),
+          },
+          child: Actions(
+            actions: {
+              _SubmitIntent: CallbackAction<_SubmitIntent>(
+                onInvoke: (_) {
+                  Navigator.of(context).pop(controller.text);
+                  return null;
+                },
+              ),
+            },
+            child: TextField(
+              controller: controller,
+              autofocus: true,
+              minLines: lines,
+              maxLines: lines + 8,
+              cursorColor: AppColors.text,
+              style:
+                  (monospace
+                          ? AppFonts.uiCodeStyle(12.5)
+                          : const TextStyle(fontSize: 13))
+                      .copyWith(color: themeColors['input.foreground']),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: themeColors['input.background'],
+                contentPadding: const EdgeInsets.all(10),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: AppColors.borderStrong),
                 ),
-                const SizedBox(height: 10),
-                Shortcuts(
-                  shortcuts: const {
-                    SingleActivator(LogicalKeyboardKey.enter, meta: true):
-                        _SubmitIntent(),
-                    SingleActivator(LogicalKeyboardKey.enter, control: true):
-                        _SubmitIntent(),
-                  },
-                  child: Actions(
-                    actions: {
-                      _SubmitIntent: CallbackAction<_SubmitIntent>(
-                        onInvoke: (_) {
-                          Navigator.of(context).pop(controller.text);
-                          return null;
-                        },
-                      ),
-                    },
-                    child: TextField(
-                      controller: controller,
-                      autofocus: true,
-                      minLines: lines,
-                      maxLines: lines + 8,
-                      cursorColor: AppColors.text,
-                      style:
-                          (monospace
-                                  ? AppFonts.uiCodeStyle(12.5)
-                                  : const TextStyle(fontSize: 13))
-                              .copyWith(color: themeColors['input.foreground']),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        filled: true,
-                        fillColor: themeColors['input.background'],
-                        contentPadding: const EdgeInsets.all(10),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(
-                            color: themeColors['focusBorder'],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: themeColors['focusBorder']),
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    _DialogButton(
-                      label: l10n.commonCancel,
-                      onTap: () => Navigator.of(context).pop(),
-                    ),
-                    const SizedBox(width: 8),
-                    _DialogButton(
-                      label: l10n.commonOk,
-                      primary: true,
-                      onTap: () => Navigator.of(context).pop(controller.text),
-                    ),
-                  ],
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -2096,10 +2110,13 @@ class _DialogButton extends StatelessWidget {
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
     builder: (context, hovered) => GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: primary ? OpticalControlTier.primary : OpticalControlTier.glass,
+        hovered: hovered,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        decoration: BoxDecoration(
+        fallbackDecoration: BoxDecoration(
           color: primary
               ? (hovered
                     ? themeColors['button.hoverBackground']
@@ -2113,7 +2130,11 @@ class _DialogButton extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            color: primary ? themeColors['button.foreground'] : AppColors.text,
+            color: primary
+                ? themeColors['button.foreground']
+                : ThemeSurfaceStyle.current != null && hovered
+                ? AppColors.textPrimary
+                : AppColors.text,
             fontSize: 12.5,
           ),
         ),

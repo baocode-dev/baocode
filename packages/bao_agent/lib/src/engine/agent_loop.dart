@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import '../api/message_accumulator.dart';
 import '../api/model_catalog.dart';
@@ -47,6 +48,7 @@ class LoopResult {
     required this.usage,
     required this.apiDuration,
     this.error,
+    this.stopReason,
   });
 
   /// `end_turn`, `interrupted`, `error`, `max_turns`, `stopped`.
@@ -58,6 +60,7 @@ class LoopResult {
   final Map<String, Object?> usage;
   final Duration apiDuration;
   final String? error;
+  final String? stopReason;
 
   bool get ok => reason == 'end_turn';
 }
@@ -77,11 +80,21 @@ class _Call {
 
 /// What a request to the model came to.
 class _Answer {
-  _Answer(this.blocks, this.stopReason, this.usage);
+  _Answer(
+    this.blocks,
+    this.stopReason,
+    this.usage, {
+    this.stopDetails,
+    this.requestId,
+    this.messageId,
+  });
 
   final List<Map<String, Object?>> blocks;
   final String? stopReason;
+  final Map<String, Object?>? stopDetails;
   final Map<String, Object?> usage;
+  final String? requestId;
+  final String? messageId;
 }
 
 /// An agent at work: the model asked, its tool calls weighed, run and
@@ -195,8 +208,9 @@ class AgentLoop {
         if (error.promptTooLong && isMain && !compactedForLength) {
           compactedForLength = true;
           try {
-            if (await Compaction(session)
-                .compact(store, trigger: 'auto', cancel: cancel)) {
+            if (await Compaction(
+              session,
+            ).compact(store, trigger: 'auto', tooLong: true, cancel: cancel)) {
               continue;
             }
           } on Cancelled {
@@ -208,6 +222,21 @@ class AgentLoop {
         return _failed(MissingCredentials.message);
       }
       compactedForLength = false;
+      if (answer.stopReason == 'refusal') {
+        return _failed(
+          _describeRefusal(answer),
+          stopReason: 'refusal',
+          stopDetails: answer.stopDetails,
+          requestId: answer.requestId,
+        );
+      }
+      if (answer.stopReason == 'model_context_window_exceeded') {
+        return _failed(
+          _describeContextWindowExceeded(answer),
+          stopReason: 'model_context_window_exceeded',
+          requestId: answer.requestId,
+        );
+      }
       final calls = [
         for (final block in answer.blocks)
           if (block['type'] == 'tool_use')
@@ -220,7 +249,6 @@ class AgentLoop {
             'content': 'The answer was cut off at the model\'s output limit.',
           });
         }
-        if (answer.stopReason == 'refusal') return _result('end_turn');
         final stop = await _stopHooks(stopHookActive, cancel);
         if (stop == null) return _interrupted(during: false);
         if (stop.stop) return _result('stopped');
@@ -333,7 +361,7 @@ class AgentLoop {
 
   int _maxTokens(ModelInfo info) {
     final env = asInt(session.environment['CLAUDE_CODE_MAX_OUTPUT_TOKENS']);
-    final asked = env ?? (info.known ? info.defaultMaxTokens : 32000);
+    final asked = env ?? info.defaultMaxTokens;
     final capped = _maxOutput[model];
     return capped != null && capped < asked ? capped : asked;
   }
@@ -641,8 +669,49 @@ class AgentLoop {
     if (isMain) session.emitSystem('status', {'status': 'requesting'});
     final started = DateTime.now();
     var accumulator = MessageAccumulator();
-    final written = <String>[];
+    final pending = <({
+      String uuid,
+      Map<String, Object?> entry,
+      Map<String, Object?> shownMessage,
+      bool isToolUse,
+      String? toolName,
+    })>[];
     final blocks = <Map<String, Object?>>[];
+
+    void abandonAttempt({bool keepNonTool = false}) {
+      if (isMain && accumulator.openBlocks.isNotEmpty) {
+        final from = accumulator.openBlocks.reduce(math.min);
+        _emit({
+          'type': 'stream_event',
+          'event': const {'type': 'message_stop'},
+          'abandoned_blocks': {
+            'api_message_id': accumulator.id,
+            'from_block_index': from,
+          },
+          'parent_tool_use_id': null,
+          'uuid': newUuid(),
+        });
+      }
+      for (final item in pending) {
+        if (keepNonTool && !item.isToolUse) {
+          store.append(item.entry);
+          continue;
+        }
+        if (isMain) {
+          _emit({
+            'type': 'tombstone',
+            'message': {
+              'uuid': item.uuid,
+              'message': item.shownMessage,
+            },
+          });
+        }
+      }
+      pending.clear();
+      blocks.clear();
+      accumulator = MessageAccumulator();
+    }
+
     try {
       await for (final event in session.client.stream(
         request,
@@ -656,11 +725,9 @@ class AgentLoop {
         }),
       )) {
         if (event['type'] == 'stream_restart') {
-          // What was kept of the answer cut off is gone with it.
-          if (written.isNotEmpty) store.rewindTo(written.first);
-          written.clear();
-          blocks.clear();
-          accumulator = MessageAccumulator();
+          // What was streamed of the answer cut off is abandoned before retry
+          // so no orphan tool_use blocks remain in JSONL or UI.
+          abandonAttempt();
           continue;
         }
         if (isMain) {
@@ -674,12 +741,26 @@ class AgentLoop {
         final finished = accumulator.add(event);
         if (finished != null) {
           blocks.add(finished.block);
-          written.add(_keepBlock(accumulator, finished.block));
+          pending.add(_stageBlock(accumulator, finished.block));
         }
       }
     } on Cancelled {
       _countUsage(accumulator, started);
+      abandonAttempt(keepNonTool: true);
       rethrow;
+    } on Object {
+      abandonAttempt();
+      rethrow;
+    }
+    // Commit all blocks of the completed message to JSONL in order only after
+    // `message_stop` confirms the answer did not truncate mid-stream.
+    for (final item in pending) {
+      store.append(item.entry);
+      if (item.isToolUse && item.toolName != null) {
+        run.toolUses++;
+        run.lastTool = item.toolName;
+        run.onToolUse?.call(item.toolName!);
+      }
     }
     _countUsage(accumulator, started);
     if (isMain) {
@@ -692,7 +773,14 @@ class AgentLoop {
         if (text.isNotEmpty) _lastText = text;
       }
     }
-    return _Answer(blocks, accumulator.stopReason, accumulator.usage);
+    return _Answer(
+      blocks,
+      accumulator.stopReason,
+      accumulator.usage,
+      stopDetails: accumulator.stopDetails,
+      requestId: accumulator.requestId,
+      messageId: accumulator.id,
+    );
   }
 
   void _countUsage(MessageAccumulator accumulator, DateTime started) {
@@ -711,13 +799,18 @@ class AgentLoop {
         (asInt(usage['output_tokens']) ?? 0);
   }
 
-  /// Keeps [block] of the answer in the conversation and tells the host:
-  /// one message a block, as Claude Code writes them. Returns its line's
-  /// id.
-  String _keepBlock(
-    MessageAccumulator accumulator,
-    Map<String, Object?> block,
-  ) {
+  /// Stages [block] of the streaming answer and tells the host live; the
+  /// persisted JSONL entry is appended only once the message finishes so a
+  /// mid-stream disconnect/retry never leaves orphan `tool_use` branches on
+  /// disk.
+  ({
+    String uuid,
+    Map<String, Object?> entry,
+    Map<String, Object?> shownMessage,
+    bool isToolUse,
+    String? toolName,
+  })
+  _stageBlock(MessageAccumulator accumulator, Map<String, Object?> block) {
     Map<String, Object?> messageOf(Map<String, Object?> block) => {
       'id': accumulator.id,
       'type': 'message',
@@ -728,14 +821,18 @@ class AgentLoop {
       'stop_sequence': null,
       'usage': {...accumulator.usage},
     };
-    final entry = store.append({
+    final uuid = newUuid();
+    final entry = <String, Object?>{
       'type': 'assistant',
       'message': messageOf(block),
+      'uuid': uuid,
       'requestId': ?accumulator.requestId,
       if (!isMain) ...{'agentId': run.agentId, 'isSidechain': true},
-    });
+    };
     var shown = block;
-    if (block['type'] == 'tool_use') {
+    final isToolUse = block['type'] == 'tool_use';
+    final toolName = isToolUse ? '${block['name']}' : null;
+    if (isToolUse) {
       if (tools.find('${block['name']}') case final tool?) {
         final input = _safelyMap(
           () => tool.observableInput(asMap(block['input']), session),
@@ -743,22 +840,29 @@ class AgentLoop {
         if (input != null) shown = {...block, 'input': input};
       }
     }
+    final shownMessage = messageOf(shown);
     _emit({
       'type': 'assistant',
-      'message': messageOf(shown),
+      'message': shownMessage,
       'parent_tool_use_id': _parent,
-      'uuid': entry['uuid'],
+      'uuid': uuid,
     });
-    if (block['type'] == 'tool_use') {
-      run.toolUses++;
-      run.lastTool = '${block['name']}';
-      run.onToolUse?.call('${block['name']}');
-    }
-    return entry['uuid'] as String;
+    return (
+      uuid: uuid,
+      entry: entry,
+      shownMessage: shownMessage,
+      isToolUse: isToolUse,
+      toolName: toolName,
+    );
   }
 
   /// Ends the turn with what went wrong said, as the model would say it.
-  LoopResult _failed(String error) {
+  LoopResult _failed(
+    String error, {
+    String? stopReason,
+    Map<String, Object?>? stopDetails,
+    String? requestId,
+  }) {
     if (isMain) {
       session.hooks.notify(HookEvent.stopFailure, {
         ..._who,
@@ -774,14 +878,16 @@ class AgentLoop {
       'content': [
         {'type': 'text', 'text': error},
       ],
-      'stop_reason': 'stop_sequence',
+      'stop_reason': stopReason ?? 'stop_sequence',
       'stop_sequence': '',
+      'stop_details': ?stopDetails,
       'usage': const {'input_tokens': 0, 'output_tokens': 0},
     };
     final entry = store.append({
       'type': 'assistant',
       'message': message,
       'isApiErrorMessage': true,
+      'requestId': ?requestId,
       if (!isMain) ...{'agentId': run.agentId, 'isSidechain': true},
     });
     // The main agent's error is the result's to tell.
@@ -794,7 +900,7 @@ class AgentLoop {
         'error': 'api_error',
       });
     }
-    return _result('error', error: error);
+    return _result('error', error: error, stopReason: stopReason);
   }
 
   static String _describe(ApiError error) {
@@ -807,14 +913,55 @@ class AgentLoop {
     return error.toString();
   }
 
-  LoopResult _result(String reason, {String? error}) => LoopResult(
-    reason: reason,
-    lastText: _lastText,
-    requests: _requests,
-    usage: {..._usage},
-    apiDuration: _apiTime,
-    error: error,
-  );
+  static String _describeRefusal(_Answer answer) {
+    final category = '${answer.stopDetails?['category'] ?? ''}'.trim();
+    final explanation = '${answer.stopDetails?['explanation'] ?? ''}'.trim();
+    final String text;
+    if (explanation.isNotEmpty) {
+      text =
+          category.isNotEmpty &&
+              !explanation.toLowerCase().contains(category.toLowerCase())
+          ? 'The model declined to answer ($category): $explanation'
+          : 'The model declined to answer: $explanation';
+    } else if (category.isNotEmpty) {
+      text =
+          'The model declined to answer because its safety filters flagged '
+          'this request (category: $category). Try rephrasing your message, '
+          'switching models, or starting a new session.';
+    } else {
+      text =
+          'The model declined to answer this request because of its safety '
+          'filters. Try rephrasing your message, switching models, or '
+          'starting a new session.';
+    }
+    return _withAnswerIds(text, answer);
+  }
+
+  static String _describeContextWindowExceeded(_Answer answer) =>
+      _withAnswerIds(
+        'The model stopped because the conversation reached its context window '
+        'limit. Use /compact or start a new session to continue.',
+        answer,
+      );
+
+  static String _withAnswerIds(String text, _Answer answer) {
+    final ids = [
+      if (answer.requestId case final id? when id.isNotEmpty) 'Request ID: $id',
+      if (answer.messageId case final id? when id.isNotEmpty) 'Message ID: $id',
+    ];
+    return ids.isEmpty ? text : '$text\n${ids.join(' · ')}';
+  }
+
+  LoopResult _result(String reason, {String? error, String? stopReason}) =>
+      LoopResult(
+        reason: reason,
+        lastText: _lastText,
+        requests: _requests,
+        usage: {..._usage},
+        apiDuration: _apiTime,
+        error: error,
+        stopReason: stopReason,
+      );
 
   /// The turn was stopped: the calls left unanswered are answered as
   /// stopped, and the model told.
@@ -1320,7 +1467,7 @@ class AgentLoop {
           'requires_user_interaction': userOnly,
           'blocked_path': ?ask.blockedPath,
           if (!isMain) 'agent_id': run.agentId,
-        }),
+        }, cancel: context.cancel),
       );
     } on Cancelled {
       rethrow;

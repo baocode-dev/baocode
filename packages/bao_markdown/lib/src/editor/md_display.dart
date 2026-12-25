@@ -34,10 +34,14 @@ class MdGroundSpan extends TextSpan {
 
 /// What a line shows: its text's spans, and where its columns are in them.
 class MdLineDisplay {
-  const MdLineDisplay(this.span, this.offsets);
+  const MdLineDisplay(this.span, this.offsets, {this.hasWidgets = false});
 
   final TextSpan span;
   final MdOffsets offsets;
+
+  /// A widget shows in it (a picture, a formula, a chip), its line as high
+  /// as it needs.
+  final bool hasWidgets;
 
   /// Nothing of the line shows (a fence's, a table's line where the caret
   /// is not in it): only what lays its caret out.
@@ -102,6 +106,7 @@ MdLineDisplay buildLineDisplay(
   TextStyle? lineStyle,
   int? reveal,
   bool blockRevealed = false,
+  bool hideHtmlComments = false,
   bool Function(MdInline run)? isAtomic,
   InlineSpan Function(MdInline run, TextStyle style)? atomic,
   List<InlineSpan>? code,
@@ -116,6 +121,7 @@ MdLineDisplay buildLineDisplay(
     atomic,
     grounds: true,
     revealed: revealed,
+    hideHtmlComments: hideHtmlComments,
   );
   final length = text.length;
   final marks = base.copyWith(color: style.marks);
@@ -189,6 +195,7 @@ TextSpan buildInlineSpan(
   required MarkdownEditorStyle style,
   required TextStyle textStyle,
   Map<String, String> definitions = const {},
+  bool hideHtmlComments = false,
   bool Function(MdInline run)? isAtomic,
   InlineSpan Function(MdInline run, TextStyle style)? atomic,
 }) {
@@ -198,6 +205,7 @@ TextSpan buildInlineSpan(
     null,
     isAtomic ?? (run) => run.atomic,
     atomic,
+    hideHtmlComments: hideHtmlComments,
   );
   builder.runs(
     0,
@@ -218,6 +226,7 @@ class _Builder {
     this.atomic, {
     this.grounds = false,
     this.revealed,
+    this.hideHtmlComments = false,
   });
 
   final String text;
@@ -232,6 +241,9 @@ class _Builder {
 
   /// Whether a run the caret is in shows its marks; every one by default.
   final bool Function(MdInline run)? revealed;
+
+  /// Whether inline HTML comments (`<!-- … -->`) are hidden outside the caret.
+  final bool hideHtmlComments;
 
   /// The ground of the run being shown, with [grounds].
   Color? _ground;
@@ -314,7 +326,11 @@ class _Builder {
     }
 
     if (run.kind == MdInlineKind.rawHtml) {
-      show(run.start, run.end, marks);
+      if (hideHtmlComments && run.tag == '!--' && !revealed) {
+        hide(run.start, run.end, MdPieceKind.closer);
+      } else {
+        show(run.start, run.end, marks);
+      }
       return;
     }
     var inner = _styleOf(run, parent);
@@ -430,9 +446,13 @@ class _Builder {
       );
       _shown++;
     }
+    final span = TextSpan(style: base, children: _spans);
+    var hasWidgets = false;
+    span.visitChildren((child) => !(hasWidgets = child is PlaceholderSpan));
     return MdLineDisplay(
-      TextSpan(style: base, children: _spans),
+      span,
       MdOffsets(_pieces, length, _shown),
+      hasWidgets: hasWidgets,
     );
   }
 }

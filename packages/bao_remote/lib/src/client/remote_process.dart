@@ -13,6 +13,10 @@ abstract interface class RemoteProcess {
   Stream<List<int>> get stderr;
   Future<int> get exitCode;
 
+  /// Optional reason reported by the server when it stopped the process
+  /// intentionally (e.g. `'idle_unlinked'`).
+  String? get exitReason;
+
   void write(List<int> bytes);
   Future<void> closeStdin();
 
@@ -40,6 +44,7 @@ class RemoteProcessHandle implements RemoteProcess {
   final StreamController<List<int>> _stderr = StreamController();
   final Completer<int> _exitCode = Completer();
   bool _stdinClosed = false;
+  String? _exitReason;
 
   @override
   Stream<List<int>> get stdout => _stdout.stream;
@@ -50,6 +55,9 @@ class RemoteProcessHandle implements RemoteProcess {
   @override
   Future<int> get exitCode => _exitCode.future;
 
+  @override
+  String? get exitReason => _exitReason;
+
   bool get exited => _exitCode.isCompleted;
 
   /// Output of fd [fd] (1 or 2).
@@ -58,8 +66,9 @@ class RemoteProcessHandle implements RemoteProcess {
     (fd == 2 ? _stderr : _stdout).add(data);
   }
 
-  void exit(int code) {
+  void exit(int code, {String? reason}) {
     if (exited) return;
+    _exitReason = reason;
     unawaited(_stdout.close());
     unawaited(_stderr.close());
     _exitCode.complete(code);

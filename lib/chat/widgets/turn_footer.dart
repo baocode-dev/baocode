@@ -2,23 +2,30 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
+import '../../usage/usage_prices.dart';
 import '../chat_models.dart';
+import '../message_times.dart';
 import 'agent_step.dart';
+import 'copy_button.dart';
 import 'hover_builder.dart';
+import 'message_time.dart';
+import 'reply_image.dart';
 import 'rolling_text.dart';
+import '../selection/chat_selection.dart';
 
 /// Lucide's icons the footer uses.
-const _copyIcon = 'assets/icons/lucide-copy.svg';
-const _checkIcon = 'assets/icons/lucide-check.svg';
 const _zapIcon = 'assets/icons/lucide-zap.svg';
 const _clockIcon = 'assets/icons/lucide-clock.svg';
 const _arrowDownIcon = 'assets/icons/lucide-arrow-down.svg';
+const _forkIcon = 'assets/icons/lucide-split.svg';
 
 /// Whether the turn under way has its line of figures (`chat.liveTurnStats`),
 /// on unless set to false. A finished turn's figures always show.
@@ -37,9 +44,11 @@ abstract final class LiveTurnStatsSetting {
   static Listenable? changes;
 }
 
-/// Under a finished turn: a button to copy its answer, then, faint, how
-/// long the turn took, how fast the model wrote, what it cost and the
-/// tokens it used, as far as known. Out of the history's selection.
+/// Under a finished turn: a button to copy its answer, one to run it again
+/// (the last, stopped or failed) and one to fork the conversation from
+/// there, then, faint, how long the turn took, how fast
+/// the model wrote, what it cost and the tokens it used, as far as known.
+/// Out of the history's selection.
 ///
 /// Under a turn under way ([live]), the last of all: how long the turn has
 /// taken ([since] its start), how fast the model writes (as last sampled)
@@ -51,16 +60,35 @@ class TurnFooter extends StatelessWidget {
   const TurnFooter({
     super.key,
     this.answer,
+    this.onRetry,
+    this.onFork,
+    this.at,
     this.worked,
     this.usage,
+    this.cost,
     this.live,
     this.since,
   });
 
   /// What the copy button copies; no button when null.
   final String? answer;
+
+  /// Runs the turn again from its message, as sent (#1251): the last turn,
+  /// stopped or failed, perhaps on another model now; no button when null.
+  final VoidCallback? onRetry;
+
+  /// Copies the conversation up to the end of this turn into a new one;
+  /// no button when null.
+  final VoidCallback? onFork;
+
+  /// When this turn's reply finished, shown when [MessageTimes.shown] is on.
+  final DateTime? at;
   final Duration? worked;
   final TurnUsage? usage;
+
+  /// What this turn's kept calls cost at the current model prices
+  /// ([UsagePrices]). Takes precedence over [TurnUsage.costUsd] when present.
+  final UsageCost? cost;
 
   /// What the turn under way has written so far, and how fast.
   final TurnOutput? live;
@@ -84,11 +112,39 @@ class TurnFooter extends StatelessWidget {
     final l10n = context.l10n;
     final live = this.live;
     if (live == null) {
-      return _padded(
-        _line([
-          if (answer case final answer?) _CopyButton(text: answer),
+      final onRetry = this.onRetry;
+      final onFork = this.onFork;
+      final at = this.at;
+      Widget buildFinished(bool showTime) {
+        final items = [
+          if (answer != null || onRetry != null || onFork != null)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 2,
+              children: [
+                if (answer case final answer?) ...[
+                  CopyButton(text: answer, tooltip: l10n.turnCopy),
+                  CopyImageButton(
+                    tooltip: l10n.turnCopyAsImage,
+                    onCopy: (buttonContext) =>
+                        copyMarkdownReplyAsImage(buttonContext, answer),
+                  ),
+                ],
+                if (onRetry != null) _RetryButton(onTap: onRetry),
+                if (onFork != null) _ForkButton(onTap: onFork),
+              ],
+            ),
+          if (showTime && at != null) MessageTimeLabel(at: at, fontSize: 12),
           ..._stats(l10n),
-        ]),
+        ];
+        if (items.isEmpty) return const SizedBox.shrink();
+        return _padded(_line(items));
+      }
+
+      if (at == null) return buildFinished(false);
+      return ListenableBuilder(
+        listenable: MessageTimes.shown,
+        builder: (context, _) => buildFinished(MessageTimes.shown.value),
       );
     }
     // Turned off in settings: no line at all.
@@ -100,7 +156,7 @@ class TurnFooter extends StatelessWidget {
     );
   }
 
-  static Widget _padded(Widget line) => SelectionContainer.disabled(
+  static Widget _padded(Widget line) => ChatUnselectable(
     child: Padding(padding: const EdgeInsets.only(top: 6), child: line),
   );
 
@@ -113,9 +169,23 @@ class TurnFooter extends StatelessWidget {
     children: items,
   );
 
+  String? _costText() {
+    if (cost case final priced?) {
+      if (priced.text case final text?) return text;
+      // Calls were recorded for this turn but none are priced yet: avoid
+      // showing a misleading $0.00 from a CLI unfamiliar with the model.
+      if (usage?.costUsd case final usd? when usd > 0) {
+        return formatCost(usd);
+      }
+      return null;
+    }
+    if (usage?.costUsd case final usd?) return formatCost(usd);
+    return null;
+  }
+
   List<Widget> _stats(AppLocalizations l10n) {
     final speed = usage?.tokensPerSecond;
-    final cost = usage?.costUsd;
+    final costText = _costText();
     final tokens = usage?.totalTokens;
     return [
       if (worked case final worked?)
@@ -130,7 +200,7 @@ class TurnFooter extends StatelessWidget {
           text: l10n.turnSpeed(speed.toStringAsFixed(2)),
           hint: l10n.turnSpeedHint,
         ),
-      if (cost != null) _Stat(text: formatCost(cost), hint: l10n.turnCostHint),
+      if (costText != null) _Stat(text: costText, hint: l10n.turnCostHint),
       if (tokens != null && tokens > 0)
         _Stat(
           text: l10n.turnTokens(AgentStep.formatTokens(tokens, decimals: 2)),
@@ -196,6 +266,7 @@ class _LiveStatsState extends State<_LiveStats> {
     final l10n = context.l10n;
     final output = widget.output;
     final speed = output.tokensPerSecond;
+    final estimated = speed == null ? output.estimatedTokensPerSecond : null;
     final since = widget.since;
     final tokens = output.tokens;
     return TurnFooter._line([
@@ -215,6 +286,13 @@ class _LiveStatsState extends State<_LiveStats> {
           text: l10n.turnSpeed(speed.toStringAsFixed(2)),
           hint: l10n.turnSpeedLiveHint,
           live: true,
+        )
+      else if (estimated != null)
+        _Stat(
+          icon: _zapIcon,
+          text: l10n.turnSpeed('~${estimated.toStringAsFixed(1)}'),
+          hint: l10n.turnSpeedEstimatedHint,
+          live: true,
         ),
       if (tokens > 0)
         _Stat(
@@ -228,6 +306,91 @@ class _LiveStatsState extends State<_LiveStats> {
 
   static Duration _nonNegative(Duration time) =>
       time.isNegative ? Duration.zero : time;
+}
+
+/// A faint icon beside the copy button, as it is: forks the conversation
+/// from the end of the turn.
+class _ForkButton extends StatelessWidget {
+  const _ForkButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return IdeHover(
+      message: context.l10n.turnFork,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          onTap: onTap,
+          behavior: HitTestBehavior.opaque,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
+            borderRadius: BorderRadius.circular(5),
+            padding: const EdgeInsets.all(3),
+            fallbackDecoration: BoxDecoration(
+              color: hovered ? AppColors.hover : null,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: SvgPicture.asset(
+              _forkIcon,
+              width: 13,
+              height: 13,
+              colorFilter: ColorFilter.mode(
+                hovered
+                    ? (ThemeSurfaceStyle.current != null
+                          ? AppColors.textPrimary
+                          : AppColors.text)
+                    : AppColors.textFaint,
+                BlendMode.srcIn,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A faint icon beside the copy button, as the fork's: runs the turn again.
+class _RetryButton extends StatelessWidget {
+  const _RetryButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return IdeHover(
+      message: context.l10n.turnRetry,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          onTap: onTap,
+          behavior: HitTestBehavior.opaque,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
+            borderRadius: BorderRadius.circular(5),
+            padding: const EdgeInsets.all(3),
+            fallbackDecoration: BoxDecoration(
+              color: hovered ? AppColors.hover : null,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Icon(
+              Codicons.refresh,
+              size: 13,
+              color: hovered
+                  ? (ThemeSurfaceStyle.current != null
+                        ? AppColors.textPrimary
+                        : AppColors.text)
+                  : AppColors.textFaint,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _Stat extends StatelessWidget {
@@ -275,66 +438,6 @@ class _Stat extends StatelessWidget {
           else
             Text(text, style: TextStyle(color: color, fontSize: 12)),
         ],
-      ),
-    );
-  }
-}
-
-class _CopyButton extends StatefulWidget {
-  const _CopyButton({required this.text});
-
-  final String text;
-
-  @override
-  State<_CopyButton> createState() => _CopyButtonState();
-}
-
-class _CopyButtonState extends State<_CopyButton> {
-  bool _copied = false;
-  Timer? _copiedTimer;
-
-  void _copy() {
-    unawaited(Clipboard.setData(ClipboardData(text: widget.text)));
-    _copiedTimer?.cancel();
-    setState(() => _copied = true);
-    _copiedTimer = Timer(const Duration(milliseconds: 1500), () {
-      if (mounted) setState(() => _copied = false);
-    });
-  }
-
-  @override
-  void dispose() {
-    _copiedTimer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return IdeHover(
-      message: _copied ? l10n.turnCopied : l10n.turnCopy,
-      child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: _copy,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: hovered ? AppColors.hover : null,
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: SvgPicture.asset(
-              _copied ? _checkIcon : _copyIcon,
-              width: 13,
-              height: 13,
-              colorFilter: ColorFilter.mode(
-                hovered || _copied ? AppColors.text : AppColors.textFaint,
-                BlendMode.srcIn,
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

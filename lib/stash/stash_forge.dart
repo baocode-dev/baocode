@@ -51,6 +51,11 @@ class StashForge extends ChangeNotifier {
   /// How often what is linked is asked again while the app runs.
   static const refreshEvery = Duration(minutes: 5);
 
+  /// How long a folder's Git remotes are kept before reading `.git/config`
+  /// again: longer than [refreshEvery] so the periodic tick does not miss
+  /// the cache on every cycle.
+  static const remotesFresh = Duration(minutes: 30);
+
   /// How long an answer is taken as current.
   static const fresh = Duration(seconds: 60);
 
@@ -61,7 +66,7 @@ class StashForge extends ChangeNotifier {
     accounts.addListener(_accountsChanged);
     _timer = Timer.periodic(refreshEvery, (_) {
       unawaited(refresh());
-      unawaited(sync());
+      if (accounts.accounts.isNotEmpty) unawaited(sync());
     });
     _storeChanged();
     unawaited(store.load().then((_) => sync()));
@@ -110,6 +115,7 @@ class StashForge extends ChangeNotifier {
   void _accountsChanged() {
     _failures.clear();
     _asked.clear();
+    _remotesOf.clear();
     _syncedAt.clear();
     _syncFailures.clear();
     notifyListeners();
@@ -292,34 +298,35 @@ class StashForge extends ChangeNotifier {
           final was = ForgeState.parse(link.state)?.isOpen;
           if (was == true && !item.state.isOpen) {
             note.status = StashStatus.done;
-            if (!writing) note.tell(StashNews.closed, mine: about);
+            if (!writing && about) note.tell(StashNews.closed);
           } else if (was == false && item.state.isOpen) {
             if (note.status == StashStatus.done) {
               note.status = note.threads.isNotEmpty
                   ? StashStatus.implementing
                   : StashStatus.collected;
             }
-            if (!writing) note.tell(StashNews.reopened, mine: about);
+            if (!writing && about) note.tell(StashNews.reopened);
           }
         }
         // A pull request of it: merged, closed, failing, changes asked.
         if (item.ref.kind == ForgeItemKind.pull &&
             link.state != null &&
-            !writing) {
+            !writing &&
+            about) {
           final was = ForgeState.parse(link.state);
           if (was != ForgeState.merged && item.state == ForgeState.merged) {
-            note.tell(StashNews.merged, mine: about);
+            note.tell(StashNews.merged);
           } else if ((was?.isOpen ?? false) &&
               item.state == ForgeState.closed) {
-            note.tell(StashNews.closed, mine: about);
+            note.tell(StashNews.closed);
           }
           if (item.checks == ForgeChecks.failure &&
               link.checks != ForgeChecks.failure.name) {
-            note.tell(StashNews.checksFailed, mine: about);
+            note.tell(StashNews.checksFailed);
           }
           if (item.review == ForgeReview.changesRequested &&
               link.review != ForgeReview.changesRequested.name) {
-            note.tell(StashNews.changesRequested, mine: about);
+            note.tell(StashNews.changesRequested);
           }
         }
         // Said more about: by others (theirs as far as known).
@@ -328,18 +335,18 @@ class StashForge extends ChangeNotifier {
           if (comments != null) {
             if (comments.others.isNotEmpty) {
               final me = _me(item.ref);
-              note.tell(
-                StashNews.commented,
-                mine:
-                    about ||
-                    me != null &&
-                        comments.others.any(
-                          (comment) => _names(comment.body, me),
-                        ),
-              );
+              if (about ||
+                  me != null &&
+                      comments.others.any(
+                        (comment) => _names(comment.body, me),
+                      )) {
+                note.tell(StashNews.commented);
+              }
             }
-          } else if (link.comments != null && item.comments > link.comments!) {
-            note.tell(StashNews.commented, mine: about);
+          } else if (about &&
+              link.comments != null &&
+              item.comments > link.comments!) {
+            note.tell(StashNews.commented);
           }
         }
         note.issues[i] = StashIssueLink(
@@ -486,8 +493,8 @@ class StashForge extends ChangeNotifier {
     }
     if (note.changedHere) return false;
     // Changed since it was last seen the same: news (not the first time).
-    if (note.syncedRemote != null) {
-      note.tell(StashNews.changed, mine: _aboutMe(item));
+    if (note.syncedRemote != null && _aboutMe(item)) {
+      note.tell(StashNews.changed);
     }
     note
       ..title = item.title
@@ -638,11 +645,8 @@ class StashForge extends ChangeNotifier {
   }
 
   /// [id]'s stash marked as having news, to come back to.
-  Future<void> markUnseen(int id) => store.update(
-    id,
-    (note) => note.tell(StashNews.marked, mine: true),
-    touch: false,
-  );
+  Future<void> markUnseen(int id) =>
+      store.update(id, (note) => note.tell(StashNews.marked), touch: false);
 
   /// What [links] of [id]'s stash asked was answered (or set aside).
   Future<void> answer(int id, Iterable<String> links) async {
@@ -737,13 +741,13 @@ class StashForge extends ChangeNotifier {
       project,
   ];
 
-  /// The repositories [folder]'s Git remotes are (on hosts known): asked
-  /// of Git once in [refreshEvery].
+  /// The repositories [folder]'s Git remotes are (on hosts known): read
+  /// once in [remotesFresh].
   Future<List<ForgeRepo>> _reposIn(String folder) async {
     if (RemoteLocation.isRemote(folder)) return const [];
     final now = _clock();
     final known = _remotesOf[folder];
-    if (known != null && now.difference(known.at) < refreshEvery) {
+    if (known != null && now.difference(known.at) < remotesFresh) {
       return known.repos;
     }
     final repos = <ForgeRepo>{};
@@ -777,7 +781,7 @@ class StashForge extends ChangeNotifier {
     final known = [
       for (final folder in folders)
         if (_remotesOf[folder] case final found?
-            when now.difference(found.at) < refreshEvery)
+            when now.difference(found.at) < remotesFresh)
           found.repos,
     ];
     if (known.length == folders.length) {
@@ -859,7 +863,10 @@ class StashForge extends ChangeNotifier {
   /// stashes are kept in step (see [_keep]). Every open one asked the
   /// first time, then those changed since; all again when [full].
   Future<void> sync({bool full = false}) {
-    if (full) _syncedAt.clear();
+    if (full) {
+      _remotesOf.clear();
+      _syncedAt.clear();
+    }
     return _syncing ??= _sync().whenComplete(() {
       _syncing = null;
       _progress = null;
@@ -967,10 +974,9 @@ class StashForge extends ChangeNotifier {
         ..syncedRemote = _remoteHash(item);
       if (news) {
         final me = _me(item.ref);
-        note.tell(
-          StashNews.opened,
-          mine: _aboutMe(item) || me != null && _names(item.body, me),
-        );
+        if (_aboutMe(item) || me != null && _names(item.body, me)) {
+          note.tell(StashNews.opened);
+        }
       }
       note.issues.add(
         StashIssueLink(

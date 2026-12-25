@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:bao_markdown/bao_markdown.dart';
@@ -20,6 +22,8 @@ import '../widgets/file_label.dart';
 import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../side_panel/file_open.dart';
+import '../widgets/content_image.dart'
+    show ChatFileImageCache, ChatFileImageKey, ChatFileImageRead;
 import '../widgets/image_thumbnails.dart';
 import '../widgets/selectable_token.dart';
 import '../widgets/text_preview.dart';
@@ -123,23 +127,380 @@ Iterable<({int start, int end, ComposerEmbed embed})> composerEmbedsIn(
 }
 
 /// [content], a copy of the composer's pasted back into one, its long
-/// pastes numbered on from [from], as pasted anew they would be: their
-/// references, which tell them apart in the message, not the same as
-/// those of the pastes already there.
-String renumberPastes(String content, {required int from}) {
+/// pastes numbered on from [from] (its quotes from [quotesFrom]), as pasted
+/// anew they would be: their references, which tell them apart in the
+/// message, not the same as those of the pastes already there.
+String renumberPastes(
+  String content, {
+  required int from,
+  required int quotesFrom,
+}) {
   var next = from;
+  var nextQuote = quotesFrom;
   final renumbered = StringBuffer();
   var at = 0;
   for (final (:start, :end, :embed) in composerEmbedsIn(content)) {
     if (embed.type != ComposerPastedTextEmbed.type) continue;
     final pasted = ComposerPastedTextEmbed.decode(embed.data);
+    final number = pasted.quoted ? nextQuote++ : next++;
     renumbered
       ..write(content.substring(at, start))
-      ..write(ComposerPastedTextEmbed.of(pasted.numbered(next++)).atom);
+      ..write(ComposerPastedTextEmbed.of(pasted.numbered(number)).atom);
     at = end;
   }
   if (at == 0) return content;
   return (renumbered..write(content.substring(at))).toString();
+}
+
+/// Images carried by a copy made inside BaoCode (from a composer or from the
+/// conversation history): kept in memory by key (fast, works on web and in
+/// tests) and also persisted to [PasteStore.saveImage] so a copy survives an
+/// app restart.
+abstract final class CopiedComposerImages {
+  static const _maxEntries = 100;
+  static int _nextKey = 0;
+  static final Map<String, ImageAttachment> _kept = {};
+
+  /// A clipboard-ready [ComposerImageEmbed] carrying [image] (originally
+  /// numbered [number]).
+  static ComposerEmbed embed(int number, ImageAttachment image) {
+    final key = '${++_nextKey}';
+    if (_kept.length >= _maxEntries) _kept.remove(_kept.keys.first);
+    _kept[key] = image;
+    final file = PasteStore.saveImage(image.bytes, image.mediaType);
+    return ComposerEmbed(
+      ComposerImageEmbed.type,
+      jsonEncode({
+        'n': number,
+        'k': key,
+        'f': ?file,
+        't': image.mediaType,
+        'name': ?image.name,
+      }),
+    );
+  }
+
+  /// Decodes a [ComposerImageEmbed] atom's data from a clipboard copy: its
+  /// original [number] and its [image] (null for a bare number or when the
+  /// stored image is gone).
+  static ({int number, ImageAttachment? image}) decode(String data) {
+    if (!data.startsWith('{')) {
+      return (number: ComposerImageEmbed.decode(data), image: null);
+    }
+    try {
+      final map = jsonDecode(data) as Map<String, Object?>;
+      final number = map['n'] as int;
+      final key = map['k'] as String?;
+      if (key != null) {
+        if (_kept[key] case final kept?) {
+          return (number: number, image: kept);
+        }
+      }
+      final file = map['f'] as String?;
+      if (file != null) {
+        if (PasteStore.readImageNow(file) case final bytes?) {
+          return (
+            number: number,
+            image: ImageAttachment(
+              bytes: bytes,
+              mediaType: map['t'] as String? ?? 'image/png',
+              name: map['name'] as String?,
+            ),
+          );
+        }
+      }
+      return (number: number, image: null);
+    } on Object {
+      return (number: 0, image: null);
+    }
+  }
+
+  @visibleForTesting
+  static void clear() => _kept.clear();
+}
+
+/// Encodes [content] (a composer's text, its embeds as atoms) for the
+/// clipboard: image atoms carry their [images] via [CopiedComposerImages],
+/// relative local file/code references carry [root] so a paste into another
+/// project resolves them, and transient drag ghosts are stripped.
+String encodeComposerCopy(
+  String content, {
+  Map<int, ImageAttachment> images = const {},
+  String? root,
+}) {
+  if (!content.contains(MdAtoms.open)) return content;
+  final out = StringBuffer();
+  var at = 0;
+  for (final (:start, :end, :embed) in composerEmbedsIn(content)) {
+    final String? replacement = switch (embed.type) {
+      ComposerGhostEmbed.type => '',
+      ComposerImageEmbed.type when !embed.data.startsWith('{') =>
+        switch (images[ComposerImageEmbed.decode(embed.data)]) {
+          final image? => CopiedComposerImages.embed(
+            ComposerImageEmbed.decode(embed.data),
+            image,
+          ).atom,
+          null => null,
+        },
+      ComposerTokenEmbed.type when root != null => _tagTokenWithRoot(
+        embed.data,
+        root,
+      ),
+      ComposerCodeEmbed.type when root != null => _tagCodeWithRoot(
+        embed.data,
+        root,
+      ),
+      _ => null,
+    };
+    if (replacement == null) continue;
+    out
+      ..write(content.substring(at, start))
+      ..write(replacement);
+    at = end;
+  }
+  if (at == 0) return content;
+  return (out..write(content.substring(at))).toString();
+}
+
+String? _tagTokenWithRoot(String data, String root) {
+  final map = jsonDecode(data) as Map<String, Object?>;
+  final kind = SuggestionKind.values.byName(map['kind'] as String);
+  if (kind != SuggestionKind.file && kind != SuggestionKind.folder) return null;
+  final value = map['value'] as String;
+  if (p.isAbsolute(value)) return null;
+  return ComposerEmbed(
+    ComposerTokenEmbed.type,
+    jsonEncode({...map, 'root': root}),
+  ).atom;
+}
+
+String? _tagCodeWithRoot(String data, String root) {
+  final map = jsonDecode(data) as Map<String, Object?>;
+  final path = map['path'] as String;
+  if (p.isAbsolute(path)) return null;
+  return ComposerEmbed(
+    ComposerCodeEmbed.type,
+    jsonEncode({...map, 'root': root}),
+  ).atom;
+}
+
+String _rebasePath(String path, String? sourceRoot, String? targetRoot) {
+  if (sourceRoot != null && !p.isAbsolute(path)) {
+    if (targetRoot == sourceRoot) return path;
+    final absolute = p.normalize(p.join(sourceRoot, path));
+    return displayPath(absolute, targetRoot);
+  }
+  if (targetRoot != null && p.isAbsolute(path)) {
+    return displayPath(path, targetRoot);
+  }
+  return path;
+}
+
+/// Prepares [content] (a copy made in BaoCode, its embeds as atoms) to be
+/// pasted into a composer:
+/// - Images are imported into the target pool (reusing an identical image
+///   already present, else numbered from [nextImageNumber] up to [maxImages])
+///   and rewritten to clean [ComposerImageEmbed] atoms; unavailable images or
+///   sessions that do not accept them fall back to plain text references.
+/// - Long pastes and quotes are numbered on from [nextPastedNumber] and
+///   [nextQuoteNumber].
+/// - File/folder and code references carrying a source project root are
+///   rebased against [targetRoot] and stripped of clipboard metadata.
+/// - Transient drag ghosts are dropped.
+({String content, Map<int, ImageAttachment> addedImages}) prepareComposerPaste(
+  String content, {
+  required bool acceptsImages,
+  required Map<int, ImageAttachment> pool,
+  required int nextImageNumber,
+  required int currentImageCount,
+  required int maxImages,
+  required int nextPastedNumber,
+  required int nextQuoteNumber,
+  String? targetRoot,
+}) {
+  if (!content.contains(MdAtoms.open)) {
+    return (content: content, addedImages: const {});
+  }
+  var nextPaste = nextPastedNumber;
+  var nextQuote = nextQuoteNumber;
+  var nextImage = nextImageNumber;
+  final added = <int, ImageAttachment>{};
+  final mappedImages = <String, int>{};
+
+  bool sameImage(ImageAttachment a, ImageAttachment b) =>
+      identical(a.bytes, b.bytes) ||
+      (a.bytes.length == b.bytes.length &&
+          a.mediaType == b.mediaType &&
+          listEquals(a.bytes, b.bytes));
+
+  int? existingImageNumber(int preferred, ImageAttachment image) {
+    if (pool[preferred] case final exact? when sameImage(exact, image)) {
+      return preferred;
+    }
+    for (final MapEntry(:key, :value) in pool.entries) {
+      if (sameImage(value, image)) return key;
+    }
+    for (final MapEntry(:key, :value) in added.entries) {
+      if (sameImage(value, image)) return key;
+    }
+    return null;
+  }
+
+  final out = StringBuffer();
+  var at = 0;
+  for (final (:start, :end, :embed) in composerEmbedsIn(content)) {
+    String? replacement;
+    switch (embed.type) {
+      case ComposerGhostEmbed.type:
+        replacement = '';
+      case ComposerPastedTextEmbed.type:
+        final pasted = ComposerPastedTextEmbed.decode(embed.data);
+        final number = pasted.quoted ? nextQuote++ : nextPaste++;
+        final next = pasted.file == null && PasteStore.isStored(pasted.text)
+            ? PasteStore.make(number, pasted.text, quoted: pasted.quoted)
+            : pasted.numbered(number);
+        replacement = ComposerPastedTextEmbed.of(next).atom;
+      case ComposerImageEmbed.type:
+        final (:number, :image) = CopiedComposerImages.decode(embed.data);
+        final resolved =
+            image ?? (!embed.data.startsWith('{') ? pool[number] : null);
+        if (!acceptsImages || resolved == null) {
+          replacement = imageReference(number > 0 ? number : 1);
+        } else if (mappedImages[embed.data] case final assigned?) {
+          replacement = ComposerImageEmbed.of(assigned).atom;
+        } else if (existingImageNumber(number, resolved) case final existing?) {
+          mappedImages[embed.data] = existing;
+          replacement = ComposerImageEmbed.of(existing).atom;
+        } else if (currentImageCount + added.length < maxImages) {
+          final assigned = nextImage++;
+          added[assigned] = resolved.withNumber(assigned);
+          mappedImages[embed.data] = assigned;
+          replacement = ComposerImageEmbed.of(assigned).atom;
+        } else {
+          replacement = imageReference(number > 0 ? number : 1);
+        }
+      case ComposerTokenEmbed.type:
+        final map = jsonDecode(embed.data) as Map<String, Object?>;
+        final kind = SuggestionKind.values.byName(map['kind'] as String);
+        if (kind == SuggestionKind.file || kind == SuggestionKind.folder) {
+          final sourceRoot = map['root'] as String?;
+          final value = map['value'] as String;
+          final rebased = _rebasePath(value, sourceRoot, targetRoot);
+          if (sourceRoot != null || rebased != value) {
+            replacement = ComposerTokenEmbed.file(
+              rebased,
+              directory: kind == SuggestionKind.folder,
+            ).atom;
+          }
+        }
+      case ComposerCodeEmbed.type:
+        final map = jsonDecode(embed.data) as Map<String, Object?>;
+        final sourceRoot = map['root'] as String?;
+        final ref = CodeReference.fromJson(map);
+        final rebased = _rebasePath(ref.path, sourceRoot, targetRoot);
+        if (sourceRoot != null || rebased != ref.path) {
+          replacement = ComposerCodeEmbed.of(ref.withPath(rebased)).atom;
+        }
+    }
+    if (replacement == null) continue;
+    out
+      ..write(content.substring(at, start))
+      ..write(replacement);
+    at = end;
+  }
+  if (at == 0) return (content: content, addedImages: added);
+  return (
+    content: (out..write(content.substring(at))).toString(),
+    addedImages: added,
+  );
+}
+
+/// Whether [text] contains any non-whitespace character, without allocating
+/// a trimmed copy of multi-megabyte strings.
+bool hasNonWhitespace(String text) {
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit > 0x20 && unit != 0xA0 && unit != 0xFEFF && unit != 0x3000) {
+      return true;
+    }
+    if (unit <= 0x20) {
+      if (unit != 0x20 &&
+          unit != 0x09 &&
+          unit != 0x0A &&
+          unit != 0x0D &&
+          unit != 0x0B &&
+          unit != 0x0C) {
+        return true;
+      }
+      continue;
+    }
+    if (text[i].trim().isNotEmpty) return true;
+  }
+  return false;
+}
+
+/// Offloads any oversized inline [ComposerPastedTextEmbed] payloads or raw
+/// non-atom text segments in composer [content] to [PasteStore] files so the
+/// composer and `drafts.json` never carry multi-megabyte inline blobs.
+String offloadComposerContent(String content, {int nextPastedNumber = 1}) {
+  if (!PasteStore.isStored(content)) return content;
+  var highestPaste = nextPastedNumber - 1;
+  for (final (:embed, start: _, end: _) in composerEmbedsIn(content)) {
+    if (embed.type == ComposerPastedTextEmbed.type) {
+      final pasted = ComposerPastedTextEmbed.decode(embed.data);
+      if (!pasted.quoted && pasted.number > highestPaste) {
+        highestPaste = pasted.number;
+      }
+    }
+  }
+  var nextPaste = highestPaste + 1;
+  final out = StringBuffer();
+  var changed = false;
+  for (final piece in composerPieces(content)) {
+    switch (piece) {
+      case ComposerEmbed(type: ComposerPastedTextEmbed.type, :final data):
+        final pasted = ComposerPastedTextEmbed.decode(data);
+        if (pasted.file == null && PasteStore.isStored(pasted.text)) {
+          final stored = PasteStore.make(
+            pasted.number,
+            pasted.text,
+            quoted: pasted.quoted,
+          );
+          if (stored.file != null) {
+            out.write(ComposerPastedTextEmbed.of(stored).atom);
+            changed = true;
+            continue;
+          }
+        }
+        out.write(piece.atom);
+      case ComposerEmbed(type: ComposerCodeEmbed.type, :final data):
+        final ref = ComposerCodeEmbed.decode(data);
+        if (PasteStore.isStored(ref.code)) {
+          final stored = PasteStore.make(nextPaste, ref.code);
+          if (stored.file != null) {
+            nextPaste++;
+            out.write(ComposerPastedTextEmbed.of(stored).atom);
+            changed = true;
+            continue;
+          }
+        }
+        out.write(piece.atom);
+      case final ComposerEmbed embed:
+        out.write(embed.atom);
+      case final String raw:
+        if (PasteStore.isStored(raw)) {
+          final stored = PasteStore.make(nextPaste, raw);
+          if (stored.file != null) {
+            nextPaste++;
+            out.write(ComposerPastedTextEmbed.of(stored).atom);
+            changed = true;
+            continue;
+          }
+        }
+        out.write(raw);
+    }
+  }
+  return changed ? out.toString() : content;
 }
 
 /// The composer's text as it shows, each thing in it one character
@@ -220,6 +581,7 @@ class ComposerTokenEmbed {
     return switch (token.kind) {
       SuggestionKind.command => '/${token.value}',
       SuggestionKind.session => sessionReferenceText(token.value, token.label),
+      SuggestionKind.member => '@${token.value}',
       _ => fileReferenceText(
         token.value,
         directory: token.kind == SuggestionKind.folder,
@@ -329,7 +691,14 @@ class ComposerImageEmbed {
 
   static ComposerEmbed of(int number) => ComposerEmbed(type, '$number');
 
-  static int decode(Object? data) => int.parse('$data');
+  static int decode(Object? data) {
+    final raw = '$data';
+    if (raw.startsWith('{')) {
+      final map = jsonDecode(raw) as Map<String, Object?>;
+      return map['n'] as int;
+    }
+    return int.parse(raw);
+  }
 
   /// Text it contributes to the sent message and to plain-text copies.
   static String plainText(Object? data) => imageReference(decode(data));
@@ -415,12 +784,16 @@ class ComposerVocabulary extends InheritedWidget {
     required this.commands,
     this.suggestFiles,
     this.sessions,
+    this.members,
     this.stashes,
     this.stash,
     required super.child,
   });
 
   final List<Suggestion> commands;
+
+  /// Swarm members `@` offers ([Suggestion.member]s), listed ahead of files.
+  final List<Suggestion> Function()? members;
 
   /// The stashes `@` offers ([Suggestion.stash]s), listed after the files;
   /// none without it.
@@ -455,6 +828,7 @@ class ComposerVocabulary extends InheritedWidget {
   bool updateShouldNotify(ComposerVocabulary oldWidget) =>
       !identical(commands, oldWidget.commands) ||
       (sessions == null) != (oldWidget.sessions == null) ||
+      (members == null) != (oldWidget.members == null) ||
       (stashes == null) != (oldWidget.stashes == null) ||
       (suggestFiles == null) != (oldWidget.suggestFiles == null);
 }
@@ -484,11 +858,9 @@ String composerContentFromPaste(
   final (body: body, references: code) = splitCodeAppendix(MdAtoms.strip(text));
   text = body;
   final content = StringBuffer();
-  final buffer = StringBuffer();
-  void flush() {
-    if (buffer.isEmpty) return;
-    content.write(buffer);
-    buffer.clear();
+  var plainStart = 0;
+  void flush(int upTo) {
+    if (upTo > plainStart) content.write(text.substring(plainStart, upTo));
   }
 
   // Where a command ends: not inside a word.
@@ -497,72 +869,108 @@ String composerContentFromPaste(
       index >= text.length || !valueChar.hasMatch(text[index]);
   List<Suggestion> longestFirst(List<Suggestion> source) =>
       [...source]..sort((a, b) => b.value.length.compareTo(a.value.length));
+  var maxCodeRefLength = 0;
+  for (final key in code.keys) {
+    if (key.length > maxCodeRefLength) maxCodeRefLength = key.length;
+  }
 
   var i = 0;
   if (atStart && text.startsWith('/')) {
     for (final command in longestFirst(vocabulary.commands)) {
       if (text.startsWith(command.value, 1) &&
           endsAt(1 + command.value.length)) {
-        flush();
+        flush(i);
         content.write(ComposerTokenEmbed.fromSuggestion(command).atom);
         i = 1 + command.value.length;
+        plainStart = i;
         break;
       }
     }
   }
   while (i < text.length) {
-    if (text[i] == '[') {
+    final unit = text.codeUnitAt(i);
+    if (unit == 0x5B) {
+      // '['
       if (parseSessionReference(text, i) case (
         :final id,
         :final title,
         :final end,
       )) {
-        flush();
+        flush(i);
         content.write(ComposerTokenEmbed.session(id, title).atom);
         i = end;
+        plainStart = i;
         continue;
       }
       if (images.isNotEmpty) {
         if (imageReferencePattern.matchAsPrefix(text, i) case final match?
             when images.contains(int.parse(match[1]!))) {
-          flush();
+          flush(i);
           content.write(ComposerImageEmbed.of(int.parse(match[1]!)).atom);
           i = match.end;
+          plainStart = i;
           continue;
         }
       }
       if (code.isNotEmpty) {
-        final close = text.indexOf(']', i);
+        final limit = math.min(text.length, i + maxCodeRefLength);
+        var close = -1;
+        for (var j = i + 1; j < limit; j++) {
+          final c = text.codeUnitAt(j);
+          if (c == 0x0A) break; // references never span lines
+          if (c == 0x5D) {
+            // ']'
+            close = j;
+            break;
+          }
+        }
         final reference = close < 0 ? null : code[text.substring(i, close + 1)];
         if (reference != null) {
-          flush();
+          flush(i);
           content.write(switch (reference) {
             CodeReference() => ComposerCodeEmbed.of(reference).atom,
             PastedText() => ComposerPastedTextEmbed.of(reference).atom,
             StashReference() => ComposerStashEmbed.of(reference).atom,
           });
           i = close + 1;
+          plainStart = i;
           continue;
         }
       }
     }
-    final atBoundary = i == 0 || text[i - 1].trim().isEmpty;
-    if (text[i] == '@' && atBoundary) {
+    if (unit == 0x40 && (i == 0 || text[i - 1].trim().isEmpty)) {
+      // '@'
+      if (vocabulary.members?.call() case final members?
+          when members.isNotEmpty) {
+        var matched = false;
+        for (final member in longestFirst(members)) {
+          if (text.startsWith(member.value, i + 1) &&
+              endsAt(i + 1 + member.value.length)) {
+            flush(i);
+            content.write(ComposerTokenEmbed.fromSuggestion(member).atom);
+            i = i + 1 + member.value.length;
+            plainStart = i;
+            matched = true;
+            break;
+          }
+        }
+        if (matched) continue;
+      }
       if (parseFileReference(text, i) case (
         :final path,
         :final directory,
         :final end,
       )) {
-        flush();
+        flush(i);
         content.write(ComposerTokenEmbed.file(path, directory: directory).atom);
         i = end;
+        plainStart = i;
         continue;
       }
     }
-    buffer.write(text[i]);
     i++;
   }
-  flush();
+  flush(text.length);
   return content.toString();
 }
 
@@ -688,6 +1096,14 @@ class ComposerTokenChip extends StatelessWidget {
                 token.label,
                 style: TextStyle(color: AppColors.text, fontSize: 12),
               ),
+              SuggestionKind.member => Text(
+                token.label,
+                style: TextStyle(
+                  color: AppColors.accent,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
               SuggestionKind.session => Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -732,8 +1148,14 @@ class ComposerTokenChip extends StatelessWidget {
     if (_opener(context, token) case final open?) {
       tag = PreviewClick(onOpen: open, child: tag);
     }
+    final scope = FileOpenScope.find(context);
+    final localRoot = scope != null && scope.local ? scope.root : null;
     return SelectableToken(
       text: ComposerTokenEmbed.plainText(data),
+      richText: () => encodeComposerCopy(
+        ComposerEmbed(ComposerTokenEmbed.type, data as String).atom,
+        root: localRoot,
+      ),
       child: tag,
     );
   }
@@ -852,8 +1274,14 @@ class ComposerCodeChip extends StatelessWidget {
         ),
       ),
     );
+    final scope = FileOpenScope.find(context);
+    final localRoot = scope != null && scope.local ? scope.root : null;
     return SelectableToken(
       text: reference.reference,
+      richText: () => encodeComposerCopy(
+        ComposerEmbed(ComposerCodeEmbed.type, data as String).atom,
+        root: localRoot,
+      ),
       child: HoverTooltip(
         content: (context) =>
             _TextPreview(label: reference.label, text: reference.code),
@@ -952,13 +1380,13 @@ class _TextPreview extends StatelessWidget {
   );
 }
 
-/// The inline tag for a long paste ([ComposerPastedTextEmbed] data),
-/// centered on text of [textStyle]: its number and its count of lines, its
-/// first lines on hover, all of it on a click (see [showTextPreview]). In
-/// the composer and in sent messages alike.
+/// The inline tag for a long paste ([ComposerPastedTextEmbed] data), or a
+/// quote, centered on text of [textStyle]: its number and its count of
+/// lines, its first lines on hover, all of it on a click (see
+/// [showTextPreview]). In the composer and in sent messages alike.
 ///
 /// Inside a selectable area it copies as its message text
-/// (`[Pasted text #1 +120 lines]`).
+/// (`[Pasted text #1 +120 lines]`, `[Quote #1]`).
 class ComposerPastedTextChip extends StatelessWidget {
   const ComposerPastedTextChip({
     super.key,
@@ -980,7 +1408,9 @@ class ComposerPastedTextChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final pasted = ComposerPastedTextEmbed.decode(data);
     final l10n = context.l10n;
-    final name = l10n.pastedTextChip(pasted.number);
+    final name = pasted.quoted
+        ? l10n.quoteChip(pasted.number)
+        : l10n.pastedTextChip(pasted.number);
     final lines = pasted.extraLines;
     final tag = _CenteredOnText(
       textStyle: textStyle,
@@ -1001,7 +1431,11 @@ class ComposerPastedTextChip extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.notes_rounded, size: 13, color: AppColors.textMuted),
+                Icon(
+                  pasted.quoted ? Codicons.quote : Icons.notes_rounded,
+                  size: 13,
+                  color: AppColors.textMuted,
+                ),
                 const SizedBox(width: 4),
                 Text(
                   name,
@@ -1020,6 +1454,8 @@ class ComposerPastedTextChip extends StatelessWidget {
     );
     return SelectableToken(
       text: pasted.reference,
+      richText: () =>
+          ComposerEmbed(ComposerPastedTextEmbed.type, data as String).atom,
       child: HoverTooltip(
         content: (context) => switch (pasted.file) {
           final file? => _KeptTextPreview(label: name, file: file),
@@ -1151,6 +1587,8 @@ class ComposerStashChip extends StatelessWidget {
     final label = title.isEmpty ? name : '$name · $title';
     return SelectableToken(
       text: stash.reference,
+      richText: () =>
+          ComposerEmbed(ComposerStashEmbed.type, data as String).atom,
       child: HoverTooltip(
         content: (context) => _TextPreview(label: label, text: stash.text),
         child: PreviewClick(
@@ -1353,7 +1791,13 @@ class ComposerImageChip extends StatelessWidget {
         child: FileLinkMenuRegion(menu: ImageMenu(image), child: chip),
       );
     }
-    return SelectableToken(text: imageReference(number), child: chip);
+    return SelectableToken(
+      text: imageReference(number),
+      richText: image == null
+          ? null
+          : () => CopiedComposerImages.embed(number, image).atom,
+      child: chip,
+    );
   }
 }
 
@@ -1419,36 +1863,55 @@ class FileImageChip extends StatefulWidget {
 }
 
 class _FileImageChipState extends State<FileImageChip> {
-  /// The images read lately, by where they are read from (a project's
-  /// host) and path: the history builds its rows anew as they scroll into
-  /// view.
-  static final _read = <(Object?, String), Future<ImageAttachment?>>{};
+  late ChatFileImageKey _key;
+  late ChatFileImageRead _image;
 
-  /// Past this an image is not read to be shown this small.
-  static const _maxBytes = 20 << 20;
-
-  late Future<ImageAttachment?> _image = _imageOf(widget.path);
-
-  Future<ImageAttachment?> _imageOf(String path) {
-    final key = (widget.files.readBytes, path);
-    if (_read.remove(key) case final read?) return _read[key] = read;
-    if (_read.length >= 24) _read.remove(_read.keys.first);
-    return _read[key] = widget.files.image(path, maxBytes: _maxBytes);
+  @override
+  void initState() {
+    super.initState();
+    _bind();
   }
 
   @override
   void didUpdateWidget(FileImageChip oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.path != oldWidget.path) _image = _imageOf(widget.path);
+    if (widget.path != oldWidget.path ||
+        widget.files.readBytes != oldWidget.files.readBytes ||
+        widget.files.fileStamp != oldWidget.files.fileStamp) {
+      ChatFileImageCache.removeListener(_key, _onCacheUpdated);
+      _bind();
+    }
+  }
+
+  @override
+  void dispose() {
+    ChatFileImageCache.removeListener(_key, _onCacheUpdated);
+    super.dispose();
+  }
+
+  void _bind() {
+    _key = ChatFileImageCache.keyOf(widget.files, widget.path);
+    _image = ChatFileImageCache.readOf(widget.files, widget.path);
+    ChatFileImageCache.addListener(_key, _onCacheUpdated);
+    unawaited(ChatFileImageCache.refreshIfChanged(widget.files, widget.path));
+  }
+
+  void _onCacheUpdated() {
+    if (!mounted) return;
+    final latest = ChatFileImageCache.readOf(widget.files, widget.path);
+    if (!identical(latest, _image)) {
+      setState(() => _image = latest);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final FileImageChip(:path, :label, :files) = widget;
     return FutureBuilder(
-      future: _image,
+      future: _image.future,
+      initialData: _image.image,
       builder: (context, snapshot) {
-        final image = snapshot.data;
+        final image = _image.done ? _image.image : snapshot.data;
         Widget chip = _CenteredOnText(
           textStyle: widget.textStyle,
           child: DefaultTextStyle.merge(
@@ -1474,7 +1937,9 @@ class _FileImageChipState extends State<FileImageChip> {
                         dimension: ComposerImageChip._pictureSize,
                         child: image == null
                             ? Icon(
-                                snapshot.connectionState == ConnectionState.done
+                                snapshot.connectionState ==
+                                            ConnectionState.done ||
+                                        _image.done
                                     ? Icons.broken_image_outlined
                                     : Icons.image_outlined,
                                 size: 12,
@@ -1509,12 +1974,15 @@ class _FileImageChipState extends State<FileImageChip> {
             ),
           ),
         );
+        void syncCache(ImageAttachment fresh) =>
+            ChatFileImageCache.update(files, path, fresh);
         chip = PreviewClick(
           onOpen: () => unawaited(
             files.preview(
               context,
               path,
               orElse: () => files.onOpen(FileOpenRequest(path)),
+              onImageRead: syncCache,
             ),
           ),
           child: FileLinkMenuRegion(
@@ -1522,6 +1990,7 @@ class _FileImageChipState extends State<FileImageChip> {
               path,
               () => files.onOpen(FileOpenRequest(path)),
               context: context,
+              onImageRead: syncCache,
             ),
             child: chip,
           ),
@@ -1532,7 +2001,13 @@ class _FileImageChipState extends State<FileImageChip> {
             child: chip,
           );
         }
-        return SelectableToken(text: label, child: chip);
+        return SelectableToken(
+          text: label,
+          richText: () => image != null
+              ? CopiedComposerImages.embed(1, image).atom
+              : ComposerTokenEmbed.file(path).atom,
+          child: chip,
+        );
       },
     );
   }
@@ -1610,10 +2085,12 @@ Suggestion fileSuggestion(FileSuggestion file) {
   final path = directory
       ? file.path.substring(0, file.path.length - 1)
       : file.path;
-  final slash = path.lastIndexOf('/');
+  final slash = path.lastIndexOf(RegExp(r'[\\/]'));
+  final detail = slash < 0 ? '' : path.substring(0, slash);
   return Suggestion(
     kind: directory ? SuggestionKind.folder : SuggestionKind.file,
     label: path.substring(slash + 1),
-    detail: slash < 0 ? '' : path.substring(0, slash),
+    detail: detail,
+    path: slash > 0 && path[slash] == r'\' ? path : null,
   );
 }

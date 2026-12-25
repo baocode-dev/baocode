@@ -10,6 +10,7 @@ import '../../kernel/extension_switches.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import 'usage_charts.dart';
 import 'usage_style.dart';
 
@@ -415,10 +416,15 @@ class UsageBreakdownRow extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onOpen,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: hovered,
+          selected: open,
+          enableHoverRim: onOpen != null,
           height: 24,
           padding: EdgeInsets.only(left: 6 + indent, right: 6),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(5),
+          fallbackDecoration: BoxDecoration(
             color: hovered ? AppColors.hover : Colors.transparent,
             borderRadius: BorderRadius.circular(5),
           ),

@@ -13,6 +13,8 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../models/featured_upstreams.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/editor_launcher.dart' show openExternal;
 import 'settings_widgets.dart';
@@ -326,12 +328,16 @@ class _WhyState extends State<_Why> {
                 onTap: _popup.toggle,
                 child: Semantics(
                   button: true,
-                  child: Container(
+                  child: OpticalControlSurface(
+                    tier: OpticalControlTier.ghost,
+                    scale: SpecularScale.compact,
+                    hovered: hovered,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
                       vertical: 2,
                     ),
-                    decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(5),
+                    fallbackDecoration: BoxDecoration(
                       color: hovered ? SettingsColors.hover : null,
                       borderRadius: BorderRadius.circular(5),
                     ),
@@ -396,10 +402,13 @@ class _Card extends StatelessWidget {
           link: true,
           label: '$title, $subtitle',
           excludeSemantics: true,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.glass,
+            hovered: hovered,
             width: FeaturedUpstreamsStrip.cardWidth,
             padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            fallbackDecoration: BoxDecoration(
               color: hovered
                   ? Color.alphaBlend(SettingsColors.hover, SettingsColors.card)
                   : SettingsColors.card,

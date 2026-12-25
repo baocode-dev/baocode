@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,11 +14,11 @@ import '../../ide/ide_menu.dart';
 import '../../icons/brand_logos.dart';
 import '../../icons/project_icon.dart';
 import '../../icons/project_icon_picker.dart';
+import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
 import '../../l10n/l10n.dart';
 import '../../models/claude_resets.dart';
 import '../../models/claude_resets_io.dart';
-import '../../models/codex/codex_api.dart' show codexClientVersion;
 import '../../models/codex/codex_quota_format.dart';
 import '../../models/codex/codex_service.dart';
 import '../../models/codex/codex_usage.dart';
@@ -32,18 +33,20 @@ import '../../models/model_runtime.dart';
 import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/pixel_loader.dart';
 import '../../workspace/workspace.dart';
 import '../../workspace/window_controls.dart';
+import 'claude_settings_guard_dialog.dart';
 import 'codex_import_dialog.dart';
 import 'featured_upstreams_strip.dart';
 import 'model_dialogs.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
 import '../../ide/ide_back_button.dart';
-import '../../ide/ide_spinning.dart';
 
 /// Asks [model] of [provider] [modelTestPrompt]; its reply, timed.
 /// Completing [cancel] stops it.
@@ -58,8 +61,8 @@ const modelTestPrompt =
     'Output the numbers 1 through 120 separated by a single space. '
     'No commas, no newlines, no explanation.';
 
-/// Tests [model] through Claude Code, as a session reaches it: the
-/// provider's environment, the proxy, the upstream.
+/// Tests [model] as a session reaches it: through Claude Code (the
+/// provider's environment, the proxy, the upstream).
 Future<ClaudeTimedAnswer> testModelThroughClaudeCode(
   ModelProvider provider,
   ProviderModel model, {
@@ -85,6 +88,7 @@ class ModelsSettingsPage extends StatefulWidget {
     this.featured,
     this.magpie,
     this.claudeResets,
+    this.claudeSettingsGuard,
   });
 
   final ModelProviders providers;
@@ -93,6 +97,9 @@ class ModelsSettingsPage extends StatefulWidget {
 
   /// The limit resets of Claude Code's sign-in here; the app's when null.
   final ClaudeResetsService? claudeResets;
+
+  /// Audit & restore guard for `~/.claude/settings.json`; the app's when null.
+  final ClaudeSettingsGuard? claudeSettingsGuard;
 
   /// magpie as found here, and the upstream that follows it; the app's
   /// when null.
@@ -132,7 +139,9 @@ class ModelsSettingsPage extends StatefulWidget {
       ProviderProtocol.anthropic => l10n.modelsProtocolAnthropic,
       ProviderProtocol.openaiChat => 'OpenAI Chat Completions',
       ProviderProtocol.openaiResponses => 'OpenAI Responses',
+      ProviderProtocol.gemini => l10n.modelsProtocolGemini,
       ProviderProtocol.codex => 'ChatGPT (Codex)',
+      ProviderProtocol.antigravity => 'Antigravity',
     };
   }
 
@@ -151,8 +160,14 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
   ClaudeResetsService get _claudeResets =>
       widget.claudeResets ?? claudeResetsService;
 
+  ClaudeSettingsGuard get _claudeSettingsGuard =>
+      widget.claudeSettingsGuard ?? ClaudeSettingsGuard.current;
+
   /// Adding the upstream that follows magpie, while it is under way.
   bool _joining = false;
+
+  /// An upstream being dragged to a new place in the list.
+  final _drag = _RowDrag();
 
   /// The sites listed (see [ModelsSettingsPage.featured]).
   late final Future<List<FeaturedUpstream>> _featured =
@@ -173,6 +188,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     ModelsSettingsPage.reveal.addListener(_reveal);
     if (_follows) FeaturedUpstream.known.addListener(_relist);
     if (_providers.builtinAvailable) unawaited(_claudeResets.refresh());
+    scheduleMicrotask(() => unawaited(_claudeSettingsGuard.inspect()));
     // magpie's models as it has them now; else whether it is here, to be
     // offered. Not as the page is built: it says so to its listeners.
     scheduleMicrotask(
@@ -205,6 +221,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
   void dispose() {
     ModelsSettingsPage.reveal.removeListener(_reveal);
     if (_follows) FeaturedUpstream.known.removeListener(_relist);
+    _drag.dispose();
     super.dispose();
   }
 
@@ -236,7 +253,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_providers, _magpie]),
+    listenable: Listenable.merge([_providers, _magpie, _claudeSettingsGuard]),
     builder: (context, _) {
       final open = _providers.provider(_open);
       if (open != null) {
@@ -360,6 +377,15 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
       if (_listedHosts.contains(provider.host.toLowerCase())) pinned = provider;
     }
     final magpie = _magpie.provider;
+    final ordered = _providers.providersOrdered
+        ? providers
+        : [
+            ?magpie,
+            ?pinned,
+            ...providers.where(
+              (provider) => provider != pinned && provider != magpie,
+            ),
+          ];
     // Known not to answer; not before it is asked.
     final magpieDown = _magpie.status?.running == false;
     final current = _providers.defaultModel;
@@ -440,59 +466,72 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                     unawaited(_providers.setBuiltinHidden(!value)),
                 trailing: _ClaudeResetsLabel(_claudeResets),
               ),
-            // The one that follows magpie beside Claude Code's, as it too
-            // is set up elsewhere; then the newest at a site BaoCode lists
-            // (one imported later takes the place of one before); the rest
-            // in their order.
-            for (final provider in [
-              ?magpie,
-              ?pinned,
-              ...providers.where(
-                (provider) => provider != pinned && provider != magpie,
+            if (_claudeSettingsGuard.audit case final audit?
+                when audit.hasOverrides)
+              _ClaudeSettingsWarningRow(
+                fileCount: audit.fileOverrides.length,
+                envCount: audit.environmentOverrides.length,
+                onReview: () => unawaited(
+                  showClaudeSettingsGuardDialog(
+                    context,
+                    guard: _claudeSettingsGuard,
+                  ),
+                ),
               ),
-            ])
-              _ProviderRow(
-                icon: ProviderIconView(
-                  icon: providerIconOf(provider),
-                  site: providerSite(provider),
-                  size: 16,
+            // The user's order once reordered; otherwise magpie beside Claude
+            // Code's, then the newest at a listed site, then the rest as added.
+            for (final provider in ordered)
+              _DragRow(
+                key: ValueKey(provider.id),
+                drag: ordered.length > 1 ? _drag : null,
+                id: provider.id,
+                ids: [for (final provider in ordered) provider.id],
+                label: provider.name,
+                onMove: (ids) => unawaited(_providers.reorder(ids)),
+                child: _ProviderRow(
+                  icon: ProviderIconView(
+                    icon: providerIconOf(provider),
+                    site: providerSite(provider),
+                    size: 16,
+                  ),
+                  name: provider.name,
+                  badge: provider.followsMagpie
+                      ? l10n.modelsMagpieBadge
+                      : ModelsSettingsPage.protocolName(
+                          context,
+                          provider.protocol,
+                        ),
+                  detail: [
+                    if (provider.followsMagpie)
+                      magpieDown
+                          ? l10n.modelsMagpieNotRunning
+                          : _hostAndPort(provider)
+                    else if (provider.protocol.usesAccounts)
+                      l10n.modelsAccountCount(provider.accounts.length)
+                    else if (provider.host.isEmpty)
+                      l10n.modelsProviderNoUrl
+                    else
+                      provider.host,
+                    l10n.modelsModelCount(provider.enabledModels.length),
+                  ].join(' · '),
+                  status: !provider.enabled
+                      ? _Status.off
+                      : _providers.error(provider.id) != null
+                      ? _Status.failed
+                      : provider.enabledModels.isEmpty ||
+                            !provider.connected ||
+                            (provider.followsMagpie && magpieDown)
+                      ? _Status.incomplete
+                      : _Status.ready,
+                  error: _providers.error(provider.id),
+                  enabled: provider.enabled,
+                  switchLabel: l10n.modelsEnableProvider(provider.name),
+                  onEnabled: (value) => unawaited(
+                    _providers.save(provider.copyWith(enabled: value)),
+                  ),
+                  onOpen: () => setState(() => _open = provider.id),
+                  draggable: ordered.length > 1,
                 ),
-                name: provider.name,
-                badge: provider.followsMagpie
-                    ? l10n.modelsMagpieBadge
-                    : ModelsSettingsPage.protocolName(
-                        context,
-                        provider.protocol,
-                      ),
-                detail: [
-                  if (provider.followsMagpie)
-                    magpieDown
-                        ? l10n.modelsMagpieNotRunning
-                        : _hostAndPort(provider)
-                  else if (provider.protocol.usesAccounts)
-                    l10n.modelsAccountCount(provider.accounts.length)
-                  else if (provider.host.isEmpty)
-                    l10n.modelsProviderNoUrl
-                  else
-                    provider.host,
-                  l10n.modelsModelCount(provider.enabledModels.length),
-                ].join(' · '),
-                status: !provider.enabled
-                    ? _Status.off
-                    : _providers.error(provider.id) != null
-                    ? _Status.failed
-                    : provider.enabledModels.isEmpty ||
-                          !provider.connected ||
-                          (provider.followsMagpie && magpieDown)
-                    ? _Status.incomplete
-                    : _Status.ready,
-                error: _providers.error(provider.id),
-                enabled: provider.enabled,
-                switchLabel: l10n.modelsEnableProvider(provider.name),
-                onEnabled: (value) => unawaited(
-                  _providers.save(provider.copyWith(enabled: value)),
-                ),
-                onOpen: () => setState(() => _open = provider.id),
               ),
             SettingsRow(
               label: l10n.modelsAddProvider,
@@ -528,6 +567,212 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
 
 enum _Status { ready, incomplete, failed, off }
 
+// --- Dragging rows to a new place --------------------------------------------
+
+/// A row of a list being dragged to a new place in it (see [_DragRow]):
+/// which, and the row it would go before or after.
+class _RowDrag extends ChangeNotifier {
+  String? dragging;
+  String? target;
+  bool after = false;
+
+  void start(String id) {
+    dragging = id;
+    target = null;
+    notifyListeners();
+  }
+
+  void hover(String id, {required bool after}) {
+    if (target == id && this.after == after) return;
+    target = id;
+    this.after = after;
+    notifyListeners();
+  }
+
+  void leave(String id) {
+    if (target != id) return;
+    target = null;
+    notifyListeners();
+  }
+
+  void end() {
+    if (dragging == null && target == null) return;
+    dragging = null;
+    target = null;
+    notifyListeners();
+  }
+}
+
+/// [ids] with [id] moved before [target] (after it, with [after]).
+List<String> _movedIds(
+  List<String> ids,
+  String id,
+  String target, {
+  required bool after,
+}) {
+  final moved = [...ids]..remove(id);
+  final at = moved.indexOf(target);
+  if (at < 0 || moved.length == ids.length) return ids;
+  return moved..insert(after ? at + 1 : at, id);
+}
+
+/// [child], the row [id] of a list of [ids], dragged (held, by touch) onto
+/// another, before or after it as over its upper or lower half: a line
+/// shows where it would go, and [onMove] gets the ids in their new order.
+/// As it is without [drag].
+class _DragRow extends StatelessWidget {
+  const _DragRow({
+    super.key,
+    required this.drag,
+    required this.id,
+    required this.ids,
+    required this.label,
+    required this.onMove,
+    required this.child,
+  });
+
+  final _RowDrag? drag;
+  final String id;
+  final List<String> ids;
+
+  /// What is shown under the pointer while it is dragged.
+  final String label;
+  final ValueChanged<List<String>> onMove;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final drag = this.drag;
+    if (drag == null) return child;
+    final feedback = Transform.translate(
+      offset: const Offset(12, 4),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 280),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceRaised,
+            borderRadius: BorderRadius.circular(8),
+            border: ThemeSurfaceStyle.subtleOutlineBorder(
+              context,
+              fallback: SettingsColors.stroke,
+            ),
+            boxShadow: IdeHoverColors.shadow,
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: SettingsText.label,
+          ),
+        ),
+      ),
+    );
+    final touch = switch (Theme.of(context).platform) {
+      TargetPlatform.iOS ||
+      TargetPlatform.android ||
+      TargetPlatform.fuchsia => true,
+      _ => false,
+    };
+    bool isAfter(BuildContext row, Offset global) {
+      final box = row.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) return false;
+      return box.globalToLocal(global).dy >= box.size.height / 2;
+    }
+
+    final shown = ListenableBuilder(
+      listenable: drag,
+      builder: (context, child) {
+        final edge = switch (drag) {
+          _RowDrag(dragging: final dragged?, target: final target?)
+              when target == id &&
+                  !listEquals(
+                    _movedIds(ids, dragged, id, after: drag.after),
+                    ids,
+                  ) =>
+            drag.after,
+          _ => null,
+        };
+        if (drag.dragging != id && edge == null) return child!;
+        return Stack(
+          children: [
+            Opacity(opacity: drag.dragging == id ? 0.4 : 1, child: child),
+            if (edge != null)
+              Positioned(
+                left: 12,
+                right: 12,
+                top: edge ? null : 0,
+                bottom: edge ? 0 : null,
+                height: 2,
+                child: IgnorePointer(
+                  child: ColoredBox(color: AppColors.accent),
+                ),
+              ),
+          ],
+        );
+      },
+      child: child,
+    );
+    return Builder(
+      builder: (row) => DragTarget<String>(
+        onWillAcceptWithDetails: (details) =>
+            details.data != id && ids.contains(details.data),
+        onMove: (details) =>
+            drag.hover(id, after: isAfter(row, details.offset)),
+        onLeave: (_) => drag.leave(id),
+        onAcceptWithDetails: (details) {
+          final moved = _movedIds(
+            ids,
+            details.data,
+            id,
+            after: isAfter(row, details.offset),
+          );
+          drag.end();
+          if (!listEquals(moved, ids)) onMove(moved);
+        },
+        builder: (context, _, _) => touch
+            ? LongPressDraggable<String>(
+                data: id,
+                dragAnchorStrategy: pointerDragAnchorStrategy,
+                feedback: feedback,
+                onDragStarted: () => drag.start(id),
+                onDragEnd: (_) => drag.end(),
+                child: shown,
+              )
+            : Draggable<String>(
+                data: id,
+                dragAnchorStrategy: pointerDragAnchorStrategy,
+                feedback: feedback,
+                onDragStarted: () => drag.start(id),
+                onDragEnd: (_) => drag.end(),
+                child: shown,
+              ),
+      ),
+    );
+  }
+}
+
+/// What a row that can be dragged to a new place shows at its start.
+class _Gripper extends StatelessWidget {
+  const _Gripper();
+
+  @override
+  Widget build(BuildContext context) => IdeHover(
+    message: context.l10n.modelsDragToReorder,
+    child: HoverBuilder(
+      cursor: SystemMouseCursors.grab,
+      builder: (context, hovered) => Icon(
+        Codicons.gripper,
+        size: 14,
+        color: hovered
+            ? SettingsColors.textSecondary
+            : SettingsColors.textQuaternary,
+      ),
+    ),
+  );
+}
+
 /// Where [provider] is, its port with its host: `127.0.0.1:3425`.
 String _hostAndPort(ModelProvider provider) =>
     switch (UpstreamUrls.parse(provider.baseUrl)) {
@@ -551,6 +796,7 @@ class _ProviderRow extends StatelessWidget {
     this.error,
     this.onOpen,
     this.trailing,
+    this.draggable = false,
   });
 
   /// What the picker heads its models with.
@@ -567,6 +813,9 @@ class _ProviderRow extends StatelessWidget {
 
   /// Shown before the switch.
   final Widget? trailing;
+
+  /// Shows that it can be dragged to a new place (see [_DragRow]).
+  final bool draggable;
 
   @override
   Widget build(BuildContext context) {
@@ -589,6 +838,7 @@ class _ProviderRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
       child: Row(
         children: [
+          if (draggable) ...[const _Gripper(), const SizedBox(width: 6)],
           if (error case final error?)
             IdeHover(message: error, child: dot)
           else
@@ -655,12 +905,17 @@ class _ProviderRow extends StatelessWidget {
     return Semantics(
       button: true,
       label: name,
-      child: MouseRegion(
+      child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        child: GestureDetector(
+        builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onOpen,
-          child: row,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            borderRadius: BorderRadius.circular(10),
+            child: row,
+          ),
         ),
       ),
     );
@@ -735,6 +990,9 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
   /// Completed as the page closes: the tests under way stop.
   final Completer<void> _closed = Completer();
 
+  /// A model being dragged to a new place in the list.
+  final _drag = _RowDrag();
+
   /// Signing in to an account, while it is under way.
   CodexLogin? _login;
   String? _loginError;
@@ -768,6 +1026,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     _login?.cancel();
     _closed.complete();
     _search.dispose();
+    _drag.dispose();
     super.dispose();
   }
 
@@ -1026,6 +1285,31 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
 
   Future<void> _removeModel(ProviderModel model) => _removeModels({model.id});
 
+  /// Puts the models shown, [shown], in that order, and keeps the list in
+  /// the user's order from then on ([ModelProvider.modelsOrdered]). Those
+  /// not shown (unchecked, or not searched for) keep their places.
+  Future<void> _reorderModels(List<String> shown) async {
+    final provider = _providerNow;
+    final byId = {for (final model in provider.models) model.id: model};
+    final places = shown.toSet();
+    final listed = provider.sortedModels;
+    if (!shown.every(byId.containsKey) ||
+        listed.where((model) => places.contains(model.id)).length !=
+            shown.length) {
+      return;
+    }
+    var next = 0;
+    await _save(
+      provider.copyWith(
+        models: [
+          for (final model in listed)
+            places.contains(model.id) ? byId[shown[next++]]! : model,
+        ],
+        modelsOrdered: true,
+      ),
+    );
+  }
+
   /// Removes the models [ids] name, and the roles they had, here and on
   /// the other upstreams.
   Future<void> _removeModels(Set<String> ids) async {
@@ -1087,6 +1371,59 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     await _providers.remove(_provider.id);
   }
 
+  /// The upstream's title, with duplicate and delete right beside it so they
+  /// are easy to find without opening Advanced.
+  Widget _header(BuildContext context) {
+    final l10n = context.l10n;
+    final provider = _provider;
+    final title = Text(
+      provider.name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: SettingsText.title,
+    );
+    final actions = [
+      if (!_follows)
+        IdeHover(
+          message: l10n.modelsDuplicateProviderDescription,
+          child: IdeButton(
+            label: l10n.modelsDuplicateProvider,
+            icon: Codicons.copy,
+            secondary: true,
+            onPressed: () => unawaited(_duplicate()),
+          ),
+        ),
+      IdeHover(
+        message: l10n.modelsDeleteDescription,
+        child: IdeButton(
+          label: l10n.modelsDelete,
+          icon: Codicons.trash,
+          secondary: true,
+          onPressed: () => unawaited(_delete()),
+        ),
+      ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) =>
+          constraints.maxWidth < SettingsRow.stackBelow
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                title,
+                const SizedBox(height: 10),
+                Wrap(spacing: 6, runSpacing: 6, children: actions),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: title),
+                const SizedBox(width: 12),
+                SettingsButtons(children: actions),
+              ],
+            ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => MouseNavigation(
     // The mouse's back button: back to the models, as the arrow.
@@ -1111,7 +1448,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           ),
         ),
         const SizedBox(height: 8),
-        Text(provider.name, style: SettingsText.title),
+        _header(context),
         const SizedBox(height: 16),
         _connection(context),
         if (provider.protocol.usesAccounts) ...[
@@ -1143,12 +1480,18 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
   }
 
   /// Speaks [protocol] from now on: a new provider's name, left as it was
-  /// made, becomes ChatGPT's when it is that.
+  /// made, becomes ChatGPT's or Antigravity's when it is that.
   Future<void> _setProtocol(ProviderProtocol protocol) {
     var provider = _providerNow.copyWith(protocol: protocol);
-    if (protocol == ProviderProtocol.codex &&
-        provider.name == context.l10n.modelsNewProviderName) {
-      provider = provider.copyWith(name: 'ChatGPT');
+    if (provider.name == context.l10n.modelsNewProviderName) {
+      switch (protocol) {
+        case ProviderProtocol.codex:
+          provider = provider.copyWith(name: 'ChatGPT');
+        case ProviderProtocol.antigravity:
+          provider = provider.copyWith(name: 'Antigravity');
+        default:
+          break;
+      }
     }
     return _save(provider);
   }
@@ -1223,9 +1566,12 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       AccountBalance.mostRemaining => l10n.modelsBalanceMostRemaining,
     };
     final balance = balanceName(provider.balance);
+    final antigravity = provider.protocol == ProviderProtocol.antigravity;
     return SettingsGroup(
       title: l10n.modelsAccounts,
-      description: l10n.modelsAccountsDescription,
+      description: antigravity
+          ? l10n.modelsAccountsDescriptionAntigravity
+          : l10n.modelsAccountsDescription,
       children: [
         if (provider.accounts.isEmpty)
           SettingsRow(label: l10n.modelsAccountsNone)
@@ -1279,13 +1625,26 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
               ],
             ),
           ),
-        if (provider.accounts.isNotEmpty) _autoResetCredits(context),
+        // Reset credits are ChatGPT's.
+        if (provider.accounts.isNotEmpty && !antigravity) ...[
+          _autoResetCredits(context),
+          SettingsSwitchRow(
+            label: l10n.modelsUseCreditsAfterFiveHours,
+            description: l10n.modelsUseCreditsAfterFiveHoursDescription,
+            value: provider.useCreditsAfterFiveHours,
+            onChanged: (value) => unawaited(
+              _save(_providerNow.copyWith(useCreditsAfterFiveHours: value)),
+            ),
+          ),
+        ],
         SettingsRow(
           label: login != null
               ? l10n.modelsAccountSigningIn
               : l10n.modelsAddAccount,
           description: switch (login) {
             null => l10n.modelsAddAccountDescription,
+            CodexLogin(listening: false) when antigravity =>
+              l10n.modelsAccountPortBusyAntigravity,
             CodexLogin(listening: false) => l10n.modelsAccountPortBusy,
             _ => l10n.modelsAccountSigningInDetail,
           },
@@ -1337,7 +1696,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
             ],
           ),
         ),
-        if (WindowControls.canPickFiles)
+        // The files imported are ChatGPT's (Codex CLI's, CLIProxyAPI's).
+        if (WindowControls.canPickFiles && !antigravity)
           SettingsRow(
             label: l10n.modelsAccountsImportTitle,
             description: l10n.modelsAccountsImportDescription,
@@ -1477,6 +1837,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
             for (final value in ProviderProtocol.values)
               IdeMenuAction(
                 ModelsSettingsPage.protocolName(context, value),
+                enabled: value.selectable || value == provider.protocol,
                 checked: value == provider.protocol,
                 onSelected: () => unawaited(_setProtocol(value)),
               ),
@@ -1486,15 +1847,20 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       if (!provider.protocol.usesAccounts) ...[
         SettingsRow(
           label: l10n.modelsBaseUrl,
-          description: provider.protocol.proxied
-              ? l10n.modelsBaseUrlOpenAIHint
-              : l10n.modelsBaseUrlAnthropicHint,
+          description: switch (provider.protocol) {
+            ProviderProtocol.gemini => l10n.modelsBaseUrlGeminiHint,
+            ProviderProtocol.anthropic => l10n.modelsBaseUrlAnthropicHint,
+            _ => l10n.modelsBaseUrlOpenAIHint,
+          },
           trailing: _Field(
             value: provider.baseUrl,
             label: l10n.modelsBaseUrl,
-            placeholder: provider.protocol.proxied
-                ? 'https://api.openai.com/v1'
-                : 'https://api.anthropic.com',
+            placeholder: switch (provider.protocol) {
+              ProviderProtocol.gemini =>
+                'https://generativelanguage.googleapis.com/v1beta',
+              ProviderProtocol.anthropic => 'https://api.anthropic.com',
+              _ => 'https://api.openai.com/v1',
+            },
             onCommit: (url) =>
                 unawaited(_save(_providerNow.copyWith(baseUrl: url.trim()))),
           ),
@@ -1647,7 +2013,10 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           trailing: _Field(
             value: provider.endpointUrl ?? '',
             label: l10n.modelsEndpointUrl,
-            placeholder: '${UpstreamUrls.endpointByBase(provider) ?? ''}',
+            placeholder: UpstreamUrls.endpointPlaceholder(
+              provider,
+              byBase: true,
+            ),
             onCommit: (url) =>
                 unawaited(_save(_providerNow.copyWith(endpointUrl: () => url))),
           ),
@@ -1747,23 +2116,34 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           SettingsRow(label: all ? l10n.modelsNoMatch : l10n.modelsNoneChecked)
         else
           for (final model in shown)
-            _ModelRow(
-              model: model,
-              endpoint: switch (provider.protocolOf(model)) {
-                final protocol when protocol != provider.protocol => protocol,
-                _ => null,
-              },
-              test: _modelTests[model.id],
-              onEnabled: (value) => unawaited(
-                _save(_providerNow.withModel(model.copyWith(enabled: value))),
+            _DragRow(
+              key: ValueKey(model.id),
+              drag: shown.length > 1 ? _drag : null,
+              id: model.id,
+              ids: [for (final model in shown) model.id],
+              label: model.displayName,
+              onMove: (ids) => unawaited(_reorderModels(ids)),
+              child: _ModelRow(
+                model: model,
+                draggable: shown.length > 1,
+                endpoint: switch (provider.protocolOf(model)) {
+                  final protocol when protocol != provider.protocol => protocol,
+                  _ => null,
+                },
+                test: _modelTests[model.id],
+                onEnabled: (value) => unawaited(
+                  _save(_providerNow.withModel(model.copyWith(enabled: value))),
+                ),
+                onTest: () => unawaited(_testModels([model])),
+                // magpie's say of themselves what they are.
+                onEdit: _follows ? null : () => unawaited(_editModel(model)),
+                onDuplicate: _follows
+                    ? null
+                    : () => unawaited(_editModel(null, model)),
+                onRemove: _follows
+                    ? null
+                    : () => unawaited(_removeModel(model)),
               ),
-              onTest: () => unawaited(_testModels([model])),
-              // magpie's say of themselves what they are.
-              onEdit: _follows ? null : () => unawaited(_editModel(model)),
-              onDuplicate: _follows
-                  ? null
-                  : () => unawaited(_editModel(null, model)),
-              onRemove: _follows ? null : () => unawaited(_removeModel(model)),
             ),
       ],
     );
@@ -1942,38 +2322,18 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           onChanged: (value) =>
               unawaited(_save(_providerNow.copyWith(preserveThinking: value))),
         ),
-      if (protocols.any((protocol) => protocol.proxied))
+      if (protocols.any(
+        (protocol) =>
+            protocol == ProviderProtocol.openaiChat ||
+            protocol == ProviderProtocol.openaiResponses ||
+            protocol == ProviderProtocol.codex,
+      ))
         SettingsSwitchRow(
           label: l10n.modelsPromptCacheKey,
           description: l10n.modelsPromptCacheKeyDescription,
           value: provider.promptCacheKey,
           onChanged: (value) =>
               unawaited(_save(_providerNow.copyWith(promptCacheKey: value))),
-        ),
-      if (provider.protocol == ProviderProtocol.codex)
-        SettingsRow(
-          label: l10n.modelsCodexVersion,
-          description: l10n.modelsCodexVersionDescription,
-          trailing: _Field(
-            value: provider.clientVersion ?? '',
-            label: l10n.modelsCodexVersion,
-            placeholder: codexClientVersion,
-            onCommit: (text) {
-              final version = text.trim();
-              // Not one: left as it was.
-              if (version.isNotEmpty &&
-                  !ModelProvider.isClientVersion(version)) {
-                return;
-              }
-              unawaited(
-                _save(
-                  _providerNow.copyWith(
-                    clientVersion: () => version.isEmpty ? null : version,
-                  ),
-                ),
-              );
-            },
-          ),
         ),
       SettingsRow(
         label: l10n.modelsEnv,
@@ -2006,27 +2366,6 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
             ),
           ),
         ],
-      ),
-      if (!_follows)
-        SettingsRow(
-          label: l10n.modelsDuplicateProvider,
-          description: l10n.modelsDuplicateProviderDescription,
-          trailing: IdeButton(
-            label: l10n.modelsDuplicateProvider,
-            icon: Codicons.copy,
-            secondary: true,
-            onPressed: () => unawaited(_duplicate()),
-          ),
-        ),
-      SettingsRow(
-        label: l10n.modelsDelete,
-        description: l10n.modelsDeleteDescription,
-        trailing: IdeButton(
-          label: l10n.modelsDelete,
-          icon: Codicons.trash,
-          secondary: true,
-          onPressed: () => unawaited(_delete()),
-        ),
       ),
     ];
   }
@@ -2079,6 +2418,7 @@ Map<String, String> parseHeaders(String text) => {
 class _ModelRow extends StatelessWidget {
   const _ModelRow({
     required this.model,
+    this.draggable = false,
     this.endpoint,
     required this.test,
     required this.onEnabled,
@@ -2089,6 +2429,9 @@ class _ModelRow extends StatelessWidget {
   });
 
   final ProviderModel model;
+
+  /// Shows that it can be dragged to a new place (see [_DragRow]).
+  final bool draggable;
 
   /// The endpoint it is spoken to at, when not its upstream's.
   final ProviderProtocol? endpoint;
@@ -2108,6 +2451,7 @@ class _ModelRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       child: Row(
         children: [
+          if (draggable) ...[const _Gripper(), const SizedBox(width: 6)],
           ModelCheckbox(
             checked: model.enabled,
             semanticLabel: l10n.modelsEnableModel(model.displayName),
@@ -2150,6 +2494,7 @@ class _ModelRow extends StatelessWidget {
                         switch (endpoint) {
                           ProviderProtocol.openaiChat => 'Chat Completions',
                           ProviderProtocol.openaiResponses => 'Responses',
+                          ProviderProtocol.gemini => 'Gemini',
                           _ => 'Anthropic',
                         },
                         tooltip:
@@ -2229,6 +2574,14 @@ class _ModelRow extends StatelessWidget {
                             !model.kind.generatesImages,
                         onSelected: onTest,
                       ),
+                      // To ask about it, or to take a new address from it.
+                      if (test?.error case final error?)
+                        IdeMenuAction(
+                          l10n.modelsCopyTestError,
+                          onSelected: () => unawaited(
+                            Clipboard.setData(ClipboardData(text: error)),
+                          ),
+                        ),
                     ],
                   ),
                 );
@@ -2253,7 +2606,7 @@ class _ModelTest {
 }
 
 /// How soon a model's first text came and how fast the rest, or that it
-/// failed; the reply, or the error, on hover.
+/// failed; the reply, or the error, on hover (a click copies the error).
 class _ModelTestResult extends StatelessWidget {
   const _ModelTestResult(this.test);
 
@@ -2269,9 +2622,16 @@ class _ModelTestResult extends StatelessWidget {
     if (test.error case final error?) {
       return IdeHover(
         message: error,
-        child: Text(
-          l10n.modelsTestModelFailed,
-          style: SettingsText.description,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () =>
+                unawaited(Clipboard.setData(ClipboardData(text: error))),
+            child: Text(
+              l10n.modelsTestModelFailed,
+              style: SettingsText.description,
+            ),
+          ),
         ),
       );
     }
@@ -2404,16 +2764,7 @@ class _AccountRow extends StatelessWidget {
                 children: [
                   IdeActionButton(
                     icon: Codicons.refresh,
-                    // Turning as the refresh of all of them does.
-                    iconWidget: refreshing
-                        ? IdeSpinning(
-                            Icon(
-                              Codicons.sync,
-                              size: 16,
-                              color: IdeActionButton.foreground,
-                            ),
-                          )
-                        : null,
+                    spinning: refreshing,
                     tooltip: l10n.modelsAccountRefreshQuota(
                       account.displayName,
                     ),
@@ -2815,9 +3166,11 @@ class _QuotaLine extends StatelessWidget {
       child: Row(
         children: [
           SizedBox(
-            width: 52,
+            width: window.name == null ? 52 : 128,
             child: Text(
-              quotaWindowName(l10n, window.minutes),
+              quotaWindowLabel(l10n, window),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: SettingsText.description,
             ),
           ),
@@ -2891,6 +3244,7 @@ class _IconButton extends StatelessWidget {
                 ? MouseCursor.defer
                 : SystemMouseCursors.click,
             builder: (context, hovered) => GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: onTap == null
                   ? null
                   : () {
@@ -2898,11 +3252,16 @@ class _IconButton extends StatelessWidget {
                       if (box == null || !box.hasSize) return;
                       onTap(box.localToGlobal(Offset.zero) & box.size);
                     },
-              child: Container(
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.glass,
+                scale: SpecularScale.micro,
+                hovered: hovered,
+                enabled: onTap != null,
                 width: 32,
                 height: 28,
                 alignment: Alignment.center,
-                decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(5),
+                fallbackDecoration: BoxDecoration(
                   color: hovered && onTap != null
                       ? colors['toolbar.hoverBackground']
                       : colors['input.background'],
@@ -3014,5 +3373,55 @@ class _FieldState extends State<_Field> {
     );
     if (multiline) return input;
     return SizedBox(width: _Field.width, child: input);
+  }
+}
+
+/// Persistent banner inside Settings → Models when `~/.claude/settings.json`
+/// or the process environment contains external takeover or override entries.
+class _ClaudeSettingsWarningRow extends StatelessWidget {
+  const _ClaudeSettingsWarningRow({
+    required this.fileCount,
+    required this.envCount,
+    required this.onReview,
+  });
+
+  final int fileCount;
+  final int envCount;
+  final VoidCallback onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final warning = themeColors['editorWarning.foreground'];
+    final message = switch ((fileCount > 0, envCount > 0)) {
+      (true, true) => l10n.claudeSettingsGuardBannerBoth(fileCount, envCount),
+      (true, false) => l10n.claudeSettingsGuardBanner(fileCount),
+      _ => l10n.claudeSettingsGuardEnvBanner(envCount),
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        children: [
+          Icon(Codicons.warning, size: 15, color: warning),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: SettingsText.description.copyWith(
+                color: SettingsColors.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          IdeButton(
+            label: fileCount > 0
+                ? l10n.claudeSettingsGuardReview
+                : l10n.claudeSettingsGuardReviewEnv,
+            secondary: true,
+            onPressed: onReview,
+          ),
+        ],
+      ),
+    );
   }
 }

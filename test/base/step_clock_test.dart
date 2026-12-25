@@ -105,4 +105,43 @@ void main() {
     loop.stop();
     expect(loop.value, 0);
   });
+
+  testWidgets(
+    'keeps 30 Hz while unfocused, pauses while hidden, and resumes immediately',
+    (tester) async {
+      final stepClock = StepClock(StepClock.frame);
+      addTearDown(stepClock.dispose);
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      final told = <int>[];
+      stepClock
+        ..addListener(() => told.add(clock.now().microsecondsSinceEpoch))
+        ..start();
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump(const Duration(seconds: 1));
+      expect(told.length, inInclusiveRange(28, 31));
+      expect(
+        told.every((at) => at % StepClock.frame.inMicroseconds == 0),
+        isTrue,
+      );
+
+      final beforeHidden = told.length;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(stepClock.isRunning, isTrue);
+      // Changing step while suspended must not throw with no active timer.
+      stepClock.step = const Duration(milliseconds: 50);
+      stepClock.step = StepClock.frame;
+      await tester.pump(const Duration(seconds: 1));
+      expect(told.length, beforeHidden);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump(const Duration(seconds: 1));
+      expect(told.length - beforeHidden, inInclusiveRange(28, 31));
+      stepClock.stop();
+    },
+  );
 }

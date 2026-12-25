@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:bao_agent/bao_agent.dart' show Shell;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -93,16 +95,13 @@ class IoBaoBashHost implements BaoBashHost {
     void Function(double done) progress,
   ) async {
     final gzipped = await _download(release, progress);
-    if (gzipped.length != release.size ||
-        '${crypto.sha256.convert(gzipped)}' != release.sha256) {
-      throw StateError(
-        'What was downloaded is not the build named (${release.url})',
-      );
-    }
-    final exe = gzip.decode(gzipped);
-    if (release.unpacked case final unpacked? when exe.length != unpacked) {
-      throw StateError('The build downloaded does not unpack whole');
-    }
+    final exe = await _verifyAndUnpackBashAside(
+      gzipped,
+      expectedSize: release.size,
+      expectedSha256: release.sha256,
+      url: '${release.url}',
+      expectedUnpacked: release.unpacked,
+    );
     final executable = _executable(release.version);
     final file = File(executable);
     await file.parent.create(recursive: true);
@@ -141,6 +140,35 @@ class IoBaoBashHost implements BaoBashHost {
   }
 
   @override
+  String? gitBash() => Shell.gitBash(_environment);
+
+  String get _systemRoot =>
+      _environment['SystemRoot'] ?? _environment['SYSTEMROOT'] ?? r'C:\Windows';
+
+  @override
+  String cmd() =>
+      _environment['ComSpec'] ??
+      _environment['COMSPEC'] ??
+      p.windows.join(_systemRoot, 'System32', 'cmd.exe');
+
+  @override
+  String powershell() {
+    final path = _environment['PATH'] ?? _environment['Path'] ?? '';
+    for (final dir in path.split(';')) {
+      if (dir.isEmpty) continue;
+      final pwsh = p.windows.join(dir, 'pwsh.exe');
+      if (File(pwsh).existsSync()) return pwsh;
+    }
+    return p.windows.join(
+      _systemRoot,
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+  }
+
+  @override
   Future<void> uninstall() async {
     if (await _record.exists()) await _record.delete();
     await _prune();
@@ -160,4 +188,38 @@ class IoBaoBashHost implements BaoBashHost {
       }
     }
   }
+}
+
+Future<List<int>> _verifyAndUnpackBashAside(
+  List<int> gzipped, {
+  required int expectedSize,
+  required String expectedSha256,
+  required String url,
+  required int? expectedUnpacked,
+}) => Isolate.run(
+  () => _verifyAndUnpackBash(
+    gzipped,
+    expectedSize: expectedSize,
+    expectedSha256: expectedSha256,
+    url: url,
+    expectedUnpacked: expectedUnpacked,
+  ),
+);
+
+List<int> _verifyAndUnpackBash(
+  List<int> gzipped, {
+  required int expectedSize,
+  required String expectedSha256,
+  required String url,
+  required int? expectedUnpacked,
+}) {
+  if (gzipped.length != expectedSize ||
+      '${crypto.sha256.convert(gzipped)}' != expectedSha256) {
+    throw StateError('What was downloaded is not the build named ($url)');
+  }
+  final exe = gzip.decode(gzipped);
+  if (expectedUnpacked != null && exe.length != expectedUnpacked) {
+    throw StateError('The build downloaded does not unpack whole');
+  }
+  return exe;
 }

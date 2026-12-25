@@ -76,11 +76,36 @@ void main() {
       ]);
     });
 
-    test('not while under way, nor stopped (untimed), nor short', () {
+    test('not while under way, nor untimed, nor without work', () {
       final items = [_prompt(), _read, _grep, _words, _answer];
       expect(_folds(items, live: true), ['steps 1-3']);
       expect(_folds([_prompt(null), ...items.skip(1)]), ['steps 1-3']);
-      expect(_folds([_prompt(), _read, _answer]), isEmpty);
+      expect(_folds([_prompt(), _answer]), isEmpty);
+      expect(_folds([_prompt(), _read, _answer]), ['work 1-2']);
+      expect(_folds([_prompt(), _thought, _read, _thought, _answer]), [
+        'work 1-4',
+      ]);
+      expect(_folds([_prompt(), _thought, _answer]), ['work 1-2']);
+    });
+
+    test('standalone images and answered questions alone do not fold', () {
+      final picture = ToolCallItem(
+        kind: ToolKind.image,
+        target: 'a fox',
+        images: [ImageAttachment(bytes: Uint8List(4), mediaType: 'image/png')],
+      );
+      const asked = ToolCallItem(
+        kind: ToolKind.question,
+        target: 'Color',
+        input: {
+          'questions': [
+            {'question': 'Red or blue?', 'header': 'Color'},
+          ],
+          'answers': {'Red or blue?': 'Red'},
+        },
+      );
+      expect(_folds([_prompt(), picture, _answer]), isEmpty);
+      expect(_folds([_prompt(), asked, _answer]), isEmpty);
     });
 
     test('a plan\'s card stands out of it: what came after the last folds', () {
@@ -108,8 +133,13 @@ void main() {
         ]),
         ['steps 1-3', 'work 6-8'],
       );
-      // Too little after it to fold.
+      // Single step after it still folds into the turn's work.
       expect(_folds([_prompt(), _read, _grep, approved, _edit, _answer]), [
+        'steps 1-3',
+        'work 4-5',
+      ]);
+      // Nothing after it: no empty work fold.
+      expect(_folds([_prompt(), _read, _grep, approved, _answer]), [
         'steps 1-3',
       ]);
     });
@@ -158,6 +188,116 @@ void main() {
         const UserMessageItem(text: 'Then this', queued: true),
       ];
       expect(_folds(items, live: true), ['work 1-3']);
+    });
+
+    test('a finished summary reply is not folded when unprompted teammate '
+        'follow-up work comes after it (#709)', () {
+      const summary = AssistantTextItem(
+        'Summary for the user.',
+        finalReply: true,
+      );
+      const replyToTeammate = ToolCallItem(
+        kind: ToolKind.message,
+        target: 'teammate',
+      );
+      const followUp = AssistantTextItem(
+        'Replied to teammate.',
+        finalReply: true,
+      );
+
+      final items = <ChatItem>[
+        _prompt(),
+        _read,
+        _words,
+        _edit,
+        summary,
+        replyToTeammate,
+        _read,
+        _grep,
+        followUp,
+      ];
+      final folds = _fold(items);
+      expect(_folds(items), ['work 1-4', 'steps 5-8']);
+      expect(folds.workAt(4), isNull);
+      expect(folds.rowAt(4, summary, (_) => false).item, isTrue);
+      expect(folds.rowAt(8, followUp, (_) => false).item, isTrue);
+      expect(folds.turnEndingAt(4), 0);
+      expect(folds.turnEndingAt(8), isNull);
+
+      // Leading thinking of the follow-up turn stays outside the earlier turn.
+      final withThinking = <ChatItem>[
+        _prompt(),
+        _read,
+        _edit,
+        summary,
+        _thought,
+        replyToTeammate,
+        followUp,
+      ];
+      final withThinkingFolds = _fold(withThinking);
+      expect(_folds(withThinking), ['work 1-3']);
+      expect(withThinkingFolds.turnEndingAt(3), 0);
+      expect(withThinkingFolds.rowAt(3, summary, (_) => false).item, isTrue);
+
+      // While the unprompted follow-up is still streaming, the earlier turn
+      // stays folded and its summary remains visible.
+      final liveFollowUp = <ChatItem>[
+        _prompt(),
+        _read,
+        _edit,
+        summary,
+        replyToTeammate,
+        const LiveStatusItem('Planning next move', visible: false),
+      ];
+      expect(_folds(liveFollowUp, live: true), ['work 1-3']);
+      expect(
+        _fold(liveFollowUp, live: true).rowAt(3, summary, (_) => false).item,
+        isTrue,
+      );
+
+      // Multiple unprompted follow-ups leave every completed reply visible.
+      const followUp2 = AssistantTextItem(
+        'Second follow-up.',
+        finalReply: true,
+      );
+      final multiRound = <ChatItem>[
+        _prompt(),
+        _read,
+        _edit,
+        summary,
+        replyToTeammate,
+        followUp,
+        replyToTeammate,
+        followUp2,
+      ];
+      final multiFolds = _fold(multiRound);
+      expect(_folds(multiRound), ['work 1-3']);
+      expect(multiFolds.rowAt(3, summary, (_) => false).item, isTrue);
+      expect(multiFolds.rowAt(5, followUp, (_) => false).item, isTrue);
+      expect(multiFolds.rowAt(7, followUp2, (_) => false).item, isTrue);
+    });
+
+    test('intermediate waiting text before finalReply folds into work even '
+        'with only thinking between them', () {
+      const waiting = AssistantTextItem('Waiting for frontend build...');
+      const finalAnswer = AssistantTextItem(
+        'All edits and builds passed.',
+        finalReply: true,
+      );
+      final items = <ChatItem>[
+        _prompt(),
+        _edit,
+        _read,
+        waiting,
+        _thought,
+        finalAnswer,
+      ];
+      final folds = _fold(items);
+      expect(_folds(items), ['work 1-5']);
+      expect(folds.workAt(1)?.end, 5);
+      expect(folds.rowAt(3, waiting, (_) => false).item, isFalse);
+      expect(folds.rowAt(5, finalAnswer, (_) => false).item, isTrue);
+      expect(folds.turnEndingAt(5), 0);
     });
   });
 
@@ -417,6 +557,80 @@ void main() {
       expect(folds.turnEndingAt(1), isNull);
       expect(folds.turnEndingAt(3), isNull);
     });
+
+    test(
+      'a kernel switch before the next turn leaves the prior turn intact',
+      () {
+        const switched = KernelSwitchItem(
+          fromKernel: 'claude-code',
+          toKernel: 'antigravity-acp',
+        );
+        final items = [
+          _prompt(),
+          _read,
+          _grep,
+          _answer,
+          switched,
+          _prompt(),
+          _answer,
+        ];
+        final folds = _fold(items);
+        expect(folds.turnEndingAt(3), 0);
+        expect(folds.turnEndingAt(4), isNull);
+        expect(folds.workAt(1)?.end, 3);
+        expect(folds.workAt(4), isNull);
+      },
+    );
+
+    test('a compaction divider has no turn footer and leaves prior turns intact', () {
+      const compacted = NoticeItem(
+        NoticeKind.compaction,
+        'Conversation compacted',
+      );
+      // Pure /compact turn: no footer under the compaction divider.
+      final manual = _fold([_prompt(), compacted]);
+      expect(manual.turnEndingAt(0), isNull);
+      expect(manual.turnEndingAt(1), isNull);
+
+      // Auto-compaction appended after a turn's answer: footer stays on answer.
+      final auto = _fold([
+        _prompt(),
+        _read,
+        _grep,
+        _answer,
+        compacted,
+        _prompt(),
+        _answer,
+      ]);
+      expect(auto.turnEndingAt(3), 0);
+      expect(auto.turnEndingAt(4), isNull);
+      expect(auto.workAt(1)?.end, 3);
+      expect(auto.workAt(4), isNull);
+      expect(standsOutOfWork(compacted), isTrue);
+    });
+  });
+
+  test('standsOutOfWork keeps succeeded image steps with saved imageFiles', () {
+    const fileOnly = ToolCallItem(
+      kind: ToolKind.image,
+      target: 'mascot',
+      status: ToolStatus.succeeded,
+      imageFiles: ['/Users/me/images/mascot.png'],
+    );
+    const failed = ToolCallItem(
+      kind: ToolKind.image,
+      target: 'mascot',
+      status: ToolStatus.failed,
+      imageFiles: ['/Users/me/images/mascot.png'],
+    );
+    const empty = ToolCallItem(
+      kind: ToolKind.image,
+      target: 'mascot',
+      status: ToolStatus.succeeded,
+    );
+    expect(standsOutOfWork(fileOnly), isTrue);
+    expect(standsOutOfWork(failed), isFalse);
+    expect(standsOutOfWork(empty), isFalse);
   });
 
   test("a turn's tokens are what it read and wrote", () {
@@ -426,5 +640,141 @@ void main() {
     );
     expect(const TurnUsage(outputTokens: 300).totalTokens, 300);
     expect(const TurnUsage(costUsd: 0.1).totalTokens, isNull);
+  });
+
+  group('orchestrated turns', () {
+    test('merges peer agent messages into one turn and suppresses folds while orchestrationLive', () {
+      const peer = UserMessageItem(
+        fromAgent: '右搏·拆招',
+        text: '#1 [align] sync',
+        worked: Duration(seconds: 66),
+      );
+      const reply = AssistantTextItem('Final verdict.', finalReply: true);
+      final items = <ChatItem>[
+        _prompt(const Duration(seconds: 127)),
+        _read,
+        _thought,
+        peer,
+        _read,
+        _grep,
+        reply,
+      ];
+
+      // While orchestration has not stopped: no work fold and no turn end.
+      final liveFolds = StepFolds.of(
+        items.length,
+        (i) => items[i],
+        live: true,
+        mergeAgentMessages: true,
+        orchestrationLive: true,
+      );
+      expect(liveFolds.turnEndingAt(2), isNull);
+      expect(liveFolds.turnEndingAt(6), isNull);
+      expect(liveFolds.workAt(1), isNull);
+      expect(liveFolds.workAt(4), isNull);
+
+      // Once stopped: only one turn end at the final reply, and the full turn's
+      // work (including peer messages) folds cleanly with summed duration.
+      final doneFolds = StepFolds.of(
+        items.length,
+        (i) => items[i],
+        live: false,
+        mergeAgentMessages: true,
+        orchestrationLive: false,
+      );
+      expect(doneFolds.turnEndingAt(2), isNull);
+      expect(doneFolds.turnEndingAt(6), 0);
+      expect(doneFolds.workAt(1)?.start, 1);
+      expect(doneFolds.workAt(1)?.end, 6);
+      expect(doneFolds.workAt(3), same(doneFolds.workAt(1)));
+      expect(doneFolds.workAt(1)?.worked, const Duration(seconds: 193));
+    });
+
+    test('folds Swarm, SwarmBoard, board_post, and intra-turn peer messages into steps and work folds, while keeping pure worker prompts visible', () {
+      const swarmAdd = ToolCallItem(
+        kind: ToolKind.agent,
+        tool: 'Swarm',
+        target: '@engine-fix',
+      );
+      const waitBoard = ToolCallItem(
+        kind: ToolKind.message,
+        tool: 'SwarmBoard',
+        target: '',
+        detail: '#20+',
+      );
+      const readBoard = ToolCallItem(
+        kind: ToolKind.message,
+        tool: 'SwarmBoard',
+        target: '',
+        detail: '#24+',
+      );
+      const boardRead = ToolCallItem(
+        kind: ToolKind.read,
+        tool: 'board_read',
+        target: 'since #1',
+      );
+      const boardPost = ToolCallItem(
+        kind: ToolKind.message,
+        tool: 'board_post',
+        target: '@all',
+      );
+      const peer1 = UserMessageItem(
+        fromAgent: '@engine-fix',
+        text: 'Fixed race condition',
+      );
+      const peer2 = UserMessageItem(
+        fromAgent: '@qa-verifier',
+        text: 'All checks passed',
+      );
+      const cmd = TerminalItem(command: 'git diff --stat', output: '');
+      const answer = AssistantTextItem('全部修复完毕。', finalReply: true);
+
+      // Human turn with native /swarm & board tools (even without mergeAgentMessages):
+      final swarmItems = <ChatItem>[
+        _prompt(const Duration(minutes: 28, seconds: 15)),
+        swarmAdd,
+        waitBoard,
+        peer1,
+        readBoard,
+        boardRead,
+        boardPost,
+        peer2,
+        cmd,
+        answer,
+      ];
+      // Live (before final answer lands): all consecutive swarm/board/message/
+      // command steps fold into one run.
+      expect(_folds(swarmItems.sublist(0, 9), live: true), ['steps 1-9']);
+      // Finished: entire turn collapses into one WorkFold covering [1, 9).
+      final done = _fold(swarmItems);
+      expect(_folds(swarmItems), ['work 1-9', 'steps 1-9']);
+      expect(done.workAt(3), same(done.workAt(1)));
+      expect(done.workAt(1)?.worked, const Duration(minutes: 28, seconds: 15));
+
+      // Tally classifies Swarm/SwarmBoard/board_read as `use` and
+      // board_post + inbound peer messages as `message`.
+      final tally = StepTally(swarmItems.sublist(1, 9));
+      expect(tally.counts, {
+        StepAction.run: 1,
+        StepAction.use: 4,
+        StepAction.message: 3,
+      });
+
+      // Pure worker conversation (no human prompt): commander's prompts stay
+      // visible outside folds while worker's own board_post / tools fold.
+      const workerPrompt = UserMessageItem(
+        fromAgent: '指挥官',
+        text: '审查内核锁',
+        worked: Duration(seconds: 40),
+      );
+      final workerItems = <ChatItem>[workerPrompt, _read, boardPost, _answer];
+      final workerFolds = _fold(workerItems);
+      expect(workerFolds.workAt(0), isNull);
+      expect(workerFolds.stepsAt(0), isNull);
+      expect(workerFolds.workAt(1)?.start, 1);
+      expect(workerFolds.workAt(1)?.end, 3);
+      expect(workerFolds.stepsAt(1)?.start, 1);
+      expect(workerFolds.stepsAt(1)?.end, 3);
+    });
   });
 }

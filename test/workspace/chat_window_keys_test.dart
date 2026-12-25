@@ -2,10 +2,13 @@
 // its agents and panes, from anywhere in the window.
 
 import 'package:bao_markdown/bao_markdown.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/side_panel/side_panel_controller.dart';
+import 'package:baocode/chat/side_panel/side_panel_view.dart';
 import 'package:baocode/ide/ide_quick_input.dart';
 import 'package:baocode/keybindings/chat_keybindings.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
@@ -212,6 +215,27 @@ void main() {
     expect(inputFocused(tester, workspace.selected), isTrue);
   });
 
+  testWidgets('a file picked in the palette (Ctrl+P) opens in the agent\'s '
+      'side panel, not the IDE', (tester) async {
+    final workspace = await pumpApp(tester);
+    await press(tester, LogicalKeyboardKey.keyP, control: true);
+    await tester.pumpAndSettle();
+    final palette = find.byType(SearchPalette);
+    const path = '/tmp/baocode-palette/lib/main.dart';
+    tester.widget<SearchPalette>(palette).onOpenFile(path);
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    expect(workspace.layout, WorkspaceLayout.chat);
+    final view = tester.widget<AgentSidePanelView>(
+      find.byType(AgentSidePanelView),
+    );
+    expect(view.session, same(workspace.current!.session));
+    final tabs = view.panel.tabsOf(view.session);
+    expect(tabs.section, SidePanelSection.files);
+    expect(tabs.active?.path, path);
+  });
+
   testWidgets('Ctrl+K Ctrl+T picks the color theme over the chat, as the '
       'palette\'s Color Theme does', (tester) async {
     await pumpApp(tester);
@@ -251,6 +275,44 @@ void main() {
     await press(tester, LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
   });
+
+  testWidgets(
+    'Linux: dragging the header over Color Theme quick pick drags the window; '
+    'clicking it dismisses',
+    (tester) async {
+      await pumpApp(tester);
+      final calls = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_window, (
+        call,
+      ) async {
+        calls.add(call.method);
+        return null;
+      });
+
+      final picker = find.byType(IdeQuickInput);
+      await press(tester, LogicalKeyboardKey.keyK, control: true);
+      await press(tester, LogicalKeyboardKey.keyT, control: true);
+      await tester.pumpAndSettle();
+      expect(picker, findsOneWidget);
+
+      final gesture = await tester.startGesture(
+        const Offset(600, 12),
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryButton,
+      );
+      await gesture.moveTo(const Offset(640, 14));
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(calls, contains('dragWindow'));
+      expect(picker, findsOneWidget);
+
+      await tester.tapAt(const Offset(600, 12));
+      await tester.pumpAndSettle();
+      expect(picker, findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   testWidgets('Ctrl+Alt+I opens the agent in Fast Ide', (tester) async {
     final workspace = await pumpApp(tester);

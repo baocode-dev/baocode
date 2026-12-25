@@ -176,6 +176,21 @@ void main() {
     expect(_shown(tester), [1, 2]);
   }, variant: _macOS);
 
+  testWidgets('undoing a pasted image leaves no image in the draft', (
+    tester,
+  ) async {
+    final session = await _pump(tester);
+    await _pasteImages(tester, 1);
+    expect(session.draft.images, hasLength(1));
+
+    _controller(tester).undo();
+    await tester.pump();
+
+    expect(_content(tester), isEmpty);
+    expect(_shown(tester), isEmpty);
+    expect(session.draft.images, isEmpty);
+  }, variant: _macOS);
+
   testWidgets('sends its text with the references, and the images they '
       'refer to, numbered on from the conversation', (tester) async {
     final session = await _pump(tester);

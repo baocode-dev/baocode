@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_link/bao_link_io.dart';
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:bonsoir/bonsoir.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/data_dir.dart';
+import '../platform/event_log.dart';
 import 'link_platform.dart';
 
 LinkPlatform? currentLinkPlatform() => IoLinkPlatform();
@@ -14,7 +16,9 @@ LinkPlatform? currentLinkPlatform() => IoLinkPlatform();
 /// This machine's: an iroh node, the data folder's `state/mobile.json`.
 class IoLinkPlatform implements LinkPlatform {
   /// The file at [path] instead, e.g. under test.
-  IoLinkPlatform({this.path});
+  IoLinkPlatform({this.path}) {
+    IrohLinkNode.onLog ??= (line) => appEvent('iroh', line);
+  }
 
   final String? path;
 
@@ -56,12 +60,16 @@ class IoLinkPlatform implements LinkPlatform {
     required List<String> relays,
     required int port,
     bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
   }) => IrohLinkNode.bind(
     identity: identity,
     relays: relays,
     port: port,
     strictPort: strictPort,
     accept: true,
+    portmap: portmap,
+    externalAddrs: externalAddrs,
   );
 
   @override
@@ -102,7 +110,7 @@ class IoLinkPlatform implements LinkPlatform {
 
   static Future<String?> _run(String command, List<String> arguments) async {
     try {
-      final result = await Process.run(command, arguments);
+      final result = await runCommandOnProcessIsolate(command, arguments);
       if (result.exitCode != 0) return null;
       final out = '${result.stdout}'.trim();
       return out.isEmpty ? null : out;
@@ -188,6 +196,23 @@ class IoLinkPlatform implements LinkPlatform {
       return (response.statusCode, json);
     } finally {
       client.close();
+    }
+  }
+
+  @override
+  Future<bool> probeRelay(String url) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final request = await client.getUrl(Uri.parse('$url/ping'));
+      final response = await request.close().timeout(
+        const Duration(seconds: 10),
+      );
+      await response.drain<void>();
+      return response.statusCode == 200;
+    } on Object {
+      return false;
+    } finally {
+      client.close(force: true);
     }
   }
 

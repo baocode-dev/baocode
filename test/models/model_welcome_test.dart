@@ -53,9 +53,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
-  testWidgets('says what an upstream is; Add Upstream adds one and opens '
-      'its page in Settings → Models', (tester) async {
-    final (closed: _) = await open(tester);
+  testWidgets('says what an upstream is; Add Upstream closes it, adds one '
+      'and opens its page in Settings → Models', (tester) async {
+    final (:closed) = await open(tester);
     expect(ModelWelcome.welcomed, isTrue);
     expect(find.text('Pick a Model to Start'), findsOneWidget);
     expect(find.text('Any upstream'), findsOneWidget);
@@ -68,12 +68,52 @@ void main() {
     await tester.ensureVisible(find.text('Add Upstream'));
     await tester.tap(find.text('Add Upstream'));
     await settle(tester);
+    await closed;
     final added = providers.providers.single;
     expect(added.name, 'New Upstream');
     expect(ModelsSettingsPage.reveal.value, added.id);
     expect(opened, [SettingsSection.models]);
-    // Left under the settings, as it was: no model yet.
-    expect(find.text('Add your first upstream'), findsOneWidget);
+    expect(find.text('Pick a Model to Start'), findsNothing);
+  });
+
+  testWidgets('Add Upstream closes the welcome before opening Settings', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    late BuildContext hostContext;
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Builder(
+          builder: (value) {
+            hostContext = value;
+            return const Scaffold();
+          },
+        ),
+      ),
+    );
+    final closed = showModelWelcome(
+      hostContext,
+      providers: providers,
+      openSettings: (section) {
+        showSettingsDialog(
+          hostContext,
+          section: section,
+          pageBuilder: (_, _) => const Text('Settings Body'),
+        );
+      },
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1600));
+
+    await tester.ensureVisible(find.text('Add Upstream'));
+    await tester.tap(find.text('Add Upstream'));
+    await settle(tester);
+    await closed;
+    expect(find.text('Pick a Model to Start'), findsNothing);
+    expect(find.text('Settings Body'), findsOneWidget);
   });
 
   testWidgets('an upstream with models: the step done, the model new '

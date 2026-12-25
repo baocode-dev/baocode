@@ -105,7 +105,7 @@ void main() {
       'claude-sonnet-4-5-20250929',
       firstParty: false,
     );
-    expect(request.body['max_tokens'], 32000);
+    expect(request.body['max_tokens'], 64000);
     expect(request.body['thinking'], {
       'type': 'enabled',
       'budget_tokens': 31999,
@@ -125,7 +125,7 @@ void main() {
 
   test("a provider's model: nothing it may not take", () async {
     final request = await asked('some-provider-model', firstParty: false);
-    expect(request.body['max_tokens'], 32000);
+    expect(request.body['max_tokens'], 64000);
     expect(request.body['thinking'], isNull);
     expect(request.body['output_config'], isNull);
     expect(request.body['context_management'], isNull);
@@ -173,4 +173,86 @@ void main() {
     expect(third.body['thinking'], {'type': 'adaptive'});
     expect(jsonEncode(third.body['output_config']), contains('high'));
   });
+
+  test(
+    'coreSystemPrompt replaces the default core prompt while keeping '
+    'appended rules, memory and CLAUDE.md; systemPrompt still wins',
+    () async {
+      final roundTripped = EngineOptions.fromJson(
+        EngineOptions(
+          cwd: '/tmp/project',
+          coreSystemPrompt: 'CUSTOM CORE',
+        ).toJson(),
+      );
+      expect(roundTripped.coreSystemPrompt, 'CUSTOM CORE');
+      expect(
+        EngineOptions.fromJson(EngineOptions(cwd: '/tmp/project').toJson())
+            .coreSystemPrompt,
+        isNull,
+      );
+      expect(
+        defaultCoreSystemPrompt(),
+        allOf(
+          contains('You are the coding agent built into BaoCode.'),
+          contains('# How you write'),
+        ),
+      );
+
+      h = await Harness.start(
+        firstParty: false,
+        files: {'CLAUDE.md': 'Always run the unit tests.'},
+        coreSystemPrompt: 'MY CUSTOM CORE INSTRUCTIONS',
+        appendSystemPrompt: 'APP EXTRA RULE',
+        script: [Reply.text('ok')],
+      );
+      await h.turn('hi');
+      final request = h.model.turns.first;
+      final system = jsonEncode(request.body['system']);
+      final messages = jsonEncode(request.body['messages']);
+      expect(system, contains('MY CUSTOM CORE INSTRUCTIONS'));
+      expect(system, contains('APP EXTRA RULE'));
+      expect(system, contains('# Memory'));
+      expect(system, contains('<total_tokens>'));
+      expect(
+        system,
+        isNot(contains('You are the coding agent built into BaoCode.')),
+      );
+      expect(system, isNot(contains('# Honesty over agreement')));
+      expect(messages, contains('Always run the unit tests.'));
+      await h.dispose();
+
+      // Own systemPrompt (bot conversations) takes precedence over coreSystemPrompt.
+      h = await Harness.start(
+        firstParty: false,
+        systemPrompt: 'BOT OWN PROMPT',
+        coreSystemPrompt: 'MY CUSTOM CORE INSTRUCTIONS',
+        appendSystemPrompt: 'APP EXTRA RULE',
+        script: [Reply.text('ok')],
+      );
+      await h.turn('hi');
+      final botSystem = jsonEncode(h.model.turns.first.body['system']);
+      expect(botSystem, contains('BOT OWN PROMPT'));
+      expect(botSystem, contains('APP EXTRA RULE'));
+      expect(botSystem, isNot(contains('MY CUSTOM CORE INSTRUCTIONS')));
+    },
+  );
+
+  test(
+    'quickQuery raises small max_tokens floor for unknown custom models when '
+    'thinking cannot be explicitly disabled',
+    () async {
+      h = await Harness.start(
+        firstParty: false,
+        model: 'deepseek-v4.1-flash',
+        environment: {'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'deepseek-v4.1-flash'},
+        script: [Reply.text('hi there'), Reply.text('Custom Title')],
+      );
+      await h.turn('hello');
+      await h.turn('/rename');
+      final aux = h.model.turns.last;
+      expect(aux.body['model'], 'deepseek-v4.1-flash');
+      expect(aux.body['thinking'], isNull);
+      expect(aux.body['max_tokens'], greaterThanOrEqualTo(1024));
+    },
+  );
 }

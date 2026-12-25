@@ -3,12 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:baocode/chat/widgets/tool_call_row.dart'
-    show todoDoingIcon, todoDoneIcon, todoOpenIcon;
+    show TodoNumberedList, TodoProgressRing, todoOpenIcon;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/edit_detail.dart';
 import 'package:baocode/ide/ide_code_diff.dart';
 import 'package:baocode/chat/panels/activity_strip.dart';
+import 'package:baocode/chat/widgets/agent_message_block.dart';
 import 'package:baocode/chat/widgets/agent_message_card.dart';
 import 'package:baocode/chat/widgets/agent_step.dart';
 import 'package:baocode/chat/widgets/chat_item_view.dart';
@@ -20,7 +21,6 @@ import 'package:baocode/chat/widgets/wheel_latch.dart';
 import 'package:baocode/ide/terminal/terminal_colors.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/theme/app_theme.dart';
-import 'package:baocode/theme/workbench_theme.dart' show themeColors;
 
 /// [item] as the history shows it, opened or not; taps toggle it.
 Future<void> pumpStep(WidgetTester tester, ChatItem item) async {
@@ -62,9 +62,14 @@ void main() {
       );
       expect(find.byType(AgentMessageCard), findsOneWidget);
       expect(find.byType(UserMessageBubble), findsNothing);
+      expect(find.byIcon(Icons.south_west_rounded), findsOneWidget);
+      expect(find.byType(ChatKernelAvatar), findsOneWidget);
       expect(find.text('Count entries'), findsOneWidget);
+      expect(find.text('B is done.'), findsNothing);
       expect(find.textContaining('<agent-message'), findsNothing);
-      await tester.tap(find.byType(AgentMessageCard));
+      await tester.tap(find.text('Count entries'));
+      await tester.pump();
+      expect(find.text('B is done.'), findsOneWidget);
       expect(edits, 0);
     });
 
@@ -256,8 +261,8 @@ void main() {
       );
     });
 
-    testWidgets('an edit, compact: one line with its counts, opening to '
-        'the diff', (tester) async {
+    testWidgets('an edit, compact (the default): one line with its counts, '
+        'opening to the diff', (tester) async {
       EditDetail.current.value = EditDetail.compact;
       addTearDown(() => EditDetail.current.value = EditDetail.card);
       await pumpStep(tester, edit);
@@ -283,6 +288,67 @@ void main() {
       );
       expect(find.text('+5', findRichText: true), findsOneWidget);
       expect(find.textContaining('-0', findRichText: true), findsNothing);
+    });
+
+    testWidgets('failed and denied Write/Edit tool calls show failure state '
+        'instead of Wrote/Edited', (tester) async {
+      const writeDenied = ToolCallItem(
+        kind: ToolKind.edit,
+        tool: 'Write',
+        target: 'SimulatorConfig.cs',
+        path: 'SimulatorConfig.cs',
+        status: ToolStatus.denied,
+        output: 'permission check failed: user denied permission',
+      );
+      await pumpStep(tester, writeDenied);
+      expect(header('Write denied SimulatorConfig.cs'), findsOneWidget);
+      expect(find.byIcon(Icons.block_rounded), findsOneWidget);
+      expect(chatItemPlainText(writeDenied), 'Write denied SimulatorConfig.cs');
+      await tester.tap(header('Write denied SimulatorConfig.cs'));
+      await tester.pump();
+      expect(
+        find.text('permission check failed: user denied permission'),
+        findsOneWidget,
+      );
+
+      const editFailed = ToolCallItem(
+        kind: ToolKind.edit,
+        tool: 'Edit',
+        target: 'app.csproj',
+        path: 'app.csproj',
+        status: ToolStatus.failed,
+        output: 'target not found',
+      );
+      await pumpStep(tester, editFailed);
+      expect(header('Edit failed app.csproj'), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+      expect(chatItemPlainText(editFailed), 'Edit failed app.csproj');
+
+      const writeFailed = ToolCallItem(
+        kind: ToolKind.edit,
+        tool: 'Write',
+        target: 'notes.txt',
+        path: 'notes.txt',
+        status: ToolStatus.failed,
+        output: 'disk full',
+      );
+      await pumpStep(tester, writeFailed);
+      expect(header('Write failed notes.txt'), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+      expect(chatItemPlainText(writeFailed), 'Write failed notes.txt');
+
+      const editDenied = ToolCallItem(
+        kind: ToolKind.edit,
+        tool: 'Edit',
+        target: 'main.dart',
+        path: 'lib/main.dart',
+        status: ToolStatus.denied,
+        output: 'denied',
+      );
+      await pumpStep(tester, editDenied);
+      expect(header('Edit denied main.dart'), findsOneWidget);
+      expect(find.byIcon(Icons.block_rounded), findsOneWidget);
+      expect(chatItemPlainText(editDenied), 'Edit denied main.dart');
     });
 
     testWidgets('a search opens to its matches; a read does not open', (
@@ -318,6 +384,45 @@ void main() {
       await tester.pump();
       expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
     });
+
+    testWidgets(
+      'StepHeader reserves chevron slot so hovering never shifts text or trailing widget',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 240,
+                child: StepHeader(
+                  verb: 'Ran',
+                  object:
+                      'a very long command description that truncates inside the narrow column',
+                  trailing: const Text('tail'),
+                  onToggle: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final tailBefore = tester.getRect(find.text('tail'));
+        final textBefore = tester.getRect(
+          find.textContaining('Ran', findRichText: true),
+        );
+
+        final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await hover.addPointer(location: Offset.zero);
+        addTearDown(hover.removePointer);
+        await hover.moveTo(tester.getCenter(find.byType(StepHeader)));
+        await tester.pump();
+
+        expect(tester.getRect(find.text('tail')), tailBefore);
+        expect(
+          tester.getRect(find.textContaining('Ran', findRichText: true)),
+          textBefore,
+        );
+      },
+    );
 
     testWidgets('a thought counts its time while it streams, from 1s', (
       tester,
@@ -544,25 +649,29 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('a message to an agent: someone speaking, in amber, saying '
-        'it', (tester) async {
+    testWidgets('a message to an agent: SessionStep-style plain-text row with '
+        'leading icon, verb, muted kernel icon, peer name, and expandable body', (
+      tester,
+    ) async {
       await pumpStep(
         tester,
         const ToolCallItem(
           kind: ToolKind.message,
-          target: 'Report back',
-          output: 'Report back',
+          tool: 'SendMessage',
+          input: {'to': 'worker-1', 'message': 'Report back\nwith details'},
+          target: 'Report back with details',
+          output: 'Report back\nwith details',
         ),
       );
-      final icon = tester.widget<SvgPicture>(find.byType(SvgPicture));
-      expect(
-        icon.colorFilter,
-        ColorFilter.mode(
-          themeColors['symbolIcon.eventForeground'],
-          BlendMode.srcIn,
-        ),
-      );
-      expect(header('Said Report back'), findsOneWidget);
+      expect(find.byType(AgentMessageBlock), findsOneWidget);
+      expect(find.byIcon(Icons.north_east_rounded), findsOneWidget);
+      expect(find.byType(ChatKernelAvatar), findsOneWidget);
+      expect(find.text('worker-1'), findsOneWidget);
+      expect(find.text('Report back\nwith details'), findsNothing);
+
+      await tester.tap(find.text('worker-1'));
+      await tester.pump();
+      expect(find.text('Report back\nwith details'), findsOneWidget);
     });
 
     testWidgets('todos written: their count and the one in progress, opening '
@@ -589,6 +698,20 @@ void main() {
       expect(find.text('Read it'), findsOneWidget);
       expect(find.text('Test it'), findsOneWidget);
       expect(find.textContaining('☒'), findsNothing);
+      final rings = tester
+          .widgetList<TodoProgressRing>(
+            find.descendant(
+              of: find.byType(TodoNumberedList),
+              matching: find.byType(TodoProgressRing),
+            ),
+          )
+          .toList();
+      expect(rings, hasLength(2));
+      expect((rings[0].done, rings[0].total), (1, 1));
+      expect(
+        (rings[1].done, rings[1].total, rings[1].hasInProgress),
+        (0, 1, true),
+      );
       expect(
         [
           for (final svg in tester.widgetList<SvgPicture>(
@@ -596,7 +719,7 @@ void main() {
           ))
             (svg.bytesLoader as SvgAssetLoader).assetName,
         ],
-        [todoDoneIcon, todoDoingIcon, todoOpenIcon],
+        [todoOpenIcon],
       );
     });
 
@@ -677,7 +800,7 @@ void main() {
     final stop = tester.getRect(find.byIcon(Icons.stop_rounded));
     final strip = tester.getRect(find.byType(ActivityStrip));
     // The strip's margin and border, the row's margin and padding.
-    expect(stop.right, strip.right - (10 + 1 + 3 + 7));
+    expect(stop.right, strip.right - (10 + 1 + 3 + 10));
     final description = tester.getRect(find.text('比较三份飞机大战代码'));
     final detail = tester.getRect(find.text('· Read game.js'));
     expect(detail.left, greaterThan(description.right));
@@ -718,14 +841,15 @@ void main() {
       ),
     );
     final strip = tester.getRect(find.byType(ActivityStrip));
-    expect(keep.right, strip.right - (10 + 1 + 3 + 7));
+    expect(keep.right, strip.right - (10 + 1 + 3 + 10));
     expect(
       tester.getRect(find.text('-0')).right,
       lessThan(tester.getRect(find.text('Undo all')).left),
     );
   });
 
-  testWidgets('more than three subagents fold under a count', (tester) async {
+  testWidgets('more than three subagents come under a count, which folds '
+      'them', (tester) async {
     Future<void> pump(int count) => tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -754,6 +878,9 @@ void main() {
     expect(find.textContaining('subagents running'), findsNothing);
     await pump(4);
     expect(find.text('4 subagents running'), findsOneWidget);
+    expect(find.text('agent 0'), findsOneWidget);
+    await tester.tap(find.text('4 subagents running'));
+    await tester.pump();
     expect(find.text('agent 0'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
@@ -785,19 +912,20 @@ void main() {
         ),
       ),
     );
-    // Folded under a line counting them.
+    // Under a line counting them, shown.
     expect(find.text('10 background tasks running'), findsOneWidget);
-    expect(find.text('task 0'), findsNothing);
-    await tester.tap(find.text('10 background tasks running'));
-    await tester.pump();
     // That line and four rows, the strip's padding and its border.
-    expect(tester.getSize(find.byType(ActivityStrip)).height, 28 * 5 + 6 + 2);
+    expect(tester.getSize(find.byType(ActivityStrip)).height, 26 * 5 + 4 + 2);
     expect(find.text('task 0').hitTestable(), findsOneWidget);
     expect(find.text('task 9').hitTestable(), findsNothing);
 
     await tester.drag(find.text('task 0'), const Offset(0, -400));
     await tester.pump();
     expect(find.text('task 9').hitTestable(), findsOneWidget);
+    // Folded under it, clicked.
+    await tester.tap(find.text('10 background tasks running'));
+    await tester.pump();
+    expect(find.text('task 0'), findsNothing);
     // The ticking clock stopped.
     await tester.pumpWidget(const SizedBox());
   });
