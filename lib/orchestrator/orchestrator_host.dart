@@ -140,8 +140,7 @@ abstract final class OrchestratorAgentCatalog {
               label: opt.label,
               efforts: [for (final e in modelEfforts) e.id],
               isSelected: activeSelected == opt.id || activeSelected == refId,
-              isDefaultForNew:
-                  freshDefault == opt.id || freshDefault == refId,
+              isDefaultForNew: freshDefault == opt.id || freshDefault == refId,
             ),
           );
         }
@@ -170,8 +169,7 @@ abstract final class OrchestratorAgentCatalog {
               label: opt.label,
               efforts: [for (final e in modelEfforts) e.id],
               isSelected: activeSelected == opt.id || activeSelected == refId,
-              isDefaultForNew:
-                  freshDefault == opt.id || freshDefault == refId,
+              isDefaultForNew: freshDefault == opt.id || freshDefault == refId,
             ),
           );
         }
@@ -470,9 +468,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (wanted.isNotEmpty &&
           (kernelId == canonicalAgent ||
               !options.any((o) => parsePluginModelRef(o.id) != null))) {
-        return options
-                .where((o) => o.id.toLowerCase() == wanted)
-                .firstOrNull ??
+        return options.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
             options.where((o) => o.label.toLowerCase() == wanted).firstOrNull;
       }
       return null;
@@ -576,10 +572,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     final failedUp = upstreamOf(failedAgentId, failedModel);
-    final excluded = <String>{
-      ...triedKeys,
-      keyOf(failedAgentId, failedModel),
-    };
+    final excluded = <String>{...triedKeys, keyOf(failedAgentId, failedModel)};
 
     if (coordinatorAgentId != null &&
         coordinatorAgentId.trim().isNotEmpty &&
@@ -634,9 +627,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final seenErrors = <String>{};
     for (var i = 0; i < session.itemCount; i++) {
       final id = session.itemIdAt(i);
-      if (id != null &&
-          id.isNotEmpty &&
-          session.itemAt(i) is NoticeItem) {
+      if (id != null && id.isNotEmpty && session.itemAt(i) is NoticeItem) {
         seenErrors.add(id);
       }
     }
@@ -648,11 +639,17 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       _ensureCoordinatorListener(coord);
     }
 
-    _lastWorkerSummaries[memberName] = _sampleWorkerSummary(memberName, thread);
+    final prevSummary = _lastWorkerSummaries[memberName];
+    final nextSummary = _sampleWorkerSummary(memberName, thread);
+    _lastWorkerSummaries[memberName] = nextSummary;
 
     void listener() => _onWorkerSessionChanged(memberName, thread);
     _workerListeners[memberName] = listener;
     session.addListener(listener);
+
+    if (!identical(prevThread, thread) || prevSummary != nextSummary) {
+      _runtime?.notifyLiveChanged(structural: true);
+    }
   }
 
   /// Returns the live [AgentThread] currently backing [memberName], if open.
@@ -820,7 +817,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       return;
     }
 
-    final thread = existing != null && existing.isOpen && !existing.session.isDisposed
+    final thread =
+        existing != null && existing.isOpen && !existing.session.isDisposed
         ? existing
         : _reviveWorkerThread(member);
     if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
@@ -876,7 +874,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   }
 
   @override
-  Future<({String agentId, String modelId, String effort, String? newSessionId})>
+  Future<
+    ({String agentId, String modelId, String effort, String? newSessionId})
+  >
   switchMemberModel({
     required OrchestratorMemberView member,
     String? agentId,
@@ -1117,7 +1117,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   Future<void> resumeCoordinator({String? text}) async {
     if (_disposed) return;
     final coord = _coordinatorThread();
-    if (coord == null || coord.archived || !coord.isOpen || coord.session.isDisposed) {
+    if (coord == null ||
+        coord.archived ||
+        !coord.isOpen ||
+        coord.session.isDisposed) {
       return;
     }
     _ensureCoordinatorListener(coord);
@@ -1292,7 +1295,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   ) {
     final runtime = _runtime;
     final member = runtime?.snapshot.memberByNameOrSession(memberName);
-    final sid = thread.isOpen ? (thread.session.sessionId ?? thread.id) : thread.id;
+    final sid = thread.isOpen
+        ? (thread.session.sessionId ?? thread.id)
+        : thread.id;
     final probe = probeMember(memberName, sid);
     final status = (member?.status == OrchestratorLiveStatus.killed)
         ? OrchestratorLiveStatus.killed
@@ -1413,11 +1418,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       modelId: member.model.isNotEmpty ? member.model : null,
       effort: member.effort.isNotEmpty ? member.effort : null,
     );
-    attachWorkerThread(
-      member.name,
-      thread,
-      worktreePath: member.worktreePath,
-    );
+    attachWorkerThread(member.name, thread, worktreePath: member.worktreePath);
     return thread;
   }
 
@@ -1522,7 +1523,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       buf.writeln('Original task: ${member.brief}');
     }
     if (headSeq > 0) {
-      buf.writeln('Board head is #$headSeq — call `board_read()` for shared context.');
+      buf.writeln(
+        'Board head is #$headSeq — call `board_read()` for shared context.',
+      );
     }
     if (diffSummary != null && diffSummary.isNotEmpty) {
       buf
@@ -1568,11 +1571,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (parentSid != null && parentSid.isNotEmpty) {
       workspace.recordOrchestratorParentSession(sid, parentSid);
     }
-    runtime.updateMemberSessionId(
-      memberName,
-      sid,
-      worktreePath: worktreePath,
-    );
+    runtime.updateMemberSessionId(memberName, sid, worktreePath: worktreePath);
   }
 
   void _ensureCoordinatorListener(AgentThread coordinator) {
