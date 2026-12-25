@@ -12,6 +12,7 @@ import 'package:baocode/bots/bot_prompt.dart' show botEventMessage;
 import 'package:baocode/bots/bots.dart';
 import 'package:baocode/link/chat_codec.dart';
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
@@ -542,5 +543,92 @@ void main() {
       ),
       isEmpty,
     );
+  });
+
+  test('single-bot group while busy in another group: wakeup is kept and '
+      'delivers all missed messages once idle', () {
+    final other = groups.save(name: '私下群', members: [mia.id]);
+    final group = groups.save(name: '单人群', members: [mia.id]);
+    groups.send(other.id, text: '先处理这里');
+    expect(toldNames(), ['Mia']);
+    expect(groups.answering(mia.id), other.id);
+
+    // Send two messages while Mia is busy in another group.
+    groups.send(group.id, text: '第一条');
+    groups.send(group.id, text: '第二条');
+    expect(toldNames(), ['Mia']);
+    expect(groups.relay(group.id).holder, mia.id);
+    expect(groups.relay(group.id).waiting, isTrue);
+
+    // Once Mia finishes the other group, she wakes for this group with both.
+    groups.turnEnded(other.id, mia.id, '<bot_say>好了</bot_say>');
+    expect(toldNames(), ['Mia', 'Mia']);
+    expect(groups.answering(mia.id), group.id);
+    expect(groups.relay(group.id).waiting, isFalse);
+    expect(
+      told.last.$2,
+      contains('## #1 · 用户 · 2026-11-12 14:00:00 · new\n第一条'),
+    );
+    expect(
+      told.last.$2,
+      contains('## #2 · 用户 · 2026-11-12 14:00:00 · new\n第二条'),
+    );
+
+    // A non-busy failure with no one else free still drops the holder.
+    groups.turnEnded(group.id, mia.id, '', failed: true);
+    expect(groups.relay(group.id).holder, isNull);
+    expect(toldNames(), ['Mia', 'Mia']);
+  });
+
+  test('all bots busy in a multi-bot group: wakeup waits for target bot', () {
+    final other1 = groups.save(name: 'g1', members: [mia.id]);
+    final other2 = groups.save(name: 'g2', members: [leo.id]);
+    final group = groups.save(name: '双人群', members: [mia.id, leo.id]);
+    groups.send(other1.id, text: '忙1');
+    groups.send(other2.id, text: '忙2');
+
+    groups.send(group.id, text: '@Mia 找你');
+    expect(groups.relay(group.id).holder, mia.id);
+    expect(groups.relay(group.id).waiting, isTrue);
+    expect(toldNames(), ['Mia', 'Leo']);
+
+    groups.turnEnded(other1.id, mia.id, '<bot_say>完</bot_say>');
+    expect(groups.answering(mia.id), group.id);
+    expect(told.last.$2, contains('找你'));
+  });
+
+  test('single-bot group while busy in private chat: wakes when session '
+      'finishes streaming', () async {
+    groups.tell = null;
+    final group = groups.save(name: '单人群', members: [mia.id]);
+    final session = bots.threadFor(mia).session;
+    session.send(const ComposerMessage(text: '私聊中'));
+    for (var i = 0; i < 300 && !session.isStreaming; i++) {
+      await wait(10);
+    }
+    expect(session.isStreaming, isTrue);
+
+    groups.send(group.id, text: '群消息1');
+    groups.send(group.id, text: '群消息2');
+    expect(groups.relay(group.id).holder, mia.id);
+    expect(groups.relay(group.id).waiting, isTrue);
+    expect(groups.answering(mia.id), isNull);
+
+    session.stop();
+    for (var i = 0; i < 300 && groups.answering(mia.id) != group.id; i++) {
+      await wait(10);
+    }
+    expect(groups.answering(mia.id), group.id);
+    expect(groups.relay(group.id).waiting, isFalse);
+    final items = [
+      for (var i = 0; i < session.itemCount; i++) session.itemAt(i),
+    ];
+    final groupNotes = items.whereType<UserMessageItem>().where(
+      (item) => ChatCodec.botGroupOf(item) == group.id,
+    );
+    expect(groupNotes, hasLength(1));
+    final text = groupNotes.single.text;
+    expect(text, contains('群消息1'));
+    expect(text, contains('群消息2'));
   });
 }

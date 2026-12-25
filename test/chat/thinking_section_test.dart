@@ -70,4 +70,39 @@ void main() {
     expect(thinkingParts(185), ('Thought', '3m 5s'));
     expect(thinkingParts(12), ('Thought', '12s'));
   });
+
+  testWidgets('expanding mid-stream jumps to the newest lines and follows', (
+    tester,
+  ) async {
+    String lines(int count) =>
+        [for (var i = 0; i < count; i++) 'Line $i of the thought.'].join('\n');
+    Future<void> show(String text, {required bool expanded}) =>
+        tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: ThinkingSection(
+                text: text,
+                seconds: null,
+                expanded: expanded,
+                onToggle: () {},
+              ),
+            ),
+          ),
+        );
+    await show(lines(20), expanded: false);
+    expect(find.byType(Scrollable), findsNothing);
+
+    await show(lines(20), expanded: true);
+    await tester.pump();
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(position.pixels, position.maxScrollExtent);
+
+    await show(lines(24), expanded: true);
+    await tester.pump();
+    expect(position.pixels, position.maxScrollExtent);
+  });
 }

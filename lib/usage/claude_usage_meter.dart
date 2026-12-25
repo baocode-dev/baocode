@@ -37,6 +37,7 @@ class ClaudeUsageMeter {
   ClaudeUsageMeter({
     required this.record,
     required this.session,
+    this.parentSessionId,
     this.provider = 'claude-code',
     this.providerName,
     this.quota,
@@ -61,6 +62,10 @@ class ClaudeUsageMeter {
 
   /// The conversation's id as it is now (the CLI tells it at start).
   final String? Function() session;
+
+  /// Optional coordinator session id owning this worker session for immediate
+  /// first-packet usage roll-up.
+  final String? parentSessionId;
   final String provider;
 
   /// The plan or the login it went as ("Claude Max").
@@ -196,6 +201,7 @@ class ClaudeUsageMeter {
       protocol: 'anthropic',
       model: _clean(_model ?? ''),
       session: session(),
+      parentSessionId: parentSessionId,
     );
   }
 
@@ -215,6 +221,7 @@ class ClaudeUsageMeter {
       protocol: 'anthropic',
       model: _clean(call.model ?? ''),
       session: session(),
+      parentSessionId: parentSessionId,
       requestClass: call.parent == null ? UsageClass.main : UsageClass.subagent,
       agentId: call.parent,
       agentType: agent?.type,
@@ -267,6 +274,7 @@ class ClaudeUsageMeter {
               protocol: 'anthropic',
               model: _clean(_model ?? ''),
               session: session(),
+              parentSessionId: parentSessionId,
             ),
           ),
         );
@@ -498,6 +506,7 @@ class ClaudeUsageMeter {
       geo: tokens.geo,
       serverTools: tokens.serverTools,
       session: session(),
+      parentSessionId: parentSessionId,
       requestClass: call.parent == null ? UsageClass.main : UsageClass.subagent,
       context: switch (call.parent == null ? makeup?.call() : null) {
         final detail? => usageContextOf(
@@ -637,6 +646,7 @@ class ClaudeUsageMeter {
           protocol: 'anthropic',
           model: _clean(_auxiliaryModel(usage) ?? most ?? _model ?? ''),
           session: session(),
+          parentSessionId: parentSessionId,
           requestClass: UsageClass.auxiliary,
           input: past.input,
           output: past.output,

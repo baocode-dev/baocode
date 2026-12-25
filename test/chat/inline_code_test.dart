@@ -283,29 +283,32 @@ void main() {
     });
     await themes.initialize();
 
-    // Dark themes with blue links -> muted warm sand, readable contrast.
-    for (final id in const ['Dark Modern', 'Obsidian Indigo']) {
-      await themes.setColorTheme(id);
-      final hsl = HSLColor.fromColor(AppColors.inlineCode);
-      expect(hsl.hue, inInclusiveRange(15.0, 45.0));
-      expectChipReadable(id);
+    // Inline code leans on the theme's primary accent hue, muted and readable.
+    double hueDistance(double a, double b) {
+      final d = (a - b).abs() % 360;
+      return d > 180 ? 360 - d : d;
     }
 
-    // Light theme with blue links -> warm copper-brown, never olive-green (>40°).
-    await themes.setColorTheme('Light Modern');
-    final lightHsl = HSLColor.fromColor(AppColors.inlineCode);
-    expect(lightHsl.hue, inInclusiveRange(15.0, 38.0));
-    expectChipReadable('Light Modern');
-
-    // Themes whose links are already warm shift inline code to muted slate-teal.
-    for (final id in const ['Bao Dark', 'Bao Light', 'Solarized Light']) {
+    for (final id in const [
+      'Dark Modern',
+      'Obsidian Indigo',
+      'Light Modern',
+      'Bao Dark',
+      'Bao Light',
+      'Solarized Light',
+    ]) {
       await themes.setColorTheme(id);
+      final accent = HSLColor.fromColor(AppColors.accent);
       final hsl = HSLColor.fromColor(AppColors.inlineCode);
       expect(
-        hsl.hue,
-        inInclusiveRange(165.0, 220.0),
-        reason:
-            '$id has warm links so inlineCode should shift to cool slate-teal',
+        hueDistance(hsl.hue, accent.hue),
+        lessThanOrEqualTo(12.0),
+        reason: '$id inlineCode should follow the theme accent hue',
+      );
+      expect(
+        hsl.saturation,
+        inInclusiveRange(0.05, 0.45),
+        reason: '$id inlineCode should stay a muted accent tint',
       );
       expectChipReadable(id);
     }

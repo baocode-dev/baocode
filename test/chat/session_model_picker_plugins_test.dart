@@ -1263,4 +1263,69 @@ void main() {
       ['codex', 'hidden', 'new-one', '_builtin'],
     );
   });
+
+  testWidgets('switching session closes open SessionModelPicker menu (#1652)', (
+    tester,
+  ) async {
+    ChatSession makeSession(List<KernelOption> options) {
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (_) => _FakeKernel(descriptor, options),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/tmp/project'),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+      return session;
+    }
+
+    final sessionA = makeSession([
+      _builtin('default', 'Alpha Model'),
+      _builtin('opus', 'Alpha Opus'),
+    ]);
+    final sessionB = makeSession([
+      _builtin('default', 'Beta Model'),
+      _builtin('sonnet', 'Beta Sonnet'),
+    ]);
+    final pickerKey = GlobalKey<ComposerPickerState>();
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+
+    Future<void> pumpSession(ChatSession session) => tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomLeft,
+            child: SessionModelPicker(
+              session: session,
+              pickerKey: pickerKey,
+              focusNode: focus,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await pumpSession(sessionA);
+    await tester.tap(find.byType(SessionModelPicker));
+    await tester.pumpAndSettle();
+    expect(find.text('Alpha Opus'), findsOneWidget);
+    expect(FloatingRegistry.isPopoverOpen, isTrue);
+
+    await pumpSession(sessionB);
+    await tester.pump();
+    expect(find.text('Alpha Opus'), findsNothing);
+    expect(find.text('Beta Sonnet'), findsNothing);
+    expect(FloatingRegistry.isPopoverOpen, isFalse);
+  });
 }

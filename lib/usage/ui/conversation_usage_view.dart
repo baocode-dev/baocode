@@ -88,6 +88,8 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
       _filter = const UsageFilter();
       _sessionId = _idOf(widget);
       _calls = const [];
+      _all = null;
+      _summary = null;
       _loading = true;
       unawaited(_load());
     }
@@ -238,7 +240,7 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
         UsageIconButton(
           icon: Codicons.refresh,
           tooltip: l10n.ustatRefresh,
-          onPressed: () => unawaited(_load(force: true)),
+          onPressed: () => _load(force: true),
         ),
       ],
       children: [

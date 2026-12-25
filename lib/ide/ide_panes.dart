@@ -21,6 +21,7 @@
 // container's menu. The separator runs edge to edge in `panel.border`, as
 // the side bars' other dividers, not inset in `sideBarSectionHeader.border`.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -502,15 +503,21 @@ class IdePaneAction extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onPressed,
+    this.spinning = false,
   });
 
   final IconData icon;
   final String tooltip;
-  final VoidCallback? onPressed;
+  final FutureOr<void> Function()? onPressed;
+  final bool spinning;
 
   @override
-  Widget build(BuildContext context) =>
-      IdeActionButton(icon: icon, tooltip: tooltip, onPressed: onPressed);
+  Widget build(BuildContext context) => IdeActionButton(
+    icon: icon,
+    tooltip: tooltip,
+    spinning: spinning,
+    onPressed: onPressed,
+  );
 }
 
 /// A view container's 35px title (Modern UI: 12px semibold, as cased,

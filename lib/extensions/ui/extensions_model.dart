@@ -100,6 +100,7 @@ class ExtensionsModel extends ChangeNotifier {
   List<GalleryExtensionSummary>? popular;
   Object? popularError;
   Future<void>? _popular;
+  Future<void>? _checkingUpdates;
 
   final Map<String, ExtensionBusy> busy = {};
 
@@ -123,8 +124,13 @@ class ExtensionsModel extends ChangeNotifier {
 
   String get queryText => _queryText;
 
+  /// Whether [checkUpdates] is currently querying Open VSX.
+  bool get checkingUpdates => _checkingUpdates != null;
+
   bool get loading =>
-      searching || (installed == null && installedError == null);
+      searching ||
+      checkingUpdates ||
+      (installed == null && installedError == null);
 
   InstalledExtension? installedFor(String id) {
     final key = id.toLowerCase();
@@ -309,7 +315,21 @@ class ExtensionsModel extends ChangeNotifier {
 
   /// Looks for newer compatible versions of the installed extensions that
   /// came from Open VSX.
-  Future<void> checkUpdates() async {
+  Future<void> checkUpdates() {
+    if (_checkingUpdates case final running?) return running;
+    late final Future<void> task;
+    task = _checkUpdates().whenComplete(() {
+      if (identical(_checkingUpdates, task)) {
+        _checkingUpdates = null;
+        _notify();
+      }
+    });
+    _checkingUpdates = task;
+    _notify();
+    return task;
+  }
+
+  Future<void> _checkUpdates() async {
     for (final extension in installed ?? const <InstalledExtension>[]) {
       if (!extension.fromGallery) continue;
       try {

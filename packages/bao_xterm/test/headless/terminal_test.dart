@@ -197,6 +197,15 @@ void main() {
       expect(positions.last, 0);
       expect(_line(term, 0), '19');
       expect(term.buffer.lines.length, 5);
+      // Scrolling up then clearing resets isUserScrolling so new lines follow
+      // the bottom.
+      await _write(term, List<String>.generate(15, (i) => 'a$i').join('\r\n'));
+      term.scrollToLine(2);
+      expect(term.bufferService.isUserScrolling, isTrue);
+      term.clear();
+      expect(term.bufferService.isUserScrolling, isFalse);
+      await _write(term, List<String>.generate(10, (i) => 'b$i').join('\r\n'));
+      expect(term.buffer.ydisp, term.buffer.ybase);
       term.dispose();
     });
 

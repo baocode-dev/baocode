@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import '../../base/cancellation.dart'
     show CancellationException, CancellationToken;
+import '../../network/network_proxy_io.dart';
 
 /// A response: its status and body, read once.
 class GalleryResponse {
@@ -72,21 +73,38 @@ class GalleryNetworkException implements Exception {
   String toString() => 'GalleryNetworkException($url): $message';
 }
 
-/// [GalleryHttp] with dart:io's client: no proxy (the gallery is fetched
-/// directly, as the runtime download does), up to 5 redirects, a
-/// `User-Agent` of the app's.
+/// [GalleryHttp] with dart:io's client: follows [NetworkProxy] by default,
+/// up to 5 redirects, and a `User-Agent` of the app's.
 class IoGalleryHttp implements GalleryHttp {
   IoGalleryHttp({
-    String userAgent = 'BaoCode',
-    Duration connectionTimeout = const Duration(seconds: 20),
+    this.userAgent = 'BaoCode',
+    this.connectionTimeout = const Duration(seconds: 20),
     this.stallTimeout = const Duration(seconds: 60),
-  }) : _client = HttpClient()
-         ..findProxy = ((_) => 'DIRECT')
-         ..userAgent = userAgent
-         ..connectionTimeout = connectionTimeout
-         ..idleTimeout = const Duration(seconds: 15);
+    String Function(Uri url)? findProxy,
+  }) : _findProxy = findProxy ?? NetworkProxy.instance.findProxy,
+       _tracksNetworkProxy = findProxy == null {
+    if (_tracksNetworkProxy) {
+      NetworkProxy.instance.routeChanges.addListener(_resetClient);
+    }
+  }
 
-  final HttpClient _client;
+  final String userAgent;
+  final Duration connectionTimeout;
+  final String Function(Uri url) _findProxy;
+  final bool _tracksNetworkProxy;
+  HttpClient? _client;
+
+  HttpClient get _http => _client ??= HttpClient()
+    ..findProxy = _findProxy
+    ..userAgent = userAgent
+    ..connectionTimeout = connectionTimeout
+    ..idleTimeout = const Duration(seconds: 15);
+
+  void _resetClient() {
+    final old = _client;
+    _client = null;
+    old?.close();
+  }
 
   /// How long a response may stall before it fails.
   final Duration stallTimeout;
@@ -105,7 +123,7 @@ class IoGalleryHttp implements GalleryHttp {
       }),
     );
     try {
-      request = await _client.getUrl(url);
+      request = await _http.getUrl(url);
       if (cancel.isCancellationRequested) {
         request.abort(const CancellationException());
         throw const CancellationException();
@@ -158,7 +176,14 @@ class IoGalleryHttp implements GalleryHttp {
     }
   }
 
-  void close() => _client.close(force: true);
+  void close() {
+    if (_tracksNetworkProxy) {
+      NetworkProxy.instance.routeChanges.removeListener(_resetClient);
+    }
+    final old = _client;
+    _client = null;
+    old?.close(force: true);
+  }
 }
 
 Stream<List<int>> _untilDone(Stream<List<int>> body, void Function() done) =>

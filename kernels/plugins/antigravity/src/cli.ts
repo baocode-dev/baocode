@@ -341,6 +341,7 @@ async function execCli(opts: {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
     });
   } catch (error) {
     throw new AgyUnavailable("Antigravity could not start", {
@@ -1587,6 +1588,7 @@ export function killProcessBestEffort(
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
+        windowsHide: true,
       });
     } else {
       proc.kill("SIGTERM");
@@ -1682,6 +1684,7 @@ export async function runHeadlessRemoteSignIn(
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",
+        windowsHide: true,
       },
     );
   } catch (error) {

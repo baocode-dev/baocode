@@ -41,6 +41,16 @@ class ResponsesResponseTranslator {
   final JsonValue _request;
 
   bool hasEmittedToolUse = false;
+  bool _completed = false;
+  bool _errored = false;
+
+  /// Whether a terminal `response.completed` or `response.incomplete` event
+  /// was translated (and `message_stop` emitted).
+  bool get completed => _completed;
+
+  /// Whether an upstream `error` or `response.failed` event was translated.
+  bool get errored => _errored;
+
   int blockIndex = 0;
   bool _hasTextDelta = false;
   bool _textBlockOpen = false;
@@ -78,9 +88,11 @@ class ResponsesResponseTranslator {
     final output = StringBuffer();
     switch (type) {
       case 'error':
+        _errored = true;
         output.write(_streamError(root));
       case 'response.failed':
         // Its error is the response's (context_length_exceeded, …).
+        _errored = true;
         output.write(_streamError(root.get('response')));
       case 'response.created':
         output.write(
@@ -143,6 +155,7 @@ class ResponsesResponseTranslator {
         // Waits for the item, with its query, at output_item.done.
         break;
       case 'response.completed' || 'response.incomplete':
+        _completed = true;
         final response = root.get('response');
         output
           ..write(_finalizeThinkingBlock())

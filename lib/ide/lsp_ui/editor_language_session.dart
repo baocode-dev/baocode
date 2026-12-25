@@ -183,6 +183,9 @@ class EditorLanguageSession extends ChangeNotifier
         languageId: _languageId,
       );
     }
+    _lastDocDiagnostics = languages.diagnosticsFor(path);
+    _lastCodeActionsSupported = supports(LanguageRequest.codeActions);
+    _lastSemanticSupported = supports(LanguageRequest.semanticTokens);
     _scheduleSemanticTokens(delay: Duration.zero);
   }
 
@@ -337,10 +340,33 @@ class EditorLanguageSession extends ChangeNotifier
     }
   }
 
+  List<LspDiagnostic> _lastDocDiagnostics = const [];
+  bool _lastCodeActionsSupported = false;
+  bool _lastSemanticSupported = false;
+  int? _semanticFetchedVersion;
+
   void _languagesChanged() {
     if (_disposed) return;
-    if (_semantic == null) _scheduleSemanticTokens();
-    _scheduleLightbulb();
+    final semanticSupported = supports(LanguageRequest.semanticTokens);
+    if (semanticSupported &&
+        (!_lastSemanticSupported ||
+            (_semantic == null && _semanticFetchedVersion != _version))) {
+      _scheduleSemanticTokens();
+    }
+    _lastSemanticSupported = semanticSupported;
+
+    final codeActionsSupported = supports(LanguageRequest.codeActions);
+    final docDiagnostics = languages.diagnosticsFor(path);
+    final diagnosticsChanged = !_sameDiagnostics(
+      docDiagnostics,
+      _lastDocDiagnostics,
+    );
+    if (codeActionsSupported != _lastCodeActionsSupported ||
+        diagnosticsChanged) {
+      _lastCodeActionsSupported = codeActionsSupported;
+      _lastDocDiagnostics = docDiagnostics;
+      _scheduleLightbulb();
+    }
     notifyListeners();
   }
 
@@ -449,13 +475,16 @@ class EditorLanguageSession extends ChangeNotifier
     if (_disposed || !supports(LanguageRequest.semanticTokens)) return;
     final request = ++_semanticRequest;
     final snapshot = _snapshot;
+    final requestedVersion = _version;
     List<LspSemanticToken>? tokens;
     try {
       tokens = await languages.semanticTokens(path);
     } catch (error) {
       return;
     }
-    if (_disposed || request != _semanticRequest || tokens == null) return;
+    if (_disposed || request != _semanticRequest) return;
+    _semanticFetchedVersion = requestedVersion;
+    if (tokens == null) return;
     // Tokens for an older text still apply to the lines it did not change.
     _semanticSource = (snapshot, tokens);
     await _styleSemanticTokens();

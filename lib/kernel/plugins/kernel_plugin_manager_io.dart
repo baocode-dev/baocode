@@ -11,6 +11,7 @@ import 'package:flutter/material.dart' show Icons;
 import 'package:path/path.dart' as p;
 
 import '../../models/secret_store.dart';
+import '../../network/network_proxy_io.dart';
 import '../../platform/data_dir.dart'
     show DataDirectory, expandDataDirectory, writeFileAtomically;
 import '../../remote/remote_location.dart' show RemoteLocation;
@@ -70,6 +71,8 @@ class IoKernelPluginManager extends KernelPluginManager {
     PluginInstaller? installer,
     this._readLocale,
     Future<Map<String, String>> Function()? environment,
+    Future<Map<String, String>> Function()? proxyEnvironment,
+    Listenable? proxyRouteChanges,
     Future<bool> Function(Uri url)? onOpenUrl,
     this._channelFactoryFor,
     this.modelRefreshTimeout = const Duration(seconds: 5),
@@ -88,6 +91,8 @@ class IoKernelPluginManager extends KernelPluginManager {
        _logsDirOverride = logsDir,
        _dataDirOverride = dataDir,
        _environment = environment ?? ClaudeEnvironment.of,
+       _proxyEnvironment = proxyEnvironment ?? NetworkProxy.instance.environment,
+       _proxyRouteChanges = proxyRouteChanges ?? NetworkProxy.instance.routeChanges,
        _onOpenUrl = onOpenUrl ?? ((uri) => openExternal(uri.toString())),
        _appVersion = appVersion ?? currentAppVersion,
        _verifyStagedOverride = verifyStaged {
@@ -118,9 +123,11 @@ class IoKernelPluginManager extends KernelPluginManager {
           bunRuntime: this.bun,
           runtimeAssets: _assets,
           environment: _environment,
+          proxyEnvironment: _proxyEnvironment,
           appVersion: _appVersion,
           hostApi: _hostApi,
         );
+    _proxyRouteChanges.addListener(_onProxyRouteChanged);
   }
 
   final UserSettings? _settings;
@@ -132,6 +139,8 @@ class IoKernelPluginManager extends KernelPluginManager {
   final String? _dataDirOverride;
   final String Function()? _readLocale;
   final Future<Map<String, String>> Function() _environment;
+  final Future<Map<String, String>> Function() _proxyEnvironment;
+  final Listenable _proxyRouteChanges;
   final Future<bool> Function(Uri url) _onOpenUrl;
   final PluginChannelFactory? Function(String pluginId)? _channelFactoryFor;
   final Duration modelRefreshTimeout;
@@ -186,6 +195,7 @@ class IoKernelPluginManager extends KernelPluginManager {
   bool _disposed = false;
   Future<void>? _initializing;
   int _lastRegistryGeneration = 0;
+  int _proxyPushGeneration = 0;
   Future<List<InstalledPluginRecord>>? _registryCheckInFlight;
   Timer? _registryCheckTimer;
 
@@ -358,10 +368,73 @@ class IoKernelPluginManager extends KernelPluginManager {
   @override
   void dispose() {
     _disposed = true;
+    _proxyRouteChanges.removeListener(_onProxyRouteChanged);
     _registryCheckTimer?.cancel();
     _registryCheckTimer = null;
     _quotaChanges.dispose();
     super.dispose();
+  }
+
+  void _onProxyRouteChanged() {
+    if (_disposed) return;
+    final localRunning = [
+      for (final proc in _processes.values)
+        if (proc.isRunning) proc,
+    ];
+    final remoteRunning = <String, List<PluginProcess>>{};
+    for (final MapEntry(:key, :value) in _remoteProcesses.entries) {
+      if (value.isRunning) {
+        (remoteRunning[key.$1] ??= []).add(value);
+      }
+    }
+    if (localRunning.isEmpty && remoteRunning.isEmpty) return;
+    final gen = ++_proxyPushGeneration;
+    unawaited(_pushProxyUpdate(gen, localRunning, remoteRunning));
+  }
+
+  Future<void> _pushProxyUpdate(
+    int gen,
+    List<PluginProcess> localRunning,
+    Map<String, List<PluginProcess>> remoteRunning,
+  ) async {
+    final tasks = <Future<void>>[];
+    if (localRunning.isNotEmpty) {
+      tasks.add(() async {
+        final proxyEnv = await _safeProxyEnvironment();
+        if (_disposed || gen != _proxyPushGeneration) return;
+        await Future.wait([
+          for (final proc in localRunning)
+            if (proc.isRunning) proc.notifyProxyUpdated(proxyEnv),
+        ]);
+      }());
+    }
+    final bridge = remoteBridge;
+    if (bridge != null && remoteRunning.isNotEmpty) {
+      for (final MapEntry(key: host, value: procs) in remoteRunning.entries) {
+        tasks.add(() async {
+          Map<String, String> remoteProxyEnv;
+          try {
+            remoteProxyEnv = await bridge.proxyEnvironment(host);
+          } on Object {
+            return;
+          }
+          if (_disposed || gen != _proxyPushGeneration) return;
+          await Future.wait([
+            for (final proc in procs)
+              if (proc.isRunning) proc.notifyProxyUpdated(remoteProxyEnv),
+          ]);
+        }());
+      }
+    }
+    await Future.wait(tasks);
+  }
+
+  Future<Map<String, String>> _safeProxyEnvironment() async {
+    try {
+      return await _proxyEnvironment();
+    } on Object {
+      return const {};
+    }
   }
 
   void _notify() {
@@ -681,6 +754,7 @@ class IoKernelPluginManager extends KernelPluginManager {
       readSecrets: () async => const {},
       readLocale: _readLocale,
       readEnvironment: _environment,
+      readProxyEnvironment: _proxyEnvironment,
     );
     try {
       await probe.ensureStarted();
@@ -2131,6 +2205,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     _statusErrors.removeWhere((k, _) => matches(k));
     _loadingStatuses.removeWhere(matches);
     _actionProgress.removeWhere((k, _) => matches(k));
+    clearPluginTaskState(canonicalId);
   }
 
   Future<void> _ensureLocalRuntimeIfNeeded(String pluginId) async {
@@ -2509,6 +2584,7 @@ class IoKernelPluginManager extends KernelPluginManager {
         readSecrets: () => secretsOf(record.id),
         readLocale: _readLocale,
         readEnvironment: _environment,
+        readProxyEnvironment: _proxyEnvironment,
         onOpenUrl: _onOpenUrl,
         onGetSecret: (key) =>
             _secrets.read(KernelPluginManager.kvSecretKeyOf(record.id, key)),

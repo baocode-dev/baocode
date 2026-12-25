@@ -289,9 +289,8 @@ class _IdeExtensionsViewState extends State<IdeExtensionsView> {
               IdePaneAction(
                 icon: Codicons.refresh,
                 tooltip: l10n.commonRefresh,
-                onPressed: session.loading
-                    ? null
-                    : () => unawaited(session.refresh()),
+                spinning: session.loading,
+                onPressed: session.loading ? null : session.refresh,
               ),
               IdePaneAction(
                 icon: Codicons.clearAll,

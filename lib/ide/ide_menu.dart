@@ -77,9 +77,13 @@ class IdeMenuAction extends IdeMenuEntry {
     this.icon,
     this.keepOpen = false,
     this.checkedNow,
+    this.leadingWidth,
   });
 
   final String label;
+
+  /// Space before the label, including any check mark.
+  final double? leadingWidth;
 
   /// Before [label] (a project's icon, a codicon), 16px square; an [Icon]
   /// takes the label's color and 16px unless it says otherwise.
@@ -130,6 +134,7 @@ Future<void> showIdeMenu(
   bool iconsInCheckColumn = false,
   bool speedSearch = false,
   bool secondary = false,
+  Future<void>? dismiss,
   required List<IdeMenuEntry> entries,
 }) async {
   assert(position != null || anchor != null);
@@ -171,7 +176,14 @@ Future<void> showIdeMenu(
   }
   final VoidCallback? chosen;
   try {
-    chosen = await navigator.push(route);
+    final selection = navigator.push(route);
+    // A connection-bound menu can outlive its anchor in the overlay.
+    unawaited(
+      dismiss?.then((_) {
+        if (route.isActive && navigator.mounted) navigator.removeRoute(route);
+      }),
+    );
+    chosen = await selection;
   } finally {
     for (final scope in scopes) {
       scope.onMenu(false);
@@ -953,7 +965,7 @@ class _MenuItem extends StatelessWidget {
               child: Row(
                 children: [
                   SizedBox(
-                    width: _em2,
+                    width: action.leadingWidth ?? _em2,
                     child: checked
                         ? Icon(
                             Codicons.menuSelection,

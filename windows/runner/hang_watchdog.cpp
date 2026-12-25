@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cwchar>
+#include <memory>
 #include <string>
 
 #include "crash_report.h"
@@ -94,9 +95,37 @@ void RegisterFastFailModule() {
 }
 
 
+// Serializes in-process DbgHelp/MiniDump reports between Watch() and
+// ReportPresentStall() without std::mutex (see log_folder.cpp). OnCrash does
+// not take this lock so an exception while writing a report cannot deadlock.
+SRWLOCK g_report_lock = SRWLOCK_INIT;
+std::atomic<int> g_present_reports{0};
+std::atomic<bool> g_present_writing{false};
+
 void WriteOwnReport(const char* reason) {
+  ::AcquireSRWLockExclusive(&g_report_lock);
   crash_report::Write(ReportFolder(), ::GetCurrentProcess(),
                       ::GetCurrentProcessId(), g_windows_thread, reason);
+  ::ReleaseSRWLockExclusive(&g_report_lock);
+}
+
+DWORD WINAPI WritePresentStall(LPVOID param) {
+  std::unique_ptr<std::string> reason(static_cast<std::string*>(param));
+  if (g_loop_ended.load() == 0) {
+    const char* text =
+        (reason != nullptr && !reason->empty())
+            ? reason->c_str()
+            : "Presentation stalled: no frame timings while active.";
+    ::AcquireSRWLockExclusive(&g_report_lock);
+    if (g_loop_ended.load() == 0) {
+      crash_report::Write(ReportFolder(), ::GetCurrentProcess(),
+                          ::GetCurrentProcessId(), g_windows_thread, text,
+                          L"present");
+    }
+    ::ReleaseSRWLockExclusive(&g_report_lock);
+  }
+  g_present_writing.store(false);
+  return 0;
 }
 
 DWORD WINAPI Watch(LPVOID) {
@@ -226,6 +255,32 @@ void InstallCrashHandler() {
 
 void LogsFolderNamed(const std::wstring& logs) {
   SetFastFailLogs(logs);
+}
+
+bool ReportPresentStall(const char* reason) {
+  if (g_loop_ended.load() != 0 || g_present_reports.load() >= kMaxReports) {
+    return false;
+  }
+  if (g_present_writing.exchange(true)) {
+    return false;
+  }
+  const int count = g_present_reports.fetch_add(1) + 1;
+  if (count > kMaxReports) {
+    g_present_reports.fetch_sub(1);
+    g_present_writing.store(false);
+    return false;
+  }
+  auto copy = std::make_unique<std::string>(reason != nullptr ? reason : "");
+  const HANDLE thread = ::CreateThread(nullptr, 0, WritePresentStall,
+                                       copy.get(), 0, nullptr);
+  if (thread == nullptr) {
+    g_present_reports.fetch_sub(1);
+    g_present_writing.store(false);
+    return false;
+  }
+  copy.release();
+  ::CloseHandle(thread);
+  return true;
 }
 
 void ReportRunningCopy() {

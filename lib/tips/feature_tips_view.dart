@@ -12,6 +12,7 @@ import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
+import '../workspace/islands.dart';
 import 'feature_tip.dart';
 import 'feature_tips_controller.dart';
 
@@ -449,6 +450,9 @@ class FeatureTipsEntry extends StatelessWidget {
         controller.doneCount,
         controller.checklist.length,
       );
+      final radius = BorderRadius.circular(
+        Islands.on(context) ? Islands.rowRadius : 4,
+      );
       return Semantics(
         button: true,
         label: label,
@@ -463,10 +467,10 @@ class FeatureTipsEntry extends StatelessWidget {
               hovered: hovered,
               height: 26,
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              borderRadius: BorderRadius.circular(5),
+              borderRadius: radius,
               fallbackDecoration: BoxDecoration(
                 color: hovered ? AppColors.hover : Colors.transparent,
-                borderRadius: BorderRadius.circular(5),
+                borderRadius: radius,
               ),
               child: Row(
                 children: [

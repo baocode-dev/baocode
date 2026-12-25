@@ -681,7 +681,10 @@ ViewWindow::MessageHandler(HWND hwnd, UINT const message,
         if (view_ != nullptr) {
           ReleaseModifiersLetGoElsewhere(view_);
         }
-        if (observer_ != nullptr) {
+        // Only visible windows report focus to Flutter: Attention::ShowMenu
+        // calls SetForegroundWindow on a hidden main window to host the tray
+        // popup menu, which must not mark the hidden chat window as shown.
+        if (observer_ != nullptr && ::IsWindowVisible(hwnd)) {
           observer_->WindowActivated(view_id_);
         }
       }

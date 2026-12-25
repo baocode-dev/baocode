@@ -70,7 +70,7 @@ class IdeHoverMarkdown extends StatelessWidget {
   /// The id of the text's color: the widget's foreground.
   final String foreground;
 
-  static final _document = md.Document(
+  static md.Document _document() => md.Document(
     extensionSet: md.ExtensionSet.gitHubFlavored,
     encodeHtml: false,
   );
@@ -87,7 +87,7 @@ class IdeHoverMarkdown extends StatelessWidget {
     return DefaultTextStyle.merge(
       style: text,
       child: _Blocks(
-        nodes: _document.parse(markdown),
+        nodes: _document().parse(markdown),
         context: _Context(
           colorize: colorize,
           language: language,

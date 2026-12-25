@@ -129,9 +129,57 @@ class ClaudeTranslator {
   void begin() {
     _endedMessageId = null;
     _lastReplyEventId = null;
+    _streamingMessage = false;
+    _retryNoticeId = null;
     _replyTexts.clear();
     _resetUsage();
     _report(_waiting());
+  }
+
+  /// Whether a streamed API message is currently open (`message_start` seen,
+  /// `message_stop` not yet received). Tool calls streamed inside an open
+  /// message have not started executing yet.
+  bool _streamingMessage = false;
+
+  /// Active retry notice item id for the current turn, cleared once the
+  /// retried request begins streaming progress.
+  String? _retryNoticeId;
+
+  /// Whether at least one foreground (non-backgrounded) tool call or
+  /// foreground subagent is currently executing.
+  bool get hasForegroundToolRunning =>
+      !_streamingMessage && _unanswered.any((id) => !_inBackground(id));
+
+  /// Whether at least one foreground subagent is currently executing.
+  bool get hasForegroundSubagentRunning =>
+      !_streamingMessage &&
+      _unanswered.any(
+        (id) => _agents.containsKey(id) && !(_agents[id]!.item.background),
+      );
+
+  void _clearRetryNotice() {
+    final id = _retryNoticeId;
+    if (id == null) return;
+    _retryNoticeId = null;
+    emit(ItemRemoved(nextSeq(), id));
+  }
+
+  void _syncForegroundActivity() {
+    if (replaying || _activity?.kind == KernelActivityKind.compacting) return;
+    if (hasForegroundSubagentRunning) {
+      if (_activity?.kind != KernelActivityKind.waitingSubagent) {
+        _report(
+          KernelActivity(KernelActivityKind.waitingSubagent, DateTime.now()),
+        );
+      }
+    } else if (hasForegroundToolRunning) {
+      if (_activity?.kind != KernelActivityKind.runningTool) {
+        _report(KernelActivity(KernelActivityKind.runningTool, DateTime.now()));
+      }
+    } else if (_activity?.kind == KernelActivityKind.runningTool ||
+        _activity?.kind == KernelActivityKind.waitingSubagent) {
+      _report(_waiting());
+    }
   }
 
   KernelActivity _waiting() =>
@@ -885,6 +933,8 @@ class ClaudeTranslator {
       _toolResult({'tool_use_id': id, 'is_error': true}, null);
     }
     _streamed.clear();
+    _streamingMessage = false;
+    _clearRetryNotice();
     _endedMessageId = null;
     _replyTexts.clear();
     _activity = null;
@@ -943,6 +993,7 @@ class ClaudeTranslator {
   }) {
     switch (event['type']) {
       case 'message_start':
+        _streamingMessage = true;
         final message = _map(event['message']);
         _messageId = message['id'] as String?;
         _messageSeq++;
@@ -974,11 +1025,14 @@ class ClaudeTranslator {
           _markFinalReply();
         }
       case 'message_stop':
+        _streamingMessage = false;
         if (claudeInt(abandoned['from_block_index']) case final from?) {
           _abandon(abandoned['api_message_id'] as String?, from);
         }
         _endMessage();
+        if (hasForegroundToolRunning) _syncForegroundActivity();
       case 'content_block_start':
+        _clearRetryNotice();
         final index = claudeInt(event['index']) ?? 0;
         final block = _map(event['content_block']);
         final id = '$_messageSeq:$_messageId:$index';
@@ -1183,6 +1237,7 @@ class ClaudeTranslator {
   // --- Whole messages -----------------------------------------------------------
 
   void _assistant(Map<String, Object?> message, String? parent) {
+    if (parent == null && !replaying) _clearRetryNotice();
     final body = _map(message['message']);
     final messageId = body['id'] as String? ?? '${message['uuid']}';
     final eventId = message['uuid'] as String? ?? messageId;
@@ -1625,6 +1680,7 @@ class ClaudeTranslator {
           );
         }
         _putAgent(id);
+        if (!replaying && parent == null) _syncForegroundActivity();
         return;
       // A workflow (a script running subagents, in the background): a
       // card as a subagent's, the ones it runs in it (see
@@ -1648,6 +1704,7 @@ class ClaudeTranslator {
           );
         }
         _putAgent(id);
+        if (!replaying && parent == null) _syncForegroundActivity();
         return;
       // Each swarm worker added becomes a native subagent card in the chat.
       case 'Swarm' when _string(input['action']) == 'add':
@@ -1696,6 +1753,7 @@ class ClaudeTranslator {
       _toolItem(tool, replaying ? _Outcome.done : _Outcome.running),
       parent: tool.parent,
     );
+    if (!replaying && tool.parent == null) _syncForegroundActivity();
   }
 
   ChatItem _toolItem(
@@ -1913,6 +1971,8 @@ class ClaudeTranslator {
       'SendMessage' => switch (_string(input['message'])?.trim()) {
         final message? when message.isNotEmpty => ToolCallItem(
           kind: ToolKind.message,
+          tool: name,
+          input: input,
           target: message.replaceAll(RegExp(r'\s+'), ' '),
           status: status,
           output: status == ToolStatus.failed ? output : message,
@@ -1920,6 +1980,8 @@ class ClaudeTranslator {
         // Not words (e.g. a request to shut down): what it is for.
         _ => ToolCallItem(
           kind: ToolKind.message,
+          tool: name,
+          input: input,
           target: _string(input['summary']) ?? _summary(input),
           status: status,
           output: output,
@@ -2046,20 +2108,22 @@ class ClaudeTranslator {
   }) {
     final running = status == ToolStatus.running;
     final action = _string(input['action']) ?? 'read';
+    final isStatus = action != 'wait' && input['status'] == true;
     final since = input['since'];
     final channel = _string(input['channel']);
     final label = action == 'wait'
         ? (running ? 'Waiting on swarm board' : 'Waited on swarm board')
+        : isStatus
+        ? (running ? 'Checking swarm status' : 'Checked swarm status')
         : (running ? 'Reading swarm board' : 'Read swarm board');
-    final target = [
-      if (channel != null && channel != 'main') '#$channel',
-      if (since != null) '#$since+',
-    ].join(' ');
+    final target = channel != null && channel != 'main' ? '#$channel' : '';
+    final detail = since != null ? '#$since+' : null;
     return ToolCallItem(
       kind: ToolKind.message,
       tool: 'SwarmBoard',
       label: label,
       target: target,
+      detail: detail,
       input: input,
       status: status,
       output: output,
@@ -2243,6 +2307,19 @@ class ClaudeTranslator {
     final tool = id == null ? null : _tools[id];
     if (id == null || tool == null) return;
     _unanswered.remove(id);
+    try {
+      _applyToolResult(id, tool, block, result);
+    } finally {
+      if (!replaying && tool.parent == null) _syncForegroundActivity();
+    }
+  }
+
+  void _applyToolResult(
+    String id,
+    _Tool tool,
+    Map<String, Object?> block,
+    Object? result,
+  ) {
     final error = block['is_error'] == true;
     final text = _resultText(block['content']);
     final structured = result is Map ? result.cast<String, Object?>() : null;
@@ -2707,14 +2784,23 @@ class ClaudeTranslator {
         final delay = ((claudeInt(message['retry_delay_ms']) ?? 0) / 1000)
             .ceil();
         final status = message['error_status'];
+        final rawError = _string(message['error'])?.trim() ?? '';
+        final errorBrief = rawError.isEmpty
+            ? ''
+            : rawError.length > 160
+            ? ': ${rawError.substring(0, 160)}…'
+            : ': $rawError';
+        final retryId = 'retry:$turnId';
+        _retryNoticeId = retryId;
         _put(
-          'retry:$turnId',
+          retryId,
           NoticeItem(
             NoticeKind.retry,
-            'Request failed${status == null ? '' : ' ($status)'}; '
+            'Request failed${status == null ? '' : ' ($status)'}$errorBrief; '
             'retrying in ${delay}s (attempt $attempt of $max)',
           ),
         );
+        _report(KernelActivity(KernelActivityKind.retrying, DateTime.now()));
       case 'informational':
         final level = message['level'];
         final content = _string(message['content']);
@@ -2784,8 +2870,10 @@ class ClaudeTranslator {
         final tool = id == null ? null : _tools[id];
         if (id == null || tool == null) return;
         _denied.add(id);
-        // A round of planning's card says what became of it.
-        if (_planCalls.containsKey(id)) return;
+        // A round of planning card says what became of it.
+        if (_planCalls.containsKey(id)) {
+          return;
+        }
         _put(id, _toolItem(tool, _Outcome.denied), parent: tool.parent);
       case 'thinking_tokens':
         final estimate = claudeInt(message['estimated_tokens']);
@@ -2980,6 +3068,7 @@ class ClaudeTranslator {
     if (agent == null || agent.item.background) return;
     agent.item = agent.item.copyWith(background: true);
     _putAgent(toolUseId!);
+    if (!replaying) _syncForegroundActivity();
   }
 
   /// Whether a task sent to the background is at work still: the CLI

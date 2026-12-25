@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../chat/floating/floating_layer.dart';
 import '../chat/floating/floating_placement.dart';
@@ -71,6 +74,8 @@ class SidebarMenu extends StatefulWidget {
 class SidebarMenuState extends State<SidebarMenu> {
   final Object _tapRegion = Object();
   bool _open = false;
+  bool _listeningKeys = false;
+  int _openGeneration = 0;
 
   /// Where to open, in the child's coordinates; null for under it.
   Offset? _at;
@@ -79,8 +84,21 @@ class SidebarMenuState extends State<SidebarMenu> {
 
   @override
   void dispose() {
+    _stopListeningKeys();
     if (_open) FloatingRegistry.closePopover(this);
     super.dispose();
+  }
+
+  void _startListeningKeys() {
+    if (_listeningKeys) return;
+    _listeningKeys = true;
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+  }
+
+  void _stopListeningKeys() {
+    if (!_listeningKeys) return;
+    _listeningKeys = false;
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
   }
 
   /// Opens the menu, at [globalPosition] if given; toggles it when opened
@@ -91,19 +109,46 @@ class SidebarMenuState extends State<SidebarMenu> {
       return;
     }
     final box = context.findRenderObject() as RenderBox?;
+    _openGeneration++;
     setState(() {
       _open = true;
       _at = globalPosition == null || box == null
           ? null
           : box.globalToLocal(globalPosition);
     });
+    _startListeningKeys();
     FloatingRegistry.openPopover(this, () {
       if (mounted) close();
-    });
+    }, onKey: _handleKey);
+  }
+
+  KeyEventResult? _handleKey(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      close();
+      return KeyEventResult.handled;
+    }
+    return null;
+  }
+
+  // Fallback for when focus is outside widgets that call
+  // FloatingRegistry.handleKey: defer to a microtask so a focused list or
+  // composer still gets to handle Escape first without clearing its selection.
+  bool _handleHardwareKey(KeyEvent event) {
+    if (_open &&
+        event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      final generation = _openGeneration;
+      scheduleMicrotask(() {
+        if (mounted && _open && _openGeneration == generation) close();
+      });
+    }
+    return false;
   }
 
   void close() {
     if (!_open) return;
+    _stopListeningKeys();
     setState(() => _open = false);
     FloatingRegistry.closePopover(this);
   }

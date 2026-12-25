@@ -572,6 +572,125 @@ void main() {
     expect(cli.users.length, usersBeforeEnd + 1);
   });
 
+  testWidgets(
+    'resending queued items keeps held slots anchored and preserves metadata',
+    (tester) async {
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        ),
+      );
+      session
+        ..send(
+          const ComposerMessage(text: 'live A'),
+          notes: const ['<system-reminder>note A</system-reminder>'],
+        )
+        ..send(const ComposerMessage(text: 'hold B'))
+        ..send(
+          const ComposerMessage(text: 'live C'),
+          notes: const ['<system-reminder>note C</system-reminder>'],
+        );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idB = session.queued[1].$1;
+      final idC = session.queued[2].$1;
+
+      // Hold the middle item B so visual order is [live A, hold B, live C].
+      final heldB = await session.setQueuedHeld(idB, held: true);
+      expect(heldB, idB);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('live A', false), ('hold B', true), ('live C', false)],
+      );
+
+      // Move live C ahead of live A (index 0): triggers kernel _resendQueued.
+      session.moveQueued(idC, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Visual order must be [live C, live A, hold B] — hold B must NOT jump
+      // ahead of the resent live items.
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('live C', false), ('live A', false), ('hold B', true)],
+      );
+
+      // Holding and resuming the resent live C must still preserve its notes.
+      final newIdC = session.queued[0].$1;
+      expect(newIdC, isNot(idC));
+      final heldC = await session.setQueuedHeld(newIdC, held: true);
+      expect(heldC, newIdC);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final resumedC = await session.setQueuedHeld(newIdC, held: false);
+      expect(resumedC, isNotNull);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final sentC = cli.users.last;
+      final contentC = ((sentC['message'] as Map)['content'] as List)
+          .whereType<Map>()
+          .map((part) => part['text'] as String? ?? '')
+          .join('\n');
+      expect(contentC, contains('live C'));
+      expect(contentC, contains('<system-reminder>note C</system-reminder>'));
+    },
+  );
+
+  testWidgets('sendQueuedNow keeps a held message when canSend is false', (
+    tester,
+  ) async {
+    final cli = FakeCli(
+      answers: {
+        'cancel_async_message': {'cancelled': true},
+      },
+    );
+    late final KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      create: (context) =>
+          ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+    );
+    final session = _ToggleCanSendSession(
+      kernel: descriptor,
+      kernels: [descriptor],
+    );
+    addTearDown(session.dispose);
+
+    session
+      ..send(const ComposerMessage(text: 'turn 1'))
+      ..send(const ComposerMessage(text: 'keep me held'));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final id = session.queued.single.$1;
+    expect(await session.setQueuedHeld(id, held: true), id);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(session.queued.single.$2.held, isTrue);
+
+    // Sending is temporarily disallowed -> sendQueuedNow must keep the item.
+    session.allowSend = false;
+    session.sendQueuedNow(id);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(session.queued, hasLength(1));
+    expect(session.queued.single.$1, id);
+    expect(session.queued.single.$2.text, 'keep me held');
+    expect(session.queued.single.$2.held, isTrue);
+
+    // Once sending is allowed again, sendQueuedNow takes it out of held
+    // and sends it immediately to the kernel.
+    final sentBefore = cli.users.length;
+    session.allowSend = true;
+    session.sendQueuedNow(id);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(cli.users.length, greaterThan(sentBefore));
+    expect(session.queued.every((e) => e.$1 != id && !e.$2.held), isTrue);
+  });
+
   testWidgets('an earlier conversation says it is loading until it is read', (
     tester,
   ) async {
@@ -2501,3 +2620,12 @@ final _inBackground = find.byWidgetPredicate(
   (widget) =>
       widget is IdeHover && widget.message == 'Running in the background',
 );
+
+class _ToggleCanSendSession extends ChatSession {
+  _ToggleCanSendSession({required super.kernel, required super.kernels});
+
+  bool allowSend = true;
+
+  @override
+  bool get canSend => allowSend;
+}

@@ -204,7 +204,8 @@ export function createAntigravityKernel(
           nextBinary !== lastBinaryPath ||
           nextPreferSystemCli !== lastPreferSystemCli;
         const authChanged = nextAuthKey !== lastAuthKey;
-        if (cliChanged || nextProxyKey !== lastProxyKey || authChanged) {
+        const proxyChanged = nextProxyKey !== lastProxyKey;
+        if (cliChanged || proxyChanged || authChanged) {
           lastBinaryPath = nextBinary;
           lastPreferSystemCli = nextPreferSystemCli;
           lastProxyKey = nextProxyKey;
@@ -220,6 +221,11 @@ export function createAntigravityKernel(
           }
           if (!handled) {
             runtime?.dropSpare();
+          }
+          if (proxyChanged) {
+            for (const transport of new Set(AgyTransport.running.values())) {
+              transport.recycleForProxyChange();
+            }
           }
         }
       });

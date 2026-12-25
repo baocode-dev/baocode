@@ -29,8 +29,23 @@ abstract final class LinuxCodeFonts {
     'monospace',
   ];
 
+  /// Preferred UI CJK fallback families on Linux, ordered so Simplified
+  /// Chinese faces come before Traditional/Japanese when Fontconfig resolves
+  /// families natively (#1632).
+  static const uiFallbacks = [
+    'Noto Sans CJK SC',
+    'Source Han Sans SC',
+    'Source Han Sans CN',
+    'WenQuanYi Micro Hei',
+    'WenQuanYi Zen Hei',
+    'Droid Sans Fallback',
+    'Noto Sans CJK TC',
+    'Noto Sans CJK JP',
+    'sans-serif',
+  ];
+
   /// The window's channel (WindowControls'), whose Linux host answers
-  /// `codeFontFiles` (see my_application.cc).
+  /// `codeFontFiles` and `uiFallbackFonts` (see my_application.cc).
   static const _channel = MethodChannel('baocode/window');
 
   /// Each family asked for: the name to draw it by (the one it was loaded
@@ -41,17 +56,65 @@ abstract final class LinuxCodeFonts {
   static int _aliases = 0;
 
   static final _resolved = ValueNotifier<List<String>?>(null);
+  static final _resolvedUiFallbacks = ValueNotifier<List<String>?>(null);
+  static Future<void>? _uiFallbackLoad;
 
   /// The families code is drawn in, by the names to draw them by: those set,
   /// then [fallbacks], the ones not installed left out. Null off Linux, and
   /// while none is known.
   static ValueListenable<List<String>?> get resolved => _resolved;
 
+  /// The UI CJK fallback families resolved on Linux: installed preferred
+  /// families followed by a loaded private alias when a CJK font file was
+  /// registered via `loadFontFromList` (#1632). Null off Linux, and while
+  /// none is known.
+  static ValueListenable<List<String>?> get resolvedUiFallbacks =>
+      _resolvedUiFallbacks;
+
   /// Loads the families set, before the first frame, and those set later.
   static Future<void> start() async {
     if (!AppPlatform.isLinux) return;
     CodeFont.families.addListener(_refresh);
     await _refresh();
+  }
+
+  /// Resolves and loads a CJK UI fallback font on Linux via Fontconfig so
+  /// CJK text renders even when Skia does not consult system Fontconfig
+  /// (#1632). Safe to call multiple times; runs the host query at most once.
+  static Future<void> loadUiFallbacks() {
+    if (!AppPlatform.isLinux) return Future.value();
+    return _uiFallbackLoad ??= _refreshUiFallbacks();
+  }
+
+  static Future<void> _refreshUiFallbacks() async {
+    final Map<String, Object?>? answer;
+    try {
+      answer = await _channel.invokeMapMethod<String, Object?>(
+        'uiFallbackFonts',
+        uiFallbacks,
+      );
+    } on PlatformException catch (error) {
+      debugPrint('UI fallback fonts could not be resolved: $error');
+      _uiFallbackLoad = null;
+      return;
+    } on MissingPluginException {
+      // A host without the Linux runner's channel.
+      return;
+    }
+    final installed = [...?(answer?['installed'] as List?)?.cast<String>()];
+    final files = [...?(answer?['files'] as List?)?.cast<String>()];
+    final alias = files.isEmpty
+        ? null
+        : await _register('', files, false, aliasPrefix: 'BaoCodeUiFallback');
+    if (installed.isEmpty && alias == null) return;
+    final next = <String>[
+      ...installed,
+      ?alias,
+      if (!installed.contains('sans-serif')) 'sans-serif',
+    ];
+    if (!listEquals(_resolvedUiFallbacks.value, next)) {
+      _resolvedUiFallbacks.value = next;
+    }
   }
 
   /// Loads the families the Appearance page's menu offers, as it opens: a
@@ -114,9 +177,10 @@ abstract final class LinuxCodeFonts {
   static Future<String?> _register(
     String family,
     List<String> files,
-    bool installed,
-  ) async {
-    final alias = 'BaoCodeCodeFont${_aliases++}';
+    bool installed, {
+    String aliasPrefix = 'BaoCodeCodeFont',
+  }) async {
+    final alias = '$aliasPrefix${_aliases++}';
     var loaded = false;
     for (final path in files.toSet()) {
       try {

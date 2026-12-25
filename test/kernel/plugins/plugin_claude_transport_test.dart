@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:bao_agent/bao_agent.dart' show SessionStore;
+import 'package:bao_agent/bao_agent.dart' show AgentPaths, SessionStore;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/widgets/kernel_switch_block.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
@@ -655,6 +655,84 @@ void main() {
       expect(reportedModels.last.single.id, 'm1');
       // No handoff note on an empty initial session.
       expect(fake.sentTurns.single.notes, isEmpty);
+    });
+
+    test('plugin diffs keep numbered hunks live and on replay', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-diff-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final file = p.join(temp.path, 'diff.jsonl');
+      const edit = CodeDiffItem(
+        directory: '/project/src',
+        fileName: 'task.rs',
+        lines: [
+          DiffLine(DiffLineType.context, 9, 'fn run() {'),
+          DiffLine(DiffLineType.removed, 10, '    old();'),
+          DiffLine(DiffLineType.added, 10, '    new();'),
+          DiffLine(DiffLineType.added, 11, ''),
+          DiffLine(DiffLineType.context, 12, '}'),
+          DiffLine(DiffLineType.removed, 40, 'obsolete();'),
+          DiffLine(DiffLineType.added, 41, 'replacement();'),
+        ],
+      );
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, resume: 'diff', pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 'diff', cwd: temp.path, file: file),
+        handoffDir: p.join(temp.path, 'handoff'),
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            k.push(ItemUpserted(k.nextSeq, 'edit', edit));
+            k.push(ItemCompleted(k.nextSeq, 'edit', item: edit));
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(transport.close);
+      final live = transport.messages
+          .takeWhile((m) => m['type'] != 'result')
+          .toList();
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-diff',
+        'message': {'role': 'user', 'content': 'Edit task.rs'},
+      });
+
+      void check(
+        Iterable<Map<String, Object?>> messages, {
+        required bool replay,
+      }) {
+        final events = <KernelEvent>[];
+        var seq = 0;
+        final translator = ClaudeTranslator(
+          emit: events.add,
+          nextSeq: () => ++seq,
+        )..replaying = replay;
+        for (final message in messages) {
+          translator.translate(message);
+        }
+        final diff = events
+            .whereType<ItemUpserted>()
+            .map((e) => e.item)
+            .whereType<CodeDiffItem>()
+            .single;
+        expect(diff.path, edit.path);
+        expect((diff.added, diff.removed), (3, 2));
+        expect(
+          diff.lines.map((l) => (l.type, l.lineNumber, l.text)),
+          edit.lines.map((l) => (l.type, l.lineNumber, l.text)),
+        );
+        expect(events.whereType<FileEdited>(), hasLength(replay ? 0 : 1));
+      }
+
+      check(await live, replay: false);
+      check(
+        File(file)
+            .readAsLinesSync()
+            .map((s) => jsonDecode(s) as Map<String, Object?>),
+        replay: true,
+      );
     });
 
     test('performs lossless incremental handoff across Claude <-> Plugin switches and resumes remoteSessionId', () async {
@@ -2242,7 +2320,7 @@ void main() {
       },
     );
 
-    test('ClaudeCodeKernel passes real bypassPermissions to remote plugins and preserves it on exit from plan', () async {
+    test('ClaudeCodeKernel passes real bypassPermissions to local and remote plugins and preserves it on exit from plan', () async {
       final previous = KernelPluginManager.current;
       final manager = _FakePluginManager(installed: [_record('demo')]);
       KernelPluginManager.current = manager;
@@ -2251,49 +2329,51 @@ void main() {
         manager.dispose();
       });
 
-      final launches = <ClaudeLaunch>[];
-      final stub = _StubTransport();
-      final kernel = ClaudeCodeKernel(
-        KernelRegistry.claudeCode,
-        const KernelContext(
-          cwd: 'ssh://devbox/srv/repo',
-          settings: {
-            'model': '@plugin:demo/default',
-            'permission': 'bypassPermissions',
+      for (final cwd in const ['/tmp/local-repo', 'ssh://devbox/srv/repo']) {
+        final launches = <ClaudeLaunch>[];
+        final stub = _StubTransport();
+        final kernel = ClaudeCodeKernel(
+          KernelRegistry.claudeCode,
+          KernelContext(
+            cwd: cwd,
+            settings: const {
+              'model': '@plugin:demo/default',
+              'permission': 'bypassPermissions',
+            },
+          ),
+          providers: ModelProviders.memory(),
+          start: (launch) async {
+            launches.add(launch);
+            return stub;
           },
-        ),
-        providers: ModelProviders.memory(),
-        start: (launch) async {
-          launches.add(launch);
-          return stub;
-        },
-      );
-      addTearDown(kernel.dispose);
+        );
+        addTearDown(kernel.dispose);
 
-      List<Object?> modeRequests() => [
-        for (final m in stub.written)
-          if (m['type'] == 'control_request' &&
-              (m['request']! as Map)['subtype'] == 'set_permission_mode')
-            (m['request']! as Map)['mode'],
-      ];
+        List<Object?> modeRequests() => [
+          for (final m in stub.written)
+            if (m['type'] == 'control_request' &&
+                (m['request']! as Map)['subtype'] == 'set_permission_mode')
+              (m['request']! as Map)['mode'],
+        ];
 
-      kernel.prepare();
-      await pumpEventQueue();
-      expect(launches.single.permissionMode, 'bypassPermissions');
+        kernel.prepare();
+        await pumpEventQueue();
+        expect(launches.single.permissionMode, 'bypassPermissions', reason: cwd);
 
-      kernel.mode.select('plan');
-      await pumpEventQueue();
-      expect(modeRequests().last, 'plan');
+        kernel.mode.select('plan');
+        await pumpEventQueue();
+        expect(modeRequests().last, 'plan', reason: cwd);
 
-      kernel.mode.select('agent');
-      await pumpEventQueue();
-      expect(modeRequests().last, 'bypassPermissions');
+        kernel.mode.select('agent');
+        await pumpEventQueue();
+        expect(modeRequests().last, 'bypassPermissions', reason: cwd);
 
-      // Plugin reporting acceptEdits or default does not downgrade approval.
-      stub.modeReport('acceptEdits');
-      stub.modeReport('default');
-      await pumpEventQueue();
-      expect(kernel.permission.selected, 'bypassPermissions');
+        // Plugin reporting acceptEdits or default does not downgrade approval.
+        stub.modeReport('acceptEdits');
+        stub.modeReport('default');
+        await pumpEventQueue();
+        expect(kernel.permission.selected, 'bypassPermissions', reason: cwd);
+      }
     });
 
     test('remoteWorkspace single-underscore prefix does not auto-approve sibling remote_* servers, handles non-string tool & PascalCase call_mcp_tool', () async {
@@ -3833,5 +3913,142 @@ void main() {
         '[main.tex](/Users/a/main.tex#L2)',
       ]);
     });
+
+    test(
+      'lazy store open resolves sync markers without eager full parse and '
+      'hydrates cleanly on first user turn and rewind',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('pct-lazy-store-');
+        addTearDown(() => temp.delete(recursive: true));
+        final configDir = p.join(temp.path, 'claude-config');
+        final projectDir = p.join(temp.path, 'proj');
+        Directory(projectDir).createSync(recursive: true);
+
+        const sid = 'sess-lazy-1';
+        final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
+        final sessionFile = paths.sessionFile(projectDir, sid);
+        final seeded = SessionStore(
+          sessionId: sid,
+          cwd: projectDir,
+          file: sessionFile,
+        );
+        final u1 = seeded.append({
+          'type': 'user',
+          'uuid': 'u-1',
+          'message': {'role': 'user', 'content': 'Original prompt'},
+        });
+        final a1 = seeded.append({
+          'type': 'assistant',
+          'uuid': 'a-1',
+          'parentUuid': u1['uuid'],
+          'message': {
+            'id': 'm-1',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Original answer'},
+            ],
+          },
+        });
+        seeded.note({
+          'type': 'kernel-session',
+          'kernelId': 'antigravity',
+          'remoteSessionId': 'remote-agy-42',
+          'syncedUuid': a1['uuid'],
+        });
+
+        String? resumedRemoteId;
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(
+            cwd: projectDir,
+            resume: sid,
+            pluginId: 'antigravity',
+            model: 'gemini-4-neon',
+          ),
+          pluginId: 'antigravity',
+          label: 'Antigravity',
+          environment: {'CLAUDE_CONFIG_DIR': configDir},
+          createKernel: (ctx) {
+            resumedRemoteId = ctx.resume?.id;
+            return _FakePluginKernel(
+              ctx,
+              onSend: (k, turn) {
+                k.push(
+                  ItemUpserted(
+                    k.nextSeq,
+                    'm-2',
+                    const AssistantTextItem('Second answer'),
+                  ),
+                );
+                k.push(TurnEnded(k.nextSeq, turn.id));
+              },
+            );
+          },
+        );
+        addTearDown(() async {
+          transport.close();
+          await transport.exited;
+        });
+
+        final controlResponses = <Map<String, Object?>>[];
+        final sub = transport.messages.listen((m) {
+          if (m['type'] == 'control_response') controlResponses.add(m);
+        });
+        addTearDown(sub.cancel);
+
+        // Initialize succeeds using only the fast sync marker lookup.
+        transport.write({
+          'type': 'control_request',
+          'request_id': 'req-init',
+          'request': {'subtype': 'initialize'},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(resumedRemoteId, 'remote-agy-42');
+
+        // Sending a user turn lazily hydrates the store chain and appends with
+        // the right parentUuid ('a-1').
+        final resultDone = transport.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
+        transport.write({
+          'type': 'user',
+          'uuid': 'u-2',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': 'Follow up'},
+            ],
+          },
+        });
+        await resultDone;
+
+        // Verify persisted JSONL links u-2 -> a-1 (proving store hydrated prior chain).
+        final afterTurn = SessionStore.resume(
+          sessionId: sid,
+          cwd: projectDir,
+          file: sessionFile,
+          persist: false,
+        );
+        final u2Entry = afterTurn.chain.firstWhere((e) => e['uuid'] == 'u-2');
+        expect(u2Entry['parentUuid'], 'a-1');
+
+        // Rewind to u-2 works against the hydrated chain.
+        transport.write({
+          'type': 'control_request',
+          'request_id': 'req-rewind',
+          'request': {
+            'subtype': 'rewind_conversation',
+            'target_message_uuid': 'u-2',
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final rewindResp = controlResponses.firstWhere(
+          (m) => (m['response'] as Map?)?['request_id'] == 'req-rewind',
+        );
+        expect(
+          ((rewindResp['response']! as Map)['response']! as Map)['rewound'],
+          isTrue,
+        );
+      },
+    );
   });
 }

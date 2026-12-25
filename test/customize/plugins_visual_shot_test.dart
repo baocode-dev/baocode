@@ -554,8 +554,6 @@ _ShotPluginManager _buildPluginsViewManager(
     configs: const {
       'codex': {
         'binaryPath': '/usr/local/bin/codex',
-        'sandboxMode': 'workspace-write',
-        'approvalPolicy': 'on-request',
       },
     },
     healthCheck: (id) async => PluginHealthCheck(
@@ -618,24 +616,20 @@ Future<void> _shootPluginsView(
   _expectNoErrors(tester, errors);
   await _capture(tester, key, fileName);
 
-  // Open Codex detail and verify config form labels and enum values are
-  // localized in Chinese.
+  // Open Codex detail and verify config form labels are localized in Chinese
+  // and redundant sandbox/approval settings are no longer exposed.
   await tester.tap(find.byKey(const ValueKey('installed-row:codex')));
   await tester.pumpAndSettle();
   expect(find.text('CLI 路径'), findsOneWidget);
-  expect(find.text('沙箱模式'), findsOneWidget);
-  expect(find.text('仅工作区可写'), findsOneWidget);
-  expect(find.text('审批策略'), findsOneWidget);
-  expect(find.text('按需询问'), findsOneWidget);
+  expect(find.text('默认上下文窗口'), findsOneWidget);
   expect(find.text('额外参数'), findsOneWidget);
+  expect(find.text('沙箱模式'), findsNothing);
+  expect(find.text('审批策略'), findsNothing);
   for (final rawEnglish in const [
     'CLI path',
+    'Default context window',
     'Sandbox mode',
-    'Workspace write',
-    'workspace-write',
     'Approval policy',
-    'On request',
-    'on-request',
     'Extra arguments',
   ]) {
     expect(

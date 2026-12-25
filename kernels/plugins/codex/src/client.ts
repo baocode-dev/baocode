@@ -181,6 +181,7 @@ export class CodexClient {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
     });
     opts.signal?.addEventListener("abort", this.onAbort, { once: true });
     this.exited = this.monitor();

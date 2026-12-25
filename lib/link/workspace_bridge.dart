@@ -723,7 +723,8 @@ class WorkspaceBridge {
         if (id is! String || held is! bool) {
           throw const LinkRemoteException('bad', 'Bad queued hold');
         }
-        return {'changed': await session.setQueuedHeld(id, held: held)};
+        final updatedId = await session.setQueuedHeld(id, held: held);
+        return {'changed': updatedId != null, 'id': ?updatedId};
       case LinkMethods.answer:
         final session = _thread(params['session']).session;
         final pending = session.pendingInteraction;

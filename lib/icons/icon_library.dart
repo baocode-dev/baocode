@@ -124,15 +124,34 @@ class IconLibrary extends ChangeNotifier {
         if (type == null) continue;
         final bytes = await storage.read('$id.$kind');
         if (bytes == null) continue;
+        if (type == IconImageKind.svg && !_looksLikeSvg(bytes)) {
+          // Drop poisoned HTML/non-SVG cache files saved by earlier builds so
+          // startup never crashes parsing them.
+          workedOut = true;
+          unawaited(storage.delete('$id.$kind'));
+          continue;
+        }
         var luminance = (entry['luminance'] as num?)?.toDouble();
+        final luminanceChecked =
+            luminance != null || entry['luminanceChecked'] == true;
         // Kept before its brightness was worked out: done once, now.
-        if (luminance == null) {
-          luminance = switch (type) {
-            IconImageKind.png => await _pictureLuminance(bytes),
-            IconImageKind.svg => await _svgLuminance(bytes),
-            IconImageKind.gif => null,
-          };
-          if (luminance != null) workedOut = true;
+        if (!luminanceChecked) {
+          switch (type) {
+            case IconImageKind.png:
+              luminance = await _pictureLuminance(bytes);
+              workedOut = true;
+            case IconImageKind.svg:
+              final result = await _inspectSvg(bytes);
+              if (!result.valid) {
+                workedOut = true;
+                unawaited(storage.delete('$id.$kind'));
+                continue;
+              }
+              luminance = result.luminance;
+              workedOut = true;
+            case IconImageKind.gif:
+              break;
+          }
         }
         _images.add(
           IconImage(
@@ -164,6 +183,51 @@ class IconLibrary extends ChangeNotifier {
       throw const IconUploadException(IconUploadError.unreadable);
     }
     return add(bytes, name: p.basenameWithoutExtension(path));
+  }
+
+  /// The file at [path] as a candidate shown before it is kept, the
+  /// [IconImage.id] it will have once taken: none when there is none, it
+  /// is too large, or it is not a picture taken. Nothing is kept — the
+  /// picture is read again when the user picks it.
+  Future<IconImage?> previewFile(String path) async {
+    final size = await storage.userFileSize(path);
+    if (size == null || size > maxBytes) return null;
+    final bytes = await storage.readUserFile(path);
+    if (bytes == null) return null;
+    final format = _sniff(bytes);
+    if (format == null) return null;
+    // The id the picture will be kept under: of the bytes as given, be
+    // they squared as kept or not (as [add] gives it).
+    final id = sha256.convert(bytes).toString().substring(0, 20);
+    final kind = switch (format) {
+      _Format.gif => IconImageKind.gif,
+      _Format.svg => IconImageKind.svg,
+      _ => IconImageKind.png,
+    };
+    var kept = bytes;
+    double? luminance;
+    if (kind == IconImageKind.png) {
+      try {
+        final square = await _square(bytes);
+        kept = square.bytes;
+        luminance = square.luminance;
+      } on Object {
+        return null;
+      }
+    } else if (kind == IconImageKind.svg) {
+      final result = await _inspectSvg(bytes);
+      if (!result.valid) return null;
+      luminance = result.luminance;
+    }
+    return IconImage(
+      id: id,
+      kind: kind,
+      name: p.basenameWithoutExtension(path),
+      bytes: kept,
+      luminance: luminance,
+    );
+    // Not kept: not in _images, not written. addFile gives it, as kept,
+    // once the user picks it.
   }
 
   /// Uploads [bytes]: the picture as kept, the one there already when it
@@ -198,11 +262,16 @@ class IconLibrary extends ChangeNotifier {
         final square = await _square(bytes);
         kept = square.bytes;
         luminance = square.luminance;
+      } else if (kind == IconImageKind.svg) {
+        final result = await _inspectSvg(bytes);
+        if (!result.valid) {
+          throw const IconUploadException(IconUploadError.unsupported);
+        }
+        kept = bytes;
+        luminance = result.luminance;
       } else {
         kept = bytes;
-        luminance = kind == IconImageKind.svg
-            ? await _svgLuminance(bytes)
-            : null;
+        luminance = null;
       }
     } on Object {
       throw const IconUploadException(IconUploadError.unsupported);
@@ -239,10 +308,66 @@ class IconLibrary extends ChangeNotifier {
           'id': image.id,
           'kind': image.kind.name,
           'name': image.name,
-          if (image.luminance != null) 'luminance': image.luminance,
+          if (image.luminance != null)
+            'luminance': image.luminance
+          else if (image.kind != IconImageKind.gif)
+            'luminanceChecked': true,
         },
     ]),
   );
+
+  /// Whether [bytes] starts with an actual `<svg>` root element (ignoring
+  /// UTF-8 BOM, whitespace, XML prolog/processing instructions, comments, and
+  /// an SVG doctype), rejecting HTML pages that happen to embed an inline
+  /// `<svg>` icon.
+  static bool _looksLikeSvg(Uint8List bytes) {
+    var head = utf8.decode(
+      bytes.sublist(0, math.min(bytes.length, 4096)),
+      allowMalformed: true,
+    );
+    if (head.startsWith('\uFEFF')) head = head.substring(1);
+    var offset = 0;
+    while (offset < head.length) {
+      while (offset < head.length) {
+        final unit = head.codeUnitAt(offset);
+        if (unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0D) {
+          offset++;
+        } else {
+          break;
+        }
+      }
+      if (offset >= head.length) return false;
+      if (head.startsWith('<?', offset)) {
+        final end = head.indexOf('?>', offset + 2);
+        if (end < 0) return false;
+        offset = end + 2;
+        continue;
+      }
+      if (head.startsWith('<!--', offset)) {
+        final end = head.indexOf('-->', offset + 4);
+        if (end < 0) return false;
+        offset = end + 3;
+        continue;
+      }
+      if (head.length - offset >= 9 &&
+          head.substring(offset, offset + 9).toLowerCase() == '<!doctype') {
+        final end = head.indexOf('>', offset + 9);
+        if (end < 0) return false;
+        final doctype = head
+            .substring(offset + 9, end)
+            .trimLeft()
+            .toLowerCase();
+        if (!doctype.startsWith('svg')) return false;
+        offset = end + 1;
+        continue;
+      }
+      break;
+    }
+    return RegExp(
+      r'^<svg(?:[\s/>]|$)',
+      caseSensitive: false,
+    ).hasMatch(head.substring(offset));
+  }
 
   /// What [bytes] are, by how they begin; null for none taken.
   static _Format? _sniff(Uint8List bytes) {
@@ -262,13 +387,7 @@ class IconLibrary extends ChangeNotifier {
     if (starts(ascii.encode('GIF8'))) return _Format.gif;
     // A site's favicon.ico: decoded as the others, its largest picture.
     if (starts(const [0, 0, 1, 0])) return _Format.ico;
-    // Text with an <svg> element near its start (after an XML declaration,
-    // comments, a doctype).
-    final head = utf8.decode(
-      bytes.sublist(0, math.min(bytes.length, 4096)),
-      allowMalformed: true,
-    );
-    if (RegExp(r'<svg[\s>]').hasMatch(head)) return _Format.svg;
+    if (_looksLikeSvg(bytes)) return _Format.svg;
     return null;
   }
 
@@ -363,41 +482,48 @@ class IconLibrary extends ChangeNotifier {
     }
   }
 
-  /// The brightness of [bytes] (an SVG icon) drawn onto a transparent
-  /// square; null when it cannot be read or drawn.
-  static Future<double?> _svgLuminance(Uint8List bytes) async {
+  /// Validates [bytes] as a parseable SVG and computes its mean visible
+  /// brightness on a transparent square. Returns `valid: false` when the XML
+  /// or vector parser rejects the payload, so corrupted SVGs are never kept.
+  static Future<({bool valid, double? luminance})> _inspectSvg(
+    Uint8List bytes,
+  ) async {
+    if (!_looksLikeSvg(bytes)) return (valid: false, luminance: null);
+    final PictureInfo info;
     try {
-      final info = await vg.loadPicture(SvgBytesLoader(bytes), null);
+      info = await vg.loadPicture(SvgBytesLoader(bytes), null);
+    } on Object {
+      return (valid: false, luminance: null);
+    }
+    try {
+      final size = info.size;
+      if (size.isEmpty) return (valid: true, luminance: null);
+      const side = 32.0;
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      final scale = math.min(side / size.width, side / size.height);
+      canvas
+        ..translate(
+          (side - size.width * scale) / 2,
+          (side - size.height * scale) / 2,
+        )
+        ..scale(scale)
+        ..drawPicture(info.picture);
+      final picture = recorder.endRecording();
       try {
-        final size = info.size;
-        if (size.isEmpty) return null;
-        const side = 32.0;
-        final recorder = ui.PictureRecorder();
-        final canvas = ui.Canvas(recorder);
-        final scale = math.min(side / size.width, side / size.height);
-        canvas
-          ..translate(
-            (side - size.width * scale) / 2,
-            (side - size.height * scale) / 2,
-          )
-          ..scale(scale)
-          ..drawPicture(info.picture);
-        final picture = recorder.endRecording();
+        final image = await picture.toImage(side.round(), side.round());
         try {
-          final image = await picture.toImage(side.round(), side.round());
-          try {
-            return await _meanLuminance(image);
-          } finally {
-            image.dispose();
-          }
+          return (valid: true, luminance: await _meanLuminance(image));
         } finally {
-          picture.dispose();
+          image.dispose();
         }
       } finally {
-        info.picture.dispose();
+        picture.dispose();
       }
     } on Object {
-      return null;
+      return (valid: true, luminance: null);
+    } finally {
+      info.picture.dispose();
     }
   }
 

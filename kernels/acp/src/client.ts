@@ -133,6 +133,7 @@ export class AcpClient {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
+      windowsHide: true,
     });
 
     if (!this.proc.stdin || typeof this.proc.stdin === "number") {

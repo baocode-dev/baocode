@@ -283,10 +283,7 @@ void main() {
             'id': 'm$n',
             'role': 'assistant',
             'content': [
-              {
-                'type': 'text',
-                'text': 'Answer $n.\n\n${'More of it. ' * 40}',
-              },
+              {'type': 'text', 'text': 'Answer $n.\n\n${'More of it. ' * 40}'},
             ],
           },
         },
@@ -308,10 +305,11 @@ void main() {
             before == null
             ? ClaudeHistoryPage(rawTurns(11, 15), earlier: 'u11')
             : ClaudeHistoryPage(rawTurns(1, 10)),
-        readHistoryUntil: (session, {required turns, before, required until}) async {
-          jumpedUntil = until;
-          return ClaudeHistoryPage(rawTurns(2, 10), earlier: 'u2');
-        },
+        readHistoryUntil:
+            (session, {required turns, before, required until}) async {
+              jumpedUntil = until;
+              return ClaudeHistoryPage(rawTurns(2, 10), earlier: 'u2');
+            },
         searchEarlierHistory:
             (session, patternSource, {required caseSensitive, before}) async {
               final re = RegExp(patternSource, caseSensitive: caseSensitive);
@@ -351,5 +349,66 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('hiding and restoring the chat while the find bar is over the '
+      'rail keeps semantics valid and restores the bar', (tester) async {
+    tester.view.physicalSize = const Size(1000, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final shown = ValueNotifier<bool>(true);
+    addTearDown(shown.dispose);
+    final key = GlobalKey();
+    final feed = _Feed(_turn(0));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Stack(
+            children: [
+              ValueListenableBuilder<bool>(
+                valueListenable: shown,
+                builder: (context, isShown, child) => Offstage(
+                  offstage: !isShown,
+                  child: TickerMode(enabled: isShown, child: child!),
+                ),
+                child: ChatColumnInset(
+                  right: _railWidth + 8,
+                  child: ChatHistoryView(key: key, feed: feed),
+                ),
+              ),
+              const Positioned(
+                top: 0,
+                right: 0,
+                width: _railWidth,
+                height: 200,
+                child: ColoredBox(color: Color(0xFF00FF00)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    ChatHistoryView.find(key, query: 'Question');
+    await tester.pump();
+    final rail = Rect.fromLTWH(1000 - _railWidth, 0, _railWidth, 200);
+    expect(tester.getRect(find.byType(IdeFindWidget)).overlaps(rail), isTrue);
+
+    // Hide (as an offstage IDE chat tab) and show again.
+    shown.value = false;
+    await tester.pump();
+    expect(find.byType(IdeFindWidget), findsNothing);
+
+    shown.value = true;
+    await tester.pump();
+    expect(tester.getRect(find.byType(IdeFindWidget)).overlaps(rail), isTrue);
+
+    // Unmount while the bar is still open over the rail.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 }

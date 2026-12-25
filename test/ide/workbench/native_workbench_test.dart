@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
 import 'package:baocode/ide/ide_editor.dart';
 import 'package:baocode/ide/ide_find_widget.dart';
+import 'package:baocode/ide/ide_tab_bar.dart';
 
 import 'fake_files.dart';
 
@@ -177,4 +179,53 @@ void main() {
     expect(surface.decorations, hasLength(3));
     expect(surface.decorations.map((d) => d.start), [0, 8, 16]);
   });
+
+  testWidgets(
+    'clicking an editor tab focuses it; Ctrl+/ comments a TOML file',
+    (tester) async {
+      final chatInput = FocusNode(debugLabel: 'chat input');
+      addTearDown(chatInput.dispose);
+      final workspace = await pumpWorkbench(
+        tester,
+        {'Cargo.toml': 'title = "demo"\n', 'notes.txt': 'notes\n'},
+        open: ['Cargo.toml', 'notes.txt'],
+        nativeEditor: true,
+        chat: SizedBox.expand(
+          key: chatKey,
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: TextField(focusNode: chatInput),
+          ),
+        ),
+      );
+      await settleAssets(tester);
+      chatInput.requestFocus();
+      await tester.pump();
+      expect(chatInput.hasFocus, isTrue);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(IdeTabBar),
+          matching: find.text('Cargo.toml'),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(workspace.active!.name, 'Cargo.toml');
+      expect(
+        tester.state<IdeEditorState>(find.byType(IdeEditor)).hasTextFocus,
+        isTrue,
+      );
+
+      final controller = tester
+          .widget<EditorSurface>(find.byType(EditorSurface))
+          .controller;
+      controller.select(0, 0);
+      await tester.pump();
+      await settleAssets(tester);
+      await chord(tester, LogicalKeyboardKey.slash, control: true);
+      expect(workspace.active!.text, '# title = "demo"\n');
+      await tester.pump(const Duration(milliseconds: 50));
+    },
+  );
 }

@@ -1290,6 +1290,7 @@ void main() {
               }))!
               as Map<String, Object?>;
       expect(held['changed'], isTrue);
+      expect(held['id'], q2);
       await settle();
       final afterHold = updates.last.queued!;
       expect(afterHold, hasLength(2));
@@ -1297,7 +1298,17 @@ void main() {
       expect(afterHold[1]['id'], q2);
       expect(afterHold[1]['held'], isTrue);
 
-      // Resume q2 back into the live queue.
+      // Missing id reports changed: false with no id.
+      final missing =
+          (await bridge.handle(LinkMethods.setQueuedHeld, {
+                'session': id,
+                'id': 'no-such-id',
+                'held': true,
+              }))!
+              as Map<String, Object?>;
+      expect(missing, {'changed': false});
+
+      // Resume q2 back into the live queue and verify the new id is returned.
       final resumed =
           (await bridge.handle(LinkMethods.setQueuedHeld, {
                 'session': id,
@@ -1306,10 +1317,28 @@ void main() {
               }))!
               as Map<String, Object?>;
       expect(resumed['changed'], isTrue);
+      final resumedId = resumed['id'] as String;
+      expect(resumedId, isNot(q2));
       await settle();
       final afterResume = updates.last.queued!;
       expect(afterResume, hasLength(2));
       expect(afterResume.every((e) => e['held'] != true), isTrue);
+      expect(afterResume[1]['id'], resumedId);
+
+      // Re-holding using the returned new id works without a stale-id miss.
+      final reheld =
+          (await bridge.handle(LinkMethods.setQueuedHeld, {
+                'session': id,
+                'id': resumedId,
+                'held': true,
+              }))!
+              as Map<String, Object?>;
+      expect(reheld['changed'], isTrue);
+      expect(reheld['id'], resumedId);
+      await settle();
+      final afterRehold = updates.last.queued!;
+      expect(afterRehold[1]['id'], resumedId);
+      expect(afterRehold[1]['held'], isTrue);
     },
   );
 

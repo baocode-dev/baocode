@@ -96,7 +96,7 @@ class FileSuggestion {
 
   final String path;
 
-  bool get isDirectory => path.endsWith('/');
+  bool get isDirectory => path.endsWith('/') || path.endsWith(r'\');
 }
 
 enum ContextKind {
@@ -470,8 +470,15 @@ class UsageStats {
 }
 
 /// What the agent is busy with while nothing of it shows: waiting on its
-/// model, or compacting the conversation.
-enum KernelActivityKind { waiting, compacting }
+/// model, compacting the conversation, retrying a failed request, running a
+/// foreground tool or subagent, or stalled without progress.
+enum KernelActivityKind {
+  waiting,
+  compacting,
+  retrying,
+  runningTool,
+  waitingSubagent,
+}
 
 class KernelActivity {
   const KernelActivity(this.kind, this.since);

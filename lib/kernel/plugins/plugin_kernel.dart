@@ -878,9 +878,12 @@ class PluginKernel
         return false;
       }
       _created = true;
+      var sessionIdChanged = false;
       if (result is Map) {
-        if (result['sessionId'] case final String id when id.isNotEmpty) {
+        if (result['sessionId'] case final String id
+            when id.isNotEmpty && id != _sessionId) {
           _sessionId = id;
+          sessionIdChanged = true;
         }
         _applyStateRaw(result['state'] ?? result);
       }
@@ -901,6 +904,8 @@ class PluginKernel
       }
       if (_health.status == KernelHealthStatus.starting) {
         _health = KernelHealth.ready;
+        emitInfoChanged();
+      } else if (sessionIdChanged) {
         emitInfoChanged();
       }
       return true;

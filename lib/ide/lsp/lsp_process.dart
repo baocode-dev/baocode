@@ -38,6 +38,15 @@ abstract interface class LspProcess {
   void kill({bool force = false});
 }
 
+/// Optional capability for remote language server processes that can be
+/// hibernated cleanly by the remote daemon while the SSH link is down.
+abstract interface class HibernatableLspProcess implements LspProcess {
+  /// Whether this process was stopped by remote unlinked hibernation
+  /// (`idle_unlinked`) so the client should silently wake it when active and
+  /// reconnected.
+  bool get hibernatedRemotely;
+}
+
 typedef LspProcessStarter = Future<LspProcess> Function(LspLaunch launch);
 
 /// A file or folder under a watched root that changed on disk.
@@ -86,6 +95,11 @@ bool lspPathExists(String path) => platform.LspProcesses.exists(path);
 
 /// The names in folder [path]; none on the web or when unreadable.
 List<String> lspListDirectory(String path) => platform.LspProcesses.list(path);
+
+/// Reads up to [maxBytes] of a small UTF-8 manifest file at [path]; null on
+/// the web or when missing/unreadable.
+String? lspReadFile(String path, {int maxBytes = 65536}) =>
+    platform.LspProcesses.readFile(path, maxBytes: maxBytes);
 
 /// This process's id, sent to servers so they exit when the app is gone;
 /// null on the web.

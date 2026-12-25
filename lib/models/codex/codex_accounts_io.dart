@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../../network/http_timeout.dart';
 import '../../network/tls.dart';
 import '../model_provider.dart';
 import '../model_providers.dart';
@@ -32,6 +33,7 @@ class CodexAccounts extends CodexService {
     this._openBrowser,
     DateTime Function()? now,
     this.loginTimeout = const Duration(minutes: 10),
+    this.requestTimeout = const Duration(seconds: 30),
   }) : _now = now ?? DateTime.now;
 
   final ModelProviders Function() _providers;
@@ -40,6 +42,7 @@ class CodexAccounts extends CodexService {
   final Future<bool> Function(String url)? _openBrowser;
   final DateTime Function() _now;
   final Duration loginTimeout;
+  final Duration requestTimeout;
 
   final CodexBalancer _balancer = CodexBalancer();
   final Map<String, ({String access, DateTime expiresAt})> _tokens = {};
@@ -62,9 +65,15 @@ class CodexAccounts extends CodexService {
       '$providerId/$accountId';
 
   HttpClient get _http => _client ??= HttpClient()
-    ..connectionTimeout = const Duration(seconds: 30)
+    ..connectionTimeout = requestTimeout
     ..idleTimeout = const Duration(seconds: 30)
     ..findProxy = _findProxy ?? (_) => 'DIRECT';
+
+  void resetConnections() {
+    final old = _client;
+    _client = null;
+    old?.close();
+  }
 
   void close() {
     _client?.close(force: true);
@@ -85,13 +94,21 @@ class CodexAccounts extends CodexService {
   DateTime? limitedUntil(String providerId, String accountId) {
     final key = _key(providerId, accountId);
     final now = _now();
-    final until = [?_limited[key], ?_usage[key]?.limitedUntil]
-        .where((time) => time.isAfter(now))
-        .fold<DateTime?>(
-          null,
-          (latest, time) =>
-              latest == null || time.isAfter(latest) ? time : latest,
-        );
+    final useCredits =
+        _providers().provider(providerId)?.useCreditsAfterFiveHours ?? false;
+    final until =
+        [
+              ?_limited[key],
+              ?_usage[key]?.limitedUntilWhen(
+                useCreditsAfterFiveHours: useCredits,
+              ),
+            ]
+            .where((time) => time.isAfter(now))
+            .fold<DateTime?>(
+              null,
+              (latest, time) =>
+                  latest == null || time.isAfter(latest) ? time : latest,
+            );
     return until;
   }
 
@@ -808,6 +825,7 @@ class CodexAccounts extends CodexService {
     String? session,
     bool events = false,
     Duration timeout = const Duration(minutes: 5),
+    void Function(ProviderAccount account)? onAccount,
   }) async {
     final tried = <String>{};
     final reset = <String>{};
@@ -820,6 +838,7 @@ class CodexAccounts extends CodexService {
               : 'No account can be used now.',
         );
       }
+      onAccount?.call(account);
       tried.add(account.id);
       try {
         String? rejected;
@@ -829,25 +848,31 @@ class CodexAccounts extends CodexService {
             account,
             rejected: rejected,
           );
-          final request = await _http.postUrl(url);
-          codexHeaders(
-            token,
-            accountId: account.accountId,
-            session: session,
-            events: events,
-          ).forEach(request.headers.set);
-          request.headers.contentType = contentType;
-          request.add(body);
-          final response = await request.close().timeout(timeout);
-          final text = await utf8.decodeStream(response).timeout(timeout);
-          if (response.statusCode == 401 && attempt == 0) {
+          final result = await fetchHttpText(
+            _http,
+            'POST',
+            url,
+            timeout: timeout,
+            body: body,
+            prepare: (request) {
+              codexHeaders(
+                token,
+                accountId: account.accountId,
+                session: session,
+                events: events,
+              ).forEach(request.headers.set);
+              request.headers.contentType = contentType;
+            },
+          );
+          final statusCode = result.statusCode;
+          final text = result.body;
+          if (statusCode == 401 && attempt == 0) {
             rejected = token;
             continue;
           }
-          record(provider, account, response.headers.value);
+          record(provider, account, result.headers.value);
           // Out of quota: the next account's turn.
-          if (codexLimitReset(response.statusCode, text, _now())
-              case final until?) {
+          if (codexLimitReset(statusCode, text, _now()) case final until?) {
             markLimited(provider, account, until);
             // A reset credit used up for it: it goes on, once.
             if (reset.add(account.id) &&
@@ -856,7 +881,7 @@ class CodexAccounts extends CodexService {
             }
             break;
           }
-          return (response.statusCode, text);
+          return (statusCode, text);
         }
       } on CodexException catch (error) {
         throw UpstreamException(error.message);
@@ -904,44 +929,47 @@ class CodexAccounts extends CodexService {
     String? rejected;
     for (var attempt = 0; ; attempt++) {
       final token = await accessToken(provider, account, rejected: rejected);
-      final request = body == null
-          ? await _http.getUrl(url)
-          : await _http.postUrl(url);
-      codexHeaders(
-        token,
-        accountId: account.accountId,
-      ).forEach(request.headers.set);
-      if (body != null) {
-        request.headers.contentType = ContentType.json;
-        request.add(body);
-      }
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
+      final result = await fetchHttpText(
+        _http,
+        body == null ? 'GET' : 'POST',
+        url,
+        timeout: requestTimeout,
+        body: body,
+        prepare: (request) {
+          codexHeaders(
+            token,
+            accountId: account.accountId,
+          ).forEach(request.headers.set);
+          if (body != null) request.headers.contentType = ContentType.json;
+        },
       );
-      final text = await utf8.decodeStream(response);
-      if (response.statusCode == 401 && attempt == 0) {
+      if (result.statusCode == 401 && attempt == 0) {
         rejected = token;
         continue;
       }
-      return (response.statusCode, text);
+      return (result.statusCode, result.body);
     }
   }
 
   Future<(int, String)> _postForm(Uri url, Map<String, String> form) async {
     try {
-      final request = await _http.postUrl(url);
-      request.headers
-        ..contentType = ContentType(
-          'application',
-          'x-www-form-urlencoded',
-          charset: 'utf-8',
-        )
-        ..set(HttpHeaders.acceptHeader, 'application/json');
-      request.write(Uri(queryParameters: form).query);
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
+      final result = await fetchHttpText(
+        _http,
+        'POST',
+        url,
+        timeout: requestTimeout,
+        body: utf8.encode(Uri(queryParameters: form).query),
+        prepare: (request) {
+          request.headers
+            ..contentType = ContentType(
+              'application',
+              'x-www-form-urlencoded',
+              charset: 'utf-8',
+            )
+            ..set(HttpHeaders.acceptHeader, 'application/json');
+        },
       );
-      return (response.statusCode, await utf8.decodeStream(response));
+      return (result.statusCode, result.body);
     } on SocketException catch (error) {
       throw CodexException('Could not reach ${url.host}: ${error.message}');
     } on TimeoutException {

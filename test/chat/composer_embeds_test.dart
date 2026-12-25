@@ -11,6 +11,7 @@ import 'package:baocode/chat/composer/composer_controller.dart';
 import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/chat/composer/composer_files.dart';
 import 'package:baocode/chat/composer/composer_mock_data.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:flutter/material.dart';
@@ -344,6 +345,41 @@ void main() {
       final controller = _controller(tester);
       expect(controller.embeds, isEmpty);
       expect(controller.text, 'a composer-image 1 b');
+    });
+  });
+
+  group('fileSuggestion', () {
+    test('treats backslash-terminated paths as folders (#1427)', () {
+      const rootDir = FileSuggestion(r'docs\');
+      expect(rootDir.isDirectory, isTrue);
+      final rootSuggestion = fileSuggestion(rootDir);
+      expect(rootSuggestion.kind, SuggestionKind.folder);
+      expect(rootSuggestion.label, 'docs');
+      expect(rootSuggestion.detail, '');
+      expect(rootSuggestion.value, 'docs');
+
+      const nestedDir = FileSuggestion(r'src\docs\');
+      expect(nestedDir.isDirectory, isTrue);
+      final nestedSuggestion = fileSuggestion(nestedDir);
+      expect(nestedSuggestion.kind, SuggestionKind.folder);
+      expect(nestedSuggestion.label, 'docs');
+      expect(nestedSuggestion.detail, 'src');
+      expect(nestedSuggestion.value, r'src\docs');
+
+      const nestedFile = FileSuggestion(r'src\main.dart');
+      expect(nestedFile.isDirectory, isFalse);
+      final fileResult = fileSuggestion(nestedFile);
+      expect(fileResult.kind, SuggestionKind.file);
+      expect(fileResult.label, 'main.dart');
+      expect(fileResult.detail, 'src');
+      expect(fileResult.value, r'src\main.dart');
+
+      const driveDir = FileSuggestion(r'C:\proj\docs\');
+      final driveResult = fileSuggestion(driveDir);
+      expect(driveResult.kind, SuggestionKind.folder);
+      expect(driveResult.label, 'docs');
+      expect(driveResult.detail, r'C:\proj');
+      expect(driveResult.value, r'C:\proj\docs');
     });
   });
 }

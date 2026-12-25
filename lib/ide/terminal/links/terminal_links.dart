@@ -137,12 +137,18 @@ class TerminalLinkDetection {
     required TerminalLinkResolver resolver,
     String initialCwd = '',
     OperatingSystem? os,
+    OperatingSystem? Function()? osOf,
     String wordSeparators = terminalDefaultWordSeparators,
     bool enableFileLinks = true,
     String? Function(int line)? cwdForLine,
     this.workspaceFolders = const [],
     String? urlProtocol,
-  }) : _processInfo = TerminalLinkProcessInfo(initialCwd: initialCwd, os: os) {
+  }) : _resolver = resolver,
+       _processInfo = TerminalLinkProcessInfo(
+         initialCwd: initialCwd,
+         os: os,
+         osOf: osOf,
+       ) {
     _wordDetector = TerminalWordLinkDetector(
       xterm,
       wordSeparators: wordSeparators,
@@ -186,6 +192,7 @@ class TerminalLinkDetection {
   /// The workspace's folders, absolute paths.
   final List<String> workspaceFolders;
 
+  final TerminalLinkResolver _resolver;
   final TerminalLinkProcessInfo _processInfo;
   late final TerminalWordLinkDetector _wordDetector;
 
@@ -198,7 +205,15 @@ class TerminalLinkDetection {
   /// pointer moves on it, as xterm.js' linkifier keeps a row's replies: a
   /// row of a long line takes the detectors milliseconds, and every move of
   /// the pointer asks.
-  (int, Future<List<List<TerminalLink>>>)? _rowLinks;
+  (int, Object, Future<List<List<TerminalLink>>>)? _rowLinks;
+
+  Object _rowCacheKey() => (
+    _os,
+    switch (_resolver) {
+      final TerminalFileLinkResolver r => r.userHome,
+      _ => null,
+    },
+  );
 
   /// The directory relative paths resolve against: the process's initial
   /// cwd, empty until known.
@@ -242,15 +257,16 @@ class TerminalLinkDetection {
   }
 
   Future<List<List<TerminalLink>>> _provideAll(int bufferLineNumber) {
+    final key = _rowCacheKey();
     final cached = _rowLinks;
-    if (cached != null && cached.$1 == bufferLineNumber) {
-      return cached.$2;
+    if (cached != null && cached.$1 == bufferLineNumber && cached.$2 == key) {
+      return cached.$3;
     }
     final replies = Future.wait([
       for (var i = 0; i < detectors.length; i++)
         _provideLinksOnce(i, bufferLineNumber),
     ]);
-    _rowLinks = (bufferLineNumber, replies);
+    _rowLinks = (bufferLineNumber, key, replies);
     return replies;
   }
 

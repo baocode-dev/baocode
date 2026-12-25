@@ -150,8 +150,7 @@ class ExplorerViewPart extends StatelessWidget {
                             context.l10n.cmdRefreshExplorer,
                             'workbench.files.action.refreshFilesExplorer',
                           ),
-                          onPressed: () =>
-                              unawaited(explorer.controller.refresh()),
+                          onPressed: explorer.controller.refresh,
                         ),
                         IdePaneAction(
                           icon: Codicons.collapseAll,

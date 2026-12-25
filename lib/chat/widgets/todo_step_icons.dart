@@ -538,16 +538,21 @@ class TodoMilestoneRow extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (onToggle != null && (hovered || expanded)) ...[
+                  if (onToggle != null) ...[
                     const SizedBox(width: 2),
                     ChatUnselectable(
-                      child: AnimatedRotation(
-                        turns: expanded ? 0.25 : 0,
-                        duration: const Duration(milliseconds: 150),
-                        child: Icon(
-                          Icons.chevron_right_rounded,
-                          size: 16,
-                          color: hovered ? AppColors.text : AppColors.textMuted,
+                      child: Opacity(
+                        opacity: hovered || expanded ? 1 : 0,
+                        child: AnimatedRotation(
+                          turns: expanded ? 0.25 : 0,
+                          duration: const Duration(milliseconds: 150),
+                          child: Icon(
+                            Icons.chevron_right_rounded,
+                            size: 16,
+                            color: hovered
+                                ? AppColors.text
+                                : AppColors.textMuted,
+                          ),
                         ),
                       ),
                     ),

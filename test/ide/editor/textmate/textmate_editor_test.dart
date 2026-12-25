@@ -3,6 +3,7 @@
 // no worker starts (the web, no native Oniguruma).
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
 import 'package:bao_editor/textmate/textmate_syntax.dart';
@@ -287,7 +288,10 @@ const doubled = count * 2;
 
     String lineText(int line) {
       final snap = controller.document.snapshot;
-      return snap.text.substring(snap.lineStarts[line - 1], snap.contentEnds[line - 1]);
+      return snap.text.substring(
+        snap.lineStarts[line - 1],
+        snap.contentEnds[line - 1],
+      );
     }
 
     int offsetOf(String snippet) {
@@ -305,7 +309,10 @@ const doubled = count * 2;
       '  <!-- <p :class="{ active: count > 0 }">{{ count * 2 }}</p> -->',
     );
     expect(controller.toggleLineComment(), isTrue);
-    expect(lineText(2), '  <p :class="{ active: count > 0 }">{{ count * 2 }}</p>');
+    expect(
+      lineText(2),
+      '  <p :class="{ active: count > 0 }">{{ count * 2 }}</p>',
+    );
 
     // <script setup lang="ts">: multi-line toggle uses `//`.
     final scriptStart = offsetOf('const count = 1;');
@@ -349,7 +356,11 @@ const doubled = count * 2;
     final launcher = textMateWorkerLauncher;
     textMateWorkerLauncher = () async => null;
     addTearDown(() => textMateWorkerLauncher = launcher);
-    await _open(tester, 'Fallback.vue', '<template>\n  <div>hi</div>\n</template>\n');
+    await _open(
+      tester,
+      'Fallback.vue',
+      '<template>\n  <div>hi</div>\n</template>\n',
+    );
     // Allow _loadLanguageConfiguration async load to finish.
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 20));
@@ -358,8 +369,69 @@ const doubled = count * 2;
     final div = controller.value.text.indexOf('<div>');
     controller.select(div, div);
     expect(controller.toggleLineComment(), isTrue);
-    expect(controller.value.text, '<template>\n  <!-- <div>hi</div> -->\n</template>\n');
+    expect(
+      controller.value.text,
+      '<template>\n  <!-- <div>hi</div> -->\n</template>\n',
+    );
     expect(controller.toggleLineComment(), isTrue);
     expect(controller.value.text, '<template>\n  <div>hi</div>\n</template>\n');
+  });
+
+  testWidgets('TOML files comment with #', (tester) async {
+    await _open(
+      tester,
+      'Cargo.toml',
+      'title = "demo"\n\n[dependencies]\nserde = "1"\n',
+    );
+    await _line(tester, 1);
+    // Allow _loadLanguageConfiguration async load to finish.
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    final controller = _surface(tester).controller;
+    final serde = controller.value.text.indexOf('serde');
+    controller.select(serde, serde);
+    expect(
+      controller.languageConfiguration?.comments?.lineComment?.comment,
+      '#',
+    );
+    expect(controller.toggleLineComment(), isTrue);
+    expect(
+      controller.value.text,
+      'title = "demo"\n\n[dependencies]\n# serde = "1"\n',
+    );
+    expect(controller.toggleLineComment(), isTrue);
+    expect(
+      controller.value.text,
+      'title = "demo"\n\n[dependencies]\nserde = "1"\n',
+    );
+
+    await tester.tap(find.byType(EditorSurface));
+    await tester.pump();
+    controller.select(serde, serde);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.slash);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(
+      controller.value.text,
+      'title = "demo"\n\n[dependencies]\n# serde = "1"\n',
+    );
+  });
+
+  testWidgets('TOML files still comment when the TextMate worker is down', (
+    tester,
+  ) async {
+    final launcher = textMateWorkerLauncher;
+    textMateWorkerLauncher = () async => null;
+    addTearDown(() => textMateWorkerLauncher = launcher);
+    await _open(tester, 'Cargo.toml', 'title = "demo"\n');
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    final controller = _surface(tester).controller;
+    controller.select(0, 0);
+    expect(controller.toggleLineComment(), isTrue);
+    expect(controller.value.text, '# title = "demo"\n');
   });
 }
