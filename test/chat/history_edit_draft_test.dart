@@ -1,0 +1,366 @@
+import 'package:bao_markdown/bao_markdown.dart';
+import 'package:baocode/chat/chat_history_view.dart';
+import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/composer/composer.dart';
+import 'package:baocode/chat/composer/composer_controller.dart';
+import 'package:baocode/chat/composer/composer_embeds.dart';
+import 'package:baocode/chat/widgets/user_message_bubble.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/theme/app_theme.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
+
+import '../kernel_test.dart' show FakeCli;
+
+const _firstMessage = 'First prompt to edit';
+const _secondMessage = 'Second prompt to edit';
+const _replyText = 'Assistant reply text for clicking outside.';
+
+final _tinyPng = Uint8List.fromList(const [
+  0x89,
+  0x50,
+  0x4E,
+  0x47,
+  0x0D,
+  0x0A,
+  0x1A,
+  0x0A,
+  0x00,
+  0x00,
+  0x00,
+  0x0D,
+  0x49,
+  0x48,
+  0x44,
+  0x52,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x08,
+  0x02,
+  0x00,
+  0x00,
+  0x00,
+  0x90,
+  0x77,
+  0x53,
+  0xDE,
+  0x00,
+  0x00,
+  0x00,
+  0x0C,
+  0x49,
+  0x44,
+  0x41,
+  0x54,
+  0x08,
+  0xD7,
+  0x63,
+  0xF8,
+  0xCF,
+  0xC0,
+  0x00,
+  0x00,
+  0x03,
+  0x01,
+  0x01,
+  0x00,
+  0x18,
+  0xDD,
+  0x8D,
+  0xB0,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x49,
+  0x45,
+  0x4E,
+  0x44,
+  0xAE,
+  0x42,
+  0x60,
+  0x82,
+]);
+
+Finder _bubble(String text) => find.descendant(
+  of: find.byType(SuperListView),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is UserMessageBubble && widget.text == text,
+  ),
+);
+
+Finder _historyEditor() => find.descendant(
+  of: find.byType(ChatHistoryView),
+  matching: find.byType(ChatComposer),
+);
+
+ComposerController _historyEditorController(WidgetTester tester) {
+  final editor = find.descendant(
+    of: _historyEditor(),
+    matching: find.byType(MarkdownEditor),
+  );
+  return tester.widget<MarkdownEditor>(editor).controller as ComposerController;
+}
+
+Future<({ChatSession session, FakeCli cli})> _pumpChat(
+  WidgetTester tester, {
+  List<ImageAttachment> firstImages = const [],
+  bool twoTurns = false,
+}) async {
+  tester.view.physicalSize = const Size(1000, 720);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final cli = FakeCli();
+  late final KernelDescriptor descriptor;
+  descriptor = KernelDescriptor(
+    id: 'claude-code',
+    label: 'Claude Code',
+    icon: Icons.auto_awesome_rounded,
+    description: '',
+    create: (context) =>
+        ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+  );
+  final session = ChatSession(
+    kernel: descriptor,
+    kernels: [descriptor],
+    historyCount: 0,
+  );
+  addTearDown(session.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildAppTheme(),
+      home: ChatScreen(session: session, embedded: true),
+    ),
+  );
+  await tester.pump();
+  session.send(ComposerMessage(text: _firstMessage, images: firstImages));
+  await tester.pump(const Duration(milliseconds: 50));
+  cli.push({
+    'type': 'assistant',
+    'message': {
+      'id': 'reply-1',
+      'role': 'assistant',
+      'content': [
+        {'type': 'text', 'text': _replyText},
+      ],
+    },
+  });
+  await tester.pump();
+  session.stop();
+  await tester.pumpAndSettle();
+
+  if (twoTurns) {
+    session.send(const ComposerMessage(text: _secondMessage));
+    await tester.pump(const Duration(milliseconds: 50));
+    cli.push({
+      'type': 'assistant',
+      'message': {
+        'id': 'reply-2',
+        'role': 'assistant',
+        'content': [
+          {'type': 'text', 'text': 'Second assistant reply.'},
+        ],
+      },
+    });
+    await tester.pump();
+    session.stop();
+    await tester.pumpAndSettle();
+  }
+
+  return (session: session, cli: cli);
+}
+
+Future<void> _openEdit(WidgetTester tester, String text) async {
+  await tester.tap(
+    find.descendant(
+      of: _bubble(text),
+      matching: find.textContaining(text, findRichText: true),
+    ),
+    kind: PointerDeviceKind.mouse,
+  );
+  await tester.pumpAndSettle();
+  expect(_historyEditor(), findsOneWidget);
+}
+
+Future<void> _disposeChat(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox());
+  // UsageLedger.end() schedules a 250ms debounce notification timer.
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+Future<void> _clickOutside(WidgetTester tester, {String target = _replyText}) =>
+    tester
+        .tap(
+          find.textContaining(target, findRichText: true).first,
+          kind: PointerDeviceKind.mouse,
+        )
+        .then((_) => tester.pumpAndSettle());
+
+void main() {
+  testWidgets('unmodified history editor closes when clicking outside', (
+    tester,
+  ) async {
+    await _pumpChat(tester);
+    await _openEdit(tester, _firstMessage);
+
+    await _clickOutside(tester);
+    expect(_historyEditor(), findsNothing);
+    expect(_bubble(_firstMessage), findsOneWidget);
+    await _disposeChat(tester);
+  });
+
+  testWidgets('unsent text edit stays open on blur and discards on Escape', (
+    tester,
+  ) async {
+    await _pumpChat(tester);
+    await _openEdit(tester, _firstMessage);
+
+    final controller = _historyEditorController(tester);
+    controller.replace(
+      controller.length,
+      controller.length,
+      ' with unsent draft',
+    );
+    await tester.pumpAndSettle();
+
+    await _clickOutside(tester);
+    expect(_historyEditor(), findsOneWidget);
+    expect(
+      _historyEditorController(tester).text,
+      '$_firstMessage with unsent draft',
+    );
+
+    // Explicit Escape closes the editor and discards the edit.
+    await tester.tap(_historyEditor(), kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_historyEditor(), findsNothing);
+
+    await _openEdit(tester, _firstMessage);
+    expect(_historyEditorController(tester).text, _firstMessage);
+    await _disposeChat(tester);
+  });
+
+  testWidgets('reverted text edit closes when clicking outside', (
+    tester,
+  ) async {
+    await _pumpChat(tester);
+    await _openEdit(tester, _firstMessage);
+
+    final controller = _historyEditorController(tester);
+    final original = controller.text;
+    controller.replace(controller.length, controller.length, 'x');
+    await tester.pump();
+    controller.replace(controller.length - 1, controller.length, '');
+    await tester.pump();
+    expect(controller.text, original);
+
+    await _clickOutside(tester);
+    expect(_historyEditor(), findsNothing);
+    await _disposeChat(tester);
+  });
+
+  testWidgets('attached image change keeps history editor open on blur', (
+    tester,
+  ) async {
+    await _pumpChat(tester);
+    await _openEdit(tester, _firstMessage);
+
+    final controller = _historyEditorController(tester);
+    final imageEmbed = ComposerImageEmbed.of(99).atom;
+    controller.replace(controller.length, controller.length, ' $imageEmbed');
+    await tester.pumpAndSettle();
+
+    await _clickOutside(tester);
+    expect(_historyEditor(), findsOneWidget);
+    expect(_historyEditorController(tester).text, contains(imageEmbed));
+    await _disposeChat(tester);
+  });
+
+  testWidgets('removing an existing image keeps history editor open on blur', (
+    tester,
+  ) async {
+    await _pumpChat(
+      tester,
+      firstImages: [
+        ImageAttachment(bytes: _tinyPng, mediaType: 'image/png', number: 1),
+      ],
+    );
+    await _openEdit(tester, _firstMessage);
+
+    final controller = _historyEditorController(tester);
+    final imageEmbed = ComposerImageEmbed.of(1).atom;
+    final at = controller.text.indexOf(imageEmbed);
+    expect(at, greaterThanOrEqualTo(0));
+    controller.replace(at, at + imageEmbed.length, '');
+    await tester.pumpAndSettle();
+
+    await _clickOutside(tester);
+    expect(_historyEditor(), findsOneWidget);
+    expect(_historyEditorController(tester).text, isNot(contains(imageEmbed)));
+    await _disposeChat(tester);
+  });
+
+  testWidgets(
+    'switching to edit another message preserves and restores dirty draft',
+    (tester) async {
+      await _pumpChat(tester, twoTurns: true);
+      await _openEdit(tester, _firstMessage);
+
+      final first = _historyEditorController(tester);
+      first.replace(first.length, first.length, ' saved draft');
+      await tester.pumpAndSettle();
+
+      await _openEdit(tester, _secondMessage);
+      expect(_historyEditorController(tester).text, _secondMessage);
+
+      await _openEdit(tester, _firstMessage);
+      expect(
+        _historyEditorController(tester).text,
+        '$_firstMessage saved draft',
+      );
+
+      await _disposeChat(tester);
+    },
+  );
+
+  testWidgets(
+    'sending a new message from main composer closes dirty editor and drops draft',
+    (tester) async {
+      final (:session, cli: _) = await _pumpChat(tester);
+      await _openEdit(tester, _firstMessage);
+
+      final controller = _historyEditorController(tester);
+      controller.replace(controller.length, controller.length, ' discarded');
+      await tester.pumpAndSettle();
+
+      await _clickOutside(tester);
+      expect(_historyEditor(), findsOneWidget);
+
+      // Sending a new turn replaces the live state and clears edit drafts.
+      session.send(const ComposerMessage(text: 'Fresh message'));
+      await tester.pumpAndSettle();
+      expect(_historyEditor(), findsNothing);
+
+      session.stop();
+      await tester.pumpAndSettle();
+
+      await _openEdit(tester, _firstMessage);
+      expect(_historyEditorController(tester).text, _firstMessage);
+      await _disposeChat(tester);
+    },
+  );
+}
