@@ -117,14 +117,19 @@ class TextMateColorize extends TextMateRequest {
     this.languageId,
     this.encodedLanguageId,
     this.maxTokenizationLineLength,
-    this.lines,
-  );
+    this.lines, {
+    this.scopeName,
+  });
 
   final int requestId;
   final String languageId;
   final int encodedLanguageId;
   final int maxTokenizationLineLength;
   final List<String> lines;
+
+  /// Optional TextMate scope overriding the language's default grammar
+  /// (e.g. `source.php` for PHP snippets without `<?php` tags).
+  final String? scopeName;
 }
 
 /// The answer to a [TextMateReadFile]: the file's bytes, decoded here.
@@ -201,6 +206,8 @@ class TextMateWorker implements ITMGrammarFactoryHost {
   final Future<IOnigLib> _onigLib;
   TMGrammarFactory? _grammarFactory;
   final Map<int, Future<ICreateGrammarResult?>> _grammarCache = {};
+  final Map<(int, String), Future<ICreateGrammarResult?>> _scopedGrammarCache =
+      {};
   final Map<int, _Document> _documents = {};
   final Map<int, Completer<String>> _files = {};
   int _nextFileRequest = 0;
@@ -250,14 +257,27 @@ class TextMateWorker implements ITMGrammarFactoryHost {
     }
   }
 
-  /// `TextMateTokenizationWorker.getOrCreateGrammar`: one per language.
+  /// `TextMateTokenizationWorker.getOrCreateGrammar`: one per language (or
+  /// per language and explicit [scopeName]).
   Future<ICreateGrammarResult?> getOrCreateGrammar(
     String languageId,
-    int encodedLanguageId,
-  ) {
+    int encodedLanguageId, {
+    String? scopeName,
+  }) {
     final factory = _grammarFactory;
     if (factory == null || !factory.has(languageId)) {
       return Future.value(null);
+    }
+    if (scopeName != null && factory.hasScope(scopeName)) {
+      return _scopedGrammarCache[(encodedLanguageId, scopeName)] ??= factory
+          .createGrammar(languageId, encodedLanguageId, scopeName: scopeName)
+          .then<ICreateGrammarResult?>(
+            (result) => result,
+            onError: (Object error) {
+              logError('Cannot create grammar for $scopeName', error);
+              return null;
+            },
+          );
     }
     return _grammarCache[encodedLanguageId] ??= factory
         .createGrammar(languageId, encodedLanguageId)
@@ -285,6 +305,7 @@ class TextMateWorker implements ITMGrammarFactoryHost {
     final r = await getOrCreateGrammar(
       request.languageId,
       request.encodedLanguageId,
+      scopeName: request.scopeName,
     );
     final grammar = r?.grammar;
     if (grammar == null) return null;
@@ -366,10 +387,12 @@ class TextMateWorker implements ITMGrammarFactoryHost {
 class _Colored {
   _Colored(TextMateColorize request, this.tokens, this.states)
     : encodedLanguageId = request.encodedLanguageId,
+      scopeName = request.scopeName,
       maxTokenizationLineLength = request.maxTokenizationLineLength,
       lines = request.lines;
 
   final int encodedLanguageId;
+  final String? scopeName;
   final int maxTokenizationLineLength;
   final List<String> lines;
   final List<Uint32List> tokens;
@@ -378,6 +401,7 @@ class _Colored {
   /// How many of [request]'s first lines are these, tokenized the same.
   int sameLines(TextMateColorize request) {
     if (request.encodedLanguageId != encodedLanguageId ||
+        request.scopeName != scopeName ||
         request.maxTokenizationLineLength != maxTokenizationLineLength) {
       return 0;
     }
