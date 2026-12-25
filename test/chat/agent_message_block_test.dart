@@ -14,9 +14,7 @@ import 'package:baocode/icons/brand_logos.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
-import 'package:baocode/orchestrator/orchestrator_events.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
-import 'package:baocode/orchestrator/ui/peer_message_card.dart';
 
 void main() {
   Widget wrap(Widget child, {String? kernelId = 'claude-code'}) => MaterialApp(
@@ -90,7 +88,9 @@ void main() {
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);
-      await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('out-step'))));
+      await mouse.moveTo(
+        tester.getCenter(find.byKey(const ValueKey('out-step'))),
+      );
       await tester.pump();
       expect(
         tester.getRect(find.text('deepseek-v4.1-flash · XHigh')).left,
@@ -146,118 +146,16 @@ void main() {
   );
 
   testWidgets(
-    'OrchestratorPeerMessageCard shows colored kernel icon, peer name, short model & effort without redundant kind chrome',
-    (tester) async {
-      final outboundPost = OrchestratorBoardPost(
-        seq: 1,
-        from: '指挥官',
-        fromAgent: 'claude-code',
-        fromModel: '@provider/deepseek-v4.1-flash-zy',
-        fromEffort: 'xhigh',
-        to: 'all',
-        kind: OrchestratorBoardPostKind.align,
-        body: '指挥官前置实证同步',
-        timestamp: DateTime(2026, 12, 24, 19, 42),
-      );
-      final inboundPost = OrchestratorBoardPost(
-        seq: 2,
-        from: '实现开发',
-        fromAgent: 'codex',
-        fromModel: 'gpt-5.2',
-        fromEffort: 'high',
-        to: '指挥官',
-        kind: OrchestratorBoardPostKind.handoff,
-        body: '已完成修复并跑通单测',
-        timestamp: DateTime(2026, 12, 24, 19, 46),
-      );
-
-      await tester.pumpWidget(
-        wrap(
-          Column(
-            children: [
-              OrchestratorPeerMessageCard(post: outboundPost),
-              OrchestratorPeerMessageCard(post: inboundPost),
-            ],
-          ),
-        ),
-      );
-
-      final blocks = tester
-          .widgetList<AgentMessageBlock>(find.byType(AgentMessageBlock))
-          .toList();
-      expect(blocks[0].direction, AgentMessageDirection.outbound);
-      expect(blocks[1].direction, AgentMessageDirection.inbound);
-
-      // Shows peer name + stripped model + formatted effort, with zero kind/footer chrome.
-      expect(find.text('全员'), findsOneWidget);
-      expect(find.text('deepseek-v4.1-flash-zy · XHigh'), findsOneWidget);
-      expect(find.text('实现开发'), findsOneWidget);
-      expect(find.text('gpt-5.2 · High'), findsOneWidget);
-      expect(find.text('接口对齐'), findsNothing);
-      expect(find.text('交接验收'), findsNothing);
-      expect(find.text('看对话'), findsNothing);
-      expect(find.text('回复'), findsNothing);
-
-      await tester.tap(find.byKey(const ValueKey('peer-header-1')));
-      await tester.pump();
-      expect(find.text('指挥官前置实证同步'), findsNWidgets(2));
-    },
-  );
-
-  testWidgets(
-    'OrchestratorPeerMessageGroup collapses consecutive peer posts into a single expandable row',
-    (tester) async {
-      final posts = [
-        OrchestratorBoardPost(
-          seq: 1,
-          from: '指挥官',
-          fromAgent: 'claude-code',
-          fromModel: 'claude-opus-4-6',
-          to: '右搏',
-          kind: OrchestratorBoardPostKind.align,
-          body: '第一条指令',
-          timestamp: DateTime(2026, 12, 24, 19, 42),
-        ),
-        OrchestratorBoardPost(
-          seq: 2,
-          from: '右搏',
-          fromAgent: 'codex',
-          fromModel: 'gpt-5.4-codex',
-          to: '指挥官',
-          kind: OrchestratorBoardPostKind.reply,
-          body: '收到并回复',
-          timestamp: DateTime(2026, 12, 24, 19, 43),
-        ),
-      ];
-      final groupItem = OrchestratorPeerMessageGroupChatItem(posts);
-
-      await tester.pumpWidget(wrap(ChatItemView(item: groupItem)));
-      // Collapsed by default to one "团队通信 2 条 · 右搏" line.
-      expect(find.textContaining('团队通信'), findsOneWidget);
-      expect(find.text('第一条指令'), findsNothing);
-
-      await tester.tap(find.byKey(const ValueKey('peer-group-header-1')));
-      await tester.pumpAndSettle();
-      expect(find.text('第一条指令'), findsOneWidget);
-      expect(find.text('收到并回复'), findsOneWidget);
-    },
-  );
-
-  testWidgets(
-    'ToolCallRow renders worker orchestrator_post as outbound pure-content single-line bubble',
+    'ToolCallRow renders worker board_post as outbound pure-content single-line block',
     (tester) async {
       await tester.pumpWidget(
         wrap(
           const ChatItemView(
             item: ToolCallItem(
               kind: ToolKind.message,
-              tool: 'orchestrator_post',
-              input: {
-                'to': 'all',
-                'kind': 'align',
-                'body': '已完成接口核对，进入联调阶段',
-              },
-              target: 'align → all',
+              tool: 'board_post',
+              input: {'text': '@all 已完成接口核对，进入联调阶段'},
+              target: 'board_post',
             ),
           ),
         ),
@@ -267,8 +165,7 @@ void main() {
         find.byType(AgentMessageBlock),
       );
       expect(block.direction, AgentMessageDirection.outbound);
-      expect(find.text('已完成接口核对，进入联调阶段'), findsOneWidget);
-      expect(find.text('接口对齐'), findsNothing);
+      expect(find.text('@all 已完成接口核对，进入联调阶段'), findsOneWidget);
     },
   );
 
@@ -289,7 +186,10 @@ void main() {
         kernels: [descriptor],
         kernelContext: const KernelContext(cwd: '/workspace/baocode'),
         historyCount: 0,
-        orchestratorHost: const NoopOrchestratorHostDelegate(),
+        orchestratorHost: NoopOrchestratorHostDelegate(),
+        orchestratorBoardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
       );
       addTearDown(session.dispose);
 
@@ -314,9 +214,13 @@ void main() {
   );
 
   test(
-    'OrchestratorRuntimeRegistry resolves bound worker memberId by live sessionId',
+    'OrchestratorRuntimeRegistry resolves bound worker memberName by live sessionId',
     () {
-      final runtime = OrchestratorRuntime();
+      final runtime = OrchestratorRuntime(
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+      );
       addTearDown(() {
         OrchestratorRuntimeRegistry.unregister(runtime);
         runtime.dispose();
@@ -325,16 +229,20 @@ void main() {
       OrchestratorRuntimeRegistry.bindWorkerSession(
         runtime,
         'live-worker-sid-42',
-        memberId: 'reviewer',
+        memberName: 'reviewer',
         worktreePath: '/tmp/wt-reviewer',
       );
       expect(
-        OrchestratorRuntimeRegistry.resolveWorkerMemberId('live-worker-sid-42'),
+        OrchestratorRuntimeRegistry.resolveWorkerMemberName(
+          'live-worker-sid-42',
+        ),
         'reviewer',
       );
       OrchestratorRuntimeRegistry.unregister(runtime);
       expect(
-        OrchestratorRuntimeRegistry.resolveWorkerMemberId('live-worker-sid-42'),
+        OrchestratorRuntimeRegistry.resolveWorkerMemberName(
+          'live-worker-sid-42',
+        ),
         isNull,
       );
     },
@@ -391,5 +299,5 @@ class _DummyKernel implements AgentKernel {
   }
 
   @override
-  Future<void> get stopped => Future<void>.value();
+  Future<void> get stopped => Future.value();
 }

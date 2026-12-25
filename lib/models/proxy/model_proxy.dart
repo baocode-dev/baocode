@@ -638,6 +638,7 @@ class ModelProxy {
       session:
           request.headers.value(UsageHeaders.session) ??
           sessionId(body, header: request.headers.value(sessionHeaderName)),
+      parentSessionId: request.headers.value(UsageHeaders.parentSession),
       requestBytes: length,
       info: analyzeRequest(body, request.headers.value, detailed: detailed),
     );

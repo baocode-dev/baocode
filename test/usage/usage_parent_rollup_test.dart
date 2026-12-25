@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:baocode/usage/agy_usage_meter.dart';
+import 'package:baocode/usage/claude_usage_meter.dart';
 import 'package:baocode/usage/usage_capture.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_prices.dart';
@@ -259,5 +261,47 @@ void main() {
       afterAppend.fold<double>(0, (sum, c) => sum + (c.costUsd ?? 0)),
       closeTo(0.45, 1e-6),
     );
+  });
+
+  test('ClaudeUsageMeter and AgyUsageMeter stamp parentSessionId immediately on first call even before child sessionId arrives', () {
+    final recorded = <UsageCall>[];
+    final now = DateTime(2026, 12, 25, 16, 0);
+
+    final agyMeter = AgyUsageMeter(
+      record: (call, {trace}) => recorded.add(call),
+      session: () => null, // Worker session id not emitted yet!
+      parentSessionId: 'coord-first-packet',
+      provider: 'antigravity',
+      providerName: 'Antigravity',
+      clock: () => now,
+    );
+    agyMeter.requested();
+    agyMeter.receive({
+      'type': 'result',
+      'is_error': false,
+      'model': 'gemini-4-neon',
+      'usage': {'input_tokens': 300, 'output_tokens': 120},
+    });
+    expect(recorded, hasLength(1));
+    expect(recorded.single.session, isNull);
+    expect(recorded.single.parentSessionId, 'coord-first-packet');
+
+    final claudeRecorded = <UsageCall>[];
+    final claudeMeter = ClaudeUsageMeter(
+      record: (call, {trace}) => claudeRecorded.add(call),
+      session: () => null,
+      parentSessionId: 'coord-first-packet',
+      providerName: 'Claude Code',
+      clock: () => now,
+    );
+    claudeMeter.requested();
+    claudeMeter.receive({
+      'type': 'system',
+      'subtype': 'api_retry',
+      'error_status': 429,
+      'error': 'rate_limit',
+    });
+    expect(claudeRecorded, hasLength(1));
+    expect(claudeRecorded.single.parentSessionId, 'coord-first-packet');
   });
 }

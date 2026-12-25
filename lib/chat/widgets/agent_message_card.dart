@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
-import '../../orchestrator/orchestrator_mode.dart'
+import '../../orchestrator/orchestrator_board.dart'
     show formatOrchestratorShortModel;
 import '../message_times.dart';
 import '../panels/interaction_panel.dart' show PanelButton;

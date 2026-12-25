@@ -745,7 +745,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       UsageTools.start();
       // Agent plugins: skill and management tools, for agents.
       PluginTools.start();
-      // Cross-agent orchestrator v2: skill, session bridge, and MCP tools.
+      // Session coordination tools: registered synchronously before bots
+      // start so orchestrator sessions never race Bots.start().
+      SessionTools.register(_workspace);
+      // Cross-agent orchestrator: skill, session bridge, and board MCP tools.
       OrchestratorTools.start(workspace: _workspace);
       // Agents on SSH hosts acting on this machine, and the ports
       // forwarded for them.

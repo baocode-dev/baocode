@@ -6,20 +6,13 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_picker.dart';
-import 'package:baocode/chat/widgets/notice_row.dart';
 import 'package:baocode/chat/widgets/turn_footer.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
-import 'package:baocode/orchestrator/orchestrator_events.dart';
-import 'package:baocode/orchestrator/orchestrator_mode.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
-import 'package:baocode/orchestrator/orchestrator_session_store.dart';
-import 'package:baocode/orchestrator/scheduler_file.dart';
-import 'package:baocode/orchestrator/ui/orchestrator_canvas.dart';
-import 'package:baocode/orchestrator/ui/orchestrator_run_dock.dart';
-import 'package:baocode/orchestrator/ui/scheduler_canvas_card.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_board_dock.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/workbench.dart' show resolveOrchestratorParentThread;
 import 'package:baocode/workspace/orchestrator_session_bridge.dart';
@@ -48,7 +41,7 @@ class _ModeChoiceSource implements KernelChoiceSource {
 }
 
 class _FakeModeKernel implements AgentKernel, SelectsMode {
-  _FakeModeKernel(this.descriptor, {this.sid = 'fake-orch-v2-session'});
+  _FakeModeKernel(this.descriptor, {this.sid = 'fake-orch-v3-session'});
 
   @override
   final KernelDescriptor descriptor;
@@ -137,49 +130,32 @@ class _FakeModeKernel implements AgentKernel, SelectsMode {
   Future<void> get stopped => Future.value();
 }
 
-SchedulerFrame _sampleFrame({String title = '全栈研发编排'}) => SchedulerFrame(
-  title: title,
-  roles: const [
-    OrchestratorRole(
-      id: 'backend',
-      stage: OrchestratorRoleStage.build,
-      name: '后端',
-      duty: '实现 API 与数据层',
-      agentId: 'codex',
-      agentLabel: 'Codex',
-      model: 'gpt-5.4-codex',
-      effort: 'high',
-    ),
-    OrchestratorRole(
-      id: 'reviewer',
-      stage: OrchestratorRoleStage.verify,
-      name: '审查',
-      duty: '只读走查与测试验证',
-      agentId: 'claude-code',
-      agentLabel: 'Claude Code',
-      model: 'claude-opus-4-6',
-    ),
-  ],
-);
+class _LiveProbeHost extends NoopOrchestratorHostDelegate {
+  final Set<String> streamingMembers = {};
+
+  @override
+  OrchestratorLiveProbe probeMember(String name, String? sessionId) =>
+      OrchestratorLiveProbe(
+        isOpen: true,
+        isStreaming: streamingMembers.contains(name),
+      );
+}
 
 ({
   ChatSession session,
   _FakeModeKernel kernel,
-  MemorySchedulerFileStorage fileStorage,
-  SchedulerFile schedulerFile,
-  MemoryOrchestratorSessionStorage sessionStorage,
-  OrchestratorSessionStore sessionStore,
+  MemoryOrchestratorBoardStorage boardStorage,
+  OrchestratorBoardStore boardStore,
+  _LiveProbeHost host,
 })
 _createEnv({
-  String sid = 'fake-orch-v2-session',
-  MemorySchedulerFileStorage? fileStorage,
-  MemoryOrchestratorSessionStorage? sessionStorage,
+  String sid = 'fake-orch-v3-session',
+  MemoryOrchestratorBoardStorage? boardStorage,
   SessionRecord? resume,
 }) {
-  final fs = fileStorage ?? MemorySchedulerFileStorage();
-  final sf = SchedulerFile(storage: fs);
-  final ss = sessionStorage ?? MemoryOrchestratorSessionStorage();
-  final store = OrchestratorSessionStore(storage: ss);
+  final storage = boardStorage ?? MemoryOrchestratorBoardStorage();
+  final store = OrchestratorBoardStore(storage: storage);
+  final host = _LiveProbeHost();
 
   late _FakeModeKernel kernel;
   late final KernelDescriptor descriptor;
@@ -193,19 +169,17 @@ _createEnv({
   final session = ChatSession(
     kernel: descriptor,
     kernels: [descriptor],
-    kernelContext: KernelContext(cwd: '/workspace/orch-v2', resume: resume),
+    kernelContext: KernelContext(cwd: '/workspace/orch-v3', resume: resume),
     historyCount: 0,
-    schedulerFile: sf,
-    orchestratorSessionStore: store,
-    orchestratorHost: const NoopOrchestratorHostDelegate(),
+    orchestratorBoardStore: store,
+    orchestratorHost: host,
   );
   return (
     session: session,
     kernel: kernel,
-    fileStorage: fs,
-    schedulerFile: sf,
-    sessionStorage: ss,
-    sessionStore: store,
+    boardStorage: storage,
+    boardStore: store,
+    host: host,
   );
 }
 
@@ -243,51 +217,35 @@ class _ParentLookupBridge extends OrchestratorSessionBridge {
   Future<OrchestratorSpawnPlan?> prepareSpawn({
     required String callerSessionId,
     required String callerCwd,
-    String? roleName,
+    String? requestedName,
+    String? brief,
     List<String> filesOwned = const [],
     String? requestedAgent,
     String? requestedModel,
     String? requestedEffort,
     String? requestedWorktree,
+    bool fork = false,
   }) async => null;
 
   @override
-  void onWorkerSpawned({
+  Future<void> onWorkerSpawned({
     required String callerSessionId,
     required OrchestratorSpawnPlan plan,
     required AgentThread thread,
     String? worktreePath,
-  }) {}
+  }) async {}
 
   @override
-  void validateSend({
+  Future<void> onWorkerMerged({
     required String callerSessionId,
     required String targetSessionId,
-  }) {}
-
-  @override
-  String? followUpNote({
-    required String callerSessionId,
-    required String targetSessionId,
-  }) => null;
-
-  @override
-  void validateMerge({
-    required String callerSessionId,
-    required String targetSessionId,
-    required bool force,
-  }) {}
-
-  @override
-  void onWorkerMerged({
-    required String callerSessionId,
-    required String targetSessionId,
-  }) {}
+    String? branch,
+  }) async {}
 }
 
 void main() {
   testWidgets(
-    'mode picker exposes single direct Orchestrator option alongside Agent/Ask/Plan with zero saved-modes or Design Studio UI',
+    'mode picker exposes single direct Orchestrator option alongside Agent/Ask/Plan and switches cleanly with one-shot exit note',
     (tester) async {
       tester.view.physicalSize = const Size(1100, 820);
       tester.view.devicePixelRatio = 1;
@@ -311,22 +269,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Initially in Agent mode with no dot-grid backdrop.
       expect(env.session.isOrchestratorMode, isFalse);
-      expect(find.byType(OrchestratorDotGridBackdrop), findsNothing);
 
       // Open the mode picker menu.
       await tester.tap(find.byType(ComposerPicker).first);
       await tester.pumpAndSettle();
 
-      // Built-in options + single Orchestrator option; zero saved-modes / design studio.
       expect(find.text('Agent'), findsWidgets);
       expect(find.text('Ask'), findsOneWidget);
       expect(find.text('Plan'), findsOneWidget);
       expect(find.text('Orchestrator'), findsOneWidget);
-      expect(find.text('已保存的编排模式'), findsNothing);
-      expect(find.text('新建编排模式…'), findsNothing);
-      expect(find.text('编辑'), findsNothing);
 
       // Select Orchestrator directly.
       await tester.tap(find.text('Orchestrator'));
@@ -334,12 +286,9 @@ void main() {
 
       expect(env.session.isOrchestratorMode, isTrue);
       expect(env.kernel.currentModeId, 'agent');
-      expect(env.session.orchestratorPhase, OrchestratorPhase.idle);
-      expect(find.byType(OrchestratorDotGridBackdrop), findsOneWidget);
-      // Composer pill repaints to Orchestrator (Trap 6 _buildInputs cache).
       expect(find.text('Orchestrator'), findsOneWidget);
 
-      // Switch back to Plan -> exits Orchestrator mode and fades out backdrop.
+      // Switch back to Plan -> exits Orchestrator mode.
       await tester.tap(find.byType(ComposerPicker).first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Plan'));
@@ -347,7 +296,6 @@ void main() {
 
       expect(env.session.isOrchestratorMode, isFalse);
       expect(env.kernel.currentModeId, 'plan');
-      expect(find.byType(OrchestratorDotGridBackdrop), findsNothing);
 
       // Next normal turn carries one-shot exit note.
       env.session.send(const ComposerMessage(text: '回到普通模式'));
@@ -362,115 +310,69 @@ void main() {
   );
 
   testWidgets(
-    'ChatSession v2 lifecycle injects phase reminders, syncs SchedulerItem, locks on confirmScheduler, and restores on cold start',
+    'ChatSession v3 lifecycle injects coordinator reminder, persists board JSONL, restores on cold start, and renders OrchestratorBoardDock',
     (tester) async {
-      final fileStorage = MemorySchedulerFileStorage();
-      final sessionStorage = MemoryOrchestratorSessionStorage();
-      final env = _createEnv(
-        sid: 'coord-cold-1',
-        fileStorage: fileStorage,
-        sessionStorage: sessionStorage,
-      );
+      final boardStorage = MemoryOrchestratorBoardStorage();
+      final env = _createEnv(sid: 'coord-cold-1', boardStorage: boardStorage);
       addTearDown(env.session.dispose);
 
-      // 1) Enter Orchestrator mode -> idle phase reminder.
-      final pair = env.session.enterOrchestratorMode();
-      env.session.send(const ComposerMessage(text: '帮我搭个多人协作方案'));
+      // 1) Enter Orchestrator mode -> sends slim coordinator reminder (no confirm gate).
+      env.session.enterOrchestratorMode();
+      env.session.send(const ComposerMessage(text: '并行实现后端和前端模块'));
       await tester.pump();
-      expect(env.kernel.sentTurns.length, 1);
+      expect(env.kernel.sentTurns, hasLength(1));
       expect(
         env.kernel.sentTurns.last.notes.any(
           (n) =>
-              n.contains('phase: idle') && n.contains(pair.schedulerPath),
+              n.contains('BaoCode Orchestrator Mode active') &&
+              n.contains('board_post'),
         ),
         isTrue,
       );
 
-      // 2) Agent writes `.scheduler` and emits SchedulerItem -> syncs to drafting.
-      final frame = _sampleFrame();
-      await env.schedulerFile.writeScheduler(pair.schedulerPath, frame);
-      env.kernel.emitItem(
-        'sched-1',
-        SchedulerItem(
-          path: pair.schedulerPath,
-          writes: 1,
-          text: frame.toPrettyJson(),
-        ),
+      // 2) Record title, spawn, and board post -> persisted directly to JSONL.
+      await env.session.orchestrator.setTitle('全栈并行研发');
+      await env.session.orchestrator.recordSpawn(
+        name: '后端',
+        sessionId: '550e8400-e29b-41d4-a716-446655440000',
+        agent: 'codex',
+        model: 'gpt-5.4-codex',
+        effort: 'high',
+        brief: '实现 REST API',
       );
-      await tester.pump();
-      await tester.pump();
-      expect(env.session.orchestratorPhase, OrchestratorPhase.drafting);
-      expect(env.session.orchestrator.frame?.title, '全栈研发编排');
+      await env.session.orchestrator.postMessage(
+        from: '后端',
+        text: '@指挥官 REST 路由约定已落盘',
+      );
+      // Pausing coordinator and then sending a direct user message clears
+      // coordinatorPaused cleanly without destroying session state.
+      await env.session.orchestrator.pauseMember('指挥官', reason: 'user pause');
+      expect(env.session.orchestrator.snapshot.coordinatorPaused, isTrue);
 
-      // 3) Canvas edit records diff in drafting reminder.
-      await env.session.orchestrator.updateFrameFromCanvas(
-        frame.copyWith(title: '全栈研发编排 v2'),
-      );
-      env.session.send(const ComposerMessage(text: '再细化一下职责'));
+      env.session.send(const ComposerMessage(text: '继续推进'));
       await tester.pump();
+      await tester.pump();
+      expect(env.session.orchestrator.snapshot.coordinatorPaused, isFalse);
+
+      final progressNote = env.kernel.sentTurns.last.notes.firstWhere(
+        (n) => n.contains('BaoCode Orchestrator Mode active'),
+      );
+      expect(progressNote, contains('全栈并行研发'));
+      expect(progressNote, contains('后端'));
       expect(
-        env.kernel.sentTurns.last.notes.any(
-          (n) =>
-              n.contains('phase: drafting') &&
-              n.contains('[画布修改]'),
-        ),
-        isTrue,
+        progressNote,
+        isNot(contains('550e8400-e29b-41d4-a716-446655440000')),
       );
 
-      // 4) confirmScheduler locks plan & sends one-shot started reminder.
-      env.session.confirmScheduler();
-      await tester.pump();
-      expect(env.session.orchestratorPhase, OrchestratorPhase.running);
-      expect(
-        env.kernel.sentTurns.last.notes.any(
-          (n) =>
-              n.contains('session_new is now unlocked') &&
-              n.contains(pair.boardPath),
-        ),
-        isTrue,
-      );
-
-      // 5) Spawn a node & write consensus board -> running reminder has zero UUIDs.
-      env.session.orchestrator.registerSpawnedNode(
-        const OrchestratorNodeState(
-          name: '后端',
-          roleName: '后端',
-          agentId: 'codex',
-          agentLabel: 'Codex',
-          model: 'gpt-5.4-codex',
-          sessionId: '550e8400-e29b-41d4-a716-446655440000',
-          status: OrchestratorMemberStatus.working,
-          lastActivity: '编写 REST 接口',
-          editedFilesCount: 2,
-        ),
-      );
-      await env.session.orchestrator.writeBoardEntry(
-        authorShortName: '后端',
-        content: 'REST 路由约定已落盘',
-      );
-      final sentProgressId = env.session.send(
-        const ComposerMessage(text: '汇报当前进度'),
-      );
-      expect(sentProgressId, isNotNull);
-      await tester.pump();
-      final runningNote = env.kernel.sentTurns.last.notes.firstWhere(
-        (n) => n.contains('BaoCode Orchestrator Progress'),
-      );
-      expect(runningNote, contains('后端'));
-      expect(runningNote, isNot(contains('550e8400-e29b-41d4-a716-446655440000')));
-
-      // Wait for debounced snapshot persist, then dispose and cold-restore.
-      await tester.pump(const Duration(milliseconds: 200));
-
+      // 3) Cold-start resume automatically replays `<sessionId>.board.jsonl`.
       final restoredEnv = _createEnv(
         sid: 'coord-cold-1',
-        fileStorage: fileStorage,
-        sessionStorage: sessionStorage,
+        boardStorage: boardStorage,
         resume: SessionRecord(
           id: 'coord-cold-1',
           title: '冷启动恢复',
           updatedAt: DateTime(2026, 12, 25),
-          cwd: '/workspace/orch-v2',
+          cwd: '/workspace/orch-v3',
         ),
       );
       addTearDown(restoredEnv.session.dispose);
@@ -478,12 +380,16 @@ void main() {
       await tester.pump();
 
       expect(restoredEnv.session.isOrchestratorMode, isTrue);
-      expect(restoredEnv.session.orchestrator.frame?.title, '全栈研发编排 v2');
-      expect(restoredEnv.session.orchestrator.nodes, hasLength(1));
-      expect(restoredEnv.session.orchestrator.nodes.single.name, '后端');
-      expect(restoredEnv.session.orchestrator.boardEntryCount, 1);
+      expect(restoredEnv.session.isOrchestratorSwarmActive, isTrue);
+      expect(restoredEnv.session.orchestrator.snapshot.title, '全栈并行研发');
+      expect(restoredEnv.session.orchestrator.snapshot.members, hasLength(1));
+      expect(
+        restoredEnv.session.orchestrator.snapshot.members.single.name,
+        '后端',
+      );
+      expect(restoredEnv.session.orchestrator.snapshot.messages, hasLength(2));
 
-      // Mount ChatScreen on cold-restored session -> shows dot-grid & RunDock immediately.
+      // Mount ChatScreen on cold-restored session -> shows OrchestratorBoardDock immediately.
       tester.view.physicalSize = const Size(1100, 820);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -499,15 +405,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(OrchestratorDotGridBackdrop), findsOneWidget);
-      expect(find.byType(OrchestratorRunDock), findsOneWidget);
-      expect(find.textContaining('全栈研发编排 v2'), findsOneWidget);
-      expect(find.text('共识 1 条'), findsOneWidget);
+      expect(find.byType(OrchestratorBoardDock), findsOneWidget);
+      expect(find.textContaining('全栈并行研发'), findsOneWidget);
     },
   );
 
   testWidgets(
-    'ChatHistoryView renders SchedulerItem as full-width SchedulerCanvasCard (never NoticeRow) and suppresses intermediate TurnFooters while running',
+    'ChatHistoryView suppresses trailing TurnFooter while orchestrator members are streaming',
     (tester) async {
       tester.view.physicalSize = const Size(1100, 820);
       tester.view.devicePixelRatio = 1;
@@ -516,52 +420,22 @@ void main() {
       final env = _createEnv();
       addTearDown(env.session.dispose);
 
-      final pair = env.session.enterOrchestratorMode();
-      final frame = _sampleFrame();
-      await env.schedulerFile.writeScheduler(pair.schedulerPath, frame);
+      env.session.enterOrchestratorMode();
+      await env.session.orchestrator.recordSpawn(
+        name: '后端',
+        sessionId: 'worker-be-1',
+        agent: 'codex',
+        model: 'gpt-5.4-codex',
+        brief: 'Build backend',
+      );
+      env.host.streamingMembers.add('后端');
+      env.session.orchestrator.notifyLiveChanged();
 
       env.kernel.emitItem(
         'u1',
-        const UserMessageItem(text: '设计并行开发团队'),
+        const UserMessageItem(text: '并行实现接口'),
       );
-      env.kernel.emitItem(
-        'sched-1',
-        SchedulerItem(
-          path: pair.schedulerPath,
-          writes: 1,
-          text: frame.toPrettyJson(),
-        ),
-      );
-      env.kernel.emitItem('a1', const AssistantTextItem('方案已起草，请确认。'));
-
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildAppTheme(),
-          locale: const Locale('zh'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: ChatScreen(session: env.session, title: '内联画布流'),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(SchedulerCanvasCard), findsOneWidget);
-      expect(find.byType(NoticeRow), findsNothing);
-      expect(find.byKey(const ValueKey('scheduler-confirm-btn')), findsOneWidget);
-
-      // Confirm and register a running worker + peer message -> no duplicate TurnFooter while live.
-      env.session.confirmScheduler();
-      env.session.orchestrator.registerSpawnedNode(
-        const OrchestratorNodeState(
-          name: '后端',
-          roleName: '后端',
-          agentId: 'codex',
-          agentLabel: 'Codex',
-          model: 'gpt-5.4-codex',
-          sessionId: 'worker-be-1',
-          status: OrchestratorMemberStatus.working,
-        ),
-      );
+      env.kernel.emitItem('a1', const AssistantTextItem('已派出后端，等待进展。'));
       env.kernel.emitItem(
         'peer-1',
         const UserMessageItem(
@@ -571,9 +445,32 @@ void main() {
         ),
       );
       env.kernel.emitItem('a2', const AssistantTextItem('收到，继续协调审查。'));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ChatScreen(session: env.session, title: '并行流'),
+        ),
+      );
       await tester.pumpAndSettle();
 
-      // Trailing orchestration turn is still active -> TurnFooter suppressed on trailing turn.
+      // While worker is still running, trailing TurnFooter is suppressed.
+      expect(
+        find.descendant(
+          of: find.byType(ChatHistoryView),
+          matching: find.byType(TurnFooter),
+        ),
+        findsNothing,
+      );
+
+      // Once all members finish streaming, trailing TurnFooter appears.
+      env.host.streamingMembers.clear();
+      env.session.orchestrator.notifyLiveChanged();
+      await tester.pumpAndSettle();
+
       expect(
         find.descendant(
           of: find.byType(ChatHistoryView),
@@ -581,13 +478,11 @@ void main() {
         ),
         findsOneWidget,
       );
-      // Wait for debounced persist timer before teardown.
-      await tester.pump(const Duration(milliseconds: 200));
     },
   );
 
   testWidgets(
-    'resolveOrchestratorParentThread lights up native ChatScreen.back SubagentHeader, Esc, and mouse-back for sidebar-hidden worker threads (Trap 9)',
+    'resolveOrchestratorParentThread lights up native ChatScreen.back SubagentHeader, Esc, and mouse-back for sidebar-hidden worker threads',
     (tester) async {
       tester.view.physicalSize = const Size(1100, 820);
       tester.view.devicePixelRatio = 1;
@@ -625,7 +520,6 @@ void main() {
         title: '后端',
         parentSessionId: SessionTools.idOf(coordinator),
       )!;
-      // Orchestrator workers are NOT attachChild-ed, so workspace.parentOf is null!
       expect(workspace.parentOf(worker), isNull);
       expect(workspace.listsInSidebar(worker), isFalse);
 
@@ -635,7 +529,6 @@ void main() {
       });
       addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
 
-      // Trap 9 fallback resolves the coordinator thread cleanly.
       final resolvedParent = resolveOrchestratorParentThread(workspace, worker);
       expect(identical(resolvedParent, coordinator), isTrue);
 
@@ -658,13 +551,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Native SubagentHeader displays the coordinator title as back button.
       expect(find.text('主编排对话'), findsOneWidget);
       await tester.tap(find.text('主编排对话'));
       await tester.pump();
       expect(backPressed, 1);
 
-      // Esc triggers ChatCommandIds.closeSubagent -> back.onBack().
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump();
       expect(backPressed, 2);
@@ -741,7 +632,6 @@ void main() {
 
       final resolved = resolveOrchestratorParentThread(workspace, worker);
       expect(identical(resolved, closedCoordinator), isTrue);
-      // Neither the unrelated closed sibling nor the closed coordinator was eagerly opened.
       expect(closedSibling.isOpen, isFalse);
       expect(closedCoordinator.isOpen, isFalse);
       expect(openedSids, isNot(contains('closed-sibling-sid')));

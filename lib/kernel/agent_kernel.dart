@@ -142,6 +142,7 @@ class KernelWorkspace {
     this.reaches = const [],
     this.queuedMessages,
     this.queuedInPlace = false,
+    this.parentSessionId,
   });
 
   final List<String> folders;
@@ -184,6 +185,11 @@ class KernelWorkspace {
   /// immediately, and the agent is instructed to proceed with sensible
   /// defaults instead of asking clarifying questions.
   final bool noQuestions;
+
+  /// Optional coordinator session id owning this worker session so usage
+  /// metering rolls up even the very first API call before the worker emits
+  /// its own session id.
+  final String? parentSessionId;
 
   /// Folders it works in besides, not of a workspace of its own: working
   /// directories (`--add-dir`), their `CLAUDE.md` not read, nor their

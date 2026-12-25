@@ -20,10 +20,9 @@ import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
 import '../ide/selection_bubble.dart';
 import '../l10n/l10n.dart';
-import '../orchestrator/orchestrator_events.dart' show OrchestratorMemberStatus;
+import '../orchestrator/orchestrator_board.dart' show OrchestratorLiveStatus;
 import '../orchestrator/orchestrator_runtime.dart'
-    show OrchestratorPhase, OrchestratorRuntime, OrchestratorRuntimeRegistry;
-import '../orchestrator/ui/orchestrator_chat_actions.dart';
+    show OrchestratorRuntime, OrchestratorRuntimeRegistry;
 import '../theme/app_theme.dart';
 import '../theme/pixel_snapped_text_scaler.dart';
 import '../theme/svg_icons.dart';
@@ -65,9 +64,6 @@ import 'widgets/message_time.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
-export '../orchestrator/ui/orchestrator_chat_actions.dart'
-    show OrchestratorChatActions, OrchestratorMemberMeta;
-
 /// Virtualized, selectable conversation history followed by the live turn.
 /// Sticks to the bottom while the user is there.
 class ChatHistoryView extends StatefulWidget {
@@ -79,7 +75,6 @@ class ChatHistoryView extends StatefulWidget {
     this.minimapRoom,
     this.onOpenAgent,
     this.onSetGoal,
-    this.orchestratorActions,
     this.orchestratorRuntime,
     this.orchestratorLive = false,
     this.onFindClosed,
@@ -109,9 +104,6 @@ class ChatHistoryView extends StatefulWidget {
 
   /// Sets a goal the agent proposed as the session's, from its card.
   final ValueChanged<String>? onSetGoal;
-
-  /// Interactive callbacks for in-chat Orchestrator Mode cards.
-  final OrchestratorChatActions? orchestratorActions;
 
   /// The [OrchestratorRuntime] this conversation participates in (for member
   /// worker sessions rendered outside the coordinator session). When null,
@@ -345,9 +337,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   StepRow _rowAt(int index) {
     final item = _shownAt(index);
     final row = _folds.rowAt(index, item, _isFoldOpen);
-    if (item is OrchestratorChatItem || item is SchedulerItem) {
-      return (work: row.work, steps: row.steps, item: true);
-    }
     if (!_isLive(index) || !isQuickStep(item) || row.work != null) return row;
     final steps = _folds.stepsAt(index);
     if (steps != null && _foldOpen.containsKey(steps.key)) return row;
@@ -531,38 +520,33 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (runtime == null) return false;
     final session = _session;
     if (session != null && identical(runtime, session.orchestratorOrNull)) {
-      return runtime.isV2Enabled ||
-          runtime.nodes.isNotEmpty ||
-          runtime.members.isNotEmpty;
+      return runtime.isEnabled || runtime.hasActivity;
     }
     return true;
   }
 
-  /// Whether the orchestration owning this conversation has not stopped yet
-  /// (either running members/nodes, or coordinator/team still live).
+  /// Whether the orchestration owning this conversation has active running
+  /// members right now.
   bool get _isOrchestrationActive {
     if (widget.orchestratorLive) return true;
     final runtime = _resolveOrchestratorRuntime();
     if (runtime == null) return false;
-    if (runtime.phase == OrchestratorPhase.completed) return false;
     final session = _session;
     if (session != null && identical(runtime, session.orchestratorOrNull)) {
-      if (!session.isOrchestratorSwarmActive) return false;
-      return runtime.runningNodeCount > 0 || runtime.hasRunningMembers;
+      return runtime.hasRunningMembers;
     }
     // Worker session participating in an orchestration: once this member has
     // been explicitly killed, treat its own conversation as stopped.
-    final memberId = OrchestratorRuntimeRegistry.resolveWorkerMemberId(
+    final memberName = OrchestratorRuntimeRegistry.resolveWorkerMemberName(
       session?.sessionId,
     );
-    if (memberId != null) {
-      final nodeStatus = runtime.nodeByNameOrSession(memberId)?.status ??
-          runtime.memberByIdOrName(memberId)?.status;
-      if (nodeStatus == OrchestratorMemberStatus.killed) {
+    if (memberName != null) {
+      final status = runtime.snapshot.memberByNameOrSession(memberName)?.status;
+      if (status == OrchestratorLiveStatus.killed) {
         return false;
       }
     }
-    return runtime.runningNodeCount > 0 || runtime.hasRunningMembers;
+    return runtime.hasRunningMembers;
   }
 
   /// Whether [index] is part of the trailing (most recent) human turn in the
@@ -679,12 +663,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     for (var i = index + 1; i < _feed.itemCount; i++) {
       final next = _feed.itemAt(i);
       if (next is ThinkingItem || next is LiveStatusItem) continue;
-      if (next is OrchestratorChatItem ||
-          next is SchedulerItem ||
-          (mergePeers && next is UserMessageItem && next.fromAgent != null)) {
-        // Intermediate commentary before another orchestrator step or peer
-        // message is part of the same ongoing team turn — suppress duplicate
-        // footers.
+      if (mergePeers && next is UserMessageItem && next.fromAgent != null) {
+        // Intermediate commentary before a peer message is part of the same
+        // ongoing team turn — suppress duplicate footers.
         return null;
       }
       if (next is AssistantTextItem) {
@@ -4426,7 +4407,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           _ => null,
         },
         onSetGoal: widget.onSetGoal,
-        orchestratorActions: widget.orchestratorActions,
       );
       shown = switch (item) {
         // Meanwhile over the item it gave way to.
@@ -4639,10 +4619,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     if (item is KernelSwitchItem) return 22;
     if (previous is UserMessageItem) return 14;
-    if (previous is OrchestratorMemberActivityChatItem &&
-        item is OrchestratorMemberActivityChatItem) {
-      return 5;
-    }
     // Steps follow one another as a list.
     if (isStep(item) && isStep(previous)) return 0;
     return 10;

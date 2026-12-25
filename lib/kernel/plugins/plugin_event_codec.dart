@@ -376,12 +376,6 @@ abstract final class PluginEventCodec {
         writes: _int(map['writes']) ?? 0,
         feedback: _optional(map, 'feedback'),
       ),
-      'scheduler' => SchedulerItem(
-        path: _text(map, 'path'),
-        round: _int(map['round']) ?? 1,
-        writes: _int(map['writes']) ?? 0,
-        text: _optional(map, 'text'),
-      ),
       'terminal' => TerminalItem(
         command: _text(map, 'command'),
         output: _text(map, 'output'),

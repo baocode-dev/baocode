@@ -34,7 +34,9 @@ class SessionStep extends StatelessWidget {
     final object = switch (item.tool) {
       'session_new' =>
         names.firstOrNull ??
-            switch (item.input['title'] ?? item.input['role']) {
+            switch (item.input['name'] ??
+                item.input['title'] ??
+                item.input['role']) {
               final String label when label.trim().isNotEmpty => label.trim(),
               _ => '',
             },

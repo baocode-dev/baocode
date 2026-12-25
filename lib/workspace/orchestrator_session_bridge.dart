@@ -1,71 +1,157 @@
+import 'package:flutter/foundation.dart' show immutable, listEquals;
+
+import '../chat/chat_session.dart';
 import 'workspace.dart';
+
+/// One selectable model entry returned by [OrchestratorSessionBridge.discoverModels].
+@immutable
+class OrchestratorModelEntry {
+  const OrchestratorModelEntry({
+    required this.id,
+    required this.label,
+    this.efforts = const [],
+    this.groupId = '',
+    this.groupLabel = '',
+    this.isSelected = false,
+    this.isDefaultForNew = false,
+  });
+
+  final String id;
+  final String label;
+  final List<String> efforts;
+  final String groupId;
+  final String groupLabel;
+  final bool isSelected;
+  final bool isDefaultForNew;
+
+  @override
+  bool operator ==(Object other) =>
+      other is OrchestratorModelEntry &&
+      other.id == id &&
+      other.label == label &&
+      listEquals(other.efforts, efforts) &&
+      other.groupId == groupId &&
+      other.groupLabel == groupLabel &&
+      other.isSelected == isSelected &&
+      other.isDefaultForNew == isDefaultForNew;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    label,
+    Object.hashAll(efforts),
+    groupId,
+    groupLabel,
+    isSelected,
+    isDefaultForNew,
+  );
+}
+
+/// Discovered models grouped by agent/plugin (e.g. `claude-code`, `codex`,
+/// `antigravity`).
+@immutable
+class OrchestratorAgentModels {
+  const OrchestratorAgentModels({
+    required this.agentId,
+    required this.agentLabel,
+    this.available = true,
+    this.source = 'builtin',
+    this.models = const [],
+  });
+
+  final String agentId;
+  final String agentLabel;
+  final bool available;
+  final String source;
+  final List<OrchestratorModelEntry> models;
+
+  @override
+  bool operator ==(Object other) =>
+      other is OrchestratorAgentModels &&
+      other.agentId == agentId &&
+      other.agentLabel == agentLabel &&
+      other.available == available &&
+      other.source == source &&
+      listEquals(other.models, models);
+
+  @override
+  int get hashCode => Object.hash(
+    agentId,
+    agentLabel,
+    available,
+    source,
+    Object.hashAll(models),
+  );
+}
 
 /// Resolved configuration for spawning an orchestrator worker via `session_new`.
 class OrchestratorSpawnPlan {
   const OrchestratorSpawnPlan({
     required this.assignedName,
-    required this.roleName,
     required this.agentId,
     required this.parentSessionId,
     this.model,
     this.effort,
     this.worktreeBranch,
+    this.fork = false,
     this.workerSystemNote = '',
     this.filesOwned = const [],
+    this.brief = '',
   });
 
   /// Unique human-readable short name allocated for this worker instance
   /// (e.g. `"后端"`, `"前端-2"`).
   final String assignedName;
 
-  /// Role name defined in the `.scheduler` file.
-  final String roleName;
-
   /// Canonical kernel/agent id (e.g. `"claude-code"`, `"codex"`, `"antigravity"`).
   final String agentId;
-
-  /// Optional model id to select on the spawned worker session.
-  final String? model;
-
-  /// Optional effort level id to select on the spawned worker session.
-  final String? effort;
-
-  /// Optional git worktree branch to create for isolated execution.
-  final String? worktreeBranch;
-
-  /// System-reminder note injected into the worker's initial message
-  /// (identity, peer roster, consensus board rules, unattended full permissions).
-  final String workerSystemNote;
 
   /// Coordinator session id that owns this worker (for usage roll-up and scope).
   final String parentSessionId;
 
+  /// Optional model id to select on the spawned worker session (inherited from
+  /// coordinator when omitted).
+  final String? model;
+
+  /// Optional effort level id to select on the spawned worker session
+  /// (inherited from coordinator when omitted).
+  final String? effort;
+
+  /// Optional git worktree branch to create when explicitly requested by the
+  /// caller (`null` = inherit coordinator's working directory).
+  final String? worktreeBranch;
+
+  /// Whether to fork from the coordinator conversation when supported.
+  final bool fork;
+
+  /// System-reminder note injected into the worker's initial message
+  /// (identity, board tools, `@mention`/`[done]` rules, unattended permissions).
+  final String workerSystemNote;
+
   /// Exclusive file/directory ownership globs or paths assigned to this worker.
   final List<String> filesOwned;
 
+  /// Initial task assignment recorded as the worker's `#seq` brief on the board.
+  final String brief;
+
   @override
   String toString() =>
-      'OrchestratorSpawnPlan(assignedName: $assignedName, roleName: $roleName, '
-      'agentId: $agentId, model: $model, effort: $effort, '
-      'worktreeBranch: $worktreeBranch, parentSessionId: $parentSessionId, '
+      'OrchestratorSpawnPlan(assignedName: $assignedName, agentId: $agentId, '
+      'model: $model, effort: $effort, worktreeBranch: $worktreeBranch, '
+      'fork: $fork, parentSessionId: $parentSessionId, '
       'filesOwned: $filesOwned)';
 }
 
-/// Decoupled bridge between `SessionTools` / `Workspace` and the Orchestrator
-/// runtime (`lib/orchestrator/`), keeping `lib/workspace/` free of direct
-/// runtime dependencies.
+/// Decoupled bridge between `SessionTools` / `Workspace` / `ClaudeCodeKernel`
+/// and the Orchestrator v3 runtime (`lib/orchestrator/`), keeping
+/// `lib/workspace/` free of direct runtime dependencies.
 abstract class OrchestratorSessionBridge {
   /// Resolves a readable short name (e.g. `"后端"`, `"前端-2"`, `"指挥官"`) or
-  /// id within [callerSessionId]'s orchestration scope to a session id
-  /// (`thread.id` or `SessionTools.idOf(thread)`).
-  ///
-  /// Returns `null` if [query] does not resolve to an orchestrator member.
+  /// id within [callerSessionId]'s orchestration scope to a session id.
   String? resolveMemberSessionId(String? callerSessionId, String query);
 
   /// Returns a human-readable short name for [targetSessionId] as seen by
-  /// [callerSessionId] (used in `Started:`, `session_list`, and `_Reports`).
-  ///
-  /// Returns `null` if no orchestrator short name applies.
+  /// [callerSessionId].
   String? displayNameForSession(
     String? callerSessionId,
     String targetSessionId,
@@ -81,90 +167,96 @@ abstract class OrchestratorSessionBridge {
   /// Whether [sessionA] and [sessionB] belong to the same orchestration.
   bool isSameOrchestration(String? sessionA, String? sessionB);
 
-  /// Validates orchestrator spawn gates (`phase == running`, disjoint
-  /// `files_owned`, role count cap) and resolves inherited role configuration.
+  /// Whether [cwd] (a coordinator project directory or one of its worker
+  /// worktrees) currently participates in an active Orchestrator Mode session.
   ///
-  /// Returns `null` if the caller is not in orchestrator mode and no [roleName]
-  /// is requested (allowing plain `session_new` behavior to proceed).
-  /// Throws an actionable [StateError] or [ArgumentError] when a gate fails.
+  /// Used so `SessionTools` remains offered to orchestrator sessions even when
+  /// the user's global `chat.sessionTools` setting is turned off.
+  bool isOrchestratorActiveInCwd(String cwd) => false;
+
+  /// Validates orchestrator spawn constraints (coordinator-only, disjoint
+  /// active `files_owned` locks) and resolves inherited model/effort defaults.
+  ///
+  /// Returns `null` if the caller is not in orchestrator mode (allowing plain
+  /// `session_new` behavior to proceed).
   Future<OrchestratorSpawnPlan?> prepareSpawn({
     required String callerSessionId,
     required String callerCwd,
-    String? roleName,
+    String? requestedName,
+    String? brief,
     List<String> filesOwned = const [],
     String? requestedAgent,
     String? requestedModel,
     String? requestedEffort,
     String? requestedWorktree,
+    bool fork = false,
   });
 
   /// Called immediately after `session_new` starts the worker [thread] for
-  /// [plan] (before the initial prompt is handed to the worker).
-  void onWorkerSpawned({
+  /// [plan] (records the `spawn` event on the board and attaches live probes).
+  Future<void> onWorkerSpawned({
     required String callerSessionId,
     required OrchestratorSpawnPlan plan,
     required AgentThread thread,
     String? worktreePath,
   });
 
-  /// Validates whether [callerSessionId] may send a message to
-  /// [targetSessionId] (e.g. blocks sending to a worker whose `rejectCount`
-  /// reached `maxRejects` unless user approved continuing).
+  /// Whether `SessionTools` should suppress `_Reports` auto-report follow-ups
+  /// for a dispatch from [callerSessionId] to [targetSessionId].
   ///
-  /// Throws an actionable [StateError] or [ArgumentError] when blocked.
-  void validateSend({
-    required String callerSessionId,
-    required String targetSessionId,
-  });
+  /// Returns `true` for orchestrator runs so all inter-agent communication
+  /// flows cleanly through `board_post` + the 0-token stall watchdog without
+  /// duplicate `_Reports` echoes.
+  bool shouldSuppressAutoReport(
+    String? callerSessionId,
+    String targetSessionId,
+  ) => false;
 
-  /// Optional system-reminder note attached to follow-up messages sent from
-  /// [callerSessionId] to [targetSessionId] (e.g. updated peer roster or
-  /// refreshed coordinator status).
-  String? followUpNote({
-    required String callerSessionId,
-    required String targetSessionId,
-  });
-
-  /// Validates whether [callerSessionId] may merge [targetSessionId]'s branch
-  /// (e.g. blocks merge when `review_gate == true` and worker `reviewStatus`
-  /// is not `passed`, unless [force] is `true`).
+  /// Runtime `files_owned` edit boundary check invoked from
+  /// `ClaudeCodeKernel._hookCallback` before an edit executes.
   ///
-  /// Throws an actionable [StateError] or [ArgumentError] when blocked.
-  void validateMerge({
-    required String callerSessionId,
-    required String targetSessionId,
-    required bool force,
-  });
+  /// Returns an actionable denial reason when [filePath] overlaps another
+  /// active worker's `filesOwned` lock, or `null` when the edit is permitted.
+  String? validateFileEdit({
+    required String workerSessionId,
+    required String filePath,
+  }) => null;
 
   /// Called after `session_merge` successfully merges [targetSessionId]'s
-  /// branch into the repository's current branch.
-  void onWorkerMerged({
+  /// worktree branch into the repository's current branch.
+  Future<void> onWorkerMerged({
     required String callerSessionId,
     required String targetSessionId,
+    String? branch,
   });
 
   /// Optional hook invoked when the user sends a direct 1-on-1 message inside
-  /// a worker's native conversation view.
+  /// a worker's native conversation view (automatically clears paused state).
   void onUserDirectMessageInWorker({
     required String workerSessionId,
     required String text,
   }) {}
 
-  /// Optional lookup returning the known git worktree branch and path for
-  /// [targetSessionId] within [callerSessionId]'s orchestration (useful for
-  /// `session_merge` after cold-start restoration).
+  /// Optional hook invoked when the user sends a direct message in the main
+  /// coordinator conversation (automatically clears coordinator paused state).
+  void onUserDirectMessageInCoordinator({
+    required String coordinatorSessionId,
+  }) {}
+
+  /// Returns the known git worktree branch and path for [targetSessionId]
+  /// within [callerSessionId]'s orchestration (useful for `session_merge`
+  /// after cold-start restoration).
   ({String branch, String? path})? worktreeForSession(
     String? callerSessionId,
     String targetSessionId,
   ) => null;
 
-  /// Optional lookup returning the coordinator's `parentSessionId` for a
-  /// worker [sessionId] (used for usage roll-up when not already cached on
-  /// [Workspace]).
+  /// Returns the coordinator's `parentSessionId` for a worker [sessionId]
+  /// (used for usage roll-up when not already cached on [Workspace]).
   String? parentSessionIdOf(String? sessionId) => null;
 
-  /// Optional cold-start descriptor for restoring a persisted orchestrator
-  /// worker thread when clicked from `SessionLinks` or the runtime dock before
+  /// Cold-start descriptor for restoring a persisted orchestrator worker
+  /// thread when clicked from `SessionLinks` or `OrchestratorBoardDock` before
   /// it is loaded in `Workspace.threads`.
   ({
     String sessionId,
@@ -175,4 +267,27 @@ abstract class OrchestratorSessionBridge {
     String? parentSessionId,
   })?
   workerDescriptor(String sessionIdOrName) => null;
+
+  /// Discovers available models and efforts across all local agents, plugins,
+  /// and custom providers for `session_models`.
+  List<OrchestratorAgentModels> discoverModels({
+    String? callerSessionId,
+    String? callerCwd,
+  }) => const [];
+
+  /// Selects [agentId] + [modelId] (+ optional [effort]) on [session], strictly
+  /// preferring `@plugin:<agentId>/<modelId>` when [agentId] targets a plugin
+  /// so same-named `@provider/` models never hijack plugin workers.
+  void selectModelForAgent(
+    ChatSession session,
+    String agentId,
+    String? modelId, {
+    String? effort,
+  }) {
+    session.selectModelAndEffort(
+      agentId: agentId,
+      modelId: modelId,
+      effortId: effort,
+    );
+  }
 }

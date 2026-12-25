@@ -15,9 +15,6 @@ import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
-import '../../orchestrator/orchestrator_runtime.dart' show OrchestratorPhase;
-import '../../orchestrator/ui/orchestrator_card_primitives.dart'
-    show OrchestratorPalette;
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
@@ -1957,7 +1954,6 @@ class ChatComposerState extends State<ChatComposer>
       ]) ...[choice?.options, choice?.selected],
       session.fallbackModel,
       session.isOrchestratorMode,
-      session.orchestratorPhase,
       session.isOrchestratorSwarmActive,
       session.runningOrchestratorMemberCount,
       // What the model's label says of its settings (see
@@ -2275,17 +2271,9 @@ class ChatComposerState extends State<ChatComposer>
     final l10n = context.l10n;
     if (widget.onSubmit == null && widget.session.isOrchestratorMode) {
       final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
-      return switch (widget.session.orchestratorPhase) {
-        OrchestratorPhase.running => l10n.orchestratorWarRoomPlaceholder,
-        OrchestratorPhase.drafting =>
-          isZh
-              ? '继续调整编排方案，或点击上方「开始执行」…'
-              : 'Refine the scheduler plan, or click Start Execution above…',
-        _ =>
-          isZh
-              ? '描述你的目标，AI 将为你编写多智能体编排方案…'
-              : 'Describe your goal to draft a multi-agent scheduler…',
-      };
+      return isZh
+          ? '直接描述目标，需指定模型/思考强度/适配器直接在对话里说…'
+          : 'Describe your goal; specify any model, effort, or agent directly in chat…';
     }
     return l10n.composerPlaceholder;
   }
@@ -2494,8 +2482,8 @@ class ChatComposerState extends State<ChatComposer>
       'Orchestrator',
       Codicons.typeHierarchySub,
       isZh
-          ? '多智能体协作编排，画布确认后并行执行'
-          : 'Multi-agent orchestration with inline scheduler',
+          ? '多智能体协作编排，直接描述目标启动团队协作'
+          : 'Multi-agent board orchestration; describe your goal directly',
     );
   }
 
@@ -2517,7 +2505,6 @@ class ChatComposerState extends State<ChatComposer>
         onSelected: mode.onSelected,
       );
     }
-    final palette = OrchestratorPalette.of(context);
     final inOrch = session.isOrchestratorMode;
     final orchOption = _orchestratorModeOption(context);
     final options = [...mode.options, orchOption];
@@ -2528,7 +2515,7 @@ class ChatComposerState extends State<ChatComposer>
       options: options,
       selected: selectedOption,
       emphasized: true,
-      pillAccent: inOrch ? palette.accent : null,
+      pillAccent: inOrch ? AppColors.accent : null,
       tooltip: _hovers.mode,
       tapRegionGroupId: widget.tapRegionGroupId,
       focusNode: _focusNode,

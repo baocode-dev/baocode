@@ -248,7 +248,7 @@ class StepFolds {
       Duration foldWorked = worked;
       for (var i = answer - 1; i > prompt; i--) {
         final current = items[i];
-        if (current is PlanItem || current is SchedulerItem) {
+        if (current is PlanItem) {
           start = i + 1;
           break;
         }
@@ -459,11 +459,9 @@ int? _firstFinalReplyEnd(
     var continuesOrchestration = false;
     for (var i = end + 1; i <= last; i++) {
       final after = items[i];
-      if (after is OrchestratorChatItem ||
-          after is SchedulerItem ||
-          (mergeAgentMessages &&
-              after is UserMessageItem &&
-              after.fromAgent != null)) {
+      if (mergeAgentMessages &&
+          after is UserMessageItem &&
+          after.fromAgent != null) {
         continuesOrchestration = true;
         break;
       }
@@ -485,9 +483,7 @@ bool _isDivider(ChatItem item) => switch (item) {
 /// image model made, which are what the user asked for; questions the user
 /// answered, and what they said.
 bool standsOutOfWork(ChatItem item) => switch (item) {
-  KernelSwitchItem() ||
-  NoticeItem(kind: NoticeKind.compaction) ||
-  SchedulerItem() => true,
+  KernelSwitchItem() || NoticeItem(kind: NoticeKind.compaction) => true,
   ToolCallItem(
     kind: ToolKind.image,
     :final status,

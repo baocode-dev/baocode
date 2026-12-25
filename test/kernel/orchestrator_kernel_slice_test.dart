@@ -3,13 +3,15 @@ import 'dart:async';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
-import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/codex/codex_kernel.dart';
 import 'package:baocode/kernel/codex/codex_transport.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/plugin_event_codec.dart';
+import 'package:baocode/workspace/orchestrator_session_bridge.dart';
+import 'package:baocode/workspace/session_tools.dart';
+import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -82,123 +84,117 @@ void main() {
     expect(explicit.text, 'Hello peer');
   });
 
-  test('ClaudeTranslator detects .scheduler Write/Edit/MultiEdit into a single '
-      'in-place SchedulerItem without PlanWritten or FileEdited', () {
-    final events = <KernelEvent>[];
-    var seq = 0;
-    final translator = ClaudeTranslator(
-      emit: events.add,
-      nextSeq: () => ++seq,
+  test('ClaudeCodeKernel._hookCallback denies out-of-scope edits via '
+      'PreToolUse permissionDecision and permits allowed edits', () async {
+    final prevBridge = SessionTools.orchestratorBridge;
+    final bridge = _FileEditBoundaryBridge(
+      blockedPrefix: '/project/lib/frontend/',
+      reason: 'File belongs to active worker "前端" (files_owned: lib/frontend/).',
     );
-    const schedulerPath = '/state/schedulers/abc123.scheduler';
-    const initialJson = '{"version":1,"title":"Team A","roles":[]}';
+    SessionTools.orchestratorBridge = bridge;
+    addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
 
-    // 1. Write creates SchedulerItem (writes: 1).
-    translator.translate({
-      'type': 'assistant',
-      'message': {
-        'id': 'm1',
-        'role': 'assistant',
-        'content': [
-          {
-            'type': 'tool_use',
-            'id': 'call_w1',
-            'name': 'Write',
-            'input': {'file_path': schedulerPath, 'content': initialJson},
-          },
-        ],
-      },
-    });
-    final afterWrite = events.whereType<ItemUpserted>().last;
-    expect(afterWrite.id, 'call_w1');
-    expect(afterWrite.item, isA<SchedulerItem>());
-    final item1 = afterWrite.item as SchedulerItem;
-    expect(item1.path, schedulerPath);
-    expect(item1.round, 1);
-    expect(item1.writes, 1);
-    expect(item1.rawText, initialJson);
-
-    // 2. Write result bumps writes (writes: 2) and emits NO PlanWritten / FileEdited.
-    translator.translate({
-      'type': 'user',
-      'message': {
-        'role': 'user',
-        'content': [
-          {
-            'type': 'tool_result',
-            'tool_use_id': 'call_w1',
-            'content': 'Wrote file',
-          },
-        ],
-      },
-    });
-    expect(events.whereType<PlanWritten>(), isEmpty);
-    expect(events.whereType<FileEdited>(), isEmpty);
-    final item2 = events.whereType<ItemUpserted>().last.item as SchedulerItem;
-    expect(item2.writes, 2);
-
-    // 3. Edit on the same .scheduler path updates the SAME card id in place,
-    // removes raw tool row id, updates rawText, and bumps writes.
-    translator.translate({
-      'type': 'assistant',
-      'message': {
-        'id': 'm2',
-        'role': 'assistant',
-        'content': [
-          {
-            'type': 'tool_use',
-            'id': 'call_e1',
-            'name': 'Edit',
-            'input': {
-              'file_path': schedulerPath,
-              'old_string': '"Team A"',
-              'new_string': '"Team B"',
-            },
-          },
-        ],
-      },
-    });
-    expect(
-      events.whereType<ItemRemoved>().map((e) => e.id),
-      contains('call_e1'),
+    final transport = _HookTestTransport();
+    late KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome,
+      description: '',
+      create: (_) => throw UnimplementedError(),
     );
-    final afterEdit = events.whereType<ItemUpserted>().last;
-    expect(afterEdit.id, 'call_w1');
-    final item3 = afterEdit.item as SchedulerItem;
-    expect(item3.writes, 3);
-    expect(item3.rawText, '{"version":1,"title":"Team B","roles":[]}');
+    final kernel = ClaudeCodeKernel(
+      descriptor,
+      KernelContext(
+        cwd: '/project',
+        resume: SessionRecord(
+          id: 'worker-backend-sid',
+          title: '后端',
+          updatedAt: DateTime(2026, 12, 25),
+          cwd: '/project',
+        ),
+      ),
+      start: (_) async => transport,
+    );
+    final watch = _RecordingEditWatch();
+    kernel.editWatch = watch;
+    addTearDown(kernel.dispose);
 
-    // Edit completion bumps writes again (writes: 4) with zero FileEdited/PlanWritten.
-    translator.translate({
-      'type': 'user',
-      'message': {
-        'role': 'user',
-        'content': [
-          {
-            'type': 'tool_result',
-            'tool_use_id': 'call_e1',
-            'content': 'Edited file',
-          },
-        ],
+    kernel.send(const KernelTurn(id: 't1', text: 'hello'));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final initReq = transport.written.firstWhere(
+      (m) =>
+          m['type'] == 'control_request' &&
+          (m['request'] as Map?)?['subtype'] == 'initialize',
+    );
+    final hooks =
+        ((initReq['request'] as Map)['hooks'] as Map)['PreToolUse'] as List;
+    final beforeEditHookId =
+        ((hooks.first as Map)['hookCallbackIds'] as List).first as String;
+
+    // 1. Out-of-scope edit -> denied with hookSpecificOutput and NOT forwarded to editWatch.
+    transport.emit({
+      'type': 'control_request',
+      'request_id': 'hook-deny',
+      'request': {
+        'subtype': 'hook_callback',
+        'callback_id': beforeEditHookId,
+        'input': {
+          'tool_input': {'file_path': '/project/lib/frontend/app.dart'},
+        },
       },
     });
-    expect(events.whereType<PlanWritten>(), isEmpty);
-    expect(events.whereType<FileEdited>(), isEmpty);
-    final item4 = events.whereType<ItemUpserted>().last.item as SchedulerItem;
-    expect(item4.writes, 4);
-
-    // 4. permission_denied on a scheduler call does not overwrite with a tool row.
-    final countBeforeDeny = events.length;
-    translator.translate({
-      'type': 'system',
-      'subtype': 'permission_denied',
-      'tool_use_id': 'call_e1',
+    // 2. Allowed in-scope edit -> empty response and forwarded to editWatch.
+    transport.emit({
+      'type': 'control_request',
+      'request_id': 'hook-allow',
+      'request': {
+        'subtype': 'hook_callback',
+        'callback_id': beforeEditHookId,
+        'input': {
+          'tool_input': {'file_path': '/project/lib/backend/api.dart'},
+        },
+      },
     });
-    expect(events.length, countBeforeDeny);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(bridge.checked, [
+      ('worker-backend-sid', '/project/lib/frontend/app.dart'),
+      ('worker-backend-sid', '/project/lib/backend/api.dart'),
+    ]);
+    expect(watch.beforePaths, ['/project/lib/backend/api.dart']);
+
+    Map<String, Object?> responseFor(String reqId) {
+      final msg = transport.written.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map?)?['request_id'] == reqId,
+      );
+      return ((msg['response'] as Map)['response'] as Map)
+          .cast<String, Object?>();
+    }
+
+    expect(responseFor('hook-deny'), {
+      'hookSpecificOutput': {
+        'hookEventName': 'PreToolUse',
+        'permissionDecision': 'deny',
+        'permissionDecisionReason':
+            'File belongs to active worker "前端" (files_owned: lib/frontend/).',
+      },
+    });
+    expect(responseFor('hook-allow'), isEmpty);
   });
 
-  test('ClaudeCodeKernel._hookCallback skips ChangeReview watch for .scheduler '
-      'paths while still notifying for regular files', () async {
+  test('ClaudeCodeKernel registers PreToolUse edit hooks when orchestrator '
+      'bridge is active even without an EditWatch', () async {
+    final prevBridge = SessionTools.orchestratorBridge;
+    SessionTools.orchestratorBridge = _FileEditBoundaryBridge(
+      blockedPrefix: '/project/locked/',
+      reason: 'Locked by another worker.',
+    );
+    addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+
     final transport = _HookTestTransport();
     late KernelDescriptor descriptor;
     descriptor = KernelDescriptor(
@@ -213,52 +209,87 @@ void main() {
       const KernelContext(cwd: '/project'),
       start: (_) async => transport,
     );
-    final watch = _RecordingEditWatch();
-    kernel.editWatch = watch;
     addTearDown(kernel.dispose);
 
     kernel.send(const KernelTurn(id: 't1', text: 'hello'));
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    // Locate the registered hook callback id for PreToolUse (beforeEdit).
     final initReq = transport.written.firstWhere(
       (m) =>
           m['type'] == 'control_request' &&
           (m['request'] as Map?)?['subtype'] == 'initialize',
     );
-    final hooks =
-        ((initReq['request'] as Map)['hooks'] as Map)['PreToolUse'] as List;
-    final beforeEditHookId =
-        ((hooks.first as Map)['hookCallbackIds'] as List).first as String;
-
-    // 1. Trigger hook for a .scheduler file -> watch MUST NOT be called.
-    transport.emit({
-      'type': 'control_request',
-      'request_id': 'hook-1',
-      'request': {
-        'subtype': 'hook_callback',
-        'callback_id': beforeEditHookId,
-        'input': {
-          'tool_input': {'file_path': '/state/schedulers/xyz.scheduler'},
-        },
-      },
-    });
-    // 2. Trigger hook for a normal project file -> watch MUST be called.
-    transport.emit({
-      'type': 'control_request',
-      'request_id': 'hook-2',
-      'request': {
-        'subtype': 'hook_callback',
-        'callback_id': beforeEditHookId,
-        'input': {
-          'tool_input': {'file_path': '/project/lib/main.dart'},
-        },
-      },
-    });
-    await Future<void>.delayed(const Duration(milliseconds: 30));
-
-    expect(watch.beforePaths, ['/project/lib/main.dart']);
+    final hooks = (initReq['request'] as Map)['hooks'] as Map?;
+    expect(hooks, isNotNull);
+    expect(hooks!['PreToolUse'], isNotEmpty);
   });
+}
+
+class _FileEditBoundaryBridge extends OrchestratorSessionBridge {
+  _FileEditBoundaryBridge({
+    required this.blockedPrefix,
+    required this.reason,
+  });
+
+  final String blockedPrefix;
+  final String reason;
+  final List<(String, String)> checked = [];
+
+  @override
+  String? validateFileEdit({
+    required String workerSessionId,
+    required String filePath,
+  }) {
+    checked.add((workerSessionId, filePath));
+    return filePath.startsWith(blockedPrefix) ? reason : null;
+  }
+
+  @override
+  String? resolveMemberSessionId(String? callerSessionId, String query) => null;
+
+  @override
+  String? displayNameForSession(
+    String? callerSessionId,
+    String targetSessionId,
+  ) => null;
+
+  @override
+  bool isOrchestratorMember(String? sessionId) => false;
+
+  @override
+  bool isOrchestratorCoordinator(String? sessionId) => false;
+
+  @override
+  bool isSameOrchestration(String? sessionA, String? sessionB) => false;
+
+  @override
+  Future<OrchestratorSpawnPlan?> prepareSpawn({
+    required String callerSessionId,
+    required String callerCwd,
+    String? requestedName,
+    String? brief,
+    List<String> filesOwned = const [],
+    String? requestedAgent,
+    String? requestedModel,
+    String? requestedEffort,
+    String? requestedWorktree,
+    bool fork = false,
+  }) async => null;
+
+  @override
+  Future<void> onWorkerSpawned({
+    required String callerSessionId,
+    required OrchestratorSpawnPlan plan,
+    required AgentThread thread,
+    String? worktreePath,
+  }) async {}
+
+  @override
+  Future<void> onWorkerMerged({
+    required String callerSessionId,
+    required String targetSessionId,
+    String? branch,
+  }) async {}
 }
 
 class _FakeCodexTransport implements CodexTransport {

@@ -8,7 +8,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
-import 'package:baocode/orchestrator/orchestrator_session_store.dart';
+import 'package:baocode/orchestrator/orchestrator_board.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -105,8 +105,8 @@ class _HistoryStubKernel implements AgentKernel, LoadsHistory {
     kernels: [descriptor],
     kernelContext: const KernelContext(cwd: '/workspace/reg'),
     historyCount: 0,
-    orchestratorSessionStore: OrchestratorSessionStore(
-      storage: MemoryOrchestratorSessionStorage(),
+    orchestratorBoardStore: OrchestratorBoardStore(
+      storage: MemoryOrchestratorBoardStorage(),
     ),
   );
   return (session, kernel);

@@ -366,7 +366,7 @@ class ToolCallRow extends StatelessWidget {
   }
 
   /// Renders any outbound inter-agent message (`SendMessage`,
-  /// `orchestrator_post`, `send_message`, `post_message`) as BaoCode's unified
+  /// `board_post`, `send_message`, `post_message`) as BaoCode's unified
   /// pure-content single-line IM bubble with top-left curved tail and session
   /// kernel icon.
   Widget _buildOutboundMessageBlock(BuildContext context) {
@@ -377,6 +377,7 @@ class ToolCallRow extends StatelessWidget {
     }
 
     final rawBody =
+        nonEmpty(input['text']) ??
         nonEmpty(input['body']) ??
         nonEmpty(input['message']) ??
         (status == ToolStatus.failed ? null : _shown) ??

@@ -9,6 +9,9 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/plugins/plugin_model_ref.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/workspace/orchestrator_session_bridge.dart';
 import 'package:baocode/workspace/session_links_host.dart';
@@ -21,10 +24,15 @@ import 'package:path/path.dart' as p;
 void main() {
   final launches = <ClaudeLaunch>[];
   final writtenMessages = <String, List<Map<String, Object?>>>{};
+  final forkedCalls = <(String, String, String, String?)>[];
   late KernelDescriptor claudeKernel;
   late KernelDescriptor codexKernel;
 
-  KernelDescriptor makeKernel(String id, String label) {
+  KernelDescriptor makeKernel(
+    String id,
+    String label, {
+    bool supportFork = false,
+  }) {
     late KernelDescriptor descriptor;
     descriptor = KernelDescriptor(
       id: id,
@@ -34,6 +42,12 @@ void main() {
       create: (context) => ClaudeCodeKernel(
         descriptor,
         context,
+        forkSession: supportFork
+            ? (cwd, sourceId, into, {before, title}) async {
+                forkedCalls.add((cwd, sourceId, into, title));
+                return p.join(cwd, '$into.jsonl');
+              }
+            : null,
         start: (launch) async {
           launches.add(launch);
           final sid = launch.resume ?? '$id-session-${launches.length}';
@@ -55,11 +69,12 @@ void main() {
   setUp(() {
     launches.clear();
     writtenMessages.clear();
+    forkedCalls.clear();
     SessionToolsSetting.current = () => true;
     app = Directory.systemTemp
         .createTempSync('orch-session-bridge')
         .resolveSymbolicLinksSync();
-    claudeKernel = makeKernel('claude-code', 'Claude Code');
+    claudeKernel = makeKernel('claude-code', 'Claude Code', supportFork: true);
     codexKernel = makeKernel('codex', 'Codex');
     workspace = Workspace(
       kernels: [claudeKernel, codexKernel],
@@ -115,6 +130,7 @@ void main() {
     coord.session.send(const ComposerMessage(text: 'plan'));
     await settle(coord);
     bridge.coordinatorId = coord.id!;
+    bridge.orchestratorCwds.add(app);
     return coord;
   }
 
@@ -128,25 +144,28 @@ void main() {
   ];
 
   test(
-    'orchestrator session_new hides worker from sidebar, keeps in threads, '
-    'applies silent full permissions, wires parentSessionId, and reports by '
-    'short name',
+    'orchestrator session_new accepts name, hides worker from sidebar, '
+    'applies silent full permissions, wires parentSessionId, suppresses '
+    '_Reports auto-report echo, and defaults to inherit cwd',
     () async {
       final coord = await startCoordinator();
       final userDefaultKernelBefore = workspace.preferredKernel.id;
 
       final answer = await callTool('session_new', {
-        'role': 'backend',
+        'name': 'backend',
         'text': 'build api (quick)',
         'files_owned': ['lib/api/'],
       }, from: coord.id);
 
       // Readable short name in Started: output (no new-xxx or UUID).
       expect(answer, startsWith('Started: 后端 in app'));
+      expect(answer, contains('board_post'));
       expect(answer, isNot(contains('new-')));
       expect(bridge.spawnedThreads, hasLength(1));
 
       final worker = bridge.spawnedThreads.single;
+      // Inherited cwd (no worktree created when worktree is omitted).
+      expect(bridge.worktreePathOf(worker), isNull);
       // Stays in workspace.threads, hidden from sidebar, NOT attached under coord.
       expect(workspace.threads, contains(same(worker)));
       expect(workspace.listsInSidebar(worker), isFalse);
@@ -173,7 +192,6 @@ void main() {
         workerLaunch.disallowedTools,
         containsAll(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']),
       );
-      // Worker settings must NOT overwrite the user's global preferred kernel.
       expect(workspace.preferredKernel.id, userDefaultKernelBefore);
 
       // Usage roll-up parentSessionId wired automatically.
@@ -190,17 +208,52 @@ void main() {
       expect(firstSentRaw, contains('WORKER_SYSTEM_NOTE_BACKEND'));
       expect(firstSentRaw, contains('<agent-message from="指挥官"'));
 
-      // Worker finishes and auto-reports back to coordinator with short name.
-      await until(() => fromAgents(coord).isNotEmpty);
-      expect(fromAgents(coord).single.$1, '后端');
-      expect(fromAgents(coord).single.$2, _quickReply);
-      await settle(coord);
+      // Orchestrator suppresses _Reports auto-report echo (board_post is used).
+      await until(() => !worker.session.isStreaming);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(fromAgents(coord), isEmpty);
     },
   );
 
   test(
-    'scoped P2P visibility, short-name addressing, anti-echo guard, and '
-    'cross-kernel <agent-message> parity',
+    'session_new with fork: true forks caller conversation when supported '
+    'and falls back cleanly when unavailable',
+    () async {
+      final coord = await startCoordinator();
+
+      final forkedAnswer = await callTool('session_new', {
+        'name': 'backend',
+        'text': 'continue from context (quick)',
+        'fork': true,
+      }, from: coord.id);
+      expect(forkedAnswer, contains('Started: 后端 in app'));
+      expect(forkedAnswer, contains('Forked context from caller conversation.'));
+      expect(forkedCalls, hasLength(1));
+      expect(forkedCalls.single.$2, coord.id);
+      expect(forkedCalls.single.$4, '后端');
+
+      final forkedWorker = bridge.spawnedThreads.single;
+      await until(() => !forkedWorker.session.isStreaming);
+
+      // Cross-kernel spawn with fork: true falls back cleanly without failing.
+      final fallbackAnswer = await callTool('session_new', {
+        'name': 'frontend',
+        'agent': 'codex',
+        'text': 'build ui (quick)',
+        'fork': true,
+      }, from: coord.id);
+      expect(fallbackAnswer, contains('Started: 前端 in app'));
+      expect(fallbackAnswer, isNot(contains('Forked context')));
+      expect(forkedCalls, hasLength(1));
+      final feWorker = bridge.spawnedThreads.last;
+      expect(feWorker.kernel.id, 'codex');
+      await until(() => !feWorker.session.isStreaming);
+    },
+  );
+
+  test(
+    'scoped visibility, short-name addressing, session_stop kernel-agnostic '
+    'pause/resume, and cross-kernel <agent-message> parity',
     () async {
       final coord = await startCoordinator();
 
@@ -211,13 +264,13 @@ void main() {
       await settle(unrelated);
       expect(workspace.listsInSidebar(unrelated), isTrue);
 
-      // Spawn two workers: 后端 (claude-code) and 前端 (codex — non-claude-code!).
+      // Spawn two workers: 后端 (claude-code) and 前端 (codex).
       await callTool('session_new', {
-        'role': 'backend',
+        'name': 'backend',
         'text': 'be task (quick)',
       }, from: coord.id);
       await callTool('session_new', {
-        'role': 'frontend',
+        'name': 'frontend',
         'agent': 'codex',
         'text': 'fe task (quick)',
       }, from: coord.id);
@@ -225,16 +278,12 @@ void main() {
       final backend = bridge.spawnedThreads[0];
       final frontend = bridge.spawnedThreads[1];
       await until(() => backend.id != null && frontend.id != null);
+      await until(
+        () => !backend.session.isStreaming && !frontend.session.isStreaming,
+      );
       expect(frontend.kernel.id, 'codex');
 
-      // Wait for initial coordinator auto-reports so both workers are idle.
-      await until(() => fromAgents(coord).length == 2);
-      await settle(coord);
-      await settle(backend);
-      await settle(frontend);
-
-      // Cross-kernel <agent-message> parity: non-claude-code (codex) worker
-      // STILL received <agent-message> rather than raw user text!
+      // Cross-kernel <agent-message> parity: codex worker receives <agent-message>.
       final feRaw = writtenMessages[frontend.id!]!
           .where((m) => m['type'] == 'user')
           .first
@@ -251,7 +300,11 @@ void main() {
 
       // Worker CANNOT read/send unrelated user chat outside orchestration.
       expect(
-        await callTool('session_read', {'session': unrelated.id}, from: backend.id),
+        await callTool(
+          'session_read',
+          {'session': unrelated.id},
+          from: backend.id,
+        ),
         contains('outside this orchestration'),
       );
       expect(
@@ -280,8 +333,7 @@ void main() {
         contains('No session'),
       );
 
-      // Worker-to-worker P2P via readable short name ("前端") works AND does
-      // NOT trigger _Reports echo back into backend!
+      // P2P session_send works without triggering _Reports echo.
       final beMessagesBefore = fromAgents(backend).length;
       final p2p = await callTool(
         'session_send',
@@ -289,51 +341,115 @@ void main() {
         from: backend.id,
       );
       expect(p2p, 'Sent: it is on it.');
-      expect(p2p, isNot(contains('reports back to you by itself')));
       await until(
         () => fromAgents(frontend).any(
           (m) => m.$1 == '后端' && m.$2 == 'schema ready (quick)',
         ),
       );
       await until(() => !frontend.session.isStreaming);
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      // Anti-echo verified: frontend's reply did NOT auto-report back to backend.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(fromAgents(backend), hasLength(beMessagesBefore));
 
-      // Worker -> Coordinator session_send also does NOT auto-echo coordinator's
-      // reply back into the worker!
-      final beMessagesBeforeCoordSend = fromAgents(backend).length;
-      final toCoord = await callTool(
+      // session_stop stops a running worker cleanly WITHOUT destroying its
+      // thread so it can be resumed via session_send afterwards.
+      frontend.session.send(const ComposerMessage(text: 'long running task'));
+      await until(() => frontend.session.isStreaming);
+      final stopped = await callTool(
+        'session_stop',
+        {'session': '前端'},
+        from: coord.id,
+      );
+      expect(stopped, 'Stopped.');
+      await until(() => !frontend.session.isStreaming);
+      expect(workspace.threads, contains(same(frontend)));
+      final resumed = await callTool(
         'session_send',
-        {'session': '指挥官', 'text': 'need approval on schema (quick)'},
-        from: backend.id,
+        {'session': '前端', 'text': 'resume with steering (quick)'},
+        from: coord.id,
       );
-      expect(toCoord, 'Sent: it is on it.');
+      expect(resumed, 'Sent: it is on it.');
       await until(
-        () => fromAgents(coord).any(
-          (m) => m.$1 == '后端' && m.$2 == 'need approval on schema (quick)',
+        () => fromAgents(frontend).any(
+          (m) => m.$2 == 'resume with steering (quick)',
         ),
       );
-      await until(() => !coord.session.isStreaming);
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      expect(fromAgents(backend), hasLength(beMessagesBeforeCoordSend));
+      await until(() => !frontend.session.isStreaming);
+    },
+  );
 
-      // validateSend gate blocks sending when bridge throws.
-      bridge.blockedSendTargets.add(frontend.id!);
-      expect(
-        await callTool(
-          'session_send',
-          {'session': '前端', 'text': 'retry after reject'},
-          from: coord.id,
+  test(
+    'session_models returns full multi-agent catalog grouped by agent/plugin '
+    'with effort levels when bridge.discoverModels() returns entries',
+    () async {
+      final coord = await startCoordinator();
+      bridge.discoveredModels = const [
+        OrchestratorAgentModels(
+          agentId: 'claude-code',
+          agentLabel: 'Claude Code',
+          source: 'builtin',
+          models: [
+            OrchestratorModelEntry(
+              id: 'claude-opus-4-6',
+              label: 'Claude Opus 4.6',
+              efforts: ['low', 'medium', 'high', 'max'],
+              isSelected: true,
+            ),
+          ],
         ),
-        contains('max_rejects reached'),
+        OrchestratorAgentModels(
+          agentId: 'codex',
+          agentLabel: 'Codex',
+          source: 'plugin',
+          models: [
+            OrchestratorModelEntry(
+              id: '@plugin:codex/gpt-5.4-codex',
+              label: 'GPT-5.4 Codex',
+              efforts: ['low', 'medium', 'high', 'xhigh'],
+            ),
+          ],
+        ),
+        OrchestratorAgentModels(
+          agentId: 'antigravity',
+          agentLabel: 'Antigravity',
+          source: 'plugin',
+          models: [
+            OrchestratorModelEntry(
+              id: '@plugin:antigravity/gemini-4-neon',
+              label: 'Gemini 4 Neon',
+              efforts: ['low', 'high'],
+            ),
+          ],
+        ),
+      ];
+
+      final catalog = await callTool('session_models', {}, from: coord.id);
+      expect(catalog, contains('Claude Code (agent: claude-code, builtin):'));
+      expect(
+        catalog,
+        contains(
+          'claude-opus-4-6 | Claude Opus 4.6 | efforts: low, medium, high, max | you are on it',
+        ),
+      );
+      expect(catalog, contains('Codex (agent: codex, plugin):'));
+      expect(
+        catalog,
+        contains(
+          '@plugin:codex/gpt-5.4-codex | GPT-5.4 Codex | efforts: low, medium, high, xhigh',
+        ),
+      );
+      expect(catalog, contains('Antigravity (agent: antigravity, plugin):'));
+      expect(
+        catalog,
+        contains(
+          '@plugin:antigravity/gemini-4-neon | Gemini 4 Neon | efforts: low, high',
+        ),
       );
     },
   );
 
   test(
-    'session_merge enforces coordinator-only & validateMerge gate, merges '
-    'worktree branch, cleans up worktree, and calls onWorkerMerged',
+    'session_merge enforces coordinator-only (no confirmation/review gate), '
+    'merges clean worktree branch, cleans up worktree, and calls onWorkerMerged',
     () async {
       Future<void> git(List<String> args, {String? cwd}) async {
         final result = await Process.run(
@@ -352,17 +468,15 @@ void main() {
       await git(['commit', '-q', '-m', 'init']);
 
       final coord = await startCoordinator();
-      bridge.worktreeBranchForRole['backend'] = 'orch/backend';
       await callTool('session_new', {
-        'role': 'backend',
+        'name': 'backend',
+        'worktree': 'orch/backend',
         'text': 'implement backend (quick)',
       }, from: coord.id);
 
       final worker = bridge.spawnedThreads.single;
       await until(() => worker.id != null);
-      await until(() => fromAgents(coord).isNotEmpty);
-      await settle(coord);
-      await settle(worker);
+      await until(() => !worker.session.isStreaming);
 
       final wtPath = bridge.worktreePathOf(worker)!;
       addTearDown(() {
@@ -381,21 +495,13 @@ void main() {
         contains('Only the main coordinator can merge branches'),
       );
 
-      // Coordinator blocked by bridge validateMerge when review_gate not passed.
-      bridge.reviewPassed = false;
-      expect(
-        await callTool('session_merge', {'session': '后端'}, from: coord.id),
-        contains('review_gate not passed'),
-      );
-
-      // Even after review passes, dirty worktree is blocked unless force: true.
-      bridge.reviewPassed = true;
+      // Dirty worktree is blocked unless force: true.
       expect(
         await callTool('session_merge', {'session': '后端'}, from: coord.id),
         contains('uncommitted change'),
       );
 
-      // Commit the worktree change, then merge cleanly.
+      // Commit the worktree change, then merge cleanly (no review gate!).
       await git(['add', 'api.dart'], cwd: wtPath);
       await git(['commit', '-q', '-m', 'add api'], cwd: wtPath);
 
@@ -408,7 +514,7 @@ void main() {
       expect(merged, contains('Removed worktree'));
       expect(File(p.join(app, 'api.dart')).existsSync(), isTrue);
       expect(Directory(wtPath).existsSync(), isFalse);
-      expect(bridge.mergedTargets, [worker.id]);
+      expect(bridge.mergedTargets, [(worker.id!, 'orch/backend')]);
     },
   );
 
@@ -423,15 +529,13 @@ void main() {
 
       final coord = await startCoordinator();
       await callTool('session_new', {
-        'role': 'backend',
+        'name': 'backend',
         'text': 'work (quick)',
       }, from: coord.id);
 
       final worker = bridge.spawnedThreads.single;
       await until(() => worker.id != null);
-      await until(() => fromAgents(coord).isNotEmpty);
-      await settle(coord);
-      await settle(worker);
+      await until(() => !worker.session.isStreaming);
 
       // Links resolve by both UUID and readable short name.
       expect(links.titleOf(worker.id!), '后端');
@@ -447,7 +551,9 @@ void main() {
 
       // Direct 1-on-1 user message inside worker triggers onUserDirectMessageInWorker
       // exactly ONCE, even after CLI echo and TurnEnded copyWith settle.
-      worker.session.send(const ComposerMessage(text: 'please adjust timeout (quick)'));
+      worker.session.send(
+        const ComposerMessage(text: 'please adjust timeout (quick)'),
+      );
       await until(() => bridge.directUserMessages.isNotEmpty);
       await until(() => !worker.session.isStreaming);
       await settle(worker);
@@ -492,19 +598,301 @@ void main() {
       expect(opened.last.kernel.id, 'claude-code');
     },
   );
+
+  test(
+    'SessionTools remains offered and _Reports stays intact when '
+    'chat.sessionTools is false for active orchestrator folders, while '
+    'plain folders stay blocked and unwatchReports suppresses retired threads',
+    () async {
+      SessionToolsSetting.current = () => false;
+
+      Future<List<String>> listedTools(String cwd) async {
+        final res = await ClaudeSdkTools.handle({
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+          'params': const <String, Object?>{},
+        }, ClaudeSdkCall(cwd: cwd));
+        final result = res['result'] as Map<String, Object?>;
+        final tools = result['tools'] as List<Object?>;
+        return [
+          for (final t in tools) (t as Map<String, Object?>)['name'] as String,
+        ];
+      }
+
+      // Without an active orchestrator in `app`, tools/list withholds session_*.
+      expect(await listedTools(app), isNot(contains('session_new')));
+
+      // Registering the folder as an active orchestrator unlocks session_*
+      // even while `chat.sessionTools` is false!
+      bridge.orchestratorCwds.add(app);
+      final offered = await listedTools(app);
+      expect(
+        offered,
+        containsAll([
+          'session_new',
+          'session_send',
+          'session_models',
+          'session_merge',
+        ]),
+      );
+
+      // Idempotent re-register (e.g. Bots.start attaching later) keeps reports intact.
+      SessionTools.register(workspace);
+
+      final coord = await startCoordinator();
+
+      // When suppressAutoReports is false (non-suppressed follow), _Reports
+      // still delivers even while SessionToolsSetting.current() == false.
+      bridge.suppressAutoReports = false;
+      await callTool('session_new', {
+        'name': 'backend',
+        'text': 'build feature (quick)',
+      }, from: coord.id);
+      final worker = bridge.spawnedThreads.single;
+      await until(() => worker.id != null);
+
+      await until(() => fromAgents(coord).isNotEmpty);
+      expect(fromAgents(coord).single.$1, '后端');
+      await settle(coord);
+
+      // unwatchReports suppresses delivery for a retired worker.
+      await callTool('session_new', {
+        'name': 'frontend',
+        'text': 'build ui (quick)',
+      }, from: coord.id);
+      final feWorker = bridge.spawnedThreads.last;
+      SessionTools.unwatchReports(feWorker);
+      await until(() => feWorker.id != null);
+      await settle(feWorker);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(fromAgents(coord), hasLength(1));
+    },
+  );
+
+  test(
+    'ChatSession.selectModelAndEffort strictly scopes @plugin:<agent>/<model> '
+    'on single-kernel production hosts without colliding with same-named '
+    'Claude custom provider models',
+    () {
+      late KernelDescriptor singleDesc;
+      late _PluginRoutingKernel fakeKernel;
+      singleDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: 'Single host kernel with plugin model options',
+        create: (_) => fakeKernel = _PluginRoutingKernel(
+          singleDesc,
+          options: [
+            const KernelOption(
+              '@provider/gpt-6.3-astra',
+              'GPT-6.3 Astra (Custom)',
+              Icons.bolt_rounded,
+              '',
+            ),
+            const KernelOption(
+              'claude-opus-4-6',
+              'Claude Opus 4.6',
+              Icons.bolt_rounded,
+              '',
+            ),
+            KernelOption(
+              pluginModelRef('codex', pluginDefaultModelId),
+              'Codex Default',
+              Icons.smart_toy,
+              '',
+              group: KernelOptionGroup(pluginGroupId('codex'), 'Codex'),
+            ),
+            KernelOption(
+              pluginModelRef('codex', 'gpt-6.3-astra'),
+              'GPT-6.3 Astra',
+              Icons.smart_toy,
+              '',
+              group: KernelOptionGroup(pluginGroupId('codex'), 'Codex'),
+            ),
+            KernelOption(
+              pluginModelRef('antigravity', 'gemini-4-neon'),
+              'Gemini 4 Neon',
+              Icons.auto_awesome,
+              '',
+              group: KernelOptionGroup(
+                pluginGroupId('antigravity'),
+                'Antigravity',
+              ),
+            ),
+          ],
+          initialSelected: 'claude-opus-4-6',
+        ),
+      );
+
+      final session = ChatSession(
+        kernel: singleDesc,
+        kernels: [singleDesc],
+        kernelContext: KernelContext(cwd: app),
+      );
+      addTearDown(session.dispose);
+
+      // 1. Selecting codex + same-named "gpt-6.3-astra" MUST route to
+      // `@plugin:codex/gpt-6.3-astra`, NOT `@provider/gpt-6.3-astra`!
+      session.selectModelAndEffort(
+        agentId: 'codex',
+        modelId: 'gpt-6.3-astra',
+        effortId: 'high',
+      );
+      expect(fakeKernel.selectedModelId, '@plugin:codex/gpt-6.3-astra');
+      expect(fakeKernel.selectedEfforts['@plugin:codex/gpt-6.3-astra'], 'high');
+
+      // 2. Selecting codex with empty model MUST pick codex's default model
+      // rather than leaving Claude Code selected!
+      session.selectModelAndEffort(
+        agentId: 'claude-code',
+        modelId: 'claude-opus-4-6',
+      );
+      expect(fakeKernel.selectedModelId, 'claude-opus-4-6');
+      session.selectModelAndEffort(agentId: 'codex', modelId: '');
+      expect(fakeKernel.selectedModelId, '@plugin:codex/default');
+
+      // 3. Selecting claude-code + "gpt-6.3-astra" MUST match Claude custom
+      // provider `@provider/gpt-6.3-astra` and never pick `@plugin:codex/...`.
+      session.selectModelAndEffort(
+        agentId: 'claude-code',
+        modelId: 'gpt-6.3-astra',
+      );
+      expect(fakeKernel.selectedModelId, '@provider/gpt-6.3-astra');
+
+      // 4. Selecting antigravity + "gemini-4-neon" routes to `@plugin:antigravity/gemini-4-neon`.
+      session.selectModelAndEffort(
+        agentId: 'antigravity',
+        modelId: 'gemini-4-neon',
+        effortId: 'xhigh',
+      );
+      expect(fakeKernel.selectedModelId, '@plugin:antigravity/gemini-4-neon');
+      expect(
+        fakeKernel.selectedEfforts['@plugin:antigravity/gemini-4-neon'],
+        'xhigh',
+      );
+    },
+  );
+}
+
+class _PluginRoutingChoice extends ChangeNotifier
+    implements KernelChoiceSource {
+  _PluginRoutingChoice(this.options, this.selected);
+
+  @override
+  final List<KernelOption> options;
+
+  @override
+  String selected;
+
+  @override
+  void select(String id) {
+    selected = id;
+    notifyListeners();
+  }
+}
+
+class _PluginRoutingEffort extends ChangeNotifier implements ModelSetting {
+  final Map<String, String> picked = {};
+
+  @override
+  bool get toggle => false;
+
+  @override
+  String? get selected => null;
+
+  @override
+  List<KernelOption> optionsFor(String model) => const [
+    KernelOption('low', 'Low', Icons.tune, ''),
+    KernelOption('high', 'High', Icons.tune, ''),
+    KernelOption('xhigh', 'XHigh', Icons.tune, ''),
+  ];
+
+  @override
+  String? selectedFor(String model) => picked[model];
+
+  @override
+  void select(String model, String option) {
+    picked[model] = option;
+    notifyListeners();
+  }
+}
+
+class _PluginRoutingKernel
+    implements AgentKernel, SelectsModel, SelectsEffort {
+  _PluginRoutingKernel(
+    this.descriptor, {
+    required List<KernelOption> options,
+    required String initialSelected,
+  }) : _model = _PluginRoutingChoice(options, initialSelected);
+
+  @override
+  final KernelDescriptor descriptor;
+
+  final _PluginRoutingChoice _model;
+  final _PluginRoutingEffort _effort = _PluginRoutingEffort();
+  final _events = StreamController<KernelEvent>.broadcast();
+  final _stopped = Completer<void>();
+
+  String get selectedModelId => _model.selected;
+  Map<String, String> get selectedEfforts => _effort.picked;
+
+  @override
+  KernelChoiceSource get model => _model;
+
+  @override
+  ModelSetting get effort => _effort;
+
+  @override
+  String? get sessionId => 'plugin-routing-test';
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {}
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release() {}
+
+  @override
+  void dispose() {
+    if (!_stopped.isCompleted) _stopped.complete();
+    unawaited(_events.close());
+  }
+
+  @override
+  Future<void> get stopped => _stopped.future;
 }
 
 class _FakeBridge extends OrchestratorSessionBridge {
+  final Set<String> orchestratorCwds = {};
   String? coordinatorId;
   final List<AgentThread> spawnedThreads = [];
   final Map<String, String> _nameToSession = {};
   final Map<String, String> _sessionToName = {};
   final Map<AgentThread, String?> _threadWorktreePaths = Map.identity();
+  bool suppressAutoReports = true;
+  List<OrchestratorAgentModels> discoveredModels = const [];
 
   String? worktreePathOf(AgentThread thread) => _threadWorktreePaths[thread];
-  final Map<String, String> worktreeBranchForRole = {};
-  final Set<String> blockedSendTargets = {};
-  final List<String> mergedTargets = [];
+  final List<(String, String?)> mergedTargets = [];
   final List<(String, String)> directUserMessages = [];
   final Map<
     String,
@@ -518,7 +906,6 @@ class _FakeBridge extends OrchestratorSessionBridge {
     })
   >
   coldWorkers = {};
-  bool reviewPassed = true;
 
   void _syncThreadIds() {
     for (final thread in spawnedThreads) {
@@ -549,6 +936,18 @@ class _FakeBridge extends OrchestratorSessionBridge {
       isOrchestratorMember(sessionA) && isOrchestratorMember(sessionB);
 
   @override
+  bool isOrchestratorActiveInCwd(String cwd) => orchestratorCwds.contains(cwd);
+
+  @override
+  bool shouldSuppressAutoReport(
+    String? callerSessionId,
+    String targetSessionId,
+  ) =>
+      suppressAutoReports &&
+      (isOrchestratorMember(callerSessionId) ||
+          isOrchestratorMember(targetSessionId));
+
+  @override
   String? resolveMemberSessionId(String? callerSessionId, String query) {
     _syncThreadIds();
     if (query == '指挥官') return coordinatorId;
@@ -569,15 +968,17 @@ class _FakeBridge extends OrchestratorSessionBridge {
   Future<OrchestratorSpawnPlan?> prepareSpawn({
     required String callerSessionId,
     required String callerCwd,
-    String? roleName,
+    String? requestedName,
+    String? brief,
     List<String> filesOwned = const [],
     String? requestedAgent,
     String? requestedModel,
     String? requestedEffort,
     String? requestedWorktree,
+    bool fork = false,
   }) async {
     if (callerSessionId != coordinatorId) return null;
-    final assigned = switch (roleName) {
+    final assigned = switch (requestedName) {
       'backend' => '后端',
       'frontend' => '前端',
       final other? => other,
@@ -585,25 +986,26 @@ class _FakeBridge extends OrchestratorSessionBridge {
     };
     return OrchestratorSpawnPlan(
       assignedName: assigned,
-      roleName: roleName ?? 'worker',
       agentId: requestedAgent ?? 'claude-code',
       model: requestedModel,
       effort: requestedEffort,
-      worktreeBranch: requestedWorktree ?? worktreeBranchForRole[roleName],
+      worktreeBranch: requestedWorktree,
+      fork: fork,
       workerSystemNote:
-          'WORKER_SYSTEM_NOTE_${(roleName ?? 'worker').toUpperCase()}',
+          'WORKER_SYSTEM_NOTE_${(requestedName ?? 'worker').toUpperCase()}',
       parentSessionId: callerSessionId,
       filesOwned: filesOwned,
+      brief: brief ?? '',
     );
   }
 
   @override
-  void onWorkerSpawned({
+  Future<void> onWorkerSpawned({
     required String callerSessionId,
     required OrchestratorSpawnPlan plan,
     required AgentThread thread,
     String? worktreePath,
-  }) {
+  }) async {
     spawnedThreads.add(thread);
     final sid = SessionTools.idOf(thread);
     _nameToSession[plan.assignedName] = sid;
@@ -612,38 +1014,12 @@ class _FakeBridge extends OrchestratorSessionBridge {
   }
 
   @override
-  void validateSend({
+  Future<void> onWorkerMerged({
     required String callerSessionId,
     required String targetSessionId,
-  }) {
-    if (blockedSendTargets.contains(targetSessionId)) {
-      throw StateError('max_rejects reached for $targetSessionId');
-    }
-  }
-
-  @override
-  String? followUpNote({
-    required String callerSessionId,
-    required String targetSessionId,
-  }) => null;
-
-  @override
-  void validateMerge({
-    required String callerSessionId,
-    required String targetSessionId,
-    required bool force,
-  }) {
-    if (!reviewPassed && !force) {
-      throw StateError('review_gate not passed for $targetSessionId');
-    }
-  }
-
-  @override
-  void onWorkerMerged({
-    required String callerSessionId,
-    required String targetSessionId,
-  }) {
-    mergedTargets.add(targetSessionId);
+    String? branch,
+  }) async {
+    mergedTargets.add((targetSessionId, branch));
   }
 
   @override
@@ -653,6 +1029,12 @@ class _FakeBridge extends OrchestratorSessionBridge {
   }) {
     directUserMessages.add((workerSessionId, text));
   }
+
+  @override
+  List<OrchestratorAgentModels> discoverModels({
+    String? callerSessionId,
+    String? callerCwd,
+  }) => discoveredModels;
 
   @override
   ({

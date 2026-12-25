@@ -488,7 +488,10 @@ const COMMANDS: KernelCommand[] = [
 ];
 const BUILTIN_COMMAND_NAMES = new Set(COMMANDS.map((c) => c.name.toLowerCase()));
 
-function toSandboxPolicy(mode: SandboxMode): Record<string, unknown> {
+function toSandboxPolicy(
+  mode: SandboxMode,
+  writableRoots: readonly string[] = [],
+): Record<string, unknown> {
   if (mode === "read-only") {
     return { type: "readOnly", networkAccess: false };
   }
@@ -497,7 +500,7 @@ function toSandboxPolicy(mode: SandboxMode): Record<string, unknown> {
   }
   return {
     type: "workspaceWrite",
-    writableRoots: [],
+    writableRoots: [...writableRoots],
     networkAccess: false,
     excludeTmpdirEnvVar: false,
     excludeSlashTmp: false,
@@ -1540,12 +1543,20 @@ class CodexSession implements KernelSession {
             : (this.effortByModel[this.selectedModel] ?? this.selectedEffort);
         this.readOnlyTurn ||= sandbox === "read-only";
         const requestedModel = this.requestModel();
+        const writableRoots = [
+          ...(this.resolveBrief()?.directories ?? []),
+          ...(this.ctx.workspace?.folders ?? []),
+          ...(this.ctx.workspace?.reaches ?? []),
+        ].filter((d, i, arr) => d.length > 0 && arr.indexOf(d) === i);
         const params: Record<string, unknown> = {
           threadId,
           input: built.input,
           model: requestedModel,
           approvalPolicy,
-          sandboxPolicy: toSandboxPolicy(this.readOnlyTurn ? "read-only" : sandbox),
+          sandboxPolicy: toSandboxPolicy(
+            this.readOnlyTurn ? "read-only" : sandbox,
+            writableRoots,
+          ),
           clientUserMessageId: iteration === 0 ? turn.id : `${turn.id}:goal:${iteration}`,
         };
         if (this.ctx.cwd) params.cwd = this.ctx.cwd;

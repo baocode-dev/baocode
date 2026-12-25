@@ -22,10 +22,10 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
+import '../orchestrator/orchestrator_board.dart'
+    show OrchestratorBoardStore;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntimeRegistry;
-import '../orchestrator/orchestrator_session_store.dart'
-    show OrchestratorSessionStore;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
 import '../remote/remote_location.dart';
 import '../remote/ssh_host.dart' show SshHostState, SshHosts;
@@ -1861,7 +1861,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       }
     }
     if (added && _store != null) {
-      unawaited(OrchestratorSessionStore.instance.recordWorkerId(trimmed));
+      unawaited(OrchestratorBoardStore.instance.recordWorkerId(trimmed));
     }
     if (added || changed) _save();
     if (changed) notifyListeners();
@@ -3479,7 +3479,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final store = _store;
     if (store == null) return;
     _orchestratorWorkerIds.addAll(
-      await OrchestratorSessionStore.instance.loadWorkerIds(),
+      await OrchestratorBoardStore.instance.loadWorkerIds(),
     );
     final kept = await store.read();
     Map<String, String> strings(Object? raw) => {
@@ -4650,6 +4650,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             approvesAll: true,
             noQuestions: true,
             disallowedTools: workerDisallowedTools,
+            parentSessionId: trimmedParent,
           ),
         ),
         historyCount: 0,
@@ -4674,9 +4675,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     required bool approvesAll,
     required bool noQuestions,
     required List<String> disallowedTools,
+    String? parentSessionId,
   }) {
     final base = _kernelWorkspace(cwd);
-    if (!approvesAll && !noQuestions && disallowedTools.isEmpty) {
+    final trimmedParent = parentSessionId?.trim();
+    final effectiveParent =
+        (trimmedParent != null && trimmedParent.isNotEmpty)
+        ? trimmedParent
+        : base?.parentSessionId;
+    if (!approvesAll &&
+        !noQuestions &&
+        disallowedTools.isEmpty &&
+        effectiveParent == base?.parentSessionId) {
       return base;
     }
     final mergedDisallowed = <String>[
@@ -4697,6 +4707,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       reaches: base?.reaches ?? const [],
       queuedMessages: base?.queuedMessages,
       queuedInPlace: base?.queuedInPlace ?? false,
+      parentSessionId: effectiveParent,
     );
   }
 
@@ -4745,6 +4756,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             approvesAll: approvesAll,
             noQuestions: noQuestions,
             disallowedTools: disallowedTools,
+            parentSessionId: parentSessionId,
           ),
         ),
         historyCount: 0,

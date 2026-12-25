@@ -21,7 +21,6 @@ import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
 import '../../models/plugin_quota_windows.dart'
     show isPluginQuotaEmpty, maskPluginAccount, pluginQuotaToLimits;
-import '../../orchestrator/scheduler_file.dart' show SchedulerFile;
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
@@ -29,8 +28,10 @@ import '../../settings/user_settings.dart';
 import '../../swarm/swarm_model.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
+import '../../usage/usage_capture.dart' show UsageHeaders;
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
+import '../../workspace/session_tools.dart' show SessionTools;
 import '../agent_kernel.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
@@ -1002,6 +1003,23 @@ class ClaudeCodeKernel
         }
       }
       final workspace = _workspace;
+      final parentSessionId = workspace?.parentSessionId?.trim();
+      final effectiveParentSessionId =
+          (parentSessionId != null && parentSessionId.isNotEmpty)
+          ? parentSessionId
+          : null;
+      if (env != null && effectiveParentSessionId != null) {
+        final existingHeaders =
+            env[ClaudeModelVariables.customHeadersVariable]?.trim() ?? '';
+        final headerLine =
+            '${UsageHeaders.parentSession}: $effectiveParentSessionId';
+        env = {
+          ...env,
+          ClaudeModelVariables.customHeadersVariable: existingHeaders.isEmpty
+              ? headerLine
+              : '$existingHeaders\n$headerLine',
+        };
+      }
       _launchedProvider = target.provider;
       _launchedModel = custom != null ? _model : null;
       _modelRefused = false;
@@ -1011,6 +1029,10 @@ class ClaudeCodeKernel
       _appliedSwitches = ExtensionSwitches.current();
       final sdkServers = ClaudeSdkTools.serversFor(_cwd);
       _launchEnv = env;
+      final launchDirs = <String>[
+        ...?workspace?.folders,
+        ...?workspace?.reaches,
+      ];
       final transport = await _start(
         _launched = ClaudeLaunch(
           cwd: _cwd,
@@ -1045,7 +1067,7 @@ class ClaudeCodeKernel
               custom != null &&
               _providers.builtinCoreOnly(custom.$1),
           pluginId: plugin?.record.id,
-          directories: [...?workspace?.folders, ...?workspace?.reaches],
+          directories: launchDirs,
           folderInstructions: workspace?.folders.isNotEmpty ?? false,
           // Long pastes are kept on this machine: only its agent reads them.
           // A remote one's reads the files of this machine's copied there.
@@ -1091,6 +1113,7 @@ class ClaudeCodeKernel
           AgyUsageMeter(
             record: (call, {trace}) => UsageLedger.current.record(call),
             session: () => _sessionId,
+            parentSessionId: effectiveParentSessionId,
             provider: record.id,
             providerName: record.manifest.label,
             protocol: record.id == 'antigravity' ? 'agy' : 'claude-stream',
@@ -1109,6 +1132,7 @@ class ClaudeCodeKernel
         (:final record, modelId: final selectedModel) => AgyUsageMeter(
           record: (call, {trace}) => UsageLedger.current.record(call),
           session: () => _sessionId,
+          parentSessionId: effectiveParentSessionId,
           provider: record.id,
           providerName: record.manifest.label,
           protocol: 'plugin',
@@ -1128,6 +1152,7 @@ class ClaudeCodeKernel
               : UsageLedger.current.begin(key, progress),
           makeup: () => _shownDetail,
           session: () => _sessionId,
+          parentSessionId: effectiveParentSessionId,
           providerName: 'Claude Code',
           quota: () => _quota,
         ),
@@ -1135,6 +1160,7 @@ class ClaudeCodeKernel
         _ => ClaudeUsageMeter(
           record: (call, {trace}) {},
           session: () => _sessionId,
+          parentSessionId: effectiveParentSessionId,
         ),
       };
       // If a turn already began before launch finished (cold start or switch),
@@ -1148,7 +1174,8 @@ class ClaudeCodeKernel
           // of the CLI's, each a request of its own.
           'promptSuggestions': false,
           if (sdkServers.isNotEmpty) 'sdkMcpServers': sdkServers,
-          if (_editWatch != null) 'hooks': _editHooks,
+          if (_editWatch != null || SessionTools.orchestratorBridge != null)
+            'hooks': _editHooks,
         }),
       );
       if (_mode != _cliMode) {
@@ -2887,14 +2914,33 @@ class ClaudeCodeKernel
     final input = (request['input'] as Map?)?.cast<String, Object?>();
     final tool = (input?['tool_input'] as Map?)?.cast<String, Object?>();
     final path = tool?['file_path'] ?? tool?['notebook_path'];
+    final callbackId = request['callback_id'];
+    if (callbackId == _beforeEdit &&
+        path is String &&
+        path.isNotEmpty &&
+        !ClaudeTranslator.isPlanPath(path)) {
+      final conflict = SessionTools.orchestratorBridge?.validateFileEdit(
+        workerSessionId: _sessionId ?? '',
+        filePath: path,
+      );
+      if (conflict != null && conflict.trim().isNotEmpty) {
+        _control?.respond(id, {
+          'hookSpecificOutput': {
+            'hookEventName': 'PreToolUse',
+            'permissionDecision': 'deny',
+            'permissionDecisionReason': conflict.trim(),
+          },
+        });
+        return;
+      }
+    }
     final watch = _editWatch;
-    // A plan or `.scheduler` file is not a change to review.
+    // A plan file is not a change to review.
     if (watch != null &&
         path is String &&
         path.isNotEmpty &&
-        !ClaudeTranslator.isPlanPath(path) &&
-        !SchedulerFile.isSchedulerPath(path)) {
-      final told = switch (request['callback_id']) {
+        !ClaudeTranslator.isPlanPath(path)) {
+      final told = switch (callbackId) {
         _beforeEdit => watch.beforeEdit(path),
         _afterEdit => watch.afterEdit(path),
         _ => null,

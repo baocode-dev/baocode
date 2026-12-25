@@ -19,9 +19,8 @@ import '../kernel/kernel_types.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
-import '../orchestrator/orchestrator_events.dart' show OrchestratorMemberStatus;
-import '../orchestrator/ui/orchestrator_run_dock.dart';
-import '../orchestrator/ui/orchestrator_transitions.dart';
+import '../orchestrator/orchestrator_board.dart' show OrchestratorLiveStatus;
+import '../orchestrator/ui/orchestrator_board_dock.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../remote/remote_location.dart';
@@ -373,10 +372,6 @@ class _ChatScreenState extends State<ChatScreen>
   bool _contextPanelOpen = false;
   bool _mcpPanelOpen = false;
   bool _renaming = false;
-  final TransformationController _orchestratorCamera =
-      TransformationController();
-
-  bool get _showOrchestratorBackdrop => _session.isOrchestratorMode;
 
   /// Nothing was sent yet: the composer is in the middle, under [start].
   bool get _starting => widget.start != null && _session.itemCount == 0;
@@ -592,7 +587,6 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   void dispose() {
     _backMinimapRoom.dispose();
-    _orchestratorCamera.dispose();
     if (!_session.isDisposed) {
       _session.removeListener(_checkStarting);
       _session.removeListener(_followPlan);
@@ -1345,7 +1339,11 @@ class _ChatScreenState extends State<ChatScreen>
     final l10n = context.l10n;
     if (_session.isOrchestratorSwarmActive) {
       final runtime = _session.orchestratorOrNull!;
-      final group = runtime.frame?.title ?? l10n.orchestratorSavedModesHeading;
+      final snapshot = runtime.snapshot;
+      final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
+      final group = snapshot.title.isNotEmpty
+          ? snapshot.title
+          : (isZh ? '编排协作' : 'Orchestrator');
       suggestions.add(
         Suggestion.member(
           name: _coordinatorMentionName(context),
@@ -1353,14 +1351,14 @@ class _ChatScreenState extends State<ChatScreen>
           group: group,
         ),
       );
-      for (final node in runtime.nodes) {
-        if (node.status == OrchestratorMemberStatus.killed) continue;
+      for (final member in snapshot.members) {
+        if (member.status == OrchestratorLiveStatus.killed) continue;
         suggestions.add(
           Suggestion.member(
-            name: node.name,
-            detail: node.failedOverFrom != null
-                ? '${l10n.orchestratorFallbackActive} · ${node.model}'
-                : node.model,
+            name: member.name,
+            detail: member.failedOverFrom != null
+                ? '${l10n.orchestratorFallbackActive} · ${member.model}'
+                : member.model,
             group: group,
           ),
         );
@@ -1505,35 +1503,6 @@ class _ChatScreenState extends State<ChatScreen>
   /// ([_buildCardHeader]).
   bool get _titled => !widget.embedded && (widget.titleBar || _renaming);
 
-  /// Full-bleed infinite dot-grid spanning continuously behind the header,
-  /// conversation stream, and bottom composer whenever Orchestrator v2 mode is
-  /// active (`idle`, `drafting`, `running`); fades smoothly on exit.
-  Widget _withOrchestratorBackdrop(
-    Widget content, {
-    required double headerOffsetY,
-  }) {
-    return ListenableBuilder(
-      listenable: _session,
-      builder: (context, child) {
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned.fill(
-              child: OrchestratorBackdropReveal(
-                visible: _showOrchestratorBackdrop,
-                camera: _orchestratorCamera,
-                originOffset: Offset(0, headerOffsetY),
-                resetKey: _session,
-              ),
-            ),
-            child!,
-          ],
-        );
-      },
-      child: content,
-    );
-  }
-
   Widget _buildScaffold() {
     final island = widget.island;
     final conversation = _buildConversation();
@@ -1559,14 +1528,11 @@ class _ChatScreenState extends State<ChatScreen>
                 : Island(
                     color: island,
                     borderColor: widget.islandBorder,
-                    child: _withOrchestratorBackdrop(
-                      Column(
-                        children: [
-                          if (titled) _buildCardHeader(),
-                          ...conversation,
-                        ],
-                      ),
-                      headerOffsetY: titled ? ChatScreen.cardHeaderHeight : 0,
+                    child: Column(
+                      children: [
+                        if (titled) _buildCardHeader(),
+                        ...conversation,
+                      ],
                     ),
                   ),
           ),
@@ -1597,12 +1563,7 @@ class _ChatScreenState extends State<ChatScreen>
       backgroundColor: island == null && !IslandSurface.on(context)
           ? null
           : Colors.transparent,
-      body: island == null
-          ? _withOrchestratorBackdrop(
-              bodyColumn,
-              headerOffsetY: showTopBar ? AppMetrics.titleBarHeight : 0,
-            )
-          : bodyColumn,
+      body: bodyColumn,
     );
   }
 
@@ -2005,10 +1966,10 @@ class _ChatScreenState extends State<ChatScreen>
           listenable: _session.draft,
           builder: (context, _) => _SoftSlot(child: _buildReplySuggestions()),
         ),
-        // Right beneath suggestions and above all cards: Orchestrator run dock
+        // Right beneath suggestions and above all cards: Orchestrator board dock
         // and the agent's live todo plan.
-        OrchestratorRunDock(
-          key: ValueKey(('orchestrator-run-dock', _session)),
+        OrchestratorBoardDock(
+          key: ValueKey(('orchestrator-board-dock', _session)),
           runtime: _session.orchestratorOrNull,
           stateKey: _session,
         ),

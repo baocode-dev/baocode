@@ -1,7 +1,8 @@
 import 'dart:convert';
 
-/// Built-in skill and MCP server instructions for BaoCode's Orchestrator v2
-/// (`.scheduler` + `session_*` + `board_write` + `orchestrator_mark`).
+/// Built-in skill and MCP server instructions for BaoCode's event-sourced
+/// Orchestrator v3 (`session_new` + `board_post` + `board_read` +
+/// `orchestrator_control` + `session_merge` + `session_models`).
 ///
 /// Installed under `<config>/skills/baocode-orchestrator/SKILL.md` on desktop
 /// while [marker] remains present.
@@ -21,35 +22,34 @@ abstract final class OrchestratorSkill {
 
   /// Concise server instructions injected via `ClaudeSdkTools.instructFor`.
   static const String serverInstructions =
-      'BaoCode Orchestrator v2 (`.scheduler` + `session_*` + `board_write` + '
-      '`orchestrator_mark`): '
-      '(1) In `idle` phase, inspect the repo as needed and use native `Write` '
-      'to create the allocated `<schedulerPath>` JSON (`fallback: "auto"`, NO '
-      'per-role `permission` field, using only locally available agents/models); '
-      'in `drafting` phase, use native `Edit` for incremental updates and do '
-      'NOT call `session_new` before the user confirms; '
-      '(2) once confirmed (`running`), dispatch workers via `session_new` '
-      '(passing `role`, `agent`, `model`, `effort`, `files_owned`, `worktree`) '
-      'and collaborate P2P via `session_send` using readable short names (never '
-      'raw UUIDs); '
-      '(3) EVERY member (coordinator & workers) MUST record key interface '
-      'agreements, progress, review findings, and risks to the shared '
-      'consensus board (`<boardPath>`) via `board_write`; '
-      '(4) workers run in an unattended full-permission background environment '
-      'and must never ask the user questions, merge branches, or finalize the '
-      'run; '
-      '(5) wrap-up is strictly coordinator-only: record review outcomes via '
-      '`orchestrator_mark(review_updates: ...)`, merge verified branches via '
-      '`session_merge`, and close the run with `orchestrator_mark(complete: true)` '
-      'once all open gates are cleared.';
+      'BaoCode Orchestrator v3 (stateless event-sourced board — NO plan/confirm '
+      'gate): '
+      '(1) Handle simple or sequential tasks directly; spawn parallel workers '
+      'with `session_new(name, text, files_owned?, worktree?, agent?, model?, '
+      'effort?, fork?)` when independent slices genuinely benefit from parallel '
+      'execution; '
+      '(2) Omit `agent`/`model`/`effort` to automatically inherit the main '
+      'conversation\'s current model and effort; if the user specifies another '
+      'model/effort/adapter in chat, call `session_models` for exact multi-agent '
+      'ids; '
+      '(3) Coordinate through the append-only board: `board_post(text)` with '
+      '`@name` / `@指挥官` / `@all` wakes waiting targets and `[done]` marks a '
+      'task complete (immediately releasing `files_owned` locks; coordinator '
+      'posting `[done]` without `@mentions` closes the board); '
+      '`board_read(since?, limit?, status?)` inspects messages and live status; '
+      '(4) Coordinator-only management: `orchestrator_control(action: '
+      '"title"|"model"|"pause"|"resume"|"kill", ...)` names the board, '
+      'hot-switches a worker\'s model/agent, pauses/resumes any member or the '
+      'team (with optional steering `text`), or terminates a worker; '
+      '`session_merge` merges worktree branches; '
+      '(5) Workers run unattended with full permissions — never ask the user '
+      'questions, spawn sub-workers, or merge branches.';
 
   static String text() {
     const description =
-        'Coordinate cross-agent teams in BaoCode using `.scheduler` JSON files, '
-        'native SessionTools (`session_new`, `session_send`, `session_read`, '
-        '`session_changes`, `session_merge`), shared consensus board '
-        '(`board_write`), and coordinator review/completion gates '
-        '(`orchestrator_mark`).';
+        'Coordinate cross-agent teams in BaoCode using the event-sourced board '
+        '(`board_post`, `board_read`, `orchestrator_control`) alongside '
+        'SessionTools (`session_new`, `session_models`, `session_merge`).';
     return '''
 ---
 name: $name
@@ -57,34 +57,42 @@ description: ${jsonEncode(description)}
 ---
 $marker
 
-# BaoCode Cross-Agent Orchestrator v2
+# BaoCode Orchestrator v3 (Event-Sourced Board)
 
-BaoCode Orchestrator v2 uses a native `.scheduler` JSON file paired with a mutex-protected `.board.md` shared consensus board, native `SessionTools` for cross-kernel spawning and P2P messaging, and two slim orchestrator MCP tools: `board_write` and `orchestrator_mark`.
+BaoCode Orchestrator uses a lightweight, stateless-machine append-only event board (`.board.jsonl`) with zero confirmation gates.
 
-## 1. Drafting the `.scheduler` File (`idle` → `drafting`)
+## 1. Spawning Workers (`session_new`)
 
-1. **Inspect & write (`idle`)**: Read the repository as needed, then use native `Write` to create the allocated `<schedulerPath>` JSON using only locally available agents/models listed in your reminder:
-   - Top-level `fallback` is always `"auto"` (rate-limit failover is handled automatically by BaoCode).
-   - Do **NOT** include a per-role `permission` field (workers run unattended with full permissions; `verify` roles follow a read-only behavioral constraint).
-   - Each role defines `id`, `name`, `stage` (`build` | `verify`), `agent`, `model`, optional `effort`, `count` (`fixed_1` | `up_to_2` | `up_to_3` | `up_to_4`), and `duty`.
-   - `rules` defines `review_gate`, `isolate_branch`, and `max_rejects`.
-2. **Incremental updates (`drafting`)**: Use native `Edit` on `<schedulerPath>` for tweaks instead of rewriting the full file. Respect any `[画布修改]` diffs made by the user on the interactive canvas.
-3. **Wait for confirmation**: Never call `session_new` or edit repository source files before the user confirms the scheduler (or `autoConfirm` triggers).
+- **Do not over-orchestrate**: Answer straightforward or strictly sequential tasks directly. Spawn workers only when independent parallel slices help.
+- **Zero confirmation gate**: Spawn immediately with `session_new(name, text, files_owned?, worktree?, agent?, model?, effort?, fork?)`.
+- **Model & effort inheritance**: Omit `agent`, `model`, and `effort` to automatically inherit the coordinator's current main conversation model and effort. When the user explicitly asks for another model, effort, or adapter (`codex`, `antigravity`, custom provider), call `session_models` first to look up exact ids.
+- **Ownership locks (`files_owned`)**: Pass disjoint `files_owned` paths/globs for parallel writers. Active write locks block conflicting spawns and runtime edits until the owning worker posts `[done]` or is killed.
+- **Worktrees & forking**: Workers inherit the coordinator's working directory by default; pass `worktree: "<branch>"` only when branch isolation is desired, and `fork: true` to branch from the coordinator's conversation context.
 
-## 2. Live Execution (`running`)
+## 2. Shared Message Board (`board_post` & `board_read`)
 
-1. **Spawn with `session_new`**: Once confirmed, spawn roles via `session_new` with `role`, `text`, optional `agent`, `model`, `effort`, disjoint `files_owned` (for parallel writers), and optional `worktree` branch name (isolated worktrees are created automatically for `build` roles when `isolate_branch` is enabled). BaoCode allocates readable short names (`后端`, `前端`, `前端-2`).
-2. **P2P messaging via `session_send`**: All members (`指挥官` + every worker) may message each other directly by readable short name — never guess or expose raw UUIDs.
-3. **Mandatory consensus board (`board_write`)**: Every member MUST call `board_write(content, section)` to record interface contracts, progress milestones, verification findings, and risks into `<boardPath>`.
-4. **Unattended background workers**: Workers operate in an unattended, silent full-permission environment. Never ask the user questions or pause for confirmation — message peers/coordinator and write to the consensus board instead.
-5. **Verify roles (`stage: "verify"`)**: Read-only behavioral verification — never modify business source files; run tests/checks and report concrete `file:line` findings.
+- **`board_post(text)`** (coordinator & all workers):
+  - Appends a numbered `#seq` message to the board.
+  - `@name`, `@worker` (matches numbered shards `worker-1`, `worker-2`), `@指挥官`/`@coordinator`, and `@all` wake sleeping targets without interrupting working ones.
+  - Prefix `[done]` (e.g. `@指挥官 [done] Implemented auth & tests pass`) to finish your slice and immediately release your `files_owned` write lock.
+  - When the coordinator posts `[done]` with no `@mentions`, the board closes cleanly.
+- **`board_read(since?, limit?, status?)`** (coordinator & all workers):
+  - Reads posts after `#since` (advancing your read cursor), or passes `status: true` for a live table of all members (`working` / `waiting` / `stopped` / `killed`, model, read/post cursors, worktree, `files_owned`, and any errors).
 
-## 3. Coordinator-Only Wrap-Up (`completed`)
+## 3. Coordinator-Only Controls
 
-Only the main coordinator may merge branches and close the orchestration:
-1. Record verification results via `orchestrator_mark(review_updates: [{target, status: "passed"|"rejected", note}])`.
-2. Merge verified worktree branches via `session_merge(session: "<shortName>")`.
-3. Once all `Open Gates Before Complete` are clear, call `orchestrator_mark(complete: true, delivery: {headline, highlights, tests_passed, tests_total})` and present the final summary to the user.
+- **`orchestrator_control(action: "title", title)`**: Names the orchestration board.
+- **`orchestrator_control(action: "model", session, agent?, model?, effort?)`**: Switches a worker's model/effort in place (preserving context when on the same upstream) or hands over seamlessly across kernels.
+- **`orchestrator_control(action: "pause", session?, reason?)`**: Kernel-agnostic pause (`stop()` + cancel queued turns without destroying session/worktree) for a worker, `指挥官`, or `"all"` (suppresses `@mention` auto-wakes & stall watchdog).
+- **`orchestrator_control(action: "resume", session?, text?)`**: Resumes a paused/stopped worker, `指挥官`, or `"all"` via `send()` with an optional steering prompt `text`.
+- **`orchestrator_control(action: "kill", session, reason?)`**: Stops a worker permanently and releases its `files_owned` lock.
+- **`session_merge(session)`**: Merges a worker's isolated worktree branch back into the current branch.
+
+## 4. Unattended Worker Rules
+
+- Workers run silently with full permissions. Never ask the user questions or pause for confirmation.
+- Report progress, blockers, and final `[done]` summaries via `board_post`.
+- Only the coordinator may call `session_new`, `orchestrator_control`, or `session_merge`.
 ''';
   }
 }
