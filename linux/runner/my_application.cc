@@ -405,6 +405,140 @@ static gboolean reveal_path(const char* path) {
                        nullptr, nullptr, nullptr);
 }
 
+static bool pattern_has_family(FcPattern* pattern, const FcChar8* family) {
+  FcChar8* name;
+  for (int j = 0; FcPatternGetString(pattern, FC_FAMILY, j, &name) == FcResultMatch; ++j) {
+    if (FcStrCmpIgnoreCase(family, name) == 0) return true;
+  }
+  return false;
+}
+
+static bool pattern_has_cjk_glyphs(FcPattern* pattern) {
+  FcCharSet* cs = nullptr;
+  if (FcPatternGetCharSet(pattern, FC_CHARSET, 0, &cs) != FcResultMatch || cs == nullptr) {
+    return false;
+  }
+  // Check common CJK ideographs ('一', '中', '的') to skip symbol/partial fonts.
+  return FcCharSetHasChar(cs, 0x4E00) && FcCharSetHasChar(cs, 0x4E2D) &&
+         FcCharSetHasChar(cs, 0x7684);
+}
+
+static FcPattern* match_font_pattern(const FcChar8* family, int weight, int slant) {
+  FcPattern* query = FcPatternCreate();
+  if (family != nullptr) FcPatternAddString(query, FC_FAMILY, family);
+  FcPatternAddInteger(query, FC_WEIGHT, weight);
+  FcPatternAddInteger(query, FC_SLANT, slant);
+  FcConfigSubstitute(nullptr, query, FcMatchPattern);
+  FcDefaultSubstitute(query);
+  FcResult status = FcResultMatch;
+  FcPattern* match = FcFontMatch(nullptr, query, &status);
+  FcPatternDestroy(query);
+  return match;
+}
+
+// uiFallbackFonts: resolves preferred CJK UI fallback families for Linux.
+// Returns { "installed": [...], "files": [...] }:
+// - "installed": preferred families present with CJK glyphs (kept in order
+//   so Skia can pick e.g. SC inside a TTC when native Fontconfig works).
+// - "files": at most one regular (plus optional bold) index-0 font file
+//   covering common CJK ideographs, so ui.loadFontFromList can register a
+//   direct fallback even when Skia does not consult system Fontconfig (#1632).
+static FlValue* ui_fallback_fonts(FlValue* args) {
+  FlValue* installed = fl_value_new_list();
+  FlValue* files = fl_value_new_list();
+  bool found_file = false;
+  g_autofree char* loaded_regular = nullptr;
+
+  if (fl_value_get_type(args) == FL_VALUE_TYPE_LIST) {
+    for (size_t i = 0; i < fl_value_get_length(args); ++i) {
+      FlValue* value = fl_value_get_list_value(args, i);
+      if (fl_value_get_type(value) != FL_VALUE_TYPE_STRING) continue;
+      const char* family_str = fl_value_get_string(value);
+      const auto* family = reinterpret_cast<const FcChar8*>(family_str);
+      FcPattern* match = match_font_pattern(family, FC_WEIGHT_REGULAR, FC_SLANT_ROMAN);
+      if (match == nullptr) continue;
+      const bool exact = pattern_has_family(match, family);
+      const bool has_cjk = exact && pattern_has_cjk_glyphs(match);
+      if (has_cjk) {
+        fl_value_append_take(installed, fl_value_new_string(family_str));
+        FcChar8* path = nullptr;
+        int index = -1;
+        if (!found_file &&
+            FcPatternGetInteger(match, FC_INDEX, 0, &index) == FcResultMatch &&
+            index == 0 &&
+            FcPatternGetString(match, FC_FILE, 0, &path) == FcResultMatch &&
+            path != nullptr) {
+          found_file = true;
+          loaded_regular = g_strdup(reinterpret_cast<const char*>(path));
+          fl_value_append_take(files, fl_value_new_string(loaded_regular));
+          FcPattern* bold = match_font_pattern(family, FC_WEIGHT_BOLD, FC_SLANT_ROMAN);
+          if (bold != nullptr) {
+            FcChar8* bold_path = nullptr;
+            int bold_index = -1;
+            if (pattern_has_family(bold, family) && pattern_has_cjk_glyphs(bold) &&
+                FcPatternGetInteger(bold, FC_INDEX, 0, &bold_index) == FcResultMatch &&
+                bold_index == 0 &&
+                FcPatternGetString(bold, FC_FILE, 0, &bold_path) == FcResultMatch &&
+                bold_path != nullptr &&
+                strcmp(reinterpret_cast<const char*>(bold_path), loaded_regular) != 0) {
+              fl_value_append_take(
+                  files, fl_value_new_string(reinterpret_cast<const char*>(bold_path)));
+            }
+            FcPatternDestroy(bold);
+          }
+        }
+      }
+      FcPatternDestroy(match);
+    }
+  }
+
+  // Fallback when no preferred family exposed an index-0 file (e.g. only
+  // NotoSansCJK-Regular.ttc where SC is index 2): pick the first zh-cn font
+  // sorted by Fontconfig whose face 0 covers common CJK ideographs.
+  if (!found_file) {
+    FcPattern* query = FcPatternCreate();
+    FcCharSet* cs = FcCharSetCreate();
+    FcCharSetAddChar(cs, 0x4E00);
+    FcCharSetAddChar(cs, 0x4E2D);
+    FcCharSetAddChar(cs, 0x7684);
+    FcPatternAddCharSet(query, FC_CHARSET, cs);
+    FcCharSetDestroy(cs);
+    FcLangSet* langset = FcLangSetCreate();
+    FcLangSetAdd(langset, reinterpret_cast<const FcChar8*>("zh-cn"));
+    FcPatternAddLangSet(query, FC_LANG, langset);
+    FcLangSetDestroy(langset);
+    FcPatternAddInteger(query, FC_WEIGHT, FC_WEIGHT_REGULAR);
+    FcPatternAddInteger(query, FC_SLANT, FC_SLANT_ROMAN);
+    FcConfigSubstitute(nullptr, query, FcMatchPattern);
+    FcDefaultSubstitute(query);
+    FcResult status = FcResultMatch;
+    FcFontSet* sorted = FcFontSort(nullptr, query, FcFalse, nullptr, &status);
+    FcPatternDestroy(query);
+    if (sorted != nullptr) {
+      for (int i = 0; i < sorted->nfont; ++i) {
+        FcPattern* candidate = sorted->fonts[i];
+        FcChar8* path = nullptr;
+        int index = -1;
+        if (pattern_has_cjk_glyphs(candidate) &&
+            FcPatternGetInteger(candidate, FC_INDEX, 0, &index) == FcResultMatch &&
+            index == 0 &&
+            FcPatternGetString(candidate, FC_FILE, 0, &path) == FcResultMatch &&
+            path != nullptr) {
+          fl_value_append_take(
+              files, fl_value_new_string(reinterpret_cast<const char*>(path)));
+          break;
+        }
+      }
+      FcFontSetDestroy(sorted);
+    }
+  }
+
+  FlValue* result = fl_value_new_map();
+  fl_value_set_string_take(result, "installed", installed);
+  fl_value_set_string_take(result, "files", files);
+  return result;
+}
+
 // codeFontFiles: for each family named, the files of its regular, bold,
 // italic and bold italic faces as Fontconfig matches them, for the app to
 // load itself (see linux_code_fonts.dart), and whether it is installed at
@@ -425,21 +559,9 @@ static FlValue* code_font_files(FlValue* args) {
     bool installed = false;
     for (int weight : {FC_WEIGHT_REGULAR, FC_WEIGHT_BOLD}) {
       for (int slant : {FC_SLANT_ROMAN, FC_SLANT_ITALIC}) {
-        FcPattern* query = FcPatternCreate();
-        FcPatternAddString(query, FC_FAMILY, family);
-        FcPatternAddInteger(query, FC_WEIGHT, weight);
-        FcPatternAddInteger(query, FC_SLANT, slant);
-        FcConfigSubstitute(nullptr, query, FcMatchPattern);
-        FcDefaultSubstitute(query);
-        FcResult status;
-        FcPattern* match = FcFontMatch(nullptr, query, &status);
-        FcPatternDestroy(query);
+        FcPattern* match = match_font_pattern(family, weight, slant);
         if (match == nullptr) continue;
-        FcChar8* name;
-        bool exact = false;
-        for (int j = 0; FcPatternGetString(match, FC_FAMILY, j, &name) == FcResultMatch; ++j) {
-          if (FcStrCmpIgnoreCase(family, name) == 0) exact = true;
-        }
+        bool exact = pattern_has_family(match, family);
         int spacing = 0;
         if (FcStrCmpIgnoreCase(family, reinterpret_cast<const FcChar8*>("monospace")) == 0) {
           exact = FcPatternGetInteger(match, FC_SPACING, 0, &spacing) == FcResultMatch &&
@@ -475,6 +597,9 @@ static void window_method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
 
   if (strcmp(name, "codeFontFiles") == 0) {
     g_autoptr(FlValue) result = code_font_files(args);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  } else if (strcmp(name, "uiFallbackFonts") == 0) {
+    g_autoptr(FlValue) result = ui_fallback_fonts(args);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else if (strcmp(name, "heldModifiers") == 0) {
     // The modifiers held now, as the system has them: the app's own may

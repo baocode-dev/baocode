@@ -3326,8 +3326,8 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String stripRunningElapsed(int seconds) {
-    return 'Running · ${seconds}s';
+  String stripRunningElapsed(String elapsed) {
+    return 'Running · $elapsed';
   }
 
   @override

@@ -2050,11 +2050,11 @@
       }
     }
   },
-  "stripRunningElapsed": "Running · {seconds}s",
+  "stripRunningElapsed": "Running · {elapsed}",
   "@stripRunningElapsed": {
     "placeholders": {
-      "seconds": {
-        "type": "int"
+      "elapsed": {
+        "type": "String"
       }
     }
   },
