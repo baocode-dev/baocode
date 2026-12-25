@@ -1592,6 +1592,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       ..removeListener(_selectionChanged)
       ..dispose();
     _bubble.dispose();
+    _bubbleLinkTimer?.cancel();
     _bubbleLink.dispose();
     _inertSelection.dispose();
     _listController.dispose();
@@ -2712,6 +2713,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _dragAt = null;
     _dragRow = null;
     _letGo();
+    // Resolve deferred link parsing once the drag ends.
+    if (_bubbleLinkStale &&
+        _pointerSelects &&
+        _selection.hasSelection &&
+        !_selection.selectsAll) {
+      _refreshBubbleLink();
+    }
     // Its focus taken while held (a panel come up): back, for the keys to
     // copy what it selected.
     if (selecting && _selection.hasSelection && !_selectionFocusNode.hasFocus) {
@@ -3006,6 +3014,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// The link the bar's Open button opens, when what is selected is one.
   final ValueNotifier<Uri?> _bubbleLink = ValueNotifier(null);
 
+  /// Delays parsing [_bubbleLink] during active drags so moving the pointer
+  /// does not walk the item's RenderObject subtree every frame.
+  Timer? _bubbleLinkTimer;
+
+  /// Whether the selection changed since [_bubbleLink] was last parsed.
+  bool _bubbleLinkStale = false;
+
+  static const _bubbleLinkDebounce = Duration(milliseconds: 150);
+
   /// The bar's showings so far: each comes in anew, where the last one, if
   /// still fading out, goes at once.
   int _bubbleShows = 0;
@@ -3034,18 +3051,54 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// click elsewhere).
   void _hideBubble() {
     _pointerSelects = false;
+    _bubbleLinkTimer?.cancel();
+    _bubbleLinkTimer = null;
+    _bubbleLinkStale = false;
     _bubble.value = 0;
+  }
+
+  void _refreshBubbleLink() {
+    _bubbleLinkTimer?.cancel();
+    _bubbleLinkTimer = null;
+    _bubbleLinkStale = false;
+    _bubbleLink.value = _selectedLink();
+  }
+
+  void _scheduleBubbleLink() {
+    _bubbleLinkStale = true;
+    _bubbleLinkTimer?.cancel();
+    _bubbleLinkTimer = Timer(_bubbleLinkDebounce, () {
+      _bubbleLinkTimer = null;
+      if (!mounted ||
+          !_pointerSelects ||
+          !_selection.hasSelection ||
+          _selection.selectsAll) {
+        return;
+      }
+      _refreshBubbleLink();
+    });
   }
 
   void _selectionChanged() {
     if (!_selection.hasSelection || _selection.selectsAll) {
+      _bubbleLinkTimer?.cancel();
+      _bubbleLinkTimer = null;
+      _bubbleLinkStale = false;
       _bubble.value = 0;
     } else if (_pointerSelects) {
       if (_bubble.value == 0) {
+        _bubbleLinkStale = true;
         _bubbleSoon();
       } else {
         _bubbleStale = true;
-        _bubbleLink.value = _selectedLink();
+        if (_dragAt != null) {
+          // Clear any stale Open action in O(1) and wait for the drag to
+          // settle or end before calling selectedText().
+          if (_bubbleLink.value != null) _bubbleLink.value = null;
+          _scheduleBubbleLink();
+        } else {
+          _refreshBubbleLink();
+        }
       }
     }
   }
@@ -3070,7 +3123,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         !_readBubbleAt()) {
       return;
     }
-    _bubbleLink.value = _selectedLink();
+    if (_dragAt != null) {
+      if (_bubbleLink.value != null) _bubbleLink.value = null;
+      _scheduleBubbleLink();
+    } else if (_bubbleLinkStale || _bubble.value == 0) {
+      _refreshBubbleLink();
+    }
     if (_bubble.value == 0) _bubble.value = ++_bubbleShows;
   }
 

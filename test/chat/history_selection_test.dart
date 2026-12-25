@@ -2107,18 +2107,24 @@ void main() {
     expect(find.byType(SelectionBubble), findsOneWidget);
     expect(openButton, findsNothing);
 
-    // Continue dragging to the end of the URL: Open appears live.
+    // Continue dragging to the end of the URL: Open is deferred during active
+    // drag, then appears once the drag holds still.
     await drag.moveTo(atChar(urlEnd - 1, leftEdge: false));
+    await tester.pump();
+    expect(openButton, findsNothing);
+    await tester.pump(const Duration(milliseconds: 160));
     await tester.pumpAndSettle();
     expect(openButton, findsOneWidget);
 
-    // Extend past the URL into JS code: Open disappears.
+    // Extend past the URL into JS code: Open disappears immediately.
     await drag.moveTo(atChar(lineEnd - 1, leftEdge: false));
     await tester.pumpAndSettle();
     expect(openButton, findsNothing);
 
-    // Drag back to the URL and release: Open returns.
+    // Drag back to the URL and release: Open returns immediately on pointer up.
     await drag.moveTo(atChar(urlEnd - 1, leftEdge: false));
+    await tester.pump();
+    expect(openButton, findsNothing);
     await drag.up();
     await tester.pumpAndSettle();
     expect(openButton, findsOneWidget);
