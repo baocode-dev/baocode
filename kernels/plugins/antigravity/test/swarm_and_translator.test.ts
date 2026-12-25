@@ -2501,9 +2501,9 @@ describe("ACP-to-Claude translator", () => {
     expect(autoElicitContent({ properties: {} })).toBeNull();
   });
 
-  test("SwarmSnapshot.stall detects deadlocks and avoids false positives on completed handoffs", () => {
-    const stalled = buildSwarmSnapshot({
-      swarmId: "s-deadlock",
+  test("buildSwarmSnapshot treats wake_mode anything as waiting", () => {
+    const snap = buildSwarmSnapshot({
+      swarmId: "s-wake-anything",
       membersJson: JSON.stringify({
         title: "Debate",
         members: {
@@ -2515,117 +2515,25 @@ describe("ACP-to-Claude translator", () => {
             last_read_seq: 4,
             killed: false,
           },
-          "bull-proponent": {
+          "red-referee": {
             conversation_id: "c1",
             role: "worker",
             phase: "RUNNING",
             wake_mode: "anything",
-            last_read_seq: 12,
-            killed: false,
-          },
-          "red-referee": {
-            conversation_id: "c2",
-            role: "worker",
-            phase: "RUNNING",
-            wake_mode: "anything",
-            last_read_seq: 12,
-            killed: false,
-          },
-          "bankroll-architect": {
-            conversation_id: "c3",
-            role: "worker",
-            phase: "RUNNING",
-            wake_mode: "anything",
-            last_read_seq: 12,
+            last_read_seq: 4,
             killed: false,
           },
         },
       }),
-      boardJsonl: [
-        JSON.stringify({
-          seq: 4,
-          agent: "coordinator",
-          kind: "brief",
-          text: "@red-referee Adjudicate.",
-        }),
-        JSON.stringify({
-          seq: 5,
-          agent: "red-referee",
-          text: "Baseline.",
-        }),
-        JSON.stringify({
-          seq: 9,
-          agent: "bull-proponent",
-          text: "Rebuttal.",
-        }),
-        JSON.stringify({
-          seq: 12,
-          agent: "bankroll-architect",
-          text: "@bull-proponent aligned; @red-referee please decide.",
-        }),
-      ].join("\n"),
-    })!;
-
-    expect(stalled.memberNamed("red-referee")!.status).toBe("waiting");
-    expect(stalled.isStalled).toBe(true);
-    expect(stalled.stall?.kind).toBe("unansweredMention");
-    expect(stalled.stall?.refSeq).toBe(12);
-    expect(stalled.stall?.members).toEqual(["red-referee", "bull-proponent"]);
-    expect(
-      stalled.allAttention.some((a) => a.id === "sys-stall" && a.kind === "stuck"),
-    ).toBe(true);
-
-    const resolved = buildSwarmSnapshot({
-      swarmId: "s-done",
-      membersJson: JSON.stringify({
-        title: "Debate",
-        members: {
-          coordinator: {
-            conversation_id: "c0",
-            role: "coordinator",
-            phase: "RUNNING",
-            wake_mode: "mentions",
-            last_read_seq: 14,
-            killed: false,
-          },
-          "bull-proponent": {
-            conversation_id: "c1",
-            role: "worker",
-            phase: "RUNNING",
-            wake_mode: "mentions",
-            last_read_seq: 14,
-            killed: false,
-          },
-          "red-referee": {
-            conversation_id: "c2",
-            role: "worker",
-            phase: "RUNNING",
-            wake_mode: "mentions",
-            last_read_seq: 14,
-            killed: false,
-          },
-        },
+      boardJsonl: JSON.stringify({
+        seq: 4,
+        agent: "coordinator",
+        kind: "brief",
+        text: "@red-referee Adjudicate.",
       }),
-      boardJsonl: [
-        JSON.stringify({
-          seq: 12,
-          agent: "bankroll-architect",
-          text: "@bull-proponent @red-referee please decide.",
-        }),
-        JSON.stringify({
-          seq: 13,
-          agent: "coordinator",
-          text: "@red-referee Final verdict.",
-        }),
-        JSON.stringify({
-          seq: 14,
-          agent: "red-referee",
-          text: "@coordinator [done] Final verdict.",
-        }),
-      ].join("\n"),
     })!;
 
-    expect(resolved.isStalled).toBe(false);
-    expect(resolved.stall).toBeNull();
+    expect(snap.memberNamed("red-referee")!.status).toBe("waiting");
+    expect(snap.activeCount).toBe(0);
   });
 });

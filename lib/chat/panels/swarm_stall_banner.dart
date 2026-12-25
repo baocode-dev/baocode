@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
@@ -48,6 +50,8 @@ class SwarmStallBanner extends StatefulWidget {
     required this.canSend,
     required this.onResume,
     this.stateKey,
+    this.gracePeriod = SwarmSnapshot.defaultStallGracePeriod,
+    this.clock,
   });
 
   final SwarmSnapshot swarm;
@@ -57,8 +61,19 @@ class SwarmStallBanner extends StatefulWidget {
   /// Conversation object used to remember dismissal across pane switches.
   final Object? stateKey;
 
+  /// Quiet period after the latest board timestamp before showing inferred
+  /// stall warnings.
+  final Duration gracePeriod;
+
+  /// Clock override for deterministic tests; defaults to [DateTime.now].
+  final DateTime Function()? clock;
+
+  /// Returns `true` when the banner should be mounted for [swarm]. It stays
+  /// invisible until [SwarmSnapshot.stallAt] crosses its grace period.
   static bool shows(SwarmSnapshot? swarm, {required bool isRunning}) =>
-      !isRunning && swarm != null && swarm.stall != null;
+      !isRunning &&
+      swarm != null &&
+      swarm.stallAt(gracePeriod: Duration.zero) != null;
 
   @override
   State<SwarmStallBanner> createState() => _SwarmStallBannerState();
@@ -66,6 +81,10 @@ class SwarmStallBanner extends StatefulWidget {
 
 class _SwarmStallBannerState extends State<SwarmStallBanner> {
   bool _dismissed = false;
+  bool _resuming = false;
+  Timer? _graceTimer;
+
+  DateTime _now() => (widget.clock ?? DateTime.now)();
 
   bool _isDismissedForCurrent() {
     final saved = switch (widget.stateKey) {
@@ -81,7 +100,28 @@ class _SwarmStallBannerState extends State<SwarmStallBanner> {
     _dismissed = _isDismissedForCurrent();
   }
 
+  void _scheduleGraceCheck() {
+    _graceTimer?.cancel();
+    _graceTimer = null;
+    if (_dismissed || widget.gracePeriod <= Duration.zero) return;
+    final now = _now();
+    if (widget.swarm.stallAt(now: now, gracePeriod: widget.gracePeriod) !=
+        null) {
+      return;
+    }
+    final latestTime = widget.swarm.latestMessageTime;
+    if (latestTime == null) return;
+    final remaining = widget.gracePeriod - now.difference(latestTime);
+    if (remaining <= Duration.zero) return;
+    _graceTimer = Timer(remaining, () {
+      _graceTimer = null;
+      if (mounted) setState(() {});
+    });
+  }
+
   void _dismiss() {
+    _graceTimer?.cancel();
+    _graceTimer = null;
     if (widget.stateKey case final key?) {
       _dismissedSwarmStalls[key] = (
         swarmId: widget.swarm.swarmId,
@@ -91,20 +131,44 @@ class _SwarmStallBannerState extends State<SwarmStallBanner> {
     setState(() => _dismissed = true);
   }
 
+  void _resume(SwarmStall stall) {
+    if (_resuming || !widget.canSend) return;
+    setState(() => _resuming = true);
+    widget.onResume(swarmStallResumePrompt(stall));
+  }
+
   @override
   void initState() {
     super.initState();
     _syncDismissed();
+    _scheduleGraceCheck();
   }
 
   @override
   void didUpdateWidget(SwarmStallBanner oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.stateKey, widget.stateKey) ||
+    final targetChanged =
+        !identical(oldWidget.stateKey, widget.stateKey) ||
         oldWidget.swarm.swarmId != widget.swarm.swarmId ||
-        oldWidget.swarm.headSeq != widget.swarm.headSeq) {
+        oldWidget.swarm.headSeq != widget.swarm.headSeq;
+    if (targetChanged) {
       _syncDismissed();
+      _resuming = false;
+    } else if (!oldWidget.canSend && widget.canSend) {
+      _resuming = false;
     }
+    if (targetChanged ||
+        oldWidget.swarm.messages.length != widget.swarm.messages.length ||
+        oldWidget.gracePeriod != widget.gracePeriod ||
+        oldWidget.clock != widget.clock) {
+      _scheduleGraceCheck();
+    }
+  }
+
+  @override
+  void dispose() {
+    _graceTimer?.cancel();
+    super.dispose();
   }
 
   static String _formatMembers(List<String> members) {
@@ -136,7 +200,10 @@ class _SwarmStallBannerState extends State<SwarmStallBanner> {
 
   @override
   Widget build(BuildContext context) {
-    final stall = widget.swarm.stall;
+    final stall = widget.swarm.stallAt(
+      now: _now(),
+      gracePeriod: widget.gracePeriod,
+    );
     if (stall == null || _dismissed) return const SizedBox.shrink();
     final l10n = context.l10n;
     final caution = AppColors.caution;
@@ -171,16 +238,13 @@ class _SwarmStallBannerState extends State<SwarmStallBanner> {
                       ),
                     ),
                   ),
-                  PanelButton(
-                    label: l10n.swarmStallDismiss,
-                    onTap: _dismiss,
-                  ),
+                  PanelButton(label: l10n.swarmStallDismiss, onTap: _dismiss),
                   const SizedBox(width: 6),
                   PanelButton(
                     label: l10n.swarmStallResume,
                     primary: true,
-                    onTap: widget.canSend
-                        ? () => widget.onResume(swarmStallResumePrompt(stall))
+                    onTap: widget.canSend && !_resuming
+                        ? () => _resume(stall)
                         : null,
                   ),
                 ],

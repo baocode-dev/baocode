@@ -7,8 +7,6 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
-import 'package:baocode/orchestrator/orchestrator_session_store.dart';
-import 'package:baocode/orchestrator/orchestrator_store.dart';
 import 'package:baocode/swarm/swarm_model.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:flutter/material.dart';
@@ -120,7 +118,9 @@ Widget _wrap(Widget child, {Locale locale = const Locale('zh')}) => MaterialApp(
   localizationsDelegates: AppLocalizations.localizationsDelegates,
   supportedLocales: AppLocalizations.supportedLocales,
   theme: buildAppTheme(),
-  home: Scaffold(body: Center(child: SizedBox(width: 680, child: child))),
+  home: Scaffold(
+    body: Center(child: SizedBox(width: 680, child: child)),
+  ),
 );
 
 void main() {
@@ -147,6 +147,9 @@ void main() {
       expect(find.textContaining('@red-referee'), findsOneWidget);
       expect(find.textContaining('#12'), findsOneWidget);
 
+      await tester.tap(find.text('唤醒继续'));
+      await tester.pump();
+      // Rapid second tap is ignored while resume is already dispatched.
       await tester.tap(find.text('唤醒继续'));
       await tester.pump();
       expect(sent, hasLength(1));
@@ -192,17 +195,11 @@ void main() {
       description: '',
       create: (_) => kernel = _StubKernel(descriptor),
     );
-    final store = OrchestratorStore(storage: MemoryOrchestratorModeStorage());
-    addTearDown(store.dispose);
     final session = ChatSession(
       kernel: descriptor,
       kernels: [descriptor],
       kernelContext: const KernelContext(cwd: '/workspace/swarm'),
       historyCount: 0,
-      orchestratorStore: store,
-      orchestratorSessionStore: OrchestratorSessionStore(
-        storage: MemoryOrchestratorSessionStorage(),
-      ),
     );
     addTearDown(() {
       if (!session.isDisposed) session.dispose();
@@ -238,8 +235,80 @@ void main() {
 
     await tester.tap(find.text('唤醒继续'));
     await tester.pump();
+    // Double-tap before TurnStarted arrives must not enqueue a duplicate turn.
+    await tester.tap(find.text('唤醒继续'));
+    await tester.pump();
     expect(kernel.sentTurns, hasLength(1));
     expect(kernel.sentTurns.single.text, contains('@red-referee'));
     expect(kernel.sentTurns.single.text, contains('#12'));
+
+    // Once a resumed turn runs and settles back to idle still stalled, user
+    // can click Resume again.
+    kernel.startTurn('t2');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('swarm-stall-banner')), findsNothing);
+    kernel.finishTurn('t2');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('swarm-stall-banner')), findsOneWidget);
+    await tester.tap(find.text('唤醒继续'));
+    await tester.pump();
+    expect(kernel.sentTurns, hasLength(2));
+  });
+
+  testWidgets('SwarmStallBanner waits for grace period before appearing', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 12, 25, 12, 0, 5);
+    final msgTime = DateTime.utc(2026, 12, 25, 12, 0, 0);
+    final snapshot = SwarmSnapshot(
+      swarmId: 'swarm-grace',
+      title: 'Grace',
+      members: const [
+        SwarmMember(
+          name: 'coordinator',
+          conversationId: 'c0',
+          role: SwarmMemberRole.coordinator,
+          status: SwarmMemberStatus.waiting,
+          lastReadSeq: 1,
+        ),
+        SwarmMember(
+          name: 'worker-a',
+          conversationId: 'c1',
+          role: SwarmMemberRole.worker,
+          status: SwarmMemberStatus.waiting,
+          lastReadSeq: 1,
+          lastPostSeq: 0,
+        ),
+      ],
+      messages: [
+        SwarmMessage(
+          seq: 1,
+          agent: 'coordinator',
+          kind: 'brief',
+          text: '@worker-a Start.',
+          mentions: const ['worker-a'],
+          timestamp: msgTime,
+        ),
+      ],
+    );
+
+    expect(SwarmStallBanner.shows(snapshot, isRunning: false), isTrue);
+    await tester.pumpWidget(
+      _wrap(
+        SwarmStallBanner(
+          swarm: snapshot,
+          canSend: true,
+          onResume: (_) {},
+          gracePeriod: const Duration(seconds: 30),
+          clock: () => now,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('swarm-stall-banner')), findsNothing);
+
+    now = msgTime.add(const Duration(seconds: 30));
+    await tester.pump(const Duration(seconds: 25));
+    expect(find.byKey(const ValueKey('swarm-stall-banner')), findsOneWidget);
   });
 }

@@ -1076,21 +1076,6 @@ export class SwarmWorkerStep {
   }
 }
 
-export type SwarmStallKind =
-  | "memberFailed"
-  | "explicitStall"
-  | "unansweredMention"
-  | "unreadByCoordinator";
-
-export interface SwarmStall {
-  readonly kind: SwarmStallKind;
-  readonly members: readonly string[];
-  readonly refSeq: number | null;
-  readonly unreadCount: number;
-  readonly isQuota: boolean;
-  readonly detail: string | null;
-}
-
 export interface SwarmSnapshotInit {
   swarmId: string;
   title: string;
@@ -1176,135 +1161,7 @@ export class SwarmSnapshot {
     );
   }
 
-  /**
-   * Diagnoses whether the swarm has stalled/deadlocked with every live member
-   * parked while work remains unresolved.
-   */
-  get stall(): SwarmStall | null {
-    if (this.messages.length === 0 || this.isCompleted) return null;
-    const primary = this.primaryMembers;
-    const liveWorkers = primary.filter(
-      (m) => m.role === "worker" && !m.isKilled,
-    );
-    if (liveWorkers.length === 0) return null;
-    if (this.activeCount > 0 || this.hasActiveWorkers) return null;
-
-    const coordinator =
-      primary.find((m) => m.role === "coordinator" && !m.isKilled) ?? null;
-    const workerByName = new Map(liveWorkers.map((w) => [w.name, w]));
-
-    const failed = liveWorkers.filter(
-      (w) => w.failure !== null && w.failure.trim().length > 0,
-    );
-    if (failed.length > 0) {
-      const target = failed.find((w) => w.failureIsQuota) ?? failed[0]!;
-      return {
-        kind: "memberFailed",
-        members: failed.map((w) => w.name),
-        refSeq: target.lastPostSeq,
-        unreadCount: 0,
-        isQuota: target.failureIsQuota,
-        detail: target.failure,
-      };
-    }
-
-    let lastNonBrief: SwarmMessage | null = null;
-    for (let i = this.messages.length - 1; i >= 0; i--) {
-      if (!this.messages[i]!.isBrief) {
-        lastNonBrief = this.messages[i]!;
-        break;
-      }
-    }
-    if (lastNonBrief !== null && lastNonBrief.isStall) {
-      return {
-        kind: "explicitStall",
-        members: lastNonBrief.mentions.filter(
-          (name) => name === "coordinator" || workerByName.has(name),
-        ),
-        refSeq: lastNonBrief.seq,
-        unreadCount: 0,
-        isQuota: false,
-        detail: null,
-      };
-    }
-
-    const coordRead = coordinator?.lastReadSeq ?? 0;
-    const unreadByCoord =
-      coordinator === null
-        ? 0
-        : this.messages.filter((m) => !m.isBrief && m.seq > coordRead).length;
-
-    let resolvedDoneSeq = 0;
-    let lastCoordNonBriefSeq = 0;
-    for (const msg of this.messages) {
-      if (!msg.isBrief && msg.agent === "coordinator") {
-        lastCoordNonBriefSeq = msg.seq;
-      }
-      if (
-        coordinator !== null &&
-        msg.isDone &&
-        msg.agent !== "coordinator" &&
-        msg.mentions.includes("coordinator") &&
-        coordRead >= msg.seq
-      ) {
-        resolvedDoneSeq = msg.seq;
-      }
-    }
-
-    for (let i = this.messages.length - 1; i >= 0; i--) {
-      const msg = this.messages[i]!;
-      if (msg.seq <= resolvedDoneSeq) break;
-      if (lastCoordNonBriefSeq > 0 && msg.seq < lastCoordNonBriefSeq) break;
-      if (msg.isDone || msg.isStall) continue;
-      const unanswered: string[] = [];
-      for (const target of msg.mentions) {
-        if (target === msg.agent) continue;
-        const worker = workerByName.get(target);
-        if (!worker) continue;
-        if ((worker.lastPostSeq ?? 0) < msg.seq) {
-          unanswered.push(worker.name);
-        }
-      }
-      if (unanswered.length > 0) {
-        unanswered.sort((a, b) => {
-          const sa = workerByName.get(a)!.lastPostSeq ?? 0;
-          const sb = workerByName.get(b)!.lastPostSeq ?? 0;
-          return sa !== sb ? sa - sb : compareCodeUnits(a, b);
-        });
-        return {
-          kind: "unansweredMention",
-          members: unanswered,
-          refSeq: msg.seq,
-          unreadCount: unreadByCoord,
-          isQuota: false,
-          detail: null,
-        };
-      }
-    }
-
-    if (
-      coordinator !== null &&
-      unreadByCoord > 0 &&
-      lastNonBrief !== null
-    ) {
-      return {
-        kind: "unreadByCoordinator",
-        members: ["coordinator"],
-        refSeq: lastNonBrief.seq,
-        unreadCount: unreadByCoord,
-        isQuota: false,
-        detail: null,
-      };
-    }
-
-    return null;
-  }
-
-  get isStalled(): boolean {
-    return this.stall !== null;
-  }
-
-  /** System-derived attention items from member errors/quotas/stalls, merged with view. */
+  /** System-derived attention items from member errors/quotas, merged with view. */
   get allAttention(): SwarmAttention[] {
     const items: SwarmAttention[] = [];
     for (const m of this.members) {
@@ -1325,30 +1182,6 @@ export class SwarmSnapshot {
     }
     if (this.overview) {
       items.push(...this.overview.attention);
-    }
-    const currentStall = this.stall;
-    if (
-      currentStall !== null &&
-      currentStall.kind !== "memberFailed" &&
-      !items.some((a) => a.kind === "stuck")
-    ) {
-      const primary = currentStall.members[0] ?? null;
-      const title =
-        currentStall.kind === "unansweredMention"
-          ? `蜂群停滞：@${primary} 未响应 #${currentStall.refSeq}`
-          : currentStall.kind === "unreadByCoordinator"
-            ? `蜂群停滞：协调者有 ${currentStall.unreadCount} 条未读消息`
-            : `蜂群停滞：#${currentStall.refSeq} 报告停滞`;
-      items.push(
-        new SwarmAttention({
-          id: "sys-stall",
-          kind: "stuck",
-          severity: "high",
-          title,
-          member: primary,
-          refSeq: currentStall.refSeq,
-        }),
-      );
     }
     return items;
   }

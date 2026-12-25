@@ -373,6 +373,7 @@ class _ChatScreenState extends State<ChatScreen>
   bool _contextPanelOpen = false;
   bool _mcpPanelOpen = false;
   bool _renaming = false;
+  ({String swarmId, int headSeq})? _resumingSwarmStall;
 
   /// Nothing was sent yet: the composer is in the middle, under [start].
   bool get _starting => widget.start != null && _session.itemCount == 0;
@@ -381,6 +382,9 @@ class _ChatScreenState extends State<ChatScreen>
   /// Lays the screen out anew as the first message moves the composer down
   /// (the rest of the session's changes are the builders' below).
   void _checkStarting() {
+    if (_session.isStreaming || _session.swarm == null) {
+      _resumingSwarmStall = null;
+    }
     if (_starting != _wasStarting) {
       _wasStarting = _starting;
       if (mounted) setState(() {});
@@ -574,6 +578,7 @@ class _ChatScreenState extends State<ChatScreen>
       }
       _layers.clear();
       _leftAgents = null;
+      _resumingSwarmStall = null;
       _session = widget.session ?? ChatSession();
       _ownsSession = widget.session == null;
       _session.attach();
@@ -1404,9 +1409,17 @@ class _ChatScreenState extends State<ChatScreen>
   /// swarm's coordinator.
   void _resumeStalledSwarm(String prompt) {
     final trimmed = prompt.trim();
-    if (trimmed.isEmpty || !_session.canSend) return;
+    final swarm = _session.swarm;
+    if (trimmed.isEmpty || !_session.canSend || swarm == null) return;
+    final key = (swarmId: swarm.swarmId, headSeq: swarm.headSeq);
+    if (_resumingSwarmStall == key) return;
+    _resumingSwarmStall = key;
     final sent = _session.send(ComposerMessage(text: trimmed));
-    if (sent != null && _agentShown != null) _back(0);
+    if (sent == null) {
+      _resumingSwarmStall = null;
+      return;
+    }
+    if (_agentShown != null) _back(0);
   }
 
   @override
