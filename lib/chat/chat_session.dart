@@ -1658,8 +1658,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
   /// shown (each a `<system-reminder>`).
-  /// Monotonic count of direct user sends via [send] (including queued
-  /// sends, excluding `<agent-message>` wakeups and [editMessage] resends).
+  /// Monotonic count of direct user sends via [send] with `fromUser: true`
+  /// (including queued sends, excluding `<agent-message>`, automated/bot/
+  /// resume sends, and [editMessage] resends).
   int get userSendSeq => _userSendSeq;
   int _userSendSeq = 0;
 
@@ -1669,22 +1670,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
-  }) => _send(
-    message,
-    now: now,
-    editor: editor,
-    from: from,
-    notes: notes,
-    fromEdit: false,
-  );
-
-  String? _send(
-    ComposerMessage message, {
-    bool now = false,
-    OpenEditor? Function()? editor,
-    UserPlace? from,
-    List<String> notes = const [],
-    required bool fromEdit,
+    bool fromUser = false,
   }) {
     if (message.isEmpty) return null;
     if (!canSend) return null;
@@ -1707,7 +1693,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       from: from,
       notes: notes,
       trailingNotes: [?orchestratorNote],
-      fromEdit: fromEdit,
+      fromUser: fromUser,
     );
   }
 
@@ -1718,7 +1704,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     UserPlace? from,
     List<String> notes = const [],
     List<String> trailingNotes = const [],
-    bool fromEdit = false,
+    bool fromUser = false,
   }) {
     int? targetIndex;
     final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
@@ -1758,14 +1744,18 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         ...trailingNotes,
       ],
     );
-    // Increment before calling the kernel so synchronous listeners see it.
-    if (!isAgentMessage && !fromEdit) _userSendSeq++;
+    // Increment before calling the kernel so synchronous listeners see it,
+    // and notify afterward so async kernels (e.g. PluginKernel) close the
+    // history edit box immediately rather than on a later unrelated event.
+    final countsAsUserSend = fromUser && !isAgentMessage;
+    if (countsAsUserSend) _userSendSeq++;
     _kernel.send(turn);
     if (targetIndex != null) {
       if (_kernel case final QueuesMessages kernel) {
         kernel.moveQueued(turn.id, targetIndex);
       }
     }
+    if (countsAsUserSend && !_disposed) notifyListeners();
     return turn.id;
   }
 
@@ -1906,7 +1896,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
                   await review.forgetTurns(dropped);
                 }
               }
-              if (!_disposed) _send(message, from: from, fromEdit: true);
+              if (!_disposed) send(message, from: from);
             }),
       );
     }

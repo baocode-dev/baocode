@@ -9,6 +9,8 @@ import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -352,7 +354,10 @@ void main() {
       expect(_historyEditor(), findsOneWidget);
 
       // Sending a new turn replaces the live state and clears edit drafts.
-      session.send(const ComposerMessage(text: 'Fresh message'));
+      session.send(
+        const ComposerMessage(text: 'Fresh message'),
+        fromUser: true,
+      );
       await tester.pumpAndSettle();
       expect(_historyEditor(), findsNothing);
 
@@ -609,7 +614,10 @@ void main() {
 
       // Now send a real human message right after an agent-message turn:
       // drafts must be cleared and the editor must close.
-      session.send(const ComposerMessage(text: 'Human follow-up'));
+      session.send(
+        const ComposerMessage(text: 'Human follow-up'),
+        fromUser: true,
+      );
       await tester.pumpAndSettle();
       expect(_historyEditor(), findsNothing);
 
@@ -650,7 +658,10 @@ void main() {
       await tester.pump();
 
       // Queued human message while streaming must still clear drafts.
-      session.send(const ComposerMessage(text: 'Queued human message'));
+      session.send(
+        const ComposerMessage(text: 'Queued human message'),
+        fromUser: true,
+      );
       await tester.pumpAndSettle();
       expect(_historyEditor(), findsNothing);
 
@@ -730,6 +741,7 @@ void main() {
       // Queue a human message while streaming (queuedInPlace == false).
       final queuedId = session.send(
         const ComposerMessage(text: 'Queued then promoted'),
+        fromUser: true,
       );
       expect(queuedId, isNotNull);
       await tester.pump();
@@ -762,4 +774,203 @@ void main() {
       await _disposeChat(tester);
     },
   );
+
+  testWidgets(
+    'automated non-user send (fromUser: false) preserves active and saved edit drafts',
+    (tester) async {
+      final (:session, :cli) = await _pumpChat(tester, twoTurns: true);
+
+      await _openEdit(tester, _firstMessage);
+      final first = _historyEditorController(tester);
+      first.replace(first.length, first.length, ' first draft');
+      await tester.pump();
+
+      await _openEdit(tester, _secondMessage);
+      final second = _historyEditorController(tester);
+      second.replace(second.length, second.length, ' second draft');
+      await tester.pump();
+
+      // Automated event/bot/resume send defaults to fromUser: false.
+      session.send(
+        const ComposerMessage(text: '<bao-event>bot retry</bao-event>'),
+      );
+      await tester.pump();
+      expect(session.isStreaming, isTrue);
+
+      // Active editor and its unsent text remain intact.
+      expect(_historyEditor(), findsOneWidget);
+      expect(
+        _historyEditorController(tester).text,
+        '$_secondMessage second draft',
+      );
+
+      cli.push({
+        'type': 'assistant',
+        'message': {
+          'id': 'reply-auto',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Auto reply.'},
+          ],
+        },
+      });
+      await tester.pump();
+      session.stop();
+      await tester.pumpAndSettle();
+
+      await _openEdit(tester, _firstMessage);
+      expect(
+        _historyEditorController(tester).text,
+        '$_firstMessage first draft',
+      );
+
+      await _disposeChat(tester);
+    },
+  );
+
+  testWidgets(
+    'async kernel user send closes editor immediately without clearing later draft on delayed event',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      late final _AsyncFakeKernel kernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'async-fake',
+        label: 'Async Fake',
+        icon: Icons.bolt,
+        description: '',
+        create: (_) {
+          kernel = _AsyncFakeKernel(descriptor);
+          return kernel;
+        },
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: ChatScreen(session: session, embedded: true),
+        ),
+      );
+      await tester.pump();
+
+      // Seed one completed turn.
+      kernel.emitTurn(_firstMessage, _replyText);
+      await tester.pumpAndSettle();
+
+      // Open dirty draft on the first message.
+      await _openEdit(tester, _firstMessage);
+      final first = _historyEditorController(tester);
+      first.replace(first.length, first.length, ' before async send');
+      await tester.pump();
+
+      // Async kernel does NOT emit anything synchronously in send().
+      session.send(
+        const ComposerMessage(text: 'Async user prompt'),
+        fromUser: true,
+      );
+      await tester.pump();
+
+      // Editor must close immediately (no wait for delayed plugin event).
+      expect(_historyEditor(), findsNothing);
+
+      // User starts editing again before the delayed plugin event arrives.
+      await _openEdit(tester, _firstMessage);
+      final reopened = _historyEditorController(tester);
+      expect(reopened.text, _firstMessage);
+      reopened.replace(reopened.length, reopened.length, ' after async send');
+      await tester.pump();
+
+      // Delayed kernel events arrive for the previously sent turn.
+      kernel.emitDelayedSend();
+      await tester.pump();
+
+      // The newer draft opened after send() must NOT be cleared.
+      expect(_historyEditor(), findsOneWidget);
+      expect(
+        _historyEditorController(tester).text,
+        '$_firstMessage after async send',
+      );
+
+      await _disposeChat(tester);
+    },
+  );
+}
+
+class _AsyncFakeKernel
+    with KernelEventSource
+    implements AgentKernel, RewindsConversation {
+  _AsyncFakeKernel(this._descriptor);
+
+  final KernelDescriptor _descriptor;
+  int _seq = 0;
+  KernelTurn? _pending;
+
+  @override
+  KernelDescriptor get descriptor => _descriptor;
+
+  @override
+  KernelHealth get health => KernelHealth.idle;
+
+  @override
+  String? get sessionId => null;
+
+  @override
+  void send(KernelTurn turn) {
+    // Deliberately emit nothing synchronously (simulates PluginKernel).
+    _pending = turn;
+  }
+
+  void emitTurn(String prompt, String reply) {
+    final turnId = 't-${++_seq}';
+    emit(TurnStarted(_seq, turnId));
+    emit(ItemUpserted(++_seq, turnId, UserMessageItem(text: prompt)));
+    emit(ItemUpserted(++_seq, 'a-$_seq', AssistantTextItem(reply)));
+    emit(TurnEnded(++_seq, turnId, interrupted: false));
+  }
+
+  void emitDelayedSend() {
+    final turn = _pending;
+    if (turn == null) return;
+    _pending = null;
+    emit(TurnStarted(++_seq, turn.id));
+    emit(ItemUpserted(++_seq, turn.id, UserMessageItem(text: turn.text)));
+  }
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  Future<bool> rewind({
+    required String itemId,
+    required int index,
+    required int turns,
+    String? lastSeen,
+  }) async => true;
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release() {}
+
+  @override
+  Future<void> get stopped => Future.value();
+
+  @override
+  void dispose() => closeEvents();
 }

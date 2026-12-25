@@ -1834,6 +1834,7 @@ class ChatComposerState extends State<ChatComposer>
       message,
       editor: widget.openEditor,
       from: UserPlace.computer,
+      fromUser: true,
     );
     _pool = {};
     _controller.clear();
