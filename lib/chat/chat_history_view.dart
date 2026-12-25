@@ -3333,8 +3333,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// user.
   bool get _liveTurnFromAgent {
     for (var i = _feed.itemCount - 1; i >= 0; i--) {
-      if (_feed.itemAt(i)
-          case UserMessageItem(queued: false, :final fromAgent)) {
+      if (_feed.itemAt(i) case UserMessageItem(
+        queued: false,
+        :final fromAgent,
+      )) {
         return fromAgent != null;
       }
     }
@@ -3372,7 +3374,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // A turn the agent took up on its own (a background task's report or an
     // inbound `<agent-message>` peer wakeup) leaves the user reading where
     // they are, the turns they read open.
-    final sent = _feed.isStreaming && !_feed.isUnprompted && !_liveTurnFromAgent;
+    final sent =
+        _feed.isStreaming && !_feed.isUnprompted && !_liveTurnFromAgent;
     _syncOrchestratorBinding();
     _refold();
     // Once folded: what of them is hidden takes no room.

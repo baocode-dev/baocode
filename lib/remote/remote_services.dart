@@ -427,10 +427,7 @@ LspDirectoryWatcher remoteLspWatcher(SshHost host) =>
           host,
           (client) => client.watchTree(
             root,
-            excluded: {
-              ...ideIndexExcludedDirectories,
-              ...lspWatchExcludedDirs,
-            },
+            excluded: {...ideIndexExcludedDirectories, ...lspWatchExcludedDirs},
           ),
         ).map(
           (event) => LspFileEvent(event.path, switch (event.change) {
