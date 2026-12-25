@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:baocode/images/image_tools.dart';
 import 'package:baocode/models/antigravity/antigravity_accounts_io.dart';
+import 'package:baocode/models/antigravity/antigravity_api.dart';
 import 'package:baocode/models/codex/codex_accounts_io.dart';
 import 'package:baocode/models/image_api.dart';
 import 'package:baocode/models/image_generation_io.dart';
@@ -577,6 +578,92 @@ void main() {
         '/v1beta/models/gemini-3.1-flash-image:generateContent',
       ]);
       expect(keys, ['g-img-key', 'g-img-key']);
+    });
+
+    test('ImageGenerator reports active subscription account via onAccount and masks Antigravity errors', () async {
+      HttpOverrides.global = null;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        await utf8.decodeStream(request);
+        if (request.uri.path == '/token') {
+          request.response.write(
+            jsonEncode({'access_token': 'tok-1', 'expires_in': 3600}),
+          );
+        } else if (request.uri.path.endsWith(':loadCodeAssist')) {
+          request.response.write(
+            jsonEncode({'cloudaicompanionProject': 'proj-1'}),
+          );
+        } else {
+          request.response.statusCode = 429;
+          request.response.write(
+            jsonEncode({
+              'error': {'message': 'Rate limit hit'},
+            }),
+          );
+        }
+        await request.response.close();
+      });
+      final base = 'http://127.0.0.1:${server.port}';
+      const acct = ProviderAccount(
+        id: 'alice.smith@gmail.com',
+        email: 'alice.smith@gmail.com',
+        accountId: 'proj-1',
+      );
+      final provider = const ModelProvider(
+        id: 'agy',
+        name: 'Antigravity',
+        protocol: ProviderProtocol.antigravity,
+        accounts: [acct],
+        models: [
+          ProviderModel(id: 'gemini-3-pro-image', kind: ModelKind.image),
+        ],
+      );
+      final providers = ModelProviders.memory(providers: [provider]);
+      await providers.secrets.write(
+        ModelProvider.accountRefFor('agy', acct.id),
+        'ref-1',
+      );
+      final codex = CodexAccounts(providers: () => providers);
+      final antigravity = AntigravityAccounts(
+        providers: () => providers,
+        endpoints: AntigravityEndpoints(
+          token: '$base/token',
+          userInfo: '$base/userinfo',
+          base: base,
+          loadBase: base,
+          versionFeed: '$base/version',
+        ),
+      );
+      addTearDown(() {
+        codex.close();
+        antigravity.close();
+      });
+      final generator = ImageGenerator(
+        codex: codex,
+        antigravity: antigravity,
+        key: (_) async => null,
+      );
+      final seenAccounts = <String>[];
+      await expectLater(
+        generator.generate(
+          provider,
+          provider.models.single,
+          const ImageRequest(prompt: 'A mountain'),
+          onAccount: (account) => seenAccounts.add(account.maskedDisplayName),
+        ),
+        throwsA(
+          isA<UpstreamException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('al***th@gmail.com'),
+              isNot(contains('alice.smith@gmail.com')),
+            ),
+          ),
+        ),
+      );
+      expect(seenAccounts, ['al***th@gmail.com']);
     });
   });
 }

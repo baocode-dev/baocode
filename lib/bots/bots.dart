@@ -309,9 +309,12 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
           identity: bot.identity,
           style: bot.style,
           abilities: had?.abilities ?? const {},
+          proactive: had?.proactive ?? const BotProactive(),
           model: bot.model,
           assistant: had?.assistant ?? false,
           created: bot.created ?? had?.created ?? _clock(),
+          chatOnly: had?.chatOnly ?? false,
+          writesFirst: had?.writesFirst ?? true,
         );
         if (!_same(kept, bot)) _writeBot(kept);
         bot = kept;

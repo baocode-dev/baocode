@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../ide/ide_button.dart';
+import '../../ide/ide_modal.dart';
 import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
@@ -28,13 +29,11 @@ Future<bool> showClaudeSettingsGuardDialog(
   final target = guard ?? ClaudeSettingsGuard.current;
   final audit = target.audit;
   if (audit == null || !audit.hasOverrides) return false;
-  final restored = await showGeneralDialog<bool>(
-    context: context,
+  final restored = await showIdeModal<bool>(
+    context,
     barrierDismissible: false,
-    barrierLabel: context.l10n.commonDismiss,
     barrierColor: const Color(0x80000000),
-    transitionDuration: Duration.zero,
-    pageBuilder: (context, _, _) => _ClaudeSettingsGuardDialog(
+    builder: (context) => _ClaudeSettingsGuardDialog(
       guard: target,
       audit: audit,
       onOpenModels: onOpenModels,

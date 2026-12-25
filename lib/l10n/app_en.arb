@@ -701,12 +701,12 @@
     "description": "A browser step's verb while it runs (see browserStepDone).",
     "placeholders": {"action": {"type": "String"}}
   },
-  "sessionStepDone": "{action, select, new{Started} send{Handed work to} wait{Waited for} read{Read} stop{Stopped} changes{Checked the changes of} list{Listed the conversations} models{Checked the models} other{Coordinated}}",
+  "sessionStepDone": "{action, select, new{Started} send{Handed work to} wait{Waited for} read{Read} stop{Stopped} changes{Checked the changes of} list{Listed the conversations} models{Checked the models} merge{Merged} other{Coordinated}}",
   "@sessionStepDone": {
     "description": "A coordinating step's verb once done, by the session tool it called; the conversation's title follows.",
     "placeholders": {"action": {"type": "String"}}
   },
-  "sessionStepRunning": "{action, select, new{Starting} send{Handing work to} wait{Waiting for} read{Reading} stop{Stopping} changes{Checking the changes of} list{Listing the conversations} models{Checking the models} other{Coordinating}}",
+  "sessionStepRunning": "{action, select, new{Starting} send{Handing work to} wait{Waiting for} read{Reading} stop{Stopping} changes{Checking the changes of} list{Listing the conversations} models{Checking the models} merge{Merging} other{Coordinating}}",
   "@sessionStepRunning": {
     "description": "A coordinating step's verb while it runs (see sessionStepDone).",
     "placeholders": {"action": {"type": "String"}}
@@ -891,6 +891,7 @@
     "description": "Button that starts a new agent."
   },
   "sidebarGroupingProject": "Project",
+  "sidebarFolderTree": "Folder tree",
   "sidebarGroupingDate": "Date",
   "sidebarGroupingStatus": "Status",
   "sidebarByProject": "By project",
@@ -1509,6 +1510,40 @@
   "toolListedMcpResources": "Listed MCP resources",
   "toolAccessingMcpResource": "Accessing MCP resource",
   "toolAccessedMcpResource": "Accessed MCP resource",
+  "toolCheckingSwarmStatus": "Checking swarm status",
+  "toolCheckedSwarmStatus": "Checked swarm status",
+  "toolAddingSwarmWorker": "Adding swarm worker",
+  "toolAddedSwarmWorker": "Added swarm worker",
+  "toolRemovingSwarmWorker": "Removing swarm worker",
+  "toolRemovedSwarmWorker": "Removed swarm worker",
+  "toolSwitchingWorkerModel": "Switching worker model",
+  "toolSwitchedWorkerModel": "Switched worker model",
+  "toolListingSwarmModels": "Listing swarm models",
+  "toolListedSwarmModels": "Listed swarm models",
+  "toolNamingSwarm": "Naming swarm",
+  "toolNamedSwarm": "Named swarm",
+  "toolUpdatingSwarmChannel": "Updating swarm channel",
+  "toolUpdatedSwarmChannel": "Updated swarm channel",
+  "toolRunningSwarm": "Running swarm",
+  "toolSwarm": "Swarm",
+  "toolReadingSwarmBoard": "Reading swarm board",
+  "toolReadSwarmBoard": "Read swarm board",
+  "toolWaitingSwarmBoard": "Waiting on swarm board",
+  "toolWaitedSwarmBoard": "Waited on swarm board",
+  "toolReadingBoard": "Reading board",
+  "toolReadBoard": "Read board",
+  "toolCheckingTeamStatus": "Checking team status",
+  "toolCheckedTeamStatus": "Checked team status",
+  "toolNamingBoard": "Naming board",
+  "toolNamedBoard": "Named board",
+  "toolPausingMember": "Pausing",
+  "toolPausedMember": "Paused",
+  "toolResumingMember": "Resuming",
+  "toolResumedMember": "Resumed",
+  "toolStoppingWorker": "Stopping worker",
+  "toolStoppedWorker": "Stopped worker",
+  "toolManagingTeam": "Managing team",
+  "toolManagedTeam": "Managed team",
   "goalAdopt": "Set as goal",
   "@goalAdopt": {
     "description": "Button on a goal the agent proposed: sets it as the session's goal."
@@ -1589,6 +1624,10 @@
   "@chatQuoteAside": {
     "description": "Over text selected in the conversation: quotes it in a /btw message, asked in a conversation of its own beside this one."
   },
+  "chatOpenLink": "Open",
+  "@chatOpenLink": {
+    "description": "Over a link selected in the conversation: opens it in the default browser or mail app."
+  },
   "pastedTextGone": "This paste is no longer at {path}.",
   "@pastedTextGone": {
     "description": "Shown in place of a long paste kept in a file that has since gone.",
@@ -1662,6 +1701,14 @@
   },
   "stepsUsed": "{count, plural, =1{used 1 tool} other{used {count} tools}}",
   "@stepsUsed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stepsMessaged": "{count, plural, =1{exchanged 1 message} other{exchanged {count} messages}}",
+  "@stepsMessaged": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -1859,7 +1906,6 @@
   "activityRetrying": "Retrying request",
   "activityRunningTool": "Running tool",
   "activityWaitingSubagent": "Waiting for subagent",
-  "activityStalled": "Waiting for response (no progress)",
   "activityMusings": "Pondering\nNoodling\nPercolating\nCogitating\nSimmering\nMarinating\nTinkering\nGrokking\nMulling it over\nConnecting the dots\nChasing a hunch\nBrewing a plan\nHatching a plan\nWeighing the options\nUntangling threads\nHerding tokens\nSummoning context\nAsking the rubber duck\nReading the tea leaves\nSketching on a napkin\nDoodling in the margins\nSquinting at the diff\nCounting parentheses\nBefriending the compiler\nNegotiating with types\nWrangling edge cases\nTracing the stack\nFlipping through the docs\nSpelunking the codebase\nLining up the ducks\nShaking the magic 8-ball\nWarming up the neurons\nFolding thoughts\nBinding the monad\nAsking the oracle\nStirring the pot\nPolishing the plan",
   "@activityMusings": {
     "description": "What the agent 'does' while the model has yet to answer: whimsical phrases, one per line, shown one at a time with dots after them. Any number of lines."
@@ -2004,11 +2050,11 @@
       }
     }
   },
-  "stripRunningElapsed": "Running · {seconds}s",
+  "stripRunningElapsed": "Running · {elapsed}",
   "@stripRunningElapsed": {
     "placeholders": {
-      "seconds": {
-        "type": "int"
+      "elapsed": {
+        "type": "String"
       }
     }
   },
@@ -4136,9 +4182,9 @@
       }
     }
   },
-  "workspaceCovered": "{count, plural, =1{1 conversation under this one} other{{count} conversations under this one}}",
-  "@workspaceCovered": {
-    "description": "A pane's button that lists the conversations it covers, to show one again.",
+  "workspacePaneConversations": "{count, plural, =1{1 conversation in this pane} other{{count} conversations in this pane}}",
+  "@workspacePaneConversations": {
+    "description": "Lists all conversations in this pane, including the current one.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -7921,6 +7967,11 @@
   "sshSettingsDisconnectTitle": "Disconnect from {host}?",
   "@sshSettingsDisconnectTitle": {"placeholders": {"host": {"type": "String"}}},
   "sshSettingsDisconnectDetail": "The conversations and terminals running there end.",
+  "sshCliAutoChannel": "Auto-Update Channel",
+  "sshCliUpdates": "CLI Updates",
+  "sshCliOnlyStable": "Only Stable",
+  "sshCliAlwaysLatest": "Always Latest",
+  "sshCliCurrent": "Up to date",
   "sshSettingsCore": "Core: {core}",
   "@sshSettingsCore": {"placeholders": {"core": {"type": "String"}}},
   "sshSettingsVia": "through {host}",
@@ -8872,7 +8923,7 @@
   "@compareFilesLabel": {"placeholders": {"original": {"type": "String"}, "modified": {"type": "String"}}},
   "settingsSectionUsage": "Usage",
   "sidePanelUsage": "Usage",
-  "ustatKeywords": "usage statistics tokens cache calls cost dashboard upstream model",
+  "ustatKeywords": "usage statistics tokens cache calls cost dashboard upstream model raw content",
   "ustatAll": "All",
   "ustatAgent": "Agent",
   "ustatKind": "Kind",
@@ -9038,6 +9089,8 @@
   "@ustatClearConfirm": {"placeholders": {"what": {"type": "String"}}},
   "ustatClearDetail": "The calls are deleted from this computer. This cannot be undone.",
   "autoResetCreditsToggle": "Auto-Use Reset Credits",
+  "modelsUseCreditsAfterFiveHours": "Use Extra Credits After Five-Hour Limit",
+  "modelsUseCreditsAfterFiveHoursDescription": "When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.",
   "modelsResetCredits": "{count, plural, =1{1 reset left} other{{count} resets left}}",
   "@modelsResetCredits": {"placeholders": {"count": {"type": "int"}}},
   "modelsResetCreditsTitle": "{count, plural, =1{1 reset credit} other{{count} reset credits}}",
@@ -9116,11 +9169,11 @@
   "ustatSwitchedHint": "Saved to Settings → Customize. The agent's next requests go without what was turned off.",
   "ustatShowAuxiliary": "Show auxiliary requests",
   "ustatShowAuxiliaryDescription": "Count Claude Code's requests beside the conversation (suggesting the next prompt, naming the conversation, summing up a web page) in the charts and totals. They are kept either way.",
-  "ustatTrace": "Debug capture",
-  "ustatTraceDescription": "Also keep every request to a custom upstream whole: as Claude Code sent it, as it went to the upstream, the upstream's raw answer and what went back; of Claude Code's own models, only their answers. Keys are masked. Takes a lot of space: turn it off when done.",
-  "ustatTraceTitle": "Raw exchange",
+  "ustatTrace": "Raw content",
+  "ustatTraceDescription": "Keep the raw content of each request: for custom upstreams, the original request, what was sent upstream, the upstream's raw response, and what went back; for Claude Code's own models, only their answers. Keys are masked. Uses noticeable disk space; clear below or turn off anytime.",
+  "ustatTraceTitle": "Raw content",
   "ustatTraceLoading": "Reading…",
-  "ustatTraceGone": "The raw exchange was cleared.",
+  "ustatTraceGone": "The raw content was cleared.",
   "ustatTraceNone": "Nothing went this way (it was answered before).",
   "ustatTraceRequestBody": "Request body",
   "ustatTraceRawResponse": "Raw response",
@@ -9140,10 +9193,10 @@
   "ustatTraceMore": "Show more ({size} left)",
   "@ustatTraceMore": {"placeholders": {"size": {"type": "String"}}},
   "ustatTraceTruncated": "cut at 24M characters",
-  "ustatSpaceTraces": "; raw exchanges {size} ({count})",
+  "ustatSpaceTraces": "; raw content {size} ({count})",
   "@ustatSpaceTraces": {"placeholders": {"size": {"type": "String"}, "count": {"type": "int"}}},
-  "ustatClearTraces": "Clear the raw exchanges only",
-  "ustatClearTracesDetail": "The calls stay; their raw requests and answers are deleted from this computer.",
+  "ustatClearTraces": "Clear raw content only",
+  "ustatClearTracesDetail": "The calls stay; their raw content is deleted from this computer.",
   "ustatColumnTotal": "Total",
   "ustatColumnMix": "Breakdown",
   "ustatDeferred": "deferred, {size}",

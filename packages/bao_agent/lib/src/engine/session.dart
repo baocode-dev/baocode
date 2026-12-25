@@ -915,21 +915,28 @@ class AgentSession {
     int maxTokens,
   ) async {
     final info = catalog.info(model);
+    final disableThinking =
+        info.known &&
+        info.canDisableThinking &&
+        info.thinking != ThinkingStyle.none;
+    // Unknown/custom models (e.g. third-party reasoning models via Anthropic
+    // proxies) may emit thinking blocks by default when we cannot explicitly
+    // disable thinking; a small cap like 60 gets consumed entirely by
+    // thinking_delta, yielding empty text.
+    final effectiveMaxTokens =
+        disableThinking ? maxTokens : math.max(maxTokens, 1024);
     var accumulator = MessageAccumulator();
     await for (final event in client.stream(
       ModelRequest({
         'model': model,
-        'max_tokens': maxTokens,
+        'max_tokens': effectiveMaxTokens,
         'system': [
           {'type': 'text', 'text': system},
         ],
         'messages': [
           {'role': 'user', 'content': prompt},
         ],
-        if (info.known &&
-            info.canDisableThinking &&
-            info.thinking != ThinkingStyle.none)
-          'thinking': {'type': 'disabled'},
+        if (disableThinking) 'thinking': {'type': 'disabled'},
       }, headers: requestHints(environment, requestClass: 'auxiliary')),
       cancel: cancel,
     )) {

@@ -70,9 +70,15 @@ class ScreenHostService extends ChangeNotifier {
     this.resolutionSettleDelay = const Duration(milliseconds: 250),
   }) : _host = host,
        _ownsHost = host == null,
-       _driverFetcher = driverFetcher ?? VirtualDisplayDriverFetcher();
+       _driverFetcher = driverFetcher ?? VirtualDisplayDriverFetcher() {
+    if (host != null) {
+      _subscribePermissions(host);
+    }
+  }
 
   BaoScreenHost? _host;
+  BaoScreenHost? _subscribedHost;
+  StreamSubscription<ScreenPermissions>? _permissionsSub;
   final bool _ownsHost;
   final VirtualDisplayDriverFetcher _driverFetcher;
   final Duration virtualDisplayPollInterval;
@@ -83,6 +89,8 @@ class ScreenHostService extends ChangeNotifier {
   bool _allowView = false;
   bool _allowControl = false;
   bool _autoVirtualDisplay = true;
+  bool _autoPromptedScreen = false;
+  bool _autoPromptedInput = false;
   ScreenPermissions? _permissions;
   VirtualDisplayStatus? _virtualDisplayStatus;
   bool _virtualDisplayBusy = false;
@@ -136,14 +144,40 @@ class ScreenHostService extends ChangeNotifier {
 
   BaoScreenHost? _ensureHost() {
     if (_disposed) return null;
-    if (_host case final host?) return host;
-    try {
-      return _host = MethodChannelBaoScreenHost();
-    } on FlutterError {
-      // Pure Dart unit tests without an initialized ServicesBinding.
-      return null;
-    } on StateError {
-      return null;
+    var host = _host;
+    if (host == null) {
+      try {
+        host = _host = MethodChannelBaoScreenHost();
+      } on FlutterError {
+        // Pure Dart unit tests without an initialized ServicesBinding.
+        return null;
+      } on StateError {
+        return null;
+      }
+    }
+    _subscribePermissions(host);
+    return host;
+  }
+
+  void _subscribePermissions(BaoScreenHost host) {
+    if (identical(_subscribedHost, host)) return;
+    unawaited(_permissionsSub?.cancel());
+    _subscribedHost = host;
+    _permissionsSub = host.permissionsChanged.listen(
+      _applyPermissions,
+      onError: (Object _) {},
+    );
+  }
+
+  void _applyPermissions(ScreenPermissions next) {
+    if (_disposed) return;
+    if (next.screen) _autoPromptedScreen = false;
+    if (next.input) _autoPromptedInput = false;
+    final changed = _permissions != next;
+    _permissions = next;
+    if (changed) {
+      _activeSession?.onPermissionsOrPolicyChanged();
+      _notify();
     }
   }
 
@@ -165,10 +199,15 @@ class ScreenHostService extends ChangeNotifier {
       _allowView = allowView;
       if (!_allowView) {
         _allowControl = false;
+        _autoPromptedScreen = false;
+        _autoPromptedInput = false;
       }
     }
     if (allowControl != null) {
       _allowControl = _allowView && allowControl;
+      if (!this.allowControl) {
+        _autoPromptedInput = false;
+      }
     }
     if (autoVirtualDisplay != null) {
       _autoVirtualDisplay = autoVirtualDisplay;
@@ -336,13 +375,7 @@ class ScreenHostService extends ChangeNotifier {
     final host = _ensureHost();
     if (host == null) return _permissions ?? ScreenPermissions.unsupported;
     final next = await host.checkPermissions();
-    if (_disposed) return next;
-    final changed = _permissions != next;
-    _permissions = next;
-    if (changed) {
-      _activeSession?.onPermissionsOrPolicyChanged();
-      _notify();
-    }
+    _applyPermissions(next);
     return next;
   }
 
@@ -354,21 +387,34 @@ class ScreenHostService extends ChangeNotifier {
     final host = _ensureHost();
     if (host == null) return _permissions ?? ScreenPermissions.unsupported;
     final next = await host.requestPermissions(screen: screen, input: input);
-    if (_disposed) return next;
-    final changed = _permissions != next;
-    _permissions = next;
-    if (changed) {
-      _activeSession?.onPermissionsOrPolicyChanged();
-      _notify();
-    }
+    _applyPermissions(next);
     return next;
   }
 
-  /// Opens the platform privacy settings pane for [kind].
+  /// Checks OS permissions and triggers an OS prompt only for any requested
+  /// capability that is currently missing.
+  Future<ScreenPermissions> ensurePermissions({
+    bool screen = false,
+    bool input = false,
+  }) async {
+    final current = await refreshPermissions();
+    if (_disposed || current == ScreenPermissions.unsupported) return current;
+    final needScreen = screen && !current.screen;
+    final needInput = input && !current.input;
+    if (!needScreen && !needInput) return current;
+    return requestPermissions(screen: needScreen, input: needInput);
+  }
+
+  /// Opens the platform privacy settings pane for [kind] (registering/prompting
+  /// the OS permission first where needed) and refreshes cached permissions.
   Future<bool> openPermissionSettings(ScreenPermissionKind kind) async {
     final host = _ensureHost();
     if (host == null) return false;
-    return host.openPermissionSettings(kind);
+    final opened = await host.openPermissionSettings(kind);
+    if (!_disposed) {
+      unawaited(refreshPermissions());
+    }
+    return opened;
   }
 
   /// Answers [LinkMethods.screenStatus] with current settings, OS permissions,
@@ -566,12 +612,22 @@ class ScreenHostService extends ChangeNotifier {
       );
     }
 
-    final perms = await refreshPermissions();
+    var perms = await refreshPermissions();
     if (_disposed || !_allowView) {
       throw const LinkRemoteException(
         'disabled',
         'Remote screen viewing is disabled on desktop',
       );
+    }
+    if (!perms.screen && !_autoPromptedScreen) {
+      _autoPromptedScreen = true;
+      perms = await requestPermissions(screen: true, input: false);
+      if (_disposed || !_allowView) {
+        throw const LinkRemoteException(
+          'disabled',
+          'Remote screen viewing is disabled on desktop',
+        );
+      }
     }
     if (!perms.screen) {
       throw LinkRemoteException(
@@ -635,6 +691,13 @@ class ScreenHostService extends ChangeNotifier {
     }
 
     final initialMode = ScreenMode.fromName(params['mode'] as String?);
+    if (initialMode == ScreenMode.control &&
+        allowControl &&
+        !perms.input &&
+        !_autoPromptedInput) {
+      _autoPromptedInput = true;
+      unawaited(requestPermissions(screen: false, input: true));
+    }
     final linkPath = await peer.connection.path();
     final screenPath = _toScreenLinkPath(linkPath.kind);
     final rateController = ScreenRateController(
@@ -891,6 +954,9 @@ class ScreenHostService extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _generation++;
+    unawaited(_permissionsSub?.cancel());
+    _permissionsSub = null;
+    _subscribedHost = null;
     _virtualDisplayDisableTimer?.cancel();
     _virtualDisplayDisableTimer = null;
     final disableVdd = _virtualDisplayOwned;
@@ -971,6 +1037,8 @@ class _ActiveScreenSession {
   int _lastHeight = 0;
   bool _idrRequestedWhileIdle = false;
   bool _localInputActive = false;
+  bool _recheckingInputPermission = false;
+  int _lastInputPermissionCheckMs = -10000;
   bool _closed = false;
   Future<void>? _closing;
 
@@ -1106,6 +1174,10 @@ class _ActiveScreenSession {
             break;
           }
           unawaited(host.injectInput(event.toNativePayload()));
+        } else if (service.allowView &&
+            service.allowControl &&
+            !(service.permissions?.input ?? false)) {
+          _recheckInputPermission();
         }
       case StreamConfigPacket(:final config):
         unawaited(_applyClientConfig(config));
@@ -1121,8 +1193,36 @@ class _ActiveScreenSession {
     }
   }
 
+  void _recheckInputPermission() {
+    if (_recheckingInputPermission) return;
+    final now = _clock.elapsedMilliseconds;
+    if (now - _lastInputPermissionCheckMs < 1500) return;
+    _lastInputPermissionCheckMs = now;
+    _recheckingInputPermission = true;
+    unawaited(
+      service.refreshPermissions().then(
+        (_) {
+          _recheckingInputPermission = false;
+        },
+        onError: (Object _) {
+          _recheckingInputPermission = false;
+        },
+      ),
+    );
+  }
+
   Future<void> _applyClientConfig(ScreenStreamConfig config) async {
     if (_closed) return;
+    if (config.mode == ScreenMode.control &&
+        service.allowControl &&
+        !(service.permissions?.input ?? false)) {
+      final perms = await service.refreshPermissions();
+      if (_closed) return;
+      if (!perms.input && !service._autoPromptedInput) {
+        service._autoPromptedInput = true;
+        unawaited(service.requestPermissions(screen: false, input: true));
+      }
+    }
 
     var displayChanged = false;
     if (config.displayId case final requestedId?

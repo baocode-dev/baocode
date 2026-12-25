@@ -62,9 +62,14 @@ void main() {
       );
       expect(find.byType(AgentMessageCard), findsOneWidget);
       expect(find.byType(UserMessageBubble), findsNothing);
-      expect(find.text('B is done.'), findsOneWidget);
+      expect(find.byIcon(Icons.south_west_rounded), findsOneWidget);
+      expect(find.byType(ChatKernelAvatar), findsOneWidget);
+      expect(find.text('Count entries'), findsOneWidget);
+      expect(find.text('B is done.'), findsNothing);
       expect(find.textContaining('<agent-message'), findsNothing);
-      await tester.tap(find.text('B is done.'));
+      await tester.tap(find.text('Count entries'));
+      await tester.pump();
+      expect(find.text('B is done.'), findsOneWidget);
       expect(edits, 0);
     });
 
@@ -644,8 +649,8 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('a message to an agent: compact right-aligned single-line '
-        'monochrome bubble with kernel avatar and expandable body', (
+    testWidgets('a message to an agent: SessionStep-style plain-text row with '
+        'leading icon, verb, muted kernel icon, peer name, and expandable body', (
       tester,
     ) async {
       await pumpStep(
@@ -659,11 +664,12 @@ void main() {
         ),
       );
       expect(find.byType(AgentMessageBlock), findsOneWidget);
+      expect(find.byIcon(Icons.north_east_rounded), findsOneWidget);
       expect(find.byType(ChatKernelAvatar), findsOneWidget);
-      expect(find.text('Report back with details'), findsOneWidget);
+      expect(find.text('worker-1'), findsOneWidget);
       expect(find.text('Report back\nwith details'), findsNothing);
 
-      await tester.tap(find.text('Report back with details'));
+      await tester.tap(find.text('worker-1'));
       await tester.pump();
       expect(find.text('Report back\nwith details'), findsOneWidget);
     });

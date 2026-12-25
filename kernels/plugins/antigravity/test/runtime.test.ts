@@ -920,6 +920,202 @@ with zipfile.ZipFile(${JSON.stringify(zipPath)}, "w") as zf:
     });
     expect(found).toBe(agyExe);
   });
+
+  test("ManagedAgy.pruneOldVersions sweeps all stale version dirs and .part files while preserving current and active versions", async () => {
+    const dir = makeTempDir();
+    const root = path.join(dir, "antigravity");
+    const managed = new ManagedAgy(root);
+
+    // Install v1.6.0, v1.6.1, v1.6.2, v1.6.3 with prunePrevious=false so history accumulates.
+    for (const ver of ["1.6.0", "1.6.1", "1.6.2", "1.6.3"]) {
+      const raw = path.join(dir, `raw-${ver}`);
+      writeFileSync(raw, `#!/bin/sh\necho ${ver}\n`);
+      await managed.installArchive(
+        {
+          version: ver,
+          target: "darwin_arm64",
+          url: `https://example.com/antigravity-${ver}`,
+          sha512: sha512(ver),
+        },
+        raw,
+        { prunePrevious: false },
+      );
+    }
+    const stalePart = path.join(managed.binDir, ".part-1.6.1-darwin_arm64.tar.gz");
+    const staleStage = path.join(managed.binDir, ".stage-1.6.1-999-123");
+    const keepPart = path.join(managed.binDir, ".part-1.6.4-darwin_arm64.tar.gz");
+    const customDir = path.join(managed.binDir, "custom-notes");
+    writeFileSync(stalePart, "stale");
+    mkdirSync(staleStage);
+    writeFileSync(keepPart, "resuming");
+    mkdirSync(customDir);
+
+    const removed = await managed.pruneOldVersions({
+      keepVersions: ["1.6.2"],
+      keepPartPath: keepPart,
+    });
+    expect(removed).toContain("1.6.0");
+    expect(removed).toContain("1.6.1");
+    expect(removed).toContain(".part-1.6.1-darwin_arm64.tar.gz");
+    expect(removed).toContain(".stage-1.6.1-999-123");
+    expect(existsSync(path.join(managed.binDir, "1.6.0"))).toBe(false);
+    expect(existsSync(path.join(managed.binDir, "1.6.1"))).toBe(false);
+    expect(existsSync(path.join(managed.binDir, "1.6.2"))).toBe(true);
+    expect(existsSync(path.join(managed.binDir, "1.6.3"))).toBe(true);
+    expect(existsSync(stalePart)).toBe(false);
+    expect(existsSync(staleStage)).toBe(false);
+    expect(existsSync(keepPart)).toBe(true);
+    expect(existsSync(customDir)).toBe(true);
+
+    // Once v1.6.2 is no longer active, sweeping removes both v1.6.2 and leftover .part files.
+    await managed.pruneOldVersions();
+    expect(existsSync(path.join(managed.binDir, "1.6.2"))).toBe(false);
+    expect(existsSync(keepPart)).toBe(false);
+    expect(existsSync(path.join(managed.binDir, "1.6.3"))).toBe(true);
+    expect(existsSync(customDir)).toBe(true);
+
+    // Safety guard: never delete version dirs when `current` is absent and no keepVersions are given.
+    rmSync(managed.currentFile, { force: true });
+    await managed.pruneOldVersions();
+    expect(existsSync(path.join(managed.binDir, "1.6.3"))).toBe(true);
+  });
+
+  test("AgyRuntimeManager.install cleans historical versions and .part while keeping a live version until exit", async () => {
+    const dir = makeTempDir();
+    const root = path.join(dir, "antigravity");
+    const cwd = path.join(dir, "work");
+    mkdirSync(cwd, { recursive: true });
+    const managed = new ManagedAgy(root);
+
+    // Seed v1.0.0 (historical), v1.1.0 (active & live), and a stale .part file.
+    const bin100 = path.join(dir, "raw-1.0.0");
+    writeFileSync(bin100, "#!/bin/sh\nexit 0\n");
+    await managed.installArchive(
+      {
+        version: "1.0.0",
+        target: "darwin_arm64",
+        url: "https://example.com/1.0.0",
+        sha512: sha512("1.0.0"),
+      },
+      bin100,
+      { prunePrevious: false },
+    );
+    const bin110 = path.join(dir, "raw-1.1.0");
+    writeFileSync(bin110, "#!/bin/sh\nexec sleep 30\n");
+    await managed.installArchive(
+      {
+        version: "1.1.0",
+        target: "darwin_arm64",
+        url: "https://example.com/1.1.0",
+        sha512: sha512("1.1.0"),
+      },
+      bin110,
+      { prunePrevious: false },
+    );
+    const stalePart = path.join(managed.binDir, ".part-1.0.9-darwin_arm64");
+    writeFileSync(stalePart, "partial");
+
+    const v120Bytes = Buffer.from("#!/bin/sh\nexit 0\n");
+    const v120Hash = sha512(v120Bytes);
+    const release = new AgyRelease({
+      feed: "https://feed.test/manifests",
+      downloadsPrefix: "https://dl.test/",
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith(".json")) {
+          return new Response(
+            JSON.stringify({
+              version: "1.2.0",
+              url: "https://dl.test/antigravity-1.2.0",
+              sha512: v120Hash,
+            }),
+          );
+        }
+        return new Response(v120Bytes, {
+          headers: { "content-length": String(v120Bytes.byteLength) },
+        });
+      },
+    });
+
+    const host = createMockHost({ dataDir: dir, homeDir: dir });
+    const rt = new AgyRuntimeManager(host.ctx, {
+      root,
+      release,
+      autoWarm: false,
+      forceFileTokenStorage: true,
+      probeCredential: async () => null,
+      readLocalCliCredential: async () => null,
+      environment: () => ({ ...host.ctx.env, BAOCODE_AGY_IGNORE_SYSTEM: "1" }),
+    });
+
+    // Launch a live process on v1.1.0 before upgrading to v1.2.0.
+    const liveProc = await rt.start(cwd);
+    try {
+      await rt.install();
+      expect(await managed.version()).toBe("1.2.0");
+      expect(existsSync(path.join(managed.binDir, "1.0.0"))).toBe(false);
+      expect(existsSync(stalePart)).toBe(false);
+      // v1.1.0 is still executing, so it stays until the process exits.
+      expect(existsSync(path.join(managed.binDir, "1.1.0"))).toBe(true);
+      expect(existsSync(path.join(managed.binDir, "1.2.0"))).toBe(true);
+    } finally {
+      await liveProc.close();
+      await liveProc.exited;
+    }
+
+    // onExit triggers background cleanup of v1.1.0.
+    const deadline = Date.now() + 2_000;
+    while (existsSync(path.join(managed.binDir, "1.1.0")) && Date.now() < deadline) {
+      await Bun.sleep(20);
+    }
+    expect(existsSync(path.join(managed.binDir, "1.1.0"))).toBe(false);
+    expect(existsSync(path.join(managed.binDir, "1.2.0"))).toBe(true);
+
+    // Upgrading while a warmed spare runs on v1.2.0 waits for the spare to exit and prunes v1.2.0.
+    const v120Runnable = managed.executableOf("1.2.0");
+    writeFileSync(
+      v120Runnable,
+      '#!/bin/sh\nread _l1\nprintf \'{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\\n\'\nread _l2\nprintf \'{"jsonrpc":"2.0","id":2,"result":{"sessions":[]}}\\n\'\nexec sleep 30\n',
+    );
+    chmodSync(v120Runnable, 0o755);
+    const v130Bytes = Buffer.from("#!/bin/sh\nexit 0\n");
+    const v130Hash = sha512(v130Bytes);
+    const release130 = new AgyRelease({
+      feed: "https://feed.test/manifests",
+      downloadsPrefix: "https://dl.test/",
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith(".json")) {
+          return new Response(
+            JSON.stringify({
+              version: "1.3.0",
+              url: "https://dl.test/antigravity-1.3.0",
+              sha512: v130Hash,
+            }),
+          );
+        }
+        return new Response(v130Bytes, {
+          headers: { "content-length": String(v130Bytes.byteLength) },
+        });
+      },
+    });
+    const rtSpare = new AgyRuntimeManager(host.ctx, {
+      root,
+      release: release130,
+      autoWarm: false,
+      forceFileTokenStorage: true,
+      probeCredential: async () => null,
+      readLocalCliCredential: async () => null,
+      environment: () => ({ ...host.ctx.env, BAOCODE_AGY_IGNORE_SYSTEM: "1" }),
+    });
+    await rtSpare.warmAndWait();
+    expect(rtSpare.hasSpare).toBe(true);
+    await rtSpare.install();
+    expect(await managed.version()).toBe("1.3.0");
+    expect(rtSpare.hasSpare).toBe(false);
+    expect(existsSync(path.join(managed.binDir, "1.2.0"))).toBe(false);
+    expect(existsSync(path.join(managed.binDir, "1.3.0"))).toBe(true);
+  });
 });
 
 // --- 3. Credentials ----------------------------------------------------------

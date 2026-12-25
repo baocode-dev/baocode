@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../ide/file_service.dart';
 import '../../ide/ide_hover.dart';
+import '../../ide/terminal/links/terminal_link_parsing.dart';
 import '../../ide/terminal/links/terminal_link_resolver.dart';
 import '../../ide/terminal/links/terminal_links.dart';
 import '../../ide/terminal/pty.dart';
@@ -16,6 +17,7 @@ import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../widgets/agent_step.dart' show AgentStep;
 import '../widgets/shell_highlight.dart';
 import '../chat_models.dart' show CommandStatus;
 
@@ -32,6 +34,8 @@ class TerminalPreview extends StatefulWidget {
     this.onStop,
     this.root = '',
     this.linkStat,
+    this.os,
+    this.userHome,
     this.skipShell = const [],
     this.onOpenLink,
     this.background,
@@ -52,6 +56,13 @@ class TerminalPreview extends StatefulWidget {
   final String root;
   final TerminalLinkStat? linkStat;
 
+  /// The path syntax of the terminal's OS (its host's for a remote
+  /// project); this machine's when null.
+  final OperatingSystem? Function()? os;
+
+  /// Where `~` in its links points; this machine's home when null.
+  final String? Function()? userHome;
+
   /// As [TerminalView.skipShell] and [TerminalView.onOpenLink].
   final List<ShortcutActivator> skipShell;
   final ValueChanged<TerminalLink>? onOpenLink;
@@ -70,6 +81,8 @@ class _TerminalPreviewState extends State<TerminalPreview> {
           PtyLaunch(executable: '', workingDirectory: root),
       start: (_) async => _pty,
       linkStat: widget.linkStat,
+      os: widget.os,
+      userHome: widget.userHome,
     ),
     colorTheme: editorTerminalColorTheme,
   );
@@ -251,9 +264,13 @@ class _TerminalPreviewState extends State<TerminalPreview> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final task = widget.task;
+    final elapsed = DateTime.now().difference(task.startedAt);
     final status = switch (task.status) {
       CommandStatus.running => l10n.stripRunningElapsed(
-        DateTime.now().difference(task.startedAt).inSeconds,
+        AgentStep.formatDuration(
+          elapsed.isNegative ? Duration.zero : elapsed,
+          l10n: l10n,
+        ),
       ),
       CommandStatus.succeeded => l10n.sidePanelTaskCompleted,
       CommandStatus.failed => l10n.sidePanelTaskFailed,

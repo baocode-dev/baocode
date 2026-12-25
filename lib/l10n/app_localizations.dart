@@ -3019,13 +3019,13 @@ abstract class AppLocalizations {
   /// A coordinating step's verb once done, by the session tool it called; the conversation's title follows.
   ///
   /// In en, this message translates to:
-  /// **'{action, select, new{Started} send{Handed work to} wait{Waited for} read{Read} stop{Stopped} changes{Checked the changes of} list{Listed the conversations} models{Checked the models} other{Coordinated}}'**
+  /// **'{action, select, new{Started} send{Handed work to} wait{Waited for} read{Read} stop{Stopped} changes{Checked the changes of} list{Listed the conversations} models{Checked the models} merge{Merged} other{Coordinated}}'**
   String sessionStepDone(String action);
 
   /// A coordinating step's verb while it runs (see sessionStepDone).
   ///
   /// In en, this message translates to:
-  /// **'{action, select, new{Starting} send{Handing work to} wait{Waiting for} read{Reading} stop{Stopping} changes{Checking the changes of} list{Listing the conversations} models{Checking the models} other{Coordinating}}'**
+  /// **'{action, select, new{Starting} send{Handing work to} wait{Waiting for} read{Reading} stop{Stopping} changes{Checking the changes of} list{Listing the conversations} models{Checking the models} merge{Merging} other{Coordinating}}'**
   String sessionStepRunning(String action);
 
   /// No description provided for @sessionOpen.
@@ -3375,6 +3375,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Project'**
   String get sidebarGroupingProject;
+
+  /// No description provided for @sidebarFolderTree.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder tree'**
+  String get sidebarFolderTree;
 
   /// No description provided for @sidebarGroupingDate.
   ///
@@ -4858,6 +4864,210 @@ abstract class AppLocalizations {
   /// **'Accessed MCP resource'**
   String get toolAccessedMcpResource;
 
+  /// No description provided for @toolCheckingSwarmStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking swarm status'**
+  String get toolCheckingSwarmStatus;
+
+  /// No description provided for @toolCheckedSwarmStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checked swarm status'**
+  String get toolCheckedSwarmStatus;
+
+  /// No description provided for @toolAddingSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Adding swarm worker'**
+  String get toolAddingSwarmWorker;
+
+  /// No description provided for @toolAddedSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Added swarm worker'**
+  String get toolAddedSwarmWorker;
+
+  /// No description provided for @toolRemovingSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Removing swarm worker'**
+  String get toolRemovingSwarmWorker;
+
+  /// No description provided for @toolRemovedSwarmWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed swarm worker'**
+  String get toolRemovedSwarmWorker;
+
+  /// No description provided for @toolSwitchingWorkerModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switching worker model'**
+  String get toolSwitchingWorkerModel;
+
+  /// No description provided for @toolSwitchedWorkerModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switched worker model'**
+  String get toolSwitchedWorkerModel;
+
+  /// No description provided for @toolListingSwarmModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Listing swarm models'**
+  String get toolListingSwarmModels;
+
+  /// No description provided for @toolListedSwarmModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Listed swarm models'**
+  String get toolListedSwarmModels;
+
+  /// No description provided for @toolNamingSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Naming swarm'**
+  String get toolNamingSwarm;
+
+  /// No description provided for @toolNamedSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Named swarm'**
+  String get toolNamedSwarm;
+
+  /// No description provided for @toolUpdatingSwarmChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating swarm channel'**
+  String get toolUpdatingSwarmChannel;
+
+  /// No description provided for @toolUpdatedSwarmChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated swarm channel'**
+  String get toolUpdatedSwarmChannel;
+
+  /// No description provided for @toolRunningSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Running swarm'**
+  String get toolRunningSwarm;
+
+  /// No description provided for @toolSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm'**
+  String get toolSwarm;
+
+  /// No description provided for @toolReadingSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading swarm board'**
+  String get toolReadingSwarmBoard;
+
+  /// No description provided for @toolReadSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Read swarm board'**
+  String get toolReadSwarmBoard;
+
+  /// No description provided for @toolWaitingSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting on swarm board'**
+  String get toolWaitingSwarmBoard;
+
+  /// No description provided for @toolWaitedSwarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Waited on swarm board'**
+  String get toolWaitedSwarmBoard;
+
+  /// No description provided for @toolReadingBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading board'**
+  String get toolReadingBoard;
+
+  /// No description provided for @toolReadBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Read board'**
+  String get toolReadBoard;
+
+  /// No description provided for @toolCheckingTeamStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking team status'**
+  String get toolCheckingTeamStatus;
+
+  /// No description provided for @toolCheckedTeamStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Checked team status'**
+  String get toolCheckedTeamStatus;
+
+  /// No description provided for @toolNamingBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Naming board'**
+  String get toolNamingBoard;
+
+  /// No description provided for @toolNamedBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Named board'**
+  String get toolNamedBoard;
+
+  /// No description provided for @toolPausingMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Pausing'**
+  String get toolPausingMember;
+
+  /// No description provided for @toolPausedMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get toolPausedMember;
+
+  /// No description provided for @toolResumingMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Resuming'**
+  String get toolResumingMember;
+
+  /// No description provided for @toolResumedMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Resumed'**
+  String get toolResumedMember;
+
+  /// No description provided for @toolStoppingWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping worker'**
+  String get toolStoppingWorker;
+
+  /// No description provided for @toolStoppedWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped worker'**
+  String get toolStoppedWorker;
+
+  /// No description provided for @toolManagingTeam.
+  ///
+  /// In en, this message translates to:
+  /// **'Managing team'**
+  String get toolManagingTeam;
+
+  /// No description provided for @toolManagedTeam.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed team'**
+  String get toolManagedTeam;
+
   /// Button on a goal the agent proposed: sets it as the session's goal.
   ///
   /// In en, this message translates to:
@@ -4990,6 +5200,12 @@ abstract class AppLocalizations {
   /// **'By the Way'**
   String get chatQuoteAside;
 
+  /// Over a link selected in the conversation: opens it in the default browser or mail app.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get chatOpenLink;
+
   /// Shown in place of a long paste kept in a file that has since gone.
   ///
   /// In en, this message translates to:
@@ -5049,6 +5265,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{used 1 tool} other{used {count} tools}}'**
   String stepsUsed(int count);
+
+  /// No description provided for @stepsMessaged.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{exchanged 1 message} other{exchanged {count} messages}}'**
+  String stepsMessaged(int count);
 
   /// Between the parts of a folded run of steps' line.
   ///
@@ -5356,12 +5578,6 @@ abstract class AppLocalizations {
   /// **'Waiting for subagent'**
   String get activityWaitingSubagent;
 
-  /// No description provided for @activityStalled.
-  ///
-  /// In en, this message translates to:
-  /// **'Waiting for response (no progress)'**
-  String get activityStalled;
-
   /// What the agent 'does' while the model has yet to answer: whimsical phrases, one per line, shown one at a time with dots after them. Any number of lines.
   ///
   /// In en, this message translates to:
@@ -5569,8 +5785,8 @@ abstract class AppLocalizations {
   /// No description provided for @stripRunningElapsed.
   ///
   /// In en, this message translates to:
-  /// **'Running · {seconds}s'**
-  String stripRunningElapsed(int seconds);
+  /// **'Running · {elapsed}'**
+  String stripRunningElapsed(String elapsed);
 
   /// No description provided for @stripFilesChanged.
   ///
@@ -9404,11 +9620,11 @@ abstract class AppLocalizations {
   /// **'Over {title}, which shows again once this closes'**
   String workspaceCovers(String title);
 
-  /// A pane's button that lists the conversations it covers, to show one again.
+  /// Lists all conversations in this pane, including the current one.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{1 conversation under this one} other{{count} conversations under this one}}'**
-  String workspaceCovered(int count);
+  /// **'{count, plural, =1{1 conversation in this pane} other{{count} conversations in this pane}}'**
+  String workspacePaneConversations(int count);
 
   /// No description provided for @workspaceLoadingProjects.
   ///
@@ -18432,6 +18648,36 @@ abstract class AppLocalizations {
   /// **'The conversations and terminals running there end.'**
   String get sshSettingsDisconnectDetail;
 
+  /// No description provided for @sshCliAutoChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Update Channel'**
+  String get sshCliAutoChannel;
+
+  /// No description provided for @sshCliUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'CLI Updates'**
+  String get sshCliUpdates;
+
+  /// No description provided for @sshCliOnlyStable.
+  ///
+  /// In en, this message translates to:
+  /// **'Only Stable'**
+  String get sshCliOnlyStable;
+
+  /// No description provided for @sshCliAlwaysLatest.
+  ///
+  /// In en, this message translates to:
+  /// **'Always Latest'**
+  String get sshCliAlwaysLatest;
+
+  /// No description provided for @sshCliCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date'**
+  String get sshCliCurrent;
+
   /// No description provided for @sshSettingsCore.
   ///
   /// In en, this message translates to:
@@ -21975,7 +22221,7 @@ abstract class AppLocalizations {
   /// No description provided for @ustatKeywords.
   ///
   /// In en, this message translates to:
-  /// **'usage statistics tokens cache calls cost dashboard upstream model'**
+  /// **'usage statistics tokens cache calls cost dashboard upstream model raw content'**
   String get ustatKeywords;
 
   /// No description provided for @ustatAll.
@@ -22824,6 +23070,18 @@ abstract class AppLocalizations {
   /// **'Auto-Use Reset Credits'**
   String get autoResetCreditsToggle;
 
+  /// No description provided for @modelsUseCreditsAfterFiveHours.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Extra Credits After Five-Hour Limit'**
+  String get modelsUseCreditsAfterFiveHours;
+
+  /// No description provided for @modelsUseCreditsAfterFiveHoursDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.'**
+  String get modelsUseCreditsAfterFiveHoursDescription;
+
   /// No description provided for @modelsResetCredits.
   ///
   /// In en, this message translates to:
@@ -23169,19 +23427,19 @@ abstract class AppLocalizations {
   /// No description provided for @ustatTrace.
   ///
   /// In en, this message translates to:
-  /// **'Debug capture'**
+  /// **'Raw content'**
   String get ustatTrace;
 
   /// No description provided for @ustatTraceDescription.
   ///
   /// In en, this message translates to:
-  /// **'Also keep every request to a custom upstream whole: as Claude Code sent it, as it went to the upstream, the upstream\'s raw answer and what went back; of Claude Code\'s own models, only their answers. Keys are masked. Takes a lot of space: turn it off when done.'**
+  /// **'Keep the raw content of each request: for custom upstreams, the original request, what was sent upstream, the upstream\'s raw response, and what went back; for Claude Code\'s own models, only their answers. Keys are masked. Uses noticeable disk space; clear below or turn off anytime.'**
   String get ustatTraceDescription;
 
   /// No description provided for @ustatTraceTitle.
   ///
   /// In en, this message translates to:
-  /// **'Raw exchange'**
+  /// **'Raw content'**
   String get ustatTraceTitle;
 
   /// No description provided for @ustatTraceLoading.
@@ -23193,7 +23451,7 @@ abstract class AppLocalizations {
   /// No description provided for @ustatTraceGone.
   ///
   /// In en, this message translates to:
-  /// **'The raw exchange was cleared.'**
+  /// **'The raw content was cleared.'**
   String get ustatTraceGone;
 
   /// No description provided for @ustatTraceNone.
@@ -23289,19 +23547,19 @@ abstract class AppLocalizations {
   /// No description provided for @ustatSpaceTraces.
   ///
   /// In en, this message translates to:
-  /// **'; raw exchanges {size} ({count})'**
+  /// **'; raw content {size} ({count})'**
   String ustatSpaceTraces(String size, int count);
 
   /// No description provided for @ustatClearTraces.
   ///
   /// In en, this message translates to:
-  /// **'Clear the raw exchanges only'**
+  /// **'Clear raw content only'**
   String get ustatClearTraces;
 
   /// No description provided for @ustatClearTracesDetail.
   ///
   /// In en, this message translates to:
-  /// **'The calls stay; their raw requests and answers are deleted from this computer.'**
+  /// **'The calls stay; their raw content is deleted from this computer.'**
   String get ustatClearTracesDetail;
 
   /// No description provided for @ustatColumnTotal.

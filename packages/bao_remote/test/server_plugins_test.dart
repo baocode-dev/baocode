@@ -697,7 +697,7 @@ const rl = createInterface({ input: process.stdin });
 for await (const line of rl) {
   const msg = JSON.parse(line);
   if (msg.cmd === "quit") process.exit(0);
-  console.log(JSON.stringify({ echo: msg.val, args: process.argv.slice(2) }));
+  console.log(JSON.stringify({ echo: msg.val, args: process.argv.slice(2), execArgv: process.execArgv }));
 }
 ''',
         'sdk.js': 'export {};',
@@ -762,6 +762,7 @@ for await (const line of rl) {
       final args = (parsed['args'] as List).cast<String>();
       expect(args, containsAllInOrder(['--entry', 'src/index.ts']));
       expect(args.sublist(args.length - 2), ['--flag', 'val']);
+      expect((parsed['execArgv'] as List).cast<String>(), contains('--smol'));
 
       proc.writeLine(jsonEncode({'cmd': 'quit'}));
       expect(
@@ -802,161 +803,151 @@ for await (const line of rl) {
   });
 
   group('plugin.brief', () {
-    test(
-      'collects remote instructions, AGENTS.md, conditional rules, skills, staged skillsDirectory, and honors skillOverrides',
-      () async {
-        final home = Directory.systemTemp.createTempSync('baocode-brief-home-');
-        addTearDown(() => home.deleteSync(recursive: true));
-        final project = Directory(p.join(home.path, 'repo'))..createSync();
-        final agentsOnly = Directory(p.join(home.path, 'agents-repo'))
-          ..createSync();
-        final extraDir = Directory(p.join(home.path, 'extra'))..createSync();
-        final stagedRoot = Directory(p.join(home.path, 'staged'))..createSync();
+    test('collects remote instructions, AGENTS.md, conditional rules, skills, staged skillsDirectory, and honors skillOverrides', () async {
+      final home = Directory.systemTemp.createTempSync('baocode-brief-home-');
+      addTearDown(() => home.deleteSync(recursive: true));
+      final project = Directory(p.join(home.path, 'repo'))..createSync();
+      final agentsOnly = Directory(p.join(home.path, 'agents-repo'))
+        ..createSync();
+      final extraDir = Directory(p.join(home.path, 'extra'))..createSync();
+      final stagedRoot = Directory(p.join(home.path, 'staged'))..createSync();
 
-        void write(String path, String content) {
-          final file = File(path)..parent.createSync(recursive: true);
-          file.writeAsStringSync(content);
-        }
+      void write(String path, String content) {
+        final file = File(path)..parent.createSync(recursive: true);
+        file.writeAsStringSync(content);
+      }
 
-        write(p.join(home.path, '.claude', 'CLAUDE.md'), 'USER_RULE_TEXT');
-        write(
-          p.join(home.path, '.claude', 'rules', 'global.md'),
-          'GLOBAL_RULE_TEXT',
-        );
-        write(p.join(project.path, 'CLAUDE.md'), 'PROJECT_RULE_TEXT');
-        write(
-          p.join(project.path, '.claude', 'rules', 'local.md'),
-          'LOCAL_RULE_TEXT',
-        );
-        write(
-          p.join(project.path, '.claude', 'rules', 'cond.md'),
-          '---\npaths:\n  - "lib/**/*.dart"\n---\nCOND_SECRET_BODY\n',
-        );
-        write(p.join(agentsOnly.path, 'AGENTS.md'), 'AGENTS_FALLBACK_TEXT');
-        write(p.join(extraDir.path, 'CLAUDE.md'), 'EXTRA_DIR_TEXT');
+      write(p.join(home.path, '.claude', 'CLAUDE.md'), 'USER_RULE_TEXT');
+      write(
+        p.join(home.path, '.claude', 'rules', 'global.md'),
+        'GLOBAL_RULE_TEXT',
+      );
+      write(p.join(project.path, 'CLAUDE.md'), 'PROJECT_RULE_TEXT');
+      write(
+        p.join(project.path, '.claude', 'rules', 'local.md'),
+        'LOCAL_RULE_TEXT',
+      );
+      write(
+        p.join(project.path, '.claude', 'rules', 'cond.md'),
+        '---\npaths:\n  - "lib/**/*.dart"\n---\nCOND_SECRET_BODY\n',
+      );
+      write(p.join(agentsOnly.path, 'AGENTS.md'), 'AGENTS_FALLBACK_TEXT');
+      write(p.join(extraDir.path, 'CLAUDE.md'), 'EXTRA_DIR_TEXT');
 
-        // Remote user skill, synced skill, and staged local user skills.
-        write(
-          p.join(home.path, '.claude', 'skills', 'remote-only', 'SKILL.md'),
-          '---\nname: remote-only\ndescription: Remote skill\n---\nBody\n',
-        );
-        write(
-          p.join(home.path, '.claude', 'skills', 'shared', 'SKILL.md'),
-          '---\nname: shared\ndescription: Remote wins\n---\nRemote\n',
-        );
-        write(
-          p.join(
-            home.path,
-            '.claude',
-            'skills',
-            'synced',
-            'bucket1',
-            'synced-skill',
-            'SKILL.md',
-          ),
-          '---\nname: synced-skill\ndescription: Synced skill\n---\nSynced\n',
-        );
-        write(
-          p.join(stagedRoot.path, '.claude', 'skills', 'staged-only', 'SKILL.md'),
-          '---\nname: staged-only\ndescription: Staged skill\n---\nStaged\n',
-        );
-        write(
-          p.join(stagedRoot.path, '.claude', 'skills', 'shared', 'SKILL.md'),
-          '---\nname: shared\ndescription: Local loses\n---\nLocal\n',
-        );
-        write(
-          p.join(stagedRoot.path, 'CLAUDE.md'),
-          'MUST_NOT_READ_STAGED_CLAUDE_MD',
-        );
-
-        final harness = await _PluginHarness.start(
-          env: {'HOME': home.path, 'USERPROFILE': home.path},
-        );
-        addTearDown(harness.close);
-
-        final brief = await harness.client.pluginBrief(
-          cwd: project.path,
-          additional: [extraDir.path],
-          readAdditional: false,
-          skillsDirectory: stagedRoot.path,
-        );
-        expect(brief, isNotNull);
-        final files = (brief!['files']! as List)
-            .cast<Map<Object?, Object?>>();
-        final allFileText = files.map((f) => f['text'] as String).join('\n');
-        expect(allFileText, contains('USER_RULE_TEXT'));
-        expect(allFileText, contains('GLOBAL_RULE_TEXT'));
-        expect(allFileText, contains('PROJECT_RULE_TEXT'));
-        expect(allFileText, contains('LOCAL_RULE_TEXT'));
-        expect(allFileText, contains('lib/**/*.dart'));
-        expect(allFileText, isNot(contains('COND_SECRET_BODY')));
-        expect(allFileText, isNot(contains('EXTRA_DIR_TEXT')));
-        expect(allFileText, isNot(contains('MUST_NOT_READ_STAGED_CLAUDE_MD')));
-
-        final skills = (brief['skills']! as List)
-            .cast<Map<Object?, Object?>>();
-        final skillByName = {
-          for (final s in skills) s['name'] as String: s['text'] as String,
-        };
-        expect(skillByName.keys, containsAll([
-          'remote-only',
-          'shared',
+      // Remote user skill, synced skill, and staged local user skills.
+      write(
+        p.join(home.path, '.claude', 'skills', 'remote-only', 'SKILL.md'),
+        '---\nname: remote-only\ndescription: Remote skill\n---\nBody\n',
+      );
+      write(
+        p.join(home.path, '.claude', 'skills', 'shared', 'SKILL.md'),
+        '---\nname: shared\ndescription: Remote wins\n---\nRemote\n',
+      );
+      write(
+        p.join(
+          home.path,
+          '.claude',
+          'skills',
+          'synced',
+          'bucket1',
           'synced-skill',
-          'staged-only',
-        ]));
-        expect(skillByName['shared'], contains('Remote wins'));
-        expect(brief['text'], contains('staged-only'));
+          'SKILL.md',
+        ),
+        '---\nname: synced-skill\ndescription: Synced skill\n---\nSynced\n',
+      );
+      write(
+        p.join(stagedRoot.path, '.claude', 'skills', 'staged-only', 'SKILL.md'),
+        '---\nname: staged-only\ndescription: Staged skill\n---\nStaged\n',
+      );
+      write(
+        p.join(stagedRoot.path, '.claude', 'skills', 'shared', 'SKILL.md'),
+        '---\nname: shared\ndescription: Local loses\n---\nLocal\n',
+      );
+      write(
+        p.join(stagedRoot.path, 'CLAUDE.md'),
+        'MUST_NOT_READ_STAGED_CLAUDE_MD',
+      );
 
-        // readAdditional: true includes extraDir CLAUDE.md, and skillOverrides
-        // suppresses both remote and staged skills.
-        final updated = await harness.client.pluginBrief(
-          cwd: '~/repo',
-          additional: [extraDir.path],
-          readAdditional: true,
-          skillsDirectory: stagedRoot.path,
-          flagSettings: {
-            'skillOverrides': {
-              'remote-only': 'off',
-              'staged-only': 'off',
-            },
-          },
-        );
-        final updatedFiles = (updated!['files']! as List)
-            .cast<Map<Object?, Object?>>()
-            .map((f) => f['text'] as String)
-            .join('\n');
-        expect(updatedFiles, contains('EXTRA_DIR_TEXT'));
-        final updatedSkillNames = (updated['skills']! as List)
-            .cast<Map<Object?, Object?>>()
-            .map((s) => s['name'] as String)
-            .toSet();
-        expect(updatedSkillNames, isNot(contains('remote-only')));
-        expect(updatedSkillNames, isNot(contains('staged-only')));
-        expect(updatedSkillNames, contains('shared'));
+      final harness = await _PluginHarness.start(
+        env: {'HOME': home.path, 'USERPROFILE': home.path},
+      );
+      addTearDown(harness.close);
 
-        // AGENTS.md fallback when CLAUDE.md is absent.
-        final agentsBrief = await harness.client.pluginBrief(
-          cwd: agentsOnly.path,
-        );
-        expect(agentsBrief!['text'], contains('AGENTS_FALLBACK_TEXT'));
+      final brief = await harness.client.pluginBrief(
+        cwd: project.path,
+        additional: [extraDir.path],
+        readAdditional: false,
+        skillsDirectory: stagedRoot.path,
+      );
+      expect(brief, isNotNull);
+      final files = (brief!['files']! as List).cast<Map<Object?, Object?>>();
+      final allFileText = files.map((f) => f['text'] as String).join('\n');
+      expect(allFileText, contains('USER_RULE_TEXT'));
+      expect(allFileText, contains('GLOBAL_RULE_TEXT'));
+      expect(allFileText, contains('PROJECT_RULE_TEXT'));
+      expect(allFileText, contains('LOCAL_RULE_TEXT'));
+      expect(allFileText, contains('lib/**/*.dart'));
+      expect(allFileText, isNot(contains('COND_SECRET_BODY')));
+      expect(allFileText, isNot(contains('EXTRA_DIR_TEXT')));
+      expect(allFileText, isNot(contains('MUST_NOT_READ_STAGED_CLAUDE_MD')));
 
-        // ownPrompt returns an empty brief without scanning files/skills.
-        final own = await harness.client.pluginBrief(
-          cwd: project.path,
-          skillsDirectory: stagedRoot.path,
-          ownPrompt: true,
-        );
-        expect(own!['files'], isEmpty);
-        expect(own['skills'], isEmpty);
-        expect(own['text'], isNull);
+      final skills = (brief['skills']! as List).cast<Map<Object?, Object?>>();
+      final skillByName = {
+        for (final s in skills) s['name'] as String: s['text'] as String,
+      };
+      expect(
+        skillByName.keys,
+        containsAll(['remote-only', 'shared', 'synced-skill', 'staged-only']),
+      );
+      expect(skillByName['shared'], contains('Remote wins'));
+      expect(brief['text'], contains('staged-only'));
 
-        // Invalid cwd rejected.
-        await expectLater(
-          () => harness.client.pluginBrief(cwd: ''),
-          throwsA(isA<FormatException>()),
-        );
-      },
-    );
+      // readAdditional: true includes extraDir CLAUDE.md, and skillOverrides
+      // suppresses both remote and staged skills.
+      final updated = await harness.client.pluginBrief(
+        cwd: '~/repo',
+        additional: [extraDir.path],
+        readAdditional: true,
+        skillsDirectory: stagedRoot.path,
+        flagSettings: {
+          'skillOverrides': {'remote-only': 'off', 'staged-only': 'off'},
+        },
+      );
+      final updatedFiles = (updated!['files']! as List)
+          .cast<Map<Object?, Object?>>()
+          .map((f) => f['text'] as String)
+          .join('\n');
+      expect(updatedFiles, contains('EXTRA_DIR_TEXT'));
+      final updatedSkillNames = (updated['skills']! as List)
+          .cast<Map<Object?, Object?>>()
+          .map((s) => s['name'] as String)
+          .toSet();
+      expect(updatedSkillNames, isNot(contains('remote-only')));
+      expect(updatedSkillNames, isNot(contains('staged-only')));
+      expect(updatedSkillNames, contains('shared'));
+
+      // AGENTS.md fallback when CLAUDE.md is absent.
+      final agentsBrief = await harness.client.pluginBrief(
+        cwd: agentsOnly.path,
+      );
+      expect(agentsBrief!['text'], contains('AGENTS_FALLBACK_TEXT'));
+
+      // ownPrompt returns an empty brief without scanning files/skills.
+      final own = await harness.client.pluginBrief(
+        cwd: project.path,
+        skillsDirectory: stagedRoot.path,
+        ownPrompt: true,
+      );
+      expect(own!['files'], isEmpty);
+      expect(own['skills'], isEmpty);
+      expect(own['text'], isNull);
+
+      // Invalid cwd rejected.
+      await expectLater(
+        () => harness.client.pluginBrief(cwd: ''),
+        throwsA(isA<FormatException>()),
+      );
+    });
   });
 
   group('plugin.mcp*', () {
@@ -1031,321 +1022,383 @@ done
       return script;
     }
 
-    test('returns null sessionId and empty list when no MCP servers exist', () async {
-      final home = Directory.systemTemp.createTempSync('baocode-mcp-empty-');
-      addTearDown(() => home.deleteSync(recursive: true));
-      final project = Directory(p.join(home.path, 'repo'))..createSync();
-      final harness = await _PluginHarness.start(
-        env: {'HOME': home.path, 'PATH': Platform.environment['PATH'] ?? ''},
-      );
-      addTearDown(harness.close);
-
-      final opened = await harness.client.pluginMcpOpen(cwd: project.path);
-      expect(opened, isNotNull);
-      expect(opened!.sessionId, isNull);
-      expect(opened.servers, isEmpty);
-    });
-
     test(
-      'bridges stdio, http, local, and plugin MCP servers with filtering, strict mode, dynamic switches, and close cleanup',
+      'returns null sessionId and empty list when no MCP servers exist',
       () async {
-        final home = Directory.systemTemp.createTempSync('baocode-mcp-home-');
+        final home = Directory.systemTemp.createTempSync('baocode-mcp-empty-');
         addTearDown(() => home.deleteSync(recursive: true));
         final project = Directory(p.join(home.path, 'repo'))..createSync();
-        final pidFile = File(p.join(home.path, 'stdio.pid'));
-        final stdioScript = writeFakeStdioMcp(home, pidFile);
-
-        // Fake upstream HTTP MCP server.
-        final upstreamHttp = await HttpServer.bind(
-          InternetAddress.loopbackIPv4,
-          0,
-        );
-        addTearDown(() => upstreamHttp.close(force: true));
-        upstreamHttp.listen((req) async {
-          final body = await utf8.decodeStream(req);
-          final msg = jsonDecode(body) as Map<String, Object?>;
-          final method = msg['method'];
-          final id = msg['id'];
-          if (id == null) {
-            req.response.statusCode = HttpStatus.accepted;
-            await req.response.close();
-            return;
-          }
-          final Object reply = switch (method) {
-            'initialize' => {
-              'jsonrpc': '2.0',
-              'id': id,
-              'result': {
-                'protocolVersion': '2025-06-18',
-                'capabilities': {'tools': <String, Object?>{}},
-                'serverInfo': {'name': 'fake-http', 'version': '1.0'},
-              },
-            },
-            'tools/list' => {
-              'jsonrpc': '2.0',
-              'id': id,
-              'result': {
-                'tools': [
-                  {'name': 'query', 'description': 'Run query'},
-                ],
-              },
-            },
-            'tools/call' => {
-              'jsonrpc': '2.0',
-              'id': id,
-              'result': {
-                'content': [
-                  {'type': 'text', 'text': 'http-ok'},
-                ],
-              },
-            },
-            _ => {
-              'jsonrpc': '2.0',
-              'id': id,
-              'error': {'code': -32601, 'message': 'unknown'},
-            },
-          };
-          final bytes = utf8.encode(jsonEncode(reply));
-          req.response.headers
-            ..contentType = ContentType.json
-            ..contentLength = bytes.length;
-          req.response.add(bytes);
-          await req.response.close();
-        });
-
-        final httpUrl = 'http://127.0.0.1:${upstreamHttp.port}/mcp';
-        // Install an enabled Claude plugin exposing `plugin:demo:db`.
-        final pluginRoot = Directory(p.join(home.path, 'claude-plugin'))
-          ..createSync();
-        File(p.join(pluginRoot.path, '.mcp.json')).writeAsStringSync(
-          jsonEncode({
-            'mcpServers': {
-              'db': {'type': 'http', 'url': httpUrl},
-            },
-          }),
-        );
-        (File(p.join(home.path, '.claude', 'settings.json'))
-              ..parent.createSync(recursive: true))
-            .writeAsStringSync(
-              jsonEncode({
-                'enabledPlugins': {'demo@mkt': true},
-              }),
-            );
-        (File(
-              p.join(home.path, '.claude', 'plugins', 'installed_plugins.json'),
-            )..parent.createSync(recursive: true))
-            .writeAsStringSync(
-              jsonEncode({
-                'plugins': {
-                  'demo@mkt': [
-                    {'installPath': pluginRoot.path},
-                  ],
-                },
-              }),
-            );
-
-        File(p.join(home.path, '.claude.json')).writeAsStringSync(
-          jsonEncode({
-            'mcpServers': {
-              'user-stdio': {'command': stdioScript.path},
-              'baocode': {'type': 'http', 'url': httpUrl},
-              'initially-off': {'type': 'http', 'url': httpUrl},
-            },
-            'projects': {
-              project.path: {
-                'mcpServers': {
-                  'local-http': {'type': 'http', 'url': httpUrl},
-                },
-                'disabledMcpjsonServers': ['rejected-proj'],
-              },
-            },
-          }),
-        );
-        File(p.join(project.path, '.mcp.json')).writeAsStringSync(
-          jsonEncode({
-            'mcpServers': {
-              'proj-http': {'type': 'http', 'url': httpUrl},
-              'rejected-proj': {'type': 'http', 'url': httpUrl},
-            },
-          }),
-        );
-
         final harness = await _PluginHarness.start(
           env: {'HOME': home.path, 'PATH': Platform.environment['PATH'] ?? ''},
         );
         addTearDown(harness.close);
 
-        final opened = await harness.client.pluginMcpOpen(
-          sessionId: 'sess-1',
-          cwd: project.path,
-          disabledServers: {'initially-off'},
-          disabledTools: {
-            'user-stdio': {'secret_op'},
-          },
-          excludeServers: const ['baocode'],
-        );
+        final opened = await harness.client.pluginMcpOpen(cwd: project.path);
         expect(opened, isNotNull);
-        expect(opened!.sessionId, 'sess-1');
-        final byName = {
-          for (final s in opened.servers) s['name']! as String: s,
-        };
-        expect(
-          byName.keys,
-          unorderedEquals([
-            'user-stdio',
-            'proj-http',
-            'local-http',
-            'plugin:demo:db',
-          ]),
-        );
-        for (final entry in byName.values) {
-          expect(entry['type'], 'http');
-          expect(Uri.parse(entry['url']! as String).host, '127.0.0.1');
-          final headers = entry['headers']! as Map;
-          expect(headers['Authorization'], startsWith('Bearer '));
-        }
+        expect(opened!.sessionId, isNull);
+        expect(opened.servers, isEmpty);
+      },
+    );
 
-        // Auth is required on the loopback endpoint.
-        final unauth = await postMcp(byName['proj-http']!, {
+    test('bridges stdio, http, local, and plugin MCP servers with filtering, strict mode, dynamic switches, and close cleanup', () async {
+      final home = Directory.systemTemp.createTempSync('baocode-mcp-home-');
+      addTearDown(() => home.deleteSync(recursive: true));
+      final project = Directory(p.join(home.path, 'repo'))..createSync();
+      final pidFile = File(p.join(home.path, 'stdio.pid'));
+      final stdioScript = writeFakeStdioMcp(home, pidFile);
+
+      // Fake upstream HTTP MCP server.
+      final upstreamHttp = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(() => upstreamHttp.close(force: true));
+      upstreamHttp.listen((req) async {
+        final body = await utf8.decodeStream(req);
+        final msg = jsonDecode(body) as Map<String, Object?>;
+        final method = msg['method'];
+        final id = msg['id'];
+        if (id == null) {
+          req.response.statusCode = HttpStatus.accepted;
+          await req.response.close();
+          return;
+        }
+        final Object reply = switch (method) {
+          'initialize' => {
+            'jsonrpc': '2.0',
+            'id': id,
+            'result': {
+              'protocolVersion': '2025-06-18',
+              'capabilities': {'tools': <String, Object?>{}},
+              'serverInfo': {'name': 'fake-http', 'version': '1.0'},
+            },
+          },
+          'tools/list' => {
+            'jsonrpc': '2.0',
+            'id': id,
+            'result': {
+              'tools': [
+                {'name': 'query', 'description': 'Run query'},
+              ],
+            },
+          },
+          'tools/call' => {
+            'jsonrpc': '2.0',
+            'id': id,
+            'result': {
+              'content': [
+                {'type': 'text', 'text': 'http-ok'},
+              ],
+            },
+          },
+          _ => {
+            'jsonrpc': '2.0',
+            'id': id,
+            'error': {'code': -32601, 'message': 'unknown'},
+          },
+        };
+        final bytes = utf8.encode(jsonEncode(reply));
+        req.response.headers
+          ..contentType = ContentType.json
+          ..contentLength = bytes.length;
+        req.response.add(bytes);
+        await req.response.close();
+      });
+
+      final httpUrl = 'http://127.0.0.1:${upstreamHttp.port}/mcp';
+      // Install an enabled Claude plugin exposing `plugin:demo:db`.
+      final pluginRoot = Directory(p.join(home.path, 'claude-plugin'))
+        ..createSync();
+      File(p.join(pluginRoot.path, '.mcp.json')).writeAsStringSync(
+        jsonEncode({
+          'mcpServers': {
+            'db': {'type': 'http', 'url': httpUrl},
+          },
+        }),
+      );
+      (File(
+        p.join(home.path, '.claude', 'settings.json'),
+      )..parent.createSync(recursive: true)).writeAsStringSync(
+        jsonEncode({
+          'enabledPlugins': {'demo@mkt': true},
+        }),
+      );
+      (File(
+        p.join(home.path, '.claude', 'plugins', 'installed_plugins.json'),
+      )..parent.createSync(recursive: true)).writeAsStringSync(
+        jsonEncode({
+          'plugins': {
+            'demo@mkt': [
+              {'installPath': pluginRoot.path},
+            ],
+          },
+        }),
+      );
+
+      File(p.join(home.path, '.claude.json')).writeAsStringSync(
+        jsonEncode({
+          'mcpServers': {
+            'user-stdio': {'command': stdioScript.path},
+            'baocode': {'type': 'http', 'url': httpUrl},
+            'initially-off': {'type': 'http', 'url': httpUrl},
+          },
+          'projects': {
+            project.path: {
+              'mcpServers': {
+                'local-http': {'type': 'http', 'url': httpUrl},
+              },
+              'disabledMcpjsonServers': ['rejected-proj'],
+            },
+          },
+        }),
+      );
+      File(p.join(project.path, '.mcp.json')).writeAsStringSync(
+        jsonEncode({
+          'mcpServers': {
+            'proj-http': {'type': 'http', 'url': httpUrl},
+            'rejected-proj': {'type': 'http', 'url': httpUrl},
+          },
+        }),
+      );
+
+      final harness = await _PluginHarness.start(
+        env: {'HOME': home.path, 'PATH': Platform.environment['PATH'] ?? ''},
+      );
+      addTearDown(harness.close);
+
+      final opened = await harness.client.pluginMcpOpen(
+        sessionId: 'sess-1',
+        cwd: project.path,
+        disabledServers: {'initially-off'},
+        disabledTools: {
+          'user-stdio': {'secret_op'},
+        },
+        excludeServers: const ['baocode'],
+      );
+      expect(opened, isNotNull);
+      expect(opened!.sessionId, 'sess-1');
+      final byName = {for (final s in opened.servers) s['name']! as String: s};
+      expect(
+        byName.keys,
+        unorderedEquals([
+          'user-stdio',
+          'proj-http',
+          'local-http',
+          'plugin:demo:db',
+        ]),
+      );
+      for (final entry in byName.values) {
+        expect(entry['type'], 'http');
+        expect(Uri.parse(entry['url']! as String).host, '127.0.0.1');
+        final headers = entry['headers']! as Map;
+        expect(headers['Authorization'], startsWith('Bearer '));
+      }
+
+      // Auth is required on the loopback endpoint.
+      final unauth = await postMcp(byName['proj-http']!, {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/list',
+      }, omitAuth: true);
+      expect(unauth.status, HttpStatus.notFound);
+
+      // Colon-containing plugin server name routes properly.
+      final pluginCall = await postMcp(byName['plugin:demo:db']!, {
+        'jsonrpc': '2.0',
+        'id': 2,
+        'method': 'tools/call',
+        'params': {'name': 'query', 'arguments': <String, Object?>{}},
+      });
+      expect(pluginCall.status, HttpStatus.ok);
+      expect(
+        (((pluginCall.body! as Map)['result']! as Map)['content']! as List)
+            .first,
+        containsPair('text', 'http-ok'),
+      );
+
+      // Stdio server starts lazily on first request and filters disabled tool.
+      expect(pidFile.existsSync(), isFalse);
+      final listResp = await postMcp(byName['user-stdio']!, {
+        'jsonrpc': '2.0',
+        'id': 3,
+        'method': 'tools/list',
+      });
+      expect(listResp.status, HttpStatus.ok);
+      final listedTools =
+          (((listResp.body! as Map)['result']! as Map)['tools']! as List)
+              .map((t) => (t as Map)['name'])
+              .toList();
+      expect(listedTools, ['echo']);
+      final stdioPid = int.parse(pidFile.readAsStringSync().trim());
+      expect(isPidAlive(stdioPid), isTrue);
+
+      // Calling disabled tool returns JSON-RPC -32000; enabled tool succeeds.
+      final deniedTool = await postMcp(byName['user-stdio']!, {
+        'jsonrpc': '2.0',
+        'id': 4,
+        'method': 'tools/call',
+        'params': {'name': 'secret_op', 'arguments': <String, Object?>{}},
+      });
+      expect(((deniedTool.body! as Map)['error']! as Map)['code'], -32000);
+      final okTool = await postMcp(byName['user-stdio']!, {
+        'jsonrpc': '2.0',
+        'id': 5,
+        'method': 'tools/call',
+        'params': {'name': 'echo', 'arguments': <String, Object?>{}},
+      });
+      expect(
+        (((okTool.body! as Map)['result']! as Map)['content']! as List).first,
+        containsPair('text', 'stdio-ok'),
+      );
+
+      // Dynamic switch update: disable user-stdio, re-enable initially-off.
+      final updated = await harness.client.pluginMcpUpdateSwitches(
+        sessionId: 'sess-1',
+        disabledServers: {'user-stdio'},
+        disabledTools: const {},
+        deniedRules: const {},
+      );
+      expect(updated, isNotNull);
+      expect(updated!.found, isTrue);
+      final updatedNames = updated.servers
+          .map((s) => s['name']! as String)
+          .toSet();
+      expect(updatedNames, isNot(contains('user-stdio')));
+      expect(updatedNames, contains('initially-off'));
+
+      // Calling the now-disabled endpoint rejects with -32000 and stops stdio.
+      final disabledResp = await postMcp(byName['user-stdio']!, {
+        'jsonrpc': '2.0',
+        'id': 6,
+        'method': 'tools/list',
+      });
+      expect(((disabledResp.body! as Map)['error']! as Map)['code'], -32000);
+      await waitForPidExit(stdioPid);
+
+      // Unknown session returns found: false.
+      final missing = await harness.client.pluginMcpUpdateSwitches(
+        sessionId: 'no-such-session',
+        disabledServers: const {},
+      );
+      expect(missing, isNotNull);
+      expect(missing!.found, isFalse);
+      expect(missing.servers, isEmpty);
+
+      // Strict mode returns only flagSettings.mcpServers.
+      final strictEmpty = await harness.client.pluginMcpOpen(
+        sessionId: 'strict-empty',
+        cwd: project.path,
+        strict: true,
+      );
+      expect(strictEmpty!.sessionId, isNull);
+      expect(strictEmpty.servers, isEmpty);
+
+      final strictWithFlag = await harness.client.pluginMcpOpen(
+        sessionId: 'strict-flag',
+        cwd: project.path,
+        strict: true,
+        flagSettings: {
+          'mcpServers': {
+            'flag-only': {'type': 'http', 'url': httpUrl},
+          },
+        },
+      );
+      expect(strictWithFlag!.servers.map((s) => s['name']).toList(), [
+        'flag-only',
+      ]);
+      await harness.client.pluginMcpClose('strict-flag');
+
+      // Re-enable user-stdio, trigger spawn, then verify pluginMcpClose
+      // kills the stdio process and closes the HTTP server.
+      pidFile.deleteSync();
+      await harness.client.pluginMcpUpdateSwitches(
+        sessionId: 'sess-1',
+        disabledServers: const {},
+      );
+      final listAgain = await postMcp(byName['user-stdio']!, {
+        'jsonrpc': '2.0',
+        'id': 7,
+        'method': 'tools/list',
+      });
+      expect(
+        (((listAgain.body! as Map)['result']! as Map)['tools']! as List).length,
+        2,
+      );
+      final stdioPid2 = int.parse(pidFile.readAsStringSync().trim());
+      expect(isPidAlive(stdioPid2), isTrue);
+
+      await harness.client.pluginMcpClose('sess-1');
+      await waitForPidExit(stdioPid2);
+      await expectLater(
+        () => postMcp(byName['proj-http']!, {
+          'jsonrpc': '2.0',
+          'id': 8,
+          'method': 'tools/list',
+        }),
+        throwsA(isA<SocketException>()),
+      );
+    });
+
+    test(
+      'closes MCP bridge HTTP server and stdio process on client disconnect',
+      () async {
+        final home = Directory.systemTemp.createTempSync('baocode-mcp-disc-');
+        addTearDown(() => home.deleteSync(recursive: true));
+        final project = Directory(p.join(home.path, 'repo'))..createSync();
+        final pidFile = File(p.join(home.path, 'disc.pid'));
+        final stdioScript = writeFakeStdioMcp(home, pidFile);
+        File(p.join(home.path, '.claude.json')).writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'srv': {'command': stdioScript.path},
+            },
+          }),
+        );
+
+        final dataDir = Directory.systemTemp.createTempSync(
+          'baocode-mcp-dsrv-',
+        );
+        addTearDown(() => dataDir.deleteSync(recursive: true));
+        final toServer = StreamController<String>();
+        final toClient = StreamController<String>();
+        final serverPeer = RpcPeer(toServer.stream, toClient.add);
+        final streams = ServerStreams(serverPeer);
+        final plugins = ServerPlugins(
+          serverPeer,
+          streams,
+          dataDir: dataDir.path,
+          platform: machinePlatform(),
+          baseEnvironment: () async => {
+            'HOME': home.path,
+            'PATH': Platform.environment['PATH'] ?? '',
+          },
+          includeSystemRuntime: false,
+        );
+        addTearDown(plugins.dispose);
+        final client = RemoteClient(RpcPeer(toClient.stream, toServer.add));
+        addTearDown(client.peer.close);
+
+        final opened = await client.pluginMcpOpen(
+          sessionId: 'disc-1',
+          cwd: project.path,
+        );
+        final entry = opened!.servers.single;
+        final resp = await postMcp(entry, {
           'jsonrpc': '2.0',
           'id': 1,
           'method': 'tools/list',
-        }, omitAuth: true);
-        expect(unauth.status, HttpStatus.notFound);
-
-        // Colon-containing plugin server name routes properly.
-        final pluginCall = await postMcp(byName['plugin:demo:db']!, {
-          'jsonrpc': '2.0',
-          'id': 2,
-          'method': 'tools/call',
-          'params': {'name': 'query', 'arguments': <String, Object?>{}},
         });
-        expect(pluginCall.status, HttpStatus.ok);
-        expect(
-          (((pluginCall.body! as Map)['result']! as Map)['content']! as List)
-              .first,
-          containsPair('text', 'http-ok'),
-        );
+        expect(resp.status, HttpStatus.ok);
+        final spawnedPid = int.parse(pidFile.readAsStringSync().trim());
+        expect(isPidAlive(spawnedPid), isTrue);
 
-        // Stdio server starts lazily on first request and filters disabled tool.
-        expect(pidFile.existsSync(), isFalse);
-        final listResp = await postMcp(byName['user-stdio']!, {
-          'jsonrpc': '2.0',
-          'id': 3,
-          'method': 'tools/list',
-        });
-        expect(listResp.status, HttpStatus.ok);
-        final listedTools =
-            (((listResp.body! as Map)['result']! as Map)['tools']! as List)
-                .map((t) => (t as Map)['name'])
-                .toList();
-        expect(listedTools, ['echo']);
-        final stdioPid = int.parse(pidFile.readAsStringSync().trim());
-        expect(isPidAlive(stdioPid), isTrue);
-
-        // Calling disabled tool returns JSON-RPC -32000; enabled tool succeeds.
-        final deniedTool = await postMcp(byName['user-stdio']!, {
-          'jsonrpc': '2.0',
-          'id': 4,
-          'method': 'tools/call',
-          'params': {'name': 'secret_op', 'arguments': <String, Object?>{}},
-        });
-        expect(((deniedTool.body! as Map)['error']! as Map)['code'], -32000);
-        final okTool = await postMcp(byName['user-stdio']!, {
-          'jsonrpc': '2.0',
-          'id': 5,
-          'method': 'tools/call',
-          'params': {'name': 'echo', 'arguments': <String, Object?>{}},
-        });
-        expect(
-          (((okTool.body! as Map)['result']! as Map)['content']! as List).first,
-          containsPair('text', 'stdio-ok'),
-        );
-
-        // Dynamic switch update: disable user-stdio, re-enable initially-off.
-        final updated = await harness.client.pluginMcpUpdateSwitches(
-          sessionId: 'sess-1',
-          disabledServers: {'user-stdio'},
-          disabledTools: const {},
-          deniedRules: const {},
-        );
-        expect(updated, isNotNull);
-        expect(updated!.found, isTrue);
-        final updatedNames = updated.servers
-            .map((s) => s['name']! as String)
-            .toSet();
-        expect(updatedNames, isNot(contains('user-stdio')));
-        expect(updatedNames, contains('initially-off'));
-
-        // Calling the now-disabled endpoint rejects with -32000 and stops stdio.
-        final disabledResp = await postMcp(byName['user-stdio']!, {
-          'jsonrpc': '2.0',
-          'id': 6,
-          'method': 'tools/list',
-        });
-        expect(((disabledResp.body! as Map)['error']! as Map)['code'], -32000);
-        await waitForPidExit(stdioPid);
-
-        // Unknown session returns found: false.
-        final missing = await harness.client.pluginMcpUpdateSwitches(
-          sessionId: 'no-such-session',
-          disabledServers: const {},
-        );
-        expect(missing, isNotNull);
-        expect(missing!.found, isFalse);
-        expect(missing.servers, isEmpty);
-
-        // Strict mode returns only flagSettings.mcpServers.
-        final strictEmpty = await harness.client.pluginMcpOpen(
-          sessionId: 'strict-empty',
-          cwd: project.path,
-          strict: true,
-        );
-        expect(strictEmpty!.sessionId, isNull);
-        expect(strictEmpty.servers, isEmpty);
-
-        final strictWithFlag = await harness.client.pluginMcpOpen(
-          sessionId: 'strict-flag',
-          cwd: project.path,
-          strict: true,
-          flagSettings: {
-            'mcpServers': {
-              'flag-only': {'type': 'http', 'url': httpUrl},
-            },
-          },
-        );
-        expect(
-          strictWithFlag!.servers.map((s) => s['name']).toList(),
-          ['flag-only'],
-        );
-        await harness.client.pluginMcpClose('strict-flag');
-
-        // Re-enable user-stdio, trigger spawn, then verify pluginMcpClose
-        // kills the stdio process and closes the HTTP server.
-        pidFile.deleteSync();
-        await harness.client.pluginMcpUpdateSwitches(
-          sessionId: 'sess-1',
-          disabledServers: const {},
-        );
-        final listAgain = await postMcp(byName['user-stdio']!, {
-          'jsonrpc': '2.0',
-          'id': 7,
-          'method': 'tools/list',
-        });
-        expect(
-          (((listAgain.body! as Map)['result']! as Map)['tools']! as List)
-              .length,
-          2,
-        );
-        final stdioPid2 = int.parse(pidFile.readAsStringSync().trim());
-        expect(isPidAlive(stdioPid2), isTrue);
-
-        await harness.client.pluginMcpClose('sess-1');
-        await waitForPidExit(stdioPid2);
+        // Simulate client disconnect by closing the server's incoming stream.
+        await toServer.close();
+        await waitForPidExit(spawnedPid);
         await expectLater(
-          () => postMcp(byName['proj-http']!, {
+          () => postMcp(entry, {
             'jsonrpc': '2.0',
-            'id': 8,
+            'id': 2,
             'method': 'tools/list',
           }),
           throwsA(isA<SocketException>()),
@@ -1353,87 +1406,28 @@ done
       },
     );
 
-    test('closes MCP bridge HTTP server and stdio process on client disconnect', () async {
-      final home = Directory.systemTemp.createTempSync('baocode-mcp-disc-');
-      addTearDown(() => home.deleteSync(recursive: true));
-      final project = Directory(p.join(home.path, 'repo'))..createSync();
-      final pidFile = File(p.join(home.path, 'disc.pid'));
-      final stdioScript = writeFakeStdioMcp(home, pidFile);
-      File(p.join(home.path, '.claude.json')).writeAsStringSync(
-        jsonEncode({
-          'mcpServers': {
-            'srv': {'command': stdioScript.path},
-          },
-        }),
-      );
+    test(
+      'falls back gracefully when older server lacks brief/MCP RPCs',
+      () async {
+        final toServer = StreamController<String>();
+        final toClient = StreamController<String>();
+        final serverPeer = RpcPeer(toServer.stream, toClient.add);
+        addTearDown(serverPeer.close);
+        final client = RemoteClient(RpcPeer(toClient.stream, toServer.add));
+        addTearDown(client.peer.close);
 
-      final dataDir = Directory.systemTemp.createTempSync('baocode-mcp-dsrv-');
-      addTearDown(() => dataDir.deleteSync(recursive: true));
-      final toServer = StreamController<String>();
-      final toClient = StreamController<String>();
-      final serverPeer = RpcPeer(toServer.stream, toClient.add);
-      final streams = ServerStreams(serverPeer);
-      final plugins = ServerPlugins(
-        serverPeer,
-        streams,
-        dataDir: dataDir.path,
-        platform: machinePlatform(),
-        baseEnvironment: () async => {
-          'HOME': home.path,
-          'PATH': Platform.environment['PATH'] ?? '',
-        },
-        includeSystemRuntime: false,
-      );
-      addTearDown(plugins.dispose);
-      final client = RemoteClient(RpcPeer(toClient.stream, toServer.add));
-      addTearDown(client.peer.close);
-
-      final opened = await client.pluginMcpOpen(
-        sessionId: 'disc-1',
-        cwd: project.path,
-      );
-      final entry = opened!.servers.single;
-      final resp = await postMcp(entry, {
-        'jsonrpc': '2.0',
-        'id': 1,
-        'method': 'tools/list',
-      });
-      expect(resp.status, HttpStatus.ok);
-      final spawnedPid = int.parse(pidFile.readAsStringSync().trim());
-      expect(isPidAlive(spawnedPid), isTrue);
-
-      // Simulate client disconnect by closing the server's incoming stream.
-      await toServer.close();
-      await waitForPidExit(spawnedPid);
-      await expectLater(
-        () => postMcp(entry, {
-          'jsonrpc': '2.0',
-          'id': 2,
-          'method': 'tools/list',
-        }),
-        throwsA(isA<SocketException>()),
-      );
-    });
-
-    test('falls back gracefully when older server lacks brief/MCP RPCs', () async {
-      final toServer = StreamController<String>();
-      final toClient = StreamController<String>();
-      final serverPeer = RpcPeer(toServer.stream, toClient.add);
-      addTearDown(serverPeer.close);
-      final client = RemoteClient(RpcPeer(toClient.stream, toServer.add));
-      addTearDown(client.peer.close);
-
-      expect(await client.pluginBrief(cwd: '/tmp/proj'), isNull);
-      expect(await client.pluginMcpOpen(cwd: '/tmp/proj'), isNull);
-      expect(
-        await client.pluginMcpUpdateSwitches(
-          sessionId: 's1',
-          disabledServers: {'a'},
-        ),
-        isNull,
-      );
-      await client.pluginMcpClose('s1');
-    });
+        expect(await client.pluginBrief(cwd: '/tmp/proj'), isNull);
+        expect(await client.pluginMcpOpen(cwd: '/tmp/proj'), isNull);
+        expect(
+          await client.pluginMcpUpdateSwitches(
+            sessionId: 's1',
+            disabledServers: {'a'},
+          ),
+          isNull,
+        );
+        await client.pluginMcpClose('s1');
+      },
+    );
 
     test('forwards extra proxy env from pluginMcpOpen into bridged stdio MCP server', () async {
       final home = Directory.systemTemp.createTempSync('baocode-mcp-proxy-');

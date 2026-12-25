@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/usage/usage_capture.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_prices.dart';
@@ -1063,6 +1064,133 @@ void main() {
         final costs = turnCostsOf(calls, turns, prices: prices);
         expect(costs[0]?.text, r'$1.00');
         expect(costs[1]?.text, r'$5.00');
+      },
+    );
+
+    test(
+      'raw content capture defaults on, backfills previously disabled settings once, and respects later manual off',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('usage-trace-default-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+
+        final settingsFile = File('${dir.path}/settings.json')
+          ..writeAsStringSync('{"usage.trace": false}\n');
+        final storageFile = File('${dir.path}/storage.json')
+          ..writeAsStringSync('{}\n');
+
+        final settings = UserSettings(settingsFile.path);
+        final storage = GlobalStorage(storageFile.path);
+        addTearDown(() {
+          settings.dispose();
+          storage.dispose();
+        });
+        await settings.load();
+        await storage.load();
+
+        // Fresh ledger defaults trace to true.
+        final now = DateTime(2026, 11, 1, 12);
+        final migrated = UsageLedger(MemoryUsageStorage(), clock: () => now);
+        addTearDown(migrated.dispose);
+        expect(migrated.trace, isTrue);
+
+        // Following pre-existing settings where usage.trace was false migrates
+        // it to ON once and records the migration marker in global storage.
+        migrated.follow(settings, storage: storage);
+        expect(migrated.trace, isTrue);
+
+        // Wait for async persistence of migration writes.
+        for (var i = 0; i < 40; i++) {
+          if (storage.get<bool>(UsageLedger.traceDefaultOnMigratedKey) == true &&
+              settings[UsageLedger.traceKey] == null) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(settings[UsageLedger.traceKey], isNull);
+        expect(
+          storage.get<bool>(UsageLedger.traceDefaultOnMigratedKey),
+          isTrue,
+        );
+
+        // Manually turning it off persists false and stays off across restarts.
+        await migrated.save(UsageLedger.traceKey, false);
+        expect(migrated.trace, isFalse);
+        expect(settings[UsageLedger.traceKey], isFalse);
+
+        final settings2 = UserSettings(settingsFile.path);
+        final storage2 = GlobalStorage(storageFile.path);
+        addTearDown(() {
+          settings2.dispose();
+          storage2.dispose();
+        });
+        await settings2.load();
+        await storage2.load();
+
+        final restarted = UsageLedger(MemoryUsageStorage(), clock: () => now);
+        addTearDown(restarted.dispose);
+        restarted.follow(settings2, storage: storage2);
+        expect(restarted.trace, isFalse);
+
+        // Manually turning it back on removes the explicit false override.
+        await restarted.save(UsageLedger.traceKey, null);
+        expect(restarted.trace, isTrue);
+        expect(settings2[UsageLedger.traceKey], isNull);
+      },
+    );
+
+    test(
+      'previously unset usage.trace starts on, marks migration done, and stays off after manual disable',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('usage-trace-unset-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+
+        final settingsFile = File('${dir.path}/settings.json')
+          ..writeAsStringSync('{}\n');
+        final storageFile = File('${dir.path}/storage.json')
+          ..writeAsStringSync('{}\n');
+
+        final settings = UserSettings(settingsFile.path);
+        final storage = GlobalStorage(storageFile.path);
+        addTearDown(() {
+          settings.dispose();
+          storage.dispose();
+        });
+        await settings.load();
+        await storage.load();
+
+        final now = DateTime(2026, 11, 1, 12);
+        final ledger = UsageLedger(MemoryUsageStorage(), clock: () => now);
+        addTearDown(ledger.dispose);
+        ledger.follow(settings, storage: storage);
+        expect(ledger.trace, isTrue);
+
+        for (var i = 0; i < 40; i++) {
+          if (storage.get<bool>(UsageLedger.traceDefaultOnMigratedKey) == true) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          storage.get<bool>(UsageLedger.traceDefaultOnMigratedKey),
+          isTrue,
+        );
+
+        await ledger.save(UsageLedger.traceKey, false);
+        expect(ledger.trace, isFalse);
+
+        final settings2 = UserSettings(settingsFile.path);
+        final storage2 = GlobalStorage(storageFile.path);
+        addTearDown(() {
+          settings2.dispose();
+          storage2.dispose();
+        });
+        await settings2.load();
+        await storage2.load();
+
+        final restarted = UsageLedger(MemoryUsageStorage(), clock: () => now);
+        addTearDown(restarted.dispose);
+        restarted.follow(settings2, storage: storage2);
+        expect(restarted.trace, isFalse);
       },
     );
   });

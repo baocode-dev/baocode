@@ -1,23 +1,19 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
-import '../../orchestrator/orchestrator_mode.dart'
-    show formatOrchestratorShortModel;
-import '../message_times.dart';
 import '../panels/interaction_panel.dart' show PanelButton;
 import '../session_links.dart';
 import 'agent_message_block.dart';
 import 'assistant_text.dart';
-import 'message_time.dart';
 
 /// A message another agent sent the agent, not the user's bubble: a
 /// subagent's (SendMessage), under its name (what it was given to do), or
 /// another conversation's (handing work on, or reporting back), under its
 /// title. It cannot be edited.
 ///
-/// Renders as a pure-content single-line right-aligned IM bubble with
-/// BaoCode's native top-right curved tail and a bare colored kernel/plugin
-/// icon. Clicking expands the full Markdown body in place.
+/// Renders as a plain-text collapsible step row
+/// (`收到信息 [内核icon] 名称 ↙ [时间]`), with no leading icon or bubble;
+/// clicking expands the full Markdown body (and full timestamp) in place.
 class AgentMessageCard extends StatelessWidget {
   const AgentMessageCard({
     super.key,
@@ -49,31 +45,42 @@ class AgentMessageCard extends StatelessWidget {
     final links = SessionLinks.of(context);
     final linkedSession = session;
     final opens = links != null && linkedSession != null;
-    final model = switch (linkedSession) {
+    final linkedModel = switch (linkedSession) {
       final id? => links?.modelOf(id),
       null => null,
     };
+    final rosterKernel =
+        (linkedSession != null
+            ? ChatKernelScope.maybePeerKernelOf(context, linkedSession)
+            : null) ??
+        ChatKernelScope.maybePeerKernelOf(context, agent);
+    final peerKernel = rosterKernel ?? linkedModel;
 
-    final timeWidget = switch (sentAt) {
-      final at? => ListenableBuilder(
-        listenable: MessageTimes.shown,
-        builder: (context, _) => MessageTimes.shown.value
-            ? MessageTimeLabel(at: at)
-            : const SizedBox.shrink(),
-      ),
-      null => null,
+    // Resolve model + effort from authoritative roster first, then linked
+    // session model, then session default badge (e.g. native swarm worker
+    // inheriting coordinator's model).
+    final rosterModel =
+        (linkedSession != null
+            ? ChatKernelScope.maybePeerModelOf(context, linkedSession)
+            : null) ??
+        ChatKernelScope.maybePeerModelOf(context, agent);
+    final resolvedBadge = switch (rosterModel) {
+      final m? when m.trim().isNotEmpty => m,
+      _ => switch (linkedModel) {
+        final m? when m.trim().isNotEmpty => formatAgentModelAndEffort(m),
+        _ => ChatKernelScope.maybeModelBadgeOf(context) ?? '',
+      },
     };
 
-    final shortModel = model == null ? '' : formatOrchestratorShortModel(model);
     return AgentMessageBlock(
       direction: AgentMessageDirection.inbound,
       peerName: agent,
-      modelBadge: shortModel.isEmpty ? null : shortModel,
-      kernelId: model,
+      modelBadge: resolvedBadge.isEmpty ? null : resolvedBadge,
+      kernelId: peerKernel,
       avatarTooltip: agent,
       semanticsLabel: l10n.chatAgentMessageSemantics(agent),
       preview: extractMessagePreview(text),
-      trailingTime: timeWidget,
+      sentAt: sentAt,
       trailingAction: opens
           ? _AnswerButton(links: links, session: linkedSession)
           : null,

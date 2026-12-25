@@ -357,8 +357,6 @@ describe("Antigravity plugin MCP & watchdog stall resilience E2E", () => {
     const timings: AgyTransportTimings = {
       mcpRequestTimeoutMs: 120,
       mcpBodyTimeoutMs: 90,
-      stallAfterMs: 10_000,
-      checkEveryMs: 50,
     };
     const transport = new AgyTransport(ctx, { runtime, timings });
     cleanup.push(() => transport.end());
@@ -448,10 +446,7 @@ describe("Antigravity plugin MCP & watchdog stall resilience E2E", () => {
       runtime,
       timings: {
         mcpRequestTimeoutMs: 120,
-        stallAfterMs: 60_000,
-        waitingStallAfterMs: 60_000,
         cancelGraceMs: 40,
-        checkEveryMs: 25,
       },
     });
     cleanup.push(() => transport.end());
@@ -503,64 +498,10 @@ describe("Antigravity plugin MCP & watchdog stall resilience E2E", () => {
     await waitFor(() => stream.some((m) => m.type === "result"));
   });
 
-  test("stuck running tool hits waitingStallAfterMs while human approval still pauses watchdog", async () => {
+  test("pending human approval completes cleanly without being timed out", async () => {
     const dir = mkdtempSync(join(tmpdir(), "baocode-agy-waiting-stall-"));
     cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
 
-    // Case A: Running tool call stalls forever -> bounded by waitingStallAfterMs.
-    const stuckToolRuntime = new FakeRuntime(
-      () =>
-        new FakeAcpTransport((agent, method) => {
-          if (method === "initialize") return { protocolVersion: 1 };
-          if (method === "session/new") return { sessionId: "agy-tool-1" };
-          if (method === "session/set_config_option" || method === "session/set_mode") {
-            return {};
-          }
-          if (method === "session/prompt") {
-            agent.say("agy-tool-1", {
-              sessionUpdate: "tool_call",
-              toolCallId: "tc-stuck",
-              title: "Bash",
-              kind: "execute",
-              status: "in_progress",
-              rawInput: { command: "sleep 99999" },
-            });
-            return new Promise(() => {});
-          }
-          return {};
-        }),
-    );
-
-    const ctxA = createCtx({ root: dir });
-    const transportA = new AgyTransport(ctxA.ctx, {
-      runtime: stuckToolRuntime,
-      timings: {
-        stallAfterMs: 80,
-        waitingStallAfterMs: 160,
-        checkEveryMs: 20,
-        sleepToleranceMs: 2_000,
-        cancelGraceMs: 40,
-      },
-    });
-    cleanup.push(() => transportA.end());
-
-    const t0 = Date.now();
-    transportA.write({
-      type: "user",
-      uuid: "u-stuck-tool",
-      message: { role: "user", content: [{ type: "text", text: "run forever" }] },
-    });
-    await waitFor(() => ctxA.stream.some((m) => m.type === "result"));
-    const elapsed = Date.now() - t0;
-    // Must wait past stallAfterMs(80ms) and fire around waitingStallAfterMs(160ms).
-    expect(elapsed).toBeGreaterThanOrEqual(130);
-    expect(elapsed).toBeLessThan(2_000);
-    const resA = ctxA.stream.find((m) => m.type === "result")!;
-    expect(resA.is_error).toBe(true);
-    expect(resA.result).toBe("Antigravity stopped answering, and was restarted.");
-    expect(stuckToolRuntime.started[0].ended).toBe(true);
-
-    // Case B: Pending human approval pauses watchdog longer than waitingStallAfterMs without false stall.
     const approvalRuntime = new FakeRuntime(
       () =>
         new FakeAcpTransport(async (agent, method) => {
@@ -592,10 +533,6 @@ describe("Antigravity plugin MCP & watchdog stall resilience E2E", () => {
     const transportB = new AgyTransport(ctxB.ctx, {
       runtime: approvalRuntime,
       timings: {
-        stallAfterMs: 80,
-        waitingStallAfterMs: 120,
-        checkEveryMs: 20,
-        sleepToleranceMs: 2_000,
         cancelGraceMs: 40,
       },
     });
@@ -617,7 +554,6 @@ describe("Antigravity plugin MCP & watchdog stall resilience E2E", () => {
       message: { role: "user", content: [{ type: "text", text: "ask me" }] },
     });
     await waitFor(() => permReqId !== null);
-    // Hold approval for 240ms (> both stallAfterMs=80 and waitingStallAfterMs=120).
     await Bun.sleep(240);
     transportB.write({
       type: "control_response",
@@ -631,96 +567,5 @@ describe("Antigravity plugin MCP & watchdog stall resilience E2E", () => {
     const resB = ctxB.stream.find((m) => m.type === "result")!;
     expect(resB.is_error).toBe(false);
     expect(approvalRuntime.started[0].ended).toBe(false);
-  });
-
-  test("running background command suspends watchdog until it finishes, then catches subsequent stall", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "baocode-agy-bg-wait-"));
-    cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
-    const sid = "agy-bg-wait-1";
-
-    let fakeAgent: FakeAcpTransport | null = null;
-    const runtime = new FakeRuntime(
-      () =>
-        new FakeAcpTransport((agent, method) => {
-          fakeAgent = agent;
-          if (method === "initialize") return { protocolVersion: 1 };
-          if (method === "session/new") return { sessionId: sid };
-          if (method === "session/set_config_option" || method === "session/set_mode") {
-            return {};
-          }
-          if (method === "session/prompt") {
-            agent.say(sid, {
-              sessionUpdate: "tool_call",
-              toolCallId: "tc-bg-watch",
-              title: "Watch release build",
-              kind: "execute",
-              status: "in_progress",
-              rawInput: {
-                CommandLine: "gh run watch 51732399234",
-                toolSummary: "Watch Release build run 51732399234",
-              },
-              content: [
-                {
-                  type: "content",
-                  content: {
-                    text: `Tool is running as a background task with task id: ${sid}/task-445`,
-                  },
-                },
-              ],
-            });
-            return new Promise(() => {});
-          }
-          return {};
-        }),
-    );
-
-    const ctx = createCtx({ root: dir });
-    const transport = new AgyTransport(ctx.ctx, {
-      runtime,
-      timings: {
-        stallAfterMs: 90,
-        waitingStallAfterMs: 140,
-        backgroundStallAfterMs: 140,
-        checkEveryMs: 20,
-        sleepToleranceMs: 2_000,
-        cancelGraceMs: 40,
-        bgTaskPollIntervalMs: 20,
-      },
-    });
-    cleanup.push(() => transport.end());
-
-    transport.write({
-      type: "user",
-      uuid: "u-watch",
-      message: { role: "user", content: [{ type: "text", text: "watch release" }] },
-    });
-
-    await waitFor(() =>
-      ctx.stream.some(
-        (m) =>
-          m.type === "system" &&
-          m.subtype === "task_started" &&
-          m.task_type === "local_bash",
-      ),
-    );
-
-    // Silent past both stallAfterMs (90ms) and waitingStallAfterMs (140ms):
-    // must NOT false-stall while background command is running.
-    await Bun.sleep(260);
-    expect(ctx.stream.some((m) => m.type === "result")).toBe(false);
-    expect(runtime.started[0].ended).toBe(false);
-
-    // Complete the background command; session/prompt still hangs without ending -> watchdog catches it.
-    fakeAgent!.say(sid, {
-      sessionUpdate: "tool_call_update",
-      toolCallId: "tc-bg-watch",
-      status: "completed",
-      content: [{ type: "content", content: { text: "Build succeeded" } }],
-    });
-
-    await waitFor(() => ctx.stream.some((m) => m.type === "result"));
-    const res = ctx.stream.find((m) => m.type === "result")!;
-    expect(res.is_error).toBe(true);
-    expect(res.result).toBe("Antigravity stopped answering, and was restarted.");
   });
 });

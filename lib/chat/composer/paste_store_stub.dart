@@ -4,6 +4,8 @@ String? pastesDirectory() => null;
 
 String? savePaste(String text) => null;
 
+Future<String?> savePasteAsync(String text) async => null;
+
 String? saveImage(Uint8List bytes, String extension) => null;
 
 Future<String?> readPaste(String path) async => null;

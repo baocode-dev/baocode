@@ -658,4 +658,98 @@ void main() {
       await settleAnimations(tester);
     });
   });
+
+  group('offstage and muted ticker dismissal (#1652)', () {
+    testWidgets(
+      'closing a FloatingLayer while TickerMode is disabled clears it at once',
+      (tester) async {
+        Future<void> pumpLayer({
+          required bool visible,
+          required bool tickerEnabled,
+        }) => tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: TickerMode(
+                enabled: tickerEnabled,
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: FloatingLayer(
+                    visible: visible,
+                    builder: (_) => const SizedBox(
+                      width: 120,
+                      height: 60,
+                      child: Text('Ghost menu'),
+                    ),
+                    child: const SizedBox(
+                      width: 80,
+                      height: 24,
+                      child: Text('Anchor'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await pumpLayer(visible: true, tickerEnabled: true);
+        await tester.pump();
+        expect(find.text('Ghost menu'), findsOneWidget);
+
+        // Switching tabs disables TickerMode while the popover closes.
+        await pumpLayer(visible: false, tickerEnabled: false);
+        await tester.pump();
+        expect(find.text('Ghost menu'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'FloatingLayer hides its overlay when an ancestor becomes Offstage',
+      (tester) async {
+        Future<void> pumpTab({required bool offstage}) => tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Stack(
+                children: [
+                  Offstage(
+                    offstage: offstage,
+                    child: TickerMode(
+                      enabled: !offstage,
+                      child: Align(
+                        alignment: Alignment.bottomLeft,
+                        child: FloatingLayer(
+                          visible: true,
+                          builder: (_) => const SizedBox(
+                            width: 120,
+                            height: 60,
+                            child: Text('Tab A menu'),
+                          ),
+                          child: const SizedBox(
+                            width: 80,
+                            height: 24,
+                            child: Text('Tab A anchor'),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (offstage) const Center(child: Text('Tab B')),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        await pumpTab(offstage: false);
+        await tester.pump();
+        expect(find.text('Tab A menu'), findsOneWidget);
+
+        await pumpTab(offstage: true);
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Tab B'), findsOneWidget);
+        expect(find.text('Tab A menu'), findsNothing);
+      },
+    );
+  });
 }

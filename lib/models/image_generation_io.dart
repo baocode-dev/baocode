@@ -42,6 +42,7 @@ class ImageGenerator {
     ProviderModel model,
     ImageRequest request, {
     String? session,
+    void Function(ProviderAccount account)? onAccount,
   }) async {
     final route = await NetworkProxy.instance.resolve();
     final client = HttpClient(context: await upstreamSecurityContext())
@@ -55,12 +56,14 @@ class ImageGenerator {
           model,
           request,
           session,
+          onAccount: onAccount,
         ),
         (ProviderProtocol.antigravity, _) => await _antigravity(
           speaking,
           model,
           request,
           session,
+          onAccount: onAccount,
         ),
         (ProviderProtocol.gemini, _) => await _gemini(
           client,
@@ -158,8 +161,9 @@ class ImageGenerator {
     ModelProvider provider,
     ProviderModel model,
     ImageRequest request,
-    String? session,
-  ) async {
+    String? session, {
+    void Function(ProviderAccount account)? onAccount,
+  }) async {
     final endpoints = codex.endpoints;
     final edit = request.references.isNotEmpty;
     final url = edit ? endpoints.imageEdits : endpoints.imageGenerations;
@@ -184,6 +188,7 @@ class ImageGenerator {
       contentType: type,
       session: session,
       timeout: timeout,
+      onAccount: onAccount,
     );
     if (status < 400) return parseImagesResponse(_decode(text, url));
     if (status != 404 && status != 405) {
@@ -210,6 +215,7 @@ class ImageGenerator {
       session: session,
       events: true,
       timeout: timeout,
+      onAccount: onAccount,
     );
     if (answered >= 400) {
       throw UpstreamException(
@@ -227,8 +233,9 @@ class ImageGenerator {
     ModelProvider provider,
     ProviderModel model,
     ImageRequest request,
-    String? session,
-  ) async {
+    String? session, {
+    void Function(ProviderAccount account)? onAccount,
+  }) async {
     final body = antigravityImageRequest(request);
     final want = request.count < 1 ? 1 : request.count;
     final out = <GeneratedImage>[];
@@ -239,6 +246,7 @@ class ImageGenerator {
         body,
         session: session,
         timeout: timeout,
+        onAccount: onAccount,
       );
       if (status >= 400) {
         throw UpstreamException(
@@ -339,7 +347,12 @@ class ImageGenerator {
   ) async {
     final url = image.url;
     if (image.bytes != null || url == null) return image;
-    final response = await sendHttpRequest(client, 'GET', url, timeout: timeout);
+    final response = await sendHttpRequest(
+      client,
+      'GET',
+      url,
+      timeout: timeout,
+    );
     if (response.statusCode >= 400) {
       await drainHttpResponse(response);
       throw UpstreamException(

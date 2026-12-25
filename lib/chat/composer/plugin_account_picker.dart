@@ -181,6 +181,7 @@ class _PluginAccountPickerState extends State<PluginAccountPicker> {
     );
 
     return ComposerPicker(
+      resetScope: widget.session,
       options: options,
       selected: selectedOption,
       label: active.label,

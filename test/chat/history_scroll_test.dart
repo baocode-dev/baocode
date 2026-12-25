@@ -453,6 +453,28 @@ void main() {
       expect(_text('Turn 3 step '), findsWidgets);
     });
 
+    testWidgets(
+      'an inbound agent-message wakeup leaves them reading where they are',
+      (tester) async {
+        final feed = await readTurnThatEnded(tester);
+        final pixels = _position(tester).pixels;
+        expect(_text('Turn 3 step '), findsWidgets);
+
+        feed.update([
+          ...feed.items,
+          const UserMessageItem(
+            text: 'Board #13: @指挥官 [done] finished',
+            fromAgent: '探索',
+          ),
+        ], streaming: true);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(_position(tester).pixels, pixels);
+        expect(_text('Turn 3 step '), findsWidgets);
+      },
+    );
+
     testWidgets('one the user sent brings the bottom into view', (
       tester,
     ) async {

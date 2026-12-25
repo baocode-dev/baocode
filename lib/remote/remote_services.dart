@@ -17,6 +17,7 @@ import '../ide/host_paths.dart';
 import '../ide/lsp/lsp_process.dart';
 import '../ide/lsp/lsp_workspace_resolver.dart' show lspWatchExcludedDirs;
 import '../ide/search/text_search.dart';
+import '../ide/terminal/links/terminal_link_parsing.dart';
 import '../ide/terminal/pty.dart';
 import '../ide/terminal/terminal_instance.dart';
 import '../ide/terminal/terminal_profiles.dart';
@@ -299,11 +300,23 @@ TerminalBackend remoteTerminalBackend(SshHost host) => TerminalBackend(
   },
   linkStat: (path) async {
     try {
-      return await (await host.ready).stat(path) != null;
+      return switch (await (await host.ready).stat(path)) {
+        null => null,
+        'directory' => true,
+        _ => false,
+      };
     } on Object {
       return null;
     }
   },
+  // The host's paths, not this machine's: a WSL distribution's terminals
+  // are Linux, a Mac's are macOS, and a Windows host's are Windows.
+  os: () => switch (host.hello?.platform.os) {
+    'win' => OperatingSystem.windows,
+    'darwin' => OperatingSystem.macintosh,
+    _ => OperatingSystem.linux,
+  },
+  userHome: () => host.home,
   supported: true,
 );
 
@@ -427,10 +440,7 @@ LspDirectoryWatcher remoteLspWatcher(SshHost host) =>
           host,
           (client) => client.watchTree(
             root,
-            excluded: {
-              ...ideIndexExcludedDirectories,
-              ...lspWatchExcludedDirs,
-            },
+            excluded: {...ideIndexExcludedDirectories, ...lspWatchExcludedDirs},
           ),
         ).map(
           (event) => LspFileEvent(event.path, switch (event.change) {

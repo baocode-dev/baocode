@@ -74,10 +74,6 @@ import type {
 const DEFAULT_VERSION_TIMEOUT_MS = 3_000;
 const DEFAULT_INIT_TIMEOUT_MS = 60_000;
 const DEFAULT_TERMINAL_OUTPUT_LIMIT = 256 * 1024;
-const DEFAULT_STALL_AFTER_MS = 5 * 60_000;
-const DEFAULT_TOOL_STALL_AFTER_MS = 12 * 60_000;
-const DEFAULT_STALL_CHECK_EVERY_MS = 15_000;
-const DEFAULT_SLEEP_TOLERANCE_MS = 10_000;
 const DEFAULT_CANCEL_GRACE_MS = 10_000;
 const MAX_LCS_CELLS = 250_000;
 const MAX_SYMLINK_DEPTH = 40;
@@ -1513,58 +1509,16 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     let intentionalClose = false;
     let activeTurnId: string | null = null;
     let cancelled = false;
-    let stalled = false;
-    let lastActivityAt = 0;
-    let stallTimer: ReturnType<typeof setInterval> | null = null;
     let cancelGraceTimer: ReturnType<typeof setTimeout> | null = null;
     let loadingHistory = false;
 
-    const stallAfterMs = opts.stallAfterMs ?? DEFAULT_STALL_AFTER_MS;
-    const toolStallAfterMs =
-      opts.toolStallAfterMs ??
-      (opts.stallAfterMs !== undefined
-        ? Math.max(opts.stallAfterMs * 2, opts.stallAfterMs)
-        : DEFAULT_TOOL_STALL_AFTER_MS);
-    const stallCheckEveryMs =
-      opts.stallCheckEveryMs ??
-      (stallAfterMs > 0
-        ? Math.min(
-            DEFAULT_STALL_CHECK_EVERY_MS,
-            Math.max(10, Math.floor(stallAfterMs / 4)),
-          )
-        : DEFAULT_STALL_CHECK_EVERY_MS);
-    const sleepToleranceMs =
-      opts.sleepToleranceMs ?? DEFAULT_SLEEP_TOLERANCE_MS;
     const cancelGraceMs = opts.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
 
-    function touchActivity(): void {
-      lastActivityAt = Date.now();
-    }
-
     function clearTurnTimers(): void {
-      if (stallTimer !== null) {
-        clearInterval(stallTimer);
-        stallTimer = null;
-      }
       if (cancelGraceTimer !== null) {
         clearTimeout(cancelGraceTimer);
         cancelGraceTimer = null;
       }
-    }
-
-    function hasActiveToolOrTerminal(turnStartedAt: number): boolean {
-      for (const term of terminals.values()) {
-        if (term.exitStatus === null) return true;
-      }
-      for (const call of toolCalls.values()) {
-        if (
-          call.startedAt >= turnStartedAt &&
-          mapToolStatus(call.status) === "running"
-        ) {
-          return true;
-        }
-      }
-      return false;
     }
     let lastSessionCostUsd: number | null = null;
     let turnCostDeltaUsd = 0;
@@ -1946,7 +1900,6 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       method: string,
       params: Record<string, unknown>,
     ): void {
-      touchActivity();
       if (method !== "session/update") return;
       const update = asRecord(params.update ?? params);
       const kind = asString(update.sessionUpdate ?? update.type);
@@ -2157,7 +2110,6 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       method: string,
       params: Record<string, unknown>,
     ): Promise<unknown> {
-      touchActivity();
       switch (method) {
         case "session/request_permission": {
           const rawOptions = Array.isArray(params.options) ? params.options : [];
@@ -2812,11 +2764,9 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
         activeTurnId = turn.id;
         cancelled = false;
-        stalled = false;
         turnCostDeltaUsd = 0;
         turnUpdateUsage = null;
         const startedAt = Date.now();
-        lastActivityAt = startedAt;
 
         emit.turnStarted(turn.id);
         emit.userMessage(turn.id, turn);
@@ -2874,35 +2824,6 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
               data: image.data,
               mimeType: image.mediaType,
             });
-          }
-
-          touchActivity();
-          if (stallAfterMs > 0) {
-            let lastCheckAt = Date.now();
-            stallTimer = setInterval(() => {
-              const now = Date.now();
-              const slept =
-                now - lastCheckAt > stallCheckEveryMs + sleepToleranceMs;
-              lastCheckAt = now;
-              if (disposed || activeTurnId !== turn.id || cancelled) return;
-              if (slept || pendingApprovals.size > 0) {
-                lastActivityAt = now;
-                return;
-              }
-              const limit = hasActiveToolOrTerminal(startedAt)
-                ? toolStallAfterMs
-                : stallAfterMs;
-              if (now - lastActivityAt < limit) return;
-              stalled = true;
-              cancelled = true;
-              clearTurnTimers();
-              cancelAllApprovals();
-              if (client && !client.closed && acpSessionId) {
-                client.notify("session/cancel", { sessionId: acpSessionId });
-              }
-              void stopClient();
-            }, stallCheckEveryMs);
-            stallTimer.unref?.();
           }
 
           const result = await client.request(
@@ -2963,13 +2884,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           clearActivity();
           cancelAllApprovals();
           const finishedAt = Date.now();
-          if (stalled && !disposed) {
-            emit.notice(
-              `${turn.id}:error`,
-              "error",
-              `${opts.id} stopped answering and was restarted.`,
-            );
-          } else if (!cancelled && !disposed) {
+          if (!cancelled && !disposed) {
             const msg = err instanceof Error ? err.message : String(err);
             emit.notice(`${turn.id}:error`, "error", msg);
           }
@@ -2982,7 +2897,6 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           clearTurnTimers();
           if (activeTurnId === turn.id) {
             activeTurnId = null;
-            stalled = false;
             turnCostDeltaUsd = 0;
             turnUpdateUsage = null;
           }
@@ -3017,7 +2931,6 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       answer(requestId: string, answer: InteractionAnswer): void {
         const pending = pendingApprovals.get(requestId);
         if (!pending) return;
-        touchActivity();
         pendingApprovals.delete(requestId);
         emit.interactionResolved(requestId);
         if (answer.type === "approval") {

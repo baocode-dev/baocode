@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
-  constants as fsConstants,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -78,11 +77,8 @@ function writePrivateJson(targetPath: string, payload: unknown): void {
     .slice(2, 8)}`;
   const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8");
   try {
-    const fd = openSync(
-      tempPath,
-      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
-      isWin ? 0o666 : 0o600,
-    );
+    // Older Windows hosts misinterpret numeric O_CREAT and O_EXCL flags.
+    const fd = openSync(tempPath, "wx", isWin ? 0o666 : 0o600);
     try {
       if (!isWin) chmodSync(tempPath, 0o600);
       let offset = 0;

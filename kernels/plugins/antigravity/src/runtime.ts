@@ -77,6 +77,7 @@ import {
 } from "./credentials.ts";
 import {
   AGY_HELLO,
+  AGY_VERSION_PATTERN,
   type AgyBuild,
   AgyRelease,
   AgyUnavailable,
@@ -846,6 +847,10 @@ export class AgyRuntimeManager {
   readonly accountStore: AgyAccountStore;
 
   private readonly live = new Set<AgyProcessTransport>();
+  private readonly liveVersions = new Map<AgyProcessTransport, string>();
+  private readonly pendingLaunchVersions = new Map<symbol, string>();
+  private versionOpsTail: Promise<void> = Promise.resolve();
+  private pendingPrune = false;
   private spare: AgyProcessTransport | null = null;
   private spareTimer: ReturnType<typeof setTimeout> | null = null;
   private spareGeneration = 0;
@@ -1513,6 +1518,10 @@ export class AgyRuntimeManager {
     if (this.installInFlight) return this.installInFlight;
     const task = this.doInstall(onProgress, signal).finally(() => {
       this.installInFlight = null;
+      if (this.pendingPrune) {
+        this.pendingPrune = false;
+        void this.pruneOldManagedVersions({ includeParts: false });
+      }
     });
     this.installInFlight = task;
     return task;
@@ -1654,10 +1663,14 @@ export class AgyRuntimeManager {
         }
       }
 
-      await this.managed.installArchive(build, partPath, {
-        prunePrevious: this.live.size === 0,
-      });
-      this.dropSpare();
+      await this.runVersionOp(() =>
+        this.managed.installArchive(build, partPath, {
+          prunePrevious: false,
+        }),
+      );
+      await this.dropSpareAndWait();
+      this.pendingPrune = false;
+      await this.pruneOldManagedVersions({ force: true });
       this._latestVersion = build.version;
       this._cliError = null;
       await this.version();
@@ -1716,6 +1729,61 @@ export class AgyRuntimeManager {
     return transport;
   }
 
+  private managedVersionFromExecutable(executable: string): string | null {
+    const resolvedBin = path.resolve(this.managed.binDir);
+    const versionDir = path.dirname(path.resolve(executable));
+    const parent = path.dirname(versionDir);
+    const sameParent = this.isWindows
+      ? parent.toLowerCase() === resolvedBin.toLowerCase()
+      : parent === resolvedBin;
+    if (!sameParent) return null;
+    const version = path.basename(versionDir);
+    return AGY_VERSION_PATTERN.test(version) ? version : null;
+  }
+
+  private runVersionOp<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.versionOpsTail.then(fn, fn);
+    this.versionOpsTail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private async dropSpareAndWait(): Promise<void> {
+    this.spareGeneration++;
+    const spare = this.takeSpare();
+    if (!spare) return;
+    await spare.close();
+    await Promise.race([spare.exited, Bun.sleep(200)]);
+  }
+
+  private activeManagedVersions(): Set<string> {
+    const versions = new Set<string>(this.pendingLaunchVersions.values());
+    for (const version of this.liveVersions.values()) {
+      versions.add(version);
+    }
+    return versions;
+  }
+
+  private pruneOldManagedVersions(opts?: {
+    keepPartPath?: string;
+    includeParts?: boolean;
+    force?: boolean;
+  }): Promise<string[]> {
+    return this.runVersionOp(async () => {
+      if (!opts?.force && this.installInFlight) {
+        this.pendingPrune = true;
+        return [];
+      }
+      return this.managed.pruneOldVersions({
+        keepVersions: this.activeManagedVersions(),
+        keepPartPath: opts?.keepPartPath,
+        includeParts: opts?.includeParts,
+      });
+    });
+  }
+
   private evictIfNeeded(): void {
     const limit = this.maxLiveProcesses;
     if (limit <= 0) return;
@@ -1754,50 +1822,69 @@ export class AgyRuntimeManager {
       );
     }
     const executable = await this.resolveExecutable(resolvedEnv);
-    const geminiDir = opts?.geminiDir ?? this.home;
-    await mkdir(geminiDir, { recursive: true });
-    await this.syncProviderSettings(geminiDir);
-    const processEnv = opts?.processEnvironment ?? resolvedEnv;
-    if (!this.isApiKeyMode && usesFileTokenStorage(processEnv, this.isWindows)) {
-      ensurePrimaryFileToken(geminiDir, this.isWindows);
+    const launchedVersion = this.managedVersionFromExecutable(executable);
+    const launchToken = launchedVersion ? Symbol("launch") : null;
+    if (launchedVersion && launchToken) {
+      this.pendingLaunchVersions.set(launchToken, launchedVersion);
     }
-    let proc: ReturnType<typeof Bun.spawn>;
     try {
-      proc = Bun.spawn(
-        [
-          executable,
-          ...this.acpArgumentsFor(geminiDir),
-          ...(opts?.extraArguments ?? []),
-        ],
-        {
-          cwd,
-          env: processEnv,
-          stdin: "pipe",
-          stdout: "pipe",
-          stderr: "pipe",
-          windowsHide: true,
-        },
-      );
-    } catch (error) {
-      throw new AgyUnavailable("Antigravity could not start", {
-        detail: `${executable}\n${error instanceof Error ? error.message : String(error)}`,
-        cause: error,
-      });
-    }
-    const transport = new AgyProcessTransport(proc, {
-      onExit: () => {
-        this.live.delete(transport);
-        if (this.spare === transport) {
-          this.spare = null;
-          if (this.spareTimer) {
-            clearTimeout(this.spareTimer);
-            this.spareTimer = null;
+      const geminiDir = opts?.geminiDir ?? this.home;
+      await mkdir(geminiDir, { recursive: true });
+      await this.syncProviderSettings(geminiDir);
+      const processEnv = opts?.processEnvironment ?? resolvedEnv;
+      if (!this.isApiKeyMode && usesFileTokenStorage(processEnv, this.isWindows)) {
+        ensurePrimaryFileToken(geminiDir, this.isWindows);
+      }
+      let proc: ReturnType<typeof Bun.spawn>;
+      try {
+        proc = Bun.spawn(
+          [
+            executable,
+            ...this.acpArgumentsFor(geminiDir),
+            ...(opts?.extraArguments ?? []),
+          ],
+          {
+            cwd,
+            env: processEnv,
+            stdin: "pipe",
+            stdout: "pipe",
+            stderr: "pipe",
+            windowsHide: true,
+          },
+        );
+      } catch (error) {
+        throw new AgyUnavailable("Antigravity could not start", {
+          detail: `${executable}\n${error instanceof Error ? error.message : String(error)}`,
+          cause: error,
+        });
+      }
+      const transport = new AgyProcessTransport(proc, {
+        onExit: () => {
+          this.live.delete(transport);
+          const exitedVersion = this.liveVersions.get(transport) ?? null;
+          this.liveVersions.delete(transport);
+          if (this.spare === transport) {
+            this.spare = null;
+            if (this.spareTimer) {
+              clearTimeout(this.spareTimer);
+              this.spareTimer = null;
+            }
           }
-        }
-      },
-    });
-    this.live.add(transport);
-    return transport;
+          if (exitedVersion && exitedVersion !== this.managed.versionSync()) {
+            if (this.installInFlight) {
+              this.pendingPrune = true;
+            } else {
+              void this.pruneOldManagedVersions({ includeParts: false });
+            }
+          }
+        },
+      });
+      this.live.add(transport);
+      if (launchedVersion) this.liveVersions.set(transport, launchedVersion);
+      return transport;
+    } finally {
+      if (launchToken) this.pendingLaunchVersions.delete(launchToken);
+    }
   }
 
   private takeSpare(): AgyProcessTransport | null {

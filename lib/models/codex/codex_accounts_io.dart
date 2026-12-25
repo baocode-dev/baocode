@@ -94,13 +94,21 @@ class CodexAccounts extends CodexService {
   DateTime? limitedUntil(String providerId, String accountId) {
     final key = _key(providerId, accountId);
     final now = _now();
-    final until = [?_limited[key], ?_usage[key]?.limitedUntil]
-        .where((time) => time.isAfter(now))
-        .fold<DateTime?>(
-          null,
-          (latest, time) =>
-              latest == null || time.isAfter(latest) ? time : latest,
-        );
+    final useCredits =
+        _providers().provider(providerId)?.useCreditsAfterFiveHours ?? false;
+    final until =
+        [
+              ?_limited[key],
+              ?_usage[key]?.limitedUntilWhen(
+                useCreditsAfterFiveHours: useCredits,
+              ),
+            ]
+            .where((time) => time.isAfter(now))
+            .fold<DateTime?>(
+              null,
+              (latest, time) =>
+                  latest == null || time.isAfter(latest) ? time : latest,
+            );
     return until;
   }
 
@@ -817,6 +825,7 @@ class CodexAccounts extends CodexService {
     String? session,
     bool events = false,
     Duration timeout = const Duration(minutes: 5),
+    void Function(ProviderAccount account)? onAccount,
   }) async {
     final tried = <String>{};
     final reset = <String>{};
@@ -829,6 +838,7 @@ class CodexAccounts extends CodexService {
               : 'No account can be used now.',
         );
       }
+      onAccount?.call(account);
       tried.add(account.id);
       try {
         String? rejected;

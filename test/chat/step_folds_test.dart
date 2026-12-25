@@ -76,11 +76,36 @@ void main() {
       ]);
     });
 
-    test('not while under way, nor stopped (untimed), nor short', () {
+    test('not while under way, nor untimed, nor without work', () {
       final items = [_prompt(), _read, _grep, _words, _answer];
       expect(_folds(items, live: true), ['steps 1-3']);
       expect(_folds([_prompt(null), ...items.skip(1)]), ['steps 1-3']);
-      expect(_folds([_prompt(), _read, _answer]), isEmpty);
+      expect(_folds([_prompt(), _answer]), isEmpty);
+      expect(_folds([_prompt(), _read, _answer]), ['work 1-2']);
+      expect(_folds([_prompt(), _thought, _read, _thought, _answer]), [
+        'work 1-4',
+      ]);
+      expect(_folds([_prompt(), _thought, _answer]), ['work 1-2']);
+    });
+
+    test('standalone images and answered questions alone do not fold', () {
+      final picture = ToolCallItem(
+        kind: ToolKind.image,
+        target: 'a fox',
+        images: [ImageAttachment(bytes: Uint8List(4), mediaType: 'image/png')],
+      );
+      const asked = ToolCallItem(
+        kind: ToolKind.question,
+        target: 'Color',
+        input: {
+          'questions': [
+            {'question': 'Red or blue?', 'header': 'Color'},
+          ],
+          'answers': {'Red or blue?': 'Red'},
+        },
+      );
+      expect(_folds([_prompt(), picture, _answer]), isEmpty);
+      expect(_folds([_prompt(), asked, _answer]), isEmpty);
     });
 
     test('a plan\'s card stands out of it: what came after the last folds', () {
@@ -108,8 +133,13 @@ void main() {
         ]),
         ['steps 1-3', 'work 6-8'],
       );
-      // Too little after it to fold.
+      // Single step after it still folds into the turn's work.
       expect(_folds([_prompt(), _read, _grep, approved, _edit, _answer]), [
+        'steps 1-3',
+        'work 4-5',
+      ]);
+      // Nothing after it: no empty work fold.
+      expect(_folds([_prompt(), _read, _grep, approved, _answer]), [
         'steps 1-3',
       ]);
     });
@@ -187,7 +217,7 @@ void main() {
         followUp,
       ];
       final folds = _fold(items);
-      expect(_folds(items), ['work 1-4', 'steps 6-8']);
+      expect(_folds(items), ['work 1-4', 'steps 5-8']);
       expect(folds.workAt(4), isNull);
       expect(folds.rowAt(4, summary, (_) => false).item, isTrue);
       expect(folds.rowAt(8, followUp, (_) => false).item, isTrue);
@@ -643,8 +673,8 @@ void main() {
       expect(liveFolds.workAt(1), isNull);
       expect(liveFolds.workAt(4), isNull);
 
-      // Once stopped: only one turn end at the final reply, and peer message
-      // stays visible outside the post-peer work fold.
+      // Once stopped: only one turn end at the final reply, and the full turn's
+      // work (including peer messages) folds cleanly with summed duration.
       final doneFolds = StepFolds.of(
         items.length,
         (i) => items[i],
@@ -654,10 +684,97 @@ void main() {
       );
       expect(doneFolds.turnEndingAt(2), isNull);
       expect(doneFolds.turnEndingAt(6), 0);
-      expect(doneFolds.workAt(3), isNull);
-      expect(doneFolds.workAt(4)?.start, 4);
-      expect(doneFolds.workAt(4)?.end, 6);
-      expect(doneFolds.workAt(4)?.worked, const Duration(seconds: 66));
+      expect(doneFolds.workAt(1)?.start, 1);
+      expect(doneFolds.workAt(1)?.end, 6);
+      expect(doneFolds.workAt(3), same(doneFolds.workAt(1)));
+      expect(doneFolds.workAt(1)?.worked, const Duration(seconds: 193));
+    });
+
+    test('folds Swarm, SwarmBoard, board_post, and intra-turn peer messages into steps and work folds, while keeping pure worker prompts visible', () {
+      const swarmAdd = ToolCallItem(
+        kind: ToolKind.agent,
+        tool: 'Swarm',
+        target: '@engine-fix',
+      );
+      const waitBoard = ToolCallItem(
+        kind: ToolKind.message,
+        tool: 'SwarmBoard',
+        target: '',
+        detail: '#20+',
+      );
+      const readBoard = ToolCallItem(
+        kind: ToolKind.message,
+        tool: 'SwarmBoard',
+        target: '',
+        detail: '#24+',
+      );
+      const boardRead = ToolCallItem(
+        kind: ToolKind.read,
+        tool: 'board_read',
+        target: 'since #1',
+      );
+      const boardPost = ToolCallItem(
+        kind: ToolKind.message,
+        tool: 'board_post',
+        target: '@all',
+      );
+      const peer1 = UserMessageItem(
+        fromAgent: '@engine-fix',
+        text: 'Fixed race condition',
+      );
+      const peer2 = UserMessageItem(
+        fromAgent: '@qa-verifier',
+        text: 'All checks passed',
+      );
+      const cmd = TerminalItem(command: 'git diff --stat', output: '');
+      const answer = AssistantTextItem('全部修复完毕。', finalReply: true);
+
+      // Human turn with native /swarm & board tools (even without mergeAgentMessages):
+      final swarmItems = <ChatItem>[
+        _prompt(const Duration(minutes: 28, seconds: 15)),
+        swarmAdd,
+        waitBoard,
+        peer1,
+        readBoard,
+        boardRead,
+        boardPost,
+        peer2,
+        cmd,
+        answer,
+      ];
+      // Live (before final answer lands): all consecutive swarm/board/message/
+      // command steps fold into one run.
+      expect(_folds(swarmItems.sublist(0, 9), live: true), ['steps 1-9']);
+      // Finished: entire turn collapses into one WorkFold covering [1, 9).
+      final done = _fold(swarmItems);
+      expect(_folds(swarmItems), ['work 1-9', 'steps 1-9']);
+      expect(done.workAt(3), same(done.workAt(1)));
+      expect(done.workAt(1)?.worked, const Duration(minutes: 28, seconds: 15));
+
+      // Tally classifies Swarm/SwarmBoard/board_read as `use` and
+      // board_post + inbound peer messages as `message`.
+      final tally = StepTally(swarmItems.sublist(1, 9));
+      expect(tally.counts, {
+        StepAction.run: 1,
+        StepAction.use: 4,
+        StepAction.message: 3,
+      });
+
+      // Pure worker conversation (no human prompt): commander's prompts stay
+      // visible outside folds while worker's own board_post / tools fold.
+      const workerPrompt = UserMessageItem(
+        fromAgent: '指挥官',
+        text: '审查内核锁',
+        worked: Duration(seconds: 40),
+      );
+      final workerItems = <ChatItem>[workerPrompt, _read, boardPost, _answer];
+      final workerFolds = _fold(workerItems);
+      expect(workerFolds.workAt(0), isNull);
+      expect(workerFolds.stepsAt(0), isNull);
+      expect(workerFolds.workAt(1)?.start, 1);
+      expect(workerFolds.workAt(1)?.end, 3);
+      expect(workerFolds.stepsAt(1)?.start, 1);
+      expect(workerFolds.stepsAt(1)?.end, 3);
     });
   });
 }

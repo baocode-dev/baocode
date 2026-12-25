@@ -1722,6 +1722,71 @@ export class ManagedAgy {
   }
 
   /**
+   * Removes stale version directories (non-`current`, non-active) and leftover
+   * `.part-*` files inside `binDir`.
+   */
+  async pruneOldVersions(opts?: {
+    keepVersions?: Iterable<string>;
+    keepPartPath?: string;
+    includeParts?: boolean;
+  }): Promise<string[]> {
+    if (!existsSync(this.binDir)) return [];
+    const includeParts = opts?.includeParts ?? true;
+    const keep = new Set<string>();
+    const current = await this.version();
+    if (current) keep.add(current);
+    if (opts?.keepVersions) {
+      for (const v of opts.keepVersions) {
+        if (isSafeVersionSegment(v)) keep.add(v);
+      }
+    }
+    const keepPartResolved = opts?.keepPartPath
+      ? path.resolve(opts.keepPartPath)
+      : null;
+
+    let entries;
+    try {
+      entries = await readdir(this.binDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    const removed: string[] = [];
+    for (const entry of entries) {
+      if (entry.name === "current") continue;
+      const full = path.join(this.binDir, entry.name);
+      if (entry.name.startsWith(".part-")) {
+        if (!includeParts || !entry.isFile()) continue;
+        if (keepPartResolved && path.resolve(full) === keepPartResolved) continue;
+        await unlinkQuietly(full);
+        removed.push(entry.name);
+        continue;
+      }
+      if (entry.name.startsWith(".stage-")) {
+        if (!includeParts || !entry.isDirectory() || entry.isSymbolicLink()) continue;
+        try {
+          await rm(full, { recursive: true, force: true });
+          removed.push(entry.name);
+        } catch {
+          // Locked by another process; retried later.
+        }
+        continue;
+      }
+      if (keep.size === 0) continue;
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      if (!AGY_VERSION_PATTERN.test(entry.name)) continue;
+      if (keep.has(entry.name)) continue;
+      try {
+        await rm(full, { recursive: true, force: true });
+        removed.push(entry.name);
+      } catch {
+        // Locked by another running process (e.g. Windows); retried later.
+      }
+    }
+    return removed;
+  }
+
+  /**
    * Installs a verified `filePath` (`.tar.gz`, `.zip`, or raw binary) for
    * `build` into `<root>/bin/<version>/antigravity[.exe]` using a staging
    * directory, path-traversal validation, `0o755` permissions on POSIX, and
@@ -1730,7 +1795,7 @@ export class ManagedAgy {
   async installArchive(
     build: AgyBuild,
     filePath: string,
-    opts?: { prunePrevious?: boolean },
+    opts?: { prunePrevious?: boolean; keepVersions?: Iterable<string> },
   ): Promise<string> {
     const prunePrevious = opts?.prunePrevious ?? true;
     if (!isSafeVersionSegment(build.version)) {
@@ -1742,7 +1807,6 @@ export class ManagedAgy {
 
     const folder = path.join(this.binDir, build.version);
     const target = this.executableOf(build.version);
-    const before = await this.version();
     await mkdir(this.binDir, { recursive: true });
 
     if (!existsSync(target)) {
@@ -1819,16 +1883,10 @@ export class ManagedAgy {
     await writeFile(nextCurrent, build.version, "utf8");
     await rename(nextCurrent, this.currentFile);
 
-    if (
-      prunePrevious &&
-      before !== null &&
-      before !== build.version &&
-      isSafeVersionSegment(before)
-    ) {
-      await rm(path.join(this.binDir, before), {
-        recursive: true,
-        force: true,
-      }).catch(() => {});
+    if (prunePrevious) {
+      await this.pruneOldVersions({
+        keepVersions: [build.version, ...(opts?.keepVersions ?? [])],
+      });
     }
     return target;
   }

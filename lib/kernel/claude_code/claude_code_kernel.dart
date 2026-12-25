@@ -28,8 +28,10 @@ import '../../settings/user_settings.dart';
 import '../../swarm/swarm_model.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
+import '../../usage/usage_capture.dart' show UsageHeaders;
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
+import '../../workspace/session_tools.dart' show SessionTools;
 import '../agent_kernel.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
@@ -165,15 +167,7 @@ class ClaudeCodeKernel
     ProviderEnvironment? providerEnvironment,
     Future<bool> Function(String url)? openLink,
     this.interruptTimeout = const Duration(seconds: 8),
-    this.stallWarnAfter = Duration.zero,
-    this.toolStallWarnAfter = Duration.zero,
-    this.stallAfter = Duration.zero,
-    this.toolStallAfter = Duration.zero,
-    this.stallCheckEvery = const Duration(seconds: 15),
-    this.stallSleepTolerance = const Duration(seconds: 10),
-    DateTime Function()? clock,
   }) : _openLink = openLink ?? openExternal,
-       _clock = clock ?? DateTime.now,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
        _providerEnvironment = providerEnvironment ?? providerLaunchEnvironment,
@@ -290,14 +284,6 @@ class ClaudeCodeKernel
     }
   }
 
-  /// Production turn-stall watchdog defaults (wired via [KernelRegistry]):
-  /// warn after 90s silent waiting on upstream (5m during foreground tools),
-  /// auto-recover after 7m silent waiting on upstream (15m during tools).
-  static const defaultStallWarnAfter = Duration(seconds: 90);
-  static const defaultToolStallWarnAfter = Duration(minutes: 5);
-  static const defaultStallAfter = Duration(minutes: 7);
-  static const defaultToolStallAfter = Duration(minutes: 15);
-
   /// How many turns of a long session are read at first, from its end, and
   /// then each time the user asks for the earlier ones.
   static const _firstTurns = 10;
@@ -328,19 +314,7 @@ class ClaudeCodeKernel
   final CodexService? _codex;
   final ProviderEnvironment _providerEnvironment;
   final Duration interruptTimeout;
-  final Duration stallWarnAfter;
-  final Duration toolStallWarnAfter;
-  final Duration stallAfter;
-  final Duration toolStallAfter;
-  final Duration stallCheckEvery;
-  final Duration stallSleepTolerance;
-  final DateTime Function() _clock;
   Timer? _cancelWatchdog;
-  Timer? _turnStallWatchdog;
-  DateTime? _lastTurnProgressAt;
-  DateTime? _lastWatchdogCheckAt;
-  bool _stallWarned = false;
-  String? _stallWarnTurnId;
 
   static Future<String?> _usageOn() async => null;
 
@@ -1029,6 +1003,23 @@ class ClaudeCodeKernel
         }
       }
       final workspace = _workspace;
+      final parentSessionId = workspace?.parentSessionId?.trim();
+      final effectiveParentSessionId =
+          (parentSessionId != null && parentSessionId.isNotEmpty)
+          ? parentSessionId
+          : null;
+      if (env != null && effectiveParentSessionId != null) {
+        final existingHeaders =
+            env[ClaudeModelVariables.customHeadersVariable]?.trim() ?? '';
+        final headerLine =
+            '${UsageHeaders.parentSession}: $effectiveParentSessionId';
+        env = {
+          ...env,
+          ClaudeModelVariables.customHeadersVariable: existingHeaders.isEmpty
+              ? headerLine
+              : '$existingHeaders\n$headerLine',
+        };
+      }
       _launchedProvider = target.provider;
       _launchedModel = custom != null ? _model : null;
       _modelRefused = false;
@@ -1038,6 +1029,10 @@ class ClaudeCodeKernel
       _appliedSwitches = ExtensionSwitches.current();
       final sdkServers = ClaudeSdkTools.serversFor(_cwd);
       _launchEnv = env;
+      final launchDirs = <String>[
+        ...?workspace?.folders,
+        ...?workspace?.reaches,
+      ];
       final transport = await _start(
         _launched = ClaudeLaunch(
           cwd: _cwd,
@@ -1072,7 +1067,7 @@ class ClaudeCodeKernel
               custom != null &&
               _providers.builtinCoreOnly(custom.$1),
           pluginId: plugin?.record.id,
-          directories: [...?workspace?.folders, ...?workspace?.reaches],
+          directories: launchDirs,
           folderInstructions: workspace?.folders.isNotEmpty ?? false,
           // Long pastes are kept on this machine: only its agent reads them.
           // A remote one's reads the files of this machine's copied there.
@@ -1118,6 +1113,7 @@ class ClaudeCodeKernel
           AgyUsageMeter(
             record: (call, {trace}) => UsageLedger.current.record(call),
             session: () => _sessionId,
+            parentSessionId: effectiveParentSessionId,
             provider: record.id,
             providerName: record.manifest.label,
             protocol: record.id == 'antigravity' ? 'agy' : 'claude-stream',
@@ -1136,6 +1132,7 @@ class ClaudeCodeKernel
         (:final record, modelId: final selectedModel) => AgyUsageMeter(
           record: (call, {trace}) => UsageLedger.current.record(call),
           session: () => _sessionId,
+          parentSessionId: effectiveParentSessionId,
           provider: record.id,
           providerName: record.manifest.label,
           protocol: 'plugin',
@@ -1155,6 +1152,7 @@ class ClaudeCodeKernel
               : UsageLedger.current.begin(key, progress),
           makeup: () => _shownDetail,
           session: () => _sessionId,
+          parentSessionId: effectiveParentSessionId,
           providerName: 'Claude Code',
           quota: () => _quota,
         ),
@@ -1162,6 +1160,7 @@ class ClaudeCodeKernel
         _ => ClaudeUsageMeter(
           record: (call, {trace}) {},
           session: () => _sessionId,
+          parentSessionId: effectiveParentSessionId,
         ),
       };
       // If a turn already began before launch finished (cold start or switch),
@@ -1175,7 +1174,8 @@ class ClaudeCodeKernel
           // of the CLI's, each a request of its own.
           'promptSuggestions': false,
           if (sdkServers.isNotEmpty) 'sdkMcpServers': sdkServers,
-          if (_editWatch != null) 'hooks': _editHooks,
+          if (_editWatch != null || SessionTools.orchestratorBridge != null)
+            'hooks': _editHooks,
         }),
       );
       if (_mode != _cliMode) {
@@ -1273,166 +1273,8 @@ class ClaudeCodeKernel
     _cancelWatchdog = null;
   }
 
-  void _clearStallWarning() {
-    final warnedTurn = _stallWarnTurnId;
-    _stallWarned = false;
-    _stallWarnTurnId = null;
-    if (warnedTurn != null && !_disposed) {
-      emit(ItemRemoved(nextSeq, 'stall-warn:$warnedTurn'));
-    }
-  }
-
-  void _clearTurnStallWatchdog() {
-    _turnStallWatchdog?.cancel();
-    _turnStallWatchdog = null;
-    _lastTurnProgressAt = null;
-    _lastWatchdogCheckAt = null;
-    _clearStallWarning();
-  }
-
-  void _startTurnStallWatchdog() {
-    _clearTurnStallWatchdog();
-    if (stallAfter <= Duration.zero && stallWarnAfter <= Duration.zero) return;
-    final now = _clock();
-    _lastTurnProgressAt = now;
-    _lastWatchdogCheckAt = now;
-    final minThreshold = [
-      if (stallWarnAfter > Duration.zero) stallWarnAfter,
-      if (stallAfter > Duration.zero) stallAfter,
-    ].reduce((a, b) => a < b ? a : b);
-    final quarter = Duration(
-      milliseconds: math.max(10, minThreshold.inMilliseconds ~/ 4),
-    );
-    final interval = stallCheckEvery < quarter ? stallCheckEvery : quarter;
-    _turnStallWatchdog = Timer.periodic(
-      interval,
-      (_) => _onTurnStallTick(interval),
-    );
-  }
-
-  void _noteTurnProgress() {
-    if (_turn == null || _disposed) return;
-    _lastTurnProgressAt = _clock();
-    if (_stallWarned) {
-      _clearStallWarning();
-      if (_translator.activity?.kind == KernelActivityKind.stalled) {
-        final nextKind = _translator.hasForegroundSubagentRunning
-            ? KernelActivityKind.waitingSubagent
-            : _translator.hasForegroundToolRunning
-            ? KernelActivityKind.runningTool
-            : KernelActivityKind.waiting;
-        _translator.reportActivity(KernelActivity(nextKind, _clock()));
-      }
-    }
-  }
-
-  static bool _isMeaningfulStreamEvent(Object? rawEvent) {
-    if (rawEvent is! Map) return false;
-    final type = rawEvent['type'];
-    if (type == 'ping' || type == 'message_start') return false;
-    if (type == 'content_block_delta') {
-      final delta = rawEvent['delta'];
-      if (delta is Map) {
-        final text =
-            delta['text'] ??
-            delta['thinking'] ??
-            delta['partial_json'] ??
-            delta['signature'];
-        return text is String && text.isNotEmpty;
-      }
-      return false;
-    }
-    return type is String && type.isNotEmpty;
-  }
-
-  static String _formatSilence(Duration duration) {
-    final seconds = duration.inSeconds;
-    if (seconds < 60) return '${math.max(1, seconds)}s';
-    final minutes = seconds ~/ 60;
-    final rem = seconds % 60;
-    return rem == 0 ? '${minutes}m' : '${minutes}m ${rem}s';
-  }
-
-  void _onTurnStallTick(Duration interval) {
-    final turn = _turn;
-    if (_disposed || turn == null) {
-      _clearTurnStallWatchdog();
-      return;
-    }
-    if (_starting != null) return;
-    final now = _clock();
-    final lastCheck = _lastWatchdogCheckAt;
-    _lastWatchdogCheckAt = now;
-    final slept =
-        lastCheck != null &&
-        now.difference(lastCheck) > interval + stallSleepTolerance;
-    if (slept || _permissions.isNotEmpty || _translator.workingInBackground) {
-      _lastTurnProgressAt = now;
-      if (_stallWarned && _translator.workingInBackground) {
-        _clearStallWarning();
-        if (_translator.activity?.kind == KernelActivityKind.stalled) {
-          _translator.reportActivity(
-            KernelActivity(KernelActivityKind.waiting, now),
-          );
-        }
-      }
-      return;
-    }
-    final lastProgress = _lastTurnProgressAt ??= now;
-    final silentFor = now.difference(lastProgress);
-    final toolRunning = _translator.hasForegroundToolRunning;
-    final subagentRunning = _translator.hasForegroundSubagentRunning;
-    final warnLimit = toolRunning ? toolStallWarnAfter : stallWarnAfter;
-    final hardLimit = toolRunning ? toolStallAfter : stallAfter;
-
-    if (hardLimit > Duration.zero && silentFor >= hardLimit) {
-      final stuck = _transport;
-      _stoppedTurns.add(turn);
-      _clearTurnStallWatchdog();
-      emit(
-        ItemUpserted(
-          nextSeq,
-          'stall:$turn',
-          NoticeItem(
-            NoticeKind.error,
-            'No progress for ${_formatSilence(silentFor)}; stopped the stalled '
-            'request and restarted the runtime. Use Retry to run this turn again.',
-          ),
-        ),
-      );
-      _endTurn(interrupted: true);
-      if (stuck != null) _recoverFromStuckInterrupt(stuck);
-      return;
-    }
-
-    if (warnLimit > Duration.zero && silentFor >= warnLimit && !_stallWarned) {
-      _stallWarned = true;
-      _stallWarnTurnId = turn;
-      final phase = subagentRunning
-          ? 'waiting for subagent'
-          : toolRunning
-          ? 'waiting for tool execution'
-          : 'waiting for upstream response';
-      _translator.reportActivity(
-        KernelActivity(KernelActivityKind.stalled, lastProgress),
-      );
-      emit(
-        ItemUpserted(
-          nextSeq,
-          'stall-warn:$turn',
-          NoticeItem(
-            NoticeKind.warning,
-            'No progress for ${_formatSilence(silentFor)} ($phase). '
-            'The request may be stalled — you can Stop and Retry at any time.',
-          ),
-        ),
-      );
-    }
-  }
-
   void _teardown() {
     _clearCancelWatchdog();
-    _clearTurnStallWatchdog();
     _usage?.close();
     _usage = null;
     unawaited(_subscription?.cancel());
@@ -1816,7 +1658,6 @@ class ClaudeCodeKernel
       ),
     );
     _translator.begin();
-    _startTurnStallWatchdog();
   }
 
   void _clearLastPrompt() {
@@ -1833,7 +1674,6 @@ class ClaudeCodeKernel
   }) {
     final turn = _turn;
     if (turn == null) return;
-    _clearTurnStallWatchdog();
     final unprompted = _turnUnprompted;
     final continuesTurnId = _turnContinuesId;
     _turn = null;
@@ -2472,7 +2312,6 @@ class ClaudeCodeKernel
 
   @override
   void answer(String requestId, InteractionAnswer answer) {
-    _noteTurnProgress();
     final permission = _permissions.remove(requestId);
     if (permission?.sdk case final sdk?) {
       emit(InteractionResolved(nextSeq, requestId));
@@ -2865,7 +2704,6 @@ class ClaudeCodeKernel
         }
         _translator.translate(message);
       case 'system' when message['subtype'] == 'compact_boundary':
-        _noteTurnProgress();
         _translator.translate(message);
         _compacted(message);
       // The picked model's safeguards flagged a message: the session goes
@@ -2961,11 +2799,6 @@ class ClaudeCodeKernel
           _accountsLimited();
         }
         _translator.translate(message);
-        if (!_translator.isBackgroundOrigin(
-          message['parent_tool_use_id'] as String?,
-        )) {
-          _noteTurnProgress();
-        }
       case 'result':
         _result(message);
       case 'rate_limit_event':
@@ -2993,24 +2826,6 @@ class ClaudeCodeKernel
           }
         }
         _translator.translate(message);
-        final parent = message['parent_tool_use_id'] as String?;
-        if (message['type'] == 'stream_event') {
-          if (!_translator.isBackgroundOrigin(parent) &&
-              _isMeaningfulStreamEvent(message['event'])) {
-            _noteTurnProgress();
-          }
-        } else if (message['type'] == 'user') {
-          if (!_translator.isBackgroundOrigin(parent)) {
-            _noteTurnProgress();
-          }
-        } else if (message['type'] == 'system' &&
-            message['subtype'] == 'task_progress') {
-          final taskId = message['task_id'] as String?;
-          final toolUseId = message['tool_use_id'] as String?;
-          if (!_translator.isBackgroundTask(taskId, toolUseId)) {
-            _noteTurnProgress();
-          }
-        }
     }
   }
 
@@ -3099,13 +2914,33 @@ class ClaudeCodeKernel
     final input = (request['input'] as Map?)?.cast<String, Object?>();
     final tool = (input?['tool_input'] as Map?)?.cast<String, Object?>();
     final path = tool?['file_path'] ?? tool?['notebook_path'];
+    final callbackId = request['callback_id'];
+    if (callbackId == _beforeEdit &&
+        path is String &&
+        path.isNotEmpty &&
+        !ClaudeTranslator.isPlanPath(path)) {
+      final conflict = SessionTools.orchestratorBridge?.validateFileEdit(
+        workerSessionId: _sessionId ?? '',
+        filePath: path,
+      );
+      if (conflict != null && conflict.trim().isNotEmpty) {
+        _control?.respond(id, {
+          'hookSpecificOutput': {
+            'hookEventName': 'PreToolUse',
+            'permissionDecision': 'deny',
+            'permissionDecisionReason': conflict.trim(),
+          },
+        });
+        return;
+      }
+    }
     final watch = _editWatch;
-    // A plan is not a change to review.
+    // A plan file is not a change to review.
     if (watch != null &&
         path is String &&
         path.isNotEmpty &&
         !ClaudeTranslator.isPlanPath(path)) {
-      final told = switch (request['callback_id']) {
+      final told = switch (callbackId) {
         _beforeEdit => watch.beforeEdit(path),
         _afterEdit => watch.afterEdit(path),
         _ => null,

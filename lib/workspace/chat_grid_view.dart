@@ -76,6 +76,11 @@ class ChatGridView extends StatefulWidget {
   /// a drop goes beside it; further in, in its place.
   static const edgeZone = 1 / 3;
 
+  /// Within this distance from a pane's left or right edge while dragging a
+  /// tab inside its own header, the drag splits horizontally rather than
+  /// treating a slight slip on a tab as a split.
+  static const _headerSplitEdge = 40.0;
+
   @override
   State<ChatGridView> createState() => _ChatGridViewState();
 }
@@ -134,10 +139,12 @@ class _ChatGridViewState extends State<ChatGridView> {
     final rects = _layout(grid, size);
     if (rects.isEmpty) return null;
     final rearrange = widget.drag.rearranging;
+    final detach = widget.drag.detaching;
     if (rearrange && !grid.contains(thread)) return null;
+    if (detach && !grid.canDetach(thread)) return null;
     // A sidebar row shown already only focuses its pane. A title bar's
-    // drag can move it elsewhere in the grid instead.
-    if (!rearrange && rects[thread] != null) {
+    // drag moves the pane elsewhere; a tab's drag pulls that tab out.
+    if (!rearrange && !detach && rects[thread] != null) {
       final rect = rects[thread]!;
       return ChatDrop(
         thread: thread,
@@ -151,11 +158,20 @@ class _ChatGridViewState extends State<ChatGridView> {
       (a, b) => _distance(a.value, at) <= _distance(b.value, at) ? a : b,
     );
     if (rearrange && identical(thread, target)) return null;
+    final ownSlot = detach && identical(grid.ownerOf(thread), target);
+    // Still inside its own tab strip: a slight slip on a tab never splits
+    // top/bottom or drops on its center, and only dragging to the pane's
+    // left/right edges splits horizontally until the pointer leaves the header.
+    final inOwnHeader = ownSlot && at.dy < rect.top + AppMetrics.titleBarHeight;
     // Removing the moved pane frees its cells before splitting the target.
     final splitGrid = rearrange ? (grid.copy()..remove(thread)) : grid;
     PaneSide? side;
     var nearest = ChatGridView.edgeZone;
     for (final candidate in PaneSide.values) {
+      if (inOwnHeader &&
+          (candidate == PaneSide.top || candidate == PaneSide.bottom)) {
+        continue;
+      }
       if (!splitGrid.canSplit(target, candidate)) continue;
       final away = switch (candidate) {
         PaneSide.left => (at.dx - rect.left) / rect.width,
@@ -163,23 +179,34 @@ class _ChatGridViewState extends State<ChatGridView> {
         PaneSide.top => (at.dy - rect.top) / rect.height,
         PaneSide.bottom => (rect.bottom - at.dy) / rect.height,
       };
+      if (inOwnHeader && away * rect.width > ChatGridView._headerSplitEdge) {
+        continue;
+      }
       if (away < nearest) {
         nearest = away;
         side = candidate;
       }
     }
     if (side == null) {
+      if (ownSlot) return null;
       return ChatDrop(
         thread: thread,
         target: target,
         side: null,
         preview: rect,
         rearrange: rearrange,
+        detach: detach,
         // Of several, over the pane (a title bar's swaps them).
         covers: !rearrange && grid.length > 1,
       );
     }
-    final next = splitGrid.copy()..split(target, side, thread);
+    final ChatGrid<AgentThread> next;
+    if (detach) {
+      next = grid.copy();
+      if (!next.detach(thread, target, side: side)) return null;
+    } else {
+      next = splitGrid.copy()..split(target, side, thread);
+    }
     // Room for each pane at its least, where the grid needs more than it did.
     final before = grid.least(_min, _gap);
     final after = next.least(_min, _gap);
@@ -197,6 +224,7 @@ class _ChatGridViewState extends State<ChatGridView> {
       preview: _layout(next, size)[thread]!,
       growth: growth,
       rearrange: rearrange,
+      detach: detach,
       // Less than a pixel short is room enough.
       fits:
           windowRoom == null ||

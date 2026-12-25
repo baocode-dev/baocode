@@ -31,10 +31,6 @@ abstract final class KernelRegistry {
       forkSession: forkClaudeSession,
       usageOffBy: () => claudeUsageOffByAt(context.cwd),
       rejectTooOld: rejectTooOldClaude,
-      stallWarnAfter: ClaudeCodeKernel.defaultStallWarnAfter,
-      toolStallWarnAfter: ClaudeCodeKernel.defaultToolStallWarnAfter,
-      stallAfter: ClaudeCodeKernel.defaultStallAfter,
-      toolStallAfter: ClaudeCodeKernel.defaultToolStallAfter,
     ),
     catalog: const ClaudeCatalog(),
   );

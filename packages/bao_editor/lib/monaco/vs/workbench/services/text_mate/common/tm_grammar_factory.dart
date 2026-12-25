@@ -7,7 +7,9 @@
 // Deviations: the host's `readFile` takes the grammar's location as a path
 // string; vscode-textmate is imported rather than passed in; a
 // `StateError` stands in for upstream's `Error` (see
-// [missingTMGrammarErrorMessage]).
+// [missingTMGrammarErrorMessage]); [hasScope] and [createGrammar]'s optional
+// `scopeName` let callers load a registered scope directly (e.g. `source.php`
+// for untagged PHP snippets).
 
 import '../../../../../../textmate/vscode_textmate/main.dart';
 import 'tm_scope_registry.dart';
@@ -114,6 +116,9 @@ class TMGrammarFactory {
 
   bool has(String languageId) => _languageToScope.containsKey(languageId);
 
+  bool hasScope(String scopeName) =>
+      _scopeRegistry.getGrammarDefinition(scopeName) != null;
+
   /// [colorMap] is VS Code's `tokenColorMap`: its index 0 is a hole (null).
   void setTheme(IRawTheme theme, List<String?> colorMap) {
     _grammarRegistry.setTheme(theme, colorMap);
@@ -123,15 +128,18 @@ class TMGrammarFactory {
 
   Future<ICreateGrammarResult> createGrammar(
     String languageId,
-    int encodedLanguageId,
-  ) async {
-    final scopeName = _languageToScope[languageId];
-    if (scopeName == null) {
+    int encodedLanguageId, {
+    String? scopeName,
+  }) async {
+    final resolvedScope = scopeName ?? _languageToScope[languageId];
+    if (resolvedScope == null) {
       // No TM grammar defined
       throw StateError(missingTMGrammarErrorMessage);
     }
 
-    final grammarDefinition = _scopeRegistry.getGrammarDefinition(scopeName);
+    final grammarDefinition = _scopeRegistry.getGrammarDefinition(
+      resolvedScope,
+    );
     if (grammarDefinition == null) {
       // No TM grammar defined
       throw StateError(missingTMGrammarErrorMessage);
@@ -139,7 +147,7 @@ class TMGrammarFactory {
 
     // Upstream adds the injected languages to the definition's own map.
     final embeddedLanguages = grammarDefinition.embeddedLanguages;
-    final injectedEmbeddedLanguages = _injectedEmbeddedLanguages[scopeName];
+    final injectedEmbeddedLanguages = _injectedEmbeddedLanguages[resolvedScope];
     if (injectedEmbeddedLanguages != null) {
       for (final injected in injectedEmbeddedLanguages) {
         for (final scope in injected.keys) {
@@ -154,7 +162,7 @@ class TMGrammarFactory {
 
     try {
       grammar = await _grammarRegistry.loadGrammarWithConfiguration(
-        scopeName,
+        resolvedScope,
         encodedLanguageId,
         IGrammarConfiguration(
           embeddedLanguages: embeddedLanguages,

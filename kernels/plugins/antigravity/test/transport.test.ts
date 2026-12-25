@@ -565,10 +565,6 @@ const FAST_TIMINGS: AgyTransportTimings = {
   idleForMs: 5_000,
   botIdleForMs: 80,
   maxLiveProcesses: 2,
-  stallAfterMs: 120,
-  backgroundStallAfterMs: 260,
-  checkEveryMs: 15,
-  sleepToleranceMs: 500,
   cancelGraceMs: 40,
   bgTaskPollIntervalMs: 20,
   bgBlockIdleFlushDelayMs: 35,
@@ -1804,25 +1800,7 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     ).toBe(true);
   });
 
-  test("watchdog stall timeout, botIdleFor, and maxLiveProcesses LRU eviction", async () => {
-    const stallRuntime = new FakeRuntime(
-      () =>
-        new FakeAcpTransport((agent, method) => {
-          if (method === "session/prompt") return new Promise(() => {});
-          return defaultAgent("")(agent, method, {});
-        }),
-    );
-    const s = createHostAndSessionCtx({ root, cwd, sessionId: "stall-1" });
-    const tStall = new AgyTransport(s.ctx, {
-      runtime: stallRuntime,
-      timings: FAST_TIMINGS,
-    });
-    const res = await new KernelHarness(tStall, s.stream, s.onStream).send("slow");
-    expect(res.is_error).toBe(true);
-    expect(res.result).toBe("Antigravity stopped answering, and was restarted.");
-    expect(stallRuntime.started[0].ended).toBe(true);
-    await tStall.end();
-
+  test("botIdleFor and maxLiveProcesses LRU eviction", async () => {
     // maxLiveProcesses = 2 evicts oldest idle transport when 3rd starts.
     const lruRuntime = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("ok")));
     const c1 = createHostAndSessionCtx({ root, cwd, sessionId: "lru-1" });

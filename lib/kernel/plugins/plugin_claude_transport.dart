@@ -21,7 +21,8 @@ import 'package:bao_remote/acp.dart'
         McpHttpServer,
         handoffReminder,
         handoffTranscript;
-import 'package:bao_remote/local.dart' show ClaudeEnvironment, SessionIndexStore;
+import 'package:bao_remote/local.dart'
+    show ClaudeEnvironment, SessionIndexStore;
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
@@ -495,6 +496,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       _pendingStoreFile = null;
     }().whenComplete(() => _hydratingStore = null);
   }
+
   final PluginKernelFactory _createKernel;
   final String? handoffDir;
   final PluginModelsCallback? onModelsChanged;
@@ -1937,8 +1939,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           KernelActivityKind.waiting ||
           KernelActivityKind.retrying ||
           KernelActivityKind.runningTool ||
-          KernelActivityKind.waitingSubagent ||
-          KernelActivityKind.stalled => 'requesting',
+          KernelActivityKind.waitingSubagent => 'requesting',
           null => null,
         };
         _emit({'type': 'system', 'subtype': 'status', 'status': status});
@@ -5347,9 +5348,8 @@ class _EditWatchBridge implements EditWatch {
   if (indexDir != null && indexDir.isNotEmpty) {
     try {
       final stat = file.statSync();
-      final idx = SessionIndexStore(
-        cacheDir: indexDir,
-      ).loadDisk(filePath, includeTexts: false);
+      final idx = SessionIndexStore(cacheDir: indexDir)
+          .loadDisk(filePath, includeTexts: false);
       if (idx != null &&
           idx.size == stat.size &&
           idx.modified == stat.modified.microsecondsSinceEpoch) {

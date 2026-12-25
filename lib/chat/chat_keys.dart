@@ -5,9 +5,11 @@
 
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../keybindings/chat_keybindings.dart';
 import '../keybindings/key_chord.dart';
 import '../keybindings/keybinding_service.dart';
 import '../keybindings/when_expression.dart';
@@ -51,7 +53,10 @@ abstract final class ChatKeys {
   /// key first, and lets it be.
   static KeyEvent? _handled;
 
-  static void markHandled(KeyEvent event) => _handled = event;
+  static void markHandled(KeyEvent event) {
+    _handled = event;
+    _resetDoubleEscape();
+  }
 
   static bool isHandled(KeyEvent event) => identical(event, _handled);
 
@@ -167,6 +172,60 @@ abstract final class ChatKeys {
     _pendingTimer = null;
   }
 
+  /// Counting for a plain Escape pressed twice within [kDoubleTapTimeout]
+  /// while a turn runs: the second stops it (⌘Esc / Ctrl+Esc / Alt+Backspace
+  /// besides).
+  static Timer? _doubleEscapeTimer;
+  static WeakReference<ChatKeyTarget>? _doubleEscapeTarget;
+  static KeyEvent? _lastDoubleEscapeEvent;
+
+  static void _resetDoubleEscape() {
+    _doubleEscapeTimer?.cancel();
+    _doubleEscapeTimer = null;
+    _doubleEscapeTarget = null;
+    _lastDoubleEscapeEvent = null;
+  }
+
+  static KeyEventResult? _handleDoubleEscape(
+    KeyEvent event,
+    List<ChatKeyTarget> targets,
+  ) {
+    if (event is! KeyDownEvent) return null;
+    if (KeyChord.fromEvent(event) !=
+        const KeyChord(LogicalKeyboardKey.escape)) {
+      _resetDoubleEscape();
+      return null;
+    }
+    // Same KeyEvent bubbling from composer to ChatScreen: don't count it twice,
+    // and leave the first Escape unhandled for any outer scope.
+    if (identical(event, _lastDoubleEscapeEvent)) return null;
+    ChatKeyTarget? owner;
+    VoidCallback? cancel;
+    for (final target in targets) {
+      if (target.chatCommands[ChatCommandIds.cancel] case final run?) {
+        owner = target;
+        cancel = run;
+        break;
+      }
+    }
+    if (owner == null || cancel == null) {
+      _resetDoubleEscape();
+      return null;
+    }
+    if ((_doubleEscapeTimer?.isActive ?? false) &&
+        identical(_doubleEscapeTarget?.target, owner)) {
+      _resetDoubleEscape();
+      markHandled(event);
+      cancel();
+      return KeyEventResult.handled;
+    }
+    _resetDoubleEscape();
+    _doubleEscapeTarget = WeakReference(owner);
+    _lastDoubleEscapeEvent = event;
+    _doubleEscapeTimer = Timer(kDoubleTapTimeout, _resetDoubleEscape);
+    return null;
+  }
+
   /// Runs the command [event] resolves to among those of the targets at
   /// the focus: handled if it did (or the window already had), null if
   /// there is none. For the focused target's key handler, before its own.
@@ -198,7 +257,7 @@ abstract final class ChatKeys {
         _pendingTimer = Timer(const Duration(seconds: 5), _leaveChord);
         return KeyEventResult.handled;
       case NoKeybinding():
-        if (pending == null) return null;
+        if (pending == null) return _handleDoubleEscape(event, targets);
         // Upstream swallows a second key that completes nothing.
         markHandled(event);
         return KeyEventResult.handled;

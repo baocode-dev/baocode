@@ -232,6 +232,7 @@ Future<void> main(List<String> arguments) async {
     ).timeout(const Duration(seconds: 1), onTimeout: () {});
     followSettingsFiles(files);
     await LinuxCodeFonts.start();
+    await LinuxCodeFonts.loadUiFallbacks();
     // The channel build's first start: set up before anything else shows.
     await _beginChannelSetup(files);
     _openChannelGate(files);
@@ -722,7 +723,7 @@ void followSettingsFiles(SettingsFiles files) {
   // user says.
   UsageLedger.current = UsageLedger(
     usageStorageIn(p.join(DataDirectory.current.path, 'usage')),
-  )..follow(files.settings);
+  )..follow(files.settings, storage: files.storage);
   unawaited(UsageLedger.current.prune());
   // The models' prices, the calls' costs worked out from them.
   UsagePrices.current = UsagePrices()..follow(files.settings);
@@ -1034,6 +1035,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
   static final Listenable _codeFont = Listenable.merge([
     CodeFont.families,
     LinuxCodeFonts.resolved,
+    LinuxCodeFonts.resolvedUiFallbacks,
     CodeFont.size,
     CodeFont.ligatures,
     WindowBlur.enabled,
