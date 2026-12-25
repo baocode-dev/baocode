@@ -1885,6 +1885,109 @@ void main() {
       expect(await file.read('provider.gw'), isNull);
       expect(await store.read('provider.gw'), 'sk');
     });
+
+    test('Linux without secret-tool keeps the key in the fallback file '
+        'across restarts', () async {
+      final folder = Directory.systemTemp.createTempSync('secrets-linux-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final dir = '${folder.path}/s';
+      Future<ProcessResult> noTool(
+        String executable,
+        List<String> arguments, {
+        String? input,
+      }) async {
+        expect(executable, 'which');
+        expect(arguments, ['secret-tool']);
+        return ProcessResult(0, 1, '', '');
+      }
+
+      final store = FallbackSecretStore(
+        SecretServiceStore(run: noTool),
+        fallback: FileSecretStore(dir),
+      );
+      await store.write('provider.gw', 'sk-linux');
+      expect(File('$dir/provider.gw').existsSync(), isTrue);
+      if (!Platform.isWindows) {
+        final mode = File('$dir/provider.gw').statSync().mode;
+        expect(mode & 0x3f, 0, reason: 'no access for group or others');
+      }
+
+      // Simulated restart with fresh store instances.
+      final restarted = FallbackSecretStore(
+        SecretServiceStore(run: noTool),
+        fallback: FileSecretStore(dir),
+      );
+      expect(await restarted.read('provider.gw'), 'sk-linux');
+      expect(await restarted.read('provider.missing'), isNull);
+
+      await restarted.delete('provider.gw');
+      expect(await restarted.read('provider.gw'), isNull);
+      expect(File('$dir/provider.gw').existsSync(), isFalse);
+    });
+
+    test('Linux with failing secret-tool falls back to the file and surfaces '
+        'read errors when no fallback exists', () async {
+      final folder = Directory.systemTemp.createTempSync('secrets-dbus-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final dir = '${folder.path}/s';
+      var keyringUp = false;
+      final keyring = <String, String>{};
+      Future<ProcessResult> secretTool(
+        String executable,
+        List<String> arguments, {
+        String? input,
+      }) async {
+        if (executable == 'which') {
+          return ProcessResult(0, 0, '/usr/bin/st', '');
+        }
+        if (!keyringUp) {
+          return ProcessResult(0, 1, '', 'Cannot autolaunch D-Bus');
+        }
+        final id = arguments[arguments.indexOf('account') + 1];
+        switch (arguments.first) {
+          case 'store':
+            keyring[id] = input!;
+            return ProcessResult(0, 0, '', '');
+          case 'lookup':
+            final value = keyring[id];
+            return value == null
+                ? ProcessResult(0, 1, '', '')
+                : ProcessResult(0, 0, value, '');
+          case 'clear':
+            keyring.remove(id);
+            return ProcessResult(0, 0, '', '');
+          default:
+            return ProcessResult(0, 1, '', 'unexpected');
+        }
+      }
+
+      // Keyring down: falls back to file and survives restart even while
+      // `lookup` fails with stderr.
+      final store = FallbackSecretStore(
+        SecretServiceStore(run: secretTool),
+        fallback: FileSecretStore(dir),
+      );
+      await store.write('provider.gw', 'sk-fallback');
+      final restarted = FallbackSecretStore(
+        SecretServiceStore(run: secretTool),
+        fallback: FileSecretStore(dir),
+      );
+      expect(await restarted.read('provider.gw'), 'sk-fallback');
+
+      // Keyring comes back: writing clears the fallback file.
+      keyringUp = true;
+      await restarted.write('provider.gw', 'sk-keyring');
+      expect(keyring['provider.gw'], 'sk-keyring');
+      expect(File('$dir/provider.gw').existsSync(), isFalse);
+      expect(await restarted.read('provider.gw'), 'sk-keyring');
+
+      // Keyring locks again with no fallback file: error is surfaced.
+      keyringUp = false;
+      expect(
+        restarted.read('provider.gw'),
+        throwsA(isA<SecretStoreException>()),
+      );
+    });
   });
 
   group('settings fields', () {
