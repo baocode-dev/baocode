@@ -11436,6 +11436,21 @@ class AppLocalizationsEn extends AppLocalizations {
       'The conversations and terminals running there end.';
 
   @override
+  String get sshCliAutoChannel => 'Auto-Update Channel';
+
+  @override
+  String get sshCliUpdates => 'CLI Updates';
+
+  @override
+  String get sshCliOnlyStable => 'Only Stable';
+
+  @override
+  String get sshCliAlwaysLatest => 'Always Latest';
+
+  @override
+  String get sshCliCurrent => 'Up to date';
+
+  @override
   String sshSettingsCore(String core) {
     return 'Core: $core';
   }

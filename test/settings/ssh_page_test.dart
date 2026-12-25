@@ -17,6 +17,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import '../remote/remote_harness.dart';
+
 /// Settings → SSH Servers: the servers the app's form edits, added,
 /// edited and removed there; ~/.ssh/config's listed as they are; and
 /// whether each one's agents may act on this machine.
@@ -133,6 +135,126 @@ void main() {
     expect(settings.core('bastion'), SshCore.auto);
     expect(find.bySemanticsLabel('gpu, Core: Built-in'), findsOneWidget);
     expect(find.bySemanticsLabel('bastion, Core: Automatic'), findsOneWidget);
+  });
+
+  testWidgets(
+    'older V15 server without claude/update keeps SSH and Core available',
+    (tester) async {
+      final connector = MemoryConnector(dir.path);
+      final hosts = SshHosts.instance = SshHosts(connect: connector.call);
+      settings.setCore('gpu', SshCore.cli);
+      final gpu = hosts['gpu'];
+      await tester.runAsync(() async {
+        final client = await gpu.ready;
+        expect(client.hello!.protocol, 15);
+        connector.links.single.server.peer.handlers.remove(
+          RemoteProtocol.claudeUpdate,
+        );
+        expect(await client.claudeUpdate(), isNull);
+        expect(await client.claudeUpdate(check: true), isNull);
+      });
+      await pumpPage(tester);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(gpu.state, SshHostState.connected);
+      expect(find.text('Connected'), findsOneWidget);
+      expect(find.text('CLI Updates'), findsNothing);
+      await tester.tap(find.bySemanticsLabel('gpu, Core: Claude Code CLI'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Built-in'));
+      await tester.pumpAndSettle();
+      expect(settings.core('gpu'), SshCore.builtin);
+      await tester.runAsync(gpu.close);
+    },
+  );
+
+  testWidgets('only a connected CLI has channel and manual checks', (
+    tester,
+  ) async {
+    final connector = MemoryConnector(dir.path);
+    final hosts = SshHosts.instance = SshHosts(connect: connector.call);
+    settings.setCore('gpu', SshCore.cli);
+    final gpu = hosts['gpu'];
+    await tester.runAsync(() async {
+      await gpu.ready;
+    });
+    final checks = <Map>[];
+    var latest = false;
+    connector.links.single.server.peer.handlers[RemoteProtocol.claudeUpdate] =
+        (params, _) async {
+          final args = params as Map;
+          if (args['check'] == true) {
+            checks.add(args);
+            latest = args['latest'] as bool? ?? latest;
+          }
+          return {'managed': true, 'latest': latest, 'version': '2.1.357'};
+        };
+    await pumpPage(tester);
+    Future<void> settleRpc() async {
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+    }
+
+    await settleRpc();
+    final menu = find.bySemanticsLabel('gpu, Core: Claude Code CLI');
+    expect(find.textContaining('2.1.357'), findsOneWidget);
+    Future<void> openUpdates() async {
+      await tester.tap(find.bySemanticsLabel('gpu, CLI Updates'));
+      await tester.pumpAndSettle();
+      for (final label in [
+        'Only Stable',
+        'Always Latest',
+        'Check for Updates',
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+      double top(String label) => tester.getTopLeft(find.text(label)).dy;
+      double left(String label) => tester.getTopLeft(find.text(label)).dx;
+      const heading = 'Auto-Update Channel';
+      expect(top(heading), lessThan(top('Only Stable')));
+      expect(left(heading), left('Check for Updates'));
+      expect(left('Only Stable') - left(heading), 20);
+      expect(
+        left(heading) -
+            tester
+                .getTopLeft(
+                  find
+                      .ancestor(
+                        of: find.text(heading),
+                        matching: find.byType(GestureDetector),
+                      )
+                      .first,
+                )
+                .dx,
+        lessThanOrEqualTo(10),
+      );
+      expect(left('Only Stable'), left('Always Latest'));
+      expect(top('Only Stable'), lessThan(top('Always Latest')));
+      expect(top('Always Latest'), lessThan(top('Check for Updates')));
+    }
+
+    expect(checks, isEmpty);
+    await openUpdates();
+    await tester.tap(find.text('Always Latest'));
+    await settleRpc();
+    expect(checks.single['latest'], true);
+    await openUpdates();
+    await tester.tap(find.text('Check for Updates'));
+    await settleRpc();
+    expect(checks.last, {'check': true});
+    expect(checks.length, 2);
+    await openUpdates();
+    expect(find.text('Always Latest'), findsOneWidget);
+    await tester.runAsync(gpu.close);
+    await tester.pumpAndSettle();
+    expect(find.text('CLI Updates'), findsNothing);
+    expect(find.text('Always Latest'), findsNothing);
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    expect(find.text('CLI Updates'), findsNothing);
+    expect(find.text('Check for Updates'), findsNothing);
+    expect(find.textContaining('2.1.357'), findsNothing);
   });
 
   testWidgets('added from the page', (tester) async {

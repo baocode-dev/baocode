@@ -87,6 +87,7 @@ abstract final class RemoteProtocol {
   static const claudeDelete = 'claude/delete';
   static const claudeFork = 'claude/fork';
   static const claudeUsageOffBy = 'claude/usageOffBy';
+  static const claudeUpdate = 'claude/update';
   static const claudeInstall = 'claude/install';
   static const claudeUpload = 'claude/upload';
   static const claudeStageSkills = 'claude/stageSkills';

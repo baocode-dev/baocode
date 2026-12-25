@@ -7,9 +7,8 @@ import 'dart:io';
 
 import 'package:bao_remote/client.dart';
 import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, CliLocator, ManagedClaude;
+    show ClaudeDownloadFailed, ClaudeEnvironment, CliLocator, ManagedClaude;
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
-import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/remote/remote_binaries.dart';
 import 'package:baocode/remote/remote_claude.dart';
@@ -39,9 +38,6 @@ void main() {
   final previous = SshHosts.instance;
 
   setUp(() async {
-    // The CLI's install: the CLI asked for.
-    ClaudeCore.current = () => ClaudeCore.cli;
-    addTearDown(() => ClaudeCore.current = () => ClaudeCore.fallback);
     // flutter_test answers every HttpClient request with a 400.
     HttpOverrides.global = null;
     dataDir = Directory.systemTemp.createTempSync('baocode-install-data-');
@@ -51,6 +47,9 @@ void main() {
     root = project.resolveSymbolicLinksSync();
     connector = MemoryConnector(dataDir.path);
     hosts = SshHosts.instance = SshHosts(connect: connector.call);
+    hosts.savedServers = () => const {
+      'dev': SshServer(hostName: 'dev', core: SshCore.cli),
+    };
     final environment = {
       'PATH': '/usr/bin:/bin',
       'HOME': home.path,
@@ -91,6 +90,65 @@ void main() {
 
   String mark(String name) =>
       File(p.join(marks.path, name)).readAsStringSync().trim();
+
+  test('managed updates persist the channel without downgrading', () async {
+    final client = await hosts['dev'].ready;
+    expect(await client.claudeUpdate(check: true, latest: true), isNull);
+    expect(releases.served, isEmpty);
+    final managed = ManagedClaude(p.join(dataDir.path, 'claude'));
+    managed.binaryOf('9.9.8').createSync(recursive: true);
+    File(p.join(managed.directory, 'CURRENT')).writeAsStringSync('9.9.8');
+    expect(await client.claudeUpdate(), (latest: false, version: '9.9.8'));
+    expect(releases.served, isEmpty);
+    expect(await client.claudeUpdate(check: true, latest: true), (
+      latest: true,
+      version: '9.9.9',
+    ));
+    expect(releases.served.first, '/latest');
+    releases.served.clear();
+    await hosts['dev'].close();
+    final again = await hosts['dev'].reconnect();
+    expect(await again.claudeUpdate(), (latest: true, version: '9.9.9'));
+    await again.claudeUpdate(check: true);
+    releases.stable = '9.9.7';
+    expect(await again.claudeUpdate(check: true, latest: false), (
+      latest: false,
+      version: '9.9.9',
+    ));
+    await again.claudeUpdate(check: true);
+    expect(releases.served, ['/latest', '/stable', '/stable']);
+    expect(managed.version, '9.9.9');
+  });
+
+  test(
+    'user CLI remains intact and a newer release runs side by side',
+    () async {
+      final binary = File(p.join(home.path, '2.1.353'))
+        ..writeAsStringSync('#!/bin/sh\necho "2.1.353 (Claude Code)"\n');
+      await Process.run('chmod', ['755', binary.path]);
+      final link = Link(p.join(home.path, 'claude'))..createSync(binary.path);
+      CliLocator.candidatesOverride = (_) => [link.path];
+      final client = await hosts['dev'].ready;
+      expect(await client.claudeUpdate(), (latest: false, version: '2.1.353'));
+      expect(releases.served, isEmpty);
+      releases.stable = '2.1.352';
+      expect(await client.claudeUpdate(check: true), (
+        latest: false,
+        version: '2.1.353',
+      ));
+      expect(releases.served, ['/stable']);
+      expect(await client.claudeUpdate(check: true, latest: true), (
+        latest: true,
+        version: '9.9.9',
+      ));
+      expect(await client.claudeUpdate(check: true, latest: false), (
+        latest: false,
+        version: '9.9.9',
+      ));
+      expect(link.targetSync(), binary.path);
+      expect(binary.readAsStringSync(), contains('2.1.353'));
+    },
+  );
 
   test('none there: the host downloads it, checked, and it runs from the '
       'server\'s folder, its updater off', () async {
@@ -227,12 +285,69 @@ void main() {
     }
   });
 
+  test(
+    'a side-by-side manual upgrade selects the same CLI for chat and terminals',
+    () async {
+      final user = File(p.join(home.path, 'claude'))
+        ..writeAsStringSync('#!/bin/sh\necho 2.1.353\n');
+      Process.runSync('chmod', ['+x', user.path]);
+      CliLocator.candidatesOverride = (_) => [user.path];
+      CliLocator.use({
+        'PATH': '${home.path}:/usr/bin:/bin',
+        'HOME': home.path,
+        'MARKS': marks.path,
+      });
+      final client = await hosts['dev'].ready;
+      final managed = ManagedClaude(p.join(dataDir.path, 'claude'));
+      expect((await client.claudeUpdate(check: true))?.version, '9.9.9');
+      expect(File(p.join(managed.directory, '.channel')).existsSync(), isFalse);
+      final stamp = File(p.join(managed.directory, '.checked'))..deleteSync();
+      await converse(
+        await startClaude(ClaudeLaunch(cwd: RemoteLocation.of('dev', root))),
+      );
+      expect(mark('self'), managed.installed);
+      for (final shell in ['/bin/sh', '/bin/bash']) {
+        File(p.join(marks.path, 'self')).deleteSync();
+        await inTerminal(
+          'echo hi | claude',
+          shell: shell,
+          shellIntegration: shell == '/bin/bash',
+        );
+        expect(mark('self'), managed.installed);
+      }
+      expect(stamp.existsSync(), isFalse);
+      expect(user.readAsStringSync(), contains('2.1.353'));
+    },
+  );
+
+  test(
+    'a failed download keeps the previous update channel and build',
+    () async {
+      final managed = ManagedClaude(p.join(dataDir.path, 'claude'));
+      managed.binaryOf('9.9.8').createSync(recursive: true);
+      File(p.join(managed.directory, 'CURRENT')).writeAsStringSync('9.9.8');
+      final client = await hosts['dev'].ready;
+      releases.stable = '9.9.8';
+      await client.claudeUpdate(check: true, latest: false);
+      releases.corrupt = true;
+      await expectLater(
+        client.claudeUpdate(check: true, latest: true),
+        throwsA(isA<ClaudeDownloadFailed>()),
+      );
+      expect(await client.claudeUpdate(), (latest: false, version: '9.9.8'));
+      expect(
+        File(p.join(managed.directory, '.channel')).readAsStringSync(),
+        'stable',
+      );
+    },
+  );
+
   test('the user\'s own: the terminals there are left as they are', () async {
     await converse(
       await startClaude(ClaudeLaunch(cwd: RemoteLocation.of('dev', root))),
     );
     final own = File(p.join(home.path, 'own-claude'))
-      ..writeAsStringSync(_fakeClaude);
+      ..writeAsStringSync('#!/bin/sh\necho 10.0.0\n');
     Process.runSync('chmod', ['+x', own.path]);
     CliLocator.candidatesOverride = (_) => [own.path];
     CliLocator.use({
@@ -441,6 +556,7 @@ class _FakeReleases {
 
   final HttpServer _server;
   final String platform;
+  String stable = '9.9.9';
   final List<String> served = [];
   final List<int> binary = utf8.encode(_fakeClaude);
 
@@ -462,8 +578,10 @@ class _FakeReleases {
       return;
     }
     served.add(path);
-    if (path == '/stable') {
-      response.write('9.9.9\n');
+    if (path == '/latest') {
+      response.write('9.9.9');
+    } else if (path == '/stable') {
+      response.write(stable);
     } else if (path == '/9.9.9/manifest.json') {
       final checksum = corrupt ? '0' * 64 : sha256.convert(binary).toString();
       response.write(

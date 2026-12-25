@@ -905,6 +905,29 @@ class RemoteClient {
     );
   }
 
+  /// Null for older servers without this optional RPC or an unavailable CLI.
+  Future<({bool latest, String version})?> claudeUpdate({
+    bool check = false,
+    bool? latest,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.claudeUpdate, {
+          'check': check,
+          'latest': ?latest,
+        }),
+      );
+      if (result['version'] == null) return null;
+      return (
+        latest: result['latest'] as bool,
+        version: result['version'] as String,
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
   /// Has the server download and install Claude Code where the user has
   /// none ([RemoteProtocol.claudeInstall]); [onProgress] is told the bytes
   /// so far of how many.

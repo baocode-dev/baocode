@@ -18636,6 +18636,36 @@ abstract class AppLocalizations {
   /// **'The conversations and terminals running there end.'**
   String get sshSettingsDisconnectDetail;
 
+  /// No description provided for @sshCliAutoChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Update Channel'**
+  String get sshCliAutoChannel;
+
+  /// No description provided for @sshCliUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'CLI Updates'**
+  String get sshCliUpdates;
+
+  /// No description provided for @sshCliOnlyStable.
+  ///
+  /// In en, this message translates to:
+  /// **'Only Stable'**
+  String get sshCliOnlyStable;
+
+  /// No description provided for @sshCliAlwaysLatest.
+  ///
+  /// In en, this message translates to:
+  /// **'Always Latest'**
+  String get sshCliAlwaysLatest;
+
+  /// No description provided for @sshCliCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date'**
+  String get sshCliCurrent;
+
   /// No description provided for @sshSettingsCore.
   ///
   /// In en, this message translates to:

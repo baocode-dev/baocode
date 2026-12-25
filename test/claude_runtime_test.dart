@@ -128,6 +128,53 @@ void main() {
     },
   );
 
+  test(
+    'a failed channel check does not opt a user installation into updates',
+    () async {
+      final user = build('user', '2.1.353');
+      CliLocator.candidatesOverride = (_) => [user];
+      releases.refuse = true;
+      await expectLater(
+        runtime.checkUpdate(latest: true),
+        throwsA(isA<ClaudeDownloadFailed>()),
+      );
+      expect(
+        File(p.join(runtime.managed.directory, '.channel')).existsSync(),
+        isFalse,
+      );
+      expect((await runtime.locate()).executable, user);
+      expect(
+        File(p.join(runtime.managed.directory, '.checked')).existsSync(),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'daily checks use the saved channel and never roll back a newer build',
+    () async {
+      install('10.0.0');
+      await runtime.checkUpdate(latest: true);
+      final next = ClaudeRuntime(managed: runtime.managed, platform: platform);
+      expect(next.useLatest, isTrue);
+      await next.locate();
+      expect(releases.served, ['/latest']);
+      final stamp = File(p.join(runtime.managed.directory, '.checked'));
+      stamp.setLastModifiedSync(
+        DateTime.now().subtract(const Duration(days: 2)),
+      );
+      await next.locate();
+      // Join the automatic check already started by locate.
+      await next.fetch();
+      expect(releases.served, ['/latest', '/latest']);
+      expect(next.managed.version, '10.0.0');
+      await next.checkUpdate(latest: false);
+      expect(next.useLatest, isFalse);
+      expect(releases.served.last, '/stable');
+      expect(next.managed.version, '10.0.0');
+    },
+  );
+
   test('none: the release\'s current one is downloaded, checked, with its '
       'progress, then run', () async {
     final seen = <(int, int)>[];
@@ -499,7 +546,7 @@ class _FakeReleases {
       return;
     }
     served.add(path);
-    if (path == '/stable') {
+    if (path == '/stable' || path == '/latest') {
       response.write('9.9.9\n');
     } else if (path == '/9.9.9/manifest.json') {
       response.write(
