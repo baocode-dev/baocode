@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -355,7 +356,10 @@ String _rebasePath(String path, String? sourceRoot, String? targetRoot) {
       case ComposerPastedTextEmbed.type:
         final pasted = ComposerPastedTextEmbed.decode(embed.data);
         final number = pasted.quoted ? nextQuote++ : nextPaste++;
-        replacement = ComposerPastedTextEmbed.of(pasted.numbered(number)).atom;
+        final next = pasted.file == null && PasteStore.isStored(pasted.text)
+            ? PasteStore.make(number, pasted.text, quoted: pasted.quoted)
+            : pasted.numbered(number);
+        replacement = ComposerPastedTextEmbed.of(next).atom;
       case ComposerImageEmbed.type:
         final (:number, :image) = CopiedComposerImages.decode(embed.data);
         final resolved =
@@ -409,6 +413,94 @@ String _rebasePath(String path, String? sourceRoot, String? targetRoot) {
     content: (out..write(content.substring(at))).toString(),
     addedImages: added,
   );
+}
+
+/// Whether [text] contains any non-whitespace character, without allocating
+/// a trimmed copy of multi-megabyte strings.
+bool hasNonWhitespace(String text) {
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit > 0x20 && unit != 0xA0 && unit != 0xFEFF && unit != 0x3000) {
+      return true;
+    }
+    if (unit <= 0x20) {
+      if (unit != 0x20 &&
+          unit != 0x09 &&
+          unit != 0x0A &&
+          unit != 0x0D &&
+          unit != 0x0B &&
+          unit != 0x0C) {
+        return true;
+      }
+      continue;
+    }
+    if (text[i].trim().isNotEmpty) return true;
+  }
+  return false;
+}
+
+/// Offloads any oversized inline [ComposerPastedTextEmbed] payloads or raw
+/// non-atom text segments in composer [content] to [PasteStore] files so the
+/// composer and `drafts.json` never carry multi-megabyte inline blobs.
+String offloadComposerContent(String content, {int nextPastedNumber = 1}) {
+  if (!PasteStore.isStored(content)) return content;
+  var highestPaste = nextPastedNumber - 1;
+  for (final (:embed, start: _, end: _) in composerEmbedsIn(content)) {
+    if (embed.type == ComposerPastedTextEmbed.type) {
+      final pasted = ComposerPastedTextEmbed.decode(embed.data);
+      if (!pasted.quoted && pasted.number > highestPaste) {
+        highestPaste = pasted.number;
+      }
+    }
+  }
+  var nextPaste = highestPaste + 1;
+  final out = StringBuffer();
+  var changed = false;
+  for (final piece in composerPieces(content)) {
+    switch (piece) {
+      case ComposerEmbed(type: ComposerPastedTextEmbed.type, :final data):
+        final pasted = ComposerPastedTextEmbed.decode(data);
+        if (pasted.file == null && PasteStore.isStored(pasted.text)) {
+          final stored = PasteStore.make(
+            pasted.number,
+            pasted.text,
+            quoted: pasted.quoted,
+          );
+          if (stored.file != null) {
+            out.write(ComposerPastedTextEmbed.of(stored).atom);
+            changed = true;
+            continue;
+          }
+        }
+        out.write(piece.atom);
+      case ComposerEmbed(type: ComposerCodeEmbed.type, :final data):
+        final ref = ComposerCodeEmbed.decode(data);
+        if (PasteStore.isStored(ref.code)) {
+          final stored = PasteStore.make(nextPaste, ref.code);
+          if (stored.file != null) {
+            nextPaste++;
+            out.write(ComposerPastedTextEmbed.of(stored).atom);
+            changed = true;
+            continue;
+          }
+        }
+        out.write(piece.atom);
+      case final ComposerEmbed embed:
+        out.write(embed.atom);
+      case final String raw:
+        if (PasteStore.isStored(raw)) {
+          final stored = PasteStore.make(nextPaste, raw);
+          if (stored.file != null) {
+            nextPaste++;
+            out.write(ComposerPastedTextEmbed.of(stored).atom);
+            changed = true;
+            continue;
+          }
+        }
+        out.write(raw);
+    }
+  }
+  return changed ? out.toString() : content;
 }
 
 /// The composer's text as it shows, each thing in it one character
@@ -766,11 +858,9 @@ String composerContentFromPaste(
   final (body: body, references: code) = splitCodeAppendix(MdAtoms.strip(text));
   text = body;
   final content = StringBuffer();
-  final buffer = StringBuffer();
-  void flush() {
-    if (buffer.isEmpty) return;
-    content.write(buffer);
-    buffer.clear();
+  var plainStart = 0;
+  void flush(int upTo) {
+    if (upTo > plainStart) content.write(text.substring(plainStart, upTo));
   }
 
   // Where a command ends: not inside a word.
@@ -779,66 +869,87 @@ String composerContentFromPaste(
       index >= text.length || !valueChar.hasMatch(text[index]);
   List<Suggestion> longestFirst(List<Suggestion> source) =>
       [...source]..sort((a, b) => b.value.length.compareTo(a.value.length));
+  var maxCodeRefLength = 0;
+  for (final key in code.keys) {
+    if (key.length > maxCodeRefLength) maxCodeRefLength = key.length;
+  }
 
   var i = 0;
   if (atStart && text.startsWith('/')) {
     for (final command in longestFirst(vocabulary.commands)) {
       if (text.startsWith(command.value, 1) &&
           endsAt(1 + command.value.length)) {
-        flush();
+        flush(i);
         content.write(ComposerTokenEmbed.fromSuggestion(command).atom);
         i = 1 + command.value.length;
+        plainStart = i;
         break;
       }
     }
   }
   while (i < text.length) {
-    if (text[i] == '[') {
+    final unit = text.codeUnitAt(i);
+    if (unit == 0x5B) {
+      // '['
       if (parseSessionReference(text, i) case (
         :final id,
         :final title,
         :final end,
       )) {
-        flush();
+        flush(i);
         content.write(ComposerTokenEmbed.session(id, title).atom);
         i = end;
+        plainStart = i;
         continue;
       }
       if (images.isNotEmpty) {
         if (imageReferencePattern.matchAsPrefix(text, i) case final match?
             when images.contains(int.parse(match[1]!))) {
-          flush();
+          flush(i);
           content.write(ComposerImageEmbed.of(int.parse(match[1]!)).atom);
           i = match.end;
+          plainStart = i;
           continue;
         }
       }
       if (code.isNotEmpty) {
-        final close = text.indexOf(']', i);
+        final limit = math.min(text.length, i + maxCodeRefLength);
+        var close = -1;
+        for (var j = i + 1; j < limit; j++) {
+          final c = text.codeUnitAt(j);
+          if (c == 0x0A) break; // references never span lines
+          if (c == 0x5D) {
+            // ']'
+            close = j;
+            break;
+          }
+        }
         final reference = close < 0 ? null : code[text.substring(i, close + 1)];
         if (reference != null) {
-          flush();
+          flush(i);
           content.write(switch (reference) {
             CodeReference() => ComposerCodeEmbed.of(reference).atom,
             PastedText() => ComposerPastedTextEmbed.of(reference).atom,
             StashReference() => ComposerStashEmbed.of(reference).atom,
           });
           i = close + 1;
+          plainStart = i;
           continue;
         }
       }
     }
-    final atBoundary = i == 0 || text[i - 1].trim().isEmpty;
-    if (text[i] == '@' && atBoundary) {
+    if (unit == 0x40 && (i == 0 || text[i - 1].trim().isEmpty)) {
+      // '@'
       if (vocabulary.members?.call() case final members?
           when members.isNotEmpty) {
         var matched = false;
         for (final member in longestFirst(members)) {
           if (text.startsWith(member.value, i + 1) &&
               endsAt(i + 1 + member.value.length)) {
-            flush();
+            flush(i);
             content.write(ComposerTokenEmbed.fromSuggestion(member).atom);
             i = i + 1 + member.value.length;
+            plainStart = i;
             matched = true;
             break;
           }
@@ -850,16 +961,16 @@ String composerContentFromPaste(
         :final directory,
         :final end,
       )) {
-        flush();
+        flush(i);
         content.write(ComposerTokenEmbed.file(path, directory: directory).atom);
         i = end;
+        plainStart = i;
         continue;
       }
     }
-    buffer.write(text[i]);
     i++;
   }
-  flush();
+  flush(text.length);
   return content.toString();
 }
 

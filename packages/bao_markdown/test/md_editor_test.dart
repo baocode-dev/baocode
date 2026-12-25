@@ -1163,6 +1163,62 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'IME window stays bounded on a single massive line and on Select All over '
+    '20,000 lines',
+    (tester) async {
+      final focus = FocusNode();
+      final singleHugeLine = 'a' * 50000;
+      final controller = MarkdownController(
+        text: singleHugeLine,
+        plain: true,
+        selection: const TextSelection.collapsed(offset: 25000),
+      );
+      addTearDown(() {
+        focus.dispose();
+        controller.dispose();
+      });
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox(
+            height: 120,
+            child: MarkdownEditor(
+              controller: controller,
+              style: _style,
+              focusNode: focus,
+            ),
+          ),
+        ),
+      );
+      focus.requestFocus();
+      await tester.pump();
+
+      final editor = tester.state<MarkdownEditorState>(
+        find.byType(MarkdownEditor),
+      );
+      expect(
+        editor.currentTextEditingValue!.text.length,
+        lessThanOrEqualTo(4200),
+      );
+
+      // Select all over 20,000 lines also stays bounded.
+      final manyLines = List.generate(20000, (i) => 'line $i').join('\n');
+      controller.replace(
+        0,
+        controller.length,
+        manyLines,
+        selection: TextSelection(baseOffset: 0, extentOffset: manyLines.length),
+      );
+      await tester.pump();
+      expect(
+        editor.currentTextEditingValue!.text.length,
+        lessThanOrEqualTo(4200),
+      );
+    },
+  );
 }
 
 /// Images as tall as [height] says.

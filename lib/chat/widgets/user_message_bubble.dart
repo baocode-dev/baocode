@@ -16,6 +16,8 @@ import '../../theme/theme_surface_style.dart';
 import '../chat_find.dart';
 import '../chat_models.dart';
 import '../composer/composer_embeds.dart';
+import '../composer/composer_files.dart'
+    show codeAppendix, hasMoreNewlinesThan, splitCodeAppendix;
 import '../user_message_style.dart';
 import 'assistant_text.dart';
 import 'fade_curve.dart';
@@ -119,17 +121,76 @@ TextStyle get _messageStyle => TextStyle(
   leadingDistribution: TextLeadingDistribution.even,
 );
 
+/// Lines / characters above which a collapsed bubble or preview bounds the
+/// rendered body prefix so a 20,000-line raw message never stalls Skia/Impeller
+/// shaping a single giant paragraph.
+const _massiveBubbleLines = 200;
+const _massiveBubbleChars = 16000;
+
+/// First [maxLines] lines / [maxChars] characters of [body] (respecting UTF-16
+/// surrogate pairs), leaving the rest out when building a collapsed preview.
+String _boundedBodyPrefix(
+  String body, {
+  required int maxLines,
+  required int maxChars,
+}) {
+  var end = math.min(body.length, maxChars);
+  var lines = 0;
+  var at = 0;
+  while (at < end) {
+    final nl = body.indexOf('\n', at);
+    if (nl < 0 || nl >= end) break;
+    if (++lines >= maxLines) {
+      end = nl;
+      break;
+    }
+    at = nl + 1;
+  }
+  if (end > 0 &&
+      end < body.length &&
+      (body.codeUnitAt(end - 1) & 0xFC00) == 0xD800) {
+    end--;
+  }
+  return body.substring(0, end);
+}
+
+bool _isMassiveBody(String body) =>
+    body.length > _massiveBubbleChars ||
+    hasMoreNewlinesThan(body, _massiveBubbleLines);
+
 /// [text], its tokens and references to its [images] as tags; after it,
 /// tags for the images it does not refer to. The tags open the images:
 /// there are no thumbnails.
 TextSpan _messageSpan(
   String text,
   ComposerVocabulary vocabulary,
-  List<ImageAttachment> images,
-) {
+  List<ImageAttachment> images, {
+  int? maxBodyLines,
+  int? maxBodyChars,
+}) {
   final byNumber = {for (final image in images) ?image.number: image};
+  var effectiveText = text;
+  if (maxBodyLines != null && maxBodyChars != null) {
+    final (:body, :references) = splitCodeAppendix(text);
+    if (body.length > maxBodyChars || hasMoreNewlinesThan(body, maxBodyLines)) {
+      final prefix = _boundedBodyPrefix(
+        body,
+        maxLines: maxBodyLines,
+        maxChars: maxBodyChars,
+      );
+      final kept = [
+        for (final ref in references.values)
+          if (prefix.contains(ref.reference)) ref,
+      ];
+      effectiveText = kept.isEmpty ? prefix : '$prefix${codeAppendix(kept)}';
+    }
+  }
   final pieces = composerPieces(
-    composerContentFromText(text, vocabulary, images: byNumber.keys.toSet()),
+    composerContentFromText(
+      effectiveText,
+      vocabulary,
+      images: byNumber.keys.toSet(),
+    ),
   ).toList();
   final tagged = {
     for (final piece in pieces)
@@ -262,17 +323,33 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
                   borderRadius: BorderRadius.circular(UserMessageBubble.radius),
                   border: Border.all(color: AppColors.bubbleBorder()),
                 ),
-          child: _Collapsed(
-            shrinkWrap: fitted,
-            collapsedHeight: _lineHeight * _collapsedLines,
-            // All of it while it holds the find's match at hand, which may
-            // be in the lines it hides.
-            collapseAbove: ChatFindRow.holdsCurrent(context)
-                ? double.infinity
-                : _lineHeight * (_collapsedLines + 1),
-            child: InlineCodeText(
-              _messageSpan(widget.text, vocabulary, widget.images),
-            ),
+          child: Builder(
+            builder: (context) {
+              final holdsCurrent = ChatFindRow.holdsCurrent(context);
+              final massive =
+                  !holdsCurrent &&
+                  _isMassiveBody(splitCodeAppendix(widget.text).body);
+              return _Collapsed(
+                shrinkWrap: fitted,
+                collapsedHeight: _lineHeight * _collapsedLines,
+                // All of it while it holds the find's match at hand, which may
+                // be in the lines it hides.
+                collapseAbove: holdsCurrent
+                    ? double.infinity
+                    : _lineHeight * (_collapsedLines + 1),
+                child: InlineCodeText(
+                  _messageSpan(
+                    widget.text,
+                    vocabulary,
+                    widget.images,
+                    maxBodyLines: massive ? 24 : null,
+                    maxBodyChars: massive ? 4000 : null,
+                  ),
+                  maxLines: massive ? _collapsedLines + 2 : null,
+                  overflow: massive ? TextOverflow.clip : null,
+                ),
+              );
+            },
           ),
         ),
       ),
@@ -326,7 +403,13 @@ class UserMessagePreview extends StatelessWidget {
               border: Border.all(color: border),
             ),
       child: InlineCodeText(
-        _messageSpan(text, ComposerVocabulary.of(context), images),
+        _messageSpan(
+          text,
+          ComposerVocabulary.of(context),
+          images,
+          maxBodyLines: maxLines * 6,
+          maxBodyChars: 4000,
+        ),
         maxLines: maxLines,
       ),
     );
@@ -498,23 +581,61 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
               child: ScrollConfiguration(
                 behavior: ScrollConfiguration.of(context)
                     .copyWith(scrollbars: false),
-                child: SingleChildScrollView(
+                child: _buildViewerContent(
+                  context,
+                  text: text,
+                  vocabulary: vocabulary,
+                  images: images,
                   controller: controller,
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
-                  // Its own selection: not the history's.
-                  child: SelectionArea(
-                    focusNode: _selectionFocus,
-                    onSelectionChanged: (content) =>
-                        _selectedPlain = content?.plainText,
-                    child: InlineCodeText(
-                      _messageSpan(text, vocabulary, images),
-                      key: _contentKey,
-                    ),
-                  ),
                 ),
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  static const _viewerLineCap = 20000;
+
+  Widget _buildViewerContent(
+    BuildContext context, {
+    required String text,
+    required ComposerVocabulary vocabulary,
+    required List<ImageAttachment> images,
+    required ScrollController? controller,
+  }) {
+    final (:body, :references) = splitCodeAppendix(text);
+    if (_isMassiveBody(body)) {
+      final lines = body.split('\n');
+      return SelectionArea(
+        focusNode: _selectionFocus,
+        onSelectionChanged: (content) => _selectedPlain = content?.plainText,
+        child: ListView.builder(
+          key: _contentKey,
+          controller: controller,
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+          itemCount: lines.length,
+          itemBuilder: (context, index) {
+            final line = lines[index];
+            final shown = line.length > _viewerLineCap
+                ? '${line.substring(0, _viewerLineCap)}…'
+                : line;
+            return Text(shown, style: _messageStyle);
+          },
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      controller: controller,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+      // Its own selection: not the history's.
+      child: SelectionArea(
+        focusNode: _selectionFocus,
+        onSelectionChanged: (content) => _selectedPlain = content?.plainText,
+        child: InlineCodeText(
+          _messageSpan(text, vocabulary, images),
+          key: _contentKey,
         ),
       ),
     );

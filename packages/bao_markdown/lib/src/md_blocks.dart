@@ -329,6 +329,7 @@ class MdBlocks {
 
   /// Gathers the definitions again.
   void _checkDefinitions() {
+    if (plain) return;
     final definitions = <String, String>{};
     for (var i = 0; i < _infos.length; i++) {
       if (_infos[i].kind != MdLineKind.definition) continue;

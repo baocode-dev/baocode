@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:bao_remote/client.dart' show SshServer;
 import 'package:flutter/foundation.dart';
@@ -9,7 +10,8 @@ import 'package:path/path.dart' as p;
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
-import '../chat/composer/composer_embeds.dart' show composerContentFromOps;
+import '../chat/composer/composer_embeds.dart'
+    show composerContentFromOps, hasNonWhitespace, offloadComposerContent;
 import '../chat/mock_conversation.dart';
 import '../chat/resume_after_reset.dart';
 import '../icons/emoji_sheet.dart';
@@ -127,7 +129,24 @@ enum ThreadStatus {
 /// while keeping inline code/angle brackets intact); null when empty.
 String? plainUserMessagePreview(String? raw, {int maxChars = 240}) {
   if (raw == null || raw.isEmpty) return null;
-  var text = raw
+  // Strip any leading <system-reminder> blocks and cap the scanned prefix so
+  // multi-megabyte messages never stall the UI thread with full-text regexes.
+  final cap = math.max(maxChars * 16, 4096);
+  var slice = raw;
+  while (true) {
+    final trimmed = slice.trimLeft();
+    if (!trimmed.startsWith('<system-reminder>')) break;
+    final close = trimmed.indexOf('</system-reminder>');
+    if (close < 0) break;
+    slice = trimmed.substring(close + '</system-reminder>'.length);
+  }
+  if (slice.length > cap) {
+    var end = cap;
+    // Do not split a UTF-16 surrogate pair.
+    if ((slice.codeUnitAt(end - 1) & 0xFC00) == 0xD800) end--;
+    slice = slice.substring(0, end);
+  }
+  var text = slice
       .replaceAll('\r\n', '\n')
       .replaceAll(_systemReminderTag, '')
       .replaceAll(imageReferencePattern, '');
@@ -157,8 +176,8 @@ String? plainUserMessagePreview(String? raw, {int maxChars = 240}) {
 final _systemReminderTag = RegExp(
   r'<system-reminder>[\s\S]*?</system-reminder>',
 );
-final _mdImage = RegExp(r'!\[([^\]]*)\]\([^)]*\)');
-final _mdLink = RegExp(r'\[([^\]]*)\]\([^)]*\)');
+final _mdImage = RegExp(r'!\[([^\]\n]*)\]\([^)\n]*\)');
+final _mdLink = RegExp(r'\[([^\]\n]*)\]\([^)\n]*\)');
 final _mdFence = RegExp(r'^\s*(```+|~~~+).*$', multiLine: true);
 final _mdHeading = RegExp(r'^\s{0,3}#{1,6}\s+', multiLine: true);
 final _mdQuote = RegExp(r'^\s*>\s?', multiLine: true);
@@ -3163,12 +3182,39 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   Future<void> _restoreDrafts() async {
     final kept = await _draftStore?.read() ?? const {};
+    var healed = false;
     for (final MapEntry(:key, :value) in kept.entries) {
-      if (value is Map<String, Object?>) _drafts[key] = value;
+      if (value is Map<String, Object?>) {
+        if (value['text'] case final String text) {
+          final next = offloadComposerContent(text);
+          if (!identical(next, text) && next != text) {
+            final base = (value['base'] as int? ?? next.length).clamp(
+              0,
+              next.length,
+            );
+            final extent = (value['extent'] as int? ?? next.length).clamp(
+              0,
+              next.length,
+            );
+            _drafts[key] = {
+              ...value,
+              'text': next,
+              'base': base,
+              'extent': extent,
+            };
+            healed = true;
+          } else {
+            _drafts[key] = value;
+          }
+        } else {
+          _drafts[key] = value;
+        }
+      }
       if (key.startsWith(_newDraft)) {
         _newDrafts.add(key.substring(_newDraft.length));
       }
     }
+    if (healed) _writeDrafts();
   }
 
   /// Puts back [thread]'s draft from the last run, and keeps it as it
@@ -3178,7 +3224,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final id = thread.id;
     final key = id ?? '$_newDraft${thread.project.path}';
     if (id != null || _newDrafts.remove(thread.project.path)) {
-      if (_drafts[key] case final kept?) _decodeDraft(kept, draft);
+      if (_drafts[key] case final kept?) {
+        if (_decodeDraft(kept, draft)) {
+          _drafts[key] = _encodeDraft(draft);
+          _saveDrafts();
+        }
+      }
     }
     draft.onSaved = () => _draftChanged(thread);
   }
@@ -3191,7 +3242,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     _draftKeys[thread] = key;
     // Its things are no space.
-    final empty = draft.content!.trim().isEmpty;
+    final empty = !hasNonWhitespace(draft.content!);
     if (empty) {
       if (_drafts.remove(key) == null) return;
     } else {
@@ -3282,8 +3333,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return bytes;
   }
 
-  /// Into [draft]; nothing of one that cannot be read.
-  static void _decodeDraft(Map<String, Object?> kept, ComposerDraft draft) {
+  /// Into [draft]; nothing of one that cannot be read. Returns true when an
+  /// oversized draft was offloaded to [PasteStore] so the caller persists the
+  /// shrunk draft back to `drafts.json`.
+  static bool _decodeDraft(Map<String, Object?> kept, ComposerDraft draft) {
     try {
       final images = [
         for (final image in kept['images']! as List<Object?>)
@@ -3300,9 +3353,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       ];
       var base = kept['base']! as int;
       var extent = kept['extent']! as int;
-      final String content;
+      final String rawContent;
       if (kept['text'] case final String text) {
-        content = text;
+        rawContent = text;
       } else {
         // Kept as the old editor's operations, by a version before: as
         // plain text, not with a style kept from before the composer's
@@ -3310,10 +3363,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         final converted = composerContentFromOps(
           kept['content']! as List<Object?>,
         );
-        content = converted.content;
+        rawContent = converted.content;
         base = converted.offset(base);
         extent = converted.offset(extent);
       }
+      final content = offloadComposerContent(rawContent);
+      final healed = !identical(content, rawContent) && content != rawContent;
       final selection = TextSelection(
         baseOffset: base.clamp(0, content.length),
         extentOffset: extent.clamp(0, content.length),
@@ -3322,8 +3377,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         ..content = content
         ..selection = selection
         ..images = images;
+      return healed;
     } on Object {
       // Kept by another version, or broken: not put back.
+      return false;
     }
   }
 
