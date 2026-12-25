@@ -550,4 +550,116 @@ void main() {
       await _disposeChat(tester);
     },
   );
+
+  testWidgets(
+    'agent-message wakeup after human turn preserves drafts; subsequent human send clears them',
+    (tester) async {
+      final (:session, :cli) = await _pumpChat(tester, twoTurns: true);
+
+      // Save a dirty draft on the first message and leave an active draft on the second.
+      await _openEdit(tester, _firstMessage);
+      final first = _historyEditorController(tester);
+      first.replace(first.length, first.length, ' first draft');
+      await tester.pump();
+
+      await _openEdit(tester, _secondMessage);
+      final second = _historyEditorController(tester);
+      second.replace(second.length, second.length, ' second draft');
+      await tester.pump();
+
+      // Idle session receives an inbound <agent-message> (unprompted == false,
+      // previous turn was human so TurnStarted arrives before ItemUpserted).
+      session.send(
+        const ComposerMessage(
+          text: '<agent-message from="peer">wakeup update</agent-message>',
+        ),
+      );
+      await tester.pump();
+      expect(session.isStreaming, isTrue);
+      expect(session.isUnprompted, isFalse);
+
+      // Active editor and unsent text remain intact.
+      expect(_historyEditor(), findsOneWidget);
+      expect(
+        _historyEditorController(tester).text,
+        '$_secondMessage second draft',
+      );
+
+      // Finish the agent turn and verify the saved draft on message 1 survived.
+      cli.push({
+        'type': 'assistant',
+        'message': {
+          'id': 'reply-agent',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Agent reply.'},
+          ],
+        },
+      });
+      await tester.pump();
+      session.stop();
+      await tester.pumpAndSettle();
+
+      await _openEdit(tester, _firstMessage);
+      expect(
+        _historyEditorController(tester).text,
+        '$_firstMessage first draft',
+      );
+
+      // Now send a real human message right after an agent-message turn:
+      // drafts must be cleared and the editor must close.
+      session.send(const ComposerMessage(text: 'Human follow-up'));
+      await tester.pumpAndSettle();
+      expect(_historyEditor(), findsNothing);
+
+      session.stop();
+      await tester.pumpAndSettle();
+
+      await _openEdit(tester, _firstMessage);
+      expect(_historyEditorController(tester).text, _firstMessage);
+      await _openEdit(tester, _secondMessage);
+      expect(_historyEditorController(tester).text, _secondMessage);
+
+      await _disposeChat(tester);
+    },
+  );
+  testWidgets(
+    'queued human message during streaming clears active and saved edit drafts',
+    (tester) async {
+      final (:session, :cli) = await _pumpChat(tester, twoTurns: true);
+
+      // Start an unprompted streaming turn first.
+      cli.push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'unprompted-queue',
+      });
+      await tester.pump();
+      expect(session.isStreaming, isTrue);
+
+      await _openEdit(tester, _firstMessage);
+      final first = _historyEditorController(tester);
+      first.replace(first.length, first.length, ' first draft');
+      await tester.pump();
+
+      await _openEdit(tester, _secondMessage);
+      final second = _historyEditorController(tester);
+      second.replace(second.length, second.length, ' second draft');
+      await tester.pump();
+
+      // Queued human message while streaming must still clear drafts.
+      session.send(const ComposerMessage(text: 'Queued human message'));
+      await tester.pumpAndSettle();
+      expect(_historyEditor(), findsNothing);
+
+      session.stop();
+      await tester.pumpAndSettle();
+
+      await _openEdit(tester, _firstMessage);
+      expect(_historyEditorController(tester).text, _firstMessage);
+
+      await _disposeChat(tester);
+    },
+  );
 }

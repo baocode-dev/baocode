@@ -1089,6 +1089,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   void _seeItems() {
     _itemCountSeen = _feed.itemCount;
+    _humanMessagesSeen = _countHumanMessages(_feed);
+    _queuedHumanIdsSeen = _currentQueuedHumanIds();
     _seenItems = _contentCount;
     _statusShown = _statusShowing;
     _appearing.clear();
@@ -1157,6 +1159,38 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// The feed's items, as last seen: a change that keeps their number
   /// (and the status row as it was) only streams words.
   int _itemCountSeen = 0;
+
+  /// Human-authored user messages (`fromAgent == null && fromSession == null`)
+  /// already seen in the current feed, used to detect a new user send
+  /// independently of `TurnStarted` ordering.
+  int _humanMessagesSeen = 0;
+
+  /// IDs of queued human-authored user messages already seen in [_session]
+  /// (when `queuedInPlace` is false, queued messages live outside `itemAt`).
+  Set<String> _queuedHumanIdsSeen = const {};
+
+  Set<String> _currentQueuedHumanIds() {
+    final session = _session;
+    if (session == null || session.queued.isEmpty) return const {};
+    return {
+      for (final (id, item) in session.queued)
+        if (item.fromAgent == null && item.fromSession == null) id,
+    };
+  }
+
+  int _countHumanMessages(ChatFeed feed, {int start = 0, int? end}) {
+    final limit = end ?? feed.itemCount;
+    var total = 0;
+    for (var i = start; i < limit; i++) {
+      if (feed.itemAt(i) case UserMessageItem(
+        fromAgent: null,
+        fromSession: null,
+      )) {
+        total++;
+      }
+    }
+    return total;
+  }
 
   bool get _watched =>
       _atBottom &&
@@ -1513,6 +1547,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _syncOrchestratorBinding();
       _refold();
       _syncUsageSession();
+      _prependedSeen = _session?.prependedCount ?? 0;
       _seeItems();
       _resumeEditing();
       _goBack();
@@ -3523,6 +3558,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _refold();
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
+      _humanMessagesSeen += _countHumanMessages(_feed, end: moved);
       // If prepending earlier history completed a split turn (or split quick
       // step run) whose tail was already shown at index 0, keep that fold open
       // so items the user was looking at do not suddenly collapse away.
@@ -3547,17 +3583,32 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (ended && !_atBottom) {
       if (_lastTurnWork() case final fold?) _unfoldedTurns.add(fold.start);
     }
-    final startedUserTurn = startedStreaming && sent;
+    final wordsOnly =
+        _feed.isStreaming &&
+        !startedStreaming &&
+        moved == 0 &&
+        count == _itemCountSeen &&
+        _statusShowing == _statusShown;
+    final queuedHumanIds = _currentQueuedHumanIds();
+    var sentHumanMessage = queuedHumanIds.any(
+      (id) => !_queuedHumanIdsSeen.contains(id),
+    );
+    _queuedHumanIdsSeen = queuedHumanIds;
+    if (!wordsOnly) {
+      final humanCount = _countHumanMessages(_feed);
+      if (humanCount > _humanMessagesSeen) sentHumanMessage = true;
+      _humanMessagesSeen = humanCount;
+    }
     final editing = _editingIndex;
     if (startedStreaming) _closingIndex = null;
-    if (startedUserTurn) _editDrafts[_feed] = null;
+    if (sentHumanMessage) _editDrafts[_feed] = null;
     if (_editDrafts[_feed] case final drafts?) {
       drafts.removeWhere(
         (i, _) => i >= _feed.itemCount || _feed.itemAt(i) is! UserMessageItem,
       );
       if (drafts.isEmpty) _editDrafts[_feed] = null;
     }
-    if (startedUserTurn ||
+    if (sentHumanMessage ||
         (editing != null &&
             (editing >= _feed.itemCount ||
                 _feed.itemAt(editing) is! UserMessageItem))) {
@@ -3567,17 +3618,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _feed.editing = null;
     }
     // Sending a message always brings the live turn into view.
-    if (startedUserTurn) {
+    if (startedStreaming && sent) {
       _jumpToBottom();
       _toReplyStart = true;
     }
     if (ended) _toReplyStart = false;
-    final wordsOnly =
-        _feed.isStreaming &&
-        !startedStreaming &&
-        moved == 0 &&
-        count == _itemCountSeen &&
-        _statusShowing == _statusShown;
     if (!wordsOnly) {
       _syncUsageSession();
       if (_usageCalls.isNotEmpty) _turnCosts = _computeTurnCosts();
