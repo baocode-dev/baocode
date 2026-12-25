@@ -614,18 +614,42 @@ class TextMateSyntax {
     return document;
   }
 
+  static final _phpOpenTag = RegExp(r'<\?(?:php\b|=)', caseSensitive: false);
+  static final _shortPhpOpenTag = RegExp(
+    r'^\s*<\?(?!xml\b)',
+    caseSensitive: false,
+  );
+  static final _htmlStart = RegExp(
+    r'^\s*<(?:!doctype\b|[a-z][a-z0-9-]*[\s>/])',
+    caseSensitive: false,
+  );
+
   /// TextMate scope override for standalone code blocks whose language maps
   /// to an HTML-wrapper grammar by default: VS Code's `php` language maps to
   /// `text.html.php` (which ignores code outside `<?php` / `<?=` / `<?`), so
-  /// bare PHP snippets without an open tag use `source.php` directly.
+  /// bare PHP snippets without a PHP open tag (and not starting with HTML)
+  /// use `source.php` directly.
   static String? _colorizeScopeFor(String languageId, String code) =>
-      languageId == 'php' && !code.contains('<?') ? 'source.php' : null;
+      languageId == 'php' &&
+          !_phpOpenTag.hasMatch(code) &&
+          !_shortPhpOpenTag.hasMatch(code) &&
+          !_htmlStart.hasMatch(code)
+      ? 'source.php'
+      : null;
 
   /// [code] in the language named [language] (an id or alias,
   /// `getLanguageIdByLanguageName`), styled a line at a time, as
   /// `tokenizeToString` colors code blocks in hovers; null when TextMate is
   /// unavailable or has no grammar by that name.
-  Future<List<List<TextSpan>>?> colorize(String language, String code) async {
+  ///
+  /// When [snippet] is true (standalone fenced code blocks, not file path
+  /// excerpts), bare PHP code without a PHP open tag is highlighted with
+  /// `source.php` instead of `text.html.php`.
+  Future<List<List<TextSpan>>?> colorize(
+    String language,
+    String code, {
+    bool snippet = false,
+  }) async {
     final runtime = await _ready();
     if (runtime == null) return null;
     final registry = runtime.resources.registry;
@@ -643,7 +667,7 @@ class TextMateSyntax {
       runtime,
       languageId,
       lines,
-      scopeName: _colorizeScopeFor(languageId, code),
+      scopeName: snippet ? _colorizeScopeFor(languageId, code) : null,
     );
     if (tokens == null) return null;
     final theme = runtime.theme;

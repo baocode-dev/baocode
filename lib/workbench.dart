@@ -6290,7 +6290,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Future<List<List<TextSpan>>?> _colorizeCodeBlock(
     String language,
     String code,
-  ) => _chatSyntax.colorize(language, code);
+  ) => _chatSyntax.colorize(language, code, snippet: true);
 }
 
 /// The IDE's chat without a folder: one to open first, as agents work in

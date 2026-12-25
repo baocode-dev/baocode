@@ -379,13 +379,13 @@ class A {
   });
 
   test('colors PHP code blocks without <?php using source.php without '
-      'changing .php documents', () async {
+      'changing .php documents or file citations', () async {
     const bare =
         'function greet(string \$name): string {\n'
         '    return "Hello, \$name";\n'
         '}';
-    final bareSpans = await syntax.colorize('php', bare);
-    final aliasSpans = await syntax.colorize('PHP', bare);
+    final bareSpans = await syntax.colorize('php', bare, snippet: true);
+    final aliasSpans = await syntax.colorize('PHP', bare, snippet: true);
     expect(bareSpans, hasLength(3));
     expect(aliasSpans, hasLength(3));
     expect(
@@ -405,16 +405,50 @@ class A {
 
     // Escaped `<\?php` in a regex/string still uses source.php.
     const escaped = r"preg_match('/<\?php/', $s);";
-    final escapedSpans = await syntax.colorize('php', escaped);
+    final escapedSpans = await syntax.colorize('php', escaped, snippet: true);
     expect(escapedSpans, hasLength(1));
     final escapedColors = {
       for (final span in escapedSpans!.single) span.style?.color,
     };
     expect(escapedColors.length, greaterThan(2));
 
+    // A bare PHP snippet with an `<?xml` string literal still uses source.php.
+    const xmlLiteral = r'''$s = '<?xml version="1.0"?>';''';
+    final xmlSpans = await syntax.colorize('php', xmlLiteral, snippet: true);
+    expect(xmlSpans, hasLength(1));
+    final xmlColors = {for (final span in xmlSpans!.single) span.style?.color};
+    expect(xmlColors.length, greaterThan(2));
+
+    // File-citation calls (default snippet: false) keep text.html.php so HTML
+    // excerpts from .php templates stay HTML-highlighted.
+    const htmlExcerpt = '<div>hello</div>';
+    final citationHtmlSpans = await syntax.colorize('php', htmlExcerpt);
+    final snippetHtmlSpans = await syntax.colorize(
+      'php',
+      htmlExcerpt,
+      snippet: true,
+    );
+    expect(citationHtmlSpans, hasLength(1));
+    expect(snippetHtmlSpans, hasLength(1));
+    expect(citationHtmlSpans!.single.length, greaterThan(1));
+    expect(
+      {for (final span in citationHtmlSpans.single) span.style?.color}.length,
+      greaterThan(1),
+    );
+    expect(
+      snippetHtmlSpans!.single.map((s) => (s.text, s.style?.color)).toList(),
+      citationHtmlSpans.single.map((s) => (s.text, s.style?.color)).toList(),
+    );
+
+    // Default (non-snippet) calls leave bare PHP unhighlighted, matching
+    // text.html.php for real .php file excerpts.
+    final citationBareSpans = await syntax.colorize('php', 'echo 1;');
+    expect(citationBareSpans, hasLength(1));
+    expect(citationBareSpans!.single, hasLength(1));
+
     // PHP blocks with an open tag keep text.html.php (including embedded HTML).
     const withTag = '<div><?= \$name ?></div>';
-    final withTagSpans = await syntax.colorize('php', withTag);
+    final withTagSpans = await syntax.colorize('php', withTag, snippet: true);
     final withTagTokens = await syntax.tokenizeFromStart('php', [withTag]);
     expect(withTagSpans, hasLength(1));
     final withTagColors = {
@@ -425,7 +459,7 @@ class A {
     // Prefix cache must not mix source.php and text.html.php states.
     const prefixed = 'echo 1;\n';
     const switched = 'echo 1;\n<?php\necho 2;';
-    await syntax.colorize('php', prefixed);
+    await syntax.colorize('php', prefixed, snippet: true);
     final switchedLines = switched.split('\n');
     final gotSwitched = await syntax.tokenizeFromStart('php', switchedLines);
     final cold = TextMateSyntax(
