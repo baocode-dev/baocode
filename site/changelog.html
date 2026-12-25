@@ -36,6 +36,29 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.0.18">
+    <h2 class="plain"><a href="#v2.0.18">2.0.18</a></h2>
+    <p>This release introduces reusable cross-agent Orchestrator modes with in-chat Swarm collaboration, refines the sidebar, chat, Git commit panel, and usage cards, accelerates LSP lifecycle and cold-start storage replay, and fixes network stall watchdogs, end-to-end proxy propagation across plugins and the extension gallery, in-flight UI task persistence, Markdown/IME editing, and Windows display-wake rendering.</p>
+    <p>New</p>
+    <ul>
+    <li>Cross-agent Orchestrator &amp; in-chat Swarm: adds reusable multi-agent orchestrator modes with a dedicated design studio canvas, collapsible top topology dock, archived run replay, 1:1 zoomed node dragging with zoom slider, model and effort cascading pickers inside node editors, auto-saved drafts on mode switch, smooth enter/exit animations, and in-chat team collaboration.</li>
+    <li>Sidebar &amp; priority popover upgrades: adds instant hover scrolling for long thread titles, tree connector lines for child threads, a full-width icon-and-label Settings footer button with matched padding and corner radius when shown alone, and a refined priority popover with glass project filter pills, autofocused search, and hover-scrolling last user message previews.</li>
+    <li>Chat, Git &amp; terminal refinements: collapses streaming thinking blocks by default, introduces clean plain-text step rows, grouped peer messages, hover editing, and unified fold styling, adds inline discard on Git commit rows, folds overflowing subagent tabs in the context growth card, adds a refresh action to background task terminal previews, and adds smooth spin feedback to refresh buttons.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Storage, usage &amp; LSP performance: splits the binary session index, shards usage costs, and batches cold-start replay for faster startup; consolidates workspace LSP lifecycles with reconnect reaping and skips uninstalled rustup proxy shims on PATH.</li>
+    <li>Markdown &amp; long-file editing: upgrades Markdown parsing to 7.4.0 to eliminate quadratic link and regex stalls, wraps long files without shaping every line upfront, and unifies file reference tags with tighter inline-code chips.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>End-to-end proxy propagation &amp; plugins: pushes live proxy updates to running local and remote plugins, syncs runner process.env while clearing stale startup proxy variables, recycles idle Antigravity, Codex, and ACP sessions on proxy changes, passes proxy settings to plugin installer CLI commands (git clone, bun add, bun install), remote MCP bridges, and the extension gallery, and enforces protocol matching plus loopback and NO_PROXY/CIDR bypasses in Antigravity downloads and custom gateways.</li>
+    <li>Network stall &amp; watchdog hardening: detects truncated streams, tightens keep-alive timeouts, and adds turn stall watchdogs, cancel-grace teardown, and bounded MCP timeouts across the model proxy, built-in core, Claude Code, Codex, Antigravity, and ACP plugins.</li>
+    <li>Plugin &amp; Orchestrator reliability: passes real bypassPermissions to local Codex plugins, clears finished turn IDs on sub-turn completion and client restart, preserves inline diffs for plugin edits, aligns two-column account quota grids, fixes Antigravity queued prompt steering behind background tasks and planner flush resets, and hardens Orchestrator prompts, cascade stop, sub-pixel port alignment, and 4-side edge routing.</li>
+    <li>Persistent UI task state, editor &amp; platforms: preserves in-flight app updates, plugin actions, and extension installs across view navigation; fixes Markdown IME composition alignment when the editor moves and \operatorname before \left math rendering; fixes Windows QuietView presentation stalls, hidden focus guards, and Display Power wake recovery; and resolves hostnames via the system on Android.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.17">
     <h2 class="plain"><a href="#v2.0.17">2.0.17</a></h2>
     <p>This release promotes the Obsidian Indigo theme to Beta with major optical rendering and Metal performance improvements, adds automatic account failover, on-demand credential isolation, and resumable CLI downloads to Antigravity, brings /skill and /goal support to Codex, moves Copy as Image to a standalone reply button, and fixes issues across the built-in core, MCP image fallback, resumed Swarm restore, editor comments, and Windows subprocess hangs.</p>
