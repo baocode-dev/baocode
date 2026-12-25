@@ -23,13 +23,21 @@ abstract interface class FileDropDelegate {
 /// goes to the topmost region under the pointer (see [FileDrops]). What
 /// covers it (a menu, a dialog) takes the drag from it.
 class FileDropRegion extends SingleChildRenderObjectWidget {
-  const FileDropRegion({super.key, required this.delegate, super.child});
+  const FileDropRegion({
+    super.key,
+    required this.delegate,
+    this.directoriesOnly = false,
+    super.child,
+  });
 
   final FileDropDelegate delegate;
 
+  /// Takes folders only within this region, leaving files to the window.
+  final bool directoriesOnly;
+
   @override
   RenderFileDropRegion createRenderObject(BuildContext context) =>
-      RenderFileDropRegion(delegate);
+      RenderFileDropRegion(delegate, directoriesOnly: directoriesOnly);
 
   @override
   void updateRenderObject(
@@ -37,14 +45,16 @@ class FileDropRegion extends SingleChildRenderObjectWidget {
     RenderFileDropRegion renderObject,
   ) {
     renderObject.delegate = delegate;
+    renderObject.directoriesOnly = directoriesOnly;
   }
 }
 
 class RenderFileDropRegion extends RenderProxyBoxWithHitTestBehavior {
-  RenderFileDropRegion(this.delegate)
+  RenderFileDropRegion(this.delegate, {this.directoriesOnly = false})
     : super(behavior: HitTestBehavior.translucent);
 
   FileDropDelegate delegate;
+  bool directoriesOnly;
 
   // Gone, it has nothing left to show (its delegate is going too).
   @override
@@ -145,6 +155,16 @@ abstract final class FileDrops {
           _files = decode(files);
         }
         final region = _regionAt(position, viewId);
+        if (region != null && region.directoriesOnly) {
+          final folders = _files.where((file) => file.directory).toList();
+          if (_files.isNotEmpty && folders.isEmpty) {
+            _moveTo(null);
+            return unhandled != null;
+          }
+          _moveTo(region);
+          region.delegate.fileDragOver(position, folders);
+          return true;
+        }
         _moveTo(region);
         region?.delegate.fileDragOver(position, _files);
         return region != null || unhandled != null;
@@ -153,7 +173,10 @@ abstract final class FileDrops {
         _files = const [];
         return null;
       case 'drop':
-        final region = _regionAt(position, viewId) ?? _over;
+        // A folder target must still be under the pointer at release.
+        final region =
+            _regionAt(position, viewId) ??
+            (_over?.directoriesOnly == true ? null : _over);
         final files = arguments['files'] is List
             ? decode(arguments['files'] as List<Object?>)
             : _files;
@@ -167,6 +190,17 @@ abstract final class FileDrops {
         if (region == null || files.isEmpty) {
           region?.delegate.fileDragLeave();
           return false;
+        }
+        if (region.directoriesOnly) {
+          final folders = files.where((file) => file.directory).toList();
+          final other = files.where((file) => !file.directory).toList();
+          if (folders.isEmpty) {
+            region.delegate.fileDragLeave();
+            return unhandled?.call(other) ?? false;
+          }
+          region.delegate.fileDrop(position, folders);
+          if (other.isNotEmpty) unhandled?.call(other);
+          return true;
         }
         region.delegate.fileDrop(position, files);
         return true;

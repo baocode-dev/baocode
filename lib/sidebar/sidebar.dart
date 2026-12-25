@@ -10,7 +10,9 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../base/give_way_row.dart';
 import '../base/smooth_scroll.dart';
 import '../chat/chat_keys.dart';
+import '../chat/composer/composer_files.dart' show ComposerFile;
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
+import '../chat/composer/file_drop.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
@@ -441,7 +443,7 @@ class Sidebar extends StatefulWidget {
 
 class _SidebarState extends State<Sidebar>
     with IdeKeyboardList<Sidebar>, SingleTickerProviderStateMixin<Sidebar>
-    implements ChatDragList {
+    implements ChatDragList, FileDropDelegate {
   static const _rowHeight = IdeListColors.rowHeight;
   static const _headerHeight = 32.0;
   static const _moreHeight = 24.0;
@@ -1422,11 +1424,37 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
+  @override
+  void fileDragOver(Offset position, List<ComposerFile> files) {}
+
+  @override
+  void fileDragLeave() {}
+
+  @override
+  void fileDrop(Offset position, List<ComposerFile> files) {
+    _workspace.addProjectFolders(files.map((file) => file.path));
+  }
+
+  // Keep the list in place when its grouping or host changes. The translucent
+  // drop region lets pointer events reach the controls beneath it.
+  Widget _folderDrop({required bool enabled, required Widget child}) => Stack(
+    fit: StackFit.passthrough,
+    children: [
+      child,
+      if (enabled)
+        Positioned.fill(
+          child: FileDropRegion(delegate: this, directoriesOnly: true),
+        ),
+    ],
+  );
+
   Widget _buildContent() {
     return ListenableBuilder(
       listenable: _workspace,
       builder: (context, _) {
         _ensureRows();
+        final host = _workspace.sidebarHost;
+        final needsFolder = _workspace.sidebarProjectsHere.isEmpty;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1434,23 +1462,25 @@ class _SidebarState extends State<Sidebar>
             // window_header/), which is where this row would have been.
             if (!WindowControls.drawsHeader && widget.showTopBar)
               _buildTopBar(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                8,
-                AppMetrics.contentInset,
-                8,
-                6,
-              ),
-              // A new chat picks its folder over its input (see
-              // NewChatFolderBar): a folder first only without any.
-              child: _NewAgentButton(
-                onTap: switch (_workspace.sidebarHost) {
-                  final host? when _workspace.sidebarProjectsOn(host).isEmpty =>
-                    () => widget.onOpenFolderOn?.call(host),
-                  null when _workspace.sidebarProjectsHere.isEmpty =>
-                    widget.onOpenFolder ?? () {},
-                  _ => _create,
-                },
+            _folderDrop(
+              enabled:
+                  needsFolder && host == null && widget.onOpenFolder != null,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  8,
+                  AppMetrics.contentInset,
+                  8,
+                  6,
+                ),
+                // A new chat picks its folder over its input (see
+                // NewChatFolderBar): a folder first only without any.
+                child: _NewAgentButton(
+                  onTap: switch (host) {
+                    _ when !needsFolder => _create,
+                    final remote? => () => widget.onOpenFolderOn?.call(remote),
+                    null => widget.onOpenFolder ?? () {},
+                  },
+                ),
               ),
             ),
             if (widget.onPlugins case final plugins?)
@@ -1504,7 +1534,15 @@ class _SidebarState extends State<Sidebar>
                 widget.onStash != null)
               const SizedBox(height: 4),
             _buildGroupingBar(),
-            Expanded(child: _buildList()),
+            Expanded(
+              child: _folderDrop(
+                enabled:
+                    (_grouping == SidebarGrouping.project ||
+                        _grouping == SidebarGrouping.folders) &&
+                    _workspace.listsHost(null),
+                child: _buildList(),
+              ),
+            ),
             _buildFooter(),
           ],
         );

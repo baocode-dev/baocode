@@ -4,6 +4,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as paths;
+import 'package:baocode/chat/composer/composer_files.dart';
+import 'package:baocode/chat/composer/file_drop.dart';
 import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/chat/widgets/hover_scroll_text.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
@@ -50,6 +52,36 @@ Future<Workspace> pumpApp(WidgetTester tester, {double width = 1400}) async {
 
 Finder inSidebar(Finder finder) =>
     find.descendant(of: find.byType(Sidebar), matching: finder);
+
+Future<void> dropAt(
+  Offset position,
+  List<ComposerFile> files, {
+  Offset? hover,
+}) async {
+  Future<Object?> send(String method, Offset at) => FileDrops.handle(
+    MethodCall(method, {
+      'x': at.dx,
+      'y': at.dy,
+      'files': [
+        for (final file in files)
+          {'path': file.path, 'directory': file.directory},
+      ],
+    }),
+  );
+  if (hover != null) expect(await send('dragUpdate', hover), isTrue);
+  expect(await send('drop', position), isTrue);
+}
+
+List<List<ComposerFile>> recordWindowDrops() {
+  final previous = FileDrops.unhandledDropOf(0);
+  addTearDown(() => FileDrops.setUnhandledDrop(0, previous));
+  final drops = <List<ComposerFile>>[];
+  FileDrops.setUnhandledDrop(0, (files) {
+    drops.add(files);
+    return true;
+  });
+  return drops;
+}
 
 String chatTitle(WidgetTester tester) =>
     tester.widget<ChatScreen>(find.byType(ChatScreen)).title;
@@ -567,6 +599,145 @@ void main() {
       findsNothing,
     );
     expect(inSidebar(find.text('3')), findsOneWidget);
+  });
+
+  testWidgets('New Chat takes a folder only when it opens a local project', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(tester, KeptCatalog([]));
+    final drops = recordWindowDrops();
+    final folder = ComposerFile(paths.absolute('drop-first'), directory: true);
+    Offset button() => tester.getCenter(inSidebar(find.text('New Chat')));
+
+    await dropAt(button(), [folder]);
+    await tester.pump();
+    expect(workspace.projects.single.path, folder.path);
+    expect(workspace.threads, isEmpty);
+    expect(drops, isEmpty);
+
+    final other = ComposerFile(paths.absolute('drop-other'), directory: true);
+    await dropAt(button(), [other]);
+    expect(drops, [
+      [other],
+    ]);
+    expect(workspace.projects.single.path, folder.path);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+    'the project list adds distinct folders without switching chats',
+    (tester) async {
+      final workspace = await pumpApp(tester);
+      final drops = recordWindowDrops();
+      final current = workspace.selected;
+      final threads = workspace.threads;
+      final before = workspace.projects.map((project) => project.path);
+      final a = paths.absolute('drop-a');
+      final b = paths.absolute('drop-b');
+
+      await dropAt(tester.getCenter(inSidebar(find.text('baocode'))), [
+        ComposerFile(paths.join(a, 'child', '..'), directory: true),
+        ComposerFile(b, directory: true),
+        ComposerFile(a, directory: true),
+      ]);
+      await tester.pump();
+      await dropAt(tester.getCenter(inSidebar(find.text('drop-a'))), [
+        ComposerFile(paths.join(a, '.'), directory: true),
+      ]);
+      await tester.pump();
+
+      expect(
+        workspace.projects.map((project) => project.path),
+        unorderedEquals([...before, a, b]),
+      );
+      expect(inSidebar(find.text('drop-a')), findsOneWidget);
+      expect(inSidebar(find.text('drop-b')), findsOneWidget);
+      expect(drops, isEmpty);
+      expect(workspace.threads, threads);
+      expect(workspace.current, same(current));
+      expect(workspace.layout, WorkspaceLayout.chat);
+      expect(chatTitle(tester), current.title);
+    },
+  );
+
+  testWidgets('project rows forward only files to the window in drop order', (
+    tester,
+  ) async {
+    final workspace = await pumpApp(tester);
+    final drops = recordWindowDrops();
+    final before = workspace.projects.map((project) => project.path);
+    final first = ComposerFile(paths.absolute('first.txt'));
+    final second = ComposerFile(paths.absolute('second.txt'));
+    final folder = ComposerFile(paths.absolute('drop-mixed'), directory: true);
+    Offset row() => tester.getCenter(inSidebar(find.text('baocode')));
+
+    await dropAt(row(), [first, folder, second]);
+    await tester.pump();
+    expect(
+      workspace.projects.map((project) => project.path),
+      unorderedEquals([...before, folder.path]),
+    );
+    expect(drops, [
+      [first, second],
+    ]);
+    final projects = workspace.projects;
+    await dropAt(row(), [second]);
+    await tester.pump();
+    expect(drops, [
+      [first, second],
+      [second],
+    ]);
+    expect(workspace.projects, projects);
+  });
+
+  testWidgets('only the project list takes folders, including blank space', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+    );
+    final drops = recordWindowDrops();
+    final folder = ComposerFile(paths.absolute('drop-blank'), directory: true);
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+    await dropAt(list.bottomCenter - const Offset(0, 24), [folder]);
+    await tester.pump();
+    expect(inSidebar(find.text('drop-blank')), findsOneWidget);
+    expect(drops, isEmpty);
+
+    final projects = workspace.projects;
+    final outside = ComposerFile(
+      paths.absolute('drop-outside'),
+      directory: true,
+    );
+    // The last drag update was over the list, but release is outside it.
+    await dropAt(
+      tester.getCenter(inSidebar(find.bySemanticsLabel('By project'))),
+      [outside],
+      hover: tester.getCenter(inSidebar(find.text('drop-blank'))),
+    );
+    await tester.pump();
+    expect(drops, [
+      [outside],
+    ]);
+
+    workspace.sidebarGrouping = SidebarGrouping.time.name;
+    await tester.pump();
+    await dropAt(list.center, [outside]);
+    expect(drops, [
+      [outside],
+      [outside],
+    ]);
+    expect(workspace.projects, projects);
+
+    workspace.sidebarGrouping = SidebarGrouping.folders.name;
+    await tester.pump();
+    await dropAt(list.center, [outside]);
+    await tester.pump();
+    expect(
+      workspace.projects.map((project) => project.path),
+      contains(outside.path),
+    );
+    expect(drops, hasLength(2));
   });
 
   testWidgets('typed in the focused list, speed search finds a project; '
