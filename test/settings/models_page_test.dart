@@ -476,7 +476,7 @@ void main() {
       find.descendant(of: haiku.first, matching: find.text('Unset')),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('gpt-5-mini').last);
+    await tester.tap(find.text('GPT-5 mini').last);
     await tester.pumpAndSettle();
     expect(providers.provider(id)!.roles.haiku, 'gpt-5-mini');
     expect(
@@ -779,11 +779,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('DeepSeek').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('deepseek-chat').last);
+    await tester.tap(find.text('DeepSeek Chat').last);
     await tester.pumpAndSettle();
     expect(providers.provider('an')!.roles.subagent, '@ds/deepseek-chat');
     expect(providers.provider('an')!.throughProxy, isTrue);
-    expect(find.text('DeepSeek · deepseek-chat'), findsOneWidget);
+    expect(find.text('DeepSeek · DeepSeek Chat'), findsOneWidget);
     expect(find.textContaining('no longer one of'), findsNothing);
 
     // The model gone from its upstream: warned, kept as it was picked.
@@ -834,17 +834,17 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await pick('Opus Tier', 'DeepSeek', 'deepseek-reasoner');
-    await pick('Sonnet Tier', 'DeepSeek', 'deepseek-chat');
-    await pick('Haiku Tier', 'DeepSeek', 'deepseek-chat');
+    await pick('Opus Tier', 'DeepSeek', 'DeepSeek Reasoner');
+    await pick('Sonnet Tier', 'DeepSeek', 'DeepSeek Chat');
+    await pick('Haiku Tier', 'DeepSeek', 'DeepSeek Chat');
     var roles = providers.provider('an')!.roles;
     expect(
       (roles.opus, roles.sonnet, roles.haiku),
       ('@ds/deepseek-reasoner', '@ds/deepseek-chat', '@ds/deepseek-chat'),
     );
     expect(providers.provider('an')!.throughProxy, isTrue);
-    expect(find.text('DeepSeek · deepseek-reasoner'), findsOneWidget);
-    expect(find.text('DeepSeek · deepseek-chat'), findsNWidgets(2));
+    expect(find.text('DeepSeek · DeepSeek Reasoner'), findsOneWidget);
+    expect(find.text('DeepSeek · DeepSeek Chat'), findsNWidgets(2));
     // The Haiku warning is for one unset.
     expect(
       find.textContaining('Unset, background work runs on the model picked'),
@@ -858,7 +858,7 @@ void main() {
       find.descendant(of: row('Main Model'), matching: find.text('Unset')),
     );
     await tester.pumpAndSettle();
-    expect(find.text('claude-opus-4-5'), findsWidgets);
+    expect(find.text('Opus 4.5'), findsWidgets);
     expect(find.text('DeepSeek'), findsNothing);
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();

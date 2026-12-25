@@ -15,6 +15,12 @@ import '../../models/codex/codex_service.dart';
 import '../../icons/brand_logos.dart' show BrandLogo;
 import '../../models/launch_environment.dart';
 import '../../models/model_brand.dart';
+import '../../models/model_display_name.dart'
+    show
+        ModelDisplayNamesSetting,
+        resolveModelDisplayName,
+        resolveModelOptionLabels,
+        resolveProviderModelLabels;
 import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
@@ -186,6 +192,9 @@ class ClaudeCodeKernel
     _bindPluginManager();
     KernelPluginManager.currentChanges.addListener(_pluginManagerChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
+    _displayNamesChanges = ModelDisplayNamesSetting.changes;
+    _lastDisplayNames = ModelDisplayNamesSetting.current();
+    _displayNamesChanges?.addListener(_displayNamesChanged);
     _live.add(this);
     if (_modelRefreshWanted && _remoteHost == null && _builtinOffered) {
       scheduleMicrotask(() => unawaited(refreshBuiltinModels()));
@@ -299,6 +308,8 @@ class ClaudeCodeKernel
   final ClaudeGoalReader? _readGoal;
   final ClaudeSessionForker? _forkSession;
   final ClaudeUsageSwitch _usageOffBy;
+  Listenable? _displayNamesChanges;
+  Map<String, String> _lastDisplayNames = const {};
 
   /// A build that refused an option BaoCode starts it with, run in a
   /// folder: whether another, newer, may be started instead (see
@@ -1431,6 +1442,8 @@ class ClaudeCodeKernel
     _pluginManager?.quotaChanges.removeListener(_pluginQuotaChanged);
     _pluginManager = null;
     ExtensionSwitches.changes?.removeListener(_applySwitches);
+    _displayNamesChanges?.removeListener(_displayNamesChanged);
+    _displayNamesChanges = null;
     _live.remove(this);
     _cancelSdkCalls();
     _stopFollowing();
@@ -5095,6 +5108,22 @@ class ClaudeCodeKernel
       return _modelOptionsCache;
     }
     final providers = _providers.enabled;
+    final displayNames = ModelDisplayNamesSetting.current();
+    final builtinLabels = builtinOffered && _models.isNotEmpty
+        ? resolveModelOptionLabels([
+            for (final MapEntry(key: id, value: variants) in _models.entries)
+              (
+                id: id,
+                rawId: id,
+                // "Default (recommended)": the recommending goes without
+                // saying.
+                label: variants.first.label.replaceFirst(
+                  _recommendedSuffix,
+                  '',
+                ),
+              ),
+          ], overrides: displayNames)
+        : const <String, String>{};
     final fresh = [
       // Shown unless turned off in Settings → Models; never on BaoCode's
       // own core, which runs on the upstreams alone.
@@ -5114,32 +5143,38 @@ class ClaudeCodeKernel
           for (final MapEntry(key: id, value: variants) in _models.entries)
             KernelOption(
               id,
-              // "Default (recommended)": the recommending goes without
-              // saying.
-              variants.first.label.replaceFirst(_recommendedSuffix, ''),
+              builtinLabels[id] ??
+                  variants.first.label.replaceFirst(_recommendedSuffix, ''),
               Icons.bolt_rounded,
               variants.first.description,
               group: _builtinGroup,
               iconBuilder: _modelIcon(builtinProviderId, id),
             ),
       for (final provider in providers)
-        for (final info in provider.enabledModels)
-          KernelOption(
-            modelRef(provider.id, info.id),
-            provider.labelOf(info),
-            Icons.hub_outlined,
-            [
-              info.id,
-              if (info.contextWindow case final tokens?) formatTokens(tokens),
-            ].join(' · '),
-            group: KernelOptionGroup(
-              provider.id,
-              provider.name,
-              warning: _providers.error(provider.id),
-              iconBuilder: _providerIcon(provider.id),
-            ),
-            iconBuilder: _modelIcon(provider.id, info.id),
-          ),
+        for (final MapEntry(key: ref, value: label)
+            in resolveProviderModelLabels(
+              provider,
+              overrides: displayNames,
+            ).entries)
+          for (final info in provider.enabledModels)
+            if (modelRef(provider.id, info.id) == ref)
+              KernelOption(
+                ref,
+                label,
+                Icons.hub_outlined,
+                [
+                  info.id,
+                  if (info.contextWindow case final tokens?)
+                    formatTokens(tokens),
+                ].join(' · '),
+                group: KernelOptionGroup(
+                  provider.id,
+                  provider.name,
+                  warning: _providers.error(provider.id),
+                  iconBuilder: _providerIcon(provider.id),
+                ),
+                iconBuilder: _modelIcon(provider.id, info.id),
+              ),
       ..._pluginModelOptions(),
     ];
     _modelOptionsDirty = false;
@@ -5219,6 +5254,11 @@ class ClaudeCodeKernel
           ),
         );
       } else {
+        final displayNames = ModelDisplayNamesSetting.current();
+        final pluginLabels = resolveModelOptionLabels([
+          for (final m in cached)
+            (id: pluginModelRef(plugin.id, m.id), rawId: m.id, label: m.label),
+        ], overrides: displayNames);
         for (final m in cached) {
           final ref = pluginModelRef(plugin.id, m.id);
           if (selectedRef?.pluginId == plugin.id &&
@@ -5228,7 +5268,12 @@ class ClaudeCodeKernel
           options.add(
             KernelOption(
               ref,
-              m.label,
+              pluginLabels[ref] ??
+                  resolveModelDisplayName(
+                    ref,
+                    m.label,
+                    overrides: displayNames,
+                  ),
               m.icon,
               m.description,
               caution: m.caution,
@@ -5241,12 +5286,16 @@ class ClaudeCodeKernel
       if (selectedRef != null &&
           selectedRef.pluginId == plugin.id &&
           !sawSelected) {
+        final ref = pluginModelRef(plugin.id, selectedRef.modelId);
         options.add(
           KernelOption(
-            pluginModelRef(plugin.id, selectedRef.modelId),
-            selectedRef.modelId == pluginDefaultModelId
-                ? 'Default'
-                : selectedRef.modelId,
+            ref,
+            resolveModelDisplayName(
+              ref,
+              selectedRef.modelId == pluginDefaultModelId
+                  ? 'Default'
+                  : selectedRef.modelId,
+            ),
             Icons.hub_outlined,
             '',
             iconBuilder: iconBuilder,
@@ -5787,6 +5836,14 @@ class ClaudeCodeKernel
       }
     },
   );
+
+  void _displayNamesChanged() {
+    if (_disposed) return;
+    final next = ModelDisplayNamesSetting.current();
+    if (mapEquals(next, _lastDisplayNames)) return;
+    _lastDisplayNames = next;
+    emitInfoChanged();
+  }
 
   @override
   void emitInfoChanged() {

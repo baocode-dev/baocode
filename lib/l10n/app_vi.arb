@@ -4372,5 +4372,16 @@
   "swarmStallMemberQuota": "Swarm bị treo: @{member} đã hết hạn mức",
   "swarmStallMemberFailed": "Swarm bị treo: @{member} dừng do lỗi",
   "swarmStallResume": "Tiếp tục",
-  "swarmStallDismiss": "Bỏ qua"
+  "swarmStallDismiss": "Bỏ qua",
+  "modelsDisplayNames": "Tên hiển thị mô hình",
+  "modelsDisplayNamesDescription": "Tên hiển thị thống nhất trên máy tính và điện thoại. Để trống để rút gọn tự động.",
+  "modelsDisplayNamesEdit": "Sửa",
+  "modelsDisplayNamesCount": "{count} tùy chỉnh",
+  "modelsDisplayNamesSearch": "Lọc mô hình…",
+  "modelsDisplayNamesCustomHeading": "Quy tắc tùy chỉnh",
+  "modelsDisplayNamesAddRule": "Thêm quy tắc",
+  "modelsDisplayNamesKeyPlaceholder": "ID hoặc tên mô hình",
+  "modelsDisplayNamesValuePlaceholder": "Tên hiển thị",
+  "modelsDisplayNamesResetAll": "Đặt lại tất cả",
+  "modelsDisplayNamesEmpty": "Chưa phát hiện mô hình nào. Hãy thêm quy tắc tùy chỉnh bên dưới theo ID hoặc tên."
 }
