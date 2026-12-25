@@ -107,14 +107,8 @@ class EditorPart extends StatelessWidget {
                 // keyboard (upstream focuses the editor on tab click, so the
                 // editor's shortcuts such as Ctrl+/ work without clicking
                 // into the text first).
-                onSelect: (doc) => unawaited(
-                  editors.select(doc).then((_) {
-                    if (editors.host.context == null) return;
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (editors.host.context != null) editors.focus();
-                    });
-                  }),
-                ),
+                onSelect: (doc) =>
+                    unawaited(editors.select(doc, focusEditor: true)),
                 onClose: (doc) => unawaited(editors.close(doc)),
                 onAction: editors.tabAction,
                 onMove: workspace.moveDocument,

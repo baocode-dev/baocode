@@ -392,6 +392,7 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
         focusWorkbench: _workbenchFocus.requestFocus,
         // The one in front opened again puts the extension page behind.
         onShowEditor: () => _extensionsView.editorShown(),
+        isPageShown: () => _extensionsView.pageShown,
         storage: _storage,
         revealInExplorer: (path) => _explorerService.reveal(path),
       ),
