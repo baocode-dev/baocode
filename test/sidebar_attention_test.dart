@@ -12,6 +12,7 @@ import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/sidebar/sidebar_attention.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 
 class _FakeKernel implements AgentKernel {
@@ -780,8 +781,8 @@ void main() {
       final controller = tester
           .widget<SingleChildScrollView>(horizontalScroll)
           .controller!;
-      await tester.pump(HoverScrollText.pause);
-      await tester.pump(const Duration(seconds: 2));
+      // Starts scrolling immediately without waiting for HoverScrollText.pause.
+      await tester.pump(const Duration(milliseconds: 250));
       expect(controller.offset, greaterThan(0));
 
       // Moving pointer away stops scrolling and restores ellipsis truncation.
@@ -792,7 +793,7 @@ void main() {
   );
 
   testWidgets(
-    'popover header fixes search and multi-select project chips with tri-state All, inherited attention dots, and scroll fade',
+    'popover header fixes search and exclusive project chips with inherited attention dots and scroll fade',
     (tester) async {
       tester.view.physicalSize = const Size(1400, 900);
       tester.view.devicePixelRatio = 1;
@@ -903,12 +904,21 @@ void main() {
         findsOneWidget,
       );
 
-      // Initial state: All checked, both projects' entries shown.
+      bool isSelected(Finder chip) =>
+          tester
+              .widget<Semantics>(
+                find.descendant(of: chip, matching: find.byType(Semantics)).first,
+              )
+              .properties
+              .selected ==
+          true;
+
+      // Initial state: only All selected; both projects' entries shown.
+      expect(isSelected(allChip), isTrue);
+      expect(isSelected(alphaChip), isFalse);
+      expect(isSelected(betaChip), isFalse);
       expect(
-        find.descendant(
-          of: allChip,
-          matching: find.byIcon(Icons.check_box_rounded),
-        ),
+        find.descendant(of: allChip, matching: find.byIcon(Codicons.layers)),
         findsOneWidget,
       );
       expect(_inPopover(find.text('Deploy alpha')), findsOneWidget);
@@ -933,17 +943,30 @@ void main() {
         searchBefore,
       );
 
-      // Unselecting alpha enters partial state on All while preserving alpha's
-      // inherited attention dot.
+      // Tapping alpha exclusively shows alpha while keeping beta's attention dot.
       await tester.tap(alphaChip);
       await tester.pump();
+      expect(isSelected(allChip), isFalse);
+      expect(isSelected(alphaChip), isTrue);
+      expect(isSelected(betaChip), isFalse);
+      expect(_inPopover(find.text('Deploy alpha')), findsOneWidget);
+      expect(_inPopover(find.text('Build beta')), findsNothing);
       expect(
         find.descendant(
-          of: allChip,
-          matching: find.byIcon(Icons.indeterminate_check_box_rounded),
+          of: betaChip,
+          matching: find.byWidgetPredicate(
+            (w) => w is StatusIndicator && w.status == ThreadStatus.running,
+          ),
         ),
         findsOneWidget,
       );
+
+      // Tapping beta switches exclusively from alpha to beta.
+      await tester.tap(betaChip);
+      await tester.pump();
+      expect(isSelected(allChip), isFalse);
+      expect(isSelected(alphaChip), isFalse);
+      expect(isSelected(betaChip), isTrue);
       expect(_inPopover(find.text('Deploy alpha')), findsNothing);
       expect(_inPopover(find.text('Build beta')), findsOneWidget);
       expect(
@@ -956,54 +979,21 @@ void main() {
         findsOneWidget,
       );
 
-      // Tapping partial All selects all again; tapping checked All deselects all.
-      await tester.tap(allChip);
-      await tester.pump();
-      expect(
-        find.descendant(
-          of: allChip,
-          matching: find.byIcon(Icons.check_box_rounded),
-        ),
-        findsOneWidget,
-      );
-      expect(_inPopover(find.text('Deploy alpha')), findsOneWidget);
-
-      await tester.tap(allChip);
-      await tester.pump();
-      expect(
-        find.descendant(
-          of: allChip,
-          matching: find.byIcon(Icons.check_box_outline_blank_rounded),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        _inPopover(find.text('No matching conversations')),
-        findsOneWidget,
-      );
-
-      // Selecting each project back individually restores All checked state.
-      await tester.tap(alphaChip);
-      await tester.pump();
-      expect(
-        find.descendant(
-          of: allChip,
-          matching: find.byIcon(Icons.indeterminate_check_box_rounded),
-        ),
-        findsOneWidget,
-      );
-      expect(_inPopover(find.text('Deploy alpha')), findsOneWidget);
-      expect(_inPopover(find.text('Build beta')), findsNothing);
-
+      // Tapping the active project chip again returns to All.
       await tester.tap(betaChip);
       await tester.pump();
-      expect(
-        find.descendant(
-          of: allChip,
-          matching: find.byIcon(Icons.check_box_rounded),
-        ),
-        findsOneWidget,
-      );
+      expect(isSelected(allChip), isTrue);
+      expect(isSelected(betaChip), isFalse);
+      expect(_inPopover(find.text('Deploy alpha')), findsOneWidget);
+      expect(_inPopover(find.text('Build beta')), findsOneWidget);
+
+      // Selecting alpha then tapping All returns to All.
+      await tester.tap(alphaChip);
+      await tester.pump();
+      expect(isSelected(alphaChip), isTrue);
+      await tester.tap(allChip);
+      await tester.pump();
+      expect(isSelected(allChip), isTrue);
       expect(_inPopover(find.text('Build beta')), findsOneWidget);
 
       // Search filters by last user message and keeps project chips visible.

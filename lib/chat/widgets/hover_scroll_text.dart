@@ -9,7 +9,13 @@ import 'scroll_edge_fade.dart';
 /// rest, back and forth, then shows its start again once the pointer leaves.
 /// Without animations (the system's reduced motion), it is only cut off.
 class HoverScrollText extends StatefulWidget {
-  const HoverScrollText(this.text, {super.key, this.style, this.hovered});
+  const HoverScrollText(
+    this.text, {
+    super.key,
+    this.style,
+    this.hovered,
+    this.initialPause,
+  });
 
   final String text;
   final TextStyle? style;
@@ -17,6 +23,10 @@ class HoverScrollText extends StatefulWidget {
   /// Optional external hover state (e.g. an enclosing row's hover). When null,
   /// tracks pointer hover on the text itself.
   final bool? hovered;
+
+  /// Optional pause before the very first scroll starts after hover begins;
+  /// defaults to [pause]. Pass [Duration.zero] to begin scrolling immediately.
+  final Duration? initialPause;
 
   /// How fast it scrolls, in logical pixels a second.
   static const speed = 40.0;
@@ -44,8 +54,11 @@ class _HoverScrollTextState extends State<HoverScrollText> {
   void initState() {
     super.initState();
     if (widget.hovered == true) {
+      final run = _run;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.hovered == true) _start();
+        if (!mounted || widget.hovered != true) return;
+        if (MediaQuery.disableAnimationsOf(context)) return;
+        _next(run, delay: widget.initialPause ?? HoverScrollText.pause);
       });
     }
   }
@@ -82,7 +95,9 @@ class _HoverScrollTextState extends State<HoverScrollText> {
     _stop();
     final run = _run;
     // Once the scrolling text is laid out.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _next(run));
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _next(run, delay: widget.initialPause ?? HoverScrollText.pause),
+    );
   }
 
   void _enter() {
@@ -97,10 +112,10 @@ class _HoverScrollTextState extends State<HoverScrollText> {
   }
 
   /// Rests, then scrolls to the other end, and so on while [run] goes.
-  void _next(int run) {
+  void _next(int run, {Duration delay = HoverScrollText.pause}) {
     bool going() => mounted && run == _run && _scroll.hasClients;
     if (!going()) return;
-    _rest = Timer(HoverScrollText.pause, () async {
+    Future<void> scroll() async {
       if (!going()) return;
       final end = _scroll.position.maxScrollExtent;
       if (end <= 0) return;
@@ -115,7 +130,13 @@ class _HoverScrollTextState extends State<HoverScrollText> {
         curve: Curves.linear,
       );
       _next(run);
-    });
+    }
+
+    if (delay == Duration.zero) {
+      unawaited(scroll());
+    } else {
+      _rest = Timer(delay, scroll);
+    }
   }
 
   @override

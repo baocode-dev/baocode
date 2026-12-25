@@ -90,4 +90,28 @@ void main() {
     expect(scroll(tester), isNull);
     await tester.pumpAndSettle();
   });
+
+  testWidgets('initialPause: Duration.zero begins scrolling immediately on hover', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const Directionality(
+        textDirection: TextDirection.ltr,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 120,
+            child: HoverScrollText(
+              long,
+              hovered: true,
+              initialPause: Duration.zero,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(scroll(tester)!.offset, greaterThan(0));
+  });
 }

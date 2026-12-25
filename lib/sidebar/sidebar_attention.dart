@@ -20,6 +20,7 @@ import '../theme/codicons.dart';
 import '../theme/svg_icons.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
+import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/workspace.dart';
 import 'sidebar.dart' show SidebarIconButton, StatusIndicator, relativeTime;
@@ -559,8 +560,6 @@ const sidebarAttentionSearchFieldKey = Key('sidebar-attention-search');
 /// Widget key for the "All" project filter button inside the attention popover.
 const sidebarAttentionFilterAllKey = Key('sidebar-attention-filter-all');
 
-enum _AllFilterState { all, partial, none }
-
 class _AttentionPopover extends StatefulWidget {
   const _AttentionPopover({
     required this.workspace,
@@ -587,9 +586,8 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
   final FocusNode _searchFocus = FocusNode();
   final ScrollController _listScroll = ScrollController();
 
-  /// Null means "all projects selected" (so newly arriving projects stay
-  /// selected); non-null holds the explicit set of selected project paths.
-  Set<String>? _selectedProjects;
+  /// Null means "All" (no project filter); non-null shows only that project.
+  String? _selectedProject;
 
   @override
   void initState() {
@@ -622,39 +620,16 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
     }
   }
 
-  bool _isSelected(String path) =>
-      _selectedProjects == null || _selectedProjects!.contains(path);
-
-  _AllFilterState _allState(List<String> allPaths) {
-    final selected = _selectedProjects;
-    if (selected == null) return _AllFilterState.all;
-    final count = allPaths.where(selected.contains).length;
-    if (count == 0) return _AllFilterState.none;
-    if (count >= allPaths.length) return _AllFilterState.all;
-    return _AllFilterState.partial;
+  void _selectAll() {
+    if (_selectedProject == null) return;
+    _resetScroll();
+    setState(() => _selectedProject = null);
   }
 
-  void _toggleAll(List<String> allPaths) {
-    final state = _allState(allPaths);
+  void _selectProject(String path) {
     _resetScroll();
     setState(() {
-      _selectedProjects = state == _AllFilterState.all ? <String>{} : null;
-    });
-  }
-
-  void _toggleProject(String path, List<String> allPaths) {
-    _resetScroll();
-    setState(() {
-      final current = _selectedProjects == null
-          ? allPaths.toSet()
-          : Set<String>.of(_selectedProjects!);
-      if (!current.remove(path)) {
-        current.add(path);
-      }
-      _selectedProjects =
-          allPaths.isNotEmpty && allPaths.every(current.contains)
-          ? null
-          : current;
+      _selectedProject = _selectedProject == path ? null : path;
     });
   }
 
@@ -679,17 +654,24 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
         final l10n = context.l10n;
         final colors = themeColors;
         final clock = widget.now?.call() ?? DateTime.now();
-        final snapshot = collectSidebarAttention(
+        var activeProject = _selectedProject;
+        var snapshot = collectSidebarAttention(
           widget.workspace,
           now: clock,
-          projects: _selectedProjects,
+          projects: activeProject == null ? null : {activeProject},
           query: _searchController.text,
           l10n: l10n,
         );
-        final allPaths = [
-          for (final group in snapshot.projects) group.project.path,
-        ];
-        final allState = _allState(allPaths);
+        if (activeProject != null &&
+            !snapshot.projects.any((g) => g.project.path == activeProject)) {
+          activeProject = null;
+          snapshot = collectSidebarAttention(
+            widget.workspace,
+            now: clock,
+            query: _searchController.text,
+            l10n: l10n,
+          );
+        }
 
         final Widget body;
         if (!snapshot.hasAny) {
@@ -743,9 +725,9 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
                         children: [
                           _AllProjectsChip(
                             key: sidebarAttentionFilterAllKey,
-                            state: allState,
+                            selected: activeProject == null,
                             label: l10n.sidebarAttentionFilterAll,
-                            onTap: () => _toggleAll(allPaths),
+                            onTap: _selectAll,
                           ),
                           for (final group in snapshot.projects)
                             _ProjectFilterChip(
@@ -754,11 +736,8 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
                               ),
                               workspace: widget.workspace,
                               group: group,
-                              selected: _isSelected(group.project.path),
-                              onTap: () => _toggleProject(
-                                group.project.path,
-                                allPaths,
-                              ),
+                              selected: activeProject == group.project.path,
+                              onTap: () => _selectProject(group.project.path),
                             ),
                         ],
                       ),
@@ -849,10 +828,13 @@ class _AttentionSearchField extends StatelessWidget {
   final String placeholder;
   final FocusOnKeyEventCallback onKeyEvent;
 
+  static const _radius = 7.0;
+
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(6);
-    final colors = themeColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fill = AppColors.bubbleFill;
+    final emphasizedFill = Color.alphaBlend(AppColors.bubbleHover, fill);
     return ListenableBuilder(
       listenable: Listenable.merge([controller, focusNode]),
       builder: (context, _) {
@@ -860,96 +842,98 @@ class _AttentionSearchField extends StatelessWidget {
         final hasText = controller.text.isNotEmpty;
         return Focus(
           onKeyEvent: onKeyEvent,
-          child: MouseRegion(
+          child: HoverBuilder(
             cursor: SystemMouseCursors.text,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: focusNode.requestFocus,
-              child: OpticalInputSurface.wrap(
-                focused: focused,
-                borderRadius: radius,
-                height: 28,
-                fallbackDecoration: BoxDecoration(
-                  color: colors['input.background'],
-                  borderRadius: radius,
-                  border: Border.all(
-                    color: focused
-                        ? AppColors.accent.withValues(alpha: 0.7)
-                        : AppColors.border.withValues(alpha: 0.6),
+            builder: (context, hovered) {
+              final lit = focused || hovered;
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: focusNode.requestFocus,
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.glass,
+                  hovered: lit,
+                  selected: false,
+                  height: 28,
+                  borderRadius: BorderRadius.circular(_radius),
+                  fallbackDecoration: ThicknessBorderDecoration.fromSurface(
+                    color: lit ? emphasizedFill : fill,
+                    borderRadius: _radius,
+                    isDark: isDark,
+                    emphasized: lit,
                   ),
-                ),
-                child: Row(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 8, right: 6),
-                      child: Icon(
-                        Codicons.search,
-                        size: 13,
-                        color: focused
-                            ? AppColors.textMuted
-                            : AppColors.textFaint,
-                      ),
-                    ),
-                    Expanded(
-                      child: TextField(
-                        key: sidebarAttentionSearchFieldKey,
-                        controller: controller,
-                        focusNode: focusNode,
-                        autofocus: true,
-                        groupId: tapRegionGroupId,
-                        maxLines: 1,
-                        style: TextStyle(
-                          color: AppColors.text,
-                          fontSize: 12,
-                          height: 1.2,
-                        ),
-                        cursorColor: AppColors.text,
-                        cursorHeight: 13,
-                        decoration: InputDecoration(
-                          isDense: true,
-                          border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 6,
-                          ),
-                          hintText: placeholder,
-                          hintStyle: TextStyle(
-                            color: AppColors.textFaint,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (hasText)
+                  child: Row(
+                    children: [
                       Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: HoverBuilder(
-                          cursor: SystemMouseCursors.click,
-                          builder: (context, hovered) => GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              controller.clear();
-                              focusNode.requestFocus();
-                            },
-                            child: SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: Center(
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 13,
-                                  color: hovered
-                                      ? AppColors.text
-                                      : AppColors.textFaint,
+                        padding: const EdgeInsets.only(left: 8, right: 6),
+                        child: Icon(
+                          Codicons.search,
+                          size: 13,
+                          color: focused
+                              ? AppColors.textMuted
+                              : AppColors.textFaint,
+                        ),
+                      ),
+                      Expanded(
+                        child: TextField(
+                          key: sidebarAttentionSearchFieldKey,
+                          controller: controller,
+                          focusNode: focusNode,
+                          autofocus: true,
+                          groupId: tapRegionGroupId,
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: AppColors.text,
+                            fontSize: 12,
+                            height: 1.2,
+                          ),
+                          cursorColor: AppColors.text,
+                          cursorHeight: 13,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            border: InputBorder.none,
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 6,
+                            ),
+                            hintText: placeholder,
+                            hintStyle: TextStyle(
+                              color: AppColors.textFaint,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (hasText)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: HoverBuilder(
+                            cursor: SystemMouseCursors.click,
+                            builder: (context, closeHovered) => GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                controller.clear();
+                                focusNode.requestFocus();
+                              },
+                              child: SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: Center(
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 13,
+                                    color: closeHovered
+                                        ? AppColors.text
+                                        : AppColors.textFaint,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
         );
       },
@@ -957,82 +941,117 @@ class _AttentionSearchField extends StatelessWidget {
   }
 }
 
+/// Pill surface styled after BaoCode's reply-suggestion pills: raised glass
+/// capsule with thickness border when selected, flat hairline capsule when off.
+class _FilterPillSurface extends StatelessWidget {
+  const _FilterPillSurface({
+    required this.selected,
+    required this.hovered,
+    required this.padding,
+    required this.child,
+  });
+
+  final bool selected;
+  final bool hovered;
+  final EdgeInsetsGeometry padding;
+  final Widget child;
+
+  static const _radius = 13.0;
+
+  @override
+  Widget build(BuildContext context) {
+    if (selected) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final fill = AppColors.bubbleFill;
+      final hoveredFill = Color.alphaBlend(AppColors.bubbleHover, fill);
+      return OpticalControlSurface(
+        tier: OpticalControlTier.glass,
+        hovered: hovered,
+        selected: false,
+        height: 26,
+        padding: padding,
+        borderRadius: BorderRadius.circular(_radius),
+        fallbackDecoration: ThicknessBorderDecoration.fromSurface(
+          color: hovered ? hoveredFill : fill,
+          borderRadius: _radius,
+          isDark: isDark,
+          emphasized: hovered,
+        ),
+        child: child,
+      );
+    }
+    return Container(
+      height: 26,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: hovered
+            ? AppColors.text.withValues(alpha: 0.06)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(_radius),
+      ),
+      child: child,
+    );
+  }
+}
+
 class _AllProjectsChip extends StatelessWidget {
   const _AllProjectsChip({
     super.key,
-    required this.state,
+    required this.selected,
     required this.label,
     required this.onTap,
   });
 
-  final _AllFilterState state;
+  final bool selected;
   final String label;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final selected = state == _AllFilterState.all;
-    final partial = state == _AllFilterState.partial;
-    final icon = switch (state) {
-      _AllFilterState.all => Icons.check_box_rounded,
-      _AllFilterState.partial => Icons.indeterminate_check_box_rounded,
-      _AllFilterState.none => Icons.check_box_outline_blank_rounded,
-    };
+    final style = ThemeSurfaceStyle.current;
     return Semantics(
       button: true,
-      checked: selected,
-      mixed: partial,
+      selected: selected,
       label: label,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
-            height: 24,
-            padding: const EdgeInsets.symmetric(horizontal: 7),
-            decoration: BoxDecoration(
-              color: selected
-                  ? AppColors.text.withValues(alpha: hovered ? 0.14 : 0.09)
-                  : partial
-                  ? AppColors.text.withValues(alpha: hovered ? 0.10 : 0.05)
-                  : hovered
-                  ? AppColors.text.withValues(alpha: 0.05)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(
-                color: selected
-                    ? AppColors.text.withValues(alpha: hovered ? 0.24 : 0.16)
-                    : partial
-                    ? AppColors.text.withValues(alpha: hovered ? 0.18 : 0.12)
-                    : AppColors.border.withValues(alpha: hovered ? 0.55 : 0.30),
-              ),
-            ),
+          child: _FilterPillSurface(
+            selected: selected,
+            hovered: hovered,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Icon(
-                  icon,
-                  size: 13,
+                  Codicons.layers,
+                  size: 14,
                   color: selected
-                      ? AppColors.text
-                      : partial
-                      ? AppColors.textMuted
+                      ? (style != null && hovered
+                            ? AppColors.textPrimary
+                            : AppColors.text)
                       : hovered
                       ? AppColors.textMuted
                       : AppColors.textFaint,
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: 5),
                 Text(
                   label,
                   maxLines: 1,
                   style: TextStyle(
-                    color: selected || partial
-                        ? AppColors.text
+                    color: selected
+                        ? (style != null && hovered
+                              ? AppColors.textPrimary
+                              : AppColors.text)
                         : hovered
                         ? AppColors.textMuted
                         : AppColors.textFaint,
-                    fontSize: 11.5,
+                    fontSize: 12,
+                    height: 1.0,
+                    leadingDistribution: TextLeadingDistribution.even,
                     fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                   ),
                 ),
@@ -1067,6 +1086,7 @@ class _ProjectFilterChip extends StatelessWidget {
         ? project.name
         : '${project.name} · ${workspace.hostLabel(host)}';
     final badge = group.badge;
+    final style = ThemeSurfaceStyle.current;
     final chip = Semantics(
       button: true,
       selected: selected,
@@ -1076,51 +1096,44 @@ class _ProjectFilterChip extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
-            height: 24,
-            padding: const EdgeInsets.symmetric(horizontal: 7),
-            decoration: BoxDecoration(
-              color: selected
-                  ? AppColors.text.withValues(alpha: hovered ? 0.14 : 0.09)
-                  : hovered
-                  ? AppColors.text.withValues(alpha: 0.05)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(
-                color: selected
-                    ? AppColors.text.withValues(alpha: hovered ? 0.24 : 0.16)
-                    : AppColors.border.withValues(alpha: hovered ? 0.55 : 0.30),
-              ),
-            ),
+          child: _FilterPillSurface(
+            selected: selected,
+            hovered: hovered,
+            padding: const EdgeInsets.only(left: 8, right: 10),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Opacity(
                   opacity: selected || hovered ? 1.0 : 0.48,
                   child: ProjectIconView(
                     icon: workspace.iconOf(project),
                     library: workspace.icons,
-                    size: 13,
+                    size: 17,
                     color: selected ? AppColors.text : AppColors.textMuted,
                     fallback: workspace.workspaceOf(project) != null
                         ? Codicons.folderLibrary
                         : Icons.folder_outlined,
                   ),
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: 5),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 112),
+                  constraints: const BoxConstraints(maxWidth: 118),
                   child: Text(
                     project.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: selected
-                          ? AppColors.text
+                          ? (style != null && hovered
+                                ? AppColors.textPrimary
+                                : AppColors.text)
                           : hovered
                           ? AppColors.textMuted
                           : AppColors.textFaint,
-                      fontSize: 11.5,
+                      fontSize: 12,
+                      height: 1.0,
+                      leadingDistribution: TextLeadingDistribution.even,
                       fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                     ),
                   ),
@@ -1472,6 +1485,7 @@ class _AttentionRowState extends State<_AttentionRow> {
                             child: HoverScrollText(
                               lastUserMessage,
                               hovered: _hovered,
+                              initialPause: Duration.zero,
                               style: TextStyle(
                                 color: _hovered
                                     ? IdeMenuColors.selectionForeground
