@@ -13,12 +13,34 @@ class HoverScrollText extends StatefulWidget {
     this.text, {
     super.key,
     this.style,
+    this.strutStyle,
+    this.hovered,
+    this.initialPause,
+  }) : textSpan = null,
+       placeholderDimensions = null;
+
+  /// Rich single-line variant for styled spans (including [WidgetSpan]s).
+  ///
+  /// [text] serves as the stable content key used to detect text changes
+  /// without resetting scroll on unrelated rebuilds. Pass
+  /// [placeholderDimensions] matching any [WidgetSpan]s in [textSpan] so
+  /// overflow measurement accounts for inline widgets.
+  const HoverScrollText.rich(
+    InlineSpan this.textSpan, {
+    super.key,
+    required this.text,
+    this.placeholderDimensions,
+    this.style,
+    this.strutStyle,
     this.hovered,
     this.initialPause,
   });
 
   final String text;
+  final InlineSpan? textSpan;
+  final List<PlaceholderDimensions>? placeholderDimensions;
   final TextStyle? style;
+  final StrutStyle? strutStyle;
 
   /// Optional external hover state (e.g. an enclosing row's hover). When null,
   /// tracks pointer hover on the text itself.
@@ -121,12 +143,11 @@ class _HoverScrollTextState extends State<HoverScrollText> {
       if (end <= 0) return;
       final at = _scroll.offset;
       final to = at < end / 2 ? end : 0.0;
+      final ms = ((to - at).abs() / HoverScrollText.speed * 1000).round();
+      if (ms <= 0) return;
       await _scroll.animateTo(
         to,
-        duration: Duration(
-          milliseconds: ((to - at).abs() / HoverScrollText.speed * 1000)
-              .round(),
-        ),
+        duration: Duration(milliseconds: ms),
         curve: Curves.linear,
       );
       _next(run);
@@ -143,14 +164,40 @@ class _HoverScrollTextState extends State<HoverScrollText> {
   Widget build(BuildContext context) {
     final style = DefaultTextStyle.of(context).style.merge(widget.style);
     final animationsOff = MediaQuery.disableAnimationsOf(context);
+    final InlineSpan measureSpan = widget.textSpan != null
+        ? TextSpan(style: style, children: [widget.textSpan!])
+        : TextSpan(text: widget.text, style: style);
+    Widget buildText({required bool ellipsis}) => switch (widget.textSpan) {
+      final rich? => Text.rich(
+        rich,
+        maxLines: 1,
+        softWrap: false,
+        overflow: ellipsis ? TextOverflow.ellipsis : null,
+        strutStyle: widget.strutStyle,
+        style: style,
+      ),
+      null => Text(
+        widget.text,
+        maxLines: 1,
+        softWrap: false,
+        overflow: ellipsis ? TextOverflow.ellipsis : null,
+        strutStyle: widget.strutStyle,
+        style: style,
+      ),
+    };
     return LayoutBuilder(
       builder: (context, constraints) {
         final painter = TextPainter(
-          text: TextSpan(text: widget.text, style: style),
+          text: measureSpan,
           maxLines: 1,
           textDirection: Directionality.of(context),
           textScaler: MediaQuery.textScalerOf(context),
-        )..layout();
+          strutStyle: widget.strutStyle,
+        );
+        if (widget.placeholderDimensions case final dims?) {
+          painter.setPlaceholderDimensions(dims);
+        }
+        painter.layout();
         final overflows =
             constraints.hasBoundedWidth && painter.width > constraints.maxWidth;
         painter.dispose();
@@ -163,15 +210,10 @@ class _HoverScrollTextState extends State<HoverScrollText> {
                   controller: _scroll,
                   scrollDirection: Axis.horizontal,
                   physics: const NeverScrollableScrollPhysics(),
-                  child: Text(widget.text, maxLines: 1, style: style),
+                  child: buildText(ellipsis: false),
                 ),
               )
-            : Text(
-                widget.text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: style,
-              );
+            : buildText(ellipsis: true);
         if (widget.hovered != null) return text;
         return MouseRegion(
           onEnter: overflows ? (_) => _enter() : null,

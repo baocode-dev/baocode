@@ -4,6 +4,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/workspace/islands.dart';
+import 'package:baocode/chat/widgets/hover_scroll_text.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
@@ -2930,4 +2931,226 @@ void main() {
       findsNothing,
     );
   });
+
+  testWidgets(
+    'hovering a conversation row immediately scrolls overflowing titles (project and pinned) and stops on exit',
+    (tester) async {
+      const longProjectTitle =
+          'ERP system workspace migration kickoff with extended verification checklist';
+      const longPinnedTitle =
+          'Pinned conversation title far too long for sidebar row width';
+      final now = DateTime.now();
+      final workspace = await pumpKept(
+        tester,
+        KeptCatalog([
+          SessionRecord(
+            id: 'long-proj',
+            title: longProjectTitle,
+            updatedAt: now.subtract(const Duration(minutes: 2)),
+            cwd: '/tmp/alpha',
+          ),
+          SessionRecord(
+            id: 'short-proj',
+            title: 'Short title',
+            updatedAt: now.subtract(const Duration(minutes: 3)),
+            cwd: '/tmp/alpha',
+          ),
+          SessionRecord(
+            id: 'long-pinned',
+            title: longPinnedTitle,
+            updatedAt: now.subtract(const Duration(minutes: 1)),
+            cwd: '/tmp/alpha',
+          ),
+        ]),
+      );
+      workspace.setPinned(keptThread(workspace, 'long-pinned'), true);
+      await tester.pump();
+
+      Finder scrollForRow(Finder textFinder) {
+        final row = find.ancestor(
+          of: inSidebar(textFinder),
+          matching: find.byType(IdeListRow),
+        );
+        return find.descendant(
+          of: find.descendant(
+            of: row,
+            matching: find.byType(HoverScrollText),
+          ),
+          matching: find.byType(SingleChildScrollView),
+        );
+      }
+
+      // Not hovered: no horizontal scroll view mounted.
+      expect(scrollForRow(find.text(longProjectTitle)), findsNothing);
+      expect(scrollForRow(find.textContaining(longPinnedTitle)), findsNothing);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+
+      // Hovering overflowing project row begins scrolling immediately.
+      await mouse.moveTo(
+        tester.getCenter(inSidebar(find.text(longProjectTitle))),
+      );
+      await tester.pump();
+      await tester.pump();
+      final projScroll = scrollForRow(find.text(longProjectTitle));
+      expect(projScroll, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        tester.widget<SingleChildScrollView>(projScroll).controller!.offset,
+        greaterThan(0),
+      );
+
+      // Hovering overflowing pinned row (rich title + project label) scrolls too.
+      await mouse.moveTo(
+        tester.getCenter(inSidebar(find.textContaining(longPinnedTitle))),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(projScroll, findsNothing);
+      final pinnedScroll = scrollForRow(find.textContaining(longPinnedTitle));
+      expect(pinnedScroll, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        tester.widget<SingleChildScrollView>(pinnedScroll).controller!.offset,
+        greaterThan(0),
+      );
+
+      // Short title row does not scroll when hovered.
+      await mouse.moveTo(tester.getCenter(inSidebar(find.text('Short title'))));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(pinnedScroll, findsNothing);
+      expect(scrollForRow(find.text('Short title')), findsNothing);
+
+      // Leaving sidebar leaves all rows truncated cleanly.
+      await mouse.moveTo(const Offset(900, 450));
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'nested child conversations draw middle and last tree connector lines and update on fold or detach',
+    (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final now = DateTime.now();
+      late final KernelDescriptor claude;
+      claude = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        catalog: KeptCatalog([
+          SessionRecord(
+            id: 'parent',
+            title: 'Parent thread',
+            updatedAt: now.subtract(const Duration(minutes: 1)),
+            cwd: '/tmp/alpha',
+          ),
+          SessionRecord(
+            id: 'child-1',
+            title: 'First child',
+            updatedAt: now.subtract(const Duration(minutes: 2)),
+            cwd: '/tmp/alpha',
+          ),
+          SessionRecord(
+            id: 'child-2',
+            title: 'Second child',
+            updatedAt: now.subtract(const Duration(minutes: 3)),
+            cwd: '/tmp/alpha',
+          ),
+        ]),
+        create: (context) => ClaudeCodeKernel(
+          claude,
+          context,
+          start: MockClaudeCodeTransport.start,
+        ),
+      );
+      final workspace = Workspace(kernels: [claude]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 260,
+              child: Sidebar(workspace: workspace, onCollapse: () {}),
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(workspace.load);
+      await tester.pump();
+
+      final parent = keptThread(workspace, 'parent');
+      final child1 = keptThread(workspace, 'child-1');
+      final child2 = keptThread(workspace, 'child-2');
+      workspace.attachChild(child1, parent);
+      workspace.attachChild(child2, parent);
+      await tester.pump();
+
+      SidebarAsideTreeLinePainter? painterFor(String title) {
+        final row = find.ancestor(
+          of: inSidebar(find.text(title)),
+          matching: find.byType(IdeListRow),
+        );
+        final paint = find.ancestor(
+          of: row,
+          matching: find.byType(CustomPaint),
+        );
+        for (final widget in tester.widgetList<CustomPaint>(paint)) {
+          if (widget.foregroundPainter
+              case final SidebarAsideTreeLinePainter p) {
+            return p;
+          }
+        }
+        return null;
+      }
+
+      // Parent has no tree line; children get middle and last connectors.
+      expect(painterFor('Parent thread'), isNull);
+      expect(painterFor('First child')?.line, SidebarAsideLine.middle);
+      expect(painterFor('Second child')?.line, SidebarAsideLine.last);
+
+      // Tree trunk sits inside the indent between parent and child titles.
+      final sidebarLeft = tester.getTopLeft(find.byType(Sidebar)).dx;
+      final parentX =
+          tester.getTopLeft(inSidebar(find.text('Parent thread'))).dx -
+          sidebarLeft;
+      final child1X =
+          tester.getTopLeft(inSidebar(find.text('First child'))).dx -
+          sidebarLeft;
+      final child2X =
+          tester.getTopLeft(inSidebar(find.text('Second child'))).dx -
+          sidebarLeft;
+      expect(child1X, greaterThan(parentX));
+      expect(child2X, equals(child1X));
+      expect(SidebarAsideTreeLinePainter.trunkX, greaterThan(parentX));
+      expect(SidebarAsideTreeLinePainter.branchEndX, lessThan(child1X));
+
+      // Folding asides while keeping the first child open turns it into last.
+      workspace.select(child1);
+      workspace.toggleAsidesFolded(parent);
+      await tester.pump();
+      expect(inSidebar(find.text('Second child')), findsNothing);
+      expect(painterFor('First child')?.line, SidebarAsideLine.last);
+
+      // Unfolding restores middle/last, and detaching removes the connector.
+      workspace.toggleAsidesFolded(parent);
+      await tester.pump();
+      expect(painterFor('First child')?.line, SidebarAsideLine.middle);
+      expect(painterFor('Second child')?.line, SidebarAsideLine.last);
+
+      workspace.detach(child1);
+      await tester.pump();
+      expect(painterFor('First child'), isNull);
+      expect(
+        tester.getTopLeft(inSidebar(find.text('First child'))).dx - sidebarLeft,
+        equals(parentX),
+      );
+      expect(painterFor('Second child')?.line, SidebarAsideLine.last);
+    },
+  );
 }

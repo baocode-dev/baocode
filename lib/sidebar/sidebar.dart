@@ -13,6 +13,7 @@ import '../chat/chat_keys.dart';
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
 import '../chat/floating/floating_placement.dart';
 import '../chat/widgets/hover_builder.dart';
+import '../chat/widgets/hover_scroll_text.dart';
 import '../chat/widgets/inline_rename_field.dart';
 import '../chat/widgets/pixel_loader.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
@@ -156,6 +157,15 @@ typedef _Rows = ({List<AgentThread> threads, int more, bool less});
 
 enum _ListRowKind { header, thread, scrollSection, more, pinZone }
 
+/// Tree connector shape drawn on a child conversation row under its parent.
+enum SidebarAsideLine {
+  /// Has another visible sibling below (`├─`).
+  middle,
+
+  /// Last visible child under its parent (`╰─`).
+  last,
+}
+
 typedef _ThreadLocation = ({int outerIndex, int? innerIndex, String? groupId});
 
 /// Visible row data, independent of whether the list built its widget.
@@ -167,7 +177,7 @@ class _ListRow {
     this.extent, {
     this.thread,
     this.more,
-    this.aside = false,
+    this.asideLine,
     this.sectionRows,
   });
 
@@ -178,8 +188,11 @@ class _ListRow {
   final AgentThread? thread;
   final _Rows? more;
 
-  /// Whether [thread] is an aside, under the one it was asked beside.
-  final bool aside;
+  /// Non-null when [thread] is a nested child conversation under its parent,
+  /// specifying whether siblings continue below it.
+  final SidebarAsideLine? asideLine;
+
+  bool get aside => asideLine != null;
 
   /// Rows scrolled inside a height-capped project section ([_ListRowKind.scrollSection]).
   final List<_ListRow>? sectionRows;
@@ -2212,8 +2225,9 @@ class _SidebarState extends State<Sidebar>
         );
       }
       final shown = _rows(group);
-      final groupRows = <_ListRow>[
-        for (final thread in shown.threads) ...[
+      final groupRows = <_ListRow>[];
+      for (final thread in shown.threads) {
+        groupRows.add(
           _ListRow(
             _ListRowKind.thread,
             group,
@@ -2221,17 +2235,23 @@ class _SidebarState extends State<Sidebar>
             _rowHeight,
             thread: thread,
           ),
-          for (final aside in _asidesListed(thread))
+        );
+        final asides = _asidesListed(thread);
+        for (final (i, aside) in asides.indexed) {
+          groupRows.add(
             _ListRow(
               _ListRowKind.thread,
               group,
               ObjectKey(aside),
               _rowHeight,
               thread: aside,
-              aside: true,
+              asideLine: i == asides.length - 1
+                  ? SidebarAsideLine.last
+                  : SidebarAsideLine.middle,
             ),
-        ],
-      ];
+          );
+        }
+      }
       final contentHeight = groupRows.length * _rowHeight;
       if (group.project != null &&
           maxSectionHeight != null &&
@@ -2376,7 +2396,11 @@ class _SidebarState extends State<Sidebar>
         itemBuilder: (context, index) {
           final item = items[index];
           final thread = item.thread!;
-          final child = _buildRow(thread, section.group, aside: item.aside);
+          final child = _buildRow(
+            thread,
+            section.group,
+            asideLine: item.asideLine,
+          );
           final before = identical(spot?.before, thread);
           final after = identical(spot?.after, thread);
           if (!before && !after) {
@@ -2484,7 +2508,7 @@ class _SidebarState extends State<Sidebar>
                             _ListRowKind.thread => _buildRow(
                               row.thread!,
                               row.group,
-                              aside: row.aside,
+                              asideLine: row.asideLine,
                             ),
                             _ListRowKind.scrollSection => _buildScrollSection(
                               row,
@@ -2644,15 +2668,19 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
-  Widget _buildRow(AgentThread thread, _Group group, {bool aside = false}) =>
-      switch (widget.stashes) {
-        // Linked to one, or done with it, meanwhile.
-        final stashes? => ListenableBuilder(
-          listenable: stashes.changes,
-          builder: (context, _) => _buildThreadRow(thread, group, aside: aside),
-        ),
-        null => _buildThreadRow(thread, group, aside: aside),
-      };
+  Widget _buildRow(
+    AgentThread thread,
+    _Group group, {
+    SidebarAsideLine? asideLine,
+  }) => switch (widget.stashes) {
+    // Linked to one, or done with it, meanwhile.
+    final stashes? => ListenableBuilder(
+      listenable: stashes.changes,
+      builder: (context, _) =>
+          _buildThreadRow(thread, group, asideLine: asideLine),
+    ),
+    null => _buildThreadRow(thread, group, asideLine: asideLine),
+  };
 
   /// The model [thread] runs on, by its upstream and name: its session's,
   /// open, else the one it opens with again (#245).
@@ -2677,10 +2705,31 @@ class _SidebarState extends State<Sidebar>
   Widget _buildThreadRow(
     AgentThread thread,
     _Group group, {
-    bool aside = false,
+    SidebarAsideLine? asideLine,
   }) {
+    final aside = asideLine != null;
     final isSlideTarget =
         _selectionSliding && identical(thread, _selectionThread);
+    final projectIconData = switch (_workspace.iconOf(thread.project)) {
+      null when _workspace.workspaceOf(thread.project) != null => (
+        widget: Icon(
+          Codicons.folderLibrary,
+          size: 12,
+          color: AppColors.textFaint,
+        ),
+        size: 12.0,
+      ),
+      null => null,
+      final icon => (
+        widget: ProjectIconView(
+          icon: icon,
+          library: _workspace.icons,
+          size: 14,
+          color: AppColors.textFaint,
+        ),
+        size: 14.0,
+      ),
+    };
     return ListenableBuilder(
       listenable: isSlideTarget ? _selectionSlideDone : _neverNotify,
       builder: (context, _) => _ThreadRow(
@@ -2722,20 +2771,8 @@ class _SidebarState extends State<Sidebar>
             (group.project == null && group.archivedOf == null) ||
             (aside && _workspace.parentOf(thread)?.project != thread.project),
         showTime: SidebarTimes.shown.value,
-        projectIcon: switch (_workspace.iconOf(thread.project)) {
-          null when _workspace.workspaceOf(thread.project) != null => Icon(
-            Codicons.folderLibrary,
-            size: 12,
-            color: AppColors.textFaint,
-          ),
-          null => null,
-          final icon => ProjectIconView(
-            icon: icon,
-            library: _workspace.icons,
-            size: 14,
-            color: AppColors.textFaint,
-          ),
-        },
+        projectIcon: projectIconData?.widget,
+        projectIconSize: projectIconData?.size ?? 14.0,
         renaming: identical(thread, _renaming),
         onTap: () => _handleRowTap(thread),
         onRename: () => setState(() => _renaming = thread),
@@ -2750,6 +2787,7 @@ class _SidebarState extends State<Sidebar>
             if (forked != null && mounted) _open(forked);
           }),
         ),
+        asideLine: asideLine,
         onDetach: aside ? () => _workspace.detach(thread) : null,
         asides: switch (_asides[thread]?.length) {
           final count? when !aside => (
@@ -4461,6 +4499,7 @@ class _ThreadRow extends StatelessWidget {
     required this.showProject,
     required this.showTime,
     this.projectIcon,
+    this.projectIconSize = 14.0,
     required this.renaming,
     required this.onTap,
     required this.onRename,
@@ -4469,6 +4508,7 @@ class _ThreadRow extends StatelessWidget {
     required this.onArchive,
     required this.onFork,
     required this.onDelete,
+    this.asideLine,
     this.onDetach,
     this.asides,
     required this.menuTargets,
@@ -4478,6 +4518,11 @@ class _ThreadRow extends StatelessWidget {
     required this.onDeleteAll,
     required this.dragThreads,
   });
+
+  static const _baseLeftPadding = 8.0;
+  static const _leadingSlotWidth = 14.0;
+  static const _leadingSlotGap = 6.0;
+  static const _leadingTotal = _leadingSlotWidth + _leadingSlotGap;
 
   final AgentThread thread;
 
@@ -4511,6 +4556,7 @@ class _ThreadRow extends StatelessWidget {
 
   /// Before the project's name, when it shows and has an icon.
   final Widget? projectIcon;
+  final double projectIconSize;
   final bool renaming;
   final VoidCallback onTap;
   final VoidCallback onRename;
@@ -4523,6 +4569,10 @@ class _ThreadRow extends StatelessWidget {
   /// Copies the conversation into a new agent, shown.
   final VoidCallback onFork;
   final VoidCallback onDelete;
+
+  /// Non-null for a nested child conversation row; drives both indentation
+  /// and the tree structure line drawn beside it.
+  final SidebarAsideLine? asideLine;
 
   /// Given, it is a conversation asked beside another (`/btw`), listed
   /// under that one: makes it one of its own. Not pinned, nor dragged.
@@ -4634,90 +4684,115 @@ class _ThreadRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isAside = asideLine != null;
     final row = SidebarMenu(
       items: () => _items(context.l10n),
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
-      builder: (context, menu) => IdeListRow(
-        height: height,
-        selected: selected,
-        paintSelection: paintSelection,
-        focusedItem: focusedItem,
-        focused: focused,
-        keepSelectionActive: true,
-        onTap: renaming ? null : onTap,
-        onDoubleTap: renaming ? null : onRename,
-        onContextMenu: (position) {
-          onContextMenu();
-          menu.open(position);
-        },
-        builder: (context, hovered) {
-          final active = hovered || menu.isOpen;
-          final foreground = selected
-              ? IdeListColors.activeSelectionForeground
-              : hovered
-              ? IdeListColors.hoverForeground
-              : IdeListColors.foreground;
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              Padding(
-                // An aside under the one it was asked beside.
-                padding: EdgeInsets.only(
-                  left: onDetach == null ? 8 : 8 + _asideIndent,
-                  right: 4,
-                ),
-                // Too narrow, what is beside the title gives way (its hover
-                // tells it), before the title is cut to nothing.
-                child: GiveWayRow(
-                  children: [
-                    GiveWay(
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: SizedBox(
-                          width: 14,
-                          child: Center(
-                            child: switch (asides) {
-                              final asides? when active => _AsidesArrow(
-                                folded: asides.folded,
-                                tooltip: asides.folded
-                                    ? context.l10n.sidebarUnfoldAsides(
-                                        asides.count,
-                                      )
-                                    : context.l10n.sidebarFoldAsides,
-                                onTap: asides.onToggle,
-                              ),
-                              _ => StatusIndicator(status),
-                            },
-                          ),
-                        ),
+      builder: (context, menu) {
+        Widget built = IdeListRow(
+          height: height,
+          selected: selected,
+          paintSelection: paintSelection,
+          focusedItem: focusedItem,
+          focused: focused,
+          keepSelectionActive: true,
+          onTap: renaming ? null : onTap,
+          onDoubleTap: renaming ? null : onRename,
+          onContextMenu: (position) {
+            onContextMenu();
+            menu.open(position);
+          },
+          builder: (context, hovered) {
+            final active = hovered || menu.isOpen;
+            final foreground = selected
+                ? IdeListColors.activeSelectionForeground
+                : hovered
+                ? IdeListColors.hoverForeground
+                : IdeListColors.foreground;
+            final showLeading = !isAside || status != ThreadStatus.idle;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                Padding(
+                  // Parent titles start at inset + 8 + 20 = 32; nested child
+                  // rows start after the tree connector at 32 + _asideIndent.
+                  padding: EdgeInsets.only(
+                    left: isAside
+                        ? _baseLeftPadding + _leadingTotal + _asideIndent
+                        : _baseLeftPadding,
+                    right: 4,
+                  ),
+                  // Too narrow, what is beside the title gives way (its hover
+                  // tells it), before the title is cut to nothing.
+                  child: GiveWayRow(
+                    children: [
+                      GiveWay(
+                        showLeading
+                            ? Padding(
+                                padding: const EdgeInsets.only(
+                                  right: _leadingSlotGap,
+                                ),
+                                child: SizedBox(
+                                  width: _leadingSlotWidth,
+                                  child: Center(
+                                    child: switch (asides) {
+                                      final asides? when active => _AsidesArrow(
+                                        folded: asides.folded,
+                                        tooltip: asides.folded
+                                            ? context.l10n
+                                                  .sidebarUnfoldAsides(
+                                                    asides.count,
+                                                  )
+                                            : context.l10n.sidebarFoldAsides,
+                                        onTap: asides.onToggle,
+                                      ),
+                                      _ => StatusIndicator(status),
+                                    },
+                                  ),
+                                ),
+                              )
+                            : const SizedBox.shrink(),
                       ),
-                    ),
-                    GiveWay.fill(
-                      minWidth: renaming ? 0 : _titleMinWidth,
-                      renaming
-                          ? InlineRenameField(
-                              initial: thread.localizedTitle(context.l10n),
-                              onDone: onRenamed,
-                            )
-                          // What the row has no room for, over the title
-                          // (not the buttons that come and go beside it).
-                          : _RowHover(
-                              content: (context) => _buildHover(context.l10n),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: _buildTitle(context.l10n, foreground),
+                      GiveWay.fill(
+                        minWidth: renaming ? 0 : _titleMinWidth,
+                        renaming
+                            ? InlineRenameField(
+                                initial: thread.localizedTitle(context.l10n),
+                                onDone: onRenamed,
+                              )
+                            // What the row has no room for, over the title
+                            // (not the buttons that come and go beside it).
+                            : _RowHover(
+                                content: (context) => _buildHover(context.l10n),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: _buildTitle(
+                                    context.l10n,
+                                    foreground,
+                                    hovered: hovered,
+                                  ),
+                                ),
                               ),
-                            ),
-                    ),
-                    if (!renaming)
-                      ..._buildTrailing(active, context.l10n, foreground),
-                  ],
+                      ),
+                      if (!renaming)
+                        ..._buildTrailing(active, context.l10n, foreground),
+                    ],
+                  ),
                 ),
-              ),
-            ],
-          );
-        },
-      ),
+              ],
+            );
+          },
+        );
+        return CustomPaint(
+          foregroundPainter: asideLine == null
+              ? null
+              : SidebarAsideTreeLinePainter(
+                  line: asideLine!,
+                  color: _asideTreeLineColor(),
+                ),
+          child: built,
+        );
+      },
     );
     // Dragged out onto the conversations, it shows beside them.
     return ChatDragSource(
@@ -4726,6 +4801,13 @@ class _ThreadRow extends StatelessWidget {
       threads: dragThreads,
       child: Semantics(selected: selected, child: row),
     );
+  }
+
+  static Color _asideTreeLineColor() {
+    final active = themeColors['tree.indentGuidesStroke'];
+    if (themeColors.highContrast) return active;
+    final inactive = themeColors['tree.inactiveIndentGuidesStroke'];
+    return Color.lerp(inactive, active, 0.5)!;
   }
 
   /// What the row has no room for: the whole title, where the agent works,
@@ -4785,46 +4867,70 @@ class _ThreadRow extends StatelessWidget {
     );
   }
 
-  Widget _buildTitle(AppLocalizations l10n, Color foreground) {
+  Widget _buildTitle(
+    AppLocalizations l10n,
+    Color foreground, {
+    required bool hovered,
+  }) {
+    final title = thread.localizedTitle(l10n);
     final status = thread.status;
-    return Text.rich(
+    // Hover actions change the available width. Keep the line metrics
+    // stable when truncation changes which fallback fonts remain visible.
+    const strutStyle = StrutStyle(
+      fontSize: 12.5,
+      height: 1.4,
+      forceStrutHeight: true,
+    );
+    final style = TextStyle(
+      color: foreground,
+      fontSize: 12.5,
+      fontWeight: status == ThreadStatus.unread
+          ? FontWeight.w600
+          : FontWeight.normal,
+    );
+    if (!showProject) {
+      return HoverScrollText(
+        title,
+        style: style,
+        strutStyle: strutStyle,
+        hovered: hovered,
+        initialPause: Duration.zero,
+      );
+    }
+    final icon = projectIcon;
+    return HoverScrollText.rich(
       TextSpan(
         children: [
-          TextSpan(text: thread.localizedTitle(l10n)),
-          if (showProject) ...[
-            const TextSpan(text: '  '),
-            if (projectIcon case final icon?) ...[
-              WidgetSpan(alignment: PlaceholderAlignment.middle, child: icon),
-              const TextSpan(text: ' '),
-            ],
-            TextSpan(
-              text: thread.project.name,
-              style: TextStyle(
-                color: selected ? foreground : AppColors.textFaint,
-                fontSize: 11.5,
-                fontWeight: FontWeight.normal,
-              ),
-            ),
+          TextSpan(text: title),
+          const TextSpan(text: '  '),
+          if (icon != null) ...[
+            WidgetSpan(alignment: PlaceholderAlignment.middle, child: icon),
+            const TextSpan(text: ' '),
           ],
+          TextSpan(
+            text: thread.project.name,
+            style: TextStyle(
+              color: selected ? foreground : AppColors.textFaint,
+              fontSize: 11.5,
+              fontWeight: FontWeight.normal,
+            ),
+          ),
         ],
       ),
-      maxLines: 1,
-      softWrap: false,
-      overflow: TextOverflow.ellipsis,
-      // Hover actions change the available width. Keep the line metrics
-      // stable when truncation changes which fallback fonts remain visible.
-      strutStyle: const StrutStyle(
-        fontSize: 12.5,
-        height: 1.4,
-        forceStrutHeight: true,
-      ),
-      style: TextStyle(
-        color: foreground,
-        fontSize: 12.5,
-        fontWeight: status == ThreadStatus.unread
-            ? FontWeight.w600
-            : FontWeight.normal,
-      ),
+      text:
+          '$title\u0000${thread.project.name}\u0000${icon != null ? projectIconSize : 0}',
+      placeholderDimensions: icon == null
+          ? null
+          : [
+              PlaceholderDimensions(
+                size: Size.square(projectIconSize),
+                alignment: PlaceholderAlignment.middle,
+              ),
+            ],
+      style: style,
+      strutStyle: strutStyle,
+      hovered: hovered,
+      initialPause: Duration.zero,
     );
   }
 
@@ -4979,6 +5085,73 @@ class _ThreadRow extends StatelessWidget {
       const GiveWay(SizedBox(width: 2)),
     ];
   }
+}
+
+/// Tree connector line drawn on a nested child conversation row under its
+/// parent: a vertical trunk aligned under the start of the parent's title
+/// with a rounded branch (`├─` for middle children, `╰─` for the last visible
+/// child).
+@visibleForTesting
+class SidebarAsideTreeLinePainter extends CustomPainter {
+  const SidebarAsideTreeLinePainter({
+    required this.line,
+    required this.color,
+  });
+
+  final SidebarAsideLine line;
+  final Color color;
+
+  /// Parent titles start at `IdeListColors.inset (4) + 8 + 14 + 6 = 32.0`.
+  /// Placing the trunk at 36.5 aligns it cleanly under the parent's leading
+  /// glyph on a crisp 1px grid.
+  static const double trunkX = 36.5;
+
+  /// Ends 3.5px before the child row's content at `x = 48.0`.
+  static const double branchEndX = 44.5;
+
+  /// Radius of the curved elbow joining trunk and horizontal arm.
+  static const double cornerRadius = 4.5;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final midY = (size.height / 2).floorToDouble() + 0.5;
+    final r = math.min(cornerRadius, math.min(midY, branchEndX - trunkX));
+    final path = Path();
+    if (line == SidebarAsideLine.middle) {
+      path
+        ..moveTo(trunkX, 0)
+        ..lineTo(trunkX, size.height)
+        ..moveTo(trunkX, midY - r)
+        ..arcToPoint(
+          Offset(trunkX + r, midY),
+          radius: Radius.circular(r),
+          clockwise: false,
+        )
+        ..lineTo(branchEndX, midY);
+    } else {
+      path
+        ..moveTo(trunkX, 0)
+        ..lineTo(trunkX, midY - r)
+        ..arcToPoint(
+          Offset(trunkX + r, midY),
+          radius: Radius.circular(r),
+          clockwise: false,
+        )
+        ..lineTo(branchEndX, midY);
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..strokeCap = StrokeCap.butt,
+    );
+  }
+
+  @override
+  bool shouldRepaint(SidebarAsideTreeLinePainter oldDelegate) =>
+      oldDelegate.line != line || oldDelegate.color != color;
 }
 
 /// A stash a conversation carries out, as its row shows it.
