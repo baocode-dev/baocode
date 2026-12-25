@@ -3060,6 +3060,15 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get noticeResponseTimedOut =>
+      'Timed out waiting for a response. Session was reset — please retry.';
+
+  @override
+  String noticeKernelTimedOut(String target) {
+    return '$target timed out and was reset — please retry.';
+  }
+
+  @override
   String get activityPlanning => 'Planning next move';
 
   @override
@@ -3072,7 +3081,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get activityWaitingSubagent => 'Waiting for subagent';
 
   @override
-  String get activityStalled => 'Waiting for response (no progress)';
+  String get activityStalled => 'Still waiting for a response';
 
   @override
   String get activityMusings =>

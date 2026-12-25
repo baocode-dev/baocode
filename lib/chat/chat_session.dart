@@ -1848,7 +1848,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         startedAt: _transcript.turnStartedAt,
       ),
       KernelActivityKind.stalled => LiveStatusItem(
-        'Waiting for response (no progress)',
+        'Still waiting for a response',
         visible: _statusVisible,
         output: output,
         startedAt: _transcript.turnStartedAt,

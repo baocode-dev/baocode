@@ -1685,7 +1685,7 @@ void main() {
         final transcript = Transcript();
         kernel.events.listen(transcript.apply);
 
-        // Turn 1: goes silent -> Stage 1 warning -> late progress clears it -> completes.
+        // Turn 1: goes silent -> Stage 1 gentle activity (no inline warning banner) -> late progress clears it -> completes.
         kernel.send(const KernelTurn(id: 'turn-warn-recover', text: 'slow'));
         for (var i = 0; i < 40 && transcript.activity?.kind != KernelActivityKind.stalled; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -1693,7 +1693,7 @@ void main() {
         expect(transcript.activity?.kind, KernelActivityKind.stalled);
         expect(
           transcript.liveItems.any((e) => e.$1 == 'stall-warn:turn-warn-recover'),
-          isTrue,
+          isFalse,
         );
 
         // Meaningful delta arrives before Stage 2: warning clears and turn completes.
@@ -1747,7 +1747,9 @@ void main() {
             (e) =>
                 e.$1 == 'stall:turn-hard-stall' &&
                 e.$2 is NoticeItem &&
-                (e.$2 as NoticeItem).kind == NoticeKind.error,
+                (e.$2 as NoticeItem).kind == NoticeKind.error &&
+                (e.$2 as NoticeItem).text ==
+                    'Timed out waiting for a response. Session was reset — please retry.',
           ),
           isTrue,
         );

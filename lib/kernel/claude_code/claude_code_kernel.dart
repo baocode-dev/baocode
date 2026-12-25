@@ -340,7 +340,6 @@ class ClaudeCodeKernel
   DateTime? _lastTurnProgressAt;
   DateTime? _lastWatchdogCheckAt;
   bool _stallWarned = false;
-  String? _stallWarnTurnId;
 
   static Future<String?> _usageOn() async => null;
 
@@ -1274,12 +1273,7 @@ class ClaudeCodeKernel
   }
 
   void _clearStallWarning() {
-    final warnedTurn = _stallWarnTurnId;
     _stallWarned = false;
-    _stallWarnTurnId = null;
-    if (warnedTurn != null && !_disposed) {
-      emit(ItemRemoved(nextSeq, 'stall-warn:$warnedTurn'));
-    }
   }
 
   void _clearTurnStallWatchdog() {
@@ -1345,14 +1339,6 @@ class ClaudeCodeKernel
     return type is String && type.isNotEmpty;
   }
 
-  static String _formatSilence(Duration duration) {
-    final seconds = duration.inSeconds;
-    if (seconds < 60) return '${math.max(1, seconds)}s';
-    final minutes = seconds ~/ 60;
-    final rem = seconds % 60;
-    return rem == 0 ? '${minutes}m' : '${minutes}m ${rem}s';
-  }
-
   void _onTurnStallTick(Duration interval) {
     final turn = _turn;
     if (_disposed || turn == null) {
@@ -1381,7 +1367,6 @@ class ClaudeCodeKernel
     final lastProgress = _lastTurnProgressAt ??= now;
     final silentFor = now.difference(lastProgress);
     final toolRunning = _translator.hasForegroundToolRunning;
-    final subagentRunning = _translator.hasForegroundSubagentRunning;
     final warnLimit = toolRunning ? toolStallWarnAfter : stallWarnAfter;
     final hardLimit = toolRunning ? toolStallAfter : stallAfter;
 
@@ -1393,10 +1378,9 @@ class ClaudeCodeKernel
         ItemUpserted(
           nextSeq,
           'stall:$turn',
-          NoticeItem(
+          const NoticeItem(
             NoticeKind.error,
-            'No progress for ${_formatSilence(silentFor)}; stopped the stalled '
-            'request and restarted the runtime. Use Retry to run this turn again.',
+            'Timed out waiting for a response. Session was reset — please retry.',
           ),
         ),
       );
@@ -1407,25 +1391,8 @@ class ClaudeCodeKernel
 
     if (warnLimit > Duration.zero && silentFor >= warnLimit && !_stallWarned) {
       _stallWarned = true;
-      _stallWarnTurnId = turn;
-      final phase = subagentRunning
-          ? 'waiting for subagent'
-          : toolRunning
-          ? 'waiting for tool execution'
-          : 'waiting for upstream response';
       _translator.reportActivity(
         KernelActivity(KernelActivityKind.stalled, lastProgress),
-      );
-      emit(
-        ItemUpserted(
-          nextSeq,
-          'stall-warn:$turn',
-          NoticeItem(
-            NoticeKind.warning,
-            'No progress for ${_formatSilence(silentFor)} ($phase). '
-            'The request may be stalled — you can Stop and Retry at any time.',
-          ),
-        ),
       );
     }
   }
