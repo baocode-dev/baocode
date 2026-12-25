@@ -1208,11 +1208,6 @@ class _OrchestratorInfiniteCanvasState
                     listenable: _transform,
                     builder: (context, _) => _CanvasZoomControls(
                       scale: _currentScale,
-                      minScale: _minScale,
-                      maxScale: _maxScale,
-                      onChanged: _zoomTo,
-                      onZoomOut: () => _zoomTo(_currentScale - 0.15),
-                      onZoomIn: () => _zoomTo(_currentScale + 0.15),
                       onReset: _resetView,
                     ),
                   ),
@@ -3615,271 +3610,97 @@ class _FloatSelectFieldState<T> extends State<_FloatSelectField<T>> {
   }
 }
 
-/// Minimal bottom-right zoom slider + center-reset button floating unobtrusively
-/// over [OrchestratorInfiniteCanvas].
-class _CanvasZoomControls extends StatefulWidget {
+/// Minimal bottom-right zoom percentage indicator + center-reset button
+/// floating unobtrusively over [OrchestratorInfiniteCanvas].
+class _CanvasZoomControls extends StatelessWidget {
   const _CanvasZoomControls({
     required this.scale,
-    required this.minScale,
-    required this.maxScale,
-    required this.onChanged,
-    required this.onZoomOut,
-    required this.onZoomIn,
     required this.onReset,
   });
 
   final double scale;
-  final double minScale;
-  final double maxScale;
-  final ValueChanged<double> onChanged;
-  final VoidCallback onZoomOut;
-  final VoidCallback onZoomIn;
   final VoidCallback onReset;
 
   @override
-  State<_CanvasZoomControls> createState() => _CanvasZoomControlsState();
-}
-
-class _CanvasZoomControlsState extends State<_CanvasZoomControls> {
-  bool _hovered = false;
-  bool _dragging = false;
-
-  @override
   Widget build(BuildContext context) {
     final p = OrchestratorPalette.of(context);
-    final active = _hovered || _dragging;
-    final bg = p.isDark
-        ? Colors.white.withValues(alpha: active ? 0.065 : 0.035)
-        : Colors.black.withValues(alpha: active ? 0.055 : 0.03);
-    final border = p.border.withValues(alpha: active ? 0.9 : 0.6);
+    final percent = '${(scale * 100).round()}%';
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedContainer(
-        key: const ValueKey('canvas-zoom-controls'),
-        duration: const Duration(milliseconds: 120),
-        height: 24,
-        padding: const EdgeInsets.symmetric(horizontal: 5),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: border, width: 1),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _ZoomIconButton(
-              key: const ValueKey('canvas-zoom-out-btn'),
-              icon: Icons.remove_rounded,
-              tooltip: '缩小',
-              enabled: widget.scale > widget.minScale + 0.005,
-              onTap: widget.onZoomOut,
-            ),
-            const SizedBox(width: 2),
-            _MinimalZoomSlider(
-              key: const ValueKey('canvas-zoom-slider'),
-              value: widget.scale,
-              min: widget.minScale,
-              max: widget.maxScale,
-              emphasized: active,
-              onDragChanged: (v) => setState(() => _dragging = v),
-              onChanged: widget.onChanged,
-            ),
-            const SizedBox(width: 2),
-            _ZoomIconButton(
-              key: const ValueKey('canvas-zoom-plus-btn'),
-              icon: Icons.add_rounded,
-              tooltip: '放大',
-              enabled: widget.scale < widget.maxScale - 0.005,
-              onTap: widget.onZoomIn,
-            ),
-            Container(
-              width: 1,
-              height: 11,
-              margin: const EdgeInsets.symmetric(horizontal: 4),
-              color: p.border.withValues(alpha: 0.75),
-            ),
-            _ZoomIconButton(
-              key: const ValueKey('canvas-zoom-reset-btn'),
-              icon: Icons.filter_center_focus_rounded,
-              tooltip: '复位到中间',
-              iconSize: 12.5,
-              onTap: widget.onReset,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+    return HoverBuilder(
+      builder: (context, hovered) {
+        final bg = p.isDark
+            ? Colors.white.withValues(alpha: hovered ? 0.065 : 0.035)
+            : Colors.black.withValues(alpha: hovered ? 0.055 : 0.03);
+        final border = p.border.withValues(alpha: hovered ? 0.9 : 0.6);
 
-class _ZoomIconButton extends StatelessWidget {
-  const _ZoomIconButton({
-    super.key,
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-    this.enabled = true,
-    this.iconSize = 12,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-  final bool enabled;
-  final double iconSize;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = OrchestratorPalette.of(context);
-    return Tooltip(
-      message: tooltip,
-      waitDuration: const Duration(milliseconds: 400),
-      child: HoverBuilder(
-        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enabled ? onTap : null,
-          child: SizedBox(
-            width: 18,
-            height: 18,
-            child: Center(
-              child: Icon(
-                icon,
-                size: iconSize,
-                color: !enabled
-                    ? p.textFaint.withValues(alpha: 0.35)
-                    : hovered
-                    ? p.textPrimary
-                    : p.textMuted,
-              ),
-            ),
+        return AnimatedContainer(
+          key: const ValueKey('canvas-zoom-controls'),
+          duration: const Duration(milliseconds: 120),
+          height: 24,
+          padding: const EdgeInsets.only(left: 8, right: 4),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: border, width: 1),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MinimalZoomSlider extends StatelessWidget {
-  const _MinimalZoomSlider({
-    super.key,
-    required this.value,
-    required this.min,
-    required this.max,
-    required this.emphasized,
-    required this.onDragChanged,
-    required this.onChanged,
-  });
-
-  static const double _width = 68.0;
-  static const double _pad = 5.0;
-
-  final double value;
-  final double min;
-  final double max;
-  final bool emphasized;
-  final ValueChanged<bool> onDragChanged;
-  final ValueChanged<double> onChanged;
-
-  void _updateFromDx(double dx) {
-    final span = _width - _pad * 2;
-    final t = ((dx - _pad) / span).clamp(0.0, 1.0);
-    onChanged(min + (max - min) * t);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = OrchestratorPalette.of(context);
-    final fraction = ((value - min) / (max - min)).clamp(0.0, 1.0);
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onHorizontalDragDown: (d) {
-          onDragChanged(true);
-          _updateFromDx(d.localPosition.dx);
-        },
-        onHorizontalDragStart: (d) {
-          onDragChanged(true);
-          _updateFromDx(d.localPosition.dx);
-        },
-        onHorizontalDragUpdate: (d) => _updateFromDx(d.localPosition.dx),
-        onHorizontalDragEnd: (_) => onDragChanged(false),
-        onHorizontalDragCancel: () => onDragChanged(false),
-        onTapUp: (d) {
-          onDragChanged(false);
-          _updateFromDx(d.localPosition.dx);
-        },
-        child: SizedBox(
-          width: _width,
-          height: 18,
-          child: CustomPaint(
-            painter: _MinimalZoomSliderPainter(
-              fraction: fraction,
-              pad: _pad,
-              trackColor: p.textFaint.withValues(alpha: 0.28),
-              activeTrackColor: p.textMuted.withValues(
-                alpha: emphasized ? 0.78 : 0.55,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                percent,
+                key: const ValueKey('canvas-zoom-percent'),
+                style: TextStyle(
+                  color: hovered ? p.textPrimary : p.textMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
-              thumbColor: emphasized
-                  ? p.textPrimary
-                  : p.textPrimary.withValues(alpha: 0.78),
-              thumbRadius: emphasized ? 4.2 : 3.5,
-            ),
+              Container(
+                width: 1,
+                height: 11,
+                margin: const EdgeInsets.symmetric(horizontal: 6),
+                color: p.border.withValues(alpha: 0.75),
+              ),
+              HoverBuilder(
+                cursor: SystemMouseCursors.click,
+                builder: (context, resetHovered) => GestureDetector(
+                  key: const ValueKey('canvas-zoom-reset-btn'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onReset,
+                  child: Container(
+                    height: 18,
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    decoration: BoxDecoration(
+                      color: resetHovered ? p.hoverBg : Colors.transparent,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.filter_center_focus_rounded,
+                          size: 12,
+                          color: resetHovered ? p.textPrimary : p.textMuted,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          '复位',
+                          style: TextStyle(
+                            color: resetHovered ? p.textPrimary : p.textMuted,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ),
-      ),
+        );
+      },
     );
   }
-}
-
-class _MinimalZoomSliderPainter extends CustomPainter {
-  const _MinimalZoomSliderPainter({
-    required this.fraction,
-    required this.pad,
-    required this.trackColor,
-    required this.activeTrackColor,
-    required this.thumbColor,
-    required this.thumbRadius,
-  });
-
-  final double fraction;
-  final double pad;
-  final Color trackColor;
-  final Color activeTrackColor;
-  final Color thumbColor;
-  final double thumbRadius;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final cy = size.height / 2;
-    final left = pad;
-    final right = size.width - pad;
-    final thumbX = left + (right - left) * fraction;
-
-    final trackPaint = Paint()
-      ..color = trackColor
-      ..strokeWidth = 2.0
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(left, cy), Offset(right, cy), trackPaint);
-
-    final activePaint = Paint()
-      ..color = activeTrackColor
-      ..strokeWidth = 2.0
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(left, cy), Offset(thumbX, cy), activePaint);
-
-    final thumbPaint = Paint()..color = thumbColor;
-    canvas.drawCircle(Offset(thumbX, cy), thumbRadius, thumbPaint);
-  }
-
-  @override
-  bool shouldRepaint(_MinimalZoomSliderPainter old) =>
-      old.fraction != fraction ||
-      old.trackColor != trackColor ||
-      old.activeTrackColor != activeTrackColor ||
-      old.thumbColor != thumbColor ||
-      old.thumbRadius != thumbRadius;
 }

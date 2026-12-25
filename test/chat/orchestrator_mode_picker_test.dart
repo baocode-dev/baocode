@@ -850,7 +850,8 @@ void main() {
           ),
         ],
       );
-      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
 
       // 1) Top collapsible dock auto-expands for live war-room while main
       // ChatHistoryView remains the primary Expanded hero below!
@@ -2651,17 +2652,24 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      // Once the draft has nodes, Design Studio canvas also displays the zoom slider + reset button.
+      // Once the draft has nodes, Design Studio canvas also displays zoom percentage + reset button (no slider).
       expect(
         find.byKey(const ValueKey('canvas-zoom-controls')),
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('canvas-zoom-slider')),
+        find.byKey(const ValueKey('canvas-zoom-percent')),
         findsOneWidget,
       );
       expect(
         find.byKey(const ValueKey('canvas-zoom-reset-btn')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('canvas-zoom-reset-btn')),
+          matching: find.text('复位'),
+        ),
         findsOneWidget,
       );
 
@@ -2696,7 +2704,7 @@ void main() {
   );
 
   testWidgets(
-    'canvas bottom-right zoom slider and center-reset button zoom smoothly and re-center graph',
+    'canvas bottom-right shows zoom percentage and icon+label reset button without slider',
     (tester) async {
       final env = await _pumpOrchestratorChat(tester, locale: const Locale('zh'));
       env.session.selectOrchestratorMode(
@@ -2709,13 +2717,28 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('canvas-zoom-slider')),
+        find.byKey(const ValueKey('canvas-zoom-percent')),
         findsOneWidget,
       );
       expect(
         find.byKey(const ValueKey('canvas-zoom-reset-btn')),
         findsOneWidget,
       );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('canvas-zoom-reset-btn')),
+          matching: find.text('复位'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('canvas-zoom-reset-btn')),
+          matching: find.byIcon(Icons.filter_center_focus_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('canvas-zoom-slider')), findsNothing);
 
       final viewer = tester.widget<InteractiveViewer>(
         find.byType(InteractiveViewer),
@@ -2725,42 +2748,32 @@ void main() {
       final initialTx = controller.value.storage[12];
       final initialTy = controller.value.storage[13];
 
-      // Zoom in via the + button & slider.
-      await tester.tap(find.byKey(const ValueKey('canvas-zoom-plus-btn')));
-      await tester.pump();
       expect(
-        controller.value.getMaxScaleOnAxis(),
-        greaterThan(initialScale + 0.05),
+        tester.widget<Text>(find.byKey(const ValueKey('canvas-zoom-percent'))).data,
+        '${(initialScale * 100).round()}%',
       );
 
-      // Click left end of slider -> zooms out immediately.
-      final sliderRect = tester.getRect(
-        find.byKey(const ValueKey('canvas-zoom-slider')),
-      );
-      await tester.tapAt(Offset(sliderRect.left + 6, sliderRect.center.dy));
-      await tester.pump();
-      expect(controller.value.getMaxScaleOnAxis(), lessThan(0.65));
-
-      // Drag slider toward the right end -> zooms in smoothly.
-      await tester.drag(
-        find.byKey(const ValueKey('canvas-zoom-slider')),
-        const Offset(50, 0),
-      );
-      await tester.pump();
-      expect(controller.value.getMaxScaleOnAxis(), greaterThan(1.3));
-
-      // Pan away manually, then tap center-reset -> restores fitted scale & center.
+      // Zoom & pan manually -> percentage updates live.
       controller.value =
           Matrix4.translationValues(initialTx + 240, initialTy - 180, 0) *
-          Matrix4.diagonal3Values(1.5, 1.5, 1);
+          Matrix4.diagonal3Values(1.5, 1.5, 1.5);
       await tester.pump();
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('canvas-zoom-percent'))).data,
+        '150%',
+      );
 
+      // Tap "复位" -> restores fitted scale, percentage, and centered position.
       await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
       await tester.pumpAndSettle();
 
       expect(
         controller.value.getMaxScaleOnAxis(),
         closeTo(initialScale, 0.01),
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('canvas-zoom-percent'))).data,
+        '${(initialScale * 100).round()}%',
       );
       expect(controller.value.storage[12], closeTo(initialTx, 5.0));
       expect(controller.value.storage[13], closeTo(initialTy, 5.0));
