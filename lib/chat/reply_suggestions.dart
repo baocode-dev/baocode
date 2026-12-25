@@ -412,8 +412,10 @@ abstract final class ReplySuggestions {
 
   /// Scans a `[next-button:…]` (or full-width `：`) token starting at [start],
   /// matching balanced nested `[…]` and ignoring brackets inside same-line
-  /// inline code spans (`` `…` ``). Returns null when [start] is preceded by a
-  /// backtick, does not begin a button token, or hits a newline before closing.
+  /// inline code spans (`` `…` ``). Also accepts a bare empty `[next-button]`
+  /// token (no colon, empty payload) so it does not break adjacent
+  /// suggestions. Returns null when [start] is preceded by a backtick, does not
+  /// begin a button token, or hits a newline before closing.
   static ({int contentStart, int contentEnd, int end, bool closed})?
   _scanButton(String text, int start) {
     if (start > 0 && text.codeUnitAt(start - 1) == 0x60 /* ` */ ) return null;
@@ -421,6 +423,14 @@ abstract final class ReplySuggestions {
     final colonAt = start + _buttonPrefix.length;
     if (colonAt >= text.length) return null;
     final colon = text.codeUnitAt(colonAt);
+    if (colon == 0x5D /* ] */ ) {
+      return (
+        contentStart: colonAt,
+        contentEnd: colonAt,
+        end: colonAt + 1,
+        closed: true,
+      );
+    }
     if (colon != 0x3A /* : */ && colon != 0xFF1A /* ： */ ) return null;
 
     final contentStart = colonAt + 1;
