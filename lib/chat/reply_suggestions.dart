@@ -1,13 +1,15 @@
 /// What the agent suggests the user send next, written by itself at the
-/// end of its reply, each as `[$buttonTag:…]` (or legacy `<$tag>…</$tag>`):
-/// no request of its own. Shown over the composer, apart from what it said
-/// (see [AssistantTextItem.text]), while the user has them on
-/// (`chat.promptSuggestions`, [PromptSuggestions]).
+/// end of its reply as pure bracketed items `[…] […]` on the final line (or
+/// legacy `[$buttonTag:…]` / `<$tag>…</$tag>`): no request of its own. Shown
+/// over the composer, apart from what it said (see [AssistantTextItem.text]),
+/// while the user has them on (`chat.promptSuggestions`, [PromptSuggestions]).
 abstract final class ReplySuggestions {
   /// Legacy XML tag, still parsed for earlier conversations and models.
   static const tag = 'reply_suggestion';
 
-  /// Current button marker name: `[next-button:…]`.
+  /// Legacy button marker name: `[next-button:…]`, still parsed for earlier
+  /// conversations and used as a fallback by [write] for single-item or
+  /// non-plain payloads.
   static const buttonTag = 'next-button';
 
   /// The most shown.
@@ -19,9 +21,9 @@ abstract final class ReplySuggestions {
   /// What the agent is told, with the user's message, when they turn them
   /// on (or with the first message, on).
   ///
-  /// Uses plain `[next-button:…]` tokens on a clean final line rather than
-  /// XML tags, which many models turned into tool calls or varied markup
-  /// (#1276).
+  /// Uses plain `[…]` items on a clean final line rather than XML tags or
+  /// `[next-button:…]`, which models sometimes turned into tool calls, varied
+  /// markup, or empty marker tokens (#1276, #1580, #1768).
   static const on =
       '<system-reminder>Reply suggestions are on: the user turned them on '
       'in BaoCode. When you finish your turn and hand back to them, end your '
@@ -33,25 +35,27 @@ abstract final class ReplySuggestions {
       'them. None while you are still working.\n'
       '\n'
       'Write them once, as plain text on the very last line of your final '
-      'message, not as a tool call: space-separated as [$buttonTag:…], with '
-      'nothing else on the line and NO text, note, or line after the last '
-      'closing bracket — finish all prose and tool calls first, then stop '
-      'immediately after the last [$buttonTag:…].\n'
+      'message, not as a tool call: two to four space-separated […] items '
+      '(not Markdown links like [text](url), never empty []), with nothing '
+      'else on the line and NO text, note, or line after the last closing '
+      'bracket — finish all prose and tool calls first, then stop '
+      'immediately after the last […].\n'
       '\n'
       'Right (only at the very end, nothing else on or after the line):\n'
-      '[$buttonTag:Run the tests first] '
-      '[$buttonTag:Why did the filter not apply?]\n'
+      '[Run the tests first] [Why did the filter not apply?]\n'
       '\n'
       'Wrong:\n'
-      '- [$buttonTag:Run the tests first] [$buttonTag:Commit it] '
+      '- [Run the tests first] [Commit it] '
       '(no list marker, number, or text before the first one)\n'
-      'Next: [$buttonTag:Run the tests first] '
+      'Next: [Run the tests first] [Commit it] '
       '(nothing else on the line)\n'
-      '[$buttonTag:Run the tests first] [$buttonTag:Commit it] followed by '
+      '[Run the tests first] '
+      '(write two to four, never a single bracketed item)\n'
+      '[Run the tests first] [Commit it] followed by '
       'another sentence, status note, or paragraph '
       '(never put them in the middle or add any postscript after them)\n'
       '- a code block or tool call around them\n'
-      '- [$buttonTag:Want me to run the tests?] '
+      '- [Want me to run the tests?] [Should I commit it?] '
       '(your voice: write what the user would say)</system-reminder>';
 
   /// With each message after, a word.
@@ -59,13 +63,14 @@ abstract final class ReplySuggestions {
       '<system-reminder>Reply suggestions still on: once all prose and tools '
       'are done, end your final message with two to four short ones in the '
       "user's voice as plain text on the very last line — nothing else on "
-      'the line, never in the middle, and NO text after them: '
-      '[$buttonTag:…] [$buttonTag:…].</system-reminder>';
+      'the line, never in the middle, no Markdown links, and NO text after '
+      'them: […] […].</system-reminder>';
 
   /// Once, when they turn them off.
   static const off =
       '<system-reminder>Reply suggestions are off: the user turned them off '
-      'in BaoCode. Write no more [$buttonTag:…].</system-reminder>';
+      'in BaoCode. Do not append bracketed reply-suggestion lines like '
+      '[…] […] at the end of your replies.</system-reminder>';
 
   /// What to tell the agent with a message, suggestions [wanted] or not:
   /// [told], what it was last told this run (none yet); [suggested],
@@ -83,23 +88,30 @@ abstract final class ReplySuggestions {
   };
 
   /// [text] without the suggestions at its end (including one still being
-  /// written while streaming) or on standalone `[next-button:…]` lines in the
-  /// middle outside fenced code blocks: what the agent said. Inline prose
-  /// mentions and code stay intact.
+  /// written while streaming) or on standalone suggestion lines in the middle
+  /// outside fenced code blocks: what the agent said. Inline prose mentions,
+  /// Markdown links/images/definitions/checkboxes, single `[…]` tokens, and
+  /// code stay intact.
   static String strip(String text) => _parse(text).stripped;
 
   /// The suggestions in [text], each whole; at most [max], none too long.
-  /// Accepts both `[next-button:…]` (at the end or on standalone lines outside
-  /// fenced code blocks, taking the last block) and legacy
+  /// Accepts pure `[…] […]` lines (at least 2 valid items, outside code
+  /// blocks, no list markers, no Markdown link/image/definition/checkbox
+  /// forms), legacy `[next-button:…]`, and legacy
   /// `<reply_suggestion>…</reply_suggestion>` at the end (where each line of a
   /// tag is one, as some models put them all in one).
   static List<String> of(String text) => _parse(text).suggestions;
 
   /// [text] with [suggestions] at its end, as the agent writes them.
-  static String write(String text, List<String> suggestions) =>
-      suggestions.isEmpty
-      ? text
-      : '$text\n${suggestions.map((said) => '[$buttonTag:$said]').join(' ')}';
+  /// Uses pure `[…] […]` when there are at least two items that round-trip
+  /// safely; otherwise falls back to legacy `[$buttonTag:…]`.
+  static String write(String text, List<String> suggestions) {
+    if (suggestions.isEmpty) return text;
+    if (suggestions.length >= 2 && suggestions.every(_canWritePlainBracket)) {
+      return '$text\n${suggestions.map((said) => '[$said]').join(' ')}';
+    }
+    return '$text\n${suggestions.map((said) => '[$buttonTag:$said]').join(' ')}';
+  }
 
   static const _open = '<$tag>';
   static const _close = '</$tag>';
@@ -136,7 +148,7 @@ abstract final class ReplySuggestions {
 
     final String stripped;
     final List<String> suggestions;
-    if (body.contains(_buttonPrefix)) {
+    if (body.contains('[')) {
       final mid = _stripMidButtons(body);
       stripped = mid.stripped;
       suggestions = tailSuggestions.isNotEmpty
@@ -300,6 +312,14 @@ abstract final class ReplySuggestions {
           (buttons = _parseStandaloneButtonLine(content)) != null) {
         kind = _LineKind.button;
         hasButtonLine = true;
+      } else if (content.contains('[') &&
+          (buttons = _parseStandalonePlainLine(
+                content,
+                allowStreaming: false,
+              )) !=
+              null) {
+        kind = _LineKind.button;
+        hasButtonLine = true;
       } else {
         kind = _LineKind.prose;
       }
@@ -408,6 +428,176 @@ abstract final class ReplySuggestions {
       }
     }
     return items.isEmpty ? null : items;
+  }
+
+  /// Parses a single line consisting strictly of pure `[…]` tokens separated
+  /// by horizontal whitespace (no list markers, no leading or trailing prose).
+  ///
+  /// Requires at least two valid items (unless [allowStreaming] is true and the
+  /// line ends with an unclosed streaming `[…` prefix). Empty `[]` / `[   ]`,
+  /// task-list checkboxes (`[x]`, `[X]`, `[-]`), and pure numeric tokens
+  /// (`[1]`, `[2]`) are ignored rather than counted as valid suggestions; any
+  /// non-empty item longer than [maxLength] rejects the line.
+  static List<String>? _parseStandalonePlainLine(
+    String line, {
+    required bool allowStreaming,
+  }) {
+    final len = line.length;
+    var i = 0;
+    while (i < len && _isHorizontalSpace(line.codeUnitAt(i))) {
+      i++;
+    }
+    if (i >= len) return null;
+
+    final valid = <String>[];
+    var sawStreaming = false;
+    while (i < len) {
+      if (line.codeUnitAt(i) != 0x5B /* [ */ ) return null;
+      final token = _scanPlainBracket(line, i);
+      if (token == null) return null;
+      if (!token.closed) {
+        if (!allowStreaming || !_isStreamingPlainPrefix(line, i)) return null;
+        sawStreaming = true;
+        break;
+      }
+      final raw = line.substring(token.contentStart, token.contentEnd);
+      final trimmed = raw.trim();
+      if (trimmed.length > maxLength) return null;
+      if (_isValidPlainPayload(trimmed)) {
+        valid.add(trimmed);
+      }
+      i = token.end;
+      while (i < len && _isHorizontalSpace(line.codeUnitAt(i))) {
+        i++;
+      }
+    }
+
+    if (sawStreaming) {
+      if (valid.length < 2) return const [];
+      return List<String>.unmodifiable(valid.take(max));
+    }
+    if (valid.length < 2) return null;
+    return List<String>.unmodifiable(valid.take(max));
+  }
+
+  /// Scans a pure `[…]` suggestion token starting at [start], rejecting
+  /// inline-code and image prefixes (`\``, `!`), wiki-link/array double
+  /// brackets (`[[`), and Markdown link/reference/definition suffixes (`](`,
+  /// `][`, `]:`). Matches balanced nested `[…]` while skipping inline code
+  /// spans (`` `…` ``) inside the payload.
+  static ({int contentStart, int contentEnd, int end, bool closed})?
+  _scanPlainBracket(String text, int start) {
+    final len = text.length;
+    if (start < 0 || start >= len || text.codeUnitAt(start) != 0x5B /* [ */ ) {
+      return null;
+    }
+    if (start > 0) {
+      final prev = text.codeUnitAt(start - 1);
+      if (prev == 0x60 /* ` */ || prev == 0x21 /* ! */ ) return null;
+    }
+    if (start + 1 < len && text.codeUnitAt(start + 1) == 0x5B /* [ */ ) {
+      return null;
+    }
+
+    final contentStart = start + 1;
+    var i = contentStart;
+    var depth = 1;
+    while (i < len) {
+      final cu = text.codeUnitAt(i);
+      if (cu == 0x0A /* \n */ || cu == 0x0D /* \r */ ) return null;
+      if (cu == 0x60 /* ` */ ) {
+        final afterCode = _skipInlineCodeSpan(text, i);
+        if (afterCode != null) {
+          i = afterCode;
+          continue;
+        }
+        while (i < len && text.codeUnitAt(i) == 0x60) {
+          i++;
+        }
+        continue;
+      }
+      if (cu == 0x5B /* [ */ ) {
+        depth++;
+      } else if (cu == 0x5D /* ] */ ) {
+        depth--;
+        if (depth == 0) {
+          final end = i + 1;
+          if (end < len) {
+            final next = text.codeUnitAt(end);
+            if (next == 0x28 /* ( */ ||
+                next == 0x5B /* [ */ ||
+                next == 0x3A /* : */ ) {
+              return null;
+            }
+          }
+          return (
+            contentStart: contentStart,
+            contentEnd: i,
+            end: end,
+            closed: true,
+          );
+        }
+      }
+      i++;
+    }
+    return (
+      contentStart: contentStart,
+      contentEnd: len,
+      end: len,
+      closed: false,
+    );
+  }
+
+  /// Whether an unclosed `[` at [start] (extending to the end of the line)
+  /// should be hidden while streaming a pure bracket suggestion.
+  static bool _isStreamingPlainPrefix(String line, int start) {
+    final len = line.length;
+    if (start + 1 >= len) return true; // bare `[`
+    final first = line.codeUnitAt(start + 1);
+    if (first == 0x5B /* [ */ ||
+        first == 0x21 /* ! */ ||
+        first == 0x20 /* space */ ||
+        first == 0x09 /* \t */ ) {
+      return false;
+    }
+    // Likely Markdown task-list checkbox still being streamed: `[x`, `[X`, `[-`.
+    if (len - (start + 1) == 1 &&
+        (first == 0x78 /* x */ ||
+            first == 0x58 /* X */ ||
+            first == 0x2D /* - */ )) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Whether trimmed content [said] is a valid pure-bracket suggestion payload.
+  static bool _isValidPlainPayload(String said) {
+    if (said.isEmpty || said.length > maxLength) return false;
+    if (said.length == 1) {
+      final cu = said.codeUnitAt(0);
+      // Markdown task-list checkboxes: [x], [X], [-].
+      if (cu == 0x78 /* x */ || cu == 0x58 /* X */ || cu == 0x2D /* - */ ) {
+        return false;
+      }
+    }
+    // Pure numeric tokens (e.g. footnote citations `[1] [2]`).
+    var allDigits = true;
+    for (var i = 0; i < said.length; i++) {
+      if (!_isAsciiDigit(said.codeUnitAt(i))) {
+        allDigits = false;
+        break;
+      }
+    }
+    return !allDigits;
+  }
+
+  /// Whether [said] can be written as a pure `[…]` item and parsed back intact.
+  static bool _canWritePlainBracket(String said) {
+    final trimmed = said.trim();
+    if (trimmed != said || !_isValidPlainPayload(trimmed)) return false;
+    if (said.contains('\n') || said.contains('\r')) return false;
+    final token = _scanPlainBracket('[$said]', 0);
+    return token != null && token.closed && token.end == said.length + 2;
   }
 
   /// Scans a `[next-button:…]` (or full-width `：`) token starting at [start],
@@ -686,8 +876,13 @@ abstract final class ReplySuggestions {
       searchFrom = res.stopAt > anchor ? res.stopAt : anchor + 1;
     }
 
-    // No complete/opened marker matched to the end; check for a partial opener
-    // being streamed at the very end (`[`, `[next-`, `<`, `<reply_sugg`).
+    // Check the last non-blank line for pure `[…] […]` suggestions (or a
+    // standalone streaming `[…` opener).
+    final plain = _parsePlainTail(text);
+    if (plain != null) return plain;
+
+    // No complete/opened marker matched to the end; check for a partial legacy
+    // opener being streamed at the very end (`[`, `[next-`, `<`, `<reply_sugg`).
     final lb = text.lastIndexOf('[');
     if (lb >= 0 && _isButtonOpenPrefix(text, lb)) {
       final start = _rewindTailStart(text, lb, requireSpaceBeforeMarker: true);
@@ -711,6 +906,41 @@ abstract final class ReplySuggestions {
       return (at: start, suggestions: const []);
     }
 
+    return null;
+  }
+
+  /// Checks the last non-blank line of [text] for a pure `[…] […]` suggestion
+  /// tail (or an unclosed streaming `[…` prefix when no trailing newline has
+  /// been emitted yet).
+  static ({int at, List<String> suggestions})? _parsePlainTail(String text) {
+    var end = text.length;
+    var sawNewline = false;
+    while (end > 0) {
+      var lineStart = end;
+      while (lineStart > 0 &&
+          text.codeUnitAt(lineStart - 1) != 0x0A /* \n */ &&
+          text.codeUnitAt(lineStart - 1) != 0x0D /* \r */ ) {
+        lineStart--;
+      }
+      if (!_isAllHorizontalSpace(text, lineStart, end)) {
+        final line = text.substring(lineStart, end);
+        final parsed = _parseStandalonePlainLine(
+          line,
+          allowStreaming: !sawNewline,
+        );
+        if (parsed == null) return null;
+        final at = _rewindTailStart(text, lineStart, allowMarker: false);
+        return (at: at, suggestions: parsed);
+      }
+      if (lineStart == 0) return null;
+      sawNewline = true;
+      end = lineStart - 1;
+      if (end > 0 &&
+          text.codeUnitAt(lineStart - 1) == 0x0A &&
+          text.codeUnitAt(end - 1) == 0x0D) {
+        end--;
+      }
+    }
     return null;
   }
 
@@ -816,6 +1046,13 @@ abstract final class ReplySuggestions {
 
   static bool _isHorizontalSpace(int cu) =>
       cu == 0x20 || cu == 0x09 || cu == 0xA0 || cu == 0x3000;
+
+  static bool _isAllHorizontalSpace(String text, int start, int end) {
+    for (var i = start; i < end; i++) {
+      if (!_isHorizontalSpace(text.codeUnitAt(i))) return false;
+    }
+    return true;
+  }
 
   static bool _isAsciiDigit(int cu) => cu >= 0x30 && cu <= 0x39;
 
