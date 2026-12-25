@@ -145,6 +145,10 @@ class _UsageContextSectionState extends State<UsageContextSection> {
             UsageTabs<String>(
               value: agent,
               onChanged: _pick,
+              collapsedRows: 2,
+              expandedMaxHeight: 220,
+              moreLabel: (n) => l10n.ustatShowAll(n),
+              lessLabel: l10n.ustatShowLess,
               tabs: [
                 for (final key in agents)
                   (
