@@ -849,6 +849,7 @@
   "quoteChip": "引用 #{number}",
   "chatQuote": "引用",
   "chatQuoteAside": "顺带一提",
+  "chatOpenLink": "打开",
   "pastedTextGone": "这段粘贴的内容已不在 {path}。",
   "pastedTextLines": "{count, plural, other{+{count} 行}}",
   "imageCopy": "复制图片",

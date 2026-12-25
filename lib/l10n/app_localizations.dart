@@ -5194,6 +5194,12 @@ abstract class AppLocalizations {
   /// **'By the Way'**
   String get chatQuoteAside;
 
+  /// Over a link selected in the conversation: opens it in the default browser or mail app.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get chatOpenLink;
+
   /// Shown in place of a long paste kept in a file that has since gone.
   ///
   /// In en, this message translates to:

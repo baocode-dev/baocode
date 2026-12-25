@@ -1623,6 +1623,10 @@
   "@chatQuoteAside": {
     "description": "Over text selected in the conversation: quotes it in a /btw message, asked in a conversation of its own beside this one."
   },
+  "chatOpenLink": "Open",
+  "@chatOpenLink": {
+    "description": "Over a link selected in the conversation: opens it in the default browser or mail app."
+  },
   "pastedTextGone": "This paste is no longer at {path}.",
   "@pastedTextGone": {
     "description": "Shown in place of a long paste kept in a file that has since gone.",
