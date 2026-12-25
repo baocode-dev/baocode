@@ -322,35 +322,105 @@ Future<Uint8List> readBytesThrough(IdeFileService files, String path) async {
 
 /// [path]'s bytes through [files], a stretch of at most [length] at a time
 /// as they are listened for, and how many there are: a file of any size,
-/// not held whole (but from a host that reads none in stretches).
-Future<({int size, Stream<Uint8List> bytes})> readPiecesThrough(
+/// not held whole (but from a host that reads none in stretches). When
+/// [offset] is valid (and matches [expectedSize] if provided), streams only
+/// the remaining bytes starting at [offset].
+Future<({int size, int totalSize, int offset, Stream<Uint8List> bytes})>
+readPiecesThrough(
   IdeFileService files,
   String path, {
   int length = 1024 * 1024,
+  int offset = 0,
+  int? expectedSize,
 }) async {
   if (files is platform.LocalIdeFileService) {
-    return platform.readFilePieces(path, length);
+    return platform.readFilePieces(
+      path,
+      length,
+      offset: offset,
+      expectedSize: expectedSize,
+    );
   }
   if (files is IdeRangeFiles) {
     final ranges = files as IdeRangeFiles;
-    final first = await ranges.readRange(path, 0, length);
-    final size = first.size;
+    var effectiveOffset = offset > 0 ? offset : 0;
+    ({Uint8List bytes, int size}) first;
+    if (effectiveOffset > 0) {
+      try {
+        first = await ranges.readRange(path, effectiveOffset, length);
+      } on Object {
+        effectiveOffset = 0;
+        first = await ranges.readRange(path, 0, length);
+      }
+    } else {
+      first = await ranges.readRange(path, 0, length);
+    }
+    var totalSize = first.size;
+    final validOffset =
+        effectiveOffset == 0 ||
+        (expectedSize != null
+            ? expectedSize == totalSize && effectiveOffset <= totalSize
+            : effectiveOffset < totalSize);
+    if (!validOffset) {
+      effectiveOffset = 0;
+      first = await ranges.readRange(path, 0, length);
+      totalSize = first.size;
+    }
+    final remaining = totalSize - effectiveOffset;
+    if (remaining == 0) {
+      return (
+        size: 0,
+        totalSize: totalSize,
+        offset: effectiveOffset,
+        bytes: const Stream<Uint8List>.empty(),
+      );
+    }
     Stream<Uint8List> bytes() async* {
-      var offset = first.bytes.length;
-      yield first.bytes;
-      while (offset < size) {
-        final want = size - offset < length ? size - offset : length;
-        final (:bytes, size: _) = await ranges.readRange(path, offset, want);
+      var cursor = effectiveOffset + first.bytes.length;
+      if (first.bytes.isNotEmpty) yield first.bytes;
+      while (cursor < totalSize) {
+        final want = totalSize - cursor < length ? totalSize - cursor : length;
+        final (:bytes, size: _) = await ranges.readRange(path, cursor, want);
         if (bytes.isEmpty) break;
-        offset += bytes.length;
+        cursor += bytes.length;
         yield bytes;
       }
     }
 
-    return (size: size, bytes: bytes());
+    return (
+      size: remaining,
+      totalSize: totalSize,
+      offset: effectiveOffset,
+      bytes: bytes(),
+    );
   }
   final bytes = await readBytesThrough(files, path);
-  return (size: bytes.length, bytes: Stream.value(bytes));
+  final totalSize = bytes.length;
+  final effectiveOffset =
+      offset > 0 &&
+          offset <= totalSize &&
+          (expectedSize == null || expectedSize == totalSize)
+      ? offset
+      : 0;
+  final remaining = totalSize - effectiveOffset;
+  if (remaining == 0) {
+    return (
+      size: 0,
+      totalSize: totalSize,
+      offset: effectiveOffset,
+      bytes: const Stream<Uint8List>.empty(),
+    );
+  }
+  return (
+    size: remaining,
+    totalSize: totalSize,
+    offset: effectiveOffset,
+    bytes: Stream.value(
+      effectiveOffset == 0
+          ? bytes
+          : Uint8List.sublistView(bytes, effectiveOffset),
+    ),
+  );
 }
 
 /// [bytes] written to [path] through [files] as they come: here straight

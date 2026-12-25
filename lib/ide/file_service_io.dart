@@ -32,17 +32,41 @@ Future<Object?> fileStamp(String path) async {
 }
 
 /// The file at [path]'s size, and its bytes read [length] at a time as
-/// they are listened for (it opened only then).
-Future<({int size, Stream<Uint8List> bytes})> readFilePieces(
+/// they are listened for (it opened only then). When [offset] is within the
+/// file (and matches [expectedSize] when provided), seeks to [offset] and
+/// streams only the remaining bytes.
+Future<({int size, int totalSize, int offset, Stream<Uint8List> bytes})>
+readFilePieces(
   String path,
-  int length,
-) async {
+  int length, {
+  int offset = 0,
+  int? expectedSize,
+}) async {
   final file = File(path);
-  final size = await file.length();
+  final totalSize = await file.length();
+  final effectiveOffset =
+      offset > 0 &&
+          (expectedSize != null
+              ? expectedSize == totalSize && offset <= totalSize
+              : offset < totalSize)
+      ? offset
+      : 0;
+  final remaining = totalSize - effectiveOffset;
+  if (remaining == 0) {
+    return (
+      size: 0,
+      totalSize: totalSize,
+      offset: effectiveOffset,
+      bytes: const Stream<Uint8List>.empty(),
+    );
+  }
   Stream<Uint8List> bytes() async* {
     final handle = await file.open();
     try {
-      var left = size;
+      if (effectiveOffset > 0) {
+        await handle.setPosition(effectiveOffset);
+      }
+      var left = remaining;
       while (left > 0) {
         final piece = await handle.read(left < length ? left : length);
         if (piece.isEmpty) break;
@@ -54,7 +78,12 @@ Future<({int size, Stream<Uint8List> bytes})> readFilePieces(
     }
   }
 
-  return (size: size, bytes: bytes());
+  return (
+    size: remaining,
+    totalSize: totalSize,
+    offset: effectiveOffset,
+    bytes: bytes(),
+  );
 }
 
 /// [bytes] written to the file at [path] as they come; nothing left of it

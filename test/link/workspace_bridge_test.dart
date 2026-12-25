@@ -904,9 +904,40 @@ void main() {
       'pieces': true,
     }) as LinkPieces;
     expect(inPieces.size, video.lengthSync());
+    expect(inPieces.offset, 0);
+    expect(inPieces.totalSize, video.lengthSync());
     final parts = await inPieces.bytes.toList();
     expect(parts.every((p) => p.length <= LinkLimits.piece), isTrue);
     expect([for (final p in parts) ...p], video.readAsBytesSync());
+
+    // Resumable download from mid-file offset with matching expectedSize.
+    const resumeAt = 512 * 1024;
+    final resumed = await withBots.handle(LinkMethods.download, {
+      'bot': 'assistant',
+      'path': video.path,
+      'pieces': true,
+      'offset': resumeAt,
+      'expectedSize': video.lengthSync(),
+    }) as LinkPieces;
+    expect(resumed.offset, resumeAt);
+    expect(resumed.totalSize, video.lengthSync());
+    expect(resumed.size, video.lengthSync() - resumeAt);
+    final tail = [for (final p in await resumed.bytes.toList()) ...p];
+    expect(tail, video.readAsBytesSync().sublist(resumeAt));
+
+    // Mismatched expectedSize falls back cleanly to offset 0 (full file).
+    final reset = await withBots.handle(LinkMethods.download, {
+      'bot': 'assistant',
+      'path': video.path,
+      'pieces': true,
+      'offset': resumeAt,
+      'expectedSize': video.lengthSync() + 99,
+    }) as LinkPieces;
+    expect(reset.offset, 0);
+    expect(reset.size, video.lengthSync());
+    expect([
+      for (final p in await reset.bytes.toList()) ...p,
+    ], video.readAsBytesSync());
     expect(
       withBots.handle(LinkMethods.download, {
         'bot': 'assistant',

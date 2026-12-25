@@ -146,6 +146,40 @@ void main() {
       expect(await phone.call('state'), 'ok');
     });
 
+    test('pieces carry optional resume offset and totalSize', () async {
+      final file = bytesOf(100);
+      final (phone, _, _) = await pair(
+        onRequest: (method, params) {
+          final offset = (params['offset'] as num?)?.toInt() ?? 0;
+          final tail = Uint8List.sublistView(file, offset);
+          return LinkPieces(
+            tail.length,
+            tail.isEmpty ? const Stream.empty() : Stream.value(tail),
+            offset: offset,
+            totalSize: file.length,
+          );
+        },
+      );
+
+      final resumed = await phone.fetch(LinkMethods.download, {
+        'pieces': true,
+        'offset': 40,
+      }) as LinkPieces;
+      expect(resumed.offset, 40);
+      expect(resumed.totalSize, 100);
+      expect(resumed.size, 60);
+      expect(await gather(resumed.bytes), orderedEquals(file.sublist(40)));
+
+      final complete = await phone.fetch(LinkMethods.download, {
+        'pieces': true,
+        'offset': 100,
+      }) as LinkPieces;
+      expect(complete.offset, 100);
+      expect(complete.totalSize, 100);
+      expect(complete.size, 0);
+      expect(await gather(complete.bytes), isEmpty);
+    });
+
     test('fewer pieces than said is an error', () async {
       final (phone, _, _) = await pair(
         onRequest: (method, params) => LinkPieces(10, Stream.value(bytesOf(4))),

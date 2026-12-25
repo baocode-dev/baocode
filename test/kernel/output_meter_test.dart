@@ -185,4 +185,37 @@ void main() {
     expect(meter.output.tokensPerSecond, closeTo(100, 1e-6));
     expect(meter.output.estimatedTokensPerSecond, isNull);
   });
+
+  test('sustained untimed thoughts after a timed message update live rolling '
+      'speed instead of freezing on the previous message speed', () {
+    // Message 1 writes fast timed text (~200 tok/s).
+    meter.startMessage();
+    stream(40, every: 50);
+    meter.endMessage(tokens: 400, written: 400);
+    expect(meter.output.tokensPerSecond, closeTo(200, 5));
+
+    // Message 2 streams a single short thinking burst (< 300 ms): keeps exact speed.
+    meter.startMessage();
+    after(100);
+    meter.streamed('a' * 30, timed: false);
+    expect(meter.output.tokensPerSecond, closeTo(200, 5));
+    expect(meter.output.estimatedTokensPerSecond, isNull);
+
+    // Continued thinking at ~50 tok/s for 3 seconds switches to live rolling
+    // estimated speed and tracks the new pace instead of freezing at 200 tok/s.
+    for (var i = 0; i < 15; i++) {
+      after(200);
+      meter.streamed('a' * 30, timed: false);
+    }
+    expect(meter.output.tokensPerSecond, isNull);
+    expect(meter.output.estimatedTokensPerSecond, closeTo(50, 5));
+
+    // When a timed text block begins in the same message, exact speed returns
+    // and averageSpeed stays strictly based on timed output.
+    meter.startBlock();
+    stream(25, every: 100);
+    expect(meter.output.tokensPerSecond, closeTo(100, 5));
+    expect(meter.output.estimatedTokensPerSecond, isNull);
+    expect(meter.averageSpeed, closeTo((400 + 250) / 4.45, 10));
+  });
 }
