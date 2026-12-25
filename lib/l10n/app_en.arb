@@ -891,6 +891,7 @@
     "description": "Button that starts a new agent."
   },
   "sidebarGroupingProject": "Project",
+  "sidebarFolderTree": "Folder tree",
   "sidebarGroupingDate": "Date",
   "sidebarGroupingStatus": "Status",
   "sidebarByProject": "By project",

@@ -3376,6 +3376,12 @@ abstract class AppLocalizations {
   /// **'Project'**
   String get sidebarGroupingProject;
 
+  /// No description provided for @sidebarFolderTree.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder tree'**
+  String get sidebarFolderTree;
+
   /// No description provided for @sidebarGroupingDate.
   ///
   /// In en, this message translates to:

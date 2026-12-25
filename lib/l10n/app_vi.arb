@@ -546,6 +546,7 @@
   "chatTitleSummarizeFailed": "Không có danh hiệu nào có thể có được. Thử lại",
   "sidebarNewAgent": "Cuộc trò chuyện mới",
   "sidebarGroupingProject": "Dự án",
+  "sidebarFolderTree": "Cây thư mục",
   "sidebarGroupingDate": "Ngày",
   "sidebarGroupingStatus": "Trạng thái",
   "sidebarByProject": "Theo dự án",
