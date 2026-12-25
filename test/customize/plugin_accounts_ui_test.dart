@@ -728,7 +728,7 @@ void main() {
   testWidgets(
     'UsagePluginAccountsSection aggregates pooled quotas across Antigravity and Codex accounts',
     (tester) async {
-      final now = DateTime.utc(2026, 12, 21, 12, 0);
+      final now = DateTime.now().toUtc();
       final agySnap = _antigravitySnapshot(
         resetAt: now.add(const Duration(hours: 2, minutes: 7)),
       );
