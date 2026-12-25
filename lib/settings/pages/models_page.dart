@@ -26,6 +26,8 @@ import '../../models/auxiliary_model_menu.dart';
 import '../../models/featured_upstreams.dart';
 import '../../models/magpie.dart';
 import '../../models/magpie_follow.dart';
+import '../../models/model_display_name.dart'
+    show ModelDisplayNamesSetting, resolvedProviderModelLabel;
 import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
@@ -44,6 +46,7 @@ import 'claude_settings_guard_dialog.dart';
 import 'codex_import_dialog.dart';
 import 'featured_upstreams_strip.dart';
 import 'model_dialogs.dart';
+import 'model_display_names_dialog.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
 import '../../ide/ide_back_button.dart';
@@ -253,7 +256,12 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_providers, _magpie, _claudeSettingsGuard]),
+    listenable: Listenable.merge([
+      _providers,
+      _magpie,
+      _claudeSettingsGuard,
+      ?ModelDisplayNamesSetting.changes,
+    ]),
     builder: (context, _) {
       final open = _providers.provider(_open);
       if (open != null) {
@@ -278,7 +286,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     final l10n = context.l10n;
     if (value == null) return l10n.modelsDefaultLast;
     if (_providers.resolve(value) case (final provider, final model)) {
-      return '${provider.name} · ${provider.labelOf(model)}';
+      return '${provider.name} · ${resolvedProviderModelLabel(provider, model)}';
     }
     if (value == 'default') return l10n.modelsBuiltinDefault;
     return value;
@@ -328,7 +336,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
       (_, null) => l10n.modelsImageNone,
       (final String picked, (:final provider, :final model))
           when modelRef(provider.id, model.id) == picked =>
-        '${provider.name} · ${model.displayName}',
+        '${provider.name} · ${resolvedProviderModelLabel(provider, model)}',
       _ => l10n.modelsImageFirst,
     };
     void set(String? model) => unawaited(_providers.setImageModel(model));
@@ -357,12 +365,47 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
               submenu: [
                 for (final model in provider.imageModels)
                   IdeMenuAction(
-                    model.displayName,
+                    resolvedProviderModelLabel(provider, model),
                     checked: current == modelRef(provider.id, model.id),
                     onSelected: () => set(modelRef(provider.id, model.id)),
                   ),
               ],
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _displayNamesRow(BuildContext context) {
+    final l10n = context.l10n;
+    final count = ModelDisplayNamesSetting.current().length;
+    final muted = themeColors['descriptionForeground'];
+    return SettingsRow(
+      label: l10n.modelsDisplayNames,
+      description: l10n.modelsDisplayNamesDescription,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (count > 0) ...[
+            Text(
+              l10n.modelsDisplayNamesCount(count),
+              style: TextStyle(fontSize: 12, color: muted),
+            ),
+            const SizedBox(width: 8),
+          ],
+          IdeButton(
+            label: l10n.modelsDisplayNamesEdit,
+            secondary: true,
+            onPressed: () async {
+              final result = await showModelDisplayNamesDialog(
+                context,
+                providers: _providers,
+              );
+              if (result != null) {
+                ModelDisplayNamesSetting.write?.call(result);
+              }
+            },
+          ),
         ],
       ),
     );
@@ -431,7 +474,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                       submenu: [
                         for (final model in provider.enabledModels)
                           IdeMenuAction(
-                            provider.labelOf(model),
+                            resolvedProviderModelLabel(provider, model),
                             checked: current == modelRef(provider.id, model.id),
                             onSelected: () => unawaited(
                               _providers.setDefaultModel(
@@ -446,6 +489,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
             ),
             _auxiliaryRow(context),
             _imageRow(context),
+            _displayNamesRow(context),
           ],
         ),
         SettingsGroup(
@@ -2177,10 +2221,11 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       final missing = picked != null && pickedModel == null;
       final shown = switch (current) {
         _ when pickedModel != null =>
-          '${pickedProvider!.name} · ${pickedProvider.labelOf(pickedModel)}',
+          '${pickedProvider!.name} · '
+              '${resolvedProviderModelLabel(pickedProvider, pickedModel)}',
         _ when picked != null => picked.model,
         final id? => switch (provider.model(id)) {
-          final model? => provider.labelOf(model),
+          final model? => resolvedProviderModelLabel(provider, model),
           null => id,
         },
         null => l10n.modelsRoleUnset,
@@ -2237,7 +2282,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
             ),
             const IdeMenuSeparator(),
             for (final model in provider.enabledModels)
-              pick(provider.labelOf(model), model.id),
+              pick(resolvedProviderModelLabel(provider, model), model.id),
             if (elsewhere && others.isNotEmpty) ...[
               const IdeMenuSeparator(),
               for (final other in others)
@@ -2246,7 +2291,10 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                   checked: picked?.provider == other.id,
                   submenu: [
                     for (final model in other.enabledModels)
-                      pick(other.labelOf(model), modelRef(other.id, model.id)),
+                      pick(
+                        resolvedProviderModelLabel(other, model),
+                        modelRef(other.id, model.id),
+                      ),
                   ],
                 ),
             ],

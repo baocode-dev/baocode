@@ -120,6 +120,15 @@ final class QueueReordered extends KernelEvent {
   final List<String> ids;
 }
 
+/// Queued messages were cancelled and re-sent under new ids (for instance
+/// to reorder them past one already given to the backend). Maps each old
+/// turn id to its replacement id.
+final class QueuedReplaced extends KernelEvent {
+  const QueuedReplaced(super.seq, this.replacements);
+
+  final Map<String, String> replacements;
+}
+
 final class InteractionRequested extends KernelEvent {
   const InteractionRequested(super.seq, this.request);
 

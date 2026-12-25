@@ -30,6 +30,8 @@ class QueuePanel extends StatefulWidget {
     required this.onEdit,
     required this.onSendNow,
     required this.onRemove,
+    this.onSetHeld,
+    this.isStreaming = true,
     this.stateKey,
   });
 
@@ -41,6 +43,12 @@ class QueuePanel extends StatefulWidget {
   final ValueChanged<String> onEdit;
   final ValueChanged<String> onSendNow;
   final ValueChanged<String> onRemove;
+
+  /// Marks message [id] as held (待定, won't auto-send) or resumes auto-send.
+  final void Function(String id, bool held)? onSetHeld;
+
+  /// Whether the agent currently has a turn running (affects Send Now tooltip).
+  final bool isStreaming;
 
   /// Conversation object used to remember expanded items across switches.
   final Object? stateKey;
@@ -102,6 +110,15 @@ class _QueuePanelState extends State<QueuePanel> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final messages = widget.messages;
+    final heldCount = messages.where((m) => m.$2.held).length;
+    final activeCount = messages.length - heldCount;
+    final allHeld = activeCount == 0 && heldCount > 0;
+    final headerText = heldCount == 0
+        ? l10n.queuedMessages(messages.length)
+        : allHeld
+        ? l10n.queuedAllHeld(heldCount)
+        : l10n.queuedMixed(activeCount, heldCount);
+    final headerColor = allHeld ? AppColors.caution : AppColors.textMuted;
     // UiZoom.zoomed multiplies the media ratio by the window's UI scale.
     final viewRatio = View.of(context).devicePixelRatio;
     final zoom = MediaQuery.devicePixelRatioOf(context) / viewRatio;
@@ -126,15 +143,15 @@ class _QueuePanelState extends State<QueuePanel> {
               child: Row(
                 children: [
                   Icon(
-                    Icons.schedule_rounded,
+                    allHeld ? Codicons.debugPause : Icons.schedule_rounded,
                     size: 13,
-                    color: AppColors.textMuted,
+                    color: headerColor,
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    l10n.queuedMessages(messages.length),
+                    headerText,
                     style: TextStyle(
-                      color: AppColors.textMuted,
+                      color: headerColor,
                       fontSize: 12,
                       fontWeight: FontWeight.w500,
                     ),
@@ -173,11 +190,15 @@ class _QueuePanelState extends State<QueuePanel> {
                       index: i,
                       zoom: zoom,
                       message: messages[i].$2,
+                      isStreaming: widget.isStreaming,
                       expanded: _expanded.contains(messages[i].$1),
                       onToggle: () => _toggle(messages[i].$1),
                       onEdit: () => widget.onEdit(messages[i].$1),
                       onSendNow: () => widget.onSendNow(messages[i].$1),
                       onRemove: () => widget.onRemove(messages[i].$1),
+                      onSetHeld: widget.onSetHeld == null
+                          ? null
+                          : (held) => widget.onSetHeld!(messages[i].$1, held),
                     ),
                 ],
               ),
@@ -261,26 +282,31 @@ class _QueuedRow extends StatelessWidget {
     required this.index,
     required this.zoom,
     required this.message,
+    required this.isStreaming,
     required this.expanded,
     required this.onToggle,
     required this.onEdit,
     required this.onSendNow,
     required this.onRemove,
+    this.onSetHeld,
   });
 
   /// Where it is in the queue.
   final int index;
   final double zoom;
   final UserMessageItem message;
+  final bool isStreaming;
   final bool expanded;
   final VoidCallback onToggle;
   final VoidCallback onEdit;
   final VoidCallback onSendNow;
   final VoidCallback onRemove;
+  final ValueChanged<bool>? onSetHeld;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final held = message.held;
     final fullText = message.text.trim();
     final summary = fullText.replaceAll(RegExp(r'\s+'), ' ');
     final imagesLabel = message.images.isNotEmpty
@@ -293,109 +319,143 @@ class _QueuedRow extends StatelessWidget {
     final row = HoverBuilder(
       builder: (context, hovered) => _draggable(
         context,
-        OpticalControlSurface(
-          tier: OpticalControlTier.row,
-          hovered: hovered,
-          selected: expanded,
-          enableHoverRim: false,
-          showSelectedOutline: false,
-          padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
-          borderRadius: BorderRadius.circular(6),
-          fallbackDecoration: BoxDecoration(
-            color: hovered || expanded ? AppColors.bubbleHover : null,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Row(
-            crossAxisAlignment: expanded
-                ? CrossAxisAlignment.start
-                : CrossAxisAlignment.center,
-            children: [
-              // The handle says the row drags; the whole row does.
-              Padding(
-                padding: EdgeInsets.only(top: expanded ? 3 : 0),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.grab,
-                  child: Opacity(
-                    opacity: hovered ? 0.9 : 0.45,
-                    child: Icon(
-                      Codicons.gripper,
-                      size: 13,
-                      color: AppColors.textMuted,
+        Container(
+          margin: held ? const EdgeInsets.symmetric(vertical: 1) : null,
+          decoration: held
+              ? BoxDecoration(
+                  color: AppColors.caution.withValues(
+                    alpha: hovered || expanded ? 0.14 : 0.08,
+                  ),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: AppColors.caution.withValues(alpha: 0.28),
+                  ),
+                )
+              : null,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            selected: expanded,
+            enableHoverRim: false,
+            showSelectedOutline: false,
+            padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
+            borderRadius: BorderRadius.circular(6),
+            fallbackDecoration: BoxDecoration(
+              color: held
+                  ? null
+                  : hovered || expanded
+                  ? AppColors.bubbleHover
+                  : null,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(
+              crossAxisAlignment: expanded
+                  ? CrossAxisAlignment.start
+                  : CrossAxisAlignment.center,
+              children: [
+                // The handle says the row drags; the whole row does.
+                Padding(
+                  padding: EdgeInsets.only(top: expanded ? 3 : 0),
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.grab,
+                    child: Opacity(
+                      opacity: hovered ? 0.9 : 0.45,
+                      child: Icon(
+                        Codicons.gripper,
+                        size: 13,
+                        color: held ? AppColors.caution : AppColors.textMuted,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                // A click previews the full message in place; editing is via
-                // the pencil button so tapping never pulls it out of order.
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onToggle,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: expanded
-                        ? ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 160),
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.symmetric(vertical: 2),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (fullText.isNotEmpty)
-                                    Text(
-                                      fullText,
-                                      style: TextStyle(
-                                        color: AppColors.text,
-                                        fontSize: 12.5,
-                                        height: 1.4,
-                                      ),
-                                    ),
-                                  if (imagesLabel != null) ...[
+                const SizedBox(width: 4),
+                if (held) ...[
+                  Padding(
+                    padding: EdgeInsets.only(top: expanded ? 2 : 0),
+                    child: _HeldBadge(label: l10n.queuedHeldBadge),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  // A click previews the full message in place; editing is via
+                  // the pencil button so tapping never pulls it out of order.
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onToggle,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: expanded
+                          ? ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 160),
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 2,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
                                     if (fullText.isNotEmpty)
-                                      const SizedBox(height: 4),
-                                    Text(
-                                      imagesLabel,
-                                      style: TextStyle(
-                                        color: AppColors.textMuted,
-                                        fontSize: 11.5,
+                                      Text(
+                                        fullText,
+                                        style: TextStyle(
+                                          color: AppColors.text,
+                                          fontSize: 12.5,
+                                          height: 1.4,
+                                        ),
                                       ),
-                                    ),
+                                    if (imagesLabel != null) ...[
+                                      if (fullText.isNotEmpty)
+                                        const SizedBox(height: 4),
+                                      Text(
+                                        imagesLabel,
+                                        style: TextStyle(
+                                          color: AppColors.textMuted,
+                                          fontSize: 11.5,
+                                        ),
+                                      ),
+                                    ],
                                   ],
-                                ],
+                                ),
+                              ),
+                            )
+                          : Text(
+                              collapsedLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: AppColors.text,
+                                fontSize: 12.5,
                               ),
                             ),
-                          )
-                        : Text(
-                            collapsedLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: AppColors.text,
-                              fontSize: 12.5,
-                            ),
-                          ),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              _Action(
-                icon: Codicons.edit,
-                tooltip: l10n.queuedEdit,
-                onTap: onEdit,
-              ),
-              _Action(
-                icon: Codicons.arrowUp,
-                tooltip: l10n.queuedSendNow,
-                onTap: onSendNow,
-              ),
-              _Action(
-                icon: Codicons.trash,
-                tooltip: l10n.queuedRemove,
-                onTap: onRemove,
-              ),
-            ],
+                const SizedBox(width: 6),
+                if (onSetHeld case final setHeld?)
+                  _Action(
+                    icon: held ? Codicons.play : Codicons.debugPause,
+                    color: held ? AppColors.caution : null,
+                    tooltip: held ? l10n.queuedUnhold : l10n.queuedHold,
+                    onTap: () => setHeld(!held),
+                  ),
+                _Action(
+                  icon: Codicons.edit,
+                  tooltip: l10n.queuedEdit,
+                  onTap: onEdit,
+                ),
+                _Action(
+                  icon: Codicons.arrowUp,
+                  tooltip: isStreaming ? l10n.queuedSendNow : l10n.queuedSend,
+                  onTap: onSendNow,
+                ),
+                _Action(
+                  icon: Codicons.trash,
+                  tooltip: l10n.queuedRemove,
+                  onTap: onRemove,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -414,11 +474,48 @@ class _QueuedRow extends StatelessWidget {
   };
 }
 
+class _HeldBadge extends StatelessWidget {
+  const _HeldBadge({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+    decoration: BoxDecoration(
+      color: AppColors.caution.withValues(alpha: 0.16),
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Codicons.debugPause, size: 10.5, color: AppColors.caution),
+        const SizedBox(width: 3),
+        Text(
+          label,
+          style: TextStyle(
+            color: AppColors.caution,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            height: 1.15,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 class _Action extends StatelessWidget {
-  const _Action({required this.icon, required this.tooltip, this.onTap});
+  const _Action({
+    required this.icon,
+    required this.tooltip,
+    this.color,
+    this.onTap,
+  });
 
   final IconData icon;
   final String tooltip;
+  final Color? color;
   final VoidCallback? onTap;
 
   @override
@@ -446,9 +543,11 @@ class _Action extends StatelessWidget {
               child: Icon(
                 icon,
                 size: 14,
-                color: ThemeSurfaceStyle.current != null && hovered
-                    ? AppColors.textPrimary
-                    : AppColors.textMuted,
+                color:
+                    color ??
+                    (ThemeSurfaceStyle.current != null && hovered
+                        ? AppColors.textPrimary
+                        : AppColors.textMuted),
               ),
             ),
           ),

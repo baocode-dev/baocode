@@ -1259,6 +1259,90 @@ void main() {
   });
 
   test(
+    'queued messages can be marked held and resumed via setQueuedHeld',
+    () async {
+      await open();
+      await bridge.handle(LinkMethods.send, {'session': id, 'text': 'turn 1'});
+      final r1 =
+          (await bridge.handle(LinkMethods.send, {
+                'session': id,
+                'text': 'queued 1',
+                'now': false,
+              }))!
+              as Map<String, Object?>;
+      final r2 =
+          (await bridge.handle(LinkMethods.send, {
+                'session': id,
+                'text': 'queued 2',
+                'now': false,
+              }))!
+              as Map<String, Object?>;
+      final q2 = r2['turn'] as String;
+      await settle();
+      expect(r1['turn'], isA<String>());
+
+      // Mark q2 (held in kernel queue, cancels synchronously) as held.
+      final held =
+          (await bridge.handle(LinkMethods.setQueuedHeld, {
+                'session': id,
+                'id': q2,
+                'held': true,
+              }))!
+              as Map<String, Object?>;
+      expect(held['changed'], isTrue);
+      expect(held['id'], q2);
+      await settle();
+      final afterHold = updates.last.queued!;
+      expect(afterHold, hasLength(2));
+      expect(afterHold[0]['held'], isNull);
+      expect(afterHold[1]['id'], q2);
+      expect(afterHold[1]['held'], isTrue);
+
+      // Missing id reports changed: false with no id.
+      final missing =
+          (await bridge.handle(LinkMethods.setQueuedHeld, {
+                'session': id,
+                'id': 'no-such-id',
+                'held': true,
+              }))!
+              as Map<String, Object?>;
+      expect(missing, {'changed': false});
+
+      // Resume q2 back into the live queue and verify the new id is returned.
+      final resumed =
+          (await bridge.handle(LinkMethods.setQueuedHeld, {
+                'session': id,
+                'id': q2,
+                'held': false,
+              }))!
+              as Map<String, Object?>;
+      expect(resumed['changed'], isTrue);
+      final resumedId = resumed['id'] as String;
+      expect(resumedId, isNot(q2));
+      await settle();
+      final afterResume = updates.last.queued!;
+      expect(afterResume, hasLength(2));
+      expect(afterResume.every((e) => e['held'] != true), isTrue);
+      expect(afterResume[1]['id'], resumedId);
+
+      // Re-holding using the returned new id works without a stale-id miss.
+      final reheld =
+          (await bridge.handle(LinkMethods.setQueuedHeld, {
+                'session': id,
+                'id': resumedId,
+                'held': true,
+              }))!
+              as Map<String, Object?>;
+      expect(reheld['changed'], isTrue);
+      expect(reheld['id'], resumedId);
+      await settle();
+      final afterRehold = updates.last.queued!;
+      expect(afterRehold[1]['id'], resumedId);
+      expect(afterRehold[1]['held'], isTrue);
+    },
+  );
+
+  test(
     'background tasks propagate stoppable: false and stopTask RPC refuses them',
     () async {
       await open();

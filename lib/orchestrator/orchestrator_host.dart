@@ -15,6 +15,8 @@ import '../kernel/kernel_types.dart'
         QuestionAnswer,
         QuestionRequest;
 import '../kernel/plugins/kernel_plugin_manager.dart';
+import '../models/model_display_name.dart'
+    show resolveModelOptionLabels, resolvedProviderModelLabel;
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import '../workspace/orchestrator_session_bridge.dart'
@@ -131,13 +133,22 @@ abstract final class OrchestratorAgentCatalog {
       } else if (manager != null) {
         final effortsMap = manager.cachedEffortsOf(kernel.id);
         final wildcardEfforts = effortsMap['*'] ?? const [];
-        for (final opt in manager.cachedModelsOf(kernel.id)) {
+        final cached = manager.cachedModelsOf(kernel.id);
+        final labels = resolveModelOptionLabels([
+          for (final opt in cached)
+            (
+              id: pluginModelRef(kernel.id, opt.id),
+              rawId: opt.id,
+              label: opt.label,
+            ),
+        ]);
+        for (final opt in cached) {
           final modelEfforts = effortsMap[opt.id] ?? wildcardEfforts;
           final refId = pluginModelRef(kernel.id, opt.id);
           bucket.addModel(
             OrchestratorModelEntry(
               id: opt.id,
-              label: opt.label,
+              label: labels[refId] ?? opt.label,
               efforts: [for (final e in modelEfforts) e.id],
               isSelected: activeSelected == opt.id || activeSelected == refId,
               isDefaultForNew: freshDefault == opt.id || freshDefault == refId,
@@ -160,13 +171,22 @@ abstract final class OrchestratorAgentCatalog {
         );
         final effortsMap = manager.cachedEffortsOf(record.id);
         final wildcardEfforts = effortsMap['*'] ?? const [];
-        for (final opt in manager.cachedModelsOf(record.id)) {
+        final cached = manager.cachedModelsOf(record.id);
+        final labels = resolveModelOptionLabels([
+          for (final opt in cached)
+            (
+              id: pluginModelRef(record.id, opt.id),
+              rawId: opt.id,
+              label: opt.label,
+            ),
+        ]);
+        for (final opt in cached) {
           final modelEfforts = effortsMap[opt.id] ?? wildcardEfforts;
           final refId = pluginModelRef(record.id, opt.id);
           bucket.addModel(
             OrchestratorModelEntry(
               id: opt.id,
-              label: opt.label,
+              label: labels[refId] ?? opt.label,
               efforts: [for (final e in modelEfforts) e.id],
               isSelected: activeSelected == opt.id || activeSelected == refId,
               isDefaultForNew: freshDefault == opt.id || freshDefault == refId,
@@ -202,7 +222,7 @@ abstract final class OrchestratorAgentCatalog {
         bucket.addModel(
           OrchestratorModelEntry(
             id: entryId,
-            label: provider.labelOf(model),
+            label: resolvedProviderModelLabel(provider, model),
             efforts: model.effortLevels,
             groupId: targetId == 'claude-code' ? provider.id : '',
             groupLabel: targetId == 'claude-code' ? provider.name : '',
@@ -639,11 +659,17 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       _ensureCoordinatorListener(coord);
     }
 
-    _lastWorkerSummaries[memberName] = _sampleWorkerSummary(memberName, thread);
+    final prevSummary = _lastWorkerSummaries[memberName];
+    final nextSummary = _sampleWorkerSummary(memberName, thread);
+    _lastWorkerSummaries[memberName] = nextSummary;
 
     void listener() => _onWorkerSessionChanged(memberName, thread);
     _workerListeners[memberName] = listener;
     session.addListener(listener);
+
+    if (!identical(prevThread, thread) || prevSummary != nextSummary) {
+      _runtime?.notifyLiveChanged(structural: true);
+    }
   }
 
   /// Returns the live [AgentThread] currently backing [memberName], if open.
@@ -1045,8 +1071,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
     if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
     final session = thread.session;
-    for (final (turnId, _) in List.of(session.queued)) {
-      unawaited(session.cancelQueued(turnId));
+    for (final (turnId, item) in List.of(session.queued)) {
+      if (!item.held) unawaited(session.cancelQueued(turnId));
     }
     if (session.isStreaming) {
       session.stop();
@@ -1062,8 +1088,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final coord = _coordinatorThread();
     if (coord == null || !coord.isOpen || coord.session.isDisposed) return;
     final session = coord.session;
-    for (final (turnId, _) in List.of(session.queued)) {
-      unawaited(session.cancelQueued(turnId));
+    for (final (turnId, item) in List.of(session.queued)) {
+      if (!item.held) unawaited(session.cancelQueued(turnId));
     }
     if (session.isStreaming) {
       session.stop();
@@ -1146,8 +1172,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       SessionTools.unwatchReports(thread);
       if (thread.isOpen && !thread.session.isDisposed) {
         if (listener != null) thread.session.removeListener(listener);
-        for (final (turnId, _) in List.of(thread.session.queued)) {
-          unawaited(thread.session.cancelQueued(turnId));
+        for (final (turnId, item) in List.of(thread.session.queued)) {
+          if (!item.held) unawaited(thread.session.cancelQueued(turnId));
         }
         if (thread.session.isStreaming) thread.session.stop();
       }
@@ -1163,8 +1189,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     for (final thread in List.of(_workerThreads.values)) {
       if (!thread.isOpen || thread.session.isDisposed) continue;
       final session = thread.session;
-      for (final (turnId, _) in List.of(session.queued)) {
-        unawaited(session.cancelQueued(turnId));
+      for (final (turnId, item) in List.of(session.queued)) {
+        if (!item.held) unawaited(session.cancelQueued(turnId));
       }
       if (session.isStreaming) session.stop();
     }
@@ -1488,8 +1514,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         if (oldListener != null) {
           detachedOld.session.removeListener(oldListener);
         }
-        for (final (turnId, _) in List.of(detachedOld.session.queued)) {
-          unawaited(detachedOld.session.cancelQueued(turnId));
+        for (final (turnId, item) in List.of(detachedOld.session.queued)) {
+          if (!item.held) unawaited(detachedOld.session.cancelQueued(turnId));
         }
         if (detachedOld.session.isStreaming) detachedOld.session.stop();
       }

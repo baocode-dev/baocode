@@ -13,6 +13,7 @@ class UserMessageItem extends ChatItem {
   const UserMessageItem({
     required this.text,
     this.queued = false,
+    this.held = false,
     this.images = const [],
     this.worked,
     this.usage,
@@ -46,6 +47,10 @@ class UserMessageItem extends ChatItem {
   /// back until then.
   final bool queued;
 
+  /// Held as a pending/todo prompt in the queue: stays docked without
+  /// auto-sending when the current turn ends, until resumed or sent manually.
+  final bool held;
+
   /// How long the agent worked on it, once its turn ended: the work before
   /// its answer folds into that.
   final Duration? worked;
@@ -58,13 +63,16 @@ class UserMessageItem extends ChatItem {
   final bool stopped;
 
   UserMessageItem copyWith({
+    bool? queued,
+    bool? held,
     Duration? worked,
     TurnUsage? usage,
     bool? stopped,
     DateTime? finishedAt,
   }) => UserMessageItem(
     text: text,
-    queued: queued,
+    queued: queued ?? this.queued,
+    held: held ?? this.held,
     images: images,
     worked: worked ?? this.worked,
     usage: usage ?? this.usage,

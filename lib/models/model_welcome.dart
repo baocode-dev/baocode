@@ -14,6 +14,7 @@ import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../tips/welcome_dialog.dart';
+import 'model_display_name.dart' show resolvedProviderModelLabel;
 import 'model_provider.dart';
 import 'model_providers.dart';
 
@@ -197,7 +198,8 @@ class _ModelWelcomeState extends State<ModelWelcome>
             text: switch (ready) {
               (final ModelProvider provider, final ProviderModel model) =>
                 l10n.modelWelcomeReady(
-                  '${provider.name} · ${provider.labelOf(model)}',
+                  '${provider.name} · '
+                  '${resolvedProviderModelLabel(provider, model)}',
                 ),
               null => l10n.modelWelcomeStep,
             },

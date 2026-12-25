@@ -2341,6 +2341,29 @@
       }
     }
   },
+  "queuedAllHeld": "{count, plural, =1{1 on hold} other{{count} on hold}} · won't auto-send",
+  "@queuedAllHeld": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queuedMixed": "{active, plural, =1{1 queued} other{{active} queued}} · {held, plural, =1{1 on hold} other{{held} on hold}}",
+  "@queuedMixed": {
+    "placeholders": {
+      "active": {
+        "type": "int"
+      },
+      "held": {
+        "type": "int"
+      }
+    }
+  },
+  "queuedHeldBadge": "Hold",
+  "queuedHold": "Hold (don't auto-send when done)",
+  "queuedUnhold": "Resume auto-send",
+  "queuedSend": "Send now",
   "queuedImages": "{count, plural, =1{1 image} other{{count} images}}",
   "@queuedImages": {
     "placeholders": {
@@ -10139,5 +10162,23 @@
     }
   },
   "swarmStallResume": "Resume",
-  "swarmStallDismiss": "Dismiss"
+  "swarmStallDismiss": "Dismiss",
+  "modelsDisplayNames": "Model Display Names",
+  "modelsDisplayNamesDescription": "Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.",
+  "modelsDisplayNamesEdit": "Edit",
+  "modelsDisplayNamesCount": "{count, plural, =1{1 custom} other{{count} custom}}",
+  "@modelsDisplayNamesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "modelsDisplayNamesSearch": "Filter models…",
+  "modelsDisplayNamesCustomHeading": "Custom rules",
+  "modelsDisplayNamesAddRule": "Add rule",
+  "modelsDisplayNamesKeyPlaceholder": "Model ID or name",
+  "modelsDisplayNamesValuePlaceholder": "Display name",
+  "modelsDisplayNamesResetAll": "Reset all",
+  "modelsDisplayNamesEmpty": "No models discovered yet. Add a custom rule below by model ID or original name."
 }

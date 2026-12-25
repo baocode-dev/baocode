@@ -359,7 +359,12 @@ void main() {
             codexDesc,
             sessionId: 'codex-worker-$idx',
             modelOptions: const [
-              KernelOption('gpt-5.4-codex', 'GPT 5.4 Codex', Icons.terminal, ''),
+              KernelOption(
+                'gpt-5.4-codex',
+                'GPT 5.4 Codex',
+                Icons.terminal,
+                '',
+              ),
               KernelOption('gpt-5.4-mini', 'GPT 5.4 Mini', Icons.terminal, ''),
             ],
           );
@@ -398,22 +403,25 @@ void main() {
       });
     }
 
-    test('coordinatorDefaults unwraps @plugin:<id>/<model> and reads live effort', () {
-      setupWorkspace(
-        coordInitialModel: '@plugin:codex/gpt-6.3-astra',
-        coordInitialEffort: 'xhigh',
-      );
-      // Select plugin model on coordinator session directly.
-      coordThread.session.models!.onSelected(
-        coordThread.session.models!.options.firstWhere(
-          (o) => o.id == '@plugin:codex/gpt-6.3-astra',
-        ),
-      );
-      final defaults = host.coordinatorDefaults()!;
-      expect(defaults.agentId, 'codex');
-      expect(defaults.modelId, 'gpt-6.3-astra');
-      expect(defaults.effort, 'xhigh');
-    });
+    test(
+      'coordinatorDefaults unwraps @plugin:<id>/<model> and reads live effort',
+      () {
+        setupWorkspace(
+          coordInitialModel: '@plugin:codex/gpt-6.3-astra',
+          coordInitialEffort: 'xhigh',
+        );
+        // Select plugin model on coordinator session directly.
+        coordThread.session.models!.onSelected(
+          coordThread.session.models!.options.firstWhere(
+            (o) => o.id == '@plugin:codex/gpt-6.3-astra',
+          ),
+        );
+        final defaults = host.coordinatorDefaults()!;
+        expect(defaults.agentId, 'codex');
+        expect(defaults.modelId, 'gpt-6.3-astra');
+        expect(defaults.effort, 'xhigh');
+      },
+    );
 
     test('probeMember reads live streaming/steps/activity/error and auto-answers unattended prompts', () async {
       setupWorkspace();
@@ -436,7 +444,10 @@ void main() {
       host.attachWorkerThread('后端', wThread);
 
       // Idle initially -> waiting.
-      expect(runtime.snapshot.memberByNameOrSession('后端')!.status, OrchestratorLiveStatus.waiting);
+      expect(
+        runtime.snapshot.memberByNameOrSession('后端')!.status,
+        OrchestratorLiveStatus.waiting,
+      );
 
       // Start streaming + emit tool call -> working + stepsCount=1.
       wThread.session.send(const ComposerMessage(text: 'start'));
@@ -454,10 +465,7 @@ void main() {
           id: 'q-1',
           title: 'Confirm',
           questions: [
-            Question(
-              prompt: 'Continue?',
-              options: [QuestionOption('Yes')],
-            ),
+            Question(prompt: 'Continue?', options: [QuestionOption('Yes')]),
           ],
         ),
       );
@@ -468,44 +476,50 @@ void main() {
       // Finish turn -> back to waiting.
       wKernel.finishLastTurn(reply: 'Done');
       await Future<void>.delayed(Duration.zero);
-      expect(runtime.snapshot.memberByNameOrSession('后端')!.status, OrchestratorLiveStatus.waiting);
-    });
-
-    test('wakeMember wakes waiting target and never interrupts working target', () async {
-      setupWorkspace();
-      final project = workspace.projectAt('/repo');
-      final wThread = workspace.startAgent(project, hideFromSidebar: true);
-      wThread.session;
-      final wKernel = spawnedKernels.last;
-
-      await runtime.recordSpawn(
-        name: '前端',
-        sessionId: wKernel.sessionId!,
-        agent: 'claude-code',
-        model: 'claude-opus-4-6',
-        brief: 'Build UI',
+      expect(
+        runtime.snapshot.memberByNameOrSession('后端')!.status,
+        OrchestratorLiveStatus.waiting,
       );
-      host.attachWorkerThread('前端', wThread);
-
-      // Waiting -> immediately woken by @前端 post.
-      await runtime.postMessage(from: '指挥官', text: '@前端 add tabs');
-      await Future<void>.delayed(Duration.zero);
-      expect(wKernel.receivedTurns, hasLength(1));
-      expect(wKernel.receivedTurns.first.text, contains('add tabs'));
-      expect(wThread.session.isStreaming, isTrue);
-
-      // While streaming (working), another @前端 post MUST NOT interrupt it.
-      await runtime.postMessage(from: '指挥官', text: '@前端 also add badges');
-      await Future<void>.delayed(Duration.zero);
-      expect(wKernel.cancelCalls, 0);
-      expect(wKernel.receivedTurns, hasLength(1));
-
-      // Once current turn finishes, deferred wake delivers cleanly.
-      wKernel.finishLastTurn(reply: 'Added tabs');
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(wKernel.receivedTurns, hasLength(2));
-      expect(wKernel.receivedTurns.last.text, contains('also add badges'));
     });
+
+    test(
+      'wakeMember wakes waiting target and never interrupts working target',
+      () async {
+        setupWorkspace();
+        final project = workspace.projectAt('/repo');
+        final wThread = workspace.startAgent(project, hideFromSidebar: true);
+        wThread.session;
+        final wKernel = spawnedKernels.last;
+
+        await runtime.recordSpawn(
+          name: '前端',
+          sessionId: wKernel.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Build UI',
+        );
+        host.attachWorkerThread('前端', wThread);
+
+        // Waiting -> immediately woken by @前端 post.
+        await runtime.postMessage(from: '指挥官', text: '@前端 add tabs');
+        await Future<void>.delayed(Duration.zero);
+        expect(wKernel.receivedTurns, hasLength(1));
+        expect(wKernel.receivedTurns.first.text, contains('add tabs'));
+        expect(wThread.session.isStreaming, isTrue);
+
+        // While streaming (working), another @前端 post MUST NOT interrupt it.
+        await runtime.postMessage(from: '指挥官', text: '@前端 also add badges');
+        await Future<void>.delayed(Duration.zero);
+        expect(wKernel.cancelCalls, 0);
+        expect(wKernel.receivedTurns, hasLength(1));
+
+        // Once current turn finishes, deferred wake delivers cleanly.
+        wKernel.finishLastTurn(reply: 'Added tabs');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(wKernel.receivedTurns, hasLength(2));
+        expect(wKernel.receivedTurns.last.text, contains('also add badges'));
+      },
+    );
 
     test('in-place model switch preserves session; cross-kernel switch and 429 trigger replacement handover', () async {
       setupWorkspace();
@@ -549,7 +563,10 @@ void main() {
       expect(codexThread.title, '后端');
       expect(codexThread.session.kernel.id, 'codex');
       expect(codexThread.session.models!.selected.id, 'gpt-5.4-codex');
-      expect(spawnedKernels.last.receivedTurns.single.text, contains('Board head is #'));
+      expect(
+        spawnedKernels.last.receivedTurns.single.text,
+        contains('Board head is #'),
+      );
 
       // 3. 429 rate-limit handover spawns replacement on fallback upstream and
       //    increments fallbackCount while keeping short name "后端".
@@ -598,7 +615,10 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(runtime.snapshot.memberByNameOrSession('后端')!.paused, isFalse);
       expect(wKernel.receivedTurns.length, beforeTurns + 1);
-      expect(wKernel.receivedTurns.last.text, contains('skip docs and finish tests'));
+      expect(
+        wKernel.receivedTurns.last.text,
+        contains('skip docs and finish tests'),
+      );
 
       // Pause & resume main coordinator conversation kernel-agnostically too.
       coordThread.session.send(const ComposerMessage(text: 'coordinating'));
@@ -950,7 +970,9 @@ void main() {
       host.attachWorkerThread('探索-C', w3Thread);
 
       // Keep coordinator busy while all three workers post `@指挥官 [done]`.
-      coordThread.session.send(const ComposerMessage(text: 'working on summary'));
+      coordThread.session.send(
+        const ComposerMessage(text: 'working on summary'),
+      );
       await Future<void>.delayed(Duration.zero);
       expect(coordThread.session.isStreaming, isTrue);
 
@@ -1026,7 +1048,10 @@ void main() {
       expect(coordKernel.receivedTurns, isEmpty);
       await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(coordKernel.receivedTurns, hasLength(1));
-      expect(coordKernel.receivedTurns.single.text, contains('Unread board post'));
+      expect(
+        coordKernel.receivedTurns.single.text,
+        contains('Unread board post'),
+      );
       expect(runtime.snapshot.closed, isFalse);
 
       // Coordinator reads the board and finishes its summary turn without
@@ -1039,5 +1064,136 @@ void main() {
       expect(runtime.snapshot.stallAlert, isNull);
       expect(coordKernel.receivedTurns, hasLength(1));
     });
+
+    test('attachWorkerThread invalidates stale stopped snapshot and bumps structureRevision for already-streaming worker', () async {
+      setupWorkspace();
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+        parentSessionId: 'coord-live',
+      );
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      // Record spawn under an unresolvable session id first so runtime caches
+      // a `stopped` snapshot (runningCount == 0).
+      await runtime.recordSpawn(
+        name: '已启动',
+        sessionId: 'pending-sid',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Already running',
+      );
+      expect(
+        runtime.snapshot.memberByNameOrSession('已启动')!.status,
+        OrchestratorLiveStatus.stopped,
+      );
+      expect(runtime.runningMemberCount, 0);
+
+      // Start streaming before attaching the worker thread to the host.
+      wThread.session.send(
+        const ComposerMessage(text: 'working before attach'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(wThread.session.isStreaming, isTrue);
+
+      final revBefore = runtime.structureRevision;
+      var notified = 0;
+      runtime.addListener(() => notified++);
+
+      host.attachWorkerThread('已启动', wThread);
+
+      expect(runtime.structureRevision, greaterThan(revBefore));
+      expect(notified, greaterThan(0));
+      expect(runtime.runningMemberCount, 1);
+      expect(
+        runtime.snapshot.memberByNameOrSession('已启动')!.status,
+        OrchestratorLiveStatus.working,
+      );
+
+      wKernel.finishLastTurn(reply: 'Done');
+      await Future<void>.delayed(Duration.zero);
+      expect(runtime.runningMemberCount, 0);
+      expect(
+        runtime.snapshot.memberByNameOrSession('已启动')!.status,
+        OrchestratorLiveStatus.waiting,
+      );
+    });
+
+    test(
+      'coordinator thread stays shownStatus.running when its turn ends '
+      'naturally while a worker is still streaming, and notifies workspace',
+      () async {
+        final prevBuilder = OrchestratorRuntime.defaultHostBuilder;
+        addTearDown(() {
+          OrchestratorRuntime.defaultHostBuilder = prevBuilder;
+        });
+
+        setupWorkspace(liveThrottleDuration: Duration.zero);
+        late WorkspaceOrchestratorHost liveHost;
+        OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) {
+          liveHost = WorkspaceOrchestratorHost(
+            workspace: workspace,
+            coordinatorSessionId: sessionId,
+            cwd: cwd,
+            stallDelay: const Duration(seconds: 60),
+            liveThrottleDuration: Duration.zero,
+          );
+          return liveHost;
+        };
+
+        var workspaceNotifies = 0;
+        workspace.addListener(() => workspaceNotifies++);
+
+        coordThread.session.enterOrchestratorMode();
+        expect(coordThread.runsInBackground, isFalse);
+        expect(coordThread.shownStatus, ThreadStatus.idle);
+
+        coordThread.session.send(const ComposerMessage(text: 'coordinate'));
+        await Future<void>.delayed(Duration.zero);
+        expect(coordThread.status, ThreadStatus.running);
+        expect(coordThread.shownStatus, ThreadStatus.running);
+
+        final project = workspace.projectAt('/repo');
+        final wThread = workspace.startAgent(
+          project,
+          hideFromSidebar: true,
+          parentSessionId: coordKernel.sessionId,
+        );
+        wThread.session;
+        final wKernel = spawnedKernels.last;
+
+        await coordThread.session.orchestrator.recordSpawn(
+          name: 'worker-nat',
+          sessionId: wKernel.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Run in background',
+        );
+        liveHost.attachWorkerThread('worker-nat', wThread);
+        wThread.session.send(const ComposerMessage(text: 'go'));
+        await Future<void>.delayed(Duration.zero);
+        expect(coordThread.session.hasRunningOrchestratorMembers, isTrue);
+
+        // Coordinator turn ends naturally while worker keeps streaming.
+        coordKernel.finishLastTurn(reply: 'Waiting for worker');
+        await Future<void>.delayed(Duration.zero);
+        expect(coordThread.session.isStreaming, isFalse);
+        expect(coordThread.status, ThreadStatus.unread);
+        expect(coordThread.runsInBackground, isTrue);
+        expect(coordThread.shownStatus, ThreadStatus.running);
+
+        // Worker finishes naturally -> workspace is notified and status reverts
+        // to the coordinator's underlying unread status.
+        final notifiesBefore = workspaceNotifies;
+        wKernel.finishLastTurn(reply: 'Done');
+        await Future<void>.delayed(Duration.zero);
+        expect(workspaceNotifies, greaterThan(notifiesBefore));
+        expect(coordThread.session.hasRunningOrchestratorMembers, isFalse);
+        expect(coordThread.runsInBackground, isFalse);
+        expect(coordThread.shownStatus, ThreadStatus.unread);
+      },
+    );
   });
 }

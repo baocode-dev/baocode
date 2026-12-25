@@ -2022,6 +2022,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         _handleItemRemoved(id);
       case HistoryPrepended() ||
           QueueReordered() ||
+          QueuedReplaced() ||
           FileEdited() ||
           PlanWritten() ||
           ChangesReverted() ||

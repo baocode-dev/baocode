@@ -3698,6 +3698,40 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String queuedAllHeld(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count đang giữ',
+      one: '1 đang giữ',
+    );
+    return '$_temp0 · không tự động gửi';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    String _temp0 = intl.Intl.pluralLogic(
+      active,
+      locale: localeName,
+      other: '$active tin nhắn chờ',
+      one: '1 tin nhắn chờ',
+    );
+    return '$_temp0 · $held đang giữ';
+  }
+
+  @override
+  String get queuedHeldBadge => 'Đang giữ';
+
+  @override
+  String get queuedHold => 'Giữ lại (không tự động gửi khi xong)';
+
+  @override
+  String get queuedUnhold => 'Khôi phục tự động gửi';
+
+  @override
+  String get queuedSend => 'Gửi ngay';
+
+  @override
   String queuedImages(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -16279,4 +16313,41 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get swarmStallDismiss => 'Bỏ qua';
+
+  @override
+  String get modelsDisplayNames => 'Tên hiển thị mô hình';
+
+  @override
+  String get modelsDisplayNamesDescription =>
+      'Tên hiển thị thống nhất trên máy tính và điện thoại. Để trống để rút gọn tự động.';
+
+  @override
+  String get modelsDisplayNamesEdit => 'Sửa';
+
+  @override
+  String modelsDisplayNamesCount(int count) {
+    return '$count tùy chỉnh';
+  }
+
+  @override
+  String get modelsDisplayNamesSearch => 'Lọc mô hình…';
+
+  @override
+  String get modelsDisplayNamesCustomHeading => 'Quy tắc tùy chỉnh';
+
+  @override
+  String get modelsDisplayNamesAddRule => 'Thêm quy tắc';
+
+  @override
+  String get modelsDisplayNamesKeyPlaceholder => 'ID hoặc tên mô hình';
+
+  @override
+  String get modelsDisplayNamesValuePlaceholder => 'Tên hiển thị';
+
+  @override
+  String get modelsDisplayNamesResetAll => 'Đặt lại tất cả';
+
+  @override
+  String get modelsDisplayNamesEmpty =>
+      'Chưa phát hiện mô hình nào. Hãy thêm quy tắc tùy chỉnh bên dưới theo ID hoặc tên.';
 }

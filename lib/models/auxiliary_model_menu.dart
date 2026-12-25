@@ -12,6 +12,11 @@ import '../kernel/plugins/kernel_plugin_manager.dart'
         pluginDefaultModelId,
         pluginModelRef;
 import '../l10n/l10n.dart';
+import 'model_display_name.dart'
+    show
+        resolveModelDisplayName,
+        resolveModelOptionLabels,
+        resolvedProviderModelLabel;
 import 'model_provider.dart';
 import 'model_providers.dart';
 
@@ -48,7 +53,7 @@ List<IdeMenuEntry> auxiliaryModelEntries(
       submenu: [
         for (final model in provider.enabledModels)
           IdeMenuAction(
-            provider.labelOf(model),
+            resolvedProviderModelLabel(provider, model),
             checked: current == modelRef(provider.id, model.id),
             onSelected: () => onPick(modelRef(provider.id, model.id)),
           ),
@@ -81,13 +86,25 @@ IdeMenuAction _pluginAuxiliaryEntry(
       onSelected: () => onPick(ref),
     );
   }
+  final pluginLabels = resolveModelOptionLabels([
+    for (final model in cached)
+      (
+        id: pluginModelRef(plugin.id, model.id),
+        rawId: model.id,
+        label: model.label,
+      ),
+  ]);
   return IdeMenuAction(
     plugin.manifest.label,
     checked: selected,
     submenu: [
       for (final model in cached)
         IdeMenuAction(
-          model.label,
+          pluginLabels[pluginModelRef(plugin.id, model.id)] ??
+              resolveModelDisplayName(
+                pluginModelRef(plugin.id, model.id),
+                model.label,
+              ),
           checked: current == pluginModelRef(plugin.id, model.id),
           onSelected: () => onPick(pluginModelRef(plugin.id, model.id)),
         ),
@@ -102,12 +119,16 @@ String? _pluginModelName(String ref) {
   final plugin = plugins?.findByKernelId(parsed.pluginId);
   final pluginLabel = plugin?.manifest.label ?? parsed.pluginId;
   if (parsed.modelId == pluginDefaultModelId) return pluginLabel;
-  final modelLabel = plugins
-      ?.cachedModelsOf(plugin?.id ?? parsed.pluginId)
-      .where((m) => m.id == parsed.modelId)
+  final cached = plugins?.cachedModelsOf(plugin?.id ?? parsed.pluginId);
+  final modelLabel = cached
+      ?.where((m) => m.id == parsed.modelId)
       .map((m) => m.label)
       .firstOrNull;
-  return '$pluginLabel · ${modelLabel ?? parsed.modelId}';
+  final displayLabel = resolveModelDisplayName(
+    ref,
+    modelLabel ?? parsed.modelId,
+  );
+  return '$pluginLabel · $displayLabel';
 }
 
 /// [ModelProviders.actionsModel] by name, as its menu shows it; null while
@@ -122,7 +143,7 @@ String? actionsModelName(AppLocalizations l10n, ModelProviders providers) {
     builtinProviderId => l10n.aiModelAuxiliary,
     _ => switch (providers.resolve(value)) {
       (final provider, final model) =>
-        '${provider.name} · ${provider.labelOf(model)}',
+        '${provider.name} · ${resolvedProviderModelLabel(provider, model)}',
       null => _pluginModelName(value) ?? value,
     },
   };

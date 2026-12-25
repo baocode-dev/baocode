@@ -455,6 +455,53 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('held queued prompts are kept in the draft on quit', (
+    tester,
+  ) async {
+    final drafts = MemoryPreferenceStore();
+    final cli = FakeCli(
+      answers: {
+        'cancel_async_message': {'cancelled': true},
+      },
+    );
+    late final KernelDescriptor busy;
+    busy = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: FakeCatalog(),
+      create: (context) => ClaudeCodeKernel(
+        busy,
+        context,
+        start: (_) async => cli,
+        readHistory: _readHistory,
+      ),
+    );
+    var workspace = await pumpLoaded(tester, drafts: drafts, kernel: busy);
+    AgentThread keptThread() => workspace.threads.firstWhere(
+      (thread) => thread.id == FakeCatalog.kept.id,
+    );
+    workspace.select(keptThread());
+    await tester.pump();
+    final session = keptThread().session;
+    session.send(const ComposerMessage(text: 'Fix the build'));
+    await tester.pump(const Duration(milliseconds: 10));
+    expect(session.isStreaming, isTrue);
+    session.send(const ComposerMessage(text: 'held follow-up'));
+    await tester.pump(const Duration(milliseconds: 10));
+    final heldId = session.queued.single.$1;
+    expect(await session.setQueuedHeld(heldId, held: true), heldId);
+    await tester.pump(const Duration(milliseconds: 10));
+    expect(session.queued.single.$2.held, isTrue);
+
+    await tester.runAsync(workspace.keepQueued);
+    await tester.pumpWidget(const SizedBox());
+    workspace = await pumpLoaded(tester, drafts: drafts);
+    expect(keptThread().session.draft.content, 'held follow-up');
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('a draft kept by a version before, as the old editor\'s '
       'operations, comes back as text, its tags tags', (tester) async {
     final tag = ComposerTokenEmbed.file('/tmp/project/lib/main.dart');

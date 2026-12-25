@@ -3548,6 +3548,28 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String queuedAllHeld(int count) {
+    return '$count 条待定 · 不会自动发送';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    return '$active 条排队中 · $held 条待定';
+  }
+
+  @override
+  String get queuedHeldBadge => '待定';
+
+  @override
+  String get queuedHold => '设为待定（任务结束后不自动发送）';
+
+  @override
+  String get queuedUnhold => '恢复自动发送';
+
+  @override
+  String get queuedSend => '立即发送';
+
+  @override
   String queuedImages(int count) {
     return '$count 张图片';
   }
@@ -15324,4 +15346,39 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get swarmStallDismiss => '忽略';
+
+  @override
+  String get modelsDisplayNames => '模型显示名';
+
+  @override
+  String get modelsDisplayNamesDescription => '桌面端和手机端统一的模型显示名；留空时按默认规则自动精简。';
+
+  @override
+  String get modelsDisplayNamesEdit => '编辑';
+
+  @override
+  String modelsDisplayNamesCount(int count) {
+    return '已自定义 $count 项';
+  }
+
+  @override
+  String get modelsDisplayNamesSearch => '筛选模型…';
+
+  @override
+  String get modelsDisplayNamesCustomHeading => '自定义规则';
+
+  @override
+  String get modelsDisplayNamesAddRule => '添加规则';
+
+  @override
+  String get modelsDisplayNamesKeyPlaceholder => '模型 ID 或原名';
+
+  @override
+  String get modelsDisplayNamesValuePlaceholder => '显示名';
+
+  @override
+  String get modelsDisplayNamesResetAll => '全部重置';
+
+  @override
+  String get modelsDisplayNamesEmpty => '尚未发现模型，可在下方按模型 ID 或原名添加显示名规则。';
 }
