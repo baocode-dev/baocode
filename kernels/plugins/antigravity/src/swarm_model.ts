@@ -2442,7 +2442,7 @@ export function buildSwarmSnapshotFromParsed(
       const phase = asString(value.phase);
       if (allowUnwrittenWorking && wake === "working") {
         status = "working";
-      } else if (wake === "mentions" || wake === "any") {
+      } else if (wake === "mentions" || wake === "any" || wake === "anything") {
         status = "waiting";
       } else if (allowUnwrittenWorking && phase === "RUNNING") {
         status = "working";

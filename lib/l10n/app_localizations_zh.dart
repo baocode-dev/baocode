@@ -15293,4 +15293,35 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get orchestratorExitDesignAction => '退出设计';
+
+  @override
+  String swarmStallUnanswered(String members, int seq) {
+    return '蜂群停滞：$members 未响应 #$seq，全员互等中';
+  }
+
+  @override
+  String swarmStallUnread(int count) {
+    return '蜂群停滞：协调者有 $count 条未读消息，全员已休眠';
+  }
+
+  @override
+  String swarmStallReported(int seq) {
+    return '蜂群停滞：监控在 #$seq 报告停滞，等待推进';
+  }
+
+  @override
+  String swarmStallMemberQuota(String member) {
+    return '蜂群停滞：@$member 额度耗尽，需切换模型';
+  }
+
+  @override
+  String swarmStallMemberFailed(String member) {
+    return '蜂群停滞：@$member 执行出错，全员已停';
+  }
+
+  @override
+  String get swarmStallResume => '唤醒继续';
+
+  @override
+  String get swarmStallDismiss => '忽略';
 }

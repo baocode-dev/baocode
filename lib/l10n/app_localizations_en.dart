@@ -16201,4 +16201,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get orchestratorExitDesignAction => 'Exit design';
+
+  @override
+  String swarmStallUnanswered(String members, int seq) {
+    return 'Swarm stalled: $members did not reply to #$seq';
+  }
+
+  @override
+  String swarmStallUnread(int count) {
+    return 'Swarm stalled: coordinator missed $count board posts';
+  }
+
+  @override
+  String swarmStallReported(int seq) {
+    return 'Swarm stalled: monitor reported a stall at #$seq';
+  }
+
+  @override
+  String swarmStallMemberQuota(String member) {
+    return 'Swarm stalled: @$member ran out of quota';
+  }
+
+  @override
+  String swarmStallMemberFailed(String member) {
+    return 'Swarm stalled: @$member stopped with an error';
+  }
+
+  @override
+  String get swarmStallResume => 'Resume';
+
+  @override
+  String get swarmStallDismiss => 'Dismiss';
 }
