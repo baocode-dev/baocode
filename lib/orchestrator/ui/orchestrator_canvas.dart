@@ -10,7 +10,6 @@ import '../../chat/floating/floating_layer.dart';
 import '../../chat/floating/floating_placement.dart';
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/own_selection.dart';
-import '../../chat/widgets/pixel_loader.dart';
 import '../../icons/brand_logos.dart';
 import '../../ide/ide_menu.dart';
 import '../../kernel/plugins/kernel_plugin_manager.dart';
@@ -230,9 +229,68 @@ class _OrchestratorInfiniteCanvasState
   final TextEditingController _roleDutyController = TextEditingController();
   final FocusNode _roleDutyFocus = FocusNode();
 
+  static const Set<PointerDeviceKind> _nodeDragSupportedDevices = {
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.touch,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+  };
+
+  final GlobalKey _viewportKey = GlobalKey();
   final Map<String, Offset> _dragOffsets = {};
   final Map<String, double> _measuredNodeHeights = {};
   final Object _floatTapGroup = Object();
+
+  String? _draggingNodeId;
+  Offset? _dragStartScenePos;
+  Offset _dragInitialOffset = Offset.zero;
+
+  void _clearActiveDrag() {
+    _draggingNodeId = null;
+    _dragStartScenePos = null;
+    _dragInitialOffset = Offset.zero;
+  }
+
+  Offset? _globalToScene(Offset globalPosition) {
+    final box = _viewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    if (_transform.value.determinant().abs() < 1e-9) return null;
+    return _transform.toScene(box.globalToLocal(globalPosition));
+  }
+
+  void _onNodePanStart(String nodeId, DragStartDetails details) {
+    final scene = _globalToScene(details.globalPosition);
+    setState(() {
+      _draggingNodeId = nodeId;
+      _dragStartScenePos = scene;
+      _dragInitialOffset = _dragOffsets[nodeId] ?? Offset.zero;
+    });
+  }
+
+  void _onNodePanUpdate(String nodeId, DragUpdateDetails details) {
+    final currentScene = _globalToScene(details.globalPosition);
+    if (_draggingNodeId == nodeId &&
+        _dragStartScenePos != null &&
+        currentScene != null) {
+      final next = _dragInitialOffset + (currentScene - _dragStartScenePos!);
+      if (next != _dragOffsets[nodeId]) {
+        setState(() => _dragOffsets[nodeId] = next);
+      }
+      return;
+    }
+    // Fallback if viewport RenderBox is unavailable: `details.delta` from a
+    // GestureDetector inside InteractiveViewer is already in scene space.
+    if (details.delta == Offset.zero) return;
+    setState(() {
+      final prev = _dragOffsets[nodeId] ?? Offset.zero;
+      _dragOffsets[nodeId] = prev + details.delta;
+    });
+  }
+
+  void _onNodePanEnd(String nodeId) {
+    if (_draggingNodeId != nodeId) return;
+    setState(_clearActiveDrag);
+  }
 
   void _recordNodeHeight(String nodeId, double height) {
     final prev = _measuredNodeHeights[nodeId];
@@ -353,8 +411,11 @@ class _OrchestratorInfiniteCanvasState
   void _zoomBy(double factor) => _zoomTo(_currentScale * factor);
 
   void _resetView() {
-    if (_dragOffsets.isNotEmpty) {
-      setState(() => _dragOffsets.clear());
+    if (_dragOffsets.isNotEmpty || _draggingNodeId != null) {
+      setState(() {
+        _dragOffsets.clear();
+        _clearActiveDrag();
+      });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _fitToGraph(_computeGraph().nodes);
       });
@@ -687,6 +748,7 @@ class _OrchestratorInfiniteCanvasState
     setState(() {
       _editingNodeId = null;
       _inlineNotice = null;
+      if (_draggingNodeId == roleId) _clearActiveDrag();
     });
     _dragOffsets.remove(roleId);
     _emitMode(mode.copyWith(roles: nextRoles));
@@ -775,12 +837,7 @@ class _OrchestratorInfiniteCanvasState
       const IdeMenuSeparator(),
       IdeMenuAction(
         '适配画布视图',
-        onSelected: () {
-          setState(() => _dragOffsets.clear());
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _fitToGraph(_computeGraph().nodes);
-          });
-        },
+        onSelected: _resetView,
       ),
       if (designing && widget.onExitDesign != null)
         IdeMenuAction('退出设计', onSelected: widget.onExitDesign),
@@ -1285,6 +1342,7 @@ class _OrchestratorInfiniteCanvasState
         onSecondaryTapUp: (details) =>
             _openCanvasContextMenu(details.globalPosition),
         child: InteractiveViewer(
+          key: _viewportKey,
           transformationController: _transform,
           constrained: false,
           boundaryMargin: const EdgeInsets.all(1200),
@@ -1322,6 +1380,7 @@ class _OrchestratorInfiniteCanvasState
                 ),
                 for (final layout in graph.nodes)
                   Positioned(
+                    key: ValueKey('canvas-positioned-${layout.spec.id}'),
                     left: layout.rect.left,
                     top: layout.rect.top,
                     width: layout.rect.width,
@@ -1364,6 +1423,7 @@ class _OrchestratorInfiniteCanvasState
     final designing = _isDesigning;
     final liveMode = _isLiveCanvas;
     final isEditing = !_isReplay && _editingNodeId == spec.id;
+    final isDragging = _draggingNodeId == spec.id;
     final isFocusedTarget = liveMode && _effectiveFocusedNodeId == spec.id;
     final decisionAnchor = _decisionAnchorNodeId();
     final pendingDecision = (!_isReplay && decisionAnchor == spec.id)
@@ -1377,6 +1437,7 @@ class _OrchestratorInfiniteCanvasState
               context,
               p,
               selected: isFocusedTarget || isEditing,
+              dragging: isDragging,
               ports: ports,
               onHeight: (h) => _recordNodeHeight(spec.id, h),
               pendingDecision: pendingDecision,
@@ -1385,6 +1446,7 @@ class _OrchestratorInfiniteCanvasState
               context,
               p,
               selected: isEditing,
+              dragging: isDragging,
               ports: ports,
               onHeight: (h) => _recordNodeHeight(spec.id, h),
             );
@@ -1394,6 +1456,7 @@ class _OrchestratorInfiniteCanvasState
         p,
         spec.member!,
         selected: isFocusedTarget || isEditing,
+        dragging: isDragging,
         ports: ports,
         onHeight: (h) => _recordNodeHeight(spec.id, h),
         pendingDecision: pendingDecision,
@@ -1404,6 +1467,7 @@ class _OrchestratorInfiniteCanvasState
         p,
         spec.role!,
         selected: isEditing,
+        dragging: isDragging,
         dimmed: liveMode,
         ports: ports,
         onHeight: (h) => _recordNodeHeight(spec.id, h),
@@ -1412,13 +1476,12 @@ class _OrchestratorInfiniteCanvasState
 
     final draggable = GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onPanUpdate: (details) {
-        final scale = _currentScale;
-        setState(() {
-          final prev = _dragOffsets[spec.id] ?? Offset.zero;
-          _dragOffsets[spec.id] = prev + details.delta / scale;
-        });
-      },
+      dragStartBehavior: DragStartBehavior.down,
+      supportedDevices: _nodeDragSupportedDevices,
+      onPanStart: (details) => _onNodePanStart(spec.id, details),
+      onPanUpdate: (details) => _onNodePanUpdate(spec.id, details),
+      onPanEnd: (_) => _onNodePanEnd(spec.id),
+      onPanCancel: () => _onNodePanEnd(spec.id),
       onTap: () {
         if (designing) {
           _openNodeFloatEditor(spec.id);
@@ -1463,6 +1526,7 @@ class _OrchestratorInfiniteCanvasState
     BuildContext context,
     OrchestratorPalette p, {
     required bool selected,
+    bool dragging = false,
     required Set<OrchestratorPortSide> ports,
     required ValueChanged<double> onHeight,
     OrchestratorDecisionRequest? pendingDecision,
@@ -1523,6 +1587,14 @@ class _OrchestratorInfiniteCanvasState
         : '主对话 · 点任意节点切换下方对话';
 
     final coordinatorActive = !_isReplay && widget.coordinatorStreaming;
+    final IconData? trailingStatusIcon = coordinatorActive
+        ? null
+        : (pendingDecision != null ||
+              _effectivePhase == OrchestratorPhase.awaitingDecision)
+        ? Codicons.warning
+        : _effectivePhase == OrchestratorPhase.completed
+        ? Codicons.check
+        : null;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1531,9 +1603,13 @@ class _OrchestratorInfiniteCanvasState
         _CanvasNodeChrome(
           nodeKey: const ValueKey('canvas-node-leader'),
           selected: selected,
+          dragging: dragging,
+          running: coordinatorActive,
           accentActive:
               coordinatorActive || (!_isReplay && _runtime.isRunning),
-          borderOverride: pendingDecision != null ? p.warnBorder : null,
+          borderOverride: pendingDecision != null
+              ? p.warnBorder
+              : (coordinatorActive ? p.accentBorder : null),
           ports: ports,
           onHeight: onHeight,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -1543,12 +1619,6 @@ class _OrchestratorInfiniteCanvasState
             children: [
               Row(
                 children: [
-                  _LiveStatusIndicator(
-                    spinning: coordinatorActive,
-                    isCoordinator: true,
-                    color: selected ? primaryFg : statusColor,
-                  ),
-                  const SizedBox(width: 6),
                   Expanded(
                     child: _NodePrimarySpecRow(
                       agentId: resolvedAgentId,
@@ -1560,6 +1630,18 @@ class _OrchestratorInfiniteCanvasState
                       faintFg: faintFg,
                     ),
                   ),
+                  if (trailingStatusIcon != null) ...[
+                    const SizedBox(width: 6),
+                    _NodeTrailingStatusIcon(
+                      key: const ValueKey('canvas-node-leader-status-icon'),
+                      icon: trailingStatusIcon,
+                      color: selected
+                          ? primaryFg
+                          : (pendingDecision != null
+                                ? p.warnText
+                                : statusColor),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 5),
@@ -1617,6 +1699,7 @@ class _OrchestratorInfiniteCanvasState
     BuildContext context,
     OrchestratorPalette p, {
     required bool selected,
+    bool dragging = false,
     required Set<OrchestratorPortSide> ports,
     required ValueChanged<double> onHeight,
   }) {
@@ -1651,6 +1734,7 @@ class _OrchestratorInfiniteCanvasState
     return _CanvasNodeChrome(
       nodeKey: const ValueKey('canvas-node-leader'),
       selected: selected,
+      dragging: dragging,
       accentActive: _runtime.isRunning,
       ports: ports,
       onHeight: onHeight,
@@ -1699,6 +1783,7 @@ class _OrchestratorInfiniteCanvasState
     OrchestratorPalette p,
     OrchestratorRole role, {
     required bool selected,
+    bool dragging = false,
     required bool dimmed,
     required Set<OrchestratorPortSide> ports,
     required ValueChanged<double> onHeight,
@@ -1716,6 +1801,7 @@ class _OrchestratorInfiniteCanvasState
       child: _CanvasNodeChrome(
         nodeKey: ValueKey('canvas-node-${role.id}'),
         selected: selected,
+        dragging: dragging,
         highlighted: _runtime.draft?.highlightedNodeId == role.id,
         ports: ports,
         onHeight: onHeight,
@@ -1764,6 +1850,7 @@ class _OrchestratorInfiniteCanvasState
     OrchestratorPalette p,
     OrchestratorMemberState member, {
     required bool selected,
+    bool dragging = false,
     required Set<OrchestratorPortSide> ports,
     required ValueChanged<double> onHeight,
     OrchestratorDecisionRequest? pendingDecision,
@@ -1797,6 +1884,19 @@ class _OrchestratorInfiniteCanvasState
     ];
 
     final activityText = _liveActivitySummary(member);
+    final memberRunning =
+        !_isReplay && member.status == OrchestratorMemberStatus.working;
+    final IconData? trailingStatusIcon = memberRunning
+        ? null
+        : (pendingDecision != null ||
+              member.status == OrchestratorMemberStatus.blocked)
+        ? Codicons.warning
+        : switch (member.status) {
+            OrchestratorMemberStatus.done => Codicons.check,
+            OrchestratorMemberStatus.failed ||
+            OrchestratorMemberStatus.rateLimited => Codicons.error,
+            _ => null,
+          };
     final showFallbackAction =
         member.status == OrchestratorMemberStatus.rateLimited &&
         member.fallback != null &&
@@ -1809,6 +1909,8 @@ class _OrchestratorInfiniteCanvasState
         _CanvasNodeChrome(
           nodeKey: ValueKey('canvas-member-node-${member.id}'),
           selected: selected,
+          dragging: dragging,
+          running: memberRunning,
           borderOverride:
               pendingDecision != null ? p.warnBorder : borderOverride,
           ports: ports,
@@ -1820,12 +1922,6 @@ class _OrchestratorInfiniteCanvasState
             children: [
               Row(
                 children: [
-                  _LiveStatusIndicator(
-                    spinning: member.status == OrchestratorMemberStatus.working,
-                    isCoordinator: false,
-                    color: selected ? primaryFg : statusFg,
-                  ),
-                  const SizedBox(width: 6),
                   Expanded(
                     child: _NodePrimarySpecRow(
                       agentId: member.agentId,
@@ -1838,6 +1934,16 @@ class _OrchestratorInfiniteCanvasState
                       faintFg: faintFg,
                     ),
                   ),
+                  if (trailingStatusIcon != null) ...[
+                    const SizedBox(width: 6),
+                    _NodeTrailingStatusIcon(
+                      key: ValueKey('canvas-member-status-icon-${member.id}'),
+                      icon: trailingStatusIcon,
+                      color: selected
+                          ? primaryFg
+                          : (pendingDecision != null ? p.warnText : statusFg),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 5),
@@ -2743,30 +2849,18 @@ class _CanvasEdge {
       Object.hash(fromId, toId, from, to, fromSide, toSide, kind, label);
 }
 
-class _LiveStatusIndicator extends StatelessWidget {
-  const _LiveStatusIndicator({
-    required this.spinning,
-    required this.isCoordinator,
+class _NodeTrailingStatusIcon extends StatelessWidget {
+  const _NodeTrailingStatusIcon({
+    super.key,
+    required this.icon,
     required this.color,
   });
 
-  final bool spinning;
-  final bool isCoordinator;
+  final IconData icon;
   final Color color;
 
   @override
-  Widget build(BuildContext context) {
-    if (spinning) {
-      return isCoordinator
-          ? PixelLoader.agent(size: 10, color: color)
-          : PixelLoader.subagent(size: 10, color: color);
-    }
-    return Container(
-      width: 6.5,
-      height: 6.5,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-    );
-  }
+  Widget build(BuildContext context) => Icon(icon, size: 12, color: color);
 }
 
 class _CanvasInlineDecisionStrip extends StatelessWidget {
@@ -2935,6 +3029,8 @@ class _CanvasNodeChrome extends StatelessWidget {
     this.nodeKey,
     required this.selected,
     this.highlighted = false,
+    this.dragging = false,
+    this.running = false,
     this.accentActive = false,
     this.borderOverride,
     this.ports = const {},
@@ -2946,6 +3042,8 @@ class _CanvasNodeChrome extends StatelessWidget {
   final Key? nodeKey;
   final bool selected;
   final bool highlighted;
+  final bool dragging;
+  final bool running;
   final bool accentActive;
   final Color? borderOverride;
   final Set<OrchestratorPortSide> ports;
@@ -2966,6 +3064,7 @@ class _CanvasNodeChrome extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final colors = themeColors;
     final style = ThemeSurfaceStyle.current;
+    final hc = colors.highContrast;
     final selection = colors['list.activeSelectionBackground'];
     final active = selected || highlighted;
     final fill = active
@@ -2976,7 +3075,7 @@ class _CanvasNodeChrome extends StatelessWidget {
         : Color.alphaBlend(AppColors.bubbleHover, fill);
 
     return HoverBuilder(
-      cursor: SystemMouseCursors.click,
+      cursor: dragging ? SystemMouseCursors.grabbing : SystemMouseCursors.click,
       builder: (context, hovered) {
         final primaryFg = active
             ? colors['list.activeSelectionForeground']
@@ -2992,13 +3091,16 @@ class _CanvasNodeChrome extends StatelessWidget {
         final tint = active ? colors['focusBorder'] : borderOverride;
         final portBorder =
             tint ??
-            (accentActive ? p.accent : (hovered ? p.borderStrong : p.border));
+            ((running || accentActive)
+                ? p.accent
+                : (hovered ? p.borderStrong : p.border));
 
+        const radius = BorderRadius.all(Radius.circular(13));
         Widget pill = OpticalControlSurface(
           tier: active ? OpticalControlTier.chip : OpticalControlTier.glass,
           hovered: hovered,
           selected: active,
-          borderRadius: BorderRadius.circular(13),
+          borderRadius: radius,
           width: double.infinity,
           padding: padding,
           fallbackDecoration: ThicknessBorderDecoration.fromSurface(
@@ -3010,6 +3112,34 @@ class _CanvasNodeChrome extends StatelessWidget {
             tintStrength: 0.65,
           ),
           child: builder(context, hovered, primaryFg, secondaryFg, faintFg),
+        );
+        pill = DecoratedBox(
+          decoration: running && !hc
+              ? BoxDecoration(
+                  borderRadius: radius,
+                  boxShadow: [
+                    style != null
+                        ? style.runningBeamHaloShadow
+                        : BoxShadow(
+                            color: p.accent.withValues(
+                              alpha: isDark ? 0.20 : 0.14,
+                            ),
+                            blurRadius: 20,
+                            spreadRadius: -6,
+                          ),
+                  ],
+                )
+              : const BoxDecoration(),
+          child: OpticalRunningBorder(
+            running: running,
+            focused: false,
+            alwaysActive: true,
+            accentColor: p.accent,
+            drawBaseRim: false,
+            sweepPeriod: const Duration(milliseconds: 3000),
+            borderRadius: radius,
+            child: pill,
+          ),
         );
         if (onHeight case final report?) {
           pill = _MeasureNodeHeight(onHeight: report, child: pill);
