@@ -19,6 +19,15 @@ abstract interface class EditorPaneControl {
 
   /// [line] (one-based) shown, near [column].
   void revealLine(int line, [int column]);
+
+  /// `[startLine..endLine]` (one-based) shown, optionally gliding smoothly
+  /// and highlighting with a breathing border.
+  void revealRange(
+    int startLine,
+    int endLine, {
+    bool animate = false,
+    bool pulse = false,
+  });
 }
 
 /// A pane for the documents it [accepts].

@@ -21,6 +21,7 @@ import '../../ide_button.dart';
 import '../../ide_explorer.dart';
 import '../../ide_panes.dart';
 import '../../lsp_ui/document_symbols.dart';
+import '../../services/chat.dart';
 import '../../services/editors.dart';
 import '../../services/explorer.dart';
 import '../../services/keybindings.dart';
@@ -68,10 +69,15 @@ class ExplorerViewPart extends StatelessWidget {
     final host = services.get<WorkbenchHost>();
     final environment = services.get<WorkbenchEnvironment>();
     final scm = services.get<ScmService>();
+    final chat = services.get<ChatService>();
     final terminalView = services.get<TerminalViewService>();
     final caret = services.get<EditorService>().caret;
     final local = workspace.files is! IdeHostFiles;
-    final activePath = workspace.active?.path;
+    final activePath =
+        workspace.active?.isLocal == true ||
+            workspace.active?.virtualDocument != null
+        ? null
+        : workspace.active?.path;
     final timelinePath = IdeTimelineView.pathOf(explorer.timeline, activePath);
     // The folder's actions are the explorer's commands: their keybindings
     // in their tooltips (upstream's `MenuEntryActionViewItem.getTooltip`).
@@ -144,8 +150,7 @@ class ExplorerViewPart extends StatelessWidget {
                             context.l10n.cmdRefreshExplorer,
                             'workbench.files.action.refreshFilesExplorer',
                           ),
-                          onPressed: () =>
-                              unawaited(explorer.controller.refresh()),
+                          onPressed: explorer.controller.refresh,
                         ),
                         IdePaneAction(
                           icon: Codicons.collapseAll,
@@ -206,6 +211,9 @@ class ExplorerViewPart extends StatelessWidget {
                               onOpenInTerminal: terminalView.terminals == null
                                   ? null
                                   : terminalView.openIn,
+                              onAddToChat: chat.canAddFiles
+                                  ? chat.addFiles
+                                  : null,
                               onShowHistory: scm.showHistory,
                               onShowLocalHistory: (path) =>
                                   unawaited(scm.showLocalHistory(path)),

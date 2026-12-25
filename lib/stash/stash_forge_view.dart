@@ -12,6 +12,7 @@ import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
+import '../ide/ide_modal.dart';
 import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../settings/pages/model_dialogs.dart'
@@ -20,6 +21,7 @@ import '../settings/pages/settings_dropdown.dart';
 import '../settings/settings_dialog.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/workspace.dart' show AgentThread, Project;
@@ -791,15 +793,11 @@ Future<bool> showStashWriteDialog(
   bool duplicate = false,
   String draft = '',
 }) async =>
-    await showGeneralDialog<bool>(
-      context: context,
-      // Closed by its buttons, Escape or the close button: a click beside it
-      // would lose what was typed.
+    await showIdeModal<bool>(
+      context,
       barrierDismissible: false,
-      barrierLabel: context.l10n.commonDismiss,
-      barrierColor: const Color(0x80000000),
-      transitionDuration: Duration.zero,
-      pageBuilder: (context, _, _) => StashWriteDialog(
+      alignment: const Alignment(0, -0.5),
+      builder: (context) => StashWriteDialog(
         forge: forge,
         note: note,
         link: link,
@@ -1036,13 +1034,11 @@ Future<List<StashNote>?> showStashImportDialog(
   BuildContext context, {
   required StashForge forge,
   String? project,
-}) => showGeneralDialog<List<StashNote>>(
-  context: context,
+}) => showIdeModal<List<StashNote>>(
+  context,
   barrierDismissible: false,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (dialogContext, _, _) => StashImportDialog(
+  alignment: const Alignment(0, -0.5),
+  builder: (dialogContext) => StashImportDialog(
     forge: forge,
     project: project,
     opener: accountsOpener(context),
@@ -1424,9 +1420,13 @@ class _StashImportDialogState extends State<StashImportDialog> {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: known == null ? toggle : null,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: hovered && known == null,
+          enabled: known == null,
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(5),
+          fallbackDecoration: BoxDecoration(
             color: hovered && known == null ? AppColors.hover : null,
             borderRadius: BorderRadius.circular(5),
           ),
@@ -1510,11 +1510,15 @@ class _Choice extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
         onTap: onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.chip,
+          hovered: hovered,
+          selected: selected,
           height: 24,
           padding: const EdgeInsets.symmetric(horizontal: 9),
           alignment: Alignment.center,
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          fallbackDecoration: BoxDecoration(
             color: selected
                 ? themeColors['badge.background'].withValues(alpha: .5)
                 : hovered

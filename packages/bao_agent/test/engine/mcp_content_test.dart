@@ -256,4 +256,73 @@ void main() {
     ];
     expect(names, unorderedEquals(['media', 'host']));
   });
+
+  test('mcp__ prefix offers connected MCP tools while keeping tool and deny limits', () async {
+    h = await Harness.start(
+      permissionMode: 'bypassPermissions',
+      sdkServers: ['host'],
+      tools: ['Read', 'mcp__'],
+      files: {
+        '.mcp.json': jsonEncode({
+          'mcpServers': {
+            'media': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:${server.port}/mcp',
+            },
+          },
+        }),
+      },
+      flagSettings: {
+        'permissions': {
+          'deny': ['mcp__media__broken'],
+        },
+      },
+    );
+    h.onRequest = (request) async {
+      if (request['subtype'] != 'mcp_message') return const {};
+      final message = request['message'] as Map;
+      return {
+        'mcp_response': {
+          'jsonrpc': '2.0',
+          'id': message['id'],
+          'result': switch (message['method']) {
+            'initialize' => {
+              'protocolVersion': '2025-06-18',
+              'capabilities': {'tools': {}},
+              'serverInfo': {'name': 'host', 'version': '1'},
+            },
+            'tools/list' => {
+              'tools': [
+                {
+                  'name': 'ping',
+                  'description': 'ping',
+                  'inputSchema': {'type': 'object'},
+                },
+              ],
+            },
+            _ => {},
+          },
+        },
+      };
+    };
+    h.model.script.addAll([
+      Reply.tool('mcp__media__media', {}),
+      Reply.text('ok'),
+    ]);
+    await h.turn('check');
+    final offered = [
+      for (final t in h.model.turns.first.body['tools'] as List)
+        (t as Map)['name'],
+    ];
+    expect(
+      offered,
+      unorderedEquals([
+        'Read',
+        'mcp__host__ping',
+        'mcp__media__media',
+        'mcp__media__gated',
+      ]),
+    );
+    expect(h.toolResults.single['is_error'], isNot(true));
+  });
 }

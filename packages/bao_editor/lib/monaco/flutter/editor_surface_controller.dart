@@ -130,6 +130,21 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
 
   ResolvedLanguageConfiguration? _resolvedLanguage;
 
+  /// Optional per-position comment token resolver for embedded languages
+  /// (for example `<script>` / `<style>` / `<template>` inside `.vue` or
+  /// `.html` files). When null or returning null, falls back to
+  /// [languageConfiguration]'s comments.
+  CommentsConfiguration? Function(int lineNumber, int column)? commentsAt;
+
+  CommentsConfiguration? _commentsAt(int lineNumber, int column) =>
+      commentsAt?.call(lineNumber, column) ?? _resolvedLanguage?.comments;
+
+  static bool _hasCommentTokens(CommentsConfiguration? comments) =>
+      comments != null &&
+      ((comments.lineCommentToken?.isNotEmpty ?? false) ||
+          ((comments.blockCommentStartToken?.isNotEmpty ?? false) &&
+              (comments.blockCommentEndToken?.isNotEmpty ?? false)));
+
   int get tabSize => _tabSize;
   int _tabSize = 4;
   set tabSize(int value) {
@@ -222,9 +237,15 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
     _setSelections(selections, reveal: selections.last.extentOffset);
   }
 
-  void select(int base, int extent) {
+  void select(int base, int extent, {bool reveal = true}) {
     if (_disposed) return;
-    _setSelections([TextSelection(baseOffset: base, extentOffset: extent)]);
+    final previousSuppress = _suppressReveal;
+    if (!reveal) _suppressReveal = true;
+    try {
+      _setSelections([TextSelection(baseOffset: base, extentOffset: extent)]);
+    } finally {
+      _suppressReveal = previousSuppress;
+    }
   }
 
   void selectAll() => select(0, value.text.length);
@@ -363,10 +384,25 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
     _columnSelectData = result;
   }
 
+  /// True during the notification of [revealSelection] with `center: true` so
+  /// a listening surface centers the selection vertically instead of
+  /// edge-scrolling.
+  bool get revealCentered => _revealCentered;
+  bool _revealCentered = false;
+
   /// Requests that a listening surface reveal the current selection, even when
-  /// its offsets have not changed. Does not alter text, composing, or history.
-  void revealSelection() {
-    if (!_disposed) notifyListeners();
+  /// its offsets have not changed. With [center], scrolls the selection into
+  /// the vertical center of the viewport. Does not alter text, composing, or
+  /// history.
+  void revealSelection({bool center = false}) {
+    if (_disposed) return;
+    final previous = _revealCentered;
+    _revealCentered = center;
+    try {
+      notifyListeners();
+    } finally {
+      _revealCentered = previous;
+    }
   }
 
   /// Sets cursors (normalized: clamped, overlapping ones merged) and, when
@@ -1214,10 +1250,20 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
   /// editor.action.commentLine (Cmd+/). Falls back to block comments for
   /// languages without a line comment token.
   bool toggleLineComment() {
-    final comments = _resolvedLanguage?.comments;
-    if (_disposed || comments == null) return false;
+    if (_disposed) return false;
+    final defaultComments = _resolvedLanguage?.comments;
+    if (defaultComments == null && commentsAt == null) return false;
     final snapshot = document.snapshot;
     final sels = _cursorSelections(snapshot);
+    final hasComments =
+        _hasCommentTokens(defaultComments) ||
+        sels.any((s) {
+          for (var line = s.startLineNumber; line <= s.endLineNumber; line++) {
+            if (_hasCommentTokens(_commentsAt(line, 1))) return true;
+          }
+          return false;
+        });
+    if (!hasComments) return false;
     // Remove selections that would result in commenting the same line twice
     final order = List<int>.generate(sels.length, (i) => i)
       ..sort((a, b) => Range.compareRangesUsingStarts(sels[a], sels[b]));
@@ -1237,13 +1283,14 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
       [
         for (var i = 0; i < sels.length; i++)
           LineCommentCommand(
-            comments,
+            defaultComments,
             sels[i],
             cursorConfig.indentSize,
             LineCommentType.toggle,
             true,
             true,
             ignoreFirstLine: ignoreFirstLine[i],
+            commentsAt: commentsAt,
           ),
       ],
       type: EditOperationType.other,
@@ -1255,17 +1302,22 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
 
   /// editor.action.blockComment (Shift+Alt+A).
   bool toggleBlockComment() {
-    final comments = _resolvedLanguage?.comments;
-    if (_disposed ||
-        comments?.blockCommentStartToken == null ||
-        comments?.blockCommentEndToken == null) {
-      return false;
-    }
+    if (_disposed) return false;
     final snapshot = document.snapshot;
+    final sels = _cursorSelections(snapshot);
+    final resolved = [
+      for (final s in sels) _commentsAt(s.startLineNumber, s.startColumn),
+    ];
+    final hasBlock = resolved.any(
+      (c) =>
+          (c?.blockCommentStartToken?.isNotEmpty ?? false) &&
+          (c?.blockCommentEndToken?.isNotEmpty ?? false),
+    );
+    if (!hasBlock) return false;
     _executeCommands(
       [
-        for (final s in _cursorSelections(snapshot))
-          BlockCommentCommand(s, true, comments),
+        for (var i = 0; i < sels.length; i++)
+          BlockCommentCommand(sels[i], true, resolved[i]),
       ],
       type: EditOperationType.other,
       pushBefore: true,
@@ -1862,33 +1914,47 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
     }
   }
 
+  /// True only during a [syncFromDocument] call with `reveal: false`, so the
+  /// surface does not scroll back to the caret after an external reload.
+  bool get suppressReveal => _suppressReveal;
+  bool _suppressReveal = false;
+
   /// Refresh after an external edit to the supplied document. Callers of an
   /// injected document must explicitly sync because it has no notifications.
   /// Restores the cursors recorded by the latest undo/redo when it is the
   /// newest change; otherwise clamps the current cursors.
-  void syncFromDocument() {
+  ///
+  /// When [reveal] is false, the surface keeps its current scroll position
+  /// instead of scrolling to reveal the caret.
+  void syncFromDocument({bool reveal = true}) {
     if (_disposed) return;
-    if (super.value.text != document.text) _snippet = null;
-    final restored = document.restoredSelections;
-    if (restored != null &&
-        restored.isNotEmpty &&
-        super.value.text != document.text) {
-      _lastEditVersion = -1;
-      _autoClosed = const [];
-      _eolCache = null;
-      _setSelections(
-        restored,
-        reveal: restored.first.extentOffset,
-        keepUndoGroup: true,
-      );
-      return;
+    final previousSuppress = _suppressReveal;
+    if (!reveal) _suppressReveal = true;
+    try {
+      if (super.value.text != document.text) _snippet = null;
+      final restored = document.restoredSelections;
+      if (restored != null &&
+          restored.isNotEmpty &&
+          super.value.text != document.text) {
+        _lastEditVersion = -1;
+        _autoClosed = const [];
+        _eolCache = null;
+        _setSelections(
+          restored,
+          reveal: restored.first.extentOffset,
+          keepUndoGroup: true,
+        );
+        return;
+      }
+      if (super.value.text != document.text) {
+        _autoClosed = const [];
+        _eolCache = null;
+      }
+      // Another's edit shown: its step of Undo not ended by it.
+      _setSelections(selections, keepUndoGroup: true);
+    } finally {
+      _suppressReveal = previousSuppress;
     }
-    if (super.value.text != document.text) {
-      _autoClosed = const [];
-      _eolCache = null;
-    }
-    // Another's edit shown: its step of Undo not ended by it.
-    _setSelections(selections, keepUndoGroup: true);
   }
 
   Future<void> copy() async {
@@ -2873,7 +2939,7 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
   /// quoted string or after the line comment token on the same line.
   int? _tokenTypeAt(ICursorSimpleModel model, int lineNumber, int column) {
     final line = model.getLineContent(lineNumber);
-    final lineComment = _resolvedLanguage?.comments?.lineCommentToken;
+    final lineComment = _commentsAt(lineNumber, 1)?.lineCommentToken;
     final end = column - 1 < line.length ? column - 1 : line.length;
     int? quote;
     for (var i = 0; i < end; i++) {

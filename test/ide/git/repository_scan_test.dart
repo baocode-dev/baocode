@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/ide/file_service.dart';
+import 'package:baocode/ide/git/git_repository.dart';
 import 'package:baocode/ide/git/git_service.dart';
 import 'package:baocode/ide/git/repository_scan.dart';
 import 'package:path/path.dart' as p;
+
+import 'fake_git.dart';
 
 /// Lists the folders of [tree] (every path's folders, by `/`).
 Future<List<IdeFile>> Function(String) _lister(List<String> tree) {
@@ -245,5 +249,70 @@ void main() {
     ];
     expect(await IdeGitService(root).submodulePaths(), expected);
     expect(await IdeGitService(p.join(root, 'src')).submodulePaths(), expected);
+  });
+
+  test('ideActiveRepositories drops loaded non-repositories while others load '
+      'or are repositories, and falls back when none is one', () async {
+    final gate = Completer<void>();
+    final docs = (FakeGit('/w/docs')..isRepository = false).repository();
+    final notes = (FakeGit('/w/notes')..isRepository = false).repository();
+    final api = IdeGitRepository(
+      IdeGitService(
+        '/w/api',
+        runner:
+            (
+              arguments, {
+              required workingDirectory,
+              limit,
+              stdin,
+              environment,
+            }) async {
+              await gate.future;
+              return FakeGit('/w/api').run(
+                arguments,
+                workingDirectory: workingDirectory,
+                limit: limit,
+                stdin: stdin,
+                environment: environment,
+              );
+            },
+        watcher: (_) => const Stream.empty(),
+      ),
+      refreshDelay: Duration.zero,
+    );
+    addTearDown(docs.dispose);
+    addTearDown(notes.dispose);
+    addTearDown(api.dispose);
+
+    final all = [('/w/docs', docs), ('/w/notes', notes), ('/w/api', api)];
+    await pumpEventQueue();
+    // docs & notes finished as non-repos while api is still loading.
+    expect(docs.loaded, isTrue);
+    expect(api.loaded, isFalse);
+    expect(
+      [for (final (root, _) in ideActiveRepositories(all)) root],
+      ['/w/api'],
+    );
+
+    gate.complete();
+    await pumpEventQueue();
+    expect(api.loaded, isTrue);
+    expect(api.isRepository, isTrue);
+    expect(
+      [for (final (root, _) in ideActiveRepositories(all)) root],
+      ['/w/api'],
+    );
+
+    // None is a repository: all stay as fallback.
+    expect(
+      [
+        for (final (root, _) in ideActiveRepositories([
+          ('/w/docs', docs),
+          ('/w/notes', notes),
+        ]))
+          root,
+      ],
+      ['/w/docs', '/w/notes'],
+    );
   });
 }

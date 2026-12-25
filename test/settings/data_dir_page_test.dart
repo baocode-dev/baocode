@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +24,8 @@ class _FakeService extends DataDirectoryService {
   final List<String> usedAsIs = [];
   final List<String> checked = [];
   String? pending;
+  Completer<void>? migrateGate;
+  void Function(int done, int total)? migrateProgress;
 
   @override
   String? get pendingPath => pending;
@@ -38,7 +42,11 @@ class _FakeService extends DataDirectoryService {
     String target, {
     void Function(int done, int total)? onProgress,
   }) async {
+    migrateProgress = onProgress;
     onProgress?.call(0, 2);
+    if (migrateGate case final gate?) {
+      await gate.future;
+    }
     onProgress?.call(2, 2);
     migrated.add(target);
     pending = target;
@@ -272,4 +280,43 @@ void main() {
     expect(find.textContaining('Using 0'), findsOneWidget);
     expect(button(tester, 'Clear').onPressed, isNull);
   });
+
+  testWidgets(
+    'preserves migration progress and pending result across unmount and remount',
+    (tester) async {
+      final gate = Completer<void>();
+      final service = _FakeService()..migrateGate = gate;
+      await pumpPage(tester, service, picks: ['/Volumes/D/BaoCode']);
+
+      await tester.tap(find.text('Change…'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pump();
+      expect(service.busy, isTrue);
+
+      // Leave Settings → Data Folder while copying.
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pump();
+
+      // Copy progresses while user is away.
+      service.migrateProgress?.call(1, 2);
+
+      // Return to Data Folder: progress text and disabled Save button remain.
+      await pumpPage(tester, service);
+      expect(find.textContaining('1'), findsWidgets);
+      expect(button(tester, 'Save').onPressed, isNull);
+      expect(button(tester, 'Save').spinning, isTrue);
+
+      // Leave again and finish copying while away.
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      gate.complete();
+      await tester.pump();
+      await tester.pump();
+
+      // Return after completion: pending folder and Quit Now are shown.
+      await pumpPage(tester, service);
+      expect(find.text('After a restart: /Volumes/D/BaoCode'), findsOneWidget);
+      service.dispose();
+    },
+  );
 }

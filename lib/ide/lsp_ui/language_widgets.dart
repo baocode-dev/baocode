@@ -8,6 +8,8 @@ import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
@@ -143,6 +145,7 @@ class IdeLanguageOverlay extends StatelessWidget {
               anchored(
                 anchor,
                 IdeHoverCard(
+                  key: session.hoverCardKey,
                   state: hover,
                   onPointer: session.onHoverCardPointer,
                   colorize: colorize,
@@ -399,14 +402,38 @@ class IdeHoverCard extends StatelessWidget {
         ),
       if (state.markdown case final markdown?)
         IdeHoverMarkdown(markdown, colorize: colorize, language: language),
+      if (state.loading)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Text(
+            context.l10n.langLoading,
+            style: TextStyle(color: foreground, fontSize: 13),
+          ),
+        ),
     ];
+    // `.monaco-hover`'s `animation: fadein 100ms linear`, each time it
+    // shows (not as its content changes).
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 100),
+      builder: (context, opacity, child) =>
+          Opacity(opacity: opacity, child: child),
+      child: _card(colors, rowBorder, rows),
+    );
+  }
+
+  Widget _card(WorkbenchColors colors, Color rowBorder, List<Widget> rows) {
     return MouseRegion(
       onEnter: (_) => onPointer?.call(true),
       onExit: (_) => onPointer?.call(false),
-      child: Container(
+      child: OpticalDialogSurface.wrap(
         // `--vscode-hover-maxWidth` of text, and the hover's padding.
         constraints: const BoxConstraints(maxWidth: 500 + 16, maxHeight: 300),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        showTopHighlight: false,
+        showTopAura: false,
+        shadows: ThemeSurfaceStyle.current?.elev2Shadows,
+        fallbackDecoration: BoxDecoration(
           color: colors['editorHoverWidget.background'],
           border: Border.all(color: colors['editorHoverWidget.border']),
           borderRadius: BorderRadius.circular(8),
@@ -537,30 +564,42 @@ class _IdeSuggestWidgetState extends State<IdeSuggestWidget> {
   Widget build(BuildContext context) {
     final session = widget.session;
     final items = session.items;
+    final style = ThemeSurfaceStyle.current;
     final Widget list;
     if (items.isEmpty) {
-      list = Container(
+      list = OpticalDialogSurface.wrap(
         width: IdeSuggestWidget.width,
-        height: IdeSuggestWidget.rowHeight + 4,
+        height: IdeSuggestWidget.rowHeight + (style != null ? 6 : 4),
         padding: const EdgeInsets.symmetric(horizontal: 8),
-        alignment: Alignment.centerLeft,
-        decoration: _suggestBox(),
-        child: Text(
-          session.loading
-              ? context.l10n.langLoading
-              : context.l10n.langNoSuggestions,
-          style: TextStyle(
-            fontSize: 12.5,
-            color: themeColors['editorSuggestWidget.foreground'],
+        borderRadius: BorderRadius.circular(8),
+        showTopHighlight: false,
+        showTopAura: false,
+        shadows: style?.elev2Shadows,
+        fallbackDecoration: _suggestBox(),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            session.loading
+                ? context.l10n.langLoading
+                : context.l10n.langNoSuggestions,
+            style: TextStyle(
+              fontSize: 12.5,
+              color: themeColors['editorSuggestWidget.foreground'],
+            ),
           ),
         ),
       );
     } else {
       final visible = math.min(items.length, IdeSuggestSession.pageSize);
-      list = Container(
+      list = OpticalDialogSurface.wrap(
         width: IdeSuggestWidget.width,
-        height: visible * IdeSuggestWidget.rowHeight + 2,
-        decoration: _suggestBox(),
+        height: visible * IdeSuggestWidget.rowHeight + (style != null ? 6 : 2),
+        padding: style != null ? const EdgeInsets.symmetric(vertical: 2) : null,
+        borderRadius: BorderRadius.circular(8),
+        showTopHighlight: false,
+        showTopAura: false,
+        shadows: style?.elev2Shadows,
+        fallbackDecoration: _suggestBox(),
         child: ListView.builder(
           controller: _scroll,
           itemExtent: IdeSuggestWidget.rowHeight,
@@ -671,44 +710,63 @@ class _SuggestRow extends StatelessWidget {
     }
     final right =
         completion.labelDescription ?? (selected ? resolved.detail : null);
+    final focusBorder = focusOutline == null
+        ? null
+        : ThemeSurfaceStyle.focusOutlineBorder(
+            context,
+            fallback: focusOutline,
+            selected: selected,
+          );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
-          color: selected
-              ? colors['editorSuggestWidget.selectedBackground']
-              : null,
-          foregroundDecoration: focusOutline == null
-              ? null
-              : BoxDecoration(border: Border.all(color: focusOutline)),
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Row(
-            children: [
-              Icon(icon.icon, size: 14, color: iconColor),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text.rich(
-                  TextSpan(children: spans),
-                  style: base,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: focusBorder == null
+              ? const BoxDecoration()
+              : BoxDecoration(
+                  borderRadius: BorderRadius.circular(5),
+                  border: focusBorder,
                 ),
-              ),
-              if (right != null && right.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    right.replaceAll('\n', ' '),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            selected: selected,
+            showLeftSelectionArc: selected,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
+              color: selected
+                  ? colors['editorSuggestWidget.selectedBackground']
+                  : null,
+            ),
+            child: Row(
+              children: [
+                Icon(icon.icon, size: 14, color: iconColor),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(children: spans),
+                    style: base,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    // `.details-label`.
-                    style: TextStyle(fontSize: 11.5, color: foreground),
                   ),
                 ),
+                if (right != null && right.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      right.replaceAll('\n', ' '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      // `.details-label`.
+                      style: TextStyle(fontSize: 11.5, color: foreground),
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -1000,50 +1058,59 @@ class IdeCodeActionMenuWidget extends StatelessWidget {
             : foreground;
         final icon = iconFor(action);
         final outline = focused ? colors.get('contrastActiveBorder') : null;
-        Widget row = Container(
-          height: 22,
-          color: focused ? colors['list.hoverBackground'] : null,
-          foregroundDecoration: outline == null
-              ? null
+        Widget row = DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: outline == null
+              ? const BoxDecoration()
               : BoxDecoration(border: Border.all(color: outline)),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 14,
-                color: disabled
-                    ? disabledForeground
-                    : icon != Codicons.lightBulb
-                    ? rowForeground
-                    : colors[action.isPreferred
-                          ? 'editorLightBulbAutoFix.foreground'
-                          : 'editorLightBulb.foreground'],
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  action.action.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: disabled ? disabledForeground : rowForeground,
-                  ),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: focused,
+            enabled: !disabled,
+            height: 22,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
+              color: focused ? colors['list.hoverBackground'] : null,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 14,
+                  color: disabled
+                      ? disabledForeground
+                      : icon != Codicons.lightBulb
+                      ? rowForeground
+                      : colors[action.isPreferred
+                            ? 'editorLightBulbAutoFix.foreground'
+                            : 'editorLightBulb.foreground'],
                 ),
-              ),
-              if (action.isPreferred && !disabled) ...[
                 const SizedBox(width: 6),
-                IdeHover(
-                  message: context.l10n.langPreferred,
-                  child: Icon(
-                    Codicons.starFull,
-                    size: 11,
-                    color: colors['editorLightBulbAutoFix.foreground'],
+                Flexible(
+                  child: Text(
+                    action.action.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: disabled ? disabledForeground : rowForeground,
+                    ),
                   ),
                 ),
+                if (action.isPreferred && !disabled) ...[
+                  const SizedBox(width: 6),
+                  IdeHover(
+                    message: context.l10n.langPreferred,
+                    child: Icon(
+                      Codicons.starFull,
+                      size: 11,
+                      color: colors['editorLightBulbAutoFix.foreground'],
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         );
         if (disabled) {
@@ -1062,10 +1129,16 @@ class IdeCodeActionMenuWidget extends StatelessWidget {
         rows.add(row);
       }
     }
-    return Container(
+    return OpticalDialogSurface.wrap(
       constraints: const BoxConstraints(minWidth: 200, maxWidth: 440),
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      decoration: _box(
+      padding: EdgeInsets.symmetric(
+        vertical: ThemeSurfaceStyle.current != null ? 4 : 3,
+      ),
+      borderRadius: BorderRadius.circular(10),
+      showTopHighlight: false,
+      showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
+      fallbackDecoration: _box(
         background: 'menu.background',
         border: 'editorHoverWidget.border',
         shadow: _shadowLarge,

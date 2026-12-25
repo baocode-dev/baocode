@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -22,14 +23,11 @@ Future<List<String>> unpackDownload(
   final directory = p.dirname(file);
   List<String> executables;
   if (name.endsWith('.zip') || name.endsWith('.vsix')) {
-    executables = await extractZip(await File(file).readAsBytes(), directory);
+    executables = await _unpackZipFileAside(file, directory);
   } else if (name.endsWith('.tar.gz') || name.endsWith('.tgz')) {
-    executables = await extractTar(
-      gzip.decode(await File(file).readAsBytes()),
-      directory,
-    );
+    executables = await _unpackTarGzFileAside(file, directory);
   } else if (name.endsWith('.tar')) {
-    executables = await extractTar(await File(file).readAsBytes(), directory);
+    executables = await _unpackTarFileAside(file, directory);
   } else if (name.endsWith('.tar.xz') ||
       name.endsWith('.txz') ||
       name.endsWith('.tar.bz2') ||
@@ -49,8 +47,7 @@ Future<List<String>> unpackDownload(
     executables = const [];
   } else if (name.endsWith('.gz')) {
     final target = file.substring(0, file.length - 3);
-    await File(target)
-        .writeAsBytes(gzip.decode(await File(file).readAsBytes()));
+    await _unpackGzFileAside(file, target);
     executables = const [];
   } else {
     return const [];
@@ -91,22 +88,50 @@ String _inside(String directory, String entry) {
   return target;
 }
 
-Future<void> _link(String directory, String path, String target) async {
+void _link(String directory, String path, String target) {
   final resolved = p.normalize(p.join(p.dirname(path), target));
   if (p.isAbsolute(target) || !p.isWithin(directory, resolved)) {
     throw LspInstallException('Archive link escapes its folder: $target');
   }
-  await Directory(p.dirname(path)).create(recursive: true);
+  Directory(p.dirname(path)).createSync(recursive: true);
   final link = Link(path);
-  if (await link.exists() || await File(path).exists()) {
-    await File(path).delete();
+  if (link.existsSync() || File(path).existsSync()) {
+    File(path).deleteSync();
   }
-  await link.create(target);
+  link.createSync(target);
+}
+
+Future<List<String>> _unpackZipFileAside(String file, String directory) =>
+    Isolate.run(() => _unpackZipFile(file, directory));
+
+List<String> _unpackZipFile(String file, String directory) =>
+    _extractZipSync(File(file).readAsBytesSync(), directory);
+
+Future<List<String>> _unpackTarGzFileAside(String file, String directory) =>
+    Isolate.run(() => _unpackTarGzFile(file, directory));
+
+List<String> _unpackTarGzFile(String file, String directory) =>
+    _extractTarSync(gzip.decode(File(file).readAsBytesSync()), directory);
+
+Future<List<String>> _unpackTarFileAside(String file, String directory) =>
+    Isolate.run(() => _unpackTarFile(file, directory));
+
+List<String> _unpackTarFile(String file, String directory) =>
+    _extractTarSync(File(file).readAsBytesSync(), directory);
+
+Future<void> _unpackGzFileAside(String file, String target) =>
+    Isolate.run(() => _unpackGzFile(file, target));
+
+void _unpackGzFile(String file, String target) {
+  File(target).writeAsBytesSync(gzip.decode(File(file).readAsBytesSync()));
 }
 
 /// Extracts a ZIP archive (stored or deflated entries, Zip64 included)
 /// into [directory]; returns the files whose Unix mode is executable.
-Future<List<String>> extractZip(Uint8List bytes, String directory) async {
+Future<List<String>> extractZip(Uint8List bytes, String directory) =>
+    Isolate.run(() => _extractZipSync(bytes, directory));
+
+List<String> _extractZipSync(Uint8List bytes, String directory) {
   final data = ByteData.sublistView(bytes);
   var eocd = -1;
   for (var i = bytes.length - 22; i >= 0 && i >= bytes.length - 65557; i--) {
@@ -172,7 +197,7 @@ Future<List<String>> extractZip(Uint8List bytes, String directory) async {
     final target = _inside(directory, name);
     final mode = madeBy >> 8 == 3 ? external >> 16 : 0;
     if (name.endsWith('/')) {
-      await Directory(target).create(recursive: true);
+      Directory(target).createSync(recursive: true);
       continue;
     }
     if (data.getUint32(local, Endian.little) != 0x04034b50) {
@@ -192,11 +217,11 @@ Future<List<String>> extractZip(Uint8List bytes, String directory) async {
       ),
     };
     if (mode & 0xF000 == 0xA000) {
-      await _link(directory, target, utf8.decode(content));
+      _link(directory, target, utf8.decode(content));
       continue;
     }
-    await Directory(p.dirname(target)).create(recursive: true);
-    await File(target).writeAsBytes(content);
+    Directory(p.dirname(target)).createSync(recursive: true);
+    File(target).writeAsBytesSync(content);
     if (mode & 0x49 != 0) executables.add(target);
   }
   return executables;
@@ -204,7 +229,10 @@ Future<List<String>> extractZip(Uint8List bytes, String directory) async {
 
 /// Extracts a tar archive (ustar, GNU long names, pax paths) into
 /// [directory]; returns the files whose mode is executable.
-Future<List<String>> extractTar(List<int> input, String directory) async {
+Future<List<String>> extractTar(List<int> input, String directory) =>
+    Isolate.run(() => _extractTarSync(input, directory));
+
+List<String> _extractTarSync(List<int> input, String directory) {
   final bytes = input is Uint8List ? input : Uint8List.fromList(input);
   String text(int start, int length) {
     var end = start;
@@ -283,21 +311,21 @@ Future<List<String>> extractTar(List<int> input, String directory) async {
     final target = _inside(directory, name);
     switch (type) {
       case '5':
-        await Directory(target).create(recursive: true);
+        Directory(target).createSync(recursive: true);
       case '2':
-        await _link(directory, target, linkName);
+        _link(directory, target, linkName);
       case '1':
         hardLinks.add((target, _inside(directory, linkName)));
       case '0' || '7':
-        await Directory(p.dirname(target)).create(recursive: true);
-        await File(target).writeAsBytes(
+        Directory(p.dirname(target)).createSync(recursive: true);
+        File(target).writeAsBytesSync(
           Uint8List.sublistView(bytes, dataStart, dataStart + size),
         );
         if (mode & 0x49 != 0) executables.add(target);
     }
   }
   for (final (path, source) in hardLinks) {
-    await File(source).copy(path);
+    File(source).copySync(path);
     if (executables.contains(source)) executables.add(path);
   }
   return executables;

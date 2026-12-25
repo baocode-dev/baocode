@@ -14,7 +14,9 @@ class SidePanelFileEdit extends ChangeNotifier {
     required this.path,
     required this.files,
     required String text,
-  }) : _saved = text {
+    String encoding = TextEncodings.utf8Id,
+  }) : _saved = text,
+       _encoding = TextEncodings.normalizeId(encoding) {
     _load(text);
     // Its lines pasted into the chat go in as a reference to them, as the
     // IDE's editor's do.
@@ -29,6 +31,10 @@ class SidePanelFileEdit extends ChangeNotifier {
 
   /// The file's text, as last read or saved.
   String _saved;
+
+  /// Canonical character encoding id for this file.
+  String get encoding => _encoding;
+  String _encoding;
 
   /// Why the last save failed; none once one succeeds.
   Object? get error => _error;
@@ -45,26 +51,79 @@ class SidePanelFileEdit extends ChangeNotifier {
   }
 
   /// [text] in place of what it had, not to be undone.
-  void _load(String text) {
+  void _load(String text, {bool reveal = true}) {
     controller.document.replaceText(text);
     controller
-      ..syncFromDocument()
+      ..syncFromDocument(reveal: reveal)
       ..detectIndentation();
   }
 
   /// The file read anew (the agent wrote it again, say): in place of the
-  /// text, unless that was changed.
-  void reload(String text) {
-    if (_dirty || text == _saved) return;
+  /// text, unless that was changed. Returns whether the text changed.
+  bool reload(String text, {bool reveal = true, String? encoding}) {
+    if (_dirty) return false;
+    var changed = false;
+    if (encoding != null) {
+      final normalized = TextEncodings.normalizeId(encoding);
+      if (normalized != _encoding) {
+        _encoding = normalized;
+        changed = true;
+      }
+    }
+    if (text == _saved) {
+      if (changed) notifyListeners();
+      return false;
+    }
     _saved = text;
-    _load(text);
+    _load(text, reveal: reveal);
+    notifyListeners();
+    return true;
+  }
+
+  /// Replaces the text and encoding unconditionally ("Reopen with Encoding").
+  void reloadWithEncoding(String text, String encoding) {
+    _encoding = TextEncodings.normalizeId(encoding);
+    _saved = text;
+    _error = null;
+    _dirty = false;
+    _load(text, reveal: false);
+    notifyListeners();
   }
 
   Future<void> save() async {
     final text = controller.document.text;
     if (!_dirty) return;
     try {
-      await files.write(path, text, expectedText: _saved);
+      await writeEncodedThrough(
+        files,
+        path,
+        text,
+        expectedText: _saved,
+        encoding: _encoding,
+      );
+      _saved = text;
+      _error = null;
+    } on Object catch (error) {
+      _error = error;
+    }
+    _dirty = controller.document.text != _saved;
+    notifyListeners();
+  }
+
+  /// Saves the file with [encoding] even if the text itself is unchanged
+  /// ("Save with Encoding").
+  Future<void> saveWithEncoding(String encoding) async {
+    final normalized = TextEncodings.normalizeId(encoding);
+    final text = controller.document.text;
+    try {
+      await writeEncodedThrough(
+        files,
+        path,
+        text,
+        expectedText: _saved,
+        encoding: normalized,
+      );
+      _encoding = normalized;
       _saved = text;
       _error = null;
     } on Object catch (error) {

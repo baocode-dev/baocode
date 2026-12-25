@@ -259,7 +259,9 @@ class IrohEndpoint {
   /// [alpn]. [relays] are its relays' URLs (none: direct only). [port], the
   /// UDP port wanted (any other if taken, unless [strictPort]; 0, any).
   /// [accept]: takes connections ([incoming]). [ip] false: relays only
-  /// (under test).
+  /// (under test). [portmap] false: disables automatic UPnP / NAT-PMP / PCP
+  /// port mapping. [externalAddrs]: static external socket addresses
+  /// (`ip:port`, `[ip6]:port`) advertised directly by the endpoint.
   static Future<IrohEndpoint> bind({
     required Uint8List secret,
     required String alpn,
@@ -268,6 +270,8 @@ class IrohEndpoint {
     bool strictPort = false,
     bool accept = false,
     bool ip = true,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
     Duration keepAlive = const Duration(seconds: 5),
     Duration idleTimeout = const Duration(seconds: 20),
   }) async {
@@ -280,6 +284,8 @@ class IrohEndpoint {
         'strictPort': strictPort,
         'accept': accept,
         'ip': ip,
+        'portmap': portmap,
+        if (externalAddrs.isNotEmpty) 'externalAddrs': externalAddrs,
         'keepAliveMs': keepAlive.inMilliseconds,
         'idleTimeoutMs': idleTimeout.inMilliseconds,
       }),
@@ -530,6 +536,18 @@ class IrohStream {
     );
   }
 
+  /// Sends [message] without deflate (`flags = 0`), for already-compressed
+  /// data such as video frames; completes once written.
+  Future<void> sendRaw(List<int> message) async {
+    final bytes = message is Uint8List ? message : Uint8List.fromList(message);
+    await Iroh._done(
+      (req) => Iroh._withBytes(
+        bytes,
+        (pointer, len) => biStreamSendRaw(req, _handle, pointer, len),
+      ),
+    );
+  }
+
   /// The next message; null once the other end finished the stream.
   /// Throws [IrohClosedException] if it was reset or the connection lost.
   Future<Uint8List?> receive() async {
@@ -589,7 +607,8 @@ class IrohStream {
     if (!_released) biStreamReset(_handle);
   }
 
-  /// Lets go of it (reset, if not finished both ways).
+  /// Lets go of it: a read under way ends; what was sent is still written
+  /// to the end, then finished.
   void release() {
     if (_released) return;
     _released = true;

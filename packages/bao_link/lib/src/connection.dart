@@ -22,6 +22,10 @@ abstract class LinkStream {
   /// Queues [message]; done once it is on its way.
   Future<void> send(Uint8List message);
 
+  /// Queues [message] without transport compression (e.g. already-compressed
+  /// video frames); done once it is on its way.
+  Future<void> sendRaw(Uint8List message) => send(message);
+
   /// No more from this end, once what is queued has gone.
   Future<void> finish();
 
@@ -96,7 +100,9 @@ class LinkPath {
 bool isLanAddress(String address) {
   var host = address;
   if (host.startsWith('[')) {
-    host = host.substring(1, host.indexOf(']'));
+    final end = host.indexOf(']');
+    if (end <= 1) return false;
+    host = host.substring(1, end);
   } else if (host.contains(':') && host.indexOf(':') == host.lastIndexOf(':')) {
     host = host.substring(0, host.indexOf(':'));
   }
@@ -112,7 +118,9 @@ bool isLanAddress(String address) {
         host.startsWith('feb');
   }
   final parts = [for (final part in host.split('.')) int.tryParse(part) ?? -1];
-  if (parts.length != 4) return false;
+  if (parts.length != 4 || parts.any((part) => part < 0 || part > 255)) {
+    return false;
+  }
   return parts[0] == 10 ||
       parts[0] == 127 ||
       (parts[0] == 172 && parts[1] >= 16 && parts[1] < 32) ||
@@ -255,6 +263,9 @@ class _MemoryStream implements LinkStream {
     if (_other._in.isClosed) throw const LinkClosedException('reset');
     _other._in.add(Uint8List.fromList(message));
   }
+
+  @override
+  Future<void> sendRaw(Uint8List message) => send(message);
 
   @override
   Future<void> finish() async {

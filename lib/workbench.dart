@@ -16,6 +16,8 @@ import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart';
 import 'browser/browser_welcome.dart';
 import 'images/image_tools.dart';
+import 'kernel/plugins/plugin_tools.dart';
+import 'orchestrator/orchestrator_tools.dart';
 import 'usage/usage_tools.dart';
 import 'channel/channel_setup.dart';
 import 'channel/channel_gate.dart';
@@ -24,6 +26,7 @@ import 'chat/aside_layers.dart';
 import 'chat/chat_keys.dart';
 import 'chat/chat_models.dart' show FileChange, FileChangeKind;
 import 'chat/chat_screen.dart';
+import 'chat/session_links.dart';
 import 'chat/chat_session.dart' show ChatSession, ComposerMessage;
 import 'chat/composer/composer_files.dart' show CodeReference, ComposerFile;
 import 'chat/composer/composer_mock_data.dart' show Suggestion;
@@ -39,9 +42,13 @@ import 'chat/side_panel/side_panel_controller.dart';
 import 'chat/side_panel/side_panel_view.dart';
 import 'chat/side_panel/web_page_opener.dart';
 import 'chat/widgets/hover_scroll_text.dart';
+import 'chat/widgets/undo_toast.dart';
 import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
+import 'customize/customize_opener.dart';
 import 'customize/customize_view.dart';
+import 'customize/plugin_prompt_dialog.dart' show showPluginPromptDialog;
+import 'customize/plugins_view.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
@@ -59,16 +66,24 @@ import 'ide/file_service.dart'
         IdeHostFiles,
         ideIsImagePath,
         fileByteSize,
+        fileStamp,
+        isLocalFileService,
         localizedFileError,
         readBytesThrough,
         readFileBytes;
+import 'kernel/claude_code/claude_settings_guard.dart';
+import 'kernel/plugins/kernel_plugin_manager.dart'
+    show KernelPluginManager, PluginPromptRequest;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
 import 'ide/ide_color_theme_picker.dart';
+import 'ide/ide_command_center.dart';
 import 'ide/ide_commands.dart';
 import 'ide/ide_dialog.dart';
+import 'ide/ide_hover.dart';
 import 'ide/ide_menu.dart';
+import 'ide/ide_modal.dart';
 import 'models/model_welcome.dart';
 import 'models/upstream_import.dart';
 import 'ide/ide_modern_ui.dart';
@@ -93,6 +108,7 @@ import 'keybindings/keybinding_service.dart';
 import 'keybindings/window_keybindings.dart';
 import 'l10n/command_titles.dart';
 import 'l10n/l10n.dart';
+import 'link/screen_host_service.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_service.dart';
 import 'notifications/attention_settings.dart';
@@ -107,6 +123,7 @@ import 'search/search_palette.dart';
 import 'settings/app_settings.dart';
 import 'settings/data_dir_startup.dart';
 import 'settings/jsonc_file.dart';
+import 'settings/pages/claude_settings_guard_dialog.dart';
 import 'settings/pages/diagnostics_dialog.dart';
 import 'settings/pages/models_page.dart';
 import 'settings/pages/upstream_import_dialog.dart';
@@ -117,6 +134,7 @@ import 'theme/code_font.dart';
 import 'theme/codicons.dart';
 import 'icons/project_icon_view.dart';
 import 'theme/app_theme.dart';
+import 'theme/theme_optical_widgets.dart';
 import 'theme/workbench_theme.dart' show WorkbenchThemeService, themeColors;
 import 'tips/feature_tip.dart';
 import 'tips/feature_tips_controller.dart';
@@ -127,8 +145,12 @@ import 'window/code_args.dart';
 import 'window/window_settings.dart';
 import 'remote/open_remote.dart';
 import 'remote/project_host.dart';
+import 'remote/remote_browser.dart';
+import 'remote/remote_browser_view.dart';
 import 'remote/remote_customization_disk.dart';
 import 'remote/remote_files.dart';
+import 'remote/remote_host_dialog.dart';
+import 'remote/remote_host_settings.dart';
 import 'remote/remote_location.dart';
 import 'remote/remote_status.dart';
 import 'remote/ssh_host.dart';
@@ -141,6 +163,7 @@ import 'stash/stash_welcome.dart' show showStashWelcome;
 import 'workspace/agent_work_path.dart';
 import 'workspace/aside_card.dart';
 import 'workspace/chat_branch_bar.dart';
+import 'workspace/session_tools.dart';
 import 'workspace/chat_quota_bar.dart';
 import 'workspace/chat_drag.dart';
 import 'workspace/chat_grid.dart' show PaneSide;
@@ -155,12 +178,15 @@ import 'workspace/new_chat_folder_bar.dart';
 import 'workspace/open_in_editor_button.dart';
 import 'workspace/pin_window_button.dart';
 import 'workspace/project_workspace.dart' show ProjectWorkspace;
+import 'workspace/temp_folder_stub.dart'
+    if (dart.library.io) 'workspace/temp_folder_io.dart'
+    show tempFolderRoots;
 import 'workspace/title_bar_double_click.dart';
 import 'workspace/window_controls.dart';
 import 'workspace/window_header/window_header.dart';
+import 'workspace/session_links_host.dart';
 import 'workspace/workspace.dart';
 import 'workspace/workspace_dialog.dart';
-import 'ide/host_paths.dart';
 import 'remote/local_tools.dart';
 import 'remote/port_forwards.dart';
 
@@ -197,6 +223,33 @@ class Workbench extends StatefulWidget {
     this.windows,
     this.window,
   });
+
+  /// Maps the chat layout and visibility state to the horizontal ambient glow
+  /// arrangement. Falls back to a balanced left/right mirror when the shared
+  /// side panel is not shown side by side, and keeps the default layout in IDE
+  /// mode.
+  static OpticalBackdropArrangement resolveBackdropArrangement({
+    required ChatLayout layout,
+    required bool sharedSidePanelVisible,
+    bool showsIde = false,
+  }) {
+    if (showsIde) return OpticalBackdropArrangement.sidebarChatPanel;
+    if (!sharedSidePanelVisible) {
+      return layout.sidebarAtRight
+          ? OpticalBackdropArrangement.panelChatSidebar
+          : OpticalBackdropArrangement.sidebarChatPanel;
+    }
+    return switch (layout) {
+      ChatLayout.sidebarChatPanel =>
+        OpticalBackdropArrangement.sidebarChatPanel,
+      ChatLayout.sidebarPanelChat =>
+        OpticalBackdropArrangement.sidebarPanelChat,
+      ChatLayout.panelChatSidebar =>
+        OpticalBackdropArrangement.panelChatSidebar,
+      ChatLayout.chatPanelSidebar =>
+        OpticalBackdropArrangement.chatPanelSidebar,
+    };
+  }
 
   final Workspace workspace;
 
@@ -310,6 +363,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// [AgentSidePanel.asks] as last seen.
   int _sidePanelAsks = 0;
 
+  /// [AgentSidePanel.gaveWay], the window's, as last seen.
+  bool _sidePanelGaveWay = false;
+
   /// The docked sidebar is sliding out, giving way to the side panel: the
   /// panel's room grows meanwhile (see [AgentSidePanelArea.roomComing]).
   bool _sidebarGivingWay = false;
@@ -347,6 +403,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   Workspace get _workspace => widget.workspace;
 
+  /// The conversations' names and states, for each conversation's steps,
+  /// cards and strip to show and open (see [SessionLinks]).
+  late final _sessionLinks = WorkspaceSessionLinks(
+    _workspace,
+    onOpen: _openLinkedAgent,
+  );
+
+  /// A conversation named in another's steps or cards, opened as the
+  /// sidebar would: in this window.
+  void _openLinkedAgent(AgentThread thread) =>
+      _agentWindow ? _showInWindow(thread) : _openAgent(thread);
+
   /// The IDE's workspaces by folder, each kept once shown; [_noFolder]'s is
   /// its empty window.
   final Map<String, IdeWorkspace> _ideSpaces = {};
@@ -368,7 +436,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// own).
   String get _ideFolder => _ideWindow
       ? widget.window!.folder ?? _noFolder
-      : _workspace.ideFolder ?? _noFolder;
+      : _agentThread?.project.path ?? _workspace.ideFolder ?? _noFolder;
   IdeWorkbenchState? get _ide => _ideKeys[_ideFolder]?.currentState;
 
   AppWindows? get _windows => widget.windows;
@@ -391,11 +459,30 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   int get _viewId => widget.window?.viewId ?? 0;
 
-  /// Whether the IDE shows: always in its own window; without them, as the
+  /// Whether the IDE shows: always in its own window; in an agent's, once
+  /// its Open in Fast Ide is clicked ([_agentInIde]); without them, as the
   /// workspace's layout says.
   bool get _showsIde =>
       _ideWindow ||
+      (_agentWindow && _agentInIde) ||
       (!_multi && !_agentWindow && _workspace.layout == WorkspaceLayout.ide);
+
+  /// Whether an agent's window shows its project's IDE in place of its
+  /// conversation: its own, not the workspace's layout, which is the main
+  /// window's (the IDE opening there was the window behind coming up).
+  bool _agentInIde = false;
+
+  /// An agent's window's Open in Fast Ide: its project's IDE here, the
+  /// agent the tab of its chat.
+  void _showAgentIde() {
+    final thread = _agentThread;
+    if (thread == null) return;
+    _workspace.openIdeChat(thread.project.path, thread);
+    setState(() => _agentInIde = true);
+  }
+
+  /// Back to Chat in an agent's window: its conversation again.
+  void _showAgentChat() => setState(() => _agentInIde = false);
 
   WindowSettings get _windowSettings =>
       WindowSettings.parse(widget.settings?.files?.settings.values ?? const {});
@@ -407,6 +494,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return defaultTargetPlatform == TargetPlatform.macOS
         ? keyboard.isMetaPressed
         : keyboard.isControlPressed;
+  }
+
+  /// Whether this window is the one in front of the app's windows.
+  bool get _windowInFront {
+    if (!_multi) return true;
+    if (widget.window case final window?) {
+      return identical(_windows?.active, window);
+    }
+    return WindowControls.activeViewId == _viewId;
   }
 
   /// Whether the keyboard is in this window (each window's workbench sees
@@ -479,13 +575,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// The sidebar at the window's right (see [ChatLayout]).
   bool get _sidebarAtRight => _layout.sidebarAtRight;
 
-  /// Whether the side panel shows at the conversations' left: at the
-  /// window's, the sidebar's toggle by the traffic lights is its.
-  bool get _sidePanelAtWindowLeft =>
-      _sidePanelShown &&
-      !_sidePanelHidden &&
-      !_replacingChat &&
-      _layout.panelAtLeft;
+  OpticalBackdropArrangement get _backdropArrangement =>
+      Workbench.resolveBackdropArrangement(
+        layout: _layout,
+        sharedSidePanelVisible:
+            _sidePanelShown &&
+            !_sidePanelHidden &&
+            !_sidePanelGaveWay &&
+            !_replacingChat &&
+            !_narrow &&
+            !_panesSidePanels,
+        showsIde: _showsIde,
+      );
 
   /// The title bars' toggles follow it (not its width, as it is dragged).
   /// Asked for where it had given way, or with no room for it and the
@@ -493,13 +594,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// [_sidePanelLast]).
   void _sidePanelChanged() {
     final asked = _sidePanel.asks != _sidePanelAsks;
+    final gaveWay = _sidePanel.gaveWay();
     if (_sidePanel.isShown == _sidePanelShown &&
         _sidePanel.layout == _layout &&
         !asked) {
-      // Each pane's own, shown or hidden: their panes built anew.
-      if (_panesSidePanels && mounted) setState(() {});
+      // Each pane's own, shown or hidden, and the window's given way to
+      // the conversations or back: the toggles built anew.
+      if ((_panesSidePanels || gaveWay != _sidePanelGaveWay) && mounted) {
+        setState(() => _sidePanelGaveWay = gaveWay);
+      }
       return;
     }
+    _sidePanelGaveWay = gaveWay;
     final sidebarDocked = _sidebarDocked;
     _layout = _sidePanel.layout;
     if (asked) {
@@ -523,16 +629,20 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Toggle Side Panel, as the title bars' toggles show it: shown where it
   /// gave way, it is asked for again. Of agents side by side, the focused
   /// one's.
-  void _toggleSidePanel() => _sidePanel.isShown && !_sidePanelHidden
+  void _toggleSidePanel() =>
+      _sidePanel.isShown && !_sidePanelHidden && !_sidePanel.givenWay
       ? _sidePanel.hide()
       : _sidePanel.show();
 
   /// Whether the side panel shows for [thread]: of agents side by side, its
   /// pane's own; else the window's, the focused agent's.
   bool _sidePanelShownFor(AgentThread thread) => _panesSidePanels
-      ? _sidePanel.shownIn(thread.session) && !_sidePanelHidden
+      ? _sidePanel.shownIn(thread.session) &&
+            !_sidePanelHidden &&
+            !_sidePanel.gaveWay(thread.session)
       : _sidePanelShown &&
             !_sidePanelHidden &&
+            !_sidePanel.gaveWay() &&
             (_agentThread != null || identical(thread, _workspace.current));
 
   /// [thread]'s pane's side panel: hidden where it is its agent's already,
@@ -603,9 +713,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     WindowControls.handleEditCommands(_viewId);
     WindowControls.handleWindowEvents(_viewId);
     // What signing in to a host asks, asked here.
-    SshHosts.instance.passwords.ask = _askSshPassword;
+    SshHosts.instance.passwords.addAskHandler(_askSshPassword);
+    KernelPluginManager.currentChanges.addListener(_syncPluginPromptHandler);
+    _syncPluginPromptHandler();
     // The servers saved with the host picker's form.
     SshHosts.instance.savedServers = () => _workspace.sshServers;
+    // Only the currently viewed remote host may pop an interactive sign-in
+    // dialog during automatic startup restores; background hosts connect
+    // silently if cached credentials suffice and wait for Reconnect otherwise.
+    SshHosts.instance.activeHost = _activeSshHost;
     unawaited(_loadSshConfigHosts());
     FileDrops.listen(_viewId);
     if (_windows?.started ?? false) {
@@ -628,6 +744,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ImageTools.start();
       // The calls kept and the models' prices, for agents.
       UsageTools.start();
+      // Agent plugins: skill and management tools, for agents.
+      PluginTools.start();
+      // Session coordination tools: registered synchronously before bots
+      // start so orchestrator sessions never race Bots.start().
+      SessionTools.register(_workspace);
+      // Cross-agent orchestrator: skill, session bridge, and board MCP tools.
+      OrchestratorTools.start(workspace: _workspace);
       // Agents on SSH hosts acting on this machine, and the ports
       // forwarded for them.
       LocalTools.start(l10n: () => context.l10n);
@@ -665,22 +788,208 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _restoreSidePanel();
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
+    _workspace.addListener(_syncChatNavigation);
+    _syncChatNavigation();
+  }
+
+  final ValueNotifier<({bool back, bool forward})> _chatNavigation =
+      ValueNotifier((back: false, forward: false));
+
+  void _syncChatNavigation() {
+    _chatNavigation.value = (
+      back: _workspace.canNavigateBack,
+      forward: _workspace.canNavigateForward,
+    );
+  }
+
+  Widget _chatCommandCenter() {
+    final l10n = context.l10n;
+    return IdeCommandCenter(
+      label: l10n.sidebarSearch,
+      tooltip: ChatKeys.titleWithKey(
+        l10n.sidebarSearch,
+        ChatCommandIds.search,
+        ChatKeys.chatLayout,
+      ),
+      shortcutKeys: ideUsesMacKeys ? const ['⌘', 'P'] : const ['Ctrl', 'P'],
+      onSearch: () => unawaited(_openPalette()),
+      navigation: _chatNavigation,
+      onNavigate: (back) => _workspace.navigate(back: back),
+    );
+  }
+
+  /// The single sidebar visibility toggle for the macOS chat title bar,
+  /// matching the IDE's [IdeLayoutToggle.sidebar] size, icon and placement
+  /// right beside the traffic lights (both when docked and when the narrow
+  /// drawer is open).
+  Widget _buildSidebarToggleButton() {
+    final shown = _narrow ? _drawerOpen : _sidebarDocked;
+    final right = _sidebarAtRight;
+    final icon = switch ((right, shown)) {
+      (false, true) => Codicons.layoutSidebarLeft,
+      (false, false) => Codicons.layoutSidebarLeftOff,
+      (true, true) => Codicons.layoutSidebarRight,
+      (true, false) => Codicons.layoutSidebarRightOff,
+    };
+    final label = shown
+        ? context.l10n.windowHideSidebar
+        : context.l10n.windowShowSidebar;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: SidebarIconButton(
+        icon: icon,
+        tooltip: label,
+        command: 'workbench.action.toggleSidebarVisibility',
+        size: 22,
+        iconSize: 16,
+        color: IdeActionButton.foreground,
+        onTap: _toggle,
+      ),
+    );
+  }
+
+  /// Full-width macOS title bar over the chat layout (wide and narrow alike),
+  /// matching the IDE's [TitleBarPart]: one sidebar toggle aligned to the
+  /// traffic lights, the command center centred across the entire header, and
+  /// the window actions on the right.
+  Widget _buildMacChatTitleBar() {
+    final thread = _agentThread ?? _workspace.current;
+    final right = _sidebarAtRight;
+    return TitleBarDoubleClick(
+      windowStart: AppMetrics.trafficLightsWidth + 6,
+      child: SizedBox(
+        height: AppMetrics.titleBarHeight,
+        child: CustomMultiChildLayout(
+          delegate: _CenteredTitleBarDelegate(
+            leftInset: AppMetrics.trafficLightsWidth + 6,
+            rightInset: 8,
+          ),
+          children: [
+            if (!right)
+              LayoutId(
+                id: _CenteredTitleBarSlot.leading,
+                child: TitleBarControls(child: _buildSidebarToggleButton()),
+              ),
+            if (_agentThread == null)
+              LayoutId(
+                id: _CenteredTitleBarSlot.center,
+                child: TitleBarControls(child: _chatCommandCenter()),
+              ),
+            LayoutId(
+              id: _CenteredTitleBarSlot.trailing,
+              child: TitleBarControls(
+                child: KeepPaneFocus(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      PinWindowButton(pinned: _pinned, onChanged: _setPinned),
+                      if (thread != null) ...[
+                        const SizedBox(width: 8),
+                        OpenInEditorButton(
+                          workspace: _workspace,
+                          project: thread.project,
+                          agent: thread,
+                          onOpenIde: _agentWindow ? _showAgentIde : null,
+                        ),
+                      ],
+                      if (right) ...[
+                        const SizedBox(width: 6),
+                        _buildSidebarToggleButton(),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// A conversation read anew elsewhere in the workspace (its session
-  /// swapped under a thread that stays): its chat and side panel as they
-  /// were (see [_reload]).
+  /// swapped under a thread that stays), or closed/deleted while an offstage
+  /// IDE still holds a cached widget tree for it: carry over reloads and drop
+  /// stale IDE caches so no offstage tree keeps referencing a disposed session.
   void _reloadedElsewhere() {
+    var dirty = false;
+    final liveThreads = _workspace.threads.toSet();
+    final invalidatedIdeFolders = <String>{};
+
     for (final thread in _workspace.threads) {
       final was = _chatSessions[thread];
-      if (was == null || identical(was, thread.session)) continue;
+      if (was == null) continue;
+      if (!thread.isOpen) {
+        _chatSessions[thread] = null;
+        _chatKeys[thread] = GlobalKey();
+        _ideChatKeys[thread] = GlobalKey();
+        if (_ideChatWidgets.remove(thread) != null) {
+          invalidatedIdeFolders.add(thread.project.path);
+        }
+        dirty = true;
+        continue;
+      }
+      if (identical(was, thread.session)) continue;
       _chatSessions[thread] = thread.session;
       _sidePanel.carryOver(was, thread.session);
       // A chat of the conversation before is not shown again: built anew.
       _chatKeys[thread] = GlobalKey();
+      _ideChatKeys[thread] = GlobalKey();
       _ideChatWidgets.remove(thread);
-      if (mounted) setState(() {});
+      invalidatedIdeFolders.add(thread.project.path);
+      dirty = true;
     }
+
+    for (final entry in _ideChatsKept.entries.toList()) {
+      final folder = entry.key;
+      final open = _workspace.ideChats(folder).toSet();
+      final next = <AgentThread>[];
+      var changed = false;
+      for (final thread in entry.value) {
+        final alive =
+            liveThreads.contains(thread) &&
+            open.contains(thread) &&
+            !(thread.isOpen && thread.session.isDisposed);
+        if (alive) {
+          next.add(thread);
+        } else {
+          _ideChatWidgets.remove(thread);
+          _ideChatKeys[thread] = GlobalKey();
+          changed = true;
+        }
+      }
+      if (changed) {
+        if (next.isEmpty) {
+          _ideChatsKept.remove(folder);
+        } else {
+          _ideChatsKept[folder] = next;
+        }
+        invalidatedIdeFolders.add(folder);
+        dirty = true;
+      }
+    }
+
+    for (final thread in _ideChatWidgets.keys.toList()) {
+      final alive =
+          liveThreads.contains(thread) &&
+          !(thread.isOpen && thread.session.isDisposed);
+      if (!alive) {
+        _ideChatWidgets.remove(thread);
+        _ideChatKeys[thread] = GlobalKey();
+        invalidatedIdeFolders.add(thread.project.path);
+        dirty = true;
+      }
+    }
+
+    if (invalidatedIdeFolders.isNotEmpty) {
+      for (final folder in invalidatedIdeFolders) {
+        _hiddenIdes.remove(folder);
+      }
+      // Also drop any multi-root/no-folder hidden IDE caches that may host one
+      // of the affected threads.
+      _hiddenIdes.remove(_noFolder);
+    }
+    if (dirty && mounted) setState(() {});
   }
 
   /// The IDE and side panel of a multi-folder workspace, or of a project
@@ -804,7 +1113,23 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (!mounted) return;
     await offerOldDataDirRemoval(context);
     if (!mounted) return;
+    await _checkClaudeSettings();
+    if (!mounted) return;
     await _startTips();
+  }
+
+  /// Checks `~/.claude/settings.json` for external takeover/override entries
+  /// and prompts the user to review or restore defaults without ever modifying
+  /// the file automatically.
+  Future<void> _checkClaudeSettings() async {
+    final guard = ClaudeSettingsGuard.current;
+    await guard.inspect();
+    if (!mounted || !guard.shouldPrompt) return;
+    await showClaudeSettingsGuardDialog(
+      context,
+      guard: guard,
+      onOpenModels: () => unawaited(openSettings(SettingsSection.models)),
+    );
   }
 
   bool _channelWelcomeShown = false;
@@ -867,6 +1192,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     );
   }
 
+  String? _activeSshHost() {
+    final location = (_agentThread ?? _workspace.current)?.project.path;
+    return (location == null ? null : RemoteLocation.hostOf(location)) ??
+        _workspace.sidebarHost;
+  }
+
   Future<SshPasswordAnswer?> _askSshPassword(
     SshPrompt prompt, {
     required bool keepable,
@@ -874,14 +1205,38 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ? showSshPasswordDialog(context, prompt, keepable: keepable)
       : null;
 
+  KernelPluginManager? _pluginPromptManager;
+
+  void _syncPluginPromptHandler() {
+    final next = KernelPluginManager.current;
+    if (identical(_pluginPromptManager, next)) return;
+    if (_pluginPromptManager case final previous?
+        when previous.promptInputHandler == _askPluginPrompt) {
+      previous.promptInputHandler = null;
+    }
+    _pluginPromptManager = next;
+    if (mounted) next?.promptInputHandler = _askPluginPrompt;
+  }
+
+  Future<String?> _askPluginPrompt(PluginPromptRequest request) async =>
+      mounted ? showPluginPromptDialog(context, request) : null;
+
   @override
   void dispose() {
+    KernelPluginManager.currentChanges.removeListener(_syncPluginPromptHandler);
+    if (_pluginPromptManager case final manager?
+        when manager.promptInputHandler == _askPluginPrompt) {
+      manager.promptInputHandler = null;
+    }
+    _pluginPromptManager = null;
+    _sessionLinks.dispose();
     ChannelGate.current?.removeListener(_channelGateChanged);
     for (final edits in _ideAgentEdits.values) {
       edits.dispose();
     }
-    if (SshHosts.instance.passwords.ask == _askSshPassword) {
-      SshHosts.instance.passwords.ask = null;
+    SshHosts.instance.passwords.removeAskHandler(_askSshPassword);
+    if (SshHosts.instance.activeHost == _activeSshHost) {
+      SshHosts.instance.activeHost = null;
     }
     if (StashController.current case final stash?
         when stash.showPage == _showStash) {
@@ -895,6 +1250,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _workspace.removeListener(_restoreSidePanel);
     _workspace.removeListener(_syncWorkspaceFolders);
     _workspace.removeListener(_reloadedElsewhere);
+    _workspace.removeListener(_syncChatNavigation);
+    _chatNavigation.dispose();
     _givingWayTimer?.cancel();
     _sidePanel
       ..removeListener(_sidePanelChanged)
@@ -1021,6 +1378,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         if (BrowserBridge.instance.supported)
           browserWelcomeCommandId: _showBrowserWelcome,
         modelWelcomeCommandId: _showModelWelcome,
+        if (_workspace.welcome != null) welcomeDemoCommandId: _showWelcomeDemo,
         ChatCommandIds.search: () => unawaited(_openPalette()),
         ..._sidePanelCommands(),
         ..._terminalCommands(),
@@ -1046,6 +1404,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (StashController.current != null)
         stashWelcomeCommandId: _showStashWelcome,
       modelWelcomeCommandId: _showModelWelcome,
+      if (_workspace.welcome != null) welcomeDemoCommandId: _showWelcomeDemo,
       // As the sidebar's New Agent button: a folder first, without one.
       if (_workspace.sidebarProjects.isNotEmpty)
         ChatCommandIds.newChat: _newAgent
@@ -1072,6 +1431,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           _workspace.paneTabs = !_workspace.paneTabs,
       ChatCommandIds.searchAgents: _searchAgents,
       ChatCommandIds.search: () => unawaited(_openPalette()),
+      if (widget.customizations != null) _pluginsCommand: _showPlugins,
       if (widget.customizations != null) _customizeCommand: _showCustomize,
       if (StashController.current != null) _stashCommand: _showStash,
       if (current != null) ...{
@@ -1144,10 +1504,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
   }
 
-  /// Opens a link from a terminal: a URL in the browser, a file in the IDE
-  /// at its line and column, a folder in the system's file manager.
+  /// Opens a link from a terminal: a URL in the browser, a file in the
+  /// agent's side panel at its line (in the IDE at its line and column,
+  /// with the IDE shown), a folder in the system's file manager.
   void _openTerminalLink(TerminalLink link) {
     final thread = _agentThread ?? _workspace.current;
+    if (link.type == TerminalLinkType.localFile) {
+      final line = link.line;
+      final range = line == null ? null : FileLineRange(line, line);
+      if (_openInSidePanel(FileOpenRequest(link.path!, range: range))) return;
+    }
     switch (link.type) {
       case TerminalLinkType.url:
         unawaited(openExternal(link.text));
@@ -1308,8 +1674,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _openPaneTab(AgentThread current, List<AgentThread> tabs, int step) {
     final at = tabs.indexOf(current);
     final next = tabs[((at < 0 ? 0 : at) + step) % tabs.length];
-    _workspace.raiseCovered(current, next);
-    _focusChat(next);
+    _selectPaneTab(current, next);
+  }
+
+  void _selectPaneTab(AgentThread pane, AgentThread tab) {
+    if (!identical(tab, pane)) {
+      _workspace.raiseCovered(pane, tab);
+    } else if (!identical(tab, _workspace.current)) {
+      _workspace.select(tab);
+    }
+    _focusChat(tab);
   }
 
   /// The pane [step] away from the focused one, row by row, round.
@@ -1333,6 +1707,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   // --- Search and Customize ---------------------------------------------------
 
+  /// Plugins' command, for the palette.
+  static const _pluginsCommand = 'baocode.chat.plugins';
+
   /// Customize's command, for the palette.
   static const _customizeCommand = 'baocode.chat.customize';
 
@@ -1341,23 +1718,78 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   CustomizationKind _customizeKind = CustomizationKind.skills;
   final GlobalKey<CustomizeViewState> _customizeKey = GlobalKey();
 
+  /// The plugins manager shows in place of the chat.
+  bool _pluginsOpen = false;
+  String? _selectedPluginId;
+  final GlobalKey<PluginsViewState> _pluginsKey = GlobalKey();
+
   /// The customizations of each remote host the sidebar has been on.
   final Map<String, CustomizationStore> _hostCustomizations = {};
 
   void _showCustomize([CustomizationKind? kind]) {
+    if (kind == CustomizationKind.plugins) {
+      _showPlugins();
+      return;
+    }
+    if (widget.customizations == null) return;
     _closeDrawer();
-    if (kind != null) _customizeKey.currentState?.show(kind);
+    if (kind != null) {
+      _customizeKey.currentState?.show(kind);
+    }
     setState(() {
       _customizing = true;
       _stashing = false;
+      _pluginsOpen = false;
       if (kind != null) _customizeKind = kind;
     });
   }
 
-  /// The conversations show again, in place of Customize or the stashes.
+  /// Shows the plugins manager, optionally focusing [pluginId].
+  void _showPlugins({String? pluginId}) {
+    if (widget.customizations == null) return;
+    _closeDrawer();
+    _pluginsKey.currentState?.selectPlugin(pluginId);
+    setState(() {
+      _pluginsOpen = true;
+      _customizing = false;
+      _stashing = false;
+      _selectedPluginId = pluginId;
+    });
+  }
+
+  /// Opens a new local chat pre-filled with a prompt to build a custom plugin.
+  void _createPluginWithChat() {
+    final prompt = context.l10n.pluginsCreatePrompt;
+    final current = (_agentThread ?? _workspace.current)?.project;
+    final project = switch (current) {
+      final local?
+          when !RemoteLocation.isRemote(local.path) &&
+              !_workspace.isHidden(local) =>
+        local,
+      _ =>
+        _workspace.sidebarProjectsOn(null).firstOrNull ??
+            _workspace.projects
+                .where((item) => !RemoteLocation.isRemote(item.path))
+                .firstOrNull,
+    };
+    if (project == null) {
+      if (WindowControls.canPickDirectory) unawaited(_openFolder());
+      return;
+    }
+    _closeDrawer();
+    _closeCustomize();
+    final thread = _workspace.create(project: project);
+    final draft = thread.session.draft;
+    if ((draft.content ?? '').trim().isEmpty && draft.pendingMessage == null) {
+      draft.restore(prompt, const []);
+    }
+    _focusChat(thread);
+  }
+
+  /// The conversations show again, in place of Plugins, Customize or the stashes.
   void _closeCustomize() {
-    if (_customizing || _stashing) {
-      setState(() => _customizing = _stashing = false);
+    if (_customizing || _stashing || _pluginsOpen) {
+      setState(() => _customizing = _stashing = _pluginsOpen = false);
     }
   }
 
@@ -1372,7 +1804,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   final GlobalKey<StashViewState> _stashKey = GlobalKey();
 
   /// Something shows in place of the conversations.
-  bool get _replacingChat => _customizing || _stashing;
+  bool get _replacingChat => _customizing || _stashing || _pluginsOpen;
 
   /// Shows the stashes, [id]'s if given.
   void _showStash([int? id]) {
@@ -1382,6 +1814,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     setState(() {
       _stashing = true;
       _customizing = false;
+      _pluginsOpen = false;
       _stashShown = id;
     });
   }
@@ -1420,7 +1853,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ),
       paths: RemoteLocation.pathsOf(location),
       index: index,
-      home: project.host == null ? homeDirectory : null,
+      home: () => host.home,
     );
   }
 
@@ -1431,8 +1864,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _workspace.sidebarProjects.firstOrNull;
 
   /// Opens the search palette over the chat layout, on [filter]; in an
-  /// agent's window, an agent picked shows in its place, and a file opens
-  /// in the IDE's window.
+  /// agent's window, an agent picked shows in its place. A file opens in
+  /// the side panel of the agent shown; with none, in the IDE.
   Future<void> _openPalette([SearchFilter filter = SearchFilter.all]) async {
     if (_paletteOpen || !mounted) return;
     _paletteOpen = true;
@@ -1461,6 +1894,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           _findInChat(thread, query);
         },
         onOpenFile: (path) {
+          if (_openInSidePanel(FileOpenRequest(path))) return;
           if (_windows case final windows? when _multi || _agentWindow) {
             unawaited(
               windows.showFolder(project?.path, files: [CodeTarget(path)]),
@@ -1492,9 +1926,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (command == null) return null;
       return PaletteAction(
         id: id,
-        label: id == _customizeCommand
-            ? l10n.sidebarCustomize
-            : localizedCommandLabel(l10n, id, commandCatalog[id]?.title ?? id),
+        label: switch (id) {
+          _pluginsCommand => l10n.sidebarPlugins,
+          _customizeCommand => l10n.sidebarCustomize,
+          _ => localizedCommandLabel(l10n, id, commandCatalog[id]?.title ?? id),
+        },
         icon: icon,
         keybinding: ChatKeys.keyLabel(id, ChatKeys.chatLayout),
         run: command,
@@ -1503,6 +1939,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
     return [
       ?action(ChatCommandIds.newChat, Codicons.add),
+      ?action(_pluginsCommand, Codicons.extensions),
       ?action(_customizeCommand, Codicons.plug),
       ?action(openSettingsCommandId, Codicons.settingsGear),
       ?action(openKeybindingsCommandId, Codicons.keyboard),
@@ -1514,6 +1951,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ?action(browserWelcomeCommandId, Codicons.globe),
       ?action(stashWelcomeCommandId, Codicons.note),
       ?action(modelWelcomeCommandId, Codicons.sparkle),
+      ?action(welcomeDemoCommandId, Codicons.commentDiscussion),
       ?action(
         'workbench.action.toggleSidebarVisibility',
         Codicons.layoutSidebarLeft,
@@ -1554,12 +1992,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ),
       if (widget.customizations != null)
         for (final kind in CustomizationKind.values)
-          PaletteAction(
-            id: 'customize.${kind.name}',
-            label: '${l10n.customizeTitle}: ${kind.label(l10n)}',
-            icon: kind.icon,
-            run: () => _showCustomize(kind),
-          ),
+          if (kind != CustomizationKind.plugins)
+            PaletteAction(
+              id: 'customize.${kind.name}',
+              label: '${l10n.customizeTitle}: ${kind.label(l10n)}',
+              icon: kind.icon,
+              run: () => _showCustomize(kind),
+            ),
     ];
   }
 
@@ -1568,7 +2007,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _findInChat(AgentThread thread, String query, [int frames = 30]) {
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
-        if (!mounted || ChatScreen.find(_chatKey(thread), query)) return;
+        if (!mounted || ChatScreen.find(_activeChatKey(thread), query)) return;
         if (frames > 1) _findInChat(thread, query, frames - 1);
       })
       ..ensureVisualUpdate();
@@ -1577,7 +2016,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Focuses [thread]'s input once its chat is built.
   void _focusChat(AgentThread thread) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ChatScreen.focusInput(_chatKey(thread));
+      if (mounted) ChatScreen.focusInput(_activeChatKey(thread));
     });
   }
 
@@ -1644,6 +2083,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       label: commandCatalog[modelWelcomeCommandId]!.title,
       run: _showModelWelcome,
     ),
+    if (_workspace.welcome != null)
+      IdeCommand(
+        id: welcomeDemoCommandId,
+        category: 'Help',
+        label: commandCatalog[welcomeDemoCommandId]!.title,
+        run: _showWelcomeDemo,
+      ),
   ];
 
   // --- Feature tips ----------------------------------------------------------
@@ -1757,6 +2203,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   /// Set Up a Model…, the command: what an upstream is, and adding one.
+  /// Opens the demo conversation a new user first sees, in the chat.
+  void _showWelcomeDemo() {
+    if (!mounted) return;
+    _showTipsChat();
+    unawaited(_workspace.showWelcomeDemo());
+  }
+
   void _showModelWelcome() {
     if (!mounted) return;
     unawaited(
@@ -1926,7 +2379,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ? focused
         : switch (_agentThread ?? _workspace.current) {
             final thread? => ChatKeys.targetsOf(
-              _chatKey(thread).currentContext,
+              _activeChatKey(thread).currentContext,
             ),
             null => const <ChatKeyTarget>[],
           };
@@ -2215,7 +2668,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _workspace.closeIdeFolder();
   }
 
+  /// Open Folder… in the IDE: a remote project's host's folders browsed,
+  /// as VS Code's in a remote window; else this machine's.
   Future<void> _pickIdeFolder() async {
+    if (_remoteBeside(_ideFolder) case (:final host, :final directory)) {
+      _openRemoteProject(host: host, directory: directory, inIde: true);
+      return;
+    }
     final held = _newWindowHeld;
     final path = await WindowControls.pickDirectory();
     if (path == null || !mounted) return;
@@ -2245,10 +2704,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// With windows of its own: in this one, unless ⌘ (Ctrl) was [held] or
   /// `window.openFilesInNewWindow` says a new one; from the chat's window,
   /// as the `code` command opens them.
-  void _openIdeFiles(List<String> paths, {bool held = false}) {
+  void _openIdeFiles(
+    List<String> paths, {
+    bool held = false,
+    bool local = false,
+  }) {
     if (paths.isEmpty) return;
     if (_multi) {
-      final targets = [for (final path in paths) CodeTarget(path)];
+      final targets = [
+        for (final path in paths) CodeTarget(path, local: local),
+      ];
       final newWindow = _windowSettings.fileInNewWindow(held: held);
       if (_ideWindow && !newWindow) {
         paths.forEach(_workspace.addRecentFile);
@@ -2262,7 +2727,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _workspace.layout = WorkspaceLayout.ide;
     _afterBuild(() async {
       for (final path in paths) {
-        await _ide?.openFile(path);
+        await _ide?.openFile(path, local: local);
       }
     });
   }
@@ -2272,16 +2737,19 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Future<void> _openLspSettings() async {
     final path = DataDirectory.current.lspSettingsFile;
     await ensureLspSettingsFile(path);
-    if (mounted) _openIdeFiles([path]);
+    if (mounted) _openIdeFiles([path], local: true);
   }
 
   Future<void> _pickIdeFiles() async {
     final held = _newWindowHeld;
+    final folder = _ideFolder;
     final paths = await WindowControls.pickOpenFiles(
-      directory: _ideFolder == _noFolder ? null : _ideFolder,
+      directory: folder == _noFolder || RemoteLocation.isRemote(folder)
+          ? null
+          : folder,
     );
     if (!mounted) return;
-    _openIdeFiles(paths, held: held);
+    _openIdeFiles(paths, held: held, local: true);
   }
 
   /// What the system asks to open (the `code` command, Finder's Open With,
@@ -2311,7 +2779,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (!mounted) return;
     // One window, one folder: the last given.
     if (folders.lastOrNull case final folder?) _openIdeFolder(folder);
-    _openIdeFiles(files);
+    _openIdeFiles(files, local: true);
   }
 
   /// The IDE's Open Recent: the folders and files it opened, to open again.
@@ -2350,7 +2818,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         item(
           file,
           Codicons.file,
-          () => _openIdeFiles([file], held: _newWindowHeld),
+          () => _openIdeFiles(
+            [file],
+            held: _newWindowHeld,
+            local: !RemoteLocation.isRemote(file),
+          ),
         ),
     ];
     ide.showQuickPick(
@@ -2402,20 +2874,32 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// Asks where to save [doc] of [space] (Save As…, an untitled file's
   /// first save): where it is, or in the folder; noted among the recent.
-  Future<String?> _askSavePath(IdeWorkspace space, IdeDocument doc) async {
-    // A remote project's folders are not this machine's, where the panel is.
-    final local = space.files is! IdeHostFiles;
+  Future<String?> _askSavePath(
+    IdeWorkspace space,
+    IdeDocument doc, {
+    String? host,
+  }) async {
+    final pathContext = space.pathsFor(doc);
+    final directory = doc.isUntitled
+        ? (space.hasFolder ? space.root : null)
+        : pathContext.dirname(doc.path);
+    final name = doc.isUntitled ? doc.path : pathContext.basename(doc.path);
+    // A remote project's: its host's folders, not this machine's, where
+    // the save panel is. Local tabs opened alongside a remote project still
+    // save on this machine.
+    if (host != null && !doc.isLocal) {
+      return _browseRemote(
+        RemoteBrowseRequest(
+          host: host,
+          saveName: name,
+          directory: directory,
+          connect: SshHosts.instance[host].reconnect,
+        ),
+      );
+    }
     final path = await WindowControls.pickSaveFile(
-      directory: !local
-          ? null
-          : doc.isUntitled
-          ? (space.hasFolder ? space.root : null)
-          : p.dirname(doc.path),
-      name: doc.isUntitled
-          ? doc.path
-          : local
-          ? p.basename(doc.path)
-          : hostPathsFor(doc.path).basename(doc.path),
+      directory: directory,
+      name: name,
     );
     if (path != null) _workspace.addRecentFile(path);
     return path;
@@ -2500,6 +2984,20 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   void _newIdeChat(String folder) => _focusChat(_workspace.newIdeChat(folder));
 
+  /// [files] in [folder]'s chat (a new one, if it has none), the keyboard
+  /// there: the IDE's Add to Chat. Without a folder, the chat of the file's
+  /// in front, if one shows.
+  void _addFilesToIdeChat(String folder, List<ComposerFile> files) {
+    if (files.isEmpty) return;
+    final chatFolder = folder == _noFolder ? _looseChatFolder.value : folder;
+    if (chatFolder == null) return;
+    if (_ideHistory.value == chatFolder) _ideHistory.value = null;
+    final thread =
+        _workspace.ideChat(chatFolder) ?? _workspace.newIdeChat(chatFolder);
+    thread.session.draft.insertFiles(files);
+    _focusChat(thread);
+  }
+
   /// [code] after what is typed in [folder]'s chat (a new one, if it has
   /// none), the keyboard there: the IDE's Add Selection to Chat. Without a
   /// folder, the chat of the file's in front, if one shows.
@@ -2535,28 +3033,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _openIdeChat(folder, forked);
   }
 
-  /// Deletes [thread]'s conversation once confirmed, as the sidebar's
-  /// Delete asks.
-  Future<void> _confirmDeleteThread(AgentThread thread) async {
+  /// Deletes [thread]'s conversation at once, a moment left to undo it,
+  /// as the sidebar's Delete does.
+  void _deleteThread(AgentThread thread) {
     final l10n = context.l10n;
-    final title = thread.localizedTitle(l10n);
-    final choice = await showIdeDialog(
+    showUndoToast(
       context,
-      message: l10n.sidebarDeleteAgentTitle,
-      detail: [
-        thread.kernel.catalog == null
-            ? l10n.sidebarDeleteAgentMessage(title)
-            : l10n.sidebarDeleteAgentMessageKernel(title, thread.kernel.label),
-        // Its asides go with it.
-        if (_workspace.asidesOf(thread).length case final asides
-            when asides > 0)
-          l10n.sidebarDeleteAsidesToo(asides),
-      ].join(' '),
-      buttons: [l10n.commonDelete],
-      type: IdeDialogType.warning,
+      l10n.sidebarAgentDeleted(thread.localizedTitle(l10n)),
+      onUndo: _workspace.deleteLater([thread]),
+      shown: Workspace.deleteDelay,
     );
-    if (choice != 0) return;
-    _workspace.delete(thread);
   }
 
   /// The IDE's chat in [folder]: its tabs over the one shown, the agent
@@ -2622,7 +3108,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             onFork: (thread) => unawaited(_forkIdeChat(folder, thread)),
             onArchive: (thread) =>
                 _workspace.setArchived(thread, !thread.archived),
-            onDelete: (thread) => unawaited(_confirmDeleteThread(thread)),
+            onDelete: _deleteThread,
             historyOpen: historyFolder == folder,
             onHistory: () => historyFolder == folder
                 ? _closeIdeHistory(folder)
@@ -2662,8 +3148,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                           _ideHistory.value = null;
                           unawaited(_forkIdeChat(folder, thread));
                         },
-                        onDelete: (thread) =>
-                            unawaited(_confirmDeleteThread(thread)),
+                        onDelete: _deleteThread,
                         onDismiss: () => _closeIdeHistory(folder),
                       ),
               ),
@@ -2687,10 +3172,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// [folder]'s kept chats, [current] first, those whose tabs are open.
   List<AgentThread> _keepIdeChats(String folder, AgentThread current) {
     final open = _workspace.ideChats(folder);
+    bool keepable(AgentThread thread) =>
+        _workspace.threads.contains(thread) &&
+        !(thread.isOpen && thread.session.isDisposed);
     final kept = _ideChatsKept[folder] = [
-      current,
+      if (keepable(current)) current,
       for (final thread in _ideChatsKept[folder] ?? const <AgentThread>[])
-        if (!identical(thread, current) && open.contains(thread)) thread,
+        if (!identical(thread, current) &&
+            open.contains(thread) &&
+            keepable(thread))
+          thread,
     ].take(_ideChatsKeptCount).toList();
     final all = {for (final chats in _ideChatsKept.values) ...chats};
     _ideChatWidgets.removeWhere((thread, _) => !all.contains(thread));
@@ -2704,13 +3195,21 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     required bool shown,
     required OpenEditor? Function() openEditor,
   }) {
+    if (!_workspace.threads.contains(thread) ||
+        (thread.isOpen && thread.session.isDisposed)) {
+      _ideChatWidgets.remove(thread);
+      return const SizedBox.shrink();
+    }
     Widget build() => _buildChat(
       showToggle: false,
       embedded: true,
       pane: thread,
       openEditor: openEditor,
     );
-    final chat = shown
+    final stale =
+        _chatSessions[thread] != null &&
+        (!thread.isOpen || !identical(_chatSessions[thread], thread.session));
+    final chat = (shown || stale)
         ? _ideChatWidgets[thread] = build()
         : _ideChatWidgets[thread] ??= build();
     return Offstage(
@@ -2826,17 +3325,38 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
               // The header too: it opens the current session's project.
               ListenableBuilder(
                 listenable: _workspace,
-                builder: (context, _) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Windows draws its own header over both columns (see
-                    // window_header/); elsewhere the system's is above them.
-                    if (WindowControls.drawsHeader) _buildHeader(),
-                    Expanded(child: _buildContent(narrow)),
-                  ],
-                ),
+                builder: (context, _) {
+                  final column = Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Windows draws its own header over both columns (see
+                      // window_header/); elsewhere the system's is above them.
+                      if (WindowControls.drawsHeader) _buildHeader(),
+                      Expanded(child: _buildContent(narrow)),
+                    ],
+                  );
+                  if (!WindowControls.drawsHeader) return column;
+                  return ColoredBox(
+                    color: _showsIde
+                        ? IdeModernUI.shell
+                        : AppColors.sidebarSurface,
+                    child: OpticalAmbientBackdrop(
+                      arrangement: _backdropArrangement,
+                      child: column,
+                    ),
+                  );
+                },
               ),
               ChatDragLayer(drag: _drag),
+              if (widget.settings?.link?.screenHost case final screenHost?)
+                Positioned(
+                  top: WindowControls.drawsHeader
+                      ? AppMetrics.headerHeight + 6
+                      : 6,
+                  left: AppMetrics.trafficLightsWidth + 12,
+                  right: 12,
+                  child: _RemoteScreenTopBanner(screenHost: screenHost),
+                ),
               // As the IDE's toasts: above its status bar.
               Positioned(
                 right: 8,
@@ -2851,15 +3371,24 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             ],
           ),
         );
-        // The model picker's Manage Models… opens the settings.
+        // The side panel explorer's uploads and downloads show their
+        // progress in the window's toasts.
+        final scoped = IdeNotificationsScope(
+          notifications: _notifications,
+          child: SessionLinks(host: _sessionLinks, child: content),
+        );
+        // The model picker's Manage Models… opens the settings; Manage Plugins…
+        // opens Plugins when customizations are mounted.
         return SettingsOpener(
           open: (section) => unawaited(openSettings(section)),
-          // The side panel explorer's uploads and downloads show their
-          // progress in the window's toasts.
-          child: IdeNotificationsScope(
-            notifications: _notifications,
-            child: content,
-          ),
+          child: widget.customizations == null
+              ? scoped
+              : CustomizeOpener(
+                  open: (kind, {pluginId}) => kind == CustomizationKind.plugins
+                      ? _showPlugins(pluginId: pluginId)
+                      : _showCustomize(kind),
+                  child: scoped,
+                ),
         );
       },
     );
@@ -2884,7 +3413,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ),
         showToggle: showToggle,
       );
-      return narrow ? _buildNarrow(body: chat) : _buildWide(body: chat);
+      // Its project's IDE, once opened here, kept built while the
+      // conversation shows (as the main window keeps its own).
+      final folder = _ideFolder;
+      final ide = _agentInIde;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (ide || _ideSpaces.containsKey(folder))
+            _buildIde(folder, _ideSpace(folder), shown: ide),
+          if (!ide) narrow ? _buildNarrow(body: chat) : _buildWide(body: chat),
+        ],
+      );
     }
     final folder = _ideFolder;
     // An IDE window has its folder's alone.
@@ -2943,9 +3483,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 ? Project.at(space.root)
                 : _workspace.projectAt(path),
             visible: shown,
-            // An IDE window's way back shows the chat's window.
+            // An IDE window's way back shows the chat's window; an agent's,
+            // its conversation.
             onBack: _ideWindow
                 ? _windows!.showChat
+                : _agentWindow
+                ? _showAgentChat
                 : () => _workspace.layout = WorkspaceLayout.chat,
             backLabel: _ideWindow ? context.l10n.cmdShowChatWindow : null,
             pinned: _pinned,
@@ -3003,13 +3546,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 // On the IDE's card for it, its tabs on the window's color.
                 ? _buildIdeChat(path)
                 : const SizedBox.shrink(),
-            onAddToChat: _workspace.ideChat(path) == null
+            onAddToChat: path == _noFolder
                 ? null
-                : (files) => _workspace
-                      .ideChat(path)
-                      ?.session
-                      .draft
-                      .insertFiles(files),
+                : (files) => _addFilesToIdeChat(path, files),
             onAddCodeToChat: (code) => _addCodeToIdeChat(path, code),
             onAskInChat: _workspace.ideChat(path) == null
                 ? null
@@ -3104,14 +3643,25 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ],
       ),
     );
-    // One backdrop for the sidebar and the cards' gaps: two, meeting at a
-    // fractional x (a dragged width), would each half cover the pixel
-    // there, and the material would show through the seam.
+    // One backdrop for the header, sidebar and the cards' gaps: two, meeting
+    // at a fractional x (a dragged width) or under the title bar, would show a
+    // seam between them.
+    final bodyStack = Stack(
+      fit: StackFit.expand,
+      children: [row, if (_dragging) _resizeCursorLayer],
+    );
+    if (WindowControls.drawsHeader) return bodyStack;
     return ColoredBox(
       color: AppColors.sidebarSurface,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [row, if (_dragging) _resizeCursorLayer],
+      child: OpticalAmbientBackdrop(
+        arrangement: _backdropArrangement,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildMacChatTitleBar(),
+            Expanded(child: bodyStack),
+          ],
+        ),
       ),
     );
   }
@@ -3146,14 +3696,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Widget _buildNarrow({Widget? body}) {
     // The same sidebar and border as when docked, at the same width.
     const handleWidth = _WorkbenchState._handleWidth;
-    return Stack(
+    final stack = Stack(
       fit: StackFit.expand,
       children: [
         Positioned.fill(
-          child: ColoredBox(
-            color: AppColors.sidebarSurface,
-            child: _islandsInset(body ?? _buildPanes(showToggle: true)),
-          ),
+          child: _islandsInset(body ?? _buildPanes(showToggle: true)),
         ),
         // Scrim: a click outside closes the drawer.
         Positioned.fill(
@@ -3226,6 +3773,20 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         if (_dragging) _resizeCursorLayer,
       ],
     );
+    if (WindowControls.drawsHeader) return stack;
+    return ColoredBox(
+      color: AppColors.sidebarSurface,
+      child: OpticalAmbientBackdrop(
+        arrangement: _backdropArrangement,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildMacChatTitleBar(),
+            Expanded(child: stack),
+          ],
+        ),
+      ),
+    );
   }
 
   /// While resizing, the pointer may be far from the border: the resize
@@ -3256,6 +3817,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return Sidebar(
       surface: onWindow ? Colors.transparent : null,
       atRight: _sidebarAtRight,
+      showTopBar: false,
       workspace: _workspace,
       current: agent,
       onSelect: agent == null ? null : _showInWindow,
@@ -3283,11 +3845,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onOpenSettings: () => unawaited(openSettings()),
       updates: widget.settings?.updates?.service,
       onUpdate: _restartToUpdate,
-      onSearch: () => unawaited(_openPalette()),
       setup: switch (_tips) {
         final tips? when _main => FeatureTipsEntry(controller: tips),
         _ => null,
       },
+      onPlugins: agent != null || widget.customizations == null
+          ? null
+          : () => _pluginsOpen ? _closeCustomize() : _showPlugins(),
+      pluginsOpen: _pluginsOpen,
       onCustomize: agent != null || widget.customizations == null
           ? null
           : () => _customizing ? _closeCustomize() : _showCustomize(),
@@ -3364,7 +3929,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     if (_ideWindow) _trackEdited(space);
     if (folder == _noFolder) space.addListener(() => _followLooseFile(space));
-    return space..askSavePath = (doc) => _askSavePath(space, doc);
+    return space
+      ..askSavePath = (doc) => _askSavePath(space, doc, host: host.name);
   });
 
   /// Where the IDE's chat is without a folder open: in that of the file in
@@ -3456,8 +4022,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       project: project,
       ide: ide,
       hasFolder: _ideFolder != _noFolder,
-      onBack: _ideWindow ? windows!.showChat : null,
+      onBack: _ideWindow
+          ? windows!.showChat
+          : _agentWindow
+          ? _showAgentChat
+          : null,
       backLabel: _ideWindow ? context.l10n.cmdShowChatWindow : null,
+      onOpenIde: _agentWindow ? _showAgentIde : null,
       onNewWindow: windows == null
           ? null
           : () => unawaited(windows.newWindow()),
@@ -3469,6 +4040,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onToggleSidebar: _toggle,
       ideLayout: ide ? _ideSpace(_ideFolder).layout : null,
       ideNavigation: ide ? _ideSpace(_ideFolder).navigation : null,
+      chatNavigation: !ide && agent == null ? _chatNavigation : null,
+      onChatNavigate: !ide && agent == null
+          ? (back) => _workspace.navigate(back: back)
+          : null,
+      onChatSearch: !ide && agent == null
+          ? () => unawaited(_openPalette())
+          : null,
       pinned: _pinned,
       onTogglePin: _setPinned,
       reloadChat: switch (agent ?? _workspace.current) {
@@ -3479,7 +4057,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onToggleTerminal: ide || _terminals?.root == null
           ? null
           : _toggleTerminal,
-      sidePanelShown: _sidePanel.isShown && !_sidePanelHidden,
+      sidePanelShown:
+          _sidePanel.isShown && !_sidePanelHidden && !_sidePanel.givenWay,
       onToggleSidePanel: ide || (agent ?? _workspace.current) == null
           ? null
           : _toggleSidePanel,
@@ -3488,7 +4067,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onOpenSettings: () => unawaited(openSettings()),
       onToggleContextPanel: () {
         if (agent ?? _workspace.current case final thread?) {
-          ChatScreen.toggleContextPanel(_chatKey(thread));
+          ChatScreen.toggleContextPanel(_activeChatKey(thread));
         }
       },
       onCommand: agent == null
@@ -3530,6 +4109,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Each window's own: the same agent may show in two.
   GlobalKey _chatKey(AgentThread thread) => _chatKeys[thread] ??= GlobalKey();
   final Expando<GlobalKey> _chatKeys = Expando();
+
+  /// Separate [GlobalKey] space for IDE-embedded chats so an offstage hidden
+  /// IDE never collides with the main chat view for the same thread.
+  GlobalKey _ideChatKey(AgentThread thread) =>
+      _ideChatKeys[thread] ??= GlobalKey();
+  final Expando<GlobalKey> _ideChatKeys = Expando();
+
+  bool get _showingIdeChats =>
+      _ideWindow || _agentInIde || (!_agentWindow && _showsIde);
+
+  GlobalKey _activeChatKey(AgentThread thread) =>
+      _showingIdeChats ? _ideChatKey(thread) : _chatKey(thread);
 
   /// Each thread's session as last carried over into its chat (see
   /// [_reloadedElsewhere]).
@@ -3605,18 +4196,48 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     bool inIde = false,
     ValueChanged<String>? onOpen,
     String? host,
+    String? directory,
     bool switchTo = false,
   }) {
     final held = _newWindowHeld;
     late final OpenRemoteFlow flow;
     flow = OpenRemoteFlow(
-      show: showQuickPick,
+      show: _showRemoteHostPicker,
+      browse: _browseRemote,
       l10n: context.l10n,
-      added: _workspace.sshHosts,
+      addedHosts: () => _workspace.sshHosts,
       labelOf: _workspace.hostLabel,
       addressOf: (host) =>
           _workspace.sshServers[host]?.address ?? RemoteLocation.hostName(host),
       iconOf: _hostIcon,
+      serverOf: (host) => _workspace.sshServers[host],
+      refreshListenable: Listenable.merge([
+        _workspace,
+        RemoteHostSettings.instance,
+      ]),
+      onSaveServer: (result) async {
+        final hadPassword = await SshHosts.instance.passwords
+            .has(SshPasswords.serverId(result.host))
+            .catchError((Object _) => false);
+        return saveSshServerResult(
+          _workspace,
+          result,
+          hadPassword: hadPassword,
+          onWarning: (message) {
+            if (mounted) {
+              _notifications.notify(IdeSeverity.warning, message);
+            }
+          },
+        );
+      },
+      onRemove: _removeSshHost,
+      onDisconnect: _disconnectSshHost,
+      onOpenConfig: _openSshConfigFile,
+      coreOf: RemoteHostSettings.instance.core,
+      onCoreChanged: RemoteHostSettings.instance.setCore,
+      hasPasswordOf: (host) => SshHosts.instance.passwords
+          .has(SshPasswords.serverId(host))
+          .catchError((Object _) => false),
       onAdd: (address) =>
           unawaited(_editSshServer(flow: flow, address: address)),
       onEdit: (host) => unawaited(_editSshServer(flow: flow, host: host)),
@@ -3638,10 +4259,90 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       },
     );
     if (host != null) {
-      flow.startAt(host);
+      flow.startAt(host, directory: directory);
     } else {
       unawaited(flow.start());
     }
+  }
+
+  /// Where a folder is picked beside [location] (a project's, the IDE's):
+  /// on its host, in the folder holding it; null where it is this
+  /// machine's, for the file manager.
+  ({String host, String directory})? _remoteBeside(String? location) {
+    final host = location == null ? null : RemoteLocation.hostOf(location);
+    if (host == null || host.isEmpty) return null;
+    final path = RemoteLocation.pathOf(location!);
+    return (
+      host: host,
+      directory: RemoteLocation.pathsOf(location).dirname(path),
+    );
+  }
+
+  /// Shows the remote host picker dialog for [request].
+  void _showRemoteHostPicker(RemoteHostPickRequest request) {
+    if (!mounted) return;
+    unawaited(showRemoteHostDialog(context, request));
+  }
+
+  Future<bool> _removeSshHost(String host) async {
+    if (!mounted) return false;
+    final l10n = context.l10n;
+    final answer = await showIdeDialog(
+      context,
+      message: l10n.sidebarRemoveHostTitle(_workspace.hostLabel(host)),
+      detail: l10n.sidebarRemoveHostMessage,
+      buttons: [l10n.sidebarRemove],
+    );
+    if (answer != 0 || !mounted) return false;
+    _workspace.removeSshHost(host);
+    await SshHosts.instance.passwords
+        .keep(SshPasswords.serverId(host), null)
+        .catchError((Object _) {});
+    return true;
+  }
+
+  Future<void> _disconnectSshHost(String host) async {
+    if (!mounted) return;
+    final l10n = context.l10n;
+    final answer = await showIdeDialog(
+      context,
+      message: l10n.sshSettingsDisconnectTitle(_workspace.hostLabel(host)),
+      detail: l10n.sshSettingsDisconnectDetail,
+      buttons: [l10n.sshSettingsDisconnect],
+    );
+    if (answer == 0) await SshHosts.instance[host].close();
+  }
+
+  void _openSshConfigFile() {
+    final file = sshConfigFilePath();
+    if (file != null) unawaited(openExternal(file));
+  }
+
+  /// The remote browser for [request]: the host by its name, the folders
+  /// browsed or opened there lately at its left, what it shows kept.
+  Future<String?> _browseRemote(RemoteBrowseRequest request) async {
+    if (!mounted) return null;
+    final host = request.host;
+    final recent = <String>{
+      for (final location in [
+        ..._workspace.recentFolders,
+        for (final project in _workspace.projects) project.path,
+      ])
+        if (RemoteLocation.hostOf(location) == host)
+          RemoteLocation.pathOf(location),
+    };
+    return showRemoteBrowser(
+      context,
+      request,
+      hostLabel: _workspace.hostLabel(host),
+      // Those browsed, then those opened as projects there.
+      locations: [
+        ...{..._workspace.remoteLocations(host), ...recent},
+      ],
+      onLocations: (paths) => _workspace.keepRemoteLocations(host, paths),
+      view: RemoteBrowserView.fromJson(_workspace.remoteBrowserView),
+      onView: (view) => _workspace.keepRemoteBrowserView(view.toJson()),
+    );
   }
 
   /// The hosts of `~/.ssh/config`, as last read: edited there, not with
@@ -3739,8 +4440,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final host = RemoteLocation.hostOf(folder);
     if (host == null || host.isEmpty) return;
     final flow = OpenRemoteFileFlow(
-      show: showQuickPick,
+      show: _showRemoteHostPicker,
+      browse: _browseRemote,
       l10n: context.l10n,
+      addedHosts: () => _workspace.sshHosts,
       hosts: SshHosts.instance,
       onOpen: (location) {
         if (!mounted) return;
@@ -3820,10 +4523,28 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// (set as the item is built).
   Rect _statusAnchor = Rect.zero;
 
+  /// Open Folder… on the chat's side: on the current agent's host, its
+  /// folders browsed (as VS Code's in a remote window), else this
+  /// machine's in the file manager.
   Future<void> _openFolder() async {
+    if (_remoteBeside(_workspace.current?.project.path) case (
+      :final host,
+      :final directory,
+    )) {
+      _openRemoteProject(
+        host: host,
+        directory: directory,
+        onOpen: (location) => unawaited(_openedFolder(location)),
+      );
+      return;
+    }
     final path = await WindowControls.pickDirectory();
     if (path == null || !mounted) return;
-    final thread = await _workspace.openFolder(path);
+    await _openedFolder(path);
+  }
+
+  Future<void> _openedFolder(String location) async {
+    final thread = await _workspace.openFolder(location);
     _closeDrawer();
     if (mounted) _watchFirstTurn(thread);
   }
@@ -3834,15 +4555,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// side panel at their right.
   Widget _buildPanes({required bool showToggle}) => switch (_workspace.grid) {
     _ when _replacingChat => _buildGrid(showToggle: showToggle),
-    final grid when grid.length > 1 => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // One row over them all, the window's: not one over each card.
-        if (!WindowControls.drawsHeader) _panesTitleBar(showToggle: showToggle),
-        // Their rows under them on their cards: a gap from the window's
-        // bottom, as from its sides.
-        Expanded(child: _footless(_buildGrid(showToggle: showToggle))),
-      ],
+    final grid when grid.length > 1 => _footless(
+      _buildGrid(showToggle: showToggle),
     ),
     _ => _withSidePanel(
       _buildGrid(showToggle: showToggle),
@@ -3856,58 +4570,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// docked there, as far as from anything else.
   double get _titleBarEnd =>
       _sidebarAtRight && _sidebarDocked ? 8 : 8 - Islands.gap;
-
-  /// Over the conversations side by side, along the window's top (macOS's
-  /// title bar): the sidebar's toggle by the traffic lights where it comes
-  /// in from the left, hidden; at the right the pin and Open in Editor, of
-  /// the focused conversation's project, where the IDE's title bar has its
-  /// pin and Back to Chat; the sidebar's toggle after them where it comes
-  /// in from the right.
-  Widget _panesTitleBar({required bool showToggle}) {
-    final thread = _workspace.current;
-    // Under the traffic lights, with no sidebar docked at the left.
-    final inset = showToggle || _sidebarAtRight
-        ? AppMetrics.trafficLightsWidth + 8
-        : 12.0;
-    return TitleBarDoubleClick(
-      windowStart: inset,
-      child: SizedBox(
-        height: AppMetrics.titleBarHeight,
-        child: Padding(
-          padding: EdgeInsets.only(left: inset, right: _titleBarEnd),
-          child: Row(
-            children: [
-              if (showToggle && !_sidebarAtRight)
-                TitleBarControls(child: _showSidebarButton()),
-              const Spacer(),
-              TitleBarControls(
-                child: KeepPaneFocus(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      PinWindowButton(pinned: _pinned, onChanged: _setPinned),
-                      if (thread != null) ...[
-                        const SizedBox(width: 8),
-                        OpenInEditorButton(
-                          workspace: _workspace,
-                          project: thread.project,
-                          agent: thread,
-                        ),
-                      ],
-                      if (showToggle && _sidebarAtRight) ...[
-                        const SizedBox(width: 6),
-                        _showSidebarButton(),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   void _showSidePanelSection(SidePanelSection section) {
     final thread = _agentThread ?? _workspace.current;
@@ -3989,18 +4651,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         // traffic lights; the sidebar's toggle by them where it is at the
         // left, hidden.
         builder: (context) => switch (_agentThread ?? _workspace.current) {
-          final thread?
-              when (showToggle || _sidebarAtRight) &&
-                  _sidePanel.atLeft &&
-                  !WindowControls.drawsHeader =>
-            _buildSidePanel(
-              thread,
-              titleBarInset: AppMetrics.trafficLightsWidth,
-              leading: showToggle && !_sidebarAtRight
-                  ? _showSidebarButton()
-                  : null,
-            ),
-          final thread? => _buildSidePanel(thread),
+          final thread? => _buildSidePanel(thread, windowTitleBar: false),
           null => const SizedBox.shrink(),
         },
         child: child,
@@ -4424,14 +5075,63 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       readBytes: _projectByteReaders[thread.project.path] ??= (path) =>
           readBytesThrough(files, path),
       sizeOf: (path) async => await byteSizeThrough(files, path) ?? 0,
+      fileStamp: isLocalFileService(files) ? fileStamp : null,
       paths: paths,
       roots: () =>
           _workspace.multiRootAt(thread.project.path)?.folders ?? const [],
+      shownRoots: () => _shownImageRoots(thread.project.path, paths),
       home: () => ProjectHost.of(thread.project.path).home,
       existsHere: _existsHere,
       openOnHost: (host, path, range) =>
           unawaited(_openOnHost(thread, embedded, host, path, range)),
     );
+  }
+
+  /// Managed and temporary folders on [location]'s host whose images may render
+  /// inline in chat messages even when created by a shell command or CLI tool
+  /// rather than a tracked file tool (Antigravity's `brain/` artifact
+  /// directory, BaoCode's `images/` directory, and the OS temp directories).
+  static List<String> _shownImageRoots(String location, p.Context paths) {
+    final host = ProjectHost.of(location);
+    if (host is LocalHost) {
+      final dataPath = DataDirectory.current.path;
+      return [
+        if (!kIsWeb && dataPath.isNotEmpty)
+          paths.join(
+            dataPath,
+            'antigravity',
+            'home',
+            'antigravity-cli',
+            'brain',
+          ),
+        DataDirectory.current.imagesDir,
+        ...tempFolderRoots,
+      ];
+    }
+    final dataDir = host.dataDir;
+    return [
+      if (dataDir != null && dataDir.isNotEmpty) ...[
+        paths.join(dataDir, 'antigravity', 'home', 'antigravity-cli', 'brain'),
+        paths.join(dataDir, 'images'),
+      ],
+      if (paths.style == p.Style.posix) ...[
+        '/tmp',
+        '/private/tmp',
+        '/var/tmp',
+        '/private/var/folders',
+      ],
+    ];
+  }
+
+  /// Opens [request] in the side panel of the agent shown, as a file its
+  /// conversation names does (Customize or the stashes give way to it);
+  /// false where the IDE shows or no agent does.
+  bool _openInSidePanel(FileOpenRequest request) {
+    final thread = _agentThread ?? _workspace.current;
+    if (_showsIde || thread == null) return false;
+    _closeCustomize();
+    _sidePanel.open(thread.session, request, listAway: true);
+    return true;
   }
 
   /// Whether a file of this machine's is at [path].
@@ -4523,6 +5223,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           request.path,
           label: label,
           read: () => _localFiles.read(request.path),
+          canTail: true,
         ),
       );
     }
@@ -4576,6 +5277,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       };
 
   Widget _buildGrid({required bool showToggle}) {
+    if (_pluginsOpen) {
+      if (widget.customizations case final store?) {
+        return _footless(_buildPlugins(store, showToggle: showToggle));
+      }
+    }
     if (_stashing) {
       if (StashController.current case final stash?) {
         return _footless(_buildStash(stash, showToggle: showToggle));
@@ -4614,7 +5320,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// The stashes, in place of the conversations, as Customize is.
   Widget _buildStash(StashController stash, {required bool showToggle}) {
-    final header = WindowControls.drawsHeader;
     return StashView(
       key: _stashKey,
       controller: stash,
@@ -4622,21 +5327,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onClose: _closeCustomize,
       onOpenAgent: _openAgent,
       onHotkeySettings: () => unawaited(openSettings(SettingsSection.stash)),
+      showTitleBar: false,
       island: AppColors.conversationSurface,
-      leading: !header && showToggle && !_sidebarAtRight
-          ? _showSidebarButton()
-          : null,
-      // Under the traffic lights, with no sidebar docked at the left.
-      titleBarInset: !header && (showToggle || _sidebarAtRight)
-          ? AppMetrics.trafficLightsWidth + 8
-          : 12.0,
+      leading: null,
+      titleBarInset: 12.0,
     );
   }
 
-  /// Customize, in place of the conversations: its title bar as a chat's,
-  /// the sidebar's toggle by the traffic lights while it is hidden.
+  /// Customize, in place of the conversations, under the window's title bar.
   Widget _buildCustomize(CustomizationStore store, {required bool showToggle}) {
-    final header = WindowControls.drawsHeader;
     // The machine the sidebar is on: a remote host's agents read its own.
     final host = _workspace.sidebarHost;
     final projects = _workspace.sidebarProjectsOn(host);
@@ -4655,14 +5354,38 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           : projects.firstOrNull,
       kind: _customizeKind,
       onClose: _closeCustomize,
-      leading: !header && showToggle && !_sidebarAtRight
-          ? _showSidebarButton()
-          : null,
-      // Under the traffic lights, with no sidebar docked at the left.
-      titleBarInset: !header && (showToggle || _sidebarAtRight)
-          ? AppMetrics.trafficLightsWidth + 8
-          : 12.0,
-      onOpenFile: (path) => _openIdeFiles([path]),
+      showTitleBar: false,
+      leading: null,
+      titleBarInset: 12.0,
+      onOpenFile: (path) => _openIdeFiles([path], local: host == null),
+      island: AppColors.conversationSurface,
+    );
+  }
+
+  /// Plugins, in place of the conversations, under the window's title bar.
+  Widget _buildPlugins(CustomizationStore store, {required bool showToggle}) {
+    final host = _workspace.sidebarHost;
+    final projects = _workspace.sidebarProjectsOn(host);
+    final project = _paletteProject;
+    return PluginsView(
+      key: _pluginsKey,
+      store: host == null
+          ? store
+          : _hostCustomizations[host] ??= CustomizationStore(
+              disk: RemoteCustomizationDisk(SshHosts.instance[host]),
+            ),
+      host: host == null ? null : _workspace.hostLabel(host),
+      projects: projects,
+      project: project != null && projects.contains(project)
+          ? project
+          : projects.firstOrNull,
+      pluginId: _selectedPluginId,
+      onClose: _closeCustomize,
+      onOpenFile: (path) => _openIdeFiles([path], local: host == null),
+      onCreateWithChat: host == null ? _createPluginWithChat : null,
+      showTitleBar: false,
+      leading: null,
+      titleBarInset: 12.0,
       island: AppColors.conversationSurface,
     );
   }
@@ -4681,6 +5404,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     if (drop.rearrange) {
       _workspace.rearrangePane(drop.thread, drop.target, side: drop.side);
+    } else if (drop.detach) {
+      _workspace.detachTab(drop.thread, drop.target, side: drop.side);
     } else if (drop.side case final side?) {
       _workspace.openBeside(drop.thread, drop.target, side);
     } else {
@@ -4691,20 +5416,21 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// [pane] and the conversations under it, as tabs in the order they came
   /// to it (see [PaneTabs]): a click shows one in the pane, its close
   /// button closes it; its menu closes others too.
-  Widget _paneTabStrip(AgentThread pane) {
+  Widget _paneTabStrip(
+    AgentThread pane,
+    List<AgentThread> tabs, {
+    ChatDrag? drag,
+  }) {
     final l10n = context.l10n;
-    final tabs = _workspace.grid.tabs(pane);
     void close(AgentThread tab) => identical(tab, pane)
         ? _workspace.closePane(pane)
         : _workspace.closeCovered(pane, tab);
     return KeepPaneFocus(
       child: PaneTabs(
+        drag: drag,
         tabs: tabs,
         shown: pane,
-        onSelect: (tab) {
-          if (!identical(tab, pane)) _workspace.raiseCovered(pane, tab);
-          _focusChat(tab);
-        },
+        onSelect: (tab) => _selectPaneTab(pane, tab),
         onClose: close,
         onMenu: (tab, position) => unawaited(
           showIdeMenu(
@@ -4735,10 +5461,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     );
   }
 
-  /// The conversations under [thread]'s pane ([under], the next to show
-  /// again last), as a layers button with their count: its menu lists them,
-  /// the next first, and shows the one picked in the pane.
-  Widget _coveredButton(AgentThread thread, List<AgentThread> under) {
+  /// All conversations in this pane, in tab order, with [pane] checked.
+  Widget _paneTabsButton(AgentThread pane, List<AgentThread> tabs) {
     final l10n = context.l10n;
     return Builder(
       builder: (context) => Stack(
@@ -4746,7 +5470,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         children: [
           SidebarIconButton(
             icon: Codicons.layers,
-            tooltip: l10n.workspaceCovered(under.length),
+            tooltip: l10n.workspacePaneConversations(tabs.length),
             size: 22,
             onTap: () {
               final box = context.findRenderObject()! as RenderBox;
@@ -4756,11 +5480,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                   anchor: box.localToGlobal(Offset.zero) & box.size,
                   alignRight: true,
                   entries: [
-                    for (final covered in under.reversed)
+                    for (final tab in tabs)
                       IdeMenuAction(
-                        covered.localizedTitle(l10n),
-                        onSelected: () =>
-                            _workspace.raiseCovered(thread, covered),
+                        tab.localizedTitle(l10n),
+                        checked: identical(tab, pane),
+                        onSelected: () => _selectPaneTab(pane, tab),
                       ),
                     const IdeMenuSeparator(),
                     // Turned off where it was turned on.
@@ -4780,7 +5504,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             bottom: 0,
             child: IgnorePointer(
               child: Text(
-                '${under.length}',
+                '${tabs.length}',
                 style: TextStyle(
                   color: AppColors.textMuted,
                   fontSize: 9,
@@ -4846,71 +5570,29 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     bool layered = true,
   }) {
     final thread = pane ?? _workspace.current;
-    // Windows keeps the toggle and the pin in its header (see
-    // window_header/), and the terminal, side panel and editor buttons too
-    // while there is one conversation: all that is left for its row is the
-    // session's title, which then sits in the middle of it. Elsewhere the
-    // toggle is in the top left pane, by the traffic lights, and the others
-    // in each pane's title bar (the pin, the window's, in the top right one).
-    final header = WindowControls.drawsHeader;
-    // The sidebar not docked: hidden, or a drawer.
-    final sidebarHidden = showToggle;
-    // At the window's top left, under the traffic lights: not beside the
-    // sidebar docked there, nor the side panel there (which has them).
-    final windowTopLeft =
-        place.topLeft &&
-        (embedded || !_sidePanelAtWindowLeft) &&
-        (sidebarHidden || (_sidebarAtRight && !embedded));
-    // The sidebar's toggle where it comes in from: by the traffic lights
-    // where it is at the left, at the right of the top right pane's title
-    // bar where it is at the right.
-    showToggle = sidebarHidden && windowTopLeft && !_sidebarAtRight;
-    final leading = !header && showToggle ? _showSidebarButton() : null;
-    final trailingToggle =
-        !header &&
-        !embedded &&
-        sidebarHidden &&
-        _sidebarAtRight &&
-        place.topRight;
-    final titleBarInset = !header && windowTopLeft
-        ? AppMetrics.trafficLightsWidth + 8
-        : 12.0;
     if (thread == null) {
       return _EmptyWorkspace(
         tips: _main ? _tips : null,
         narrow: _narrow,
         loading: _workspace.loading,
-        leading: leading,
-        titleBarInset: titleBarInset,
+        leading: null,
+        center: null,
+        titleBarInset: 12.0,
         onOpenFolder: WindowControls.canPickDirectory ? _openFolder : null,
         onOpenRemote: WindowControls.canPickDirectory
             ? _openRemoteProject
             : null,
       );
     }
-    // A pane among others: the window has one row over them all, with the
-    // pin and Open in Editor (see [_panesTitleBar]; Windows' header), and
-    // none over its card.
     final inPane = !embedded && !place.alone;
-    final windowTools = !header && !embedded && place.topRight && !inPane;
-    // Each pane's own buttons are its agent's and its project's, not the
-    // focused agent's. A click on any of them leaves the focus where it is,
-    // as closing another pane does. So under Windows' header too, once
-    // there are panes: the header keeps the pin and Open in Editor, the
-    // others leave it for theirs (see [_toolsInPanes]).
-    final paneTools = !embedded && (!header || !place.alone);
     // The terminal's and the side panel's toggles, on the card's row along
     // its top, under Windows' header as well: in the header only where it
     // has the title in place of that row (see [_titleInHeader]).
     final cardTools = !embedded && !(place.alone && _titleInHeader);
     final terminals = _terminals;
-    // The window's along the top, in the order of the IDE's title bar
-    // ([pin][back]): the pin, then the way to the other layout at the end,
-    // so each is where it was after a switch. The terminal and the side
-    // panel, the IDE's [panel][chat], are the conversation's, on its card.
     final under = _workspace.grid.under(thread);
-    // A pane's, before its title on its card: closing it, and those it
-    // covers.
+    late final tabs = _workspace.grid.tabs(thread);
+    // Before the title: close the pane or switch conversations.
     final closing = [
       if (!place.alone) ...[
         // With Close Pane's keys, which close the focused pane: as each of
@@ -4926,25 +5608,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           command: ChatCommandIds.closePane,
           onTap: () => _workspace.closePane(thread),
         ),
-        if (under.isNotEmpty) _coveredButton(thread, under),
-      ],
-    ];
-    final tools = [
-      if (paneTools && !inPane) ...[
-        if (windowTools) ...[
-          const SizedBox(width: 2),
-          PinWindowButton(pinned: _pinned, onChanged: _setPinned),
-          const SizedBox(width: 8),
-        ],
-        OpenInEditorButton(
-          workspace: _workspace,
-          project: thread.project,
-          agent: thread,
-        ),
-      ],
-      if (trailingToggle && !inPane) ...[
-        const SizedBox(width: 6),
-        _showSidebarButton(),
+        if (under.isNotEmpty) _paneTabsButton(thread, tabs),
       ],
     ];
     // The conversation's own, on its card along its top, after its title;
@@ -4988,7 +5652,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final chat = ChatKeyScope(
       lookup: embedded ? _ideChatKeyContext : _chatKeyContext,
       child: ChatScreen(
-        key: _chatKey(thread),
+        key: embedded ? _ideChatKey(thread) : _chatKey(thread),
         embedded: embedded,
         session: thread.session,
         title: thread.localizedTitle(context.l10n),
@@ -4997,7 +5661,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         onSummarizeTitle: () => _workspace.summarizeTitle(thread),
         // Those under it as tabs in place of its title, where they show so.
         titleTabs: !embedded && _workspace.paneTabs && under.isNotEmpty
-            ? _paneTabStrip(thread)
+            ? _paneTabStrip(thread, tabs, drag: draggable ? _drag : null)
             : null,
         // Side by side, which project each is, and which computer.
         subtitle: place.alone ? null : _paneSubtitle(thread),
@@ -5020,17 +5684,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 rearrange: true,
               )
             : null,
-        // Beside the sidebar, the traffic lights are over it, not here.
-        titleBarInset: titleBarInset,
+        // The window's title bar now sits above the whole chat layout (both on
+        // Windows and macOS), so each conversation renders its own card header
+        // directly without an extra 30px strip above the card.
+        titleBarInset: 12.0,
         titleBarEnd: _titleBarEnd,
-        leading: inPane ? null : leading,
-        rowOverCard: !inPane,
+        leading: null,
+        titleBarCenter: null,
+        rowOverCard: false,
         footOnCard: inPane,
-        trailing: tools.isEmpty
-            ? null
-            : KeepPaneFocus(
-                child: Row(mainAxisSize: MainAxisSize.min, children: tools),
-              ),
+        trailing: null,
         cardLeading: closing.isEmpty
             ? null
             : KeepPaneFocus(
@@ -5045,8 +5708,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 ),
               ),
         cardButtonsAtStart: atStart,
-        // A pane's card is under the window's row (see [_panesTitleBar]).
-        windowTitleBar: place.top && !inPane,
+        windowTitleBar: false,
         titleBar: !(place.alone && _titleInHeader),
         focused: place.alone || identical(thread, _workspace.current),
         // On a card of its own, but in the IDE; of several side by side,
@@ -5060,6 +5722,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             _openChange(thread, change, original),
         onOpenCode: (path, start, end) => _openCode(thread, path, start, end),
         fileLinks: _fileLinks(thread, embedded: embedded),
+        followPlan: () => _windowInFront,
         onOpenTerminalTask: embedded
             ? (task) => _ide?.showTerminalTask(task.id)
             : (task) => _sidePanel.openTerminal(thread.session, task.id),
@@ -5073,8 +5736,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             : NewChatFolderBar(
                 workspace: _workspace,
                 thread: thread,
-                openRemote: (onOpen, {host}) =>
-                    _openRemoteProject(onOpen: onOpen, host: host),
+                openRemote: (onOpen, {host, directory}) => _openRemoteProject(
+                  onOpen: onOpen,
+                  host: host,
+                  directory: directory,
+                ),
               ),
         // The setup checklist, over the new agent's composer.
         startHint: switch (_tips) {
@@ -5095,13 +5761,29 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         onSideQuestion: (question) => _askBeside(thread, question),
         onFork: (message) =>
             unawaited(_forkFromComposer(thread, message, embedded: embedded)),
+        onForkBefore: (before) => unawaited(
+          _forkFromComposer(
+            thread,
+            const ComposerMessage(text: ''),
+            embedded: embedded,
+            before: before,
+          ),
+        ),
         asideAt: _asideCards(thread, embedded: embedded),
         back: switch (_workspace.parentOf(thread)) {
           final parent? => (
             label: parent.localizedTitle(context.l10n),
             onBack: () => _showAside(parent, embedded: embedded),
           ),
-          null => null,
+          null => switch (resolveOrchestratorParentThread(_workspace, thread)) {
+            final coordinator? => (
+              label: coordinator.localizedTitle(context.l10n),
+              onBack: () => embedded
+                  ? _showAside(coordinator, embedded: true)
+                  : _openAgent(coordinator),
+            ),
+            null => null,
+          },
         },
       ),
     );
@@ -5110,7 +5792,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       thread,
       chat,
       (other) => _buildChat(
-        showToggle: sidebarHidden,
+        showToggle: showToggle,
         embedded: embedded,
         pane: other,
         place: place,
@@ -5122,16 +5804,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (place.alone || embedded) return shown;
     return _paneSidePanel(thread, shown);
   }
-
-  /// Show Sidebar, by where it comes in from (see [ChatLayout]).
-  Widget _showSidebarButton() => SidebarIconButton(
-    icon: _sidebarAtRight
-        ? Codicons.layoutSidebarRightOff
-        : Codicons.layoutSidebarLeftOff,
-    tooltip: context.l10n.windowShowSidebar,
-    command: 'workbench.action.toggleSidebarVisibility',
-    onTap: _toggle,
-  );
 
   /// Whether [thread]'s kept session was talked in elsewhere since it was
   /// read here, and can be read anew now (see [Workspace.reload]).
@@ -5170,17 +5842,23 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// `/fork` in [thread]: copied as the sidebar's Fork does and the copy
   /// opened where [thread] shows (in the IDE's chat, as a tab of its own),
-  /// [message] sent there; a notice where [thread] cannot be copied.
+  /// [message] sent there; a notice where [thread] cannot be copied. Up to
+  /// the user's message [before] when given: a turn footer's fork.
   Future<void> _forkFromComposer(
     AgentThread thread,
     ComposerMessage message, {
     required bool embedded,
+    String? before,
   }) async {
     if (thread.id == null || !thread.session.canFork) {
       _notifications.notify(IdeSeverity.info, context.l10n.forkUnavailable);
       return;
     }
-    final forked = await _workspace.fork(thread, message: message);
+    final forked = await _workspace.fork(
+      thread,
+      message: message,
+      before: before,
+    );
     if (forked == null || !mounted) return;
     if (embedded) {
       _openIdeChat(thread.project.path, forked);
@@ -5361,10 +6039,17 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// Shows [thread] in the IDE (its project's window, with the IDE's
   /// windows), the tab of its chat there, then [open]s in its workspace.
+  /// Already in that IDE here, opens directly without switching windows or
+  /// stealing focus.
   void _inIdeOf(
     AgentThread thread,
     Future<Object?> Function(IdeWorkspace ide) open,
   ) {
+    if (_showsIde &&
+        (_ideFolder == thread.project.path || _ideFolder == _noFolder)) {
+      unawaited(open(_ideSpace(_ideFolder)));
+      return;
+    }
     if (_windows case final windows? when _multi) {
       unawaited(() async {
         final window = await windows.showFolder(
@@ -5407,14 +6092,21 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (!mounted) return;
     final space = _ideSpace(_ideFolder);
     for (final file in files) {
+      final isRemoteTarget = RemoteLocation.isRemote(file.path);
+      final path = isRemoteTarget
+          ? RemoteLocation.pathOf(file.path)
+          : file.path;
+      final local = file.local && !isRemoteTarget;
       if (file.line case final line?) {
         final at = LspPosition(
           math.max(0, line - 1),
           math.max(0, (file.column ?? 1) - 1),
         );
-        await space.openAt(file.path, LspRange(at, at));
+        await space.openAt(path, LspRange(at, at), local: local);
+      } else if (_ide case final ide?) {
+        await ide.openFile(path, local: local);
       } else {
-        await _ide?.openFile(file.path);
+        await space.open(path, local: local);
       }
     }
   }
@@ -5506,17 +6198,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     void hide() {
       if (closed || !mounted) return;
       closed = true;
-      // The dialog's navigator (see showGeneralDialog).
+      // The dialog's navigator (see showIdeModal).
       Navigator.of(context, rootNavigator: true).pop();
     }
 
     _hideQuickInput = hide;
     unawaited(
-      showGeneralDialog<void>(
-        context: context,
+      showIdeModal<void>(
+        context,
         barrierColor: Colors.transparent,
+        alignment: Alignment.topCenter,
         // Over the whole window, header included: below it, as the IDE's.
-        pageBuilder: (context, _, _) => Padding(
+        builder: (context) => Padding(
           padding: EdgeInsets.only(
             top: WindowControls.drawsHeader
                 ? WindowControls.headerInset
@@ -5604,7 +6297,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Future<List<List<TextSpan>>?> _colorizeCodeBlock(
     String language,
     String code,
-  ) => _chatSyntax.colorize(language, code);
+  ) => _chatSyntax.colorize(language, code, snippet: true);
 }
 
 /// The IDE's chat without a folder: one to open first, as agents work in
@@ -5661,6 +6354,7 @@ class _EmptyWorkspace extends StatelessWidget {
     required this.loading,
     required this.titleBarInset,
     this.leading,
+    this.center,
     this.onOpenFolder,
     this.onOpenRemote,
   });
@@ -5668,6 +6362,7 @@ class _EmptyWorkspace extends StatelessWidget {
   final bool loading;
   final double titleBarInset;
   final Widget? leading;
+  final Widget? center;
   final VoidCallback? onOpenFolder;
 
   /// The setup checklist, under the buttons.
@@ -5696,13 +6391,27 @@ class _EmptyWorkspace extends StatelessWidget {
       children: [
         // Its card under the title bar's row, as a conversation's; where
         // Windows' header is that row, at the top.
-        if (leading != null || !WindowControls.drawsHeader)
+        if (leading != null || center != null)
           TitleBarDoubleClick(
             child: SizedBox(
               height: AppMetrics.titleBarHeight,
-              child: Padding(
-                padding: EdgeInsets.only(left: titleBarInset),
-                child: Row(children: [?leading]),
+              child: CustomMultiChildLayout(
+                delegate: _CenteredTitleBarDelegate(
+                  leftInset: titleBarInset,
+                  rightInset: 8,
+                ),
+                children: [
+                  if (leading case final leading?)
+                    LayoutId(
+                      id: _CenteredTitleBarSlot.leading,
+                      child: TitleBarControls(child: leading),
+                    ),
+                  if (center case final center?)
+                    LayoutId(
+                      id: _CenteredTitleBarSlot.center,
+                      child: TitleBarControls(child: center),
+                    ),
+                ],
               ),
             ),
           ),
@@ -5783,4 +6492,238 @@ class _EmptyWorkspace extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Non-intrusive top status pill displayed whenever a paired phone is actively
+/// viewing or controlling this computer's screen, with a one-click Stop button.
+class _RemoteScreenTopBanner extends StatelessWidget {
+  const _RemoteScreenTopBanner({required this.screenHost});
+
+  final ScreenHostService screenHost;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<RemoteScreenSessionBanner?>(
+      valueListenable: screenHost.activeBanner,
+      builder: (context, banner, _) {
+        if (banner == null) return const SizedBox.shrink();
+        final l10n = context.l10n;
+        final deviceName = banner.deviceName.isNotEmpty
+            ? banner.deviceName
+            : l10n.mobileScreenDefaultDevice;
+        final message = banner.displayName.isNotEmpty
+            ? (banner.controlling
+                  ? l10n.mobileScreenBannerControllingDisplay(
+                      deviceName,
+                      banner.displayName,
+                    )
+                  : l10n.mobileScreenBannerViewingDisplay(
+                      deviceName,
+                      banner.displayName,
+                    ))
+            : (banner.controlling
+                  ? l10n.mobileScreenBannerControlling(deviceName)
+                  : l10n.mobileScreenBannerViewing(deviceName));
+        final accent = banner.controlling ? AppColors.caution : AppColors.added;
+        final fill = Color.alphaBlend(
+          accent.withValues(alpha: 0.14),
+          AppColors.surfaceRaised,
+        );
+
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: accent.withValues(alpha: 0.45)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.16),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: accent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    banner.controlling
+                        ? Codicons.remote
+                        : Codicons.deviceDesktop,
+                    size: 13,
+                    color: accent,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      message,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        height: 1.2,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IdeHover(
+                    message: l10n.mobileScreenBannerStopTooltip,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => unawaited(screenHost.stopAll()),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.removed.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: AppColors.removed.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Codicons.debugStop,
+                                size: 12,
+                                color: AppColors.removed,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                l10n.mobileScreenBannerStop,
+                                style: TextStyle(
+                                  color: AppColors.removed,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.2,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+enum _CenteredTitleBarSlot { leading, center, trailing }
+
+/// Places [leading] at [leftInset], [trailing] at [rightInset], and centres
+/// [center] across the full bar width — only nudging it inside the free span
+/// between [leading] and [trailing] when the window narrows.
+class _CenteredTitleBarDelegate extends MultiChildLayoutDelegate {
+  _CenteredTitleBarDelegate({
+    required this.leftInset,
+    required this.rightInset,
+  });
+
+  final double leftInset;
+  final double rightInset;
+
+  static const _gap = 8.0;
+
+  @override
+  void performLayout(Size size) {
+    var start = leftInset;
+    if (hasChild(_CenteredTitleBarSlot.leading)) {
+      final leading = layoutChild(
+        _CenteredTitleBarSlot.leading,
+        BoxConstraints.loose(size),
+      );
+      positionChild(
+        _CenteredTitleBarSlot.leading,
+        Offset(leftInset, (size.height - leading.height) / 2),
+      );
+      start += leading.width + _gap;
+    }
+    var end = rightInset;
+    if (hasChild(_CenteredTitleBarSlot.trailing)) {
+      final trailing = layoutChild(
+        _CenteredTitleBarSlot.trailing,
+        BoxConstraints.loose(size),
+      );
+      positionChild(
+        _CenteredTitleBarSlot.trailing,
+        Offset(
+          size.width - rightInset - trailing.width,
+          (size.height - trailing.height) / 2,
+        ),
+      );
+      end += trailing.width + _gap;
+    }
+    if (hasChild(_CenteredTitleBarSlot.center)) {
+      final avail = math.max(0.0, size.width - start - end);
+      final center = layoutChild(
+        _CenteredTitleBarSlot.center,
+        BoxConstraints(maxWidth: avail, maxHeight: size.height),
+      );
+      final maxLeft = math.max(start, size.width - end - center.width);
+      final left = ((size.width - center.width) / 2).clamp(start, maxLeft);
+      positionChild(
+        _CenteredTitleBarSlot.center,
+        Offset(left, (size.height - center.height) / 2),
+      );
+    }
+  }
+
+  @override
+  bool shouldRelayout(_CenteredTitleBarDelegate oldDelegate) =>
+      oldDelegate.leftInset != leftInset ||
+      oldDelegate.rightInset != rightInset;
+}
+
+/// Resolves the coordinator [AgentThread] owning a sidebar-hidden orchestrator
+/// worker [thread] via [SessionTools.orchestratorBridge] or [Workspace]'s
+/// persisted parent-session mapping (used for `ChatScreen.back` so worker
+/// 1-on-1 conversations show the native `SubagentHeader` back button,
+/// mouse-back, and Esc without eagerly opening closed sidebar threads).
+AgentThread? resolveOrchestratorParentThread(
+  Workspace workspace,
+  AgentThread thread,
+) {
+  final bridge = SessionTools.orchestratorBridge;
+  final sid = SessionTools.idOf(thread);
+  final parentId =
+      bridge?.parentSessionIdOf(sid) ??
+      bridge?.parentSessionIdOf(thread.id) ??
+      workspace.orchestratorParentSessionIdOfThread(thread);
+  if (parentId == null || parentId.trim().isEmpty) return null;
+  final trimmed = parentId.trim();
+  for (final candidate in workspace.threads) {
+    if (identical(candidate, thread)) continue;
+    if (candidate.id == trimmed ||
+        SessionTools.idOf(candidate) == trimmed ||
+        (candidate.isOpen && candidate.session.sessionId == trimmed)) {
+      return candidate;
+    }
+  }
+  return null;
 }

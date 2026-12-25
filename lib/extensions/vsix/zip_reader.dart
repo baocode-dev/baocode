@@ -9,8 +9,13 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+
+/// Deflated entries at or above this compressed or uncompressed size are
+/// inflated on a background isolate so large VSIX entries never block the UI.
+const int _isolateInflateThreshold = 64 * 1024;
 
 /// A malformed or unsupported archive.
 class ZipFormatException implements Exception {
@@ -114,12 +119,12 @@ class ZipReader {
         return _source.read(start, length);
       case 8:
         final raw = await _source.read(start, entry.compressedSize);
-        final inflated = Uint8List.fromList(
-          ZLibDecoder(raw: true).convert(raw),
-        );
-        return maxBytes == null || inflated.length <= maxBytes
-            ? inflated
-            : Uint8List.sublistView(inflated, 0, maxBytes);
+        if (entry.compressedSize >= _isolateInflateThreshold ||
+            entry.size >= _isolateInflateThreshold ||
+            raw.length >= _isolateInflateThreshold) {
+          return _inflateRawAside(raw, maxBytes);
+        }
+        return _inflateRaw(raw, maxBytes);
       default:
         throw ZipFormatException(
           'Unsupported ZIP compression ${entry.method}: ${entry.name}',
@@ -288,4 +293,19 @@ class _BytesSource implements _ZipSource {
 
   @override
   Future<void> close() async {}
+}
+
+Future<Uint8List> _inflateRawAside(Uint8List raw, int? maxBytes) {
+  final bytes =
+      raw.offsetInBytes == 0 && raw.lengthInBytes == raw.buffer.lengthInBytes
+      ? raw
+      : Uint8List.fromList(raw);
+  return Isolate.run(() => _inflateRaw(bytes, maxBytes));
+}
+
+Uint8List _inflateRaw(Uint8List raw, int? maxBytes) {
+  final inflated = Uint8List.fromList(ZLibDecoder(raw: true).convert(raw));
+  return maxBytes == null || inflated.length <= maxBytes
+      ? inflated
+      : inflated.sublist(0, maxBytes);
 }

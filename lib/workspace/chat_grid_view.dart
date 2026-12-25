@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../sidebar/sidebar.dart' show StatusIndicator;
 import '../theme/app_theme.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'chat_drag.dart';
 import 'chat_grid.dart';
@@ -74,6 +76,11 @@ class ChatGridView extends StatefulWidget {
   /// a drop goes beside it; further in, in its place.
   static const edgeZone = 1 / 3;
 
+  /// Within this distance from a pane's left or right edge while dragging a
+  /// tab inside its own header, the drag splits horizontally rather than
+  /// treating a slight slip on a tab as a split.
+  static const _headerSplitEdge = 40.0;
+
   @override
   State<ChatGridView> createState() => _ChatGridViewState();
 }
@@ -132,10 +139,12 @@ class _ChatGridViewState extends State<ChatGridView> {
     final rects = _layout(grid, size);
     if (rects.isEmpty) return null;
     final rearrange = widget.drag.rearranging;
+    final detach = widget.drag.detaching;
     if (rearrange && !grid.contains(thread)) return null;
+    if (detach && !grid.canDetach(thread)) return null;
     // A sidebar row shown already only focuses its pane. A title bar's
-    // drag can move it elsewhere in the grid instead.
-    if (!rearrange && rects[thread] != null) {
+    // drag moves the pane elsewhere; a tab's drag pulls that tab out.
+    if (!rearrange && !detach && rects[thread] != null) {
       final rect = rects[thread]!;
       return ChatDrop(
         thread: thread,
@@ -149,11 +158,20 @@ class _ChatGridViewState extends State<ChatGridView> {
       (a, b) => _distance(a.value, at) <= _distance(b.value, at) ? a : b,
     );
     if (rearrange && identical(thread, target)) return null;
+    final ownSlot = detach && identical(grid.ownerOf(thread), target);
+    // Still inside its own tab strip: a slight slip on a tab never splits
+    // top/bottom or drops on its center, and only dragging to the pane's
+    // left/right edges splits horizontally until the pointer leaves the header.
+    final inOwnHeader = ownSlot && at.dy < rect.top + AppMetrics.titleBarHeight;
     // Removing the moved pane frees its cells before splitting the target.
     final splitGrid = rearrange ? (grid.copy()..remove(thread)) : grid;
     PaneSide? side;
     var nearest = ChatGridView.edgeZone;
     for (final candidate in PaneSide.values) {
+      if (inOwnHeader &&
+          (candidate == PaneSide.top || candidate == PaneSide.bottom)) {
+        continue;
+      }
       if (!splitGrid.canSplit(target, candidate)) continue;
       final away = switch (candidate) {
         PaneSide.left => (at.dx - rect.left) / rect.width,
@@ -161,30 +179,41 @@ class _ChatGridViewState extends State<ChatGridView> {
         PaneSide.top => (at.dy - rect.top) / rect.height,
         PaneSide.bottom => (rect.bottom - at.dy) / rect.height,
       };
+      if (inOwnHeader && away * rect.width > ChatGridView._headerSplitEdge) {
+        continue;
+      }
       if (away < nearest) {
         nearest = away;
         side = candidate;
       }
     }
     if (side == null) {
+      if (ownSlot) return null;
       return ChatDrop(
         thread: thread,
         target: target,
         side: null,
         preview: rect,
         rearrange: rearrange,
+        detach: detach,
         // Of several, over the pane (a title bar's swaps them).
         covers: !rearrange && grid.length > 1,
       );
     }
-    final next = splitGrid.copy()..split(target, side, thread);
-    // A new line needs room for a pane at its least either side of it.
+    final ChatGrid<AgentThread> next;
+    if (detach) {
+      next = grid.copy();
+      if (!next.detach(thread, target, side: side)) return null;
+    } else {
+      next = splitGrid.copy()..split(target, side, thread);
+    }
+    // Room for each pane at its least, where the grid needs more than it did.
+    final before = grid.least(_min, _gap);
+    final after = next.least(_min, _gap);
     final growth = Size(
-      !grid.columnsSplit && next.columnsSplit
-          ? math.max(0, 2 * _min.width + _gap - size.width)
-          : 0,
-      !grid.rowsSplit && next.rowsSplit
-          ? math.max(0, 2 * _min.height + _gap - size.height)
+      after.width > before.width ? math.max(0, after.width - size.width) : 0,
+      after.height > before.height
+          ? math.max(0, after.height - size.height)
           : 0,
     );
     final windowRoom = widget.drag.room;
@@ -195,6 +224,7 @@ class _ChatGridViewState extends State<ChatGridView> {
       preview: _layout(next, size)[thread]!,
       growth: growth,
       rearrange: rearrange,
+      detach: detach,
       // Less than a pixel short is room enough.
       fits:
           windowRoom == null ||
@@ -204,8 +234,8 @@ class _ChatGridViewState extends State<ChatGridView> {
   }
 
   ChatPanePlace _place(ChatGrid<AgentThread> grid, AgentThread thread) => (
-    topLeft: grid.at(0) == thread,
-    topRight: grid.at(1) == thread,
+    topLeft: grid.topLeft == thread,
+    topRight: grid.topRight == thread,
     top: grid.touches(thread, PaneSide.top),
     alone: grid.length == 1,
   );
@@ -213,58 +243,25 @@ class _ChatGridViewState extends State<ChatGridView> {
   /// Where the line being dragged was when the drag began.
   double _dragStart = 0;
 
-  /// The ratio [part] of a line is at (see [_parts]).
-  static double _ratio(ChatGrid<AgentThread> grid, _LinePart part) =>
-      part.axis == Axis.horizontal
-      ? grid.columnRatioIn(part.index ?? 0)
-      : grid.rowRatioIn(part.index ?? 0);
-
-  static void _setRatio(
-    ChatGrid<AgentThread> grid,
-    _LinePart part,
-    double ratio,
-  ) {
-    if (part.axis == Axis.horizontal) {
-      grid.setColumnRatioIn(part.index ?? 0, ratio);
-    } else {
-      grid.setRowRatioIn(part.index ?? 0, ratio);
-    }
-  }
-
-  /// Drags [part] of the column line (or, vertical, the row line) [delta]
-  /// from where it was when the drag began.
-  void _dragLine(_LinePart part, double delta) {
-    final horizontal = part.axis == Axis.horizontal;
-    final extent = horizontal ? _size.width : _size.height;
-    if (extent <= 0) return;
-    final least = horizontal ? _min.width : _min.height;
-    final ratio =
-        ChatGrid.line(
-          (_dragStart + delta) / extent,
-          extent,
-          gap: _gap,
-          minPane: least,
-        ) /
-        extent;
-    _setRatio(widget.grid, part, ratio);
-    _moved.value++;
-  }
-
-  Widget _sash(_LinePart part) {
+  Widget _sash(GridLine line) {
     final grid = widget.grid;
-    final horizontal = part.axis == Axis.horizontal;
     return _GridSash(
-      axis: part.axis,
-      onStart: () => _dragStart = ChatGrid.line(
-        _ratio(grid, part),
-        horizontal ? _size.width : _size.height,
-        gap: _gap,
-        minPane: horizontal ? _min.width : _min.height,
-      ),
-      onDrag: (delta) => _dragLine(part, delta),
+      axis: grid.isColumnLine(line) ? Axis.horizontal : Axis.vertical,
+      onStart: () =>
+          _dragStart = grid.position(line, _size, gap: _gap, minPane: _min),
+      onDrag: (delta) {
+        grid.moveLine(
+          line,
+          _dragStart + delta,
+          size: _size,
+          gap: _gap,
+          minPane: _min,
+        );
+        _moved.value++;
+      },
       onEnd: () => widget.onLinesMoved?.call(),
       onReset: () {
-        _setRatio(grid, part, .5);
+        grid.centerLine(line);
         _moved.value++;
         widget.onLinesMoved?.call();
       },
@@ -294,8 +291,12 @@ class _ChatGridViewState extends State<ChatGridView> {
               child: widget.paneBuilder(context, thread, _place(grid, thread)),
             ),
           ),
-        for (final part in _parts(grid))
-          LayoutId(key: ValueKey(part.key), id: part, child: _sash(part)),
+        for (final line in grid.lines)
+          LayoutId(
+            key: ValueKey(_sashKey(grid, line)),
+            id: line,
+            child: _sash(line),
+          ),
         LayoutId(
           id: _GridPart.preview,
           child: _DropPreview(drag: widget.drag),
@@ -326,37 +327,17 @@ class KeepPaneFocus extends StatelessWidget {
 
 enum _GridPart { preview }
 
-/// A sash: on the column line ([Axis.horizontal], it moves across) or the
-/// row line; [index] the row (or column) of its part, null for the line
-/// that runs straight through the grid (see [ChatGrid.columnsFirst]).
-typedef _LinePart = ({Axis axis, int? index});
-
-extension on _LinePart {
-  /// `column sash`, or `row sash 1` for the row line's part in the right
-  /// column.
-  String get key =>
-      '${axis == Axis.horizontal ? 'column' : 'row'} sash'
-      '${index == null ? '' : ' $index'}';
-}
-
-/// The sashes [grid] has: the straight line's, and the other line's part
-/// in each row (or column) it runs through.
-List<_LinePart> _parts(ChatGrid<AgentThread> grid) {
-  final columnsFirst = grid.columnsFirst;
-  return [
-    if (grid.columnsSplit)
-      if (columnsFirst)
-        (axis: Axis.horizontal, index: null)
-      else
-        for (var row = 0; row < 2; row++)
-          if (grid.columnLineIn(row)) (axis: Axis.horizontal, index: row),
-    if (grid.rowsSplit)
-      if (!columnsFirst)
-        (axis: Axis.vertical, index: null)
-      else
-        for (var column = 0; column < 2; column++)
-          if (grid.rowLineIn(column)) (axis: Axis.vertical, index: column),
-  ];
+/// `column sash` for the first line between the columns (`row sash`, the
+/// rows); `column sash 2` for the third; `row sash 1` for the row line in
+/// the second column, `row sash 1.2` for the third in the second row's.
+String _sashKey(ChatGrid<AgentThread> grid, GridLine line) {
+  final axis = grid.isColumnLine(line) ? 'column' : 'row';
+  return switch (line) {
+    (group: null, index: 0) => '$axis sash',
+    (group: null, :final index) => '$axis sash $index',
+    (:final group?, index: 0) => '$axis sash $group',
+    (:final group?, :final index) => '$axis sash $group.$index',
+  };
 }
 
 /// The panes on [grid]'s rectangles (see [ChatGrid.layout]); the sashes on
@@ -384,29 +365,9 @@ class _GridLayout extends MultiChildLayoutDelegate {
         in grid.layout(size, gap: _gap, minPane: _min).entries) {
       if (hasChild(pane)) _place(pane, rect);
     }
-    final (:xs, :ys) = grid.lines(size, gap: _gap, minPane: _min);
-    // The straight line across the whole grid; each part of the other, from
-    // the edge up to it.
-    for (final part in _parts(grid)) {
-      if (!hasChild(part)) continue;
-      if (part.axis == Axis.horizontal) {
-        final x = xs[part.index ?? 0];
-        final y = ys[0];
-        final (top, bottom) = switch (part.index) {
-          0 => (0.0, y - _gap / 2),
-          1 => (y + _gap / 2, size.height),
-          _ => (0.0, size.height),
-        };
-        _place(part, Rect.fromLTRB(x - _gap / 2, top, x + _gap / 2, bottom));
-      } else {
-        final y = ys[part.index ?? 0];
-        final x = xs[0];
-        final (left, right) = switch (part.index) {
-          0 => (0.0, x - _gap / 2),
-          1 => (x + _gap / 2, size.width),
-          _ => (0.0, size.width),
-        };
-        _place(part, Rect.fromLTRB(left, y - _gap / 2, right, y + _gap / 2));
+    for (final line in grid.lines) {
+      if (hasChild(line)) {
+        _place(line, grid.lineRect(line, size, gap: _gap, minPane: _min));
       }
     }
     _place(_GridPart.preview, Offset.zero & size);
@@ -639,10 +600,14 @@ class _DragChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return OpticalDialogSurface.wrap(
       constraints: const BoxConstraints(maxWidth: 260),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(8),
+      showTopHighlight: false,
+      showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
+      fallbackDecoration: BoxDecoration(
         color: AppColors.surfaceRaised,
         border: Border.all(color: AppColors.partBorder),
         borderRadius: BorderRadius.circular(6),

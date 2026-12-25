@@ -42,6 +42,7 @@ class _Counting implements LinkConnection {
 void main() {
   Future<(LinkPeer, LinkPeer, _Counting)> pair({
     LinkRequestHandler? onRequest,
+    LinkChannelHandler? onChannel,
     LinkSessionMirror? mirror,
   }) async {
     final (phoneEnd, desktopEnd) = MemoryLinkConnection.pair(
@@ -49,7 +50,11 @@ void main() {
       b: 'desktop',
     );
     final counting = _Counting(phoneEnd);
-    final accepting = LinkPeer.accept(desktopEnd, onRequest: onRequest);
+    final accepting = LinkPeer.accept(
+      desktopEnd,
+      onRequest: onRequest,
+      onChannel: onChannel,
+    );
     final phone = await LinkPeer.connect(counting, mirror: mirror);
     // The desktop sees the control stream once something is on it.
     unawaited(phone.call('ping').catchError((Object _) => null));
@@ -99,6 +104,109 @@ void main() {
     expect(counting.opened, 3);
     // The control stream still answers.
     expect(await phone.call('state'), 'ok');
+  });
+
+  group('pieces', () {
+    Uint8List bytesOf(int length) =>
+        Uint8List.fromList([for (var i = 0; i < length; i++) i % 251]);
+
+    Future<Uint8List> gather(Stream<Uint8List> pieces) async {
+      final all = BytesBuilder(copy: false);
+      await pieces.forEach(all.add);
+      return all.takeBytes();
+    }
+
+    test('an answer of any size comes in pieces', () async {
+      final file = bytesOf(LinkLimits.piece * 2 + 10);
+      final (phone, _, counting) = await pair(
+        onRequest: (method, params) => switch (method) {
+          // One piece too large for a message: sent in parts.
+          LinkMethods.download when params['pieces'] == true => LinkPieces(
+            file.length,
+            Stream.value(file),
+          ),
+          LinkMethods.download => {'tooLarge': true},
+          _ => 'ok',
+        },
+      );
+      final answer = await phone.fetch(LinkMethods.download, {'pieces': true});
+      expect(answer, isA<LinkPieces>());
+      final pieces = answer! as LinkPieces;
+      expect(pieces.size, file.length);
+      final parts = await pieces.bytes.toList();
+      expect(parts, hasLength(3));
+      expect(parts.every((p) => p.length <= LinkLimits.piece), isTrue);
+      expect(
+        Uint8List.fromList([for (final p in parts) ...p]),
+        orderedEquals(file),
+      );
+      expect(counting.opened, 2);
+      // An answer not in pieces (a desktop before them), as it is.
+      expect(await phone.fetch(LinkMethods.download), {'tooLarge': true});
+      expect(await phone.call('state'), 'ok');
+    });
+
+    test('fewer pieces than said is an error', () async {
+      final (phone, _, _) = await pair(
+        onRequest: (method, params) => LinkPieces(10, Stream.value(bytesOf(4))),
+      );
+      final pieces = await phone.fetch(LinkMethods.download) as LinkPieces;
+      await expectLater(gather(pieces.bytes), throwsA(anything));
+    });
+
+    test('a request comes with pieces', () async {
+      final file = bytesOf(LinkLimits.piece + 5);
+      Uint8List? got;
+      final (phone, _, _) = await pair(
+        onRequest: (method, params) async {
+          final pieces = LinkPeer.piecesOf(params);
+          if (pieces == null) return 'none';
+          got = await gather(pieces.bytes);
+          return {'path': params['name'], 'size': pieces.size};
+        },
+      );
+      final answer = await phone.callWithPieces(
+        LinkMethods.uploadPieces,
+        {'name': 'a.bin'},
+        file.length,
+        Stream.fromIterable([
+          Uint8List.sublistView(file, 0, 3),
+          Uint8List.sublistView(file, 3),
+        ]),
+      );
+      expect(answer, {'path': 'a.bin', 'size': file.length});
+      expect(got, orderedEquals(file));
+      // None sent with a plain request, whatever its params say.
+      expect(await phone.fetch(LinkMethods.upload, {r'$pieces': 'x'}), 'none');
+    });
+
+    test('a request with pieces turned down stops sending', () async {
+      final (phone, _, _) = await pair(
+        onRequest: (method, params) =>
+            throw const LinkRemoteException('unknown', 'No such request'),
+      );
+      var asked = 0;
+      Stream<Uint8List> endless() async* {
+        while (true) {
+          asked++;
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+          yield bytesOf(1000);
+        }
+      }
+
+      await expectLater(
+        phone.callWithPieces(
+          LinkMethods.uploadPieces,
+          const {},
+          1 << 30,
+          endless(),
+        ),
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'unknown'),
+        ),
+      );
+      expect(asked, lessThan(1000));
+    });
   });
 
   test('the end of the connection fails what waits on it', () async {
@@ -534,6 +642,37 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(events, hasLength(4));
     });
+
+    test(
+      'sequenced session updates are acknowledged back to the desktop',
+      () async {
+        final mirror = LinkSessionMirror();
+        final slimmer = LinkSessionSlimmer();
+        final (phone, desktop, _) = await pair(
+          mirror: mirror,
+          onRequest: (method, params) => switch (method) {
+            LinkMethods.open => slimmer.encode(
+              update(0, [message('Hel')], 1),
+              full: true,
+            ),
+            _ => null,
+          },
+        );
+        final acks = <LinkEvent>[];
+        desktop.events.where((e) => e.name == LinkEvents.ack).listen(acks.add);
+        await phone.call(LinkMethods.open, {'session': 's'});
+        await desktop.emit(LinkEvents.session, {
+          ...slimmer.encode(
+            update(0, [message('Hello')], 1),
+            before: message('Hel'),
+          ),
+          'seq': 7,
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(acks, hasLength(1));
+        expect(acks.single.data, {'session': 's', 'seq': 7});
+      },
+    );
   });
 
   group('JSON append patches', () {
@@ -606,5 +745,135 @@ void main() {
     expect(await (await theirs).messages.toList(), [
       [1, 2, 3],
     ]);
+  });
+
+  group('duplex channels', () {
+    test('openChannel handshakes and carries raw binary frames both ways '
+        'concurrently with control RPCs', () async {
+      late LinkChannel serverChannel;
+      final serverReceived = <Uint8List>[];
+      final (phone, desktop, counting) = await pair(
+        onRequest: (method, params) => switch (method) {
+          'ping' => 'pong',
+          'echo' => params['v'],
+          _ => throw const LinkRemoteException('unknown', 'nope'),
+        },
+        onChannel: (method, params, channel) async {
+          expect(method, LinkMethods.screenStream);
+          expect(params, {'mode': 'preview', 'fps': 8});
+          expect(channel.handshake, {'mode': 'preview', 'fps': 8});
+          serverChannel = channel;
+          channel.incoming.listen(serverReceived.add, onError: (Object _) {});
+          // Queue a frame immediately before returning the handshake reply:
+          // LinkChannel must still emit the JSON reply first on the wire.
+          unawaited(channel.sendRaw(Uint8List.fromList([0x01, 0x00, 0x01])));
+          return {'ok': true, 'codec': 'h264', 'canControl': true};
+        },
+      );
+
+      final clientChannel = await phone.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+        'fps': 8,
+      });
+      expect(counting.opened, 2);
+      expect(clientChannel.isClosed, isFalse);
+      expect(clientChannel.handshake, {
+        'ok': true,
+        'codec': 'h264',
+        'canControl': true,
+      });
+
+      final clientReceived = <Uint8List>[];
+      final sub = clientChannel.incoming.listen(
+        clientReceived.add,
+        onError: (Object _) {},
+      );
+
+      await serverChannel.sendRaw(Uint8List.fromList([0x01, 0x00, 0x02]));
+      await clientChannel.sendRaw(Uint8List.fromList([0x10, 0x01, 0x42]));
+      await clientChannel.send(Uint8List.fromList([0x11, 0x7b, 0x7d]));
+
+      // Control RPCs continue unaffected while the channel is active.
+      expect(await phone.call('echo', {'v': 99}), 99);
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(clientReceived, [
+        Uint8List.fromList([0x01, 0x00, 0x01]),
+        Uint8List.fromList([0x01, 0x00, 0x02]),
+      ]);
+      expect(serverReceived, [
+        Uint8List.fromList([0x10, 0x01, 0x42]),
+        Uint8List.fromList([0x11, 0x7b, 0x7d]),
+      ]);
+
+      await clientChannel.close();
+      expect(clientChannel.isClosed, isTrue);
+      await expectLater(
+        clientChannel.sendRaw(Uint8List.fromList([1])),
+        throwsA(isA<LinkClosedException>()),
+      );
+      await serverChannel.done.timeout(const Duration(seconds: 2));
+      expect(serverChannel.isClosed, isTrue);
+      await sub.cancel();
+
+      // Control stream still works after the channel closes.
+      expect(await phone.call('echo', {'v': 100}), 100);
+      await desktop.close();
+    });
+
+    test('openChannel falls back to unknown when onChannel is unset', () async {
+      final (phone, desktop, _) = await pair(
+        onRequest: (method, params) => 'ok',
+      );
+      await expectLater(
+        phone.openChannel(LinkMethods.screenStream, {'mode': 'preview'}),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unknown,
+          ),
+        ),
+      );
+      expect(await phone.call('state'), 'ok');
+      await desktop.close();
+    });
+
+    test('openChannel propagates LinkRemoteException from handler', () async {
+      final (phone, desktop, _) = await pair(
+        onRequest: (method, params) => 'ok',
+        onChannel: (method, params, channel) {
+          throw const LinkRemoteException('denied', 'Screen sharing disabled');
+        },
+      );
+      await expectLater(
+        phone.openChannel(LinkMethods.screenStream),
+        throwsA(
+          isA<LinkRemoteException>()
+              .having((e) => e.code, 'code', 'denied')
+              .having((e) => e.message, 'message', 'Screen sharing disabled'),
+        ),
+      );
+      expect(await phone.call('state'), 'ok');
+      await desktop.close();
+    });
+
+    test('closing peer closes active channels', () async {
+      late LinkChannel serverChannel;
+      final (phone, desktop, _) = await pair(
+        onRequest: (method, params) => 'ok',
+        onChannel: (method, params, channel) {
+          serverChannel = channel;
+          return {'ok': true};
+        },
+      );
+      final clientChannel = await phone.openChannel(LinkMethods.screenStream);
+      expect(clientChannel.isClosed, isFalse);
+      expect(serverChannel.isClosed, isFalse);
+      await desktop.close();
+      await clientChannel.done.timeout(const Duration(seconds: 2));
+      expect(clientChannel.isClosed, isTrue);
+      expect(serverChannel.isClosed, isTrue);
+    });
   });
 }

@@ -1,8 +1,12 @@
+import 'dart:io';
+
 import 'package:bao_remote/claude.dart';
 import 'package:bao_remote/client.dart';
 import 'package:baocode/remote/remote_claude.dart';
+import 'package:baocode/remote/remote_host_settings.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 class _Process implements RemoteProcess {
   @override
@@ -10,11 +14,18 @@ class _Process implements RemoteProcess {
 }
 
 /// What runs Claude Code on a remote host, as its server saved in the app
-/// says: the CLI where the host has one, else BaoCode's own core.
+/// says (or [RemoteHostSettings] for `~/.ssh/config` hosts): the CLI where
+/// the host has one, else BaoCode's own core.
 void main() {
-  final previous = SshHosts.instance;
+  final previous = (SshHosts.instance, RemoteHostSettings.instance);
+  late Directory dir;
+  late RemoteHostSettings settings;
   late SshHosts hosts;
   setUp(() {
+    dir = Directory.systemTemp.createTempSync('baocode-remote-core-');
+    settings = RemoteHostSettings.instance = RemoteHostSettings(
+      file: p.join(dir.path, 'remote-hosts.json'),
+    );
     hosts = SshHosts.instance = SshHosts()
       ..savedServers = () => {
         'auto': const SshServer(hostName: 'a.example'),
@@ -25,7 +36,11 @@ void main() {
         'cli': const SshServer(hostName: 'c.example', core: SshCore.cli),
       };
   });
-  tearDown(() => SshHosts.instance = previous);
+  tearDown(() {
+    SshHosts.instance = previous.$1;
+    RemoteHostSettings.instance = previous.$2;
+    dir.deleteSync(recursive: true);
+  });
 
   /// The cores [host] was started with, the CLI's missing when not
   /// [installed]; what came of it.
@@ -33,6 +48,8 @@ void main() {
     String host, {
     required bool model,
     required bool installed,
+    bool install = false,
+    bool hasUpstreams = false,
   }) async {
     final tried = <String?>[];
     Object? outcome;
@@ -40,7 +57,8 @@ void main() {
       outcome = await startRemoteCore(
         hosts[host],
         model: model,
-        install: false,
+        install: install,
+        hasUpstreams: hasUpstreams,
         start: (core) async {
           tried.add(core);
           if (core == null && !installed) {
@@ -63,23 +81,71 @@ void main() {
     expect(outcome, isA<RemoteProcess>());
   });
 
-  test("automatic, on Claude Code's own model: the CLI, which the built-in "
-      'core cannot run', () async {
+  test("automatic, on Claude Code's own model: the CLI the host has; else "
+      'a model asked for when no upstreams exist, or ClaudeNotInstalled when '
+      'upstreams are already configured', () async {
+    expect((await start('auto', model: false, installed: true)).$1, [null]);
     final (tried, outcome) = await start(
       'auto',
       model: false,
       installed: false,
+      install: true,
     );
     expect(tried, [null]);
-    expect(outcome, isA<ClaudeNotInstalled>());
+    expect(
+      outcome,
+      isA<ClaudeNoModel>().having(
+        (e) => e.message,
+        'message',
+        contains('Settings → SSH'),
+      ),
+    );
+
+    final (triedWithUpstreams, outcomeWithUpstreams) = await start(
+      'auto',
+      model: false,
+      installed: false,
+      install: true,
+      hasUpstreams: true,
+    );
+    expect(triedWithUpstreams, [null]);
+    expect(outcomeWithUpstreams, isA<ClaudeNotInstalled>());
   });
 
-  test('a host not saved in the app: automatic', () async {
+  test('a host not saved in the app: automatic by default, or its '
+      'RemoteHostSettings core', () async {
     expect(remoteCoreOf('me@elsewhere'), SshCore.auto);
     expect((await start('me@elsewhere', model: true, installed: false)).$1, [
       null,
       'builtin',
     ]);
+
+    settings.setCore('home-imac', SshCore.builtin);
+    expect(remoteCoreOf('home-imac'), SshCore.builtin);
+    expect((await start('home-imac', model: true, installed: true)).$1, [
+      'builtin',
+    ]);
+
+    // Saved in remote-hosts.json and read back; automatic is omitted.
+    final reloaded = RemoteHostSettings(
+      file: p.join(dir.path, 'remote-hosts.json'),
+    );
+    expect(reloaded.core('home-imac'), SshCore.builtin);
+    settings.setCore('home-imac', SshCore.auto);
+    expect(
+      RemoteHostSettings(file: p.join(dir.path, 'remote-hosts.json'))
+          .core('home-imac'),
+      SshCore.auto,
+    );
+    expect(
+      File(p.join(dir.path, 'remote-hosts.json')).readAsStringSync().trim(),
+      '{}',
+    );
+  });
+
+  test('saved server core takes precedence over RemoteHostSettings', () {
+    settings.setCore('cli', SshCore.builtin);
+    expect(remoteCoreOf('cli'), SshCore.cli);
   });
 
   test(

@@ -1,10 +1,40 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:path/path.dart' as p;
 
 import '../platform/data_dir.dart';
 import 'bot_folders.dart';
 
 class DataBotFolders implements BotFolders {
+  static const _deletingPrefix = '.deleting-';
+  static final _deleting = <String>{};
+  static final _pendingDeletes = <Future<void>>{};
+  static int _nonce = 0;
+
+  @visibleForTesting
+  static Future<void> drainPendingDeletes() async {
+    while (_pendingDeletes.isNotEmpty) {
+      await Future.wait(_pendingDeletes.toList());
+    }
+  }
+
+  static void _deleteAsync(String path) {
+    if (!_deleting.add(path)) return;
+    late final Future<void> task;
+    task = Directory(path)
+        .delete(recursive: true)
+        .then<void>((_) {}, onError: (_) {})
+        .whenComplete(() {
+          _deleting.remove(path);
+          _pendingDeletes.remove(task);
+        });
+    _pendingDeletes.add(task);
+    unawaited(task);
+  }
+
   @override
   String? get root => DataDirectory.current.botsDir;
 
@@ -13,10 +43,16 @@ class DataBotFolders implements BotFolders {
     final root = this.root;
     if (root == null) return const [];
     try {
-      return [
-        for (final entry in Directory(root).listSync())
-          if (entry is Directory) entry.path,
-      ]..sort();
+      final result = <String>[];
+      for (final entry in Directory(root).listSync()) {
+        if (entry is! Directory) continue;
+        if (p.basename(entry.path).startsWith(_deletingPrefix)) {
+          _deleteAsync(entry.path);
+          continue;
+        }
+        result.add(entry.path);
+      }
+      return result..sort();
     } on FileSystemException {
       return const [];
     }
@@ -33,10 +69,40 @@ class DataBotFolders implements BotFolders {
 
   @override
   void delete(String folder) {
+    final normalized = p.normalize(folder);
+    final parent = p.dirname(normalized);
+    final dir = Directory(normalized);
+    if (parent != normalized) {
+      final tomb = p.join(
+        parent,
+        '$_deletingPrefix${DateTime.now().microsecondsSinceEpoch}-${++_nonce}',
+      );
+      try {
+        dir.renameSync(tomb);
+        _deleteAsync(tomb);
+        return;
+      } on FileSystemException {
+        // Gone already, or cannot rename (e.g. locked on Windows): fall back
+        // to asynchronous recursive removal if still present.
+      }
+    }
     try {
-      Directory(folder).deleteSync(recursive: true);
+      if (!dir.existsSync()) return;
     } on FileSystemException {
-      // Gone already.
+      return;
+    }
+    _deleteAsync(normalized);
+  }
+
+  @override
+  List<String> filesIn(String folder) {
+    try {
+      return [
+        for (final entry in Directory(folder).listSync())
+          if (entry is File) entry.path,
+      ]..sort();
+    } on FileSystemException {
+      return const [];
     }
   }
 

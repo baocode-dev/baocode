@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import '../../ide/ide_menu.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 
 /// A setting's choice, a dropdown of the others: as wide as the choice
@@ -32,21 +34,58 @@ class SettingsDropdown extends StatefulWidget {
 
 class _SettingsDropdownState extends State<SettingsDropdown> {
   bool _hover = false;
+  bool _openMenu = false;
+  Completer<void>? _dismiss;
+
+  @override
+  void dispose() {
+    _dismiss?.complete();
+    super.dispose();
+  }
+
+  @override
+  void deactivate() {
+    _hover = false;
+    _openMenu = false;
+    super.deactivate();
+  }
 
   void _open() {
     final box = context.findRenderObject()! as RenderBox;
+    setState(() => _openMenu = true);
+    final dismiss = _dismiss = Completer<void>();
     unawaited(
       showIdeMenu(
         context,
         anchor: box.localToGlobal(Offset.zero) & box.size,
+        secondary: true,
         entries: widget.entries(),
-      ),
+        dismiss: dismiss.future,
+      ).whenComplete(() {
+        if (_dismiss == dismiss) _dismiss = null;
+        if (mounted) setState(() => _openMenu = false);
+      }),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    final lit = _hover || _openMenu;
+    final fg = style != null && lit
+        ? AppColors.textPrimary
+        : colors['dropdown.foreground'];
+    final chevronColor = style != null
+        ? _openMenu
+              ? AppColors.accent
+              : _hover
+              ? AppColors.textPrimary
+              : AppColors.textMuted
+        : fg;
+    // Menu triggers stay flat at rest (no button fill, border, or elevation)
+    // and reveal a restrained optical sheen on hover or while the menu is open.
+    final radius = BorderRadius.circular(6);
     return Semantics(
       button: true,
       label: widget.semanticLabel,
@@ -59,14 +98,18 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _open,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            borderRadius: radius,
+            hovered: _hover,
+            selected: _openMenu,
             width: widget.width,
             height: 26,
             constraints: const BoxConstraints(maxWidth: 260),
             padding: const EdgeInsets.only(left: 9, right: 6),
-            decoration: BoxDecoration(
+            fallbackDecoration: BoxDecoration(
               color: _hover ? AppColors.hover : Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: radius,
               border: Border.all(color: AppColors.borderStrong),
             ),
             child: Row(
@@ -78,18 +121,11 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
                     widget.current,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors['dropdown.foreground'],
-                      fontSize: 12.5,
-                    ),
+                    style: TextStyle(color: fg, fontSize: 12.5),
                   ),
                 ),
                 const SizedBox(width: 4),
-                Icon(
-                  Codicons.chevronDown,
-                  size: 13,
-                  color: colors['dropdown.foreground'],
-                ),
+                Icon(Codicons.chevronDown, size: 13, color: chevronColor),
               ],
             ),
           ),

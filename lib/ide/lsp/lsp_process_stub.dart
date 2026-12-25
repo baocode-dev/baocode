@@ -19,5 +19,7 @@ abstract final class LspProcesses {
 
   static List<String> list(String path) => const [];
 
+  static String? readFile(String path, {int maxBytes = 65536}) => null;
+
   static int? get ownPid => null;
 }

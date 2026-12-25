@@ -20,6 +20,19 @@ class StepClock extends ChangeNotifier {
   /// What every step waits for the next of: a 30th of a second.
   static const frame = Duration(microseconds: 33333);
 
+  static final Set<StepClock> _running = {};
+  static final _StepClockLifecycle _lifecycle = _StepClockLifecycle();
+
+  static int? get _activeFrameMicros =>
+      switch (WidgetsBinding.instance.lifecycleState) {
+        null ||
+        AppLifecycleState.resumed ||
+        AppLifecycleState.inactive => frame.inMicroseconds,
+        AppLifecycleState.hidden ||
+        AppLifecycleState.paused ||
+        AppLifecycleState.detached => null,
+      };
+
   Duration _step;
   Timer? _timer;
   int _ticks = 0;
@@ -33,14 +46,10 @@ class StepClock extends ChangeNotifier {
     if (value == _step) return;
     _step = value;
     _ticks = _now ~/ value.inMicroseconds;
-    if (isRunning) {
-      _timer!.cancel();
-      _due = 0;
-      _schedule();
-    }
+    if (isRunning) _reschedule();
   }
 
-  bool get isRunning => _timer != null;
+  bool get isRunning => _running.contains(this);
 
   /// The steps of the shared clock gone, as last told.
   int get ticks => _ticks;
@@ -63,6 +72,10 @@ class StepClock extends ChangeNotifier {
 
   void start() {
     if (isRunning || _disposed) return;
+    if (_running.isEmpty) {
+      WidgetsBinding.instance.addObserver(_lifecycle);
+    }
+    _running.add(this);
     _ticks = _now ~/ _step.inMicroseconds;
     _due = 0;
     _schedule();
@@ -71,20 +84,33 @@ class StepClock extends ChangeNotifier {
   void stop() {
     _timer?.cancel();
     _timer = null;
+    if (_running.remove(this) && _running.isEmpty) {
+      WidgetsBinding.instance.removeObserver(_lifecycle);
+    }
+  }
+
+  void _reschedule() {
+    if (!isRunning || _disposed) return;
+    _timer?.cancel();
+    _timer = null;
+    _due = 0;
+    _schedule();
   }
 
   // [clock]'s, which tests make up as they pump.
   static int get _now => clock.now().microsecondsSinceEpoch;
 
   void _schedule() {
+    final frame = _activeFrameMicros;
+    if (frame == null) return;
     final step = _step.inMicroseconds;
-    final frame = StepClock.frame.inMicroseconds;
     final now = _now;
     // From the step last told while that is still to come: a timer a little
     // early sets the next step, not the same one again.
     final next = (math.max(now, _due) ~/ step + 1) * step;
     final due = _due = (next + frame - 1) ~/ frame * frame;
     _timer = Timer(Duration(microseconds: due - now), () {
+      if (!isRunning || _disposed) return;
       // A step on at least; a late timer's steps as far as they have come.
       _ticks = math.max(_ticks + 1, math.max(_now, due) ~/ step);
       _schedule();
@@ -167,4 +193,13 @@ class StepLoop extends Animation<double> {
 
   @override
   void removeStatusListener(AnimationStatusListener listener) {}
+}
+
+class _StepClockLifecycle with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    for (final clock in List.of(StepClock._running)) {
+      clock._reschedule();
+    }
+  }
 }

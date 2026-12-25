@@ -10,6 +10,7 @@ import '../../l10n/l10n.dart';
 import '../../models/model_icons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../usage_ledger.dart';
 import '../usage_prices.dart';
 import '../usage_record.dart';
@@ -137,7 +138,7 @@ class _UsageCallsListState extends State<UsageCallsList> {
   static const _wideWidth = 680.0;
 
   /// Wide enough for its bar a column of its own (else under the model).
-  static const _barColumnWidth = 900.0;
+  static const _barColumnWidth = 960.0;
 
   Widget _list(
     BuildContext context,
@@ -153,41 +154,78 @@ class _UsageCallsListState extends State<UsageCallsList> {
     for (final call in [...calls, ...widget.underway]) {
       if (call.total > scale) scale = call.total;
     }
-    return Column(
+    // Concurrent calls can share the same millisecond, session, agent and
+    // model (or appear in underway and calls during handoff): disambiguate
+    // oldest-first so existing rows keep their keys as newer calls arrive,
+    // and separate underway rows from kept ones so Column never sees
+    // duplicate keys.
+    final start = calls.length - count;
+    final seenCalls = <Object, int>{};
+    final callKeys = List<Object>.generate(count, (i) {
+      final base = _keyOf(calls[start + i]);
+      final occurrence = seenCalls[base] ?? 0;
+      seenCalls[base] = occurrence + 1;
+      return ('call', base, occurrence);
+    });
+    final seenUnderway = <Object, int>{};
+    final underwayKeys = List<Object>.generate(widget.underway.length, (i) {
+      final base = _keyOf(widget.underway[i]);
+      final occurrence = seenUnderway[base] ?? 0;
+      seenUnderway[base] = occurrence + 1;
+      return ('underway', base, occurrence);
+    });
+    // A kept call's row as last built, while its call and what it shows
+    // are the same: the same widget, so that it is not built again. The
+    // list is built again each second while a call is under way.
+    final rows = <Object, _CallRow>{};
+    _CallRow row(UsageCall call, Object key) {
+      final open = _open == key;
+      final session = widget.showSession
+          ? widget.sessionLabel?.call(call)
+          : null;
+      final last = _rows[key];
+      if (last != null &&
+          identical(last.call, call) &&
+          last.wide == wide &&
+          last.barColumn == barColumn &&
+          last.scale == scale &&
+          last.open == open &&
+          last.session == session &&
+          last.ledger == widget.ledger) {
+        return rows[key] = last;
+      }
+      return rows[key] = _CallRow(
+        key: ValueKey(key),
+        wide: wide,
+        barColumn: barColumn,
+        scale: scale,
+        call: call,
+        open: open,
+        session: session,
+        ledger: widget.ledger,
+        onTap: () => setState(() => _open = _open == key ? null : key),
+      );
+    }
+
+    final list = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (wide) _CallHeader(barColumn: barColumn),
-        for (final call in widget.underway.reversed)
+        for (var i = widget.underway.length - 1; i >= 0; i--)
           _CallRow(
-            key: ValueKey(_keyOf(call)),
+            key: ValueKey(underwayKeys[i]),
             wide: wide,
             barColumn: barColumn,
             scale: scale,
-            call: call,
+            call: widget.underway[i],
             open: false,
             underway: true,
             session: widget.showSession
-                ? widget.sessionLabel?.call(call)
+                ? widget.sessionLabel?.call(widget.underway[i])
                 : null,
             ledger: widget.ledger,
           ),
-        for (final call in calls.reversed.take(count))
-          _CallRow(
-            key: ValueKey(_keyOf(call)),
-            wide: wide,
-            barColumn: barColumn,
-            scale: scale,
-            call: call,
-            open: _open == _keyOf(call),
-            session: widget.showSession
-                ? widget.sessionLabel?.call(call)
-                : null,
-            ledger: widget.ledger,
-            onTap: () => setState(() {
-              final key = _keyOf(call);
-              _open = _open == key ? null : key;
-            }),
-          ),
+        for (var i = count - 1; i >= 0; i--) row(calls[start + i], callKeys[i]),
         if (count < calls.length)
           Padding(
             padding: const EdgeInsets.only(top: 6),
@@ -215,7 +253,12 @@ class _UsageCallsListState extends State<UsageCallsList> {
           ),
       ],
     );
+    _rows = rows;
+    return list;
   }
+
+  /// The kept calls' rows as last built, by [_keyOf].
+  Map<Object, _CallRow> _rows = const {};
 }
 
 /// The columns of a wide [UsageCallsList]: the numbers' widths.
@@ -225,10 +268,14 @@ abstract final class _Columns {
   static const number = 50.0;
 
   /// A time's, a speed's: shorter numbers.
-  static const time2 = 44.0;
+  static const time2 = 50.0;
   static const speed = 40.0;
   static const total = 52.0;
   static const cost = 56.0;
+
+  /// Horizontal gap before each right-aligned numeric column so adjacent
+  /// values (e.g. `4,733` and `2m 17s`) never run together.
+  static const gap = 8.0;
 }
 
 class _CallHeader extends StatelessWidget {
@@ -239,9 +286,12 @@ class _CallHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    Widget number(String label, [double width = _Columns.number]) => SizedBox(
-      width: width,
-      child: Text(label, textAlign: TextAlign.right, style: UsageText.faint),
+    Widget number(String label, [double width = _Columns.number]) => Padding(
+      padding: const EdgeInsets.only(left: _Columns.gap),
+      child: SizedBox(
+        width: width,
+        child: Text(label, textAlign: TextAlign.right, style: UsageText.faint),
+      ),
     );
     return Container(
       padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
@@ -345,9 +395,9 @@ class _CallRow extends StatelessWidget {
           color: AppColors.textFaint,
         );
 
-  /// What it cost, at its model's price; null unpriced.
-  String? get _cost => switch (UsagePrices.current.priceOf(call)) {
-    final price? => UsagePrices.money(price.cost(call), price.currency),
+  /// What it cost (reported or at its model's price); null unpriced.
+  String? get _cost => switch (UsagePrices.current.callCost(call)) {
+    (:final amount, :final currency) => UsagePrices.money(amount, currency),
     null => null,
   };
 
@@ -383,14 +433,17 @@ class _CallRow extends StatelessWidget {
   /// A call a row: its numbers in the header's columns.
   Widget _wide(BuildContext context, bool hovered) {
     final number = UsageText.tabular.copyWith(color: AppColors.textMuted);
-    Widget cell(String text, [double width = _Columns.number]) => SizedBox(
-      width: width,
-      child: Text(
-        text,
-        textAlign: TextAlign.right,
-        maxLines: 1,
-        overflow: TextOverflow.clip,
-        style: number,
+    Widget cell(String text, [double width = _Columns.number]) => Padding(
+      padding: const EdgeInsets.only(left: _Columns.gap),
+      child: SizedBox(
+        width: width,
+        child: Text(
+          text,
+          textAlign: TextAlign.right,
+          maxLines: 1,
+          overflow: TextOverflow.clip,
+          style: number,
+        ),
       ),
     );
     String count(int n) => n == 0 ? '—' : UsageFormat.tokens(n);
@@ -430,10 +483,14 @@ class _CallRow extends StatelessWidget {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
     );
-    return Container(
+    return OpticalControlSurface(
+      tier: OpticalControlTier.row,
+      hovered: hovered,
+      selected: open,
+      enabled: !underway,
       height: 28,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
+      fallbackDecoration: BoxDecoration(
         color: open || hovered ? AppColors.hover : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
       ),
@@ -501,22 +558,28 @@ class _CallRow extends StatelessWidget {
               child: _marks(context),
             ),
           ),
-          SizedBox(
-            width: _Columns.total,
-            child: Text(
-              UsageFormat.tokens(call.total),
-              textAlign: TextAlign.right,
-              style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
+          Padding(
+            padding: const EdgeInsets.only(left: _Columns.gap),
+            child: SizedBox(
+              width: _Columns.total,
+              child: Text(
+                UsageFormat.tokens(call.total),
+                textAlign: TextAlign.right,
+                style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
+              ),
             ),
           ),
-          SizedBox(
-            width: _Columns.cost,
-            child: Text(
-              (underway ? null : _cost) ?? '—',
-              textAlign: TextAlign.right,
-              maxLines: 1,
-              overflow: TextOverflow.clip,
-              style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
+          Padding(
+            padding: const EdgeInsets.only(left: _Columns.gap),
+            child: SizedBox(
+              width: _Columns.cost,
+              child: Text(
+                (underway ? null : _cost) ?? '—',
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.clip,
+                style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
+              ),
             ),
           ),
         ],
@@ -576,9 +639,13 @@ class _CallRow extends StatelessWidget {
           builder: (context, hovered) => GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.row,
+              hovered: hovered,
+              selected: open,
+              enabled: !underway,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
+              fallbackDecoration: BoxDecoration(
                 color: open || hovered ? AppColors.hover : Colors.transparent,
                 borderRadius: BorderRadius.circular(6),
               ),
@@ -754,8 +821,11 @@ class UsageCallDetail extends StatelessWidget {
       ),
       (
         l10n.ustatCost,
-        switch (UsagePrices.current.priceOf(call)) {
-          final price? => UsagePrices.money(price.cost(call), price.currency),
+        switch (UsagePrices.current.callCost(call)) {
+          (:final amount, :final currency) => UsagePrices.money(
+            amount,
+            currency,
+          ),
           null => null,
         },
       ),
@@ -951,19 +1021,21 @@ class UsageCallBar extends StatelessWidget {
     final faint = UsageText.faint.copyWith(
       fontFeatures: const [FontFeature.tabularFigures()],
     );
-    final price = UsagePrices.current.priceOf(call);
+    final reported = (call.costUsd ?? 0) > 0;
+    final price = reported ? null : UsagePrices.current.priceOf(call);
+    final cost = UsagePrices.current.callCost(call);
     return IdeHover(
       followMouse: true,
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (price != null)
+          if (cost != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 2),
               child: Text(
                 '${l10n.ustatCost}  '
-                '${UsagePrices.money(price.cost(call), price.currency)}',
+                '${UsagePrices.money(cost.amount, cost.currency)}',
                 style: number,
               ),
             ),

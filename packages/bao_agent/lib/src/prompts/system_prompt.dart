@@ -5,6 +5,13 @@ library;
 String identityLine({required String productName}) =>
     'You are the coding agent built into $productName.';
 
+/// The built-in core's default system prompt (its identity line and core
+/// instructions), shown in Settings as reference and as the starting text
+/// when replacing it.
+String defaultCoreSystemPrompt({String productName = 'BaoCode'}) =>
+    '${identityLine(productName: productName)}\n\n'
+    '${coreInstructions(productName: productName)}';
+
 /// What the model is told of itself and its work, all sessions alike.
 String coreInstructions({required String productName}) => '''
 You work with the user on their software: you read and change their code, run commands, and answer their questions about it, with the tools you are given here.
@@ -51,7 +58,7 @@ Most of what you are asked is software work: fixing bugs, adding features, refac
 Point at code as `file_path:line_number`, so the user can go to it.
 
 # Models
-The newest Claude models are the Claude 5 family: Fable 5.1 (claude-fable-5-1), Opus 5.5 (claude-opus-5-5), Sonnet 5.5 (claude-sonnet-5-5) and Haiku 5.5 (claude-haiku-5-5). An AI application you build should use the newest, most capable of them unless the user wants otherwise.''';
+The newest Claude models are the Claude 5 family: Fable 5.2 (claude-fable-5-2), Opus 5.5 (claude-opus-5-5), Sonnet 5.5 (claude-sonnet-5-5) and Haiku 5.5 (claude-haiku-5-5). An AI application you build should use the newest, most capable of them unless the user wants otherwise.''';
 
 /// How the agent keeps what it learns across conversations: one file a
 /// fact in [dir], indexed by its `MEMORY.md`.
@@ -178,9 +185,21 @@ String attributionReminder({required String commit, required String pr}) {
     'own instructions on them, in CLAUDE.md or memory, come first, but add '
     'none that are not here):\n',
   );
-  if (commit.isNotEmpty) out.write('- A commit message ends with:\n$commit\n');
+  if (commit.isNotEmpty) {
+    out.write('- A commit message ends with:\n$commit\n');
+  } else {
+    out.write(
+      '- Do not add any Co-Authored-By trailer or attribution line to commit '
+      'messages.\n',
+    );
+  }
   if (pr.isNotEmpty) {
     out.write('- A pull request description ends with:\n$pr\n');
+  } else {
+    out.write(
+      '- Do not add any attribution or "Generated with" line to pull request '
+      'descriptions.\n',
+    );
   }
   out.write('</system-reminder>\n');
   return out.toString();

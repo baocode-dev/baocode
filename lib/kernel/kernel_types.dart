@@ -96,7 +96,7 @@ class FileSuggestion {
 
   final String path;
 
-  bool get isDirectory => path.endsWith('/');
+  bool get isDirectory => path.endsWith('/') || path.endsWith(r'\');
 }
 
 enum ContextKind {
@@ -451,6 +451,7 @@ class UsageStats {
     this.limitsState = LimitsState.idle,
     this.limitsOffBy,
     this.cache,
+    this.account,
   });
 
   final double? costUsd;
@@ -462,11 +463,22 @@ class UsageStats {
 
   /// Null until a request to the model is known.
   final PromptCache? cache;
+
+  /// Masked account identifier (e.g. `al***th@gmail.com`) whose plan usage
+  /// is shown, when known.
+  final String? account;
 }
 
 /// What the agent is busy with while nothing of it shows: waiting on its
-/// model, or compacting the conversation.
-enum KernelActivityKind { waiting, compacting }
+/// model, compacting the conversation, retrying a failed request, running a
+/// foreground tool or subagent, or stalled without progress.
+enum KernelActivityKind {
+  waiting,
+  compacting,
+  retrying,
+  runningTool,
+  waitingSubagent,
+}
 
 class KernelActivity {
   const KernelActivity(this.kind, this.since);
@@ -517,6 +529,7 @@ class KernelHealth {
     this.detail,
     this.missingFolder,
     this.noModel = false,
+    this.noModelNote,
   });
 
   static const idle = KernelHealth(KernelHealthStatus.idle);
@@ -537,6 +550,10 @@ class KernelHealth {
   /// Whether what it lacks is a model to run on (BaoCode's own core with
   /// no upstream turned on): offered setting one up rather than a retry.
   final bool noModel;
+
+  /// With [noModel]: said in place of the usual offer, for the user (the
+  /// welcome demo's: that it is one).
+  final String? noModelNote;
 }
 
 /// A task the kernel runs beside the conversation: a background command, a
@@ -550,6 +567,7 @@ class KernelTask {
     required this.startedAt,
     this.toolUseId,
     this.background = true,
+    this.stoppable = true,
     this.summary,
     this.outputFile,
   });
@@ -565,6 +583,9 @@ class KernelTask {
   final String? toolUseId;
   final bool background;
 
+  /// Whether the user can stop this task directly from the UI via `stop_task`.
+  final bool stoppable;
+
   /// Its last progress line, or how it ended.
   final String? summary;
 
@@ -575,6 +596,7 @@ class KernelTask {
     CommandStatus? status,
     String? summary,
     bool? background,
+    bool? stoppable,
     String? description,
     String? outputFile,
   }) => KernelTask(
@@ -585,6 +607,7 @@ class KernelTask {
     startedAt: startedAt,
     toolUseId: toolUseId,
     background: background ?? this.background,
+    stoppable: stoppable ?? this.stoppable,
     summary: summary ?? this.summary,
     outputFile: outputFile ?? this.outputFile,
   );

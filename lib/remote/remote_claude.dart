@@ -8,10 +8,15 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:bao_agent/bao_agent.dart' show newUuid;
 import 'package:bao_remote/claude.dart';
 import 'package:bao_remote/client.dart';
 import 'package:bao_remote/files.dart' show IdeFileNotFoundException;
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:path/path.dart' as p;
 
 import '../kernel/agent_kernel.dart';
 import '../kernel/claude_code/claude_code_transport.dart';
@@ -20,9 +25,22 @@ import '../kernel/claude_code/claude_haiku.dart';
 import '../kernel/claude_code/claude_storage_io.dart';
 import '../kernel/claude_code/dart_core_transport.dart';
 import '../kernel/claude_code/process_transport.dart';
+import '../kernel/plugins/kernel_plugin_manager.dart' show KernelPluginManager;
+import '../kernel/plugins/kernel_plugin_manager_io.dart'
+    show IoKernelPluginManager;
+import '../kernel/plugins/plugin_transport_factory_io.dart'
+    show RemoteWorkspaceConfig, startPlugin, startPluginTransport;
 import '../models/launch_environment.dart';
+import '../models/model_providers.dart';
+import '../platform/data_dir.dart' show DataDirectory;
+import 'local_tools.dart';
 import 'remote_claude_install.dart';
+import 'remote_host_settings.dart';
 import 'remote_location.dart';
+import 'remote_mcp_server.dart';
+import 'remote_plugin_host.dart' show RemotePluginHost;
+import 'remote_session_store.dart';
+import 'remote_skills.dart';
 import 'ssh_host.dart';
 import 'port_forwards.dart';
 
@@ -31,12 +49,22 @@ import 'port_forwards.dart';
 const remoteClaudeInstallCommand =
     'curl -fsSL https://claude.ai/install.sh | bash';
 
+/// Why a remote session without an upstream model cannot fall back to
+/// BaoCode's own core on [host].
+String remoteClaudeNoModel(String host) =>
+    'No model to run on ${RemoteLocation.hostName(host)}: BaoCode\'s own core '
+    'runs on the upstreams of Settings → Models. Add one there, or switch '
+    'this server\'s core to the Claude Code CLI in Settings → SSH.';
+
 /// Claude Code where [launch]'s project is: on its host for a remote one.
 /// BaoCode's own core only on an upstream's model ([ClaudeLaunch.env]):
-/// never on what the machine's Claude Code setup names.
+/// never on what the machine's Claude Code setup names; always on one
+/// only it runs on ([ClaudeLaunch.builtinCore]).
 Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   final host = RemoteLocation.hostOf(launch.cwd);
   if (host == null) {
+    if (launch.pluginId != null) return startPlugin(launch);
+    if (launch.builtinCore && launch.env != null) return startDartCore(launch);
     // On this machine: BaoCode's own core, unless the CLI is picked.
     return switch (ClaudeCore.current()) {
       ClaudeCore.builtin when launch.env == null => throw const ClaudeNoModel(
@@ -46,27 +74,229 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
       ClaudeCore.cli => startClaudeProcess(launch),
     };
   }
+  if (launch.pluginId case final pluginId?) {
+    return _startRemotePlugin(host, pluginId, launch);
+  }
   return RemoteClaudeTransport.start(SshHosts.instance[host], launch);
 }
 
-/// What runs Claude Code on [host]: as its server saved in the app says;
-/// as ssh reaches it otherwise (one of ~/.ssh/config, one typed), the CLI
-/// where it has one, else BaoCode's own core.
+Future<String> _remoteWorkspaceScratchDir(String host, String remoteCwd) async {
+  final manager = KernelPluginManager.current;
+  final handoffDir = manager is IoKernelPluginManager
+      ? manager.handoffDir
+      : null;
+  final base = handoffDir != null && handoffDir.isNotEmpty
+      ? p.dirname(handoffDir)
+      : DataDirectory.current.path;
+  final digest = crypto.sha256
+      .convert(utf8.encode('$host\x00$remoteCwd'))
+      .toString()
+      .substring(0, 24);
+  final dir = Directory(p.join(base, 'remote-workspaces', digest));
+  await dir.create(recursive: true);
+  return dir.path;
+}
+
+Future<ClaudeCodeTransport> _startRemotePlugin(
+  String host,
+  String pluginId,
+  ClaudeLaunch launch,
+) async {
+  final remoteCwd = RemoteLocation.pathOf(launch.cwd);
+  final bridge = KernelPluginManager.current?.remoteBridge;
+  final pluginHost = bridge is RemotePluginHost
+      ? bridge
+      : RemotePluginHost.instance;
+  final sshHost = pluginHost.hostFor(host);
+  final client = sshHost.client ?? await _clientOf(sshHost);
+
+  var skillsRoot = launch.skillsDirectory;
+  if (skillsRoot == null && RemoteSkillsSetting.current()) {
+    try {
+      skillsRoot = await RemoteSkills.stageFor(client);
+    } on Object {
+      // Best-effort remote skill staging; do not block plugin start.
+    }
+  }
+
+  final sessionId = launch.resume ?? newUuid();
+  final scratchDir = await _remoteWorkspaceScratchDir(host, remoteCwd);
+  final store = await RemoteSessionStore.open(
+    client: client,
+    remoteCwd: remoteCwd,
+    sessionId: sessionId,
+    persist: launch.persist,
+  );
+
+  final extraDirectories = [
+    for (final dir in launch.directories)
+      if (RemoteLocation.hostOf(dir) == host)
+        RemoteLocation.pathOf(dir)
+      else if (!RemoteLocation.isRemote(dir))
+        dir,
+  ];
+  final hello = client.hello ?? sshHost.hello;
+  final isWin = hello?.platform.os == 'win';
+  final dropsFolder = isWin
+      ? (hello != null && hello.home.isNotEmpty
+            ? p.windows.join(
+                hello.home,
+                'AppData',
+                'Local',
+                'Temp',
+                'baocode-drops',
+              )
+            : r'%USERPROFILE%\AppData\Local\Temp\baocode-drops')
+      : '/tmp/baocode-drops';
+  final localToolsEnabled = LocalTools.hostOffered(launch.cwd) != null;
+  final mcpServer = RemoteMcpServer(
+    host: host,
+    remoteCwd: remoteCwd,
+    sessionId: sessionId,
+    client: client,
+    extraDirectories: extraDirectories,
+    localToolsEnabled: localToolsEnabled,
+    dropsFolder: dropsFolder,
+  );
+  if (isWin) {
+    // Give fast cached Windows shell resolution a brief window so
+    // `Shell.baoBashNote` / `Shell.powershellNote` is included in the initial
+    // instructions without blocking startup on a slow network download.
+    try {
+      await mcpServer.ensureRemoteBash().timeout(
+        const Duration(milliseconds: 150),
+        onTimeout: () {},
+      );
+    } on Object {
+      // ensureRemoteBash handles errors internally; never block plugin start.
+    }
+  }
+  final remoteInstructions = mcpServer.serverInstructions;
+  final existingInstructions = launch.instructions?.trim();
+  final mergedInstructions =
+      existingInstructions == null || existingInstructions.isEmpty
+      ? remoteInstructions
+      : '$existingInstructions\n\n$remoteInstructions';
+
+  // Run the plugin process locally against an empty isolated scratch directory
+  // with local built-in tools suppressed (`tools: const []`). Preserve the
+  // caller's effective `userServers` intent (`true` when `launch.tools` was
+  // unset) so remote user MCP servers remain enabled; `createSessionBridge`
+  // also derives `strict` from the original `launch`.
+  final localLaunch = ClaudeLaunch(
+    cwd: scratchDir,
+    resume: launch.resume,
+    model: launch.model,
+    permissionMode: launch.permissionMode,
+    effort: launch.effort,
+    thinking: launch.thinking,
+    autocompact: launch.autocompact,
+    autoModeDuringPlan: launch.autoModeDuringPlan,
+    attribution: launch.attribution,
+    persist: launch.persist,
+    env: launch.env,
+    builtinCore: launch.builtinCore,
+    pluginId: launch.pluginId,
+    settingsPath: launch.settingsPath,
+    promptPath: launch.promptPath,
+    directories: const [],
+    skillsDirectory: skillsRoot,
+    folderInstructions: launch.folderInstructions,
+    readable: const [],
+    instructions: mergedInstructions,
+    ownPrompt: launch.ownPrompt,
+    approvesAll: launch.approvesAll,
+    noQuestions: launch.noQuestions,
+    models: launch.models,
+    additionalModels: launch.additionalModels,
+    sdkServers: launch.sdkServers,
+    tools: const [],
+    userServers: launch.tools == null ? true : launch.userServers,
+    allowed: launch.allowed,
+    disallowedTools: launch.disallowedTools,
+    switches: launch.switches,
+  );
+
+  final sessionBridge = pluginHost.createSessionBridge(
+    host,
+    launch,
+    sessionId: sessionId,
+    briefLaunch: localLaunch,
+    extraExcludeServers: const [RemoteMcpServer.serverName],
+    forwardMcpLoopback: true,
+  );
+
+  Future<void>? cleaningUp;
+  Future<void> cleanup() => cleaningUp ??= () async {
+    try {
+      await store
+          .flush()
+          .timeout(const Duration(seconds: 2))
+          .catchError((Object _) {});
+    } finally {
+      await Future.wait([
+        mcpServer.close().catchError((Object _) {}),
+        sessionBridge.close().catchError((Object _) {}),
+      ]);
+    }
+  }();
+
+  final ClaudeCodeTransport transport;
+  try {
+    transport = await startPluginTransport(
+      pluginId,
+      localLaunch,
+      remoteHost: null,
+      store: store,
+      remoteWorkspace: RemoteWorkspaceConfig(
+        host: host,
+        remoteCwd: remoteCwd,
+        serverName: RemoteMcpServer.serverName,
+        attachMcp: mcpServer.attach,
+        briefLoader: sessionBridge.loadBrief,
+        mcpServersLoader: sessionBridge.loadMcpServers,
+        onFlagSettingsChanged: sessionBridge.onFlagSettingsChanged,
+        handoffWriter: sessionBridge.writeHandoff,
+        flushStore: store.flush,
+        onCancel: mcpServer.cancelActive,
+        onClose: cleanup,
+      ),
+    );
+  } on Object {
+    await cleanup();
+    rethrow;
+  }
+
+  unawaited(transport.exited.whenComplete(cleanup));
+  return transport;
+}
+
+/// What runs Claude Code on [host]: as its server saved in the app says,
+/// else as kept for the host ([RemoteHostSettings.core], e.g. one of
+/// `~/.ssh/config`), defaulting to [SshCore.auto] (the CLI where it has
+/// one, else BaoCode's own core: the CLI never installed).
 SshCore remoteCoreOf(String host) =>
-    SshHosts.instance.savedServers()[host]?.core ?? SshCore.auto;
+    SshHosts.instance.savedServers()[host]?.core ??
+    RemoteHostSettings.instance.core(host);
 
 /// Starts Claude Code on [host] with [start], given the core to run
 /// ([RemoteClient.startClaude]'s `core`: `builtin`, or null for the CLI; a
 /// server of before runs the CLI), as [remoteCoreOf] says. [model]: whether
 /// it runs on an upstream's model, which BaoCode's own core needs; without
-/// one, the CLI. Where the CLI is wanted and the host has none, it is
-/// installed there when [install], as VS Code's extension sets itself up.
+/// one, the CLI where the host has it. Where the CLI is picked and the
+/// host has none, it is installed there when [install], as VS Code's
+/// extension sets itself up; automatic installs nothing: without the CLI
+/// there nor an upstream, a model is asked for. [builtin]: BaoCode's own
+/// core whatever is picked, on an upstream only it runs on.
 Future<RemoteProcess> startRemoteCore(
   SshHost host, {
   required bool model,
+  bool builtin = false,
   bool install = true,
+  bool hasUpstreams = false,
   required Future<RemoteProcess> Function(String? core) start,
 }) async {
+  if (builtin && model) return start('builtin');
   Future<RemoteProcess> cli() async {
     try {
       return await start(null);
@@ -79,15 +309,18 @@ Future<RemoteProcess> startRemoteCore(
 
   switch (remoteCoreOf(host.host)) {
     case SshCore.builtin:
-      if (!model) throw const ClaudeNoModel(ClaudeCore.noModel);
+      if (!model) throw ClaudeNoModel(remoteClaudeNoModel(host.host));
       return start('builtin');
     case SshCore.cli:
       return cli();
     case SshCore.auto:
-      if (!model) return cli();
       try {
         return await start(null);
       } on ClaudeNotInstalled {
+        if (!model) {
+          if (hasUpstreams) rethrow;
+          throw ClaudeNoModel(remoteClaudeNoModel(host.host));
+        }
         return start('builtin');
       }
   }
@@ -118,14 +351,39 @@ Future<ClaudeHistoryPage> readClaudeHistoryPage(
   SessionRecord session, {
   required int turns,
   String? before,
+  String? until,
 }) async {
   final host = RemoteLocation.hostOf(session.cwd);
   final path = session.path;
   if (host == null || path == null) {
-    return ClaudeStorage.readPage(session, turns: turns, before: before);
+    return ClaudeStorage.readPage(
+      session,
+      turns: turns,
+      before: before,
+      until: until,
+    );
   }
   final client = await SshHosts.instance[host].ready;
   return client.claudeHistoryPage(path, turns: turns, before: before);
+}
+
+/// Searches unloaded earlier turns of [session] before [before] using the
+/// persisted turn index (local sessions).
+Future<List<IndexedTurnHit>> searchClaudeEarlierHistory(
+  SessionRecord session,
+  String patternSource, {
+  required bool caseSensitive,
+  String? before,
+}) async {
+  final host = RemoteLocation.hostOf(session.cwd);
+  final path = session.path;
+  if (host != null || path == null) return const [];
+  return ClaudeStorage.searchEarlier(
+    session,
+    patternSource,
+    caseSensitive: caseSensitive,
+    before: before,
+  );
 }
 
 /// What the session [id], run in [cwd], kept of its goal, read where it
@@ -151,7 +409,14 @@ Future<String> forkClaudeSession(
     return const ClaudeStorage().fork(id, into, before: before, title: title);
   }
   final client = await SshHosts.instance[host].ready;
-  return client.claudeFork(id, into, before: before, title: title);
+  final forked = await client.claudeFork(
+    id,
+    into,
+    before: before,
+    title: title,
+  );
+  ClaudeCatalog._hostOf[into] = host;
+  return forked;
 }
 
 /// The setting that keeps Claude Code from asking for the plan usage, as
@@ -169,10 +434,16 @@ Future<String?> claudeUsageOffByAt(String? cwd) async {
 
 /// Claude Code's sessions: this machine's, and those of a remote project's
 /// host, listed as that project's (their folders as locations).
-class ClaudeCatalog implements SessionCatalog, MovesSessions {
-  const ClaudeCatalog({this.local = const ClaudeStorage()});
+class ClaudeCatalog implements SessionCatalog, MovesSessions, DeletesSessionIn {
+  const ClaudeCatalog({
+    this.local = const ClaudeStorage(),
+    @visibleForTesting this.clientFor,
+  });
 
   final ClaudeStorage local;
+
+  @visibleForTesting
+  final Future<RemoteClient> Function(String host)? clientFor;
 
   /// This machine's alone: a remote project is not moved.
   @override
@@ -193,28 +464,52 @@ class ClaudeCatalog implements SessionCatalog, MovesSessions {
   Future<List<SessionRecord>> sessionsIn(String cwd) async {
     final host = RemoteLocation.hostOf(cwd);
     if (host == null) return local.sessionsIn(cwd);
-    final client = await SshHosts.instance[host].ready;
+    final client =
+        await (clientFor?.call(host) ?? SshHosts.instance[host].ready);
     final path = RemoteLocation.pathOf(cwd);
-    for (final project in await client.claudeProjects()) {
-      if (project.path != path) continue;
-      final record = ClaudeStorage.projectRecord(
-        project,
-        location: (path) => RemoteLocation.of(host, path),
-      );
-      for (final session in record.sessions) {
-        _hostOf[session.id] = host;
-      }
-      return record.sessions;
+    final realFuture = _remoteRealPath(client, path);
+    final projects = await client.claudeProjects();
+    final sessions = ClaudeStorage.sessionsFor(
+      projects,
+      path: path,
+      realPath: await realFuture,
+      cwd: RemoteLocation.of(host, path),
+      paths: RemoteLocation.pathsOf(cwd),
+    );
+    for (final session in sessions) {
+      _hostOf[session.id] = host;
     }
-    return const [];
+    return sessions;
+  }
+
+  static Future<String?> _remoteRealPath(
+    RemoteClient client,
+    String path,
+  ) async {
+    try {
+      return await client.realPath(path);
+    } on Object {
+      return null;
+    }
   }
 
   @override
-  Future<void> delete(String id) async {
-    final host = _hostOf[id];
+  Future<void> delete(String id) => _delete(id, host: _hostOf[id]);
+
+  @override
+  Future<void> deleteIn(String id, String cwd) =>
+      _delete(id, host: RemoteLocation.hostOf(cwd) ?? _hostOf[id]);
+
+  Future<void> _delete(String id, {String? host}) async {
     if (host == null) return local.delete(id);
-    final client = await SshHosts.instance[host].ready;
-    await client.claudeDelete(id);
+    final client =
+        await (clientFor?.call(host) ?? SshHosts.instance[host].ready);
+    final linked = await client.claudeDelete(id);
+    _hostOf.remove(id);
+    if (linked.isEmpty) return;
+    final manager = KernelPluginManager.current;
+    if (manager == null) return;
+    await ClaudeStorage.forgetLinkedPlugins(manager, id, linked, cwd: null);
   }
 }
 
@@ -286,7 +581,10 @@ Future<String> askRemoteHaiku(
       start: (core) => client.startClaude(
         cwd: client.hello?.home ?? '/',
         arguments: claudeHaikuArguments(system, model: model),
-        settings: remoteEnv == null ? null : {'env': remoteEnv},
+        settings: {
+          'attribution': const {'commit': '', 'pr': ''},
+          'env': ?remoteEnv,
+        },
         cleared: [if (remoteEnv != null) ...ClaudeModelVariables.inherited],
         core: core,
       ),
@@ -370,15 +668,25 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
     SshHost host,
     ClaudeLaunch launch,
   ) async {
+    if (launch.pluginId case final pluginId?) {
+      return _startRemotePlugin(host.host, pluginId, launch);
+    }
     final client = await _clientOf(host);
     final cwd = RemoteLocation.pathOf(launch.cwd);
     final env = await remoteModelEnvironment(client, launch.env);
-    final started = launch.copyWith(cwd: cwd, env: env);
+    final skillsRoot = await RemoteSkills.stageFor(client);
+    final started = launch.copyWith(
+      cwd: cwd,
+      env: env,
+      skillsDirectory: skillsRoot,
+    );
     final forwarded = await PortForwards.instance.remoteEnvironment(host.host);
     try {
       final process = await startRemoteCore(
         host,
         model: env != null,
+        builtin: launch.builtinCore,
+        hasUpstreams: ModelProviders.current.enabled.isNotEmpty,
         start: (core) => client.startClaude(
           cwd: cwd,
           // A key in its flag settings: written to a file there instead.
@@ -387,7 +695,11 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
               : started.arguments,
           settings: started.hasSecrets ? started.settings : null,
           cleared: [if (env != null) ...ClaudeModelVariables.inherited],
-          environment: {...ClaudeLaunch.environment, ...forwarded},
+          environment: {
+            ...ClaudeLaunch.environment,
+            ...ClaudeEntrypoint.of(env),
+            ...forwarded,
+          },
           core: core,
         ),
       );
@@ -409,7 +721,9 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
         'Claude Code is not installed on ${RemoteLocation.hostName(host.host)}',
         detail:
             '${error.detail ?? error.message}\n\nInstall it there, in a '
-            'terminal of the project:\n$remoteClaudeInstallCommand',
+            'terminal of the project:\n$remoteClaudeInstallCommand\n\n'
+            'Or switch this server\'s core to Claude Code CLI in '
+            'Settings → SSH to have BaoCode install it automatically.',
       );
     } on ClaudeUnavailable catch (error) {
       throw ClaudeUnavailable(

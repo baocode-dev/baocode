@@ -3,8 +3,10 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../tools/glob_pattern.dart';
+import '../util/json.dart';
 import 'frontmatter.dart';
 import 'paths.dart';
+import 'settings.dart';
 
 /// Whose a memory file is.
 enum MemoryType { managed, user, project, local, auto }
@@ -51,14 +53,44 @@ class MemoryLoader {
   /// The lines of the agent's memory index read, at most.
   static const maxAutoMemoryLines = 200;
 
+  /// The folder the agent's own memory of [cwd] is kept in; null when
+  /// turned off (`autoMemoryEnabled`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`).
+  static String? autoMemoryDir({
+    required AgentPaths paths,
+    required AgentSettings settings,
+    required Map<String, String> environment,
+    required String cwd,
+  }) {
+    if (settings['autoMemoryEnabled'] == false) return null;
+    final off =
+        settings.env['CLAUDE_CODE_DISABLE_AUTO_MEMORY'] ??
+        environment['CLAUDE_CODE_DISABLE_AUTO_MEMORY'];
+    if (off != null && off.isNotEmpty && off != '0' && off != 'false') {
+      return null;
+    }
+    if (asText(settings['autoMemoryDirectory']) case final dir?) {
+      return p.normalize(paths.expandHome(dir));
+    }
+    String realCwd;
+    try {
+      realCwd = Directory(cwd).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      realCwd = cwd;
+    }
+    return p.join(paths.projectDir(realCwd), 'memory');
+  }
+
   /// The files for [cwd] and the [additional] folders (whose own files are
   /// read when [readAdditional]), and the agent's memory index at
-  /// [autoMemory].
+  /// [autoMemory]. When [includeAgentsMd] is true, a folder with neither
+  /// `CLAUDE.md` nor `.claude/CLAUDE.md` falls back to `AGENTS.md` and
+  /// `.claude/AGENTS.md`.
   List<MemoryFile> load(
     String cwd, {
     List<String> additional = const [],
     bool readAdditional = false,
     String? autoMemory,
+    bool includeAgentsMd = false,
   }) {
     final files = <MemoryFile>[];
     final seen = <String>{};
@@ -126,19 +158,28 @@ class MemoryLoader {
       folders.add(dir);
       if (p.dirname(dir) == dir) break;
     }
-    for (final dir in folders.reversed) {
+    void addProject(String dir) {
+      final claudeRoot = p.join(dir, 'CLAUDE.md');
+      final claudeNested = p.join(dir, '.claude', 'CLAUDE.md');
+      final hasClaude =
+          File(claudeRoot).existsSync() || File(claudeNested).existsSync();
       // The home folder's `.claude/CLAUDE.md` is the user's, read above.
-      add(p.join(dir, 'CLAUDE.md'), MemoryType.project);
-      add(p.join(dir, '.claude', 'CLAUDE.md'), MemoryType.project);
+      add(claudeRoot, MemoryType.project);
+      add(claudeNested, MemoryType.project);
+      if (includeAgentsMd && !hasClaude) {
+        add(p.join(dir, 'AGENTS.md'), MemoryType.project);
+        add(p.join(dir, '.claude', 'AGENTS.md'), MemoryType.project);
+      }
       addRules(p.join(dir, '.claude', 'rules'), MemoryType.project);
       add(p.join(dir, 'CLAUDE.local.md'), MemoryType.local);
     }
+
+    for (final dir in folders.reversed) {
+      addProject(dir);
+    }
     if (readAdditional) {
       for (final dir in additional) {
-        add(p.join(dir, 'CLAUDE.md'), MemoryType.project);
-        add(p.join(dir, '.claude', 'CLAUDE.md'), MemoryType.project);
-        addRules(p.join(dir, '.claude', 'rules'), MemoryType.project);
-        add(p.join(dir, 'CLAUDE.local.md'), MemoryType.local);
+        addProject(dir);
       }
     }
     if (autoMemory != null && File(autoMemory).existsSync()) {

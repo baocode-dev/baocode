@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_websearch/bao_websearch.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:baocode/models/upstream.dart';
@@ -901,6 +902,7 @@ void main() {
         {
           'model': '@gw/plain',
           'max_tokens': 100,
+          'output_config': {'effort': 'max'},
           'stream': true,
           'messages': [
             {'role': 'user', 'content': 'hi'},
@@ -912,7 +914,33 @@ void main() {
       expect(anthropic.requests, isEmpty);
       final sent = upstream.requests.single;
       expect((sent.body! as Map)['model'], 'plain');
+      expect((sent.body! as Map)['reasoning_effort'], 'max');
       expect(sent.headers['authorization'], 'Bearer sk-gw');
+
+      // An effort the model does not offer is not asked for.
+      provider = provider.copyWith(
+        models: const [
+          ProviderModel(id: 'plain', efforts: ['low', 'medium', 'high']),
+        ],
+      );
+      upstream.requests.clear();
+      final unoffered = await post(
+        await on('an'),
+        {
+          'model': '@gw/plain',
+          'max_tokens': 100,
+          'output_config': {'effort': 'max'},
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(unoffered.status, 200);
+      final plain = upstream.requests.single.body! as Map;
+      expect(plain['model'], 'plain');
+      expect(plain.containsKey('reasoning_effort'), isFalse);
 
       // And the other way: an OpenAI session's subagents on Anthropic.
       anthropic.reply = (_) => (200, const ['{"id":"m2"}']);
@@ -1199,6 +1227,594 @@ void main() {
       expect(sent.path, '/v1/messages');
       expect((sent.body! as Map)['model'], 'claude-sonnet-4-5');
       expect(upstream.requests, isEmpty);
+    });
+  });
+
+  group('a web search tool\'s request', () {
+    late FakeUpstream anthropic;
+    late HttpServer engine;
+    late ModelProxy searching;
+    late ModelProvider claude;
+    late NativeSearchSupport support;
+    final searched = <String>[];
+    var engineUp = true;
+
+    setUp(() async {
+      searched.clear();
+      engineUp = true;
+      anthropic = await FakeUpstream.start();
+      engine = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      engine.listen((request) async {
+        searched.add(request.uri.queryParameters['q'] ?? '');
+        if (!engineUp) {
+          request.response.statusCode = 503;
+        } else {
+          request.response
+            ..headers.contentType = ContentType.html
+            ..write(
+              '<div class="r"><a href="https://dart.dev/">Dart</a>'
+              '<p>The language</p></div>',
+            );
+        }
+        await request.response.close();
+      });
+      claude = ModelProvider(
+        id: 'an',
+        name: 'Relay',
+        baseUrl: anthropic.base,
+        auth: ProviderAuth.apiKey,
+      );
+      support = NativeSearchSupport();
+      searching = ModelProxy(
+        provider: (id) => {'gw': provider, 'an': claude}[id],
+        key: (id) async => 'sk-$id',
+        onError: (_, error) => errors.add(error),
+        findProxy: (_) => 'DIRECT',
+        webSearch: WebSearch(
+          engines: [
+            HtmlEngine(
+              'local',
+              'http://127.0.0.1:${engine.port}/search?q={query}',
+              result: 'div.r',
+              title: 'a',
+              link: 'a',
+              snippet: 'p',
+            ),
+          ],
+        ),
+        searchSupport: support,
+        token: 'tok',
+      );
+    });
+
+    tearDown(() async {
+      await searching.close();
+      await anthropic.close();
+      await engine.close(force: true);
+    });
+
+    Future<ProxyAnswer> search(String id, {bool stream = true}) async => post(
+      Uri.parse('${(await searching.endpoint(id)).baseUrl}/v1/messages'),
+      {
+        'model': id == 'gw' ? 'gpt-5' : 'glm-5',
+        'stream': stream,
+        'max_tokens': 100,
+        'messages': [
+          {
+            'role': 'user',
+            'content': 'Perform a web search for the query: dart 4',
+          },
+        ],
+        'tools': [
+          {'type': 'web_search_20250305', 'name': 'web_search', 'max_uses': 8},
+        ],
+      },
+      headers: {'x-api-key': 'tok'},
+    );
+
+    /// The blocks of a streamed answer, as they started.
+    List<Map<String, Object?>> blocks(ProxyAnswer answer) => [
+      for (final event in answer.data)
+        if (event['type'] == 'content_block_start')
+          (event['content_block']! as Map).cast<String, Object?>(),
+    ];
+
+    void searchedHere(ProxyAnswer answer) {
+      expect(answer.status, 200);
+      final started = blocks(answer);
+      expect(
+        [for (final block in started) block['type']],
+        ['server_tool_use', 'web_search_tool_result', 'text'],
+      );
+      expect(started[1]['content'], [
+        {
+          'type': 'web_search_result',
+          'title': 'Dart',
+          'url': 'https://dart.dev',
+          'encrypted_content': '',
+          'page_age': null,
+        },
+      ]);
+      final text = [
+        for (final event in answer.data)
+          if (event case {'delta': {'type': 'text_delta', 'text': final text}})
+            text,
+      ].join();
+      expect(text, '1. Dart\nURL: https://dart.dev\nThe language');
+    }
+
+    test('OpenAI\'s chat has no such tool: searched here, the upstream not '
+        'asked', () async {
+      searchedHere(await search('gw'));
+      expect(upstream.requests, isEmpty);
+      expect(searched, ['dart 4']);
+
+      final whole = await search('gw', stream: false);
+      expect(whole.status, 200);
+      final message = jsonDecode(whole.text) as Map;
+      expect(
+        [for (final block in message['content'] as List) block['type']],
+        ['server_tool_use', 'web_search_tool_result', 'text'],
+      );
+      expect(upstream.requests, isEmpty);
+    });
+
+    test('nothing found: the tool\'s error, not the API\'s', () async {
+      engineUp = false;
+      final answer = await search('gw');
+      expect(answer.status, 200);
+      expect(blocks(answer)[1]['content'], {
+        'type': 'web_search_tool_result_error',
+        'error_code': 'unavailable',
+        'message': startsWith('Web search found nothing'),
+      });
+    });
+
+    test('a model that refuses the tool: searched here, and known for next '
+        'time', () async {
+      anthropic.reply = (_) => (
+        400,
+        const [
+          '{"type":"error","error":{"type":"invalid_request_error",'
+              '"message":"tools.0: unknown tool type web_search_20250305"}}',
+        ],
+      );
+      searchedHere(await search('an'));
+      expect(anthropic.requests, hasLength(1));
+      expect(support.lookup('an', 'anthropic', 'glm-5'), isFalse);
+      // Not the provider's fault.
+      expect(errors, isEmpty);
+
+      searchedHere(await search('an'));
+      expect(anthropic.requests, hasLength(1));
+    });
+
+    test(
+      'a model that answers without searching: searched here, and known',
+      () async {
+        anthropic.reply = (_) => (
+          200,
+          const [
+            'event: message_start',
+            'data: {"type":"message_start","message":{"id":"m1"}}',
+            '',
+            'event: content_block_start',
+            'data: {"type":"content_block_start","index":0,'
+                '"content_block":{"type":"text","text":""}}',
+            '',
+            'event: message_stop',
+            'data: {"type":"message_stop"}',
+            '',
+          ],
+        );
+        searchedHere(await search('an'));
+        expect(support.lookup('an', 'anthropic', 'glm-5'), isFalse);
+      },
+    );
+
+    test('a model that searches: its answer as it came, and known to; then '
+        'passed as it streams', () async {
+      const events = [
+        'event: message_start',
+        'data: {"type":"message_start","message":{"id":"m1"}}',
+        '',
+        'event: content_block_start',
+        'data: {"type":"content_block_start","index":0,'
+            '"content_block":{"type":"server_tool_use","id":"s1",'
+            '"name":"web_search","input":{}}}',
+        '',
+        'event: content_block_start',
+        'data: {"type":"content_block_start","index":1,'
+            '"content_block":{"type":"web_search_tool_result",'
+            '"tool_use_id":"s1","content":[{"type":"web_search_result",'
+            '"title":"Native","url":"https://native.test"}]}}',
+        '',
+        'event: message_stop',
+        'data: {"type":"message_stop"}',
+        '',
+      ];
+      anthropic.reply = (_) => (200, events);
+      final first = await search('an');
+      expect(first.text, '${events.join('\n')}\n');
+      expect(support.lookup('an', 'anthropic', 'glm-5'), isTrue);
+      final second = await search('an');
+      expect(second.text, '${events.join('\n')}\n');
+      expect(anthropic.requests, hasLength(2));
+      expect(searched, isEmpty);
+    });
+
+    test('a search that failed upstream (a limit): searched here, nothing '
+        'known of the model', () async {
+      anthropic.reply = (_) => (
+        429,
+        const [
+          '{"type":"error","error":{"type":"rate_limit_error",'
+              '"message":"too many tool requests"}}',
+        ],
+      );
+      searchedHere(await search('an'));
+      expect(support.lookup('an', 'anthropic', 'glm-5'), isNull);
+      searchedHere(await search('an'));
+      expect(anthropic.requests, hasLength(2));
+    });
+
+    test('a model known to search, refused this time: searched here, still '
+        'known to', () async {
+      support.record('an', 'anthropic', 'glm-5', true);
+      anthropic.reply = (_) => (400, const ['{"error":"web_search busy"}']);
+      searchedHere(await search('an'));
+      expect(support.lookup('an', 'anthropic', 'glm-5'), isTrue);
+    });
+
+    test('Responses that refuse the tool: searched here, and known', () async {
+      provider = provider.copyWith(protocol: ProviderProtocol.openaiResponses);
+      upstream.reply = (_) => (
+        400,
+        const ['{"error":{"message":"Tool type web_search is not supported"}}'],
+      );
+      searchedHere(await search('gw'));
+      expect(support.lookup('gw', 'openaiResponses', 'gpt-5'), isFalse);
+      searchedHere(await search('gw'));
+      expect(upstream.requests, hasLength(1));
+    });
+  });
+
+  group('Gemini-compatible protocol', () {
+    late FakeUpstream geminiUpstream;
+    late ModelProvider geminiProvider;
+    late ModelProvider mixedRelay;
+    late ModelProxy geminiProxy;
+    late List<String?> geminiErrors;
+    late NativeSearchSupport geminiSearchSupport;
+    late HttpServer searchEngine;
+    late List<String> localSearches;
+
+    setUp(() async {
+      geminiErrors = [];
+      localSearches = [];
+      geminiSearchSupport = NativeSearchSupport();
+      searchEngine = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      searchEngine.listen((request) async {
+        final query = request.uri.queryParameters['q'] ?? '';
+        localSearches.add(query);
+        request.response
+          ..headers.contentType = ContentType.html
+          ..write(
+            '<div class="r"><a href="https://local.test/$query">Local</a>'
+            '<p>snippet</p></div>',
+          );
+        await request.response.close();
+      });
+      geminiUpstream = await FakeUpstream.start();
+      final bareHost = 'http://127.0.0.1:${geminiUpstream._server.port}';
+      geminiProvider = ModelProvider(
+        id: 'gm',
+        name: 'Gemini',
+        protocol: ProviderProtocol.gemini,
+        baseUrl: bareHost,
+        models: const [
+          ProviderModel(id: 'gemini-3-flash'),
+          ProviderModel(id: 'example/model-demo'),
+          ProviderModel(id: 'custom-json', endpointUrl: ''),
+        ],
+      );
+      mixedRelay = ModelProvider(
+        id: 'mix',
+        name: 'Mixed Relay',
+        protocol: ProviderProtocol.openaiChat,
+        baseUrl: bareHost,
+        models: [
+          const ProviderModel(id: 'gpt-5'),
+          const ProviderModel(
+            id: 'gemini-4-carbon',
+            protocol: ProviderProtocol.gemini,
+          ),
+          ProviderModel(
+            id: 'gemini-custom',
+            protocol: ProviderProtocol.gemini,
+            endpointUrl:
+                '$bareHost/alt/v1beta/models/gemini-custom:generateContent',
+          ),
+        ],
+      );
+      geminiProxy = ModelProxy(
+        provider: (id) => {'gm': geminiProvider, 'mix': mixedRelay}[id],
+        key: (id) async => 'gkey-$id',
+        onError: (_, error) => geminiErrors.add(error),
+        findProxy: (_) => 'DIRECT',
+        token: 'tok',
+        searchSupport: geminiSearchSupport,
+        webSearch: WebSearch(
+          engines: [
+            HtmlEngine(
+              'local',
+              'http://127.0.0.1:${searchEngine.port}/search?q={query}',
+              result: 'div.r',
+              title: 'a',
+              link: 'a',
+              snippet: 'p',
+            ),
+          ],
+        ),
+      );
+    });
+
+    tearDown(() async {
+      await geminiProxy.close();
+      await geminiUpstream.close();
+      await searchEngine.close(force: true);
+    });
+
+    Future<Uri> urlFor(String id) async =>
+        Uri.parse('${(await geminiProxy.endpoint(id)).baseUrl}/v1/messages');
+
+    test('streams from /v1beta/models/{model}:streamGenerateContent?alt=sse '
+        'with x-goog-api-key and no envelope', () async {
+      geminiUpstream.reply = (_) => (
+        200,
+        [
+          'data: {"responseId":"g1","candidates":[{"content":{"parts":[{"thought":true,"text":"think"},{"text":"Hi "}]}}]}',
+          '',
+          'data: {"candidates":[{"content":{"parts":[{"text":"there"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":5,"thoughtsTokenCount":3}}',
+        ],
+      );
+      final answer = await post(
+        await urlFor('gm'),
+        {
+          'model': 'gemini-3-flash(medium)',
+          'max_tokens': 256,
+          'stream': true,
+          'system': 'Be concise.',
+          'messages': [
+            {'role': 'user', 'content': 'hello'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(answer.status, 200);
+      final sent = geminiUpstream.requests.single;
+      expect(sent.path, '/v1beta/models/gemini-3-flash:streamGenerateContent');
+      expect(sent.query, 'alt=sse');
+      expect(sent.headers['x-goog-api-key'], 'gkey-gm');
+      expect(sent.headers.containsKey('authorization'), isFalse);
+      expect(sent.headers.containsKey('anthropic-version'), isFalse);
+      final body = sent.body! as Map;
+      expect(body.containsKey('model'), isFalse);
+      expect(body.containsKey('stream'), isFalse);
+      expect(body['systemInstruction'], {
+        'parts': [
+          {'text': 'Be concise.'},
+        ],
+      });
+      expect(body['generationConfig'], {
+        'maxOutputTokens': 256,
+        'thinkingConfig': {'includeThoughts': true, 'thinkingLevel': 'medium'},
+      });
+
+      final deltas = [
+        for (final event in answer.data)
+          if (event['type'] == 'content_block_delta') event['delta'],
+      ];
+      expect(deltas, [
+        {'type': 'thinking_delta', 'thinking': 'think'},
+        {'type': 'text_delta', 'text': 'Hi '},
+        {'type': 'text_delta', 'text': 'there'},
+      ]);
+      expect(geminiErrors, [null]);
+    });
+
+    test('preserves slash in namespaced model IDs and round-trips '
+        'thoughtSignature across tool turns', () async {
+      geminiUpstream.reply = (_) => (
+        200,
+        [
+          'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"Read","id":"fc1","args":{"path":"a.dart"}},"thoughtSignature":"sig-roundtrip"}]},"finishReason":"STOP"}]}',
+        ],
+      );
+      final first = await post(
+        await urlFor('gm'),
+        {
+          'model': 'example/model-demo',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': 'read a'},
+          ],
+          'tools': [
+            {
+              'name': 'Read',
+              'input_schema': {'type': 'object'},
+            },
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(first.status, 200);
+      expect(
+        geminiUpstream.requests.single.path,
+        '/v1beta/models/example/model-demo:streamGenerateContent',
+      );
+      final firstMsg = jsonDecode(first.text) as Map;
+      final toolBlock = (firstMsg['content'] as List).single as Map;
+      expect(toolBlock['type'], 'tool_use');
+      expect(toolBlock['name'], 'Read');
+      final signedId = toolBlock['id'] as String;
+
+      geminiUpstream.reply = (_) => (
+        200,
+        [
+          'data: {"candidates":[{"content":{"parts":[{"text":"Done"}]},"finishReason":"STOP"}]}',
+        ],
+      );
+      final second = await post(
+        await urlFor('gm'),
+        {
+          'model': 'example/model-demo',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': 'read a'},
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': signedId,
+                  'name': 'Read',
+                  'input': {'path': 'a.dart'},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': signedId,
+                  'content': 'file text',
+                },
+              ],
+            },
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(second.status, 200);
+      final secondBody = geminiUpstream.requests.last.body! as Map;
+      final contents = secondBody['contents'] as List;
+      final modelPart = ((contents[1] as Map)['parts'] as List).single as Map;
+      expect(modelPart['thoughtSignature'], 'sig-roundtrip');
+      expect((modelPart['functionCall'] as Map)['id'], 'fc1');
+      final userPart = ((contents[2] as Map)['parts'] as List).single as Map;
+      expect(userPart['functionResponse'], {
+        'name': 'Read',
+        'id': 'fc1',
+        'response': {'output': 'file text'},
+      });
+    });
+
+    test('routes a per-model Gemini override on an OpenAI relay and handles '
+        'non-SSE JSON generateContent endpoints', () async {
+      geminiUpstream.reply = (_) => (
+        200,
+        [
+          'data: {"candidates":[{"content":{"parts":[{"text":"from gemini"}]},"finishReason":"STOP"}]}',
+        ],
+      );
+      final overrideAns = await post(
+        await urlFor('mix'),
+        {
+          'model': 'gemini-4-carbon(xhigh)',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(overrideAns.status, 200);
+      final firstSent = geminiUpstream.requests.single;
+      expect(
+        firstSent.path,
+        '/v1beta/models/gemini-4-carbon:streamGenerateContent',
+      );
+      expect(firstSent.headers['x-goog-api-key'], 'gkey-mix');
+      expect(firstSent.headers.containsKey('authorization'), isFalse);
+      expect(
+        ((firstSent.body! as Map)['generationConfig'] as Map)['thinkingConfig'],
+        {'includeThoughts': true, 'thinkingLevel': 'xhigh'},
+      );
+
+      // Explicit non-stream :generateContent custom endpoint returns JSON.
+      geminiUpstream.reply = (_) => (
+        200,
+        [
+          '{"candidates":[{"content":{"parts":[{"text":"plain json"}]},"finishReason":"STOP"}]}',
+        ],
+      );
+      final customAns = await post(
+        await urlFor('mix'),
+        {
+          'model': 'gemini-custom',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(customAns.status, 200);
+      expect(
+        geminiUpstream.requests.last.path,
+        '/alt/v1beta/models/gemini-custom:generateContent',
+      );
+      expect(((jsonDecode(customAns.text) as Map)['content'] as List).single, {
+        'type': 'text',
+        'text': 'plain json',
+      });
+    });
+
+    test('surfaces array-wrapped Gemini error responses and falls back '
+        'web_search when refused', () async {
+      geminiUpstream.reply = (_) =>
+          (400, ['[{"error":{"code":400,"message":"Invalid argument"}}]', '']);
+      final err = await post(
+        await urlFor('gm'),
+        {
+          'model': 'gemini-3-flash',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(err.status, 400);
+      expect(
+        ((jsonDecode(err.text) as Map)['error'] as Map)['message'],
+        'HTTP 400: Invalid argument',
+      );
+
+      geminiUpstream.reply = (_) =>
+          (400, ['{"error":{"message":"googleSearch is not enabled"}}']);
+      final searched = await post(
+        await urlFor('gm'),
+        {
+          'model': 'gemini-3-flash',
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'search dart'},
+          ],
+          'tools': [
+            {'type': 'web_search_20250305', 'name': 'web_search'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(searched.status, 200);
+      expect(localSearches, ['search dart']);
+      expect(
+        geminiSearchSupport.lookup('gm', 'gemini', 'gemini-3-flash'),
+        isFalse,
+      );
     });
   });
 }

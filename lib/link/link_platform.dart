@@ -24,12 +24,16 @@ abstract interface class LinkPlatform {
 
   /// This desktop on the network as [identity], keeping to [relays],
   /// taking the phones' connections; on [port] (UDP) if it is free, or
-  /// only on it when [strictPort].
+  /// only on it when [strictPort]. [portmap] enables automatic UPnP /
+  /// NAT-PMP / PCP port mapping; [externalAddrs] advertises static public
+  /// socket addresses on the endpoint.
   Future<LinkNode> bind(
     LinkIdentity identity, {
     required List<String> relays,
     required int port,
     bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
   });
 
   /// Makes this desktop known on the LAN as [advert] (DNS-SD, see
@@ -41,4 +45,12 @@ abstract interface class LinkPlatform {
 
   /// The Git branch checked out in [folder], if it is a repository.
   String? branchOf(String folder);
+
+  /// [body] sent to [url] as JSON (a push to the phones): the answer's
+  /// status, and its JSON if it has any. Throws when it is not reached.
+  Future<(int, Object?)> postJson(Uri url, Map<String, Object?> body);
+
+  /// Whether the relay at [url] answers now (its `/ping`), for one listed
+  /// before the one kept to to be gone back to.
+  Future<bool> probeRelay(String url);
 }

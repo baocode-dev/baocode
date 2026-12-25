@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:path/path.dart' as p;
 
 import '../kernel/claude_code/claude_environment.dart';
@@ -27,14 +28,13 @@ Future<ProcessResult> _runProcess(
   String executable,
   List<String> arguments, {
   Map<String, String>? environment,
-}) => Process.run(
+}) => runCommandOnProcessIsolate(
   executable,
   arguments,
   environment: environment,
   // Leniently: not every command says it in UTF-8 (PowerShell's errors,
   // in the system's code page on a Chinese Windows).
-  stdoutEncoding: const Utf8Codec(allowMalformed: true),
-  stderrEncoding: const Utf8Codec(allowMalformed: true),
+  allowMalformedUtf8: true,
 );
 
 /// The line a script of ours carries, by which it is told from another
@@ -538,7 +538,7 @@ Future<ProcessResult> runPowerShell(
     bytes[2 * i] = units[i] & 0xff;
     bytes[2 * i + 1] = units[i] >> 8;
   }
-  return run('powershell.exe', [
+  return run(windowsPowerShell, [
     '-NoProfile',
     '-NonInteractive',
     '-ExecutionPolicy',
@@ -547,6 +547,26 @@ Future<ProcessResult> runPowerShell(
     base64Encode(bytes),
   ], environment: environment);
 }
+
+/// Windows PowerShell by its full path, where Windows keeps it, not by
+/// the PATH: a `powershell.exe` before it there may be an app execution
+/// alias whose app is gone, which no process starts from ("the system
+/// cannot find the path specified", 6FMBDDY1). The bare name where it is
+/// not there.
+final String windowsPowerShell = () {
+  final root =
+      Platform.environment['SystemRoot'] ??
+      Platform.environment['windir'] ??
+      r'C:\Windows';
+  final path = p.windows.join(
+    root,
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
+  return File(path).existsSync() ? path : 'powershell.exe';
+}();
 
 /// Runs [executable] as [ShellCommandRunner]s do by default: to its end,
 /// its output read as UTF-8.

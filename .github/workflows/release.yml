@@ -67,6 +67,7 @@ jobs:
       share: ${{ steps.version.outputs.share }}
       editions: ${{ steps.version.outputs.editions }}
       channel_only: ${{ steps.version.outputs.channel_only }}
+      build_epoch: ${{ steps.version.outputs.build_epoch }}
     steps:
       - uses: actions/checkout@v5
       - id: version
@@ -131,6 +132,7 @@ jobs:
             echo "share=$share"
             echo "editions=$editions"
             echo "channel_only=$channel_only"
+            echo "build_epoch=$(date -u +%s)"
           } >> "$GITHUB_OUTPUT"
           echo "Builds: $editions"
       - name: Be no older than the version published
@@ -220,6 +222,8 @@ jobs:
       - if: steps.iroh.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
       - name: Build
+        env:
+          BAOCODE_PLUGIN_BASELINE: ${{ needs.check.outputs.build_epoch }}
         run: dart run tool/build_macos.dart --build-only ${{ matrix.edition == 'channel' && '--channel' || '' }}
       - uses: ./.github/actions/wait-for-artifact
         with:
@@ -300,15 +304,10 @@ jobs:
       ARCH_SUFFIX: ${{ matrix.arch == 'arm64' && '-arm64' || '' }}
     steps:
       - uses: actions/checkout@v5
-      - uses: subosito/flutter-action@v2
-        if: matrix.arch == 'x64'
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-      # Flutter's Windows SDK archive carries an x64 Dart; cloned at the
-      # release's tag, it downloads the Arm one for this machine.
+      # Clone Flutter at the release's tag on both Windows architectures:
+      # the archive carries an x64 Dart (so Arm needs a clone) and
+      # subosito/flutter-action fails when Git for Windows lacks `unzip`.
       - name: Clone Flutter
-        if: matrix.arch == 'arm64'
         shell: pwsh
         run: |
           git clone --depth 1 --branch "$env:FLUTTER_VERSION" https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
@@ -336,6 +335,8 @@ jobs:
       - if: steps.iroh.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
       - name: Build
+        env:
+          BAOCODE_PLUGIN_BASELINE: ${{ needs.check.outputs.build_epoch }}
         run: dart run tool/build_windows.dart --build-only --arch ${{ matrix.arch }} ${{ matrix.edition == 'channel' && '--channel' || '' }}
       - uses: ./.github/actions/wait-for-artifact
         with:
@@ -411,6 +412,7 @@ jobs:
           done
           apt-get -o Acquire::Retries=5 install -y build-essential ca-certificates curl git jq unzip \
             xz-utils zip file clang cmake ninja-build pkg-config libgtk-3-dev \
+            libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxtst-dev libxrandr-dev \
             liblzma-dev python3 procps xvfb xauth dbus-x11 zstd
           if [ "$BAOCODE_CHANNEL" = true ]; then
             apt-get install -y libwebkit2gtk-4.1-dev libstdc++-12-dev
@@ -446,6 +448,7 @@ jobs:
           mkdir -p build/symbols
           flutter build linux --release \
             "--extra-gen-snapshot-options=--save-debugging-info=$PWD/build/symbols/app.linux-${{ matrix.arch }}.symbols" \
+            "--dart-define=BAOCODE_PLUGIN_BASELINE=${{ needs.check.outputs.build_epoch }}" \
             ${{ matrix.edition == 'channel' && '--dart-define=BAOCODE_CHANNEL=true' || '' }}
       - uses: ./.github/actions/wait-for-artifact
         with:
@@ -745,3 +748,13 @@ jobs:
             out/BaoCode-$MARKETING-setup.exe out/BaoCode-$MARKETING-setup-arm64.exe \
             out/BaoCode-$MARKETING-linux-amd64.deb out/BaoCode-$MARKETING-linux-arm64.deb \
             out/BaoCode-$MARKETING-linux-amd64.tar.gz out/BaoCode-$MARKETING-linux-arm64.tar.gz
+
+  plugins:
+    name: Official plugins
+    needs: [check, publish]
+    if: needs.check.outputs.publish == 'true' && needs.check.outputs.channel_only != 'true'
+    uses: ./.github/workflows/plugins.yml
+    with:
+      publish: true
+      generation: ${{ needs.check.outputs.build_epoch }}
+    secrets: inherit

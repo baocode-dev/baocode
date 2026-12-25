@@ -123,6 +123,7 @@ flutter:
     - assets/textmate/grammars/sql/syntaxes/
     - assets/textmate/grammars/swift/
     - assets/textmate/grammars/swift/syntaxes/
+    - assets/textmate/grammars/toml/
     - assets/textmate/grammars/typescript-basics/
     - assets/textmate/grammars/typescript-basics/syntaxes/
     - assets/textmate/grammars/vb/

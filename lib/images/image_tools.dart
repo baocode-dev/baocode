@@ -10,11 +10,13 @@ import 'package:path/path.dart' as p;
 import '../chat/chat_models.dart' show ToolKind;
 import '../ide/file_service.dart' show IdeFileExistsException;
 import '../kernel/claude_code/claude_sdk_tools.dart';
+import '../models/codex/codex_service.dart';
 import '../models/image_api.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import '../models/model_runtime.dart';
 import '../platform/data_dir.dart';
+import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
 import '../remote/remote_services.dart';
 import '../remote/ssh_host.dart';
@@ -32,8 +34,10 @@ abstract final class ImageTools {
   static ModelProviders? _providers;
 
   /// Gives the agents the tool while there is an image model to make
-  /// pictures with, its list of them kept as they change.
+  /// pictures with, its list of them kept as they change; its calls show
+  /// as pictures all the same (those made before, the welcome demo's).
   static void start() {
+    ClaudeSdkTools.show(tool(const []));
     if (Platform.environment.containsKey('FLUTTER_TEST')) return;
     _providers?.removeListener(_sync);
     _providers = ModelProviders.current..addListener(_sync);
@@ -180,6 +184,18 @@ abstract final class ImageTools {
       named: _string(input['model']),
       call: call,
     );
+    final ref = modelRef(provider.id, model.id);
+    var source = ImageRunSource(
+      providerName: provider.name,
+      modelName: model.displayName,
+      modelRef: ref,
+      providerId: provider.id,
+      modelId: model.id,
+      account: maskedImageAccountFor(provider, model, session: call.sessionId),
+    );
+    if (call.toolUseId case final id?) {
+      ImagePicks.instance.noteRun(id, source);
+    }
     final host = ImageHost(call.cwd);
     final references = [
       for (final path
@@ -206,6 +222,20 @@ abstract final class ImageTools {
       model,
       request,
       session: call.sessionId,
+      onAccount: (account) {
+        final masked = account.maskedDisplayName;
+        source = ImageRunSource(
+          providerName: provider.name,
+          modelName: model.displayName,
+          modelRef: ref,
+          providerId: provider.id,
+          modelId: model.id,
+          account: masked.isEmpty ? null : masked,
+        );
+        if (call.toolUseId case final id?) {
+          ImagePicks.instance.noteRun(id, source);
+        }
+      },
     );
     final List<GeneratedImage> images;
     try {
@@ -219,7 +249,7 @@ abstract final class ImageTools {
         null => generating,
       };
     } on UpstreamException catch (error) {
-      throw ImageToolError('${model.displayName} failed: ${error.message}');
+      throw ImageToolError('${source.label} ($ref) failed: ${error.message}');
     }
     final asked = _string(input['path']);
     final saved = <SavedImage>[];
@@ -242,7 +272,7 @@ abstract final class ImageTools {
       claudeSdkText(
         describeSaved(
           saved,
-          model: '${model.displayName} (${modelRef(provider.id, model.id)})',
+          model: '${source.label} ($ref)',
           revisedPrompt: revised,
         ),
       ),
@@ -321,6 +351,36 @@ abstract final class ImageTools {
 
 /// An image model of an upstream.
 typedef ImageModel = ({ModelProvider provider, ProviderModel model});
+
+/// Masked subscription account that [provider] will use for [model] (or null
+/// when [provider] does not use subscription accounts or has no available
+/// account).
+String? maskedImageAccountFor(
+  ModelProvider provider,
+  ProviderModel model, {
+  String? session,
+  CodexService? accounts,
+}) {
+  if (!provider.protocol.usesAccounts) return null;
+  final service = accounts ?? codexService;
+  final picked =
+      service.accountForModel(provider, session: session, model: model.id) ??
+      provider.accounts
+          .where(
+            (account) =>
+                account.enabled &&
+                !service.signedOut(provider.id, account.id) &&
+                service.limitedUntilFor(
+                      provider.id,
+                      account.id,
+                      model: model.id,
+                    ) ==
+                    null,
+          )
+          .firstOrNull;
+  final masked = picked?.maskedDisplayName ?? '';
+  return masked.isEmpty ? null : masked;
+}
 
 class ImageToolError implements Exception {
   const ImageToolError(this.message);
@@ -414,9 +474,12 @@ class ImageHost {
     _root,
   );
 
-  String _absolute(String path) => _paths.normalize(
-    _paths.isAbsolute(path) ? path : _paths.join(_root, path),
-  );
+  String _absolute(String path) {
+    path = nativePath(path, _paths);
+    return _paths.normalize(
+      _paths.isAbsolute(path) ? path : _paths.join(_root, path),
+    );
+  }
 
   /// The picture at [path], to send with a request.
   Future<ImageInput> readImage(String path) async {

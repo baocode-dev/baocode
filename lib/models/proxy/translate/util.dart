@@ -153,6 +153,16 @@ bool isValidJson(String text) {
 
 final _toolIdSanitizer = RegExp(r'[^a-zA-Z0-9_-]');
 var _toolIdCounter = 0;
+var _messageIdCounter = 0;
+
+/// [id] for an Anthropic message: kept as given when non-empty, else a fresh
+/// `msg_…` id (matching magpie's fallback for empty ids).
+String claudeMessageId(String id) {
+  final trimmed = id.trim();
+  if (trimmed.isNotEmpty) return trimmed;
+  final now = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+  return 'msg_${now}_${++_messageIdCounter}';
+}
 
 /// [id] as Claude's `tool_use.id` must be (`^[a-zA-Z0-9_-]+$`): other
 /// characters replaced with `_`, a fresh id for an empty one.

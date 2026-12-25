@@ -37,6 +37,7 @@ import 'package:baocode/ide/git/ide_git_log_view.dart';
 import 'package:baocode/ide/ide_code_diff.dart';
 import 'package:baocode/ide/editor_word_wrap.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
+import 'package:baocode/ide/ide_find_widget.dart';
 import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_list.dart';
@@ -442,6 +443,174 @@ void main() {
     expect(printed.last, '\x1b[31mtwo\x1b[0m\n');
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'non-stoppable running command shows disabled stop button with tooltip and clears onKill',
+    (tester) async {
+      var stopped = false;
+      final files = _Files({'/tmp/daemon.output': 'ready\n'});
+      final task = KernelTask(
+        id: 'daemon',
+        description: 'Run local server daemon',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.running,
+        startedAt: DateTime.now(),
+        stoppable: false,
+        outputFile: '/tmp/daemon.output',
+      );
+      await tester.pumpWidget(
+        _app(
+          TerminalPreview(
+            task: task,
+            files: files,
+            onStop: () => stopped = true,
+          ),
+        ),
+      );
+      await tester.pump();
+      final stopButton = tester.widget<IdeActionButton>(
+        find.ancestor(
+          of: find.byIcon(Codicons.debugStop),
+          matching: find.byType(IdeActionButton),
+        ),
+      );
+      expect(stopButton.onPressed, isNull);
+      expect(
+        stopButton.tooltip,
+        'Cannot stop directly; ask the agent to stop it',
+      );
+      await tester.tap(find.byIcon(Codicons.debugStop));
+      expect(stopped, isFalse);
+      final view = tester.widget<TerminalView>(find.byType(TerminalView));
+      expect(view.onKill, isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'refresh button and context menu reload output after clearing the terminal',
+    (tester) async {
+      var reads = 0;
+      final files = _Files({'/tmp/debug.output': 'line 1\nline 2\n'})
+        ..reader = (path) async {
+          reads++;
+          return path == '/tmp/debug.output' ? 'line 1\nline 2\n' : '';
+        };
+      final task = KernelTask(
+        id: 'debug',
+        description: 'Run debug app',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.running,
+        startedAt: DateTime.now(),
+        outputFile: '/tmp/debug.output',
+      );
+      await tester.pumpWidget(
+        _app(
+          TerminalPreview(
+            task: task,
+            command: 'flutter run',
+            files: files,
+            onStop: () {},
+          ),
+        ),
+      );
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+      expect(reads, 1);
+      // Header refresh button is always visible even without an error.
+      expect(
+        find.byKey(const ValueKey('terminal-preview-refresh')),
+        findsOneWidget,
+      );
+
+      // Right-click -> Clear blanks the terminal screen.
+      final terminalRect = tester.getRect(find.byType(TerminalView));
+      await tester.tapAt(terminalRect.center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Refresh'), findsOneWidget);
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '');
+
+      // Even if the output file has not changed, clicking the header Refresh
+      // button re-reads and redraws the full output without duplicating it.
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pumpAndSettle();
+      expect(reads, greaterThanOrEqualTo(2));
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+
+      // Right-click -> Clear, then right-click -> Refresh restores output too.
+      await tester.tapAt(terminalRect.center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '');
+
+      await tester.tapAt(terminalRect.center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Refresh'));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+
+      // Refreshing again while content is shown resets and does not duplicate.
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'refresh restores summary-only task output after clearing and coalesces in-flight reads',
+    (tester) async {
+      // Summary-only task (no outputFile).
+      final summaryTask = KernelTask(
+        id: 'summary-only',
+        description: 'Summary task',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.succeeded,
+        startedAt: DateTime.now(),
+        summary: 'summary output\n',
+      );
+      await tester.pumpWidget(
+        _app(TerminalPreview(task: summaryTask, files: _Files({}))),
+      );
+      expect(await _previewScreen(tester), 'summary output');
+      _previewTerminal(tester).terminal.clear();
+      expect(await _previewScreen(tester), '');
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), 'summary output');
+
+      // In-flight read coalescing: refresh requested mid-read queues a fresh
+      // read and forces a redraw.
+      final first = Completer<String>();
+      final second = Completer<String>();
+      var calls = 0;
+      final files = _Files({})
+        ..reader = (_) => ++calls == 1 ? first.future : second.future;
+      final task = KernelTask(
+        id: 'coalesce',
+        description: 'Coalesce',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.succeeded,
+        startedAt: DateTime.now(),
+        outputFile: '/tmp/coalesce.output',
+      );
+      await tester.pumpWidget(_app(TerminalPreview(task: task, files: files)));
+      expect(calls, 1);
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pump();
+      first.complete('initial\n');
+      await tester.pump();
+      expect(calls, 2);
+      second.complete('initial\nupdated\n');
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), 'initial\nupdated');
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('read-only file rows follow code size and interface size', (
     tester,
@@ -1140,6 +1309,40 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'encoding and language mode are moved out of the preview header into right-click menus',
+    (tester) async {
+      final (:panel, :session, files: _) = await _pumpChat(tester);
+      panel.open(session, const FileOpenRequest('/p/lib/main.dart'));
+      await tester.pumpAndSettle();
+
+      final preview = find.byType(FilePreview);
+      expect(
+        find.descendant(of: preview, matching: find.text('UTF-8')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: preview, matching: find.text('Dart')),
+        findsNothing,
+      );
+
+      // Right-clicking the header bar offers encoding and language mode actions.
+      await tester.tapAt(
+        tester.getCenter(
+          find.descendant(
+            of: preview,
+            matching: find.textContaining('lib/main.dart', findRichText: true),
+          ),
+        ),
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Select Encoding (UTF-8)'), findsOneWidget);
+      expect(find.text('Change Language Mode (Dart)'), findsOneWidget);
+    },
+  );
+
   testWidgets('the files page lists the project as the IDE\'s explorer; a '
       'file opens in a tab beside it', (tester) async {
     final (:panel, :session, files: _) = await _pumpChat(
@@ -1645,11 +1848,13 @@ void main() {
   testWidgets('dragging the panel\'s edge past where it goes over the '
       'conversations keeps the panel, and lets the window go', (tester) async {
     final (:panel, :session, files: _) = await _pumpChat(tester);
-    panel.open(session, const FileOpenRequest('/p/lib/main.dart'));
-    // Too narrow for the panel beside the conversations: over them.
+    await tester.pump(AgentSidePanelArea.overlayDelay);
+    // Too narrow for the panel beside the conversations, and asked for:
+    // over them.
     tester.view.physicalSize = const Size(600, 800);
     await tester.pumpAndSettle();
-    await tester.pump(AgentSidePanelArea.overlayDelay);
+    panel.open(session, const FileOpenRequest('/p/lib/main.dart'));
+    await tester.pumpAndSettle();
     expect(_scrim, findsOneWidget);
     final sash = find.byKey(const ValueKey('side-panel-sash'));
     final drag = await tester.startGesture(tester.getCenter(sash));
@@ -1725,12 +1930,71 @@ void main() {
     await tester.pump(AgentSidePanelArea.overlayDelay * 2);
     expect(_scrim, findsNothing);
 
-    // Short for longer: over them.
+    // Short for longer: out of their way.
     tester.view.physicalSize = const Size(600, 800);
     await tester.pump();
     expect(_scrim, findsNothing);
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
     await tester.pump(AgentSidePanelArea.overlayDelay);
+    await tester.pump();
+    expect(_scrim, findsNothing);
+    expect(find.byType(AgentSidePanelView), findsNothing);
+    expect(panel.gaveWay(), isTrue);
+  });
+
+  // #1150: the window made narrow (beside a browser, say), the conversation
+  // has it all; made wide again, the panel is back.
+  testWidgets('the window made too narrow for it, the panel gives way to the '
+      'conversations, and is back as it widens', (tester) async {
+    final (:panel, :session, files: _) = await _pumpChat(tester);
+    panel.showSection(session, SidePanelSection.changes);
+    await tester.pumpAndSettle();
+    await tester.pump(AgentSidePanelArea.overlayDelay);
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+
+    tester.view.physicalSize = const Size(600, 800);
+    await tester.pumpAndSettle();
+    expect(_scrim, findsNothing);
+    expect(find.byType(AgentSidePanelView), findsNothing);
+    expect(tester.getSize(find.byType(ChatScreen)).width, 600);
+    // Shown still, as kept; out of the way meanwhile, as its toggles have
+    // it.
+    expect(panel.shown, isTrue);
+    expect(panel.gaveWay(), isTrue);
+
+    tester.view.physicalSize = const Size(1600, 800);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    expect(_scrim, findsNothing);
+    expect(panel.gaveWay(), isFalse);
+    expect(panel.tabsOf(session).section, SidePanelSection.changes);
+  });
+
+  testWidgets('given way, the panel asked for again is over the '
+      'conversations; closed, it is not back as the window widens', (
+    tester,
+  ) async {
+    final (:panel, session: _, files: _) = await _pumpChat(tester);
+    panel.show();
+    await tester.pumpAndSettle();
+    await tester.pump(AgentSidePanelArea.overlayDelay);
+    tester.view.physicalSize = const Size(600, 800);
+    await tester.pumpAndSettle();
+    expect(panel.gaveWay(), isTrue);
+
+    panel.show();
+    await tester.pumpAndSettle();
     expect(_scrim, findsOneWidget);
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    expect(panel.gaveWay(), isFalse);
+
+    await tester.tapAt(const Offset(10, 400));
+    await tester.pumpAndSettle();
+    expect(panel.shown, isFalse);
+    expect(find.byType(AgentSidePanelView), findsNothing);
+    tester.view.physicalSize = const Size(1600, 800);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsNothing);
   });
 
   testWidgets('shown where the room is short for good, the panel is over '
@@ -2124,6 +2388,51 @@ void main() {
       second,
     );
   });
+
+  testWidgets(
+    'the files\' Open in Terminal starts one in the file\'s folder, on '
+    'the terminal page (#1262)',
+    (tester) async {
+      final started = <FakePty>[];
+      final terminals = TerminalService(
+        root: '/p',
+        backend: fakeTerminalBackend(started),
+      );
+      addTearDown(terminals.dispose);
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {'/p/a.dart': 'alpha'},
+        terminals: terminals,
+      );
+      panel.showSection(session, SidePanelSection.files);
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(
+        tester.getCenter(
+          find.descendant(
+            of: find.byType(IdeExplorer),
+            matching: find.text('a.dart'),
+          ),
+        ),
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open in Terminal'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+
+      final shell = terminals.instances.single;
+      expect(started.single.launch!.workingDirectory, '/p');
+      expect(panel.tabsOf(session).section, SidePanelSection.terminal);
+      expect(panel.tabsOf(session).terminal, shell);
+      expect(
+        tester.widget<TerminalView>(find.byType(TerminalView)).instance,
+        shell,
+      );
+    },
+  );
 
   testWidgets('section keys open the right page and the IDE has no rail', (
     tester,
@@ -3033,6 +3342,231 @@ void main() {
     await dragFrom(tester.getCenter(find.byType(IslandTab).first));
     expect(drags, 1);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+    'opening a file with line number smoothly scrolls and plays breathing border',
+    (tester) async {
+      const path = '/p/lib/long.dart';
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {path: _lines(200, 'code line')},
+      );
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(80)),
+      );
+      // Let file read + first layout frame complete and start smooth reveal.
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      final editor = find.descendant(
+        of: find.byType(FilePreview),
+        matching: find.byType(IdeCodeEditor),
+      );
+      final view = tester.state<IdeCodeEditorState>(editor).view!;
+      expect(view.revealPulseLines, (first: 80, last: 80));
+
+      // Scroll glides smoothly rather than teleporting instantaneously.
+      await tester.pump(const Duration(milliseconds: 60));
+      final mid = view.scrollOffset.dy;
+      expect(mid, greaterThan(0));
+      await tester.pumpAndSettle();
+      final at80 = view.scrollOffset.dy;
+      expect(at80, greaterThan(mid));
+      // Stays highlighted after breathing settles, until user interacts.
+      expect(view.revealPulseLines, (first: 80, last: 80));
+
+      // Opening another line range in the already-open file smoothly glides & pulses again.
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(20, 24)),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(view.revealPulseLines, (first: 20, last: 24));
+      await tester.pump(const Duration(milliseconds: 60));
+      final backMid = view.scrollOffset.dy;
+      expect(backMid, lessThan(at80));
+      await tester.pumpAndSettle();
+      expect(view.scrollOffset.dy, lessThan(backMid));
+      expect(view.revealPulseLines, (first: 20, last: 24));
+
+      // Clicking the editor immediately dismisses the highlight.
+      await tester.tapAt(tester.getCenter(editor));
+      await tester.pump();
+      expect(view.revealPulseLines, isNull);
+    },
+  );
+
+  testWidgets(
+    'opening a markdown file with line range smoothly scrolls and pulses target lines',
+    (tester) async {
+      const path = '/p/docs/guide.md';
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {path: _lines(120, 'Paragraph line')},
+      );
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(36, 42)),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      final mdFinder = find.descendant(
+        of: find.byType(FilePreview),
+        matching: find.byType(MarkdownEditor),
+      );
+      final mdEditor = tester.state<MarkdownEditorState>(mdFinder);
+      expect(mdEditor.revealPulseLines, (first: 35, last: 41));
+      await tester.pumpAndSettle();
+      expect(mdEditor.revealPulseLines, (first: 35, last: 41));
+
+      // Jumping to another range in the same markdown preview reuses its state and pulses again.
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(80, 82)),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(
+        identical(mdEditor, tester.state<MarkdownEditorState>(mdFinder)),
+        isTrue,
+      );
+      expect(mdEditor.revealPulseLines, (first: 79, last: 81));
+      await tester.pumpAndSettle();
+      expect(mdEditor.revealPulseLines, (first: 79, last: 81));
+
+      // Clicking the markdown preview immediately clears the highlight.
+      await tester.tapAt(tester.getCenter(mdFinder));
+      await tester.pump();
+      expect(mdEditor.revealPulseLines, isNull);
+    },
+  );
+
+  testWidgets(
+    'clicking the side-panel code editor from outside focuses it on the '
+    'first click, and Ctrl+F opens find seeded with the selection',
+    (tester) async {
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {'/p/a.dart': 'alpha(1)\r\nbeta\r\nalpha(1)\r\nbeta\r\n'},
+      );
+      panel.open(session, const FileOpenRequest('/p/a.dart'));
+      await tester.pumpAndSettle();
+
+      // Start with focus outside the side panel (in the chat composer).
+      final composer = find.byType(ChatComposer);
+      await tester.tap(composer);
+      await tester.pump();
+      expect(panel.focusNode.hasFocus, isFalse);
+
+      // Single click on the code editor focuses the editor itself, not the
+      // outer panel node, so Ctrl+F opens find immediately.
+      final editor = find.byType(IdeCodeEditor);
+      await tester.tapAt(tester.getCenter(editor));
+      await tester.pump();
+      final editorFocus = tester.widget<EditorSurface>(
+        find.descendant(of: editor, matching: find.byType(EditorSurface)),
+      );
+      expect(editorFocus.focusNode!.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(find.byType(IdeFindWidget), findsOneWidget);
+
+      // Escape returns focus to the editor text.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.byType(IdeFindWidget), findsNothing);
+      expect(editorFocus.focusNode!.hasPrimaryFocus, isTrue);
+
+      // Single-line selection seeds find.
+      final controller = tester.widget<IdeCodeEditor>(editor).controller;
+      controller.select(0, 8);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      TextField findField() => tester.widget<TextField>(
+        find
+            .descendant(
+              of: find.byType(IdeFindWidget),
+              matching: find.byType(TextField),
+            )
+            .first,
+      );
+      expect(findField().controller!.text, 'alpha(1)');
+      expect(
+        tester
+            .widget<EditorSurface>(
+              find.descendant(of: editor, matching: find.byType(EditorSurface)),
+            )
+            .decorations,
+        hasLength(2),
+      );
+
+      // Multi-line CRLF selection is normalized to LF and seeds find.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      controller.select(0, 'alpha(1)\r\nbeta'.length);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(findField().controller!.text, 'alpha(1)\nbeta');
+      expect(
+        tester
+            .widget<EditorSurface>(
+              find.descendant(of: editor, matching: find.byType(EditorSurface)),
+            )
+            .decorations,
+        hasLength(2),
+      );
+
+      // With regex mode enabled, selected text is escaped.
+      await tester.tap(find.byTooltip('Regular expression (Alt+R)'));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      controller.select(0, 8);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(findField().controller!.text, r'alpha\(1\)');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'clicking a non-focusable area in the side panel still focuses the panel',
+    (tester) async {
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {'/p/a.dart': 'hello\n'},
+      );
+      panel.open(session, const FileOpenRequest('/p/a.dart'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(ChatComposer));
+      await tester.pump();
+      expect(panel.focusNode.hasFocus, isFalse);
+
+      // Click the file preview header bar (non-focusable).
+      final header = find.descendant(
+        of: find.byType(FilePreview),
+        matching: find.text('a.dart'),
+      );
+      await tester.tap(header);
+      await tester.pump();
+      expect(panel.focusNode.hasPrimaryFocus, isTrue);
+    },
+  );
 }
 
 /// A conversation the kernel has given its id.

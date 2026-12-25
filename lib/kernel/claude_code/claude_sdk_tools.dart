@@ -62,8 +62,8 @@ class ClaudeSdkTool {
     this.asksItself = false,
   });
 
-  /// Whether it asks the user itself, each time, whatever the mode
-  /// ([ClaudeSdkCall.ask]): the CLI's leave not asked for it too.
+  /// Whether it asks the user itself ([ClaudeSdkCall.ask], which answers
+  /// for them in full access): the CLI's leave not asked for it too.
   final bool asksItself;
 
   /// Whether an agent working in a folder (its location) is offered it, as
@@ -114,6 +114,10 @@ Map<String, Object?> claudeSdkText(String text) => {
 abstract interface class ClaudeSdkGate {
   bool offersTool(String cwd, String tool);
 
+  /// Whether [tool] is always in the prompt of an agent working in [cwd]
+  /// ([ClaudeSdkTool.alwaysLoad]), though not everywhere.
+  bool loadsTool(String cwd, String tool);
+
   /// Whether what [feature] tells of its tools ([ClaudeSdkTools.instruct])
   /// is told there.
   bool tellsFeature(String cwd, String feature);
@@ -134,9 +138,17 @@ abstract final class ClaudeSdkTools {
   /// session counts its own): to cancel them.
   static final Map<(String?, Object), Completer<void>> _calls = {};
 
-  static void register(ClaudeSdkTool tool) => _tools[tool.name] = tool;
+  /// The tools whose calls show as theirs though not offered now (or ever,
+  /// here): an image model turned off, the pictures made stay pictures.
+  static final Map<String, ClaudeSdkTool> _shown = {};
+
+  static void register(ClaudeSdkTool tool) =>
+      _tools[tool.name] = _shown[tool.name] = tool;
 
   static void unregister(String name) => _tools.remove(name);
+
+  /// Has calls of [tool] show as its own, offered or not.
+  static void show(ClaudeSdkTool tool) => _shown[tool.name] = tool;
 
   /// What each feature tells the agent of its tools, by feature, for the
   /// folder it works in: the server's instructions, in the agent's system
@@ -171,12 +183,12 @@ abstract final class ClaudeSdkTools {
   static bool asksUser(String cwd) => gate?.asksUser(cwd) ?? true;
 
   /// The tool an agent calls [name] (`mcp__baocode__<name>`), if one of
-  /// this server's.
+  /// this server's: offered, else [show]n.
   static ClaudeSdkTool? called(String name) {
     const prefix = 'mcp__${server}__';
-    return name.startsWith(prefix)
-        ? _tools[name.substring(prefix.length)]
-        : null;
+    if (!name.startsWith(prefix)) return null;
+    final tool = name.substring(prefix.length);
+    return _tools[tool] ?? _shown[tool];
   }
 
   /// Whether there is any tool: the server is only given then.
@@ -224,7 +236,9 @@ abstract final class ClaudeSdkTools {
                   'name': tool.name,
                   'description': tool.description,
                   'inputSchema': tool.inputSchema,
-                  if (tool.alwaysLoad) '_meta': {'anthropic/alwaysLoad': true},
+                  if (tool.alwaysLoad ||
+                      (gate?.loadsTool(call.cwd, tool.name) ?? false))
+                    '_meta': {'anthropic/alwaysLoad': true},
                 },
           ],
         });

@@ -16,6 +16,8 @@ class FakeLinkPlatform implements LinkPlatform {
   List<String> boundRelays = const [];
   int boundPort = 0;
   bool boundStrictPort = false;
+  bool boundPortmap = true;
+  List<String> boundExternalAddrs = const [];
   int binds = 0;
 
   /// Advertised now, the latest last.
@@ -33,11 +35,15 @@ class FakeLinkPlatform implements LinkPlatform {
     required List<String> relays,
     required int port,
     bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
   }) async {
     binds++;
     boundRelays = relays;
     boundPort = port;
     boundStrictPort = strictPort;
+    boundPortmap = portmap;
+    boundExternalAddrs = externalAddrs;
     return node = network.node(identity.id, relays: relays);
   }
 
@@ -56,6 +62,27 @@ class FakeLinkPlatform implements LinkPlatform {
 
   @override
   String? branchOf(String folder) => 'main';
+
+  /// What was posted ([postJson]), the latest last; answered with
+  /// [answer] (204 by default).
+  final List<(Uri, Map<String, Object?>)> posted = [];
+  (int, Object?) Function(Uri url, Map<String, Object?> body)? answer;
+
+  @override
+  Future<(int, Object?)> postJson(Uri url, Map<String, Object?> body) async {
+    posted.add((url, body));
+    return answer?.call(url, body) ?? (204, null);
+  }
+
+  /// The relays probed ([probeRelay]), the latest last; those in
+  /// [network]'s [MemoryLinkNetwork.relaysDown] do not answer.
+  final List<String> probed = [];
+
+  @override
+  Future<bool> probeRelay(String url) async {
+    probed.add(url);
+    return !network.relaysDown.contains(url);
+  }
 }
 
 class _Advertising implements LinkAdvertising {

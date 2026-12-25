@@ -15,12 +15,14 @@ import '../../workspace/workspace.dart';
 import '../usage_ledger.dart';
 import '../usage_prices.dart';
 import '../usage_query.dart';
+import '../usage_quota.dart';
 import '../usage_record.dart';
 import 'usage_calls.dart';
 import 'usage_charts.dart';
 import 'usage_context.dart';
 import 'usage_filters.dart';
 import 'usage_prices_card.dart';
+import 'usage_plugin_accounts_section.dart';
 import 'usage_quota_section.dart';
 import 'usage_sections.dart';
 import 'usage_style.dart';
@@ -113,15 +115,39 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
 
   List<UsageCall> _calls = const [];
   UsageSummary? _summary;
+  UsageQuota? _quota;
   bool _loading = true;
   int _loadedVersion = -1;
+  int _settingsVersion = 0;
   UsageSpace? _space;
   Timer? _reload;
+
+  /// Since when the calls shown are out of date, a reload put off.
+  DateTime? _staleSince;
+
+  Timer? _resetTimer;
+
+  void _watchReset() {
+    _resetTimer?.cancel();
+    final now = DateTime.now();
+    final future = [
+      for (final window in _quota?.windows ?? const <UsageQuotaWindow>[])
+        if (window.resetsAt case final at? when at.isAfter(now)) at,
+    ]..sort();
+    if (future.isNotEmpty) {
+      _resetTimer = Timer(future.first.difference(now), () {
+        if (!mounted) return;
+        setState(() {});
+        _watchReset();
+      });
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _ledger.addListener(_changed);
+    _settingsVersion = _ledger.settingsVersion;
     UsagePrices.current.addListener(_repriced);
     unawaited(_load());
   }
@@ -132,12 +158,14 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
     if (old.ledger != widget.ledger) {
       (old.ledger ?? UsageLedger.current).removeListener(_changed);
       _ledger.addListener(_changed);
+      _settingsVersion = _ledger.settingsVersion;
       unawaited(_load());
     }
   }
 
   @override
   void dispose() {
+    _resetTimer?.cancel();
     _reload?.cancel();
     _ledger.removeListener(_changed);
     UsagePrices.current.removeListener(_repriced);
@@ -147,15 +175,29 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   /// The costs, at the prices as they are now.
   void _repriced() => setState(_summarize);
 
+  /// The ledger told of something: only what it concerns is done. A call
+  /// begun or over is nothing to it; summing a week's calls up each time
+  /// one did, with subagents at work, froze the page.
   void _changed() {
-    if (_ledger.version == _loadedVersion) {
-      // Its choices: those beside the conversation shown or not.
-      setState(_summarize);
+    final ledger = _ledger;
+    final settings = ledger.settingsVersion != _settingsVersion;
+    _settingsVersion = ledger.settingsVersion;
+    if (ledger.version != _loadedVersion) {
+      // Calls come in bursts: read once they settle; but not put off for
+      // ever while they keep coming.
+      final now = DateTime.now();
+      final since = _staleSince ??= now;
+      _reload?.cancel();
+      if (now.difference(since) >= const Duration(seconds: 3)) {
+        _reload = null;
+        unawaited(_load());
+      } else {
+        _reload = Timer(const Duration(milliseconds: 800), () => _load());
+      }
       return;
     }
-    // Calls come in bursts: read once they settle.
-    _reload?.cancel();
-    _reload = Timer(const Duration(milliseconds: 800), () => _load());
+    // Its choices: those beside the conversation shown or not.
+    if (settings) setState(_summarize);
   }
 
   ({DateTime? from, DateTime? until}) get _time {
@@ -167,6 +209,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
 
   Future<void> _load() async {
     final version = _ledger.version;
+    _staleSince = null;
     final time = _time;
     final calls = await _ledger.range(from: time.from, until: time.until);
     final space = await _ledger.space();
@@ -182,10 +225,13 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
 
   void _summarize() {
     final time = _time;
-    _summary = UsageSummary.of(
+    final summary = UsageSummary.of(
       _ledger.shown(_calls),
       _filter.copyWith(from: time.from, until: time.until, clearTime: true),
     );
+    _summary = summary;
+    _quota = UsageQuotaSection.of(summary);
+    _watchReset();
   }
 
   void _setFilter(UsageFilter filter) => setState(() {
@@ -345,7 +391,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
         UsageIconButton(
           icon: Codicons.refresh,
           tooltip: l10n.ustatRefresh,
-          onPressed: () => unawaited(_load()),
+          onPressed: _load,
         ),
       ],
       children: [
@@ -431,8 +477,8 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
     return [
       UsageOverview(summary: summary),
       UsageTimeSection(summary: summary, height: 160, onPickBucket: _pin),
-      if (UsageQuotaSection.of(summary) case final quota?)
-        UsageQuotaSection(quota: quota),
+      if (_quota case final quota?) UsageQuotaSection(quota: quota),
+      const UsagePluginAccountsSection(),
       UsageColumns(
         children: [
           UsageRankCard(
@@ -650,7 +696,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
               description: l10n.ustatTraceDescription,
               value: ledger.trace,
               onChanged: (on) => unawaited(
-                ledger.save(UsageLedger.traceKey, on ? true : null),
+                ledger.save(UsageLedger.traceKey, on ? null : false),
               ),
             ),
             SettingsRow(

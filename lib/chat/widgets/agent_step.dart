@@ -9,6 +9,8 @@ import '../../l10n/l10n.dart';
 import '../../models/model_provider.dart' show parseModelRef;
 import '../../models/model_providers.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
 import 'chat_item_view.dart' show chatItemPlainText;
@@ -17,6 +19,7 @@ import 'hover_builder.dart';
 import 'pixel_loader.dart';
 import 'shimmer_text.dart';
 import '../../ide/ide_hover.dart';
+import '../selection/chat_selection.dart';
 
 /// A subagent as a card, a line: what it was given to do, then what it did
 /// last, flipping up to the next as it goes on, and once done to how it
@@ -349,23 +352,29 @@ class _AgentStepState extends State<AgentStep> {
                   : SystemMouseCursors.click,
               // The content is built once: hovering must not rebuild its
               // text, or a selection in it would be lost.
-              builder: (context, hovered) => AnimatedContainer(
-                duration: const Duration(milliseconds: 120),
-                decoration: BoxDecoration(
-                  color: hovered && open != null
-                      ? AppColors.surfaceRaised
-                      : AppColors.surface,
+              builder: (context, hovered) {
+                final active = hovered && open != null;
+                return OpticalHoverRim.card(
+                  scale: SpecularScale.compact,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: _focused
-                        ? themeColors['focusBorder']
-                        : hovered && open != null
-                        ? AppColors.borderStrong
-                        : AppColors.partBorder,
+                  enabled: open != null,
+                  hovered: active,
+                  showInnerTopHighlight: true,
+                  accentColor: _focused ? themeColors['focusBorder'] : null,
+                  fallbackDecoration: BoxDecoration(
+                    color: active ? AppColors.surfaceRaised : AppColors.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: _focused
+                          ? themeColors['focusBorder']
+                          : active
+                          ? AppColors.borderStrong
+                          : AppColors.partBorder,
+                    ),
                   ),
-                ),
-                child: content,
-              ),
+                  child: content,
+                );
+              },
             ),
           ),
         ),
@@ -495,7 +504,7 @@ class _Actions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SelectionContainer.disabled(
+    return ChatUnselectable(
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -521,6 +530,7 @@ class StopButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final optical = ThemeSurfaceStyle.current != null;
     return IdeHover(
       message: context.l10n.chatStop,
       child: Semantics(
@@ -529,11 +539,23 @@ class StopButton extends StatelessWidget {
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: Icon(
-              Icons.stop_rounded,
-              size: 15,
-              color: hovered ? AppColors.text : AppColors.textMuted,
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.ghost,
+              hovered: hovered,
+              semanticTint: themeColors['errorForeground'],
+              padding: optical ? const EdgeInsets.all(2) : null,
+              borderRadius: BorderRadius.circular(5),
+              child: Icon(
+                Icons.stop_rounded,
+                size: 15,
+                color: hovered
+                    ? (optical
+                          ? themeColors['errorForeground']
+                          : AppColors.text)
+                    : AppColors.textMuted,
+              ),
             ),
           ),
         ),
@@ -558,31 +580,41 @@ class BackgroundButton extends StatelessWidget {
       message: context.l10n.chatKeepRunningHint,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: onTap,
-          child: Row(
+        builder: (context, hovered) {
+          final optical = ThemeSurfaceStyle.current != null;
+          final fg = hovered
+              ? (optical ? AppColors.textPrimary : AppColors.text)
+              : AppColors.textMuted;
+          final row = Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               SvgPicture.asset(
                 turnDownIcon,
                 width: 14,
                 height: 14,
-                colorFilter: ColorFilter.mode(
-                  hovered ? AppColors.text : AppColors.textMuted,
-                  BlendMode.srcIn,
-                ),
+                colorFilter: ColorFilter.mode(fg, BlendMode.srcIn),
               ),
               const SizedBox(width: 4),
               Text(
                 context.l10n.chatBackground,
-                style: TextStyle(
-                  color: hovered ? AppColors.text : AppColors.textMuted,
-                  fontSize: 11.5,
-                ),
+                style: TextStyle(color: fg, fontSize: 11.5),
               ),
             ],
-          ),
-        ),
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.ghost,
+              hovered: hovered,
+              padding: optical
+                  ? const EdgeInsets.symmetric(horizontal: 5, vertical: 2)
+                  : null,
+              borderRadius: BorderRadius.circular(5),
+              child: row,
+            ),
+          );
+        },
       ),
     );
   }

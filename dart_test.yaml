@@ -17,6 +17,11 @@ tags:
   # `flutter test --run-skipped -t ssh-e2e`.
   ssh-e2e:
     skip: "Connects to sshd containers"
+  # Connects for real, with the system's ssh, to a single Debian sshd container
+  # (tool/remote_plugin_e2e.sh starts it and runs this): opt in with
+  # `flutter test --run-skipped -t remote-plugin-e2e`.
+  remote-plugin-e2e:
+    skip: "Connects to a Docker sshd container for remote plugin MCP E2E"
   # A project in a WSL distribution, on Windows with WSL: opt in with
   # `flutter test --run-skipped -t wsl-e2e` (see the test for its setup).
   wsl-e2e:

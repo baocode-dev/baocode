@@ -124,16 +124,30 @@ class _Storage implements ColorThemeStorage {
   bool autoDetectColorScheme = false;
 
   @override
+  String? preferredLightColorTheme;
+
+  @override
+  String? preferredDarkColorTheme;
+
+  @override
   Future<void> storeColorTheme({
     required String setting,
     String? data,
     bool autoDetectColorScheme = false,
+    String? preferredLightColorTheme,
+    String? preferredDarkColorTheme,
     bool cacheOnly = false,
   }) async {
     _data = data;
     if (!cacheOnly) {
       kept.add(setting);
       this.autoDetectColorScheme = autoDetectColorScheme;
+      if (preferredLightColorTheme != null) {
+        this.preferredLightColorTheme = preferredLightColorTheme;
+      }
+      if (preferredDarkColorTheme != null) {
+        this.preferredDarkColorTheme = preferredDarkColorTheme;
+      }
     }
   }
 }

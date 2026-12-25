@@ -59,6 +59,13 @@ class ContiguousTokensStore {
   bool hasLineTokens(int lineIndex) =>
       lineIndex < _len && _lineTokens[lineIndex] != null;
 
+  /// Whether [lineIndex] has non-empty stored tokens (not null and not
+  /// [emptyLineTokens], which edits produce when clearing a line from col 0).
+  bool hasStoredTokens(int lineIndex) =>
+      lineIndex < _len &&
+      _lineTokens[lineIndex] != null &&
+      !identical(_lineTokens[lineIndex], emptyLineTokens);
+
   static Uint32List _massageTokens(
     int topLevelLanguageId,
     int lineTextLength,

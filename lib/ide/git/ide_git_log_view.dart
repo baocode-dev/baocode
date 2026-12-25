@@ -25,6 +25,8 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/islands.dart';
 import '../host_paths.dart';
@@ -418,6 +420,92 @@ class IdeGitLogController extends ChangeNotifier {
   }
 }
 
+/// A ref's name as the branch filter shows it.
+String _ideGitRefLabel(String ref) {
+  for (final prefix in const ['refs/heads/', 'refs/remotes/', 'refs/tags/']) {
+    if (ref.startsWith(prefix)) return ref.substring(prefix.length);
+  }
+  return ref;
+}
+
+/// The branch filter's menu for [git]: All Branches resets the filter;
+/// Current Branch and every local branch, remote branch and tag toggle in
+/// [IdeGitRepository.graphBranches] while keeping the menu open.
+Future<List<IdeMenuEntry>> ideGitGraphBranchEntries(
+  BuildContext context,
+  IdeGitRepository git, {
+  ValueChanged<Object>? onError,
+}) async {
+  final l10n = context.l10n;
+  List<IdeGitRef> refs;
+  try {
+    refs = await git.refs();
+  } catch (error) {
+    onError?.call(error);
+    refs = const [];
+  }
+  IdeMenuAction toggle(String label, String ref) => IdeMenuAction(
+    label,
+    keepOpen: true,
+    checkedNow: () => git.graphBranches.contains(ref),
+    onSelected: () => git.toggleGraphBranch(ref),
+  );
+  List<IdeGitRef> of(IdeGitRefKind kind) => [
+    for (final ref in refs)
+      if (ref.kind == kind && !ref.name.endsWith('/HEAD')) ref,
+  ];
+  IdeMenuAction group(String label, List<IdeGitRef> items) => IdeMenuAction(
+    label,
+    checkedNow: () => items.any((ref) => git.graphBranches.contains(ref.id)),
+    submenu: [for (final ref in items) toggle(ref.name, ref.id)],
+  );
+  final local = of(IdeGitRefKind.branch);
+  final remote = of(IdeGitRefKind.remote);
+  final tags = of(IdeGitRefKind.tag);
+  final range = ideGraphRangeOf(git.graphBranch);
+  final picked = [
+    for (final branch in git.graphBranches)
+      if (branch != ideGraphCurrentBranch && ideGraphRangeOf(branch) == null)
+        branch,
+  ];
+  return ideMenuGroups([
+    [
+      IdeMenuAction(
+        l10n.scmGraphAllBranches,
+        checkedNow: () => git.graphBranches.isEmpty,
+        onSelected: () => git.graphBranches = const [],
+      ),
+      IdeMenuAction(
+        l10n.scmGraphCurrentBranch,
+        checkedNow: () => git.graphBranch == ideGraphCurrentBranch,
+        onSelected: () => git.graphBranch = ideGraphCurrentBranch,
+      ),
+    ],
+    // A comparison's two ways.
+    if (range case (:final from, :final to))
+      [
+        IdeMenuAction(
+          l10n.scmGraphRangeIn(_ideGitRefLabel(to), _ideGitRefLabel(from)),
+          checkedNow: () => git.graphBranch == ideGraphRange(from, to),
+          onSelected: () => git.graphBranch = ideGraphRange(from, to),
+        ),
+        IdeMenuAction(
+          l10n.scmGraphRangeIn(_ideGitRefLabel(from), _ideGitRefLabel(to)),
+          checkedNow: () => git.graphBranch == ideGraphRange(to, from),
+          onSelected: () => git.graphBranch = ideGraphRange(to, from),
+        ),
+      ],
+    // Already-selected branches in the root menu for quick review and unchecking.
+    if (picked.isNotEmpty)
+      [for (final branch in picked) toggle(_ideGitRefLabel(branch), branch)],
+    [
+      if (local.isNotEmpty) group(l10n.gitLogLocalBranches, local),
+      if (remote.isNotEmpty) group(l10n.gitLogRemoteBranches, remote),
+      if (tags.isNotEmpty) group(l10n.gitLogTags, tags),
+    ],
+  ]);
+}
+
 /// The files [revision] (a commit, a branch) and the working tree differ
 /// in, its side ([label]) against the file's ([workingTree]); none where
 /// they do not.
@@ -702,6 +790,7 @@ class IdeGitLogView extends StatefulWidget {
     this.ai,
     this.onAsk,
     this.onFixup,
+    this.onRescanRepositories,
   });
 
   /// Commits the local changes checked into a commit (Fixup); not offered
@@ -719,6 +808,10 @@ class IdeGitLogView extends StatefulWidget {
 
   /// The IDE's workspace, or the chat window's side panel's project.
   final IdeScmHost host;
+
+  /// Rediscovers repositories in the open project folders, without switching
+  /// the active repository. Separate from refreshing a repository's status.
+  final Future<void> Function()? onRescanRepositories;
 
   /// The session of the repository shown ([IdeScmHost.git]): its log's
   /// state ([IdeScmSession.log]).
@@ -786,6 +879,75 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
       widget.border ?? themeColors.get('panel.border') ?? AppColors.partBorder;
 
   Timer? _searchDebounce;
+  bool _rescanning = false;
+
+  Set<String> get _repositoryRoots => {
+    for (final (_, git) in widget.host.repositories)
+      if (git.state case final state?) state.root,
+    if (widget.host.repositories.isEmpty)
+      if (widget.host.git?.state case final state?) state.root,
+  };
+
+  Future<void> _rescanRepositories() async {
+    final rescan = widget.onRescanRepositories;
+    if (_rescanning || rescan == null) return;
+    final before = _repositoryRoots;
+    setState(() => _rescanning = true);
+    try {
+      await rescan();
+      // Side-panel hosts are snapshots rebuilt after their owner's setState.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final after = _repositoryRoots;
+      final added = after.difference(before).length;
+      final l10n = context.l10n;
+      widget.notifications.notify(
+        IdeSeverity.info,
+        after.isEmpty
+            ? l10n.scmRescanRepositoriesNone
+            : added > 0
+            ? l10n.scmRescanRepositoriesFound(added)
+            : before.length == after.length && before.containsAll(after)
+            ? l10n.scmRescanRepositoriesUpToDate
+            : l10n.scmRescanRepositoriesUpdated,
+      );
+    } catch (error) {
+      if (mounted) {
+        _report(context.l10n.scmRescanRepositoriesFailed('$error'));
+      }
+    } finally {
+      if (mounted) setState(() => _rescanning = false);
+    }
+  }
+
+  Widget _rescanEmpty(Widget child) => widget.onRescanRepositories == null
+      ? child
+      : SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              child,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: IdeHover(
+                    message: context.l10n.scmRescanProjectRepositoriesTooltip,
+                    child: IdeButton(
+                      label: _rescanning
+                          ? context.l10n.scmRescanningProjectRepositories
+                          : context.l10n.scmRescanProjectRepositories,
+                      icon: Codicons.search,
+                      secondary: true,
+                      spinning: _rescanning,
+                      onPressed: _rescanning ? null : _rescanRepositories,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
 
   /// The user's email (`user.email`), for My Commits and the user filter's
   /// Me; null until read, or where there is none.
@@ -888,13 +1050,12 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
     final view = ColoredBox(
       color: widget.islands ? Colors.transparent : _background,
       child: git == null
-          ? card(_overlay() ?? widget.changes)
+          ? card(_overlay() ?? _rescanEmpty(widget.changes))
           : ListenableBuilder(
               listenable: Listenable.merge([
                 git,
                 _log,
                 IdeDiffOptions.instance,
-                for (final (_, repo) in widget.host.repositories) repo,
               ]),
               builder: (context, _) {
                 if (_log.takeReveal() case final id?) {
@@ -904,8 +1065,14 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
                 }
                 return git.state == null
                     // Not a repository (yet): Source Control's welcome, but
-                    // for a change opened.
-                    ? card(_overlay() ?? widget.changes)
+                    // for a change opened. Wait for the first load so a real
+                    // repository does not flash the empty-state rescan button.
+                    ? card(
+                        _overlay() ??
+                            (git.loaded
+                                ? _rescanEmpty(widget.changes)
+                                : widget.changes),
+                      )
                     : _page(git, git.state!);
               },
             ),
@@ -987,6 +1154,7 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
       color: _background,
       borderColor: _border,
       topLeft: topLeft,
+      cardLink: IslandCorner.linkOf(context),
       child: child!,
     ),
     child: child,
@@ -1417,6 +1585,14 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
     final filter = git.graphFilter;
     final repositories = widget.host.repositories;
     return [
+      if (_rescanning)
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: IdeHover(
+            message: l10n.scmRescanningProjectRepositories,
+            child: const IdeSpinning(Icon(Codicons.loading, size: 14)),
+          ),
+        ),
       if (repositories.length > 1)
         Padding(
           padding: const EdgeInsets.only(right: 6),
@@ -1456,17 +1632,9 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
         padding: const EdgeInsets.only(right: 6),
         child: _DropButton(
           icon: Codicons.gitBranch,
-          label: switch (git.graphBranch) {
-            null => l10n.scmGraphAllBranches,
-            ideGraphCurrentBranch => l10n.scmGraphCurrentBranch,
-            final graph => switch (ideGraphRangeOf(graph)) {
-              (:final from, :final to) =>
-                '${_refLabel(from)}..${_refLabel(to)}',
-              null => _refLabel(graph),
-            },
-          },
-          tooltip: l10n.scmGraphBranches,
-          active: git.graphBranch != null,
+          label: _branchLabel(git),
+          tooltip: _branchTooltip(git),
+          active: git.graphBranches.isNotEmpty,
           entries: () => _branchEntries(git),
         ),
       ),
@@ -1585,14 +1753,14 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
 
   /// Whether the log shows fewer commits than it could.
   static bool _filtered(IdeGitRepository git) =>
-      git.graphFilter.filtered || git.graphBranch != null;
+      git.graphFilter.filtered || git.graphBranches.isNotEmpty;
 
   void _clearFilters(IdeGitRepository git) {
     _searchDebounce?.cancel();
     _log.search.clear();
     git
       ..graphFilter = const IdeGitLogFilter()
-      ..graphBranch = null;
+      ..graphBranches = const [];
   }
 
   /// The current branch (Checkout to…), and the repository's actions: on
@@ -1687,7 +1855,7 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
               onSelected: () => _goToCurrent(git),
             ),
             IdeMenuAction(
-              l10n.commonRefresh,
+              l10n.scmRefreshCurrentRepository,
               onSelected: () => unawaited(_run(git.refresh)),
             ),
             if (compact)
@@ -1697,6 +1865,16 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
                 onSelected: toggleSort,
               ),
           ],
+          if (widget.onRescanRepositories != null)
+            [
+              IdeMenuAction(
+                _rescanning
+                    ? l10n.scmRescanningProjectRepositories
+                    : l10n.scmRescanProjectRepositories,
+                enabled: !_rescanning,
+                onSelected: () => unawaited(_rescanRepositories()),
+              ),
+            ],
           [
             IdeMenuAction(
               l10n.scmFetchFromAllRemotes,
@@ -1734,63 +1912,35 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
     return 'HEAD';
   }
 
-  /// A ref's name as the branch filter shows it.
-  static String _refLabel(String ref) {
-    for (final prefix in const ['refs/heads/', 'refs/remotes/', 'refs/tags/']) {
-      if (ref.startsWith(prefix)) return ref.substring(prefix.length);
-    }
-    return ref;
+  String _branchLabel(IdeGitRepository git) {
+    final l10n = context.l10n;
+    return switch (git.graphBranches) {
+      [] => l10n.scmGraphAllBranches,
+      [ideGraphCurrentBranch] => l10n.scmGraphCurrentBranch,
+      [final graph] => switch (ideGraphRangeOf(graph)) {
+        (:final from, :final to) =>
+          '${_ideGitRefLabel(from)}..${_ideGitRefLabel(to)}',
+        null => _ideGitRefLabel(graph),
+      },
+      final branches => l10n.gitLogBranchCount(branches.length),
+    };
   }
 
-  Future<List<IdeMenuEntry>> _branchEntries(IdeGitRepository git) async {
+  String _branchTooltip(IdeGitRepository git) {
     final l10n = context.l10n;
-    List<IdeGitRef> refs;
-    try {
-      refs = await git.refs();
-    } catch (error) {
-      _report(error);
-      refs = const [];
-    }
-    IdeMenuAction pick(String label, String? value) => IdeMenuAction(
-      label,
-      checked: git.graphBranch == value,
-      onSelected: () => git.graphBranch = value,
-    );
-    List<IdeMenuEntry> of(IdeGitRefKind kind) => [
-      for (final ref in refs)
-        if (ref.kind == kind && !ref.name.endsWith('/HEAD'))
-          pick(ref.name, ref.id),
+    final branches = git.graphBranches;
+    if (branches.length <= 1) return l10n.scmGraphBranches;
+    final names = [
+      for (final branch in branches)
+        branch == ideGraphCurrentBranch
+            ? l10n.scmGraphCurrentBranch
+            : _ideGitRefLabel(branch),
     ];
-    final local = of(IdeGitRefKind.branch);
-    final remote = of(IdeGitRefKind.remote);
-    final tags = of(IdeGitRefKind.tag);
-    final range = ideGraphRangeOf(git.graphBranch);
-    return ideMenuGroups([
-      [
-        pick(l10n.scmGraphAllBranches, null),
-        pick(l10n.scmGraphCurrentBranch, ideGraphCurrentBranch),
-      ],
-      // A comparison's two ways.
-      if (range case (:final from, :final to))
-        [
-          pick(
-            l10n.scmGraphRangeIn(_refLabel(to), _refLabel(from)),
-            ideGraphRange(from, to),
-          ),
-          pick(
-            l10n.scmGraphRangeIn(_refLabel(from), _refLabel(to)),
-            ideGraphRange(to, from),
-          ),
-        ],
-      [
-        if (local.isNotEmpty)
-          IdeMenuAction(l10n.gitLogLocalBranches, submenu: local),
-        if (remote.isNotEmpty)
-          IdeMenuAction(l10n.gitLogRemoteBranches, submenu: remote),
-        if (tags.isNotEmpty) IdeMenuAction(l10n.gitLogTags, submenu: tags),
-      ],
-    ]);
+    return '${l10n.scmGraphBranches}\n${names.join('\n')}';
   }
+
+  Future<List<IdeMenuEntry>> _branchEntries(IdeGitRepository git) =>
+      ideGitGraphBranchEntries(context, git, onError: _report);
 
   /// [path] as the Paths filter names it: from the repository's folder.
   String _pathName(IdeGitRepository git, String path) {
@@ -2183,7 +2333,7 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
               itemBuilder: (context, index) {
                 if (index == 0) {
                   return _workingTreeRow(
-                    _localChanges(git, state),
+                    state.count,
                     selected == ideGitWorkingTreeId,
                     graphWidth: graphWidth,
                     // HEAD right under it: the lane goes on down to it.
@@ -2223,17 +2373,6 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
           },
         ),
       ),
-    );
-  }
-
-  /// The local changes' count: every repository's, where the local
-  /// changes' details list them all.
-  int _localChanges(IdeGitRepository git, IdeGitState state) {
-    final repositories = widget.host.repositories;
-    if (repositories.length < 2) return state.count;
-    return repositories.fold(
-      0,
-      (sum, repository) => sum + (repository.$2.state?.count ?? 0),
     );
   }
 
@@ -2370,14 +2509,21 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
             },
       builder: (context, hovered) {
         // What is behind the circles: the row's color over the page's.
+        final style = ThemeSurfaceStyle.current;
         final background = Color.alphaBlend(
-          selected
-              ? (focused
-                    ? IdeListColors.activeSelection
-                    : IdeListColors.inactiveSelection)
-              : hovered
-              ? IdeListColors.hover
-              : Colors.transparent,
+          style != null
+              ? (selected
+                    ? style.selectedFillStart
+                    : hovered
+                    ? style.hoverFillStart
+                    : Colors.transparent)
+              : (selected
+                    ? (focused
+                          ? IdeListColors.activeSelection
+                          : IdeListColors.inactiveSelection)
+                    : hovered
+                    ? IdeListColors.hover
+                    : Colors.transparent),
           _background,
         );
         return Row(
@@ -4524,9 +4670,12 @@ class _PressableState extends State<_Pressable> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: _hover,
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(4),
+            fallbackDecoration: BoxDecoration(
               color: _hover ? themeColors['toolbar.hoverBackground'] : null,
               borderRadius: BorderRadius.circular(4),
             ),
@@ -4632,11 +4781,18 @@ class _DropButtonState extends State<_DropButton> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: enabled ? () => unawaited(_tap()) : null,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.menuTrigger,
+            hovered: _hover,
+            selected: _open || widget.active,
+            enabled: enabled,
             height: 24,
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            decoration: BoxDecoration(
+            alignment: Alignment.center,
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
               color: _open
                   ? IdeActionButton.activeBackground
                   : _hover && enabled

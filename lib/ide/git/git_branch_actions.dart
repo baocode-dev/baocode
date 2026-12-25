@@ -52,6 +52,10 @@ abstract interface class IdeGitBranchHost {
   /// Shows the log of [graphBranch] alone ([IdeGitRepository.graphBranch]):
   /// a ref's, or a range's.
   void showOnly(IdeGitRepository git, String graphBranch);
+
+  /// Adds or removes [ref] in the log's branch filter
+  /// ([IdeGitRepository.graphBranches]).
+  void toggleInLog(IdeGitRepository git, String ref);
 }
 
 /// [git]'s branch actions, from [context] (its dialogs').
@@ -224,6 +228,15 @@ class IdeGitBranchActions {
           checked: showOnly,
           onSelected: () => host.showOnly(git, ref.id),
         ),
+        if (git.graphBranches.isNotEmpty &&
+            git.graphBranch != ideGraphCurrentBranch &&
+            ideGraphRangeOf(git.graphBranch) == null)
+          IdeMenuAction(
+            git.graphBranches.contains(ref.id)
+                ? l10n.gitBranchRemoveFromLog
+                : l10n.gitBranchAddToLog,
+            onSelected: () => host.toggleInLog(git, ref.id),
+          ),
       ],
       [
         if (!isCurrent)

@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'reply_suggestions.dart';
+
 /// UI-only view models for the conversation history.
 sealed class ChatItem {
   const ChatItem();
@@ -16,7 +18,9 @@ class UserMessageItem extends ChatItem {
     this.usage,
     this.stopped = false,
     this.sentAt,
+    this.finishedAt,
     this.fromAgent,
+    this.fromSession,
   });
 
   final String text;
@@ -25,11 +29,18 @@ class UserMessageItem extends ChatItem {
   /// else its id. Shown as its, and not to be edited.
   final String? fromAgent;
 
+  /// Sent by another conversation of the user's (session_send, a report
+  /// back): its session's id, to open it by; with [fromAgent] its title.
+  final String? fromSession;
+
   /// Pictures sent with it (screenshots, mockups…).
   final List<ImageAttachment> images;
 
   /// When it was sent, where known: a chat app's times between messages.
   final DateTime? sentAt;
+
+  /// When the assistant's turn replying to this message finished, where known.
+  final DateTime? finishedAt;
 
   /// Sent while the agent was busy: waits for its turn, and can be taken
   /// back until then.
@@ -50,6 +61,7 @@ class UserMessageItem extends ChatItem {
     Duration? worked,
     TurnUsage? usage,
     bool? stopped,
+    DateTime? finishedAt,
   }) => UserMessageItem(
     text: text,
     queued: queued,
@@ -58,7 +70,9 @@ class UserMessageItem extends ChatItem {
     usage: usage ?? this.usage,
     stopped: stopped ?? this.stopped,
     sentAt: sentAt,
+    finishedAt: finishedAt ?? this.finishedAt,
     fromAgent: fromAgent,
+    fromSession: fromSession,
   );
 }
 
@@ -67,16 +81,33 @@ class TurnUsage {
   const TurnUsage({
     this.inputTokens,
     this.outputTokens,
+    this.cacheReadTokens,
+    this.cacheCreationTokens,
+    this.reasoningTokens,
+    this._totalTokens,
     this.tokensPerSecond,
     this.costUsd,
+    this.model,
   });
 
   /// Tokens the model read, all its requests together, the prompt cache's
-  /// among them.
+  /// among them (or uncached input alone when [cacheReadTokens] /
+  /// [cacheCreationTokens] are reported separately by a plugin).
   final int? inputTokens;
 
-  /// Tokens it wrote, all its requests together.
+  /// Tokens it wrote, all its requests together (including [reasoningTokens]).
   final int? outputTokens;
+
+  /// Prompt tokens read from the cache, when reported separately.
+  final int? cacheReadTokens;
+
+  /// Prompt tokens written to the cache, when reported separately.
+  final int? cacheCreationTokens;
+
+  /// Of [outputTokens], the reasoning/thought tokens, when reported.
+  final int? reasoningTokens;
+
+  final int? _totalTokens;
 
   /// How fast it wrote, while it did.
   final double? tokensPerSecond;
@@ -84,20 +115,66 @@ class TurnUsage {
   /// What the turn cost, in dollars.
   final double? costUsd;
 
-  /// Read and written, when either is known.
-  int? get totalTokens => inputTokens == null && outputTokens == null
-      ? null
-      : (inputTokens ?? 0) + (outputTokens ?? 0);
+  /// Model id that served the turn, when reported.
+  final String? model;
+
+  /// Read and written, when any token count is known.
+  int? get totalTokens =>
+      _totalTokens ??
+      (inputTokens == null &&
+              outputTokens == null &&
+              cacheReadTokens == null &&
+              cacheCreationTokens == null
+          ? null
+          : (inputTokens ?? 0) +
+                (cacheReadTokens ?? 0) +
+                (cacheCreationTokens ?? 0) +
+                (outputTokens ?? 0));
+
+  static int? _sumInt(int? a, int? b) =>
+      a == null && b == null ? null : (a ?? 0) + (b ?? 0);
+
+  /// Combines two usage summaries from sequential sub-turns of the same prompt.
+  static TurnUsage? merge(TurnUsage? first, TurnUsage? second) {
+    if (first == null) return second;
+    if (second == null) return first;
+    return TurnUsage(
+      inputTokens: _sumInt(first.inputTokens, second.inputTokens),
+      outputTokens: _sumInt(first.outputTokens, second.outputTokens),
+      cacheReadTokens: _sumInt(first.cacheReadTokens, second.cacheReadTokens),
+      cacheCreationTokens: _sumInt(
+        first.cacheCreationTokens,
+        second.cacheCreationTokens,
+      ),
+      reasoningTokens: _sumInt(first.reasoningTokens, second.reasoningTokens),
+      totalTokens: first._totalTokens == null && second._totalTokens == null
+          ? null
+          : _sumInt(first.totalTokens, second.totalTokens),
+      tokensPerSecond: second.tokensPerSecond ?? first.tokensPerSecond,
+      costUsd: first.costUsd == null && second.costUsd == null
+          ? null
+          : (first.costUsd ?? 0) + (second.costUsd ?? 0),
+      model: second.model ?? first.model,
+    );
+  }
 }
 
 /// What the model has written so far in the turn under way, and how fast it
 /// writes (now while it does, else on average so far; null before it has
 /// written long enough to say).
 class TurnOutput {
-  const TurnOutput({required this.tokens, this.tokensPerSecond});
+  const TurnOutput({
+    required this.tokens,
+    this.tokensPerSecond,
+    this.estimatedTokensPerSecond,
+  });
 
   final int tokens;
   final double? tokensPerSecond;
+
+  /// Fallback estimated speed (shown as `~X tok/s`) before [tokensPerSecond]
+  /// has enough timed streaming span to sample.
+  final double? estimatedTokensPerSecond;
 }
 
 /// A picture sent with a message.
@@ -139,9 +216,54 @@ final imageReferencePattern = RegExp(r'\[Image #(\d+)\]');
 
 /// Plain assistant prose. Supports `inline code` and `- ` bullet lines.
 class AssistantTextItem extends ChatItem {
-  const AssistantTextItem(this.text);
+  const AssistantTextItem(
+    this.raw, {
+    this.at,
+    this.finalReply = false,
+    this.worked,
+    this.usage,
+  });
 
-  final String text;
+  /// All of it, as the agent wrote it.
+  final String raw;
+
+  /// When this assistant message was recorded or completed, where known.
+  final DateTime? at;
+
+  /// Whether this text was a finished reply to the user (rather than mid-turn
+  /// commentary before a tool call): later unprompted work, such as a queued
+  /// teammate message or background task notification, must not fold it into
+  /// the turn's work.
+  final bool finalReply;
+
+  /// How long an unprompted turn (one with no [UserMessageItem] of its own,
+  /// e.g. a background task notification follow-up) took to produce this
+  /// reply, when known.
+  final Duration? worked;
+
+  /// What that unprompted turn spent, kept with [worked], when known.
+  final TurnUsage? usage;
+
+  AssistantTextItem copyWith({
+    String? raw,
+    DateTime? at,
+    bool? finalReply,
+    Duration? worked,
+    TurnUsage? usage,
+  }) => AssistantTextItem(
+    raw ?? this.raw,
+    at: at ?? this.at,
+    finalReply: finalReply ?? this.finalReply,
+    worked: worked ?? this.worked,
+    usage: usage ?? this.usage,
+  );
+
+  /// What it said: without what it suggests the user send next, at its end
+  /// ([suggestions]).
+  String get text => ReplySuggestions.strip(raw);
+
+  /// What it suggests the user send next (see [ReplySuggestions]).
+  List<String> get suggestions => ReplySuggestions.of(raw);
 }
 
 /// [text] (what an agent said, or asks) on one line, its markup's marks
@@ -469,10 +591,72 @@ class PlanItem extends ChatItem {
 
 /// A line from the runtime, not the agent: shown apart from its messages.
 class NoticeItem extends ChatItem {
-  const NoticeItem(this.kind, this.text);
+  const NoticeItem(this.kind, this.text, {this.compaction});
 
   final NoticeKind kind;
+
+  /// In English: what is copied, sent on, and shown without [compaction].
   final String text;
+
+  /// What a compaction divider tells, to be said in the app's language.
+  final CompactionNote? compaction;
+}
+
+/// Shown between turns when the conversation hands off context from one
+/// kernel runtime to another (e.g. Claude Code ↔ Antigravity ACP), or switches
+/// accounts within the same kernel (e.g. Antigravity SSH account switch).
+class KernelSwitchItem extends ChatItem {
+  const KernelSwitchItem({
+    required this.fromKernel,
+    required this.toKernel,
+    this.fromName,
+    this.toName,
+    this.account,
+  });
+
+  /// Stable identifier of the kernel handing off (e.g. `'claude-code'`).
+  final String fromKernel;
+
+  /// Stable identifier of the kernel taking over (e.g. `'antigravity-acp'`).
+  final String toKernel;
+
+  /// Optional display names for custom or future kernels not in the built-in
+  /// endpoint registry.
+  final String? fromName;
+  final String? toName;
+
+  /// Masked account identifier (e.g. `al***th@gmail.com`) when this item marks
+  /// an account switch within the same kernel.
+  final String? account;
+
+  /// Whether this item marks an account switch within the same kernel rather
+  /// than a cross-kernel handoff.
+  bool get isAccountSwitch => fromKernel == toKernel;
+}
+
+/// A compaction: why, and how far the context came down.
+class CompactionNote {
+  const CompactionNote({
+    this.auto = false,
+    this.tooLong = false,
+    this.before,
+    this.after,
+    this.window,
+  });
+
+  /// Done by the agent, not asked for.
+  final bool auto;
+
+  /// Forced by the API refusing the conversation as longer than the model
+  /// takes, before [window] was full.
+  final bool tooLong;
+
+  /// The tokens before and after it, as known.
+  final int? before;
+  final int? after;
+
+  /// The context set when it happened.
+  final int? window;
 }
 
 enum CommandStatus { running, succeeded, failed }

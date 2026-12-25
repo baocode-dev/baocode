@@ -4,16 +4,19 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../chat/widgets/hover_builder.dart';
 import '../../ide/ide_button.dart';
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_input.dart';
 import '../../ide/ide_menu.dart';
+import '../../ide/ide_modal.dart';
 import '../../ide/ide_spinning.dart';
 import '../../l10n/l10n.dart';
 import '../../models/model_provider.dart';
 import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'models_page.dart' show ModelsSettingsPage;
 import 'settings_dropdown.dart';
@@ -41,35 +44,51 @@ class ModelCheckbox extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = themeColors;
     final onChanged = this.onChanged;
+    final style = ThemeSurfaceStyle.current;
     return Semantics(
       checked: checked,
       enabled: onChanged != null,
       label: semanticLabel,
       excludeSemantics: true,
       onTap: onChanged == null ? null : () => onChanged(!checked),
-      child: MouseRegion(
+      child: HoverBuilder(
         cursor: onChanged == null
             ? MouseCursor.defer
             : SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: onChanged == null ? null : () => onChanged(!checked),
-          child: Container(
+        builder: (context, hovered) {
+          final radius = BorderRadius.circular(style != null ? 4 : 3);
+          final box = Container(
             width: 16,
             height: 16,
             decoration: BoxDecoration(
-              color: colors['checkbox.background'],
-              border: Border.all(color: colors['checkbox.border']),
-              borderRadius: BorderRadius.circular(3),
+              color: style != null && checked
+                  ? AppColors.accent
+                  : colors['checkbox.background'],
+              border: Border.all(
+                color: style != null && checked
+                    ? AppColors.accent
+                    : style != null && hovered && onChanged != null
+                    ? style.rimTopColor
+                    : colors['checkbox.border'],
+              ),
+              borderRadius: radius,
             ),
             child: checked
                 ? Icon(
                     Codicons.check,
-                    size: 14,
-                    color: colors['checkbox.foreground'],
+                    size: style != null ? 13 : 14,
+                    color: style != null
+                        ? colors['button.foreground']
+                        : colors['checkbox.foreground'],
                   )
                 : null,
-          ),
-        ),
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onChanged == null ? null : () => onChanged(!checked),
+            child: box,
+          );
+        },
       ),
     );
   }
@@ -99,11 +118,11 @@ class ModelDialogFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = themeColors;
-    final border = colors.get('widget.border');
-    final shadow = colors.get('widget.shadow');
     final size = MediaQuery.sizeOf(context);
     final width = math.max(440.0, math.min(maxWidth, size.width * .9));
+    // Callers pass [Primary, ..., Cancel]; render Cancel/secondary on the left
+    // and primary action on the right to match V5's unified modal rule.
+    final orderedActions = actions.reversed.toList(growable: false);
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
@@ -112,71 +131,15 @@ class ModelDialogFrame extends StatelessWidget {
       },
       child: FocusScope(
         autofocus: true,
-        child: Align(
-          alignment: const Alignment(0, -0.5),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Container(
-              width: width,
-              constraints: BoxConstraints(maxHeight: size.height * .85),
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: border == null ? null : Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  const BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 12, top: 4),
-                          child: Text(
-                            title,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: colors['editorWidget.foreground'],
-                            ),
-                          ),
-                        ),
-                      ),
-                      IdeActionButton(
-                        icon: Codicons.close,
-                        tooltip: context.l10n.dialogCloseDialog,
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                    ],
-                  ),
-                  Flexible(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                      child: child,
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 16, 8, 4),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        for (final (i, action) in actions.indexed) ...[
-                          if (i > 0) const SizedBox(width: 8),
-                          action,
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+        child: IdeModal(
+          width: width,
+          maxHeight: size.height * .85,
+          alignment: const Alignment(0, -0.4),
+          title: title,
+          handleEscape: false,
+          autofocusScope: false,
+          actions: orderedActions,
+          child: child,
         ),
       ),
     );
@@ -212,15 +175,11 @@ Future<List<ProviderModel>?> showFetchModelsDialog(
   String? loading,
   Widget? loadingLead,
   Duration minLoading = Duration.zero,
-}) => showGeneralDialog<List<ProviderModel>>(
-  context: context,
-  // Closed by its buttons, Escape or the close button: a click beside it
-  // would lose the models checked.
+}) => showIdeModal<List<ProviderModel>>(
+  context,
   barrierDismissible: false,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => FetchModelsDialog(
+  alignment: const Alignment(0, -0.5),
+  builder: (context) => FetchModelsDialog(
     provider: provider,
     keyOf: key,
     list: list,
@@ -549,11 +508,15 @@ class ModelBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = this.color ?? AppColors.textMuted;
+    final style = ThemeSurfaceStyle.current;
     final badge = Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
+        color: style != null ? color.withValues(alpha: 0.08) : null,
         borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
+        border: Border.all(
+          color: color.withValues(alpha: style != null ? 0.24 : 0.5),
+        ),
       ),
       child: Text(
         label,
@@ -602,13 +565,10 @@ Future<ProviderModel?> showModelEditDialog(
   required ModelProvider provider,
   ProviderModel? model,
   ProviderModel? template,
-}) => showGeneralDialog<ProviderModel>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) =>
+}) => showIdeModal<ProviderModel>(
+  context,
+  alignment: const Alignment(0, -0.5),
+  builder: (context) =>
       ModelEditDialog(provider: provider, model: model, template: template),
 );
 
@@ -679,9 +639,15 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
         if (_tried) setState(() {});
       });
     }
-    // What it is for, as the name typed tells, until one is picked.
+    // What it is for, as the name typed tells, until one is picked; and
+    // Gemini's per-model endpoint URL preview while the id changes.
     _id.addListener(() {
-      if (_kind == null && !_tried) setState(() {});
+      if ((_kind == null ||
+              (_protocol ?? widget.provider.protocol) ==
+                  ProviderProtocol.gemini) &&
+          !_tried) {
+        setState(() {});
+      }
     });
   }
 
@@ -724,7 +690,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
       endpointUrl: () =>
           protocol == provider.protocol ? provider.endpointUrl : null,
     );
-    return '${UpstreamUrls.endpoint(speaking) ?? ''}';
+    return UpstreamUrls.endpointPlaceholder(speaking, model: _id.text.trim());
   }
 
   /// What the Endpoint choice shows [protocol] as; the upstream's for
@@ -775,6 +741,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
     }
     final label = _label.text.trim();
     final model = widget.model;
+    final contexts = _contexts;
     Navigator.pop(
       context,
       model == null
@@ -783,7 +750,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
               label: label.isEmpty ? null : label,
               contextWindow: tokens,
               efforts: _efforts,
-              contexts: _contexts,
+              contexts: contexts,
               images: _images,
               custom: true,
               kind: _keptKind,
@@ -794,7 +761,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
               label: () => label.isEmpty ? null : label,
               contextWindow: () => tokens,
               efforts: () => _efforts,
-              contexts: () => _contexts,
+              contexts: () => contexts,
               images: _images,
               kind: () => _keptKind,
               protocol: () => _keptProtocol,

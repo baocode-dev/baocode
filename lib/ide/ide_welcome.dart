@@ -10,6 +10,7 @@ import '../l10n/command_titles.dart';
 import '../l10n/l10n.dart';
 import '../platform/app_paths.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_commands.dart';
 import 'ide_quick_input.dart';
@@ -213,10 +214,14 @@ class _StartTileState extends State<_StartTile> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: command.enabled ? command.run : null,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.glass,
+            hovered: _hover,
+            enabled: command.enabled,
             constraints: const BoxConstraints(minHeight: 76),
             padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            fallbackDecoration: BoxDecoration(
               color: _hover
                   ? colors.get('welcomePage.tileHoverBackground') ??
                         Color.alphaBlend(
@@ -356,10 +361,13 @@ class _RecentRowState extends State<_RecentRow> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onOpen,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: _hover,
           height: 28,
           padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          fallbackDecoration: BoxDecoration(
             color: _hover
                 ? colors['list.hoverBackground']
                 : const Color(0x00000000),

@@ -2,17 +2,29 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_websearch/bao_websearch.dart';
+import 'package:path/path.dart' as p;
+
+import '../api/anthropic_client.dart';
 import '../api/message_accumulator.dart';
 import '../api/model_client.dart';
+import '../engine/session.dart';
 import '../permissions/decision.dart';
 import '../permissions/rules.dart';
+import '../util/cancel.dart';
 import '../util/html_markdown.dart';
 import '../util/json.dart';
 import 'tool.dart';
 
 /// Fetches a page and has the small model answer [prompt] from it.
 class WebFetchTool extends Tool {
-  WebFetchTool();
+  WebFetchTool({
+    this.fetchTimeout = const Duration(seconds: 60),
+    this.bodyIdleTimeout = const Duration(seconds: 30),
+  });
+
+  final Duration fetchTimeout;
+  final Duration bodyIdleTimeout;
 
   static const maxBytes = 10 * 1024 * 1024;
   static const maxText = 100000;
@@ -243,29 +255,45 @@ class WebFetchTool extends Tool {
   /// another host.
   Future<Object> _fetch(Uri uri, ToolContext context) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 30)
+      ..connectionTimeout = fetchTimeout < const Duration(seconds: 30)
+          ? fetchTimeout
+          : const Duration(seconds: 30)
       ..userAgent =
           'Mozilla/5.0 (compatible; BaoCode-Agent/1.0; +https://baocode.dev)'
       ..findProxy = (url) => HttpClient.findProxyFromEnvironment(
         url,
         environment: context.session.environment,
       );
+    final aborted = context.cancel.whenCancelled.then((_) {
+      client.close(force: true);
+    });
     try {
       var current = uri;
       for (var hops = 0; hops < 10; hops++) {
-        final request = await context.cancel.guard(client.getUrl(current));
+        context.cancel.check();
+        final request = await context.cancel.guard(
+          client.getUrl(current).timeout(fetchTimeout),
+        );
         request.followRedirects = false;
         request.headers.set(
           HttpHeaders.acceptHeader,
           'text/markdown, text/html;q=0.9, */*;q=0.8',
         );
         final response = await context.cancel.guard(
-          request.close().timeout(const Duration(seconds: 60)),
+          request.close().timeout(
+            fetchTimeout,
+            onTimeout: () {
+              request.abort(TimeoutException('WebFetch timed out'));
+              throw TimeoutException('Fetching $current timed out', fetchTimeout);
+            },
+          ),
         );
         if (response.isRedirect ||
             (response.statusCode >= 300 && response.statusCode < 400)) {
           final location = response.headers.value(HttpHeaders.locationHeader);
-          await response.drain<void>();
+          await response
+              .drain<void>()
+              .timeout(const Duration(seconds: 5), onTimeout: () {});
           if (location == null) break;
           final next = current.resolve(location);
           // Another host: the model is to fetch it itself, so the user is
@@ -280,11 +308,11 @@ class WebFetchTool extends Tool {
           current = next;
           continue;
         }
-        final bytes = <int>[];
-        await for (final chunk in response) {
-          bytes.addAll(chunk);
-          if (bytes.length > maxBytes) break;
-        }
+        final bytes = await _readBoundedBody(
+          response,
+          context: context,
+          client: client,
+        );
         final type = response.headers.contentType;
         final charset = type?.charset?.toLowerCase();
         final body = charset == 'iso-8859-1' || charset == 'latin1'
@@ -305,16 +333,87 @@ class WebFetchTool extends Tool {
       }
       throw const ToolFailure('The page redirects more than 10 times');
     } on SocketException catch (error) {
+      if (context.cancel.isCancelled) throw Cancelled(context.cancel.reason);
       throw ToolFailure('Could not fetch $uri: ${error.message}');
     } on HandshakeException catch (error) {
+      if (context.cancel.isCancelled) throw Cancelled(context.cancel.reason);
       throw ToolFailure('Could not fetch $uri: ${error.message}');
     } on TimeoutException {
+      if (context.cancel.isCancelled) throw Cancelled(context.cancel.reason);
       throw ToolFailure('Fetching $uri timed out');
     } on HttpException catch (error) {
+      if (context.cancel.isCancelled) throw Cancelled(context.cancel.reason);
       throw ToolFailure('Could not fetch $uri: ${error.message}');
     } finally {
+      unawaited(aborted);
       client.close(force: true);
     }
+  }
+
+  Future<List<int>> _readBoundedBody(
+    HttpClientResponse response, {
+    required ToolContext context,
+    required HttpClient client,
+  }) {
+    final completer = Completer<List<int>>();
+    final bytes = <int>[];
+    StreamSubscription<List<int>>? sub;
+    Timer? idle;
+    Timer? total;
+
+    void cleanup() {
+      idle?.cancel();
+      total?.cancel();
+    }
+
+    void fail(Object error, [StackTrace? stack]) {
+      cleanup();
+      final active = sub;
+      sub = null;
+      if (active != null) unawaited(active.cancel().catchError((_) {}));
+      if (!completer.isCompleted) completer.completeError(error, stack);
+    }
+
+    void finish() {
+      cleanup();
+      final active = sub;
+      sub = null;
+      if (active != null) unawaited(active.cancel().catchError((_) {}));
+      if (!completer.isCompleted) completer.complete(bytes);
+    }
+
+    void armIdle() {
+      idle?.cancel();
+      idle = Timer(bodyIdleTimeout, () {
+        fail(TimeoutException('WebFetch body stalled', bodyIdleTimeout));
+        client.close(force: true);
+      });
+    }
+
+    if (context.cancel.isCancelled) {
+      return Future.error(Cancelled(context.cancel.reason));
+    }
+    armIdle();
+    total = Timer(fetchTimeout, () {
+      fail(TimeoutException('WebFetch body timed out', fetchTimeout));
+      client.close(force: true);
+    });
+    unawaited(
+      context.cancel.whenCancelled.then((_) {
+        fail(Cancelled(context.cancel.reason));
+      }),
+    );
+    sub = response.listen(
+      (chunk) {
+        if (chunk.isNotEmpty) armIdle();
+        bytes.addAll(chunk);
+        if (bytes.length > maxBytes) finish();
+      },
+      onError: fail,
+      onDone: finish,
+      cancelOnError: true,
+    );
+    return completer.future;
   }
 
   static String _bareHost(String host) => host.toLowerCase().startsWith('www.')
@@ -322,19 +421,47 @@ class WebFetchTool extends Tool {
       : host.toLowerCase();
 }
 
-/// Searches the web, by the API's own search tool.
+/// Searches the web: by the API's own search tool, or, for a model that
+/// does not run it, by a search made here of the web's engines
+/// ([WebSearch]). Which models run it is found out from their answers and
+/// kept 5 hours ([NativeSearchSupport]), so that one that does not is not
+/// asked each time.
 class WebSearchTool extends Tool {
   const WebSearchTool();
+
+  /// The search made here, for [environment] (its proxy): another in
+  /// tests.
+  static WebSearch Function(Map<String, String> environment) localSearch =
+      _localSearch;
+
+  static WebSearch _localSearch(Map<String, String> environment) => WebSearch(
+    client: () async => HttpClient()
+      ..findProxy = (url) =>
+          HttpClient.findProxyFromEnvironment(url, environment: environment),
+  );
+
+  /// What is known of which models run the API's search, by the file it
+  /// is kept in.
+  static final Map<String, NativeSearchSupport> _supports = {};
+
+  static NativeSearchSupport _supportFor(AgentSession session) {
+    final path = p.join(
+      session.paths.configDir,
+      'cache',
+      'web-search-support.json',
+    );
+    return _supports[path] ??= NativeSearchSupport(path: () => path);
+  }
 
   @override
   String get name => 'WebSearch';
 
   @override
-  String get description => '''Searches the web and gives back what it found, with each result's title and link: for news, recent releases, or anything newer than what you know.
+  String get description => """Searches the web and gives back what it found, with each result's title and link: for news, recent releases, or anything newer than what you know.
 
 - allowed_domains keeps to some sites, blocked_domains leaves some out (one or the other).
 - For something recent, put the year in the query, the current one from the date you were given.
-- When you answer from a search, end the answer with a "Sources:" list of the links you drew on, as Markdown links: [Title](URL).''';
+- When you answer from a search, end the answer with a "Sources:" list of the links you drew on, as Markdown links: [Title](URL).""";
 
   @override
   Map<String, Object?> get inputSchema => const {
@@ -391,6 +518,65 @@ class WebSearchTool extends Tool {
   ) async {
     final started = DateTime.now();
     final query = '${input['query']}'.trim();
+    final allowed = [for (final d in asList(input['allowed_domains'])) '$d'];
+    final blocked = [for (final d in asList(input['blocked_domains'])) '$d'];
+    final session = context.session;
+    final model = session.resolvedModel;
+    final support = _supportFor(session);
+    final where =
+        asText(session.environment['ANTHROPIC_BASE_URL']) ??
+        ApiConfig.defaultBaseUrl;
+    final native = support.lookup(where, 'anthropic', model);
+    if (native != false) {
+      final searched = await _native(
+        query,
+        allowed,
+        blocked,
+        context,
+        // What it shows is kept only when not known yet.
+        found: native == null
+            ? (runs) => support.record(where, 'anthropic', model, runs)
+            : null,
+      );
+      if (searched != null) {
+        return _output(query, searched.$1, searched.$2, started);
+      }
+    }
+    // Searched here.
+    try {
+      final hits = await context.cancel.guard(
+        localSearch(session.environment)
+            .search(query, allowedDomains: allowed, blockedDomains: blocked),
+      );
+      final links = [
+        for (final hit in hits) {'title': hit.title, 'url': hit.url},
+      ];
+      final text = searchResultsText(hits);
+      return _output(
+        query,
+        links,
+        [
+          {'tool_use_id': 'local', 'content': links},
+          text,
+        ],
+        started,
+        text: text,
+      );
+    } on SearchException catch (error) {
+      return ToolOutput.error('Web search found nothing: ${error.message}');
+    }
+  }
+
+  /// [query] searched by the API's own tool: its links and the results
+  /// as the tool keeps them; null when it did not search, the API not
+  /// running the tool (told to [found]) or failing to this time.
+  Future<(List<Map<String, Object?>>, List<Object?>)?> _native(
+    String query,
+    List<String> allowed,
+    List<String> blocked,
+    ToolContext context, {
+    void Function(bool runs)? found,
+  }) async {
     final session = context.session;
     final model = session.resolvedModel;
     final request = ModelRequest({
@@ -412,10 +598,8 @@ class WebSearchTool extends Tool {
           'type': 'web_search_20250305',
           'name': 'web_search',
           'max_uses': 8,
-          if (asList(input['allowed_domains']).isNotEmpty)
-            'allowed_domains': asList(input['allowed_domains']),
-          if (asList(input['blocked_domains']).isNotEmpty)
-            'blocked_domains': asList(input['blocked_domains']),
+          if (allowed.isNotEmpty) 'allowed_domains': allowed,
+          if (blocked.isNotEmpty) 'blocked_domains': blocked,
         },
       ],
       'stream': true,
@@ -433,14 +617,18 @@ class WebSearchTool extends Tool {
         accumulator.add(event);
       }
     } on ApiError catch (error) {
-      return ToolOutput.error(
-        'Web search is not available here: $error. The API or provider in '
-        'use may not offer the web search tool.',
-      );
+      if (refusesWebSearchTool(error.status ?? 0, error.message)) {
+        found?.call(false);
+      }
+      return null;
     }
     final message = accumulator.message();
     session.addUsage(model, asMap(message['usage']));
-    final parts = <String>[];
+    final outcome = nativeSearchOutcome(jsonEncode(message));
+    if (outcome != NativeSearch.failed) {
+      found?.call(outcome == NativeSearch.searched);
+    }
+    if (outcome != NativeSearch.searched) return null;
     final links = <Map<String, Object?>>[];
     final results = <Object?>[];
     for (final block in asList(message['content'])) {
@@ -448,12 +636,11 @@ class WebSearchTool extends Tool {
       switch (b['type']) {
         case 'text':
           final text = '${b['text'] ?? ''}'.trim();
-          if (text.isNotEmpty) parts.add(text);
-          results.add(text);
+          if (text.isNotEmpty) results.add(text);
         case 'web_search_tool_result':
           final content = b['content'];
           if (content is List) {
-            final found = [
+            final listed = [
               for (final item in content)
                 if (item is Map)
                   {
@@ -461,24 +648,36 @@ class WebSearchTool extends Tool {
                     'url': '${item['url'] ?? ''}',
                   },
             ];
-            links.addAll(found);
-            results.add({'tool_use_id': b['tool_use_id'], 'content': found});
-          } else if (content is Map) {
-            final code = content['error_code'];
-            parts.add('Web search error: $code');
-            results.add('Web search error: $code');
+            links.addAll(listed);
+            results.add({'tool_use_id': b['tool_use_id'], 'content': listed});
           }
       }
     }
-    final text = StringBuffer('What a web search for "$query" found:\n\n');
-    if (links.isNotEmpty) text.writeln('Results: ${jsonEncode(links)}\n');
-    text.write(parts.join('\n\n'));
-    text.write(
+    return (links, results);
+  }
+
+  ToolOutput _output(
+    String query,
+    List<Map<String, Object?>> links,
+    List<Object?> results,
+    DateTime started, {
+    String? text,
+  }) {
+    final out = StringBuffer('What a web search for "$query" found:\n\n');
+    if (links.isNotEmpty) out.writeln('Results: ${jsonEncode(links)}\n');
+    out.write(
+      text ??
+          [
+            for (final result in results)
+              if (result is String) result,
+          ].join('\n\n'),
+    );
+    out.write(
       '\n\nEnd your answer with a "Sources:" list of the links you drew '
       'on, as Markdown links.',
     );
     return ToolOutput(
-      text.toString(),
+      out.toString(),
       result: {
         'query': query,
         'results': results,

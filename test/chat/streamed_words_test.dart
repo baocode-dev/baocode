@@ -123,23 +123,36 @@ void main() {
     expect(_text('Another part'), findsOneWidget);
   });
 
-  testWidgets('behind another window, words show a few times a second', (
-    tester,
-  ) async {
-    final (feed, built) = await _pump(tester);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    addTearDown(
-      () => tester.binding.handleAppLifecycleStateChanged(
-        AppLifecycleState.resumed,
-      ),
-    );
+  testWidgets(
+    'unfocused stays smooth while visible; hidden skips frames until resumed',
+    (tester) async {
+      final (feed, built) = await _pump(tester);
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
 
-    for (var n = 1; n <= 30; n++) {
-      feed.write(n);
-      await tester.pump(const Duration(milliseconds: 10));
-    }
-    expect(built(), inInclusiveRange(1, 2));
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(_text('word30'), findsOneWidget);
-  });
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      for (var n = 1; n <= 30; n++) {
+        feed.write(n);
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(built(), inInclusiveRange(4, 6));
+      await tester.pump(const Duration(milliseconds: 66));
+      expect(_text('word30'), findsOneWidget);
+
+      final beforeHidden = built();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      for (var n = 31; n <= 60; n++) {
+        feed.write(n);
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(built() - beforeHidden, 0);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(_text('word60'), findsOneWidget);
+    },
+  );
 }

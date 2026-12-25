@@ -1,11 +1,17 @@
 // The Extensions view: the installed list, an Open VSX search, and the
 // install, uninstall and enable actions through the backend.
 
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:baocode/base/cancellation.dart' show CancellationToken;
 import 'package:baocode/extensions/capabilities/capability_analysis.dart';
 import 'package:baocode/extensions/gallery/extension_management_backend.dart';
+import 'package:baocode/extensions/gallery/gallery_http.dart';
 import 'package:baocode/extensions/gallery/open_vsx_client.dart';
 import 'package:baocode/extensions/ui/extensions_model.dart';
 import 'package:baocode/extensions/ui/extensions_view.dart';
+import 'package:baocode/ide/ide_panes.dart' show IdePaneAction;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
@@ -295,4 +301,76 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'preserves checkUpdates indicator across view unmount and remount',
+    (tester) async {
+      final gate = Completer<GalleryResponse>();
+      final http = _GatedHttp(gate);
+      final backend = FakeBackend(
+        installed: [_installed('acme.night', displayName: 'Night')],
+      );
+      final model = ExtensionsModel(
+        backend: backend,
+        gallery: OpenVsxClient(http: http, targetPlatform: null),
+        searchDelay: Duration.zero,
+      );
+      addTearDown(model.dispose);
+
+      await tester.pumpWidget(_app(ExtensionsView(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Check for Updates'));
+      await tester.pump();
+      expect(model.checkingUpdates, isTrue);
+      // Duplicate call is deduplicated while in flight.
+      final requestsBeforeDuplicate = http.requests;
+      expect(requestsBeforeDuplicate, greaterThan(0));
+      unawaited(model.checkUpdates());
+      expect(http.requests, requestsBeforeDuplicate);
+
+      // Unmount and remount ExtensionsView while checkUpdates is still running.
+      await tester.pumpWidget(_app(const SizedBox.shrink()));
+      await tester.pump();
+      await tester.pumpWidget(_app(ExtensionsView(model: model)));
+      await tester.pump();
+
+      final refreshAction = tester.widget<IdePaneAction>(
+        find.byWidgetPredicate(
+          (w) => w is IdePaneAction && w.tooltip == 'Check for Updates',
+        ),
+      );
+      expect(refreshAction.spinning, isTrue);
+      expect(refreshAction.onPressed, isNull);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+      gate.complete(GalleryResponse.bytes(404, const []));
+      await tester.pumpAndSettle();
+      expect(model.checkingUpdates, isFalse);
+    },
+  );
+}
+
+class _GatedHttp implements GalleryHttp {
+  _GatedHttp(this.gate);
+
+  final Completer<GalleryResponse> gate;
+  int requests = 0;
+
+  @override
+  Future<GalleryResponse> get(
+    Uri url, {
+    CancellationToken cancel = CancellationToken.none,
+  }) {
+    if (url.path.contains('/api/-/search')) {
+      return Future.value(
+        GalleryResponse.bytes(
+          200,
+          utf8.encode('{"offset":0,"totalSize":0,"extensions":[]}'),
+        ),
+      );
+    }
+    requests++;
+    return gate.future;
+  }
 }

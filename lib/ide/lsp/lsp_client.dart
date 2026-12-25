@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../host_paths.dart';
+import 'jdt_language_tools.dart';
 import 'json_rpc.dart';
 import 'language_features.dart';
 import 'lsp_glob.dart';
@@ -78,6 +79,7 @@ class LspClient {
     this.onDiagnostics,
     this.onChanged,
     this.onProgress,
+    this.onMessage,
     this.onApplyEdit,
     this.onExit,
     this.notifications = const {},
@@ -131,6 +133,9 @@ class LspClient {
   /// [progress] changed: [onChanged] when null. Apart, as a server indexing
   /// reports it many times a second and only a status bar shows it.
   final void Function()? onProgress;
+
+  /// `window/showMessage` and `window/showMessageRequest` from the server.
+  final void Function(LspMessageType type, String message)? onMessage;
 
   /// `workspace/applyEdit`: completes with whether the edit was applied.
   final Future<bool> Function(LspWorkspaceEdit edit, String? label)?
@@ -193,10 +198,7 @@ class LspClient {
     },
     'workspace': {
       'applyEdit': true,
-      'workspaceEdit': {
-        'documentChanges': true,
-        'normalizesLineEndings': false,
-      },
+      'workspaceEdit': {'documentChanges': true, 'normalizesLineEndings': true},
       'didChangeConfiguration': {'dynamicRegistration': false},
       'didChangeWatchedFiles': {
         'dynamicRegistration': true,
@@ -385,7 +387,7 @@ class LspClient {
       'workspaceFolders': [
         {'uri': _rootUri, 'name': _rootName},
       ],
-      'initializationOptions': ?definition.initializationOptions,
+      'initializationOptions': ?jdtInitializationOptions(definition),
       'capabilities': clientCapabilities(),
       'trace': 'off',
     }, timeout);
@@ -545,11 +547,13 @@ class LspClient {
 
   /// The options the server gave for [request] on the document at [path]
   /// (statically, or by a registration whose selector matches); `{}` for a
-  /// bare `true`, null when it does not support it.
+  /// bare `true`, null when it does not support it. [uri] supplies the
+  /// selector scheme and, for virtual documents, its path; `file` by default.
   JsonMap? optionsFor(
     LanguageRequest request, {
     required String path,
     required String languageId,
+    String? uri,
   }) {
     final (method, key) = _requests[request]!;
     final value = _capabilities[key];
@@ -561,6 +565,7 @@ class LspClient {
         registration.options['documentSelector'],
         path,
         languageId,
+        uri,
       )) {
         continue;
       }
@@ -574,7 +579,9 @@ class LspClient {
     LanguageRequest request, {
     required String path,
     required String languageId,
-  }) => optionsFor(request, path: path, languageId: languageId) != null;
+    String? uri,
+  }) =>
+      optionsFor(request, path: path, languageId: languageId, uri: uri) != null;
 
   static bool _accepts(LanguageRequest request, JsonMap options) =>
       switch (request) {
@@ -583,8 +590,14 @@ class LspClient {
         _ => true,
       };
 
-  bool _selects(Object? selector, String path, String languageId) {
+  bool _selects(Object? selector, String path, String languageId, String? uri) {
     if (selector is! List) return true;
+    final documentUri = uri == null ? null : Uri.tryParse(uri);
+    final documentScheme =
+        (documentUri != null && documentUri.scheme.isNotEmpty)
+        ? documentUri.scheme
+        : 'file';
+    final documentPath = documentScheme == 'file' ? path : documentUri!.path;
     for (final filter in selector) {
       if (filter is String) {
         if (filter == languageId) return true;
@@ -595,8 +608,10 @@ class LspClient {
       final scheme = filter['scheme'];
       final pattern = filter['pattern'];
       if (language is String && language != languageId) continue;
-      if (scheme is String && scheme != 'file') continue;
-      if (pattern is String && !_patternMatches(pattern, path)) continue;
+      if (scheme is String && scheme != documentScheme) continue;
+      if (pattern is String && !_patternMatches(pattern, documentPath)) {
+        continue;
+      }
       return true;
     }
     return false;
@@ -619,8 +634,14 @@ class LspClient {
     String key, {
     required String path,
     required String languageId,
+    String? uri,
   }) {
-    final options = optionsFor(request, path: path, languageId: languageId);
+    final options = optionsFor(
+      request,
+      path: path,
+      languageId: languageId,
+      uri: uri,
+    );
     return {
       if (options?[key] case final List chars)
         for (final c in chars)
@@ -674,11 +695,13 @@ class LspClient {
   LspSemanticTokensLegend? semanticTokensLegend({
     required String path,
     required String languageId,
+    String? uri,
   }) {
     final options = optionsFor(
       LanguageRequest.semanticTokens,
       path: path,
       languageId: languageId,
+      uri: uri,
     );
     final legend = _asMap(options?['legend']);
     return legend == null ? null : LspSemanticTokensLegend.fromJson(legend);
@@ -695,13 +718,13 @@ class LspClient {
       })
       ..onNotification(r'$/progress', _onProgress)
       ..onNotification('window/showMessage', (params) {
-        _logMessage(params);
+        _handleShowMessage(params);
       })
       ..onNotification('window/logMessage', (params) {
         _logMessage(params);
       })
       ..onRequest('window/showMessageRequest', (params) {
-        _logMessage(params);
+        _handleShowMessage(params);
         return null;
       })
       ..onRequest('window/showDocument', (_) => {'success': false})
@@ -829,19 +852,46 @@ class LspClient {
     (onProgress ?? onChanged)?.call();
   }
 
+  void _handleShowMessage(Object? params) {
+    final parsed = _parseMessage(params);
+    if (parsed == null) return;
+    _logParsedMessage(parsed.$1, parsed.$2);
+    if (parsed.$2.trim().isNotEmpty) {
+      onMessage?.call(parsed.$1, parsed.$2);
+    }
+  }
+
   void _logMessage(Object? params) {
+    final parsed = _parseMessage(params);
+    if (parsed == null) return;
+    _logParsedMessage(parsed.$1, parsed.$2);
+  }
+
+  (LspMessageType, String)? _parseMessage(Object? params) {
     final map = _asMap(params);
     final message = map?['message'];
-    if (message is! String) return;
-    final level = switch ((map?['type'] as num?)?.toInt()) {
-      1 => 'error',
-      2 => 'warning',
-      3 => 'info',
-      _ => 'log',
+    if (message is! String) return null;
+    final type = switch ((map?['type'] as num?)?.toInt()) {
+      1 => LspMessageType.error,
+      2 => LspMessageType.warning,
+      3 => LspMessageType.info,
+      _ => LspMessageType.log,
     };
-    // Kept for [log], read when asked: nothing shows it as it comes.
+    return (type, message);
+  }
+
+  void _logParsedMessage(LspMessageType type, String message) {
+    final level = type.name;
     for (final line in const LineSplitter().convert(message)) {
       _log('[$level] $line');
+    }
+  }
+
+  /// Appends [line] to [log] (e.g. server-specific notifications such as
+  /// JDTLS `language/status`).
+  void recordLog(String line) {
+    for (final part in const LineSplitter().convert(line)) {
+      _log(part);
     }
   }
 

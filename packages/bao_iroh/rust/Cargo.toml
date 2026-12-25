@@ -29,6 +29,12 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 # once netdev builds for aarch64-apple-ios with a newer libc.
 libc = "=0.2.189"
 
+# v1.4.1-bao: eliminate the 3s startup delay for single-relay and IPv4-only
+# relays while keeping QAD/P2P hole-punching active in the background.
+[patch.crates-io]
+iroh = { git = "https://github.com/baocode-dev/iroh.git", rev = "6be1cc2dd10f14c1545b2aa8a973fdd7946c6715" }
+iroh-dns = { git = "https://github.com/baocode-dev/iroh.git", rev = "6be1cc2dd10f14c1545b2aa8a973fdd7946c6715" }
+
 [profile.release]
 opt-level = "s"
 lto = "thin"

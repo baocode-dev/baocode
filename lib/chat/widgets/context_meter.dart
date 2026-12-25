@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
 import '../../ide/ide_hover.dart';
 import '../../kernel/kernel_types.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'hover_builder.dart';
 
@@ -36,11 +38,19 @@ class ContextMeter extends StatelessWidget {
   /// How full the context is when the label warns.
   static const warnAt = 0.8;
 
-  /// [tokens] short: `1.2M`, `100K`, `12.5K`, `800`.
+  /// [tokens] short: `1.2M`, `100K`, `12.5K`, `800`; a window of 2^20
+  /// (Antigravity's) `1M`, as one of a million, not `1.0M`.
   static String format(int tokens) {
-    String short(double value) => value >= 100 || value == value.roundToDouble()
-        ? value.round().toString()
-        : value.toStringAsFixed(1);
+    String short(double value) {
+      if (value >= 100 || value == value.roundToDouble()) {
+        return value.round().toString();
+      }
+      final fixed = value.toStringAsFixed(1);
+      return fixed.endsWith('.0')
+          ? fixed.substring(0, fixed.length - 2)
+          : fixed;
+    }
+
     if (tokens >= 1000000) return '${short(tokens / 1000000)}M';
     if (tokens >= 1000) return '${short(tokens / 1000)}K';
     return '$tokens';
@@ -49,6 +59,8 @@ class ContextMeter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
+    final optical = ThemeSurfaceStyle.current != null;
+    final circularOptical = !labeled && optical;
     final fraction = usage.fraction;
     final warn = labeled && fraction >= warnAt;
     final ring = SizedBox.square(
@@ -71,16 +83,20 @@ class ContextMeter extends StatelessWidget {
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
           onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: labeled ? null : 23,
-            height: 22,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            scale: labeled ? SpecularScale.compact : SpecularScale.micro,
+            hovered: hovered,
+            selected: active,
+            width: labeled ? null : (circularOptical ? 24 : 23),
+            height: circularOptical ? 24 : 22,
             padding: labeled
                 ? const EdgeInsets.symmetric(horizontal: 6)
                 : EdgeInsets.zero,
             // The ring keeps its square: the box is taller than it.
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(circularOptical ? 12 : 5),
+            fallbackDecoration: BoxDecoration(
               color: active
                   ? colors['toolbar.activeBackground']
                   : hovered
@@ -100,7 +116,11 @@ class ContextMeter extends StatelessWidget {
                             : '${format(usage.used)} / ${format(usage.window)}',
                         maxLines: 1,
                         style: TextStyle(
-                          color: warn ? AppColors.caution : AppColors.textFaint,
+                          color: warn
+                              ? AppColors.caution
+                              : optical && (active || hovered)
+                              ? AppColors.textPrimary
+                              : AppColors.textFaint,
                           fontSize: 12,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),

@@ -227,7 +227,10 @@ class ShellCommand {
       if (quote != null) {
         if (c == quote) {
           quote = null;
-        } else if (c == r'\' && quote == '"' && i + 1 < word.length) {
+        } else if (c == r'\' &&
+            quote == '"' &&
+            i + 1 < word.length &&
+            _doubleQuoteEscapes.contains(word[i + 1])) {
           out.write(word[++i]);
         } else {
           out.write(c);
@@ -274,7 +277,10 @@ class ShellCommand {
       if (quote != null) {
         if (c == quote) {
           quote = null;
-        } else if (c == r'\' && quote == '"' && i + 1 < command.length) {
+        } else if (c == r'\' &&
+            quote == '"' &&
+            i + 1 < command.length &&
+            _doubleQuoteEscapes.contains(command[i + 1])) {
           current.write(command[++i]);
         } else {
           current.write(c);
@@ -297,6 +303,8 @@ class ShellCommand {
     end();
     return words;
   }
+
+  static const _doubleQuoteEscapes = r'$`"\' '\n';
 
   /// [words] without the `NAME=value` assignments before the command.
   static List<String> withoutAssignments(List<String> words) {

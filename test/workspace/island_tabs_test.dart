@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderClipRect;
 import 'package:flutter_test/flutter_test.dart';
@@ -125,4 +127,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(scroll.offset, 0);
   });
+
+  test(
+    'optical IslandTabShape snaps measured foot seam to physical pixel grid',
+    () {
+      double? measuredLeft;
+      double? measuredRight;
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      final painter = IslandTabShape(
+        fill: const Color(0xC2131722),
+        line: const Color(0x30FFFFFF),
+        lineBottom: const Color(0x24FFFFFF),
+        rimStroke: 0.5,
+        flareLeft: true,
+        topGlowCore: const Color(0x6BD7DEFF),
+        topGlowFlank: const Color(0x36808FFF),
+        topAuraColor: const Color(0x1E808FFF),
+        resolveCard: () => (tabLeft: 40.3, cardTop: 34.0, cardWidth: 320.0),
+        onFootMeasured: (left, right) {
+          measuredLeft = left;
+          measuredRight = right;
+        },
+      );
+      painter.paint(canvas, const Size(96, 34));
+      recorder.endRecording().dispose();
+
+      expect(measuredLeft, isNotNull);
+      expect(measuredRight, isNotNull);
+      // Both seam boundaries must lie on exact 0.5pt (1px @ 2x) boundaries.
+      expect((measuredLeft! * 2).remainder(1.0), closeTo(0.0, 1e-6));
+      expect((measuredRight! * 2).remainder(1.0), closeTo(0.0, 1e-6));
+      expect(measuredRight! - measuredLeft!, greaterThan(96.0));
+    },
+  );
 }

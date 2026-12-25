@@ -27,6 +27,7 @@ Future<SshPasswordAnswer?> showSshPasswordDialog(
     // Asked once, rather than at each connection.
     checked: keepable,
     type: prompt.retry ? IdeDialogType.warning : IdeDialogType.question,
+    dismiss: prompt.expired,
   );
   if (result == null) return null;
   return (answer: result.values.single, remember: result.checked);

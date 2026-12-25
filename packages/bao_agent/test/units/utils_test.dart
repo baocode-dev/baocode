@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_agent/src/config/foreign_brief.dart';
 import 'package:bao_agent/src/config/frontmatter.dart';
 import 'package:bao_agent/src/config/memory.dart';
 import 'package:bao_agent/src/config/paths.dart';
 import 'package:bao_agent/src/config/settings.dart';
+import 'package:bao_agent/src/prompts/system_prompt.dart';
 import 'package:bao_agent/src/tools/diff.dart';
 import 'package:bao_agent/src/tools/glob_pattern.dart';
 import 'package:bao_agent/src/util/cancel.dart';
@@ -12,6 +14,7 @@ import 'package:bao_agent/src/util/html_markdown.dart';
 import 'package:bao_agent/src/engine/transcript.dart';
 import 'package:bao_agent/src/util/json.dart';
 import 'package:bao_agent/src/util/processes.dart';
+import 'package:bao_agent/src/util/windows_paths.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -241,6 +244,78 @@ void main() {
       ]);
       expect(MemoryLoader(paths).nested(p.join(cwd, 'lib'), {}), isEmpty);
     });
+
+    test('ForeignBrief includes auto memory index, instructions, and toggles', () {
+      final cwd = p.join(root.path, 'work', 'app');
+      Directory(cwd).createSync(recursive: true);
+      final env = {
+        'HOME': paths.home,
+        'CLAUDE_CONFIG_DIR': paths.configDir,
+      };
+      final realCwd = Directory(cwd).resolveSymbolicLinksSync();
+      final expectedDir = p.join(paths.projectDir(realCwd), 'memory');
+
+      // prepareAutoMemory: false does not create the folder yet.
+      final dry = ForeignBrief.of(
+        environment: env,
+        cwd: cwd,
+        prepareAutoMemory: false,
+      );
+      expect(dry.autoMemoryDir, expectedDir);
+      expect(Directory(expectedDir).existsSync(), isFalse);
+      expect(dry.text, allOf(contains('# Memory'), contains(expectedDir)));
+
+      // Default prepares the folder and includes # Memory instructions.
+      final fresh = ForeignBrief.of(environment: env, cwd: cwd);
+      expect(Directory(expectedDir).existsSync(), isTrue);
+      expect(fresh.text, allOf(contains('# Memory'), contains(expectedDir)));
+      expect(fresh.files, isEmpty);
+
+      // Existing MEMORY.md is loaded as an auto memory file.
+      final indexFile = File(p.join(expectedDir, 'MEMORY.md'));
+      indexFile.writeAsStringSync('- [Prefs](prefs.md) — speak Chinese\n');
+      final loaded = ForeignBrief.of(environment: env, cwd: cwd);
+      expect(
+        loaded.files.any(
+          (f) => f.type == 'auto' && f.path == indexFile.path,
+        ),
+        isTrue,
+      );
+      expect(
+        loaded.text,
+        allOf(contains('speak Chinese'), contains('# Memory')),
+      );
+
+      // Disabled via flagSettings.autoMemoryEnabled = false.
+      final offBySetting = ForeignBrief.of(
+        environment: env,
+        cwd: cwd,
+        flagSettings: const {'autoMemoryEnabled': false},
+      );
+      expect(offBySetting.autoMemoryDir, isNull);
+      expect(offBySetting.files, isEmpty);
+      expect(offBySetting.text, isNull);
+
+      // Disabled via CLAUDE_CODE_DISABLE_AUTO_MEMORY env var.
+      final offByEnv = ForeignBrief.of(
+        environment: {...env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'},
+        cwd: cwd,
+      );
+      expect(offByEnv.autoMemoryDir, isNull);
+      expect(offByEnv.text, isNull);
+
+      // Custom autoMemoryDirectory setting.
+      final customDir = p.join(root.path, 'custom-mem');
+      Directory(customDir).createSync(recursive: true);
+      File(p.join(customDir, 'MEMORY.md')).writeAsStringSync('- [X](x.md)\n');
+      final custom = ForeignBrief.of(
+        environment: env,
+        cwd: cwd,
+        flagSettings: {'autoMemoryDirectory': customDir},
+      );
+      expect(custom.autoMemoryDir, p.normalize(customDir));
+      expect(custom.text, allOf(contains('- [X](x.md)'), contains(customDir)));
+    });
   });
 
   group('settings', () {
@@ -445,6 +520,57 @@ void main() {
       );
     });
 
+    test('on Windows: the shell the app\'s settings pick, before all', () {
+      const bao =
+          r'C:\Users\me\AppData\Roaming\BaoCode\tools\bash-exe\bash.exe';
+      const git = r'C:\Program Files\Git\bin\bash.exe';
+      const ps = r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe';
+      final env = {
+        Shell.baoBashVariable: bao,
+        'CLAUDE_CODE_GIT_BASH_PATH': git,
+      };
+      final picked = windows({...env, Shell.chosenVariable: bao}, {bao, git});
+      expect((picked.executable, picked.baoBash), (bao, true));
+      final cmd = windows(
+        {...env, Shell.chosenVariable: r'C:\Windows\system32\cmd.exe'},
+        {bao, git, r'C:\Windows\system32\cmd.exe'},
+      );
+      expect(cmd.kind, ShellKind.cmd);
+      final powershell = windows(
+        {...env, Shell.chosenVariable: ps},
+        {bao, git, ps},
+      );
+      expect(
+        (powershell.kind, powershell.posix),
+        (ShellKind.powershell, false),
+      );
+      // A bare name is looked for on the PATH.
+      expect(
+        windows({Shell.chosenVariable: 'pwsh.exe'}, {}).kind,
+        ShellKind.powershell,
+      );
+      // Gone since: as if none were picked.
+      expect(
+        windows({...env, Shell.chosenVariable: ps}, {bao, git}).executable,
+        git,
+      );
+    });
+
+    test('PowerShell runs the command as a string, as written', () {
+      const shell = Shell('powershell.exe', kind: ShellKind.powershell);
+      final args = shell.arguments("echo 'it''s' \"x\"", r'C:\t\cwd');
+      expect(args.take(5), [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+      ]);
+      expect(args.last, contains("Invoke-Expression 'echo ''it''''s'' \"x\"'"));
+      expect(args.last, contains(r"WriteAllText('C:\t\cwd'"));
+      expect(shell.run('dir').last, isNot(contains('WriteAllText')));
+    });
+
     test('elsewhere: the user\'s bash or zsh, else bash, else sh', () {
       Shell find(Map<String, String> env, Set<String> files) =>
           Shell.find(env, windows: false, exists: files.contains);
@@ -465,6 +591,39 @@ void main() {
         'ls',
         '/tmp/cwd',
       ]);
+    });
+  });
+
+  test('windowsDrivePath', () {
+    expect(windowsDrivePath('/e/project/a.sql'), 'E:/project/a.sql');
+    expect(windowsDrivePath('/cygdrive/c/Users'), 'C:/Users');
+    expect(windowsDrivePath('/C:/Users'), 'C:/Users');
+    expect(windowsDrivePath('/d'), 'D:/');
+    expect(windowsDrivePath('/tmp/a'), '/tmp/a');
+    expect(windowsDrivePath(r'C:\a'), r'C:\a');
+    expect(windowsDrivePath('a/b'), 'a/b');
+  });
+
+  group('caseFoldedEnvironment', () {
+    const environment = {
+      'Path': r'C:\Windows',
+      'NO_PROXY': 'localhost',
+      'HTTPS_PROXY': 'http://127.0.0.1:7897',
+      'https_proxy': 'http://127.0.0.1:7897',
+      'PATH': r'C:\rg;C:\Windows',
+      'no_proxy': 'localhost,127.0.0.1',
+    };
+
+    test('on Windows, one of names that differ only in case: the last', () {
+      expect(caseFoldedEnvironment(environment, windows: true), {
+        'https_proxy': 'http://127.0.0.1:7897',
+        'PATH': r'C:\rg;C:\Windows',
+        'no_proxy': 'localhost,127.0.0.1',
+      });
+    });
+
+    test('elsewhere, as it is', () {
+      expect(caseFoldedEnvironment(environment, windows: false), environment);
     });
   });
 
@@ -531,5 +690,19 @@ void main() {
       ], maxChars: 10),
       '…${'x' * 10}',
     );
+  });
+
+  test('attributionReminder explicitly forbids trailers when empty', () {
+    final disabled = attributionReminder(commit: '', pr: '');
+    expect(disabled, contains('Do not add any Co-Authored-By trailer'));
+    expect(disabled, contains('Do not add any attribution'));
+
+    final enabled = attributionReminder(
+      commit: 'Co-Authored-By: BaoCode <noreply@baocode.dev>',
+      pr: 'Generated with BaoCode',
+    );
+    expect(enabled, contains('Co-Authored-By: BaoCode'));
+    expect(enabled, contains('Generated with BaoCode'));
+    expect(enabled, isNot(contains('Do not add')));
   });
 }

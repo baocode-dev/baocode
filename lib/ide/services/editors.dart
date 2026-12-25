@@ -11,6 +11,7 @@ import 'dart:math' as math;
 import 'package:bao_editor/monaco/vs/editor/common/core/position.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 
 import '../../l10n/l10n.dart';
 import '../../workspace/window_controls.dart';
@@ -37,6 +38,7 @@ class EditorService extends ChangeNotifier
     required this._history,
     required this._focusWorkbench,
     this.onShowEditor,
+    this.isPageShown,
     this.onViewChanged,
     this.revealInExplorer,
     this.storage,
@@ -56,6 +58,9 @@ class EditorService extends ChangeNotifier
   /// An editor brought to the front (another tab, an extension's page,
   /// goes behind it).
   final VoidCallback? onShowEditor;
+
+  /// Whether another page (an extension's) sits in front of the editors.
+  final bool Function()? isPageShown;
 
   /// The text editor scrolled, or its caret moved.
   final VoidCallback? onViewChanged;
@@ -91,13 +96,15 @@ class EditorService extends ChangeNotifier
     final workspace = _ws;
     final editors = [
       for (final doc in workspace.documents)
-        if (doc.label == null && (doc.isFile || doc.isMedia)) doc.path,
+        if (doc.label == null && (doc.isFile || doc.isMedia)) doc.key,
     ];
     final active = workspace.active?.key;
     editor?.keepViewStates();
     final paths = workspace.paths;
     final views = workspace.viewStates.toJson(
-      (key) => !key.contains('\u0000') && paths.isAbsolute(key),
+      (key) => key.startsWith(IdeDocument.localPrefix)
+          ? p.isAbsolute(key.substring(IdeDocument.localPrefix.length))
+          : !key.contains('\u0000') && paths.isAbsolute(key),
     );
     into['editors'] = editors;
     if (editors.contains(active)) into['active'] = active;
@@ -195,10 +202,20 @@ class EditorService extends ChangeNotifier
       case IdeTabAction.closeAll:
         unawaited(closeAll(docs));
       case IdeTabAction.copyPath:
-        unawaited(Clipboard.setData(ClipboardData(text: doc.path)));
+        unawaited(
+          Clipboard.setData(
+            ClipboardData(text: doc.virtualDocument?.uri ?? doc.path),
+          ),
+        );
       case IdeTabAction.copyRelativePath:
         unawaited(
-          Clipboard.setData(ClipboardData(text: relativePath(doc.path))),
+          Clipboard.setData(
+            ClipboardData(
+              text:
+                  doc.virtualDocument?.uri ??
+                  (doc.isLocal ? doc.path : relativePath(doc.path)),
+            ),
+          ),
         );
       case IdeTabAction.saveAs:
         unawaited(saveAs(doc));
@@ -252,11 +269,28 @@ class EditorService extends ChangeNotifier
     }
   }
 
-  void revealRange(LspRange range, {bool select = false, bool center = false}) {
+  void revealRange(
+    LspRange range, {
+    bool select = false,
+    bool center = false,
+    bool animate = false,
+    bool pulse = false,
+  }) {
     if (editor case final editor?) {
-      editor.revealRange(range, select: select, center: center);
-    } else {
-      _pane?.revealLine(range.start.line + 1);
+      editor.revealRange(
+        range,
+        select: select,
+        center: center,
+        animate: animate,
+        pulse: pulse,
+      );
+    } else if (_pane case final pane?) {
+      pane.revealRange(
+        range.start.line + 1,
+        range.end.line + 1,
+        animate: animate,
+        pulse: pulse,
+      );
     }
   }
 
@@ -285,10 +319,13 @@ class EditorService extends ChangeNotifier
     LspRange? range,
     bool select = false,
     bool center = false,
+    bool animate = false,
+    bool pulse = false,
     bool focusEditor = false,
+    bool local = false,
     VoidCallback? afterReveal,
   }) => _whileBusy(() async {
-    await _ws.open(path);
+    await _ws.open(path, local: local);
     if (host.context == null) return;
     onShowEditor?.call();
     // The active one opened again changes nothing the workbench follows,
@@ -298,7 +335,13 @@ class EditorService extends ChangeNotifier
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (host.context == null) return;
       if (range != null) {
-        revealRange(range, select: select, center: center);
+        revealRange(
+          range,
+          select: select,
+          center: center,
+          animate: animate,
+          pulse: pulse,
+        );
         afterReveal?.call();
       } else if (line != null) {
         revealLine(line, column ?? 1);
@@ -314,12 +357,21 @@ class EditorService extends ChangeNotifier
     IdeLocation location, {
     bool select = false,
     bool center = false,
+    bool animate = false,
+    bool pulse = false,
     bool record = true,
     VoidCallback? afterReveal,
   }) async {
     if (record) _history()?.recordHere();
-    if (_ws.active?.path == location.path) {
-      revealRange(location.range, select: select, center: center);
+    if (_ws.active?.path == location.path &&
+        _ws.active?.virtualDocument == null) {
+      revealRange(
+        location.range,
+        select: select,
+        center: center,
+        animate: animate,
+        pulse: pulse,
+      );
       afterReveal?.call();
       notifyListeners();
       return;
@@ -329,6 +381,8 @@ class EditorService extends ChangeNotifier
       range: location.range,
       select: select,
       center: center,
+      animate: animate,
+      pulse: pulse,
       focusEditor: true,
       afterReveal: afterReveal,
     );
@@ -348,18 +402,27 @@ class EditorService extends ChangeNotifier
     }
   });
 
-  /// Brings the open [doc] to the front.
-  Future<void> select(IdeDocument doc) => _whileBusy(() async {
-    onShowEditor?.call();
-    _ws.select(doc.key);
-  });
+  /// Brings the open [doc] to the front, with the keyboard where
+  /// [focusEditor].
+  Future<void> select(IdeDocument doc, {bool focusEditor = false}) =>
+      _whileBusy(() async {
+        onShowEditor?.call();
+        _ws.select(doc.key);
+        if (!focusEditor || host.context == null) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (host.context == null) return;
+          if (!identical(_ws.active, doc)) return;
+          if (isPageShown?.call() ?? false) return;
+          focus();
+        });
+      });
 
   /// The editor [delta] tabs on from the active one, around the ends.
   void cycle(int delta) {
     final docs = _ws.documents;
     if (docs.length < 2) return;
     final index = docs.indexOf(_ws.active ?? docs.first);
-    unawaited(select(docs[(index + delta) % docs.length]));
+    unawaited(select(docs[(index + delta) % docs.length], focusEditor: true));
   }
 
   /// The editor at [index] (the last for -1, or past the end).
@@ -369,6 +432,7 @@ class EditorService extends ChangeNotifier
     unawaited(
       select(
         docs[index < 0 ? docs.length - 1 : math.min(index, docs.length - 1)],
+        focusEditor: true,
       ),
     );
   }
@@ -462,10 +526,14 @@ class EditorService extends ChangeNotifier
   Future<void> saveAs([IdeDocument? doc]) async {
     final workspace = _ws;
     doc ??= workspace.active;
-    if (doc == null) return;
+    if (doc == null || doc.virtualDocument != null) return;
     try {
       if (!doc.isFile && !doc.isUntitled) {
-        await saveFileCopyAs(workspace.files, doc.path, context: host.context);
+        await saveFileCopyAs(
+          workspace.filesFor(doc),
+          doc.path,
+          context: host.context,
+        );
         return;
       }
       if (identical(doc, workspace.active)) await flush();
@@ -477,7 +545,7 @@ class EditorService extends ChangeNotifier
   }
 
   /// New Text File: an untitled one, its editor focused.
-  void newUntitled() => unawaited(select(_ws.newUntitled()));
+  void newUntitled() => unawaited(select(_ws.newUntitled(), focusEditor: true));
 
   @override
   void dispose() {

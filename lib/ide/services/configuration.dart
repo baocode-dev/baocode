@@ -54,4 +54,15 @@ class ConfigurationService extends ChangeNotifier {
   bool get gitBlame => flag('git.blame.editorDecoration.enabled', true);
   set gitBlame(bool value) =>
       setFlag('git.blame.editorDecoration.enabled', value);
+
+  /// Default file character encoding (`files.encoding`).
+  String get fileEncoding => switch (settings?['files.encoding']) {
+    final String value when value.trim().isNotEmpty => value.trim(),
+    _ => 'utf8',
+  };
+
+  /// Whether to auto-guess legacy file encodings (`files.autoGuessEncoding`).
+  bool get autoGuessEncoding => flag('files.autoGuessEncoding', true);
+  set autoGuessEncoding(bool value) =>
+      setFlag('files.autoGuessEncoding', value);
 }

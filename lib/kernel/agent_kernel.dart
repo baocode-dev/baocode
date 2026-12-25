@@ -77,6 +77,55 @@ class KernelContext {
 
 // --- Capabilities -----------------------------------------------------------
 
+/// Capabilities an [AgentKernel] may declare dynamically via
+/// [DynamicCapabilities], allowing a single proxy class to expose only the
+/// facets supported by its underlying runtime.
+enum KernelCapability {
+  model,
+  mode,
+  permission,
+  effort,
+  contextSize,
+  fast,
+  commands,
+  suggestFiles,
+  context,
+  usage,
+  usageLimit,
+  backgroundTasks,
+  queue,
+  revertChanges,
+  watchEdits,
+  rewind,
+  fork,
+  rename,
+  images,
+  loadHistory,
+  mcp,
+  confirmModelSwitch,
+  modelFallback,
+  startPlans,
+  catalog,
+  swarm,
+  subagents,
+  quota,
+  accounts,
+  auxiliary,
+  remote,
+  auth,
+  actions,
+  statusPanel,
+  skills,
+  mcpServers,
+  claudeStream,
+}
+
+/// Implemented by an [AgentKernel] whose supported capabilities are decided at
+/// runtime rather than solely by the Dart capability interfaces it implements.
+abstract interface class DynamicCapabilities {
+  Set<KernelCapability> get capabilities;
+}
+
 /// The folders an agent works in besides its directory, those of a
 /// multi-folder workspace, and what it is told of them.
 class KernelWorkspace {
@@ -87,10 +136,13 @@ class KernelWorkspace {
     this.tools,
     this.userServers = false,
     this.allowedTools = const [],
+    this.disallowedTools = const [],
     this.approvesAll = false,
+    this.noQuestions = false,
     this.reaches = const [],
     this.queuedMessages,
     this.queuedInPlace = false,
+    this.parentSessionId,
   });
 
   final List<String> folders;
@@ -119,10 +171,25 @@ class KernelWorkspace {
   /// (permission rules: `WebFetch`, say).
   final List<String> allowedTools;
 
+  /// Built-in or MCP tools denied and hidden from the model for this session
+  /// (e.g. `AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode`).
+  final List<String> disallowedTools;
+
   /// Whether in full access it is let do all it would do, what Claude
   /// Code asks about all the same too (its safety checks): no one is
   /// there to ask. A bot's.
   final bool approvesAll;
+
+  /// Whether interactive questions and elicitations are strictly disabled:
+  /// no question tools are offered, any stray question/elicitation is denied
+  /// immediately, and the agent is instructed to proceed with sensible
+  /// defaults instead of asking clarifying questions.
+  final bool noQuestions;
+
+  /// Optional coordinator session id owning this worker session so usage
+  /// metering rolls up even the very first API call before the worker emits
+  /// its own session id.
+  final String? parentSessionId;
 
   /// Folders it works in besides, not of a workspace of its own: working
   /// directories (`--add-dir`), their `CLAUDE.md` not read, nor their
@@ -155,6 +222,17 @@ abstract interface class ConfirmsModelSwitch {
   /// Whether picking [model] (an option of [SelectsModel.model]) now
   /// restarts the agent on its conversation.
   bool switchRestarts(String model);
+}
+
+/// Answers on another model than the one picked, until switched back: e.g.
+/// Claude Code's, once the picked model's safeguards flagged a message.
+abstract interface class ReportsModelFallback {
+  /// The model answering in the picked one's place, by name (`Opus 4.8`);
+  /// null while the picked one answers.
+  String? get fallbackModel;
+
+  /// Back to the model picked ([SelectsModel.model]'s selected).
+  void endFallback();
 }
 
 /// What the agent does with a message: e.g. act on it, only discuss it,
@@ -241,9 +319,14 @@ abstract interface class ReportsUsage {
   /// shows before it reports its own.
   List<RateLimitWindow> get accountLimits;
 
+  /// Masked account identifier (e.g. `al***th@gmail.com`) whose plan usage is
+  /// shown, or `null` when unknown / not applicable.
+  String? get usageAccount;
+
   /// Asks for the account's usage now, rather than wait for a reply to
   /// report it; the limits come as [StatsReported], in every session.
-  Future<void> refreshUsage();
+  /// When [force] is `true`, bypasses any freshness cooldown.
+  Future<void> refreshUsage({bool force = false});
 }
 
 /// Tells when the account's usage limit, hit, resets: the agent stopped
@@ -269,6 +352,9 @@ abstract interface class RunsBackgroundTasks {
   /// Moves the running command or subagent started by [toolUseId] to the
   /// background, so the turn goes on.
   void moveToBackground(String toolUseId);
+
+  /// Whether [AgentKernel.cancel] also stops running background tasks.
+  bool get interruptStopsBackgroundTasks;
 }
 
 /// Takes messages while busy, and runs them in turn.
@@ -362,12 +448,16 @@ abstract interface class LoadsHistory {
   /// Reads some more of it, before what was ([HistoryPrepended]). Asked
   /// again meanwhile, it is the same reading.
   Future<void> loadEarlier();
-}
 
-/// Offers what the user would likely send next, after a turn.
-abstract interface class SuggestsPrompts {
-  /// Null while there is none, e.g. once the user sends something.
-  String? get promptSuggestion;
+  /// Searches unloaded earlier turns (before what is loaded) for [pattern]
+  /// using the session's turn index. Returns matching turns oldest first.
+  Future<List<({String promptUuid, int occurrences})>> searchEarlier(
+    RegExp pattern,
+  );
+
+  /// Loads earlier history back at least through the turn starting at
+  /// [promptUuid] (or all remaining history if not found).
+  Future<void> loadUntil(String promptUuid);
 }
 
 /// Uses MCP servers, and lets the user see and manage them.
@@ -398,6 +488,7 @@ class SessionRecord {
     required this.updatedAt,
     required this.cwd,
     this.path,
+    this.lastUserMessage,
   });
 
   final String id;
@@ -412,6 +503,9 @@ class SessionRecord {
 
   /// Where the kernel keeps it.
   final String? path;
+
+  /// Plain-text preview of the user's most recent message, if known.
+  final String? lastUserMessage;
 }
 
 /// A project directory and its sessions, newest first.
@@ -441,6 +535,12 @@ abstract interface class SessionCatalog {
   Future<void> delete(String id);
 }
 
+/// A [SessionCatalog] whose sessions may live on another host, located by
+/// their project directory [cwd] (even when created this run and never listed).
+abstract interface class DeletesSessionIn {
+  Future<void> deleteIn(String id, String cwd);
+}
+
 /// A [SessionCatalog] that can have a directory's sessions belong to
 /// another (a project's folder moved): listed, and continued, there.
 abstract interface class MovesSessions {
@@ -460,6 +560,10 @@ class KernelDescriptor {
     required this.description,
     required this.create,
     this.catalog,
+    this.iconBuilder,
+    this.supportsRemote = false,
+    this.usesAppModels = false,
+    this.isBuiltin = false,
   });
 
   final String id;
@@ -471,7 +575,23 @@ class KernelDescriptor {
   /// Its kept sessions, when it keeps any.
   final SessionCatalog? catalog;
 
-  KernelOption get option => KernelOption(id, label, icon, description);
+  /// Drawn in place of [icon], at a size and in a color (e.g. a brand logo
+  /// or plugin icon).
+  final Widget Function(double size, Color color)? iconBuilder;
+
+  /// Whether this kernel can run on remote projects (e.g. `ssh://...`).
+  final bool supportsRemote;
+
+  /// Whether this kernel uses the app's configured `ModelProviders` defaults
+  /// and the "Manage Models" footer in the model picker.
+  final bool usesAppModels;
+
+  /// Whether this kernel is built into the app rather than provided by a
+  /// plugin.
+  final bool isBuiltin;
+
+  KernelOption get option =>
+      KernelOption(id, label, icon, description, iconBuilder: iconBuilder);
 }
 
 /// The event plumbing adapters share: sequence numbers and a synchronous

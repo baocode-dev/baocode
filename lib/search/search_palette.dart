@@ -7,13 +7,16 @@ import 'package:path/path.dart' as p;
 
 import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_fuzzy.dart';
-import '../ide/ide_quick_input.dart' show IdeKeycap, IdeQuickInput;
+import '../ide/ide_modal.dart';
+import '../ide/ide_quick_input.dart' show IdeKeycap;
 import '../ide/ide_quick_open.dart';
 import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
 import '../sidebar/sidebar.dart' show StatusIndicator, relativeTime;
 import '../theme/app_theme.dart';
 import '../theme/material_file_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
@@ -75,16 +78,10 @@ Future<void> showSearchPalette(
   SearchFilter filter = SearchFilter.all,
 }) {
   VoidCallback? picked;
-  return showGeneralDialog<void>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Dismiss',
-    // Black, not the theme's: as upstream's modal backdrops.
-    barrierColor: const Color(0x33000000),
-    transitionDuration: const Duration(milliseconds: 100),
-    transitionBuilder: (context, animation, _, child) =>
-        FadeTransition(opacity: animation, child: child),
-    pageBuilder: (context, _, _) => SearchPalette(
+  return showIdeModal<void>(
+    context,
+    alignment: Alignment.topCenter,
+    builder: (context) => SearchPalette(
       agents: agents,
       conversations: conversations,
       files: files,
@@ -475,27 +472,19 @@ class _SearchPaletteState extends State<SearchPalette> {
   List<_Entry> _fileEntries(String query, int limit) {
     final index = widget.files!;
     final filter = IdeQuickOpenQuery.parse(query).filter;
-    final scored = <({int i, int score, List<int> label})>[];
-    final relative = index.relativePaths;
-    if (filter.isEmpty) {
-      for (var i = 0; i < relative.length && i < limit; i++) {
-        scored.add((i: i, score: 0, label: const []));
-      }
-    } else {
-      for (var i = 0; i < relative.length; i++) {
-        if (scoreFilePath(filter, relative[i]) case final match?) {
-          scored.add((i: i, score: match.score, label: match.label));
-        }
-      }
-      scored.sort((a, b) => b.score.compareTo(a.score));
-    }
+    // A large listing's are found off the UI isolate: those of the filter
+    // found last meanwhile, the palette rebuilt as the index tells.
+    final hits = index.bestFor(filter, limit: limit) ?? index.lastFound;
+    final scored = <({IdeFileHit hit, int score, List<int> label})>[
+      for (final hit in hits)
+        if (filter.isEmpty)
+          (hit: hit, score: 0, label: const [])
+        else if (scoreFilePath(filter, hit.relative) case final match?)
+          (hit: hit, score: match.score, label: match.label),
+    ]..sort((a, b) => b.score.compareTo(a.score));
     return [
       for (final match in scored.take(limit))
-        _fileEntry(
-          index.paths[match.i],
-          relative[match.i],
-          matches: match.label,
-        ),
+        _fileEntry(match.hit.path, match.hit.relative, matches: match.label),
     ];
   }
 
@@ -616,7 +605,6 @@ class _SearchPaletteState extends State<SearchPalette> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final colors = themeColors;
     _sections = _build(l10n);
     _rows = [for (final section in _sections) ...section.entries];
     if (_selected >= _rows.length) _selected = math.max(0, _rows.length - 1);
@@ -633,23 +621,16 @@ class _SearchPaletteState extends State<SearchPalette> {
             // Below the header Windows draws, zoomed in on a short window
             // too (see WindowControls.headerInset).
             padding: EdgeInsets.only(
-              top: math.max(
-                WindowControls.headerInset + 8,
-                math.min(72, constraints.maxHeight * 0.08),
-              ),
+              top: math
+                  .max(
+                    WindowControls.headerInset + 8,
+                    math.min(72, constraints.maxHeight * 0.08),
+                  )
+                  .roundToDouble(),
             ),
             child: Focus(
               onKeyEvent: _onKey,
-              child: Material(
-                color: IdeQuickInput.backgroundOf(context),
-                elevation: 6,
-                shadowColor: colors['widget.shadow'],
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  // The command palette's: seen on every theme's editor.
-                  side: BorderSide(color: IdeQuickInput.border),
-                ),
-                clipBehavior: Clip.antiAlias,
+              child: IdeModalSurface(
                 child: SizedBox(
                   width: width,
                   child: Column(
@@ -809,7 +790,13 @@ class _SearchPaletteState extends State<SearchPalette> {
       height: 30,
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: AppColors.partBorder)),
+        border: Border(
+          top: BorderSide(
+            color:
+                ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
+                AppColors.partBorder,
+          ),
+        ),
       ),
       child: Row(
         children: [
@@ -837,12 +824,20 @@ class _FilterChip extends StatelessWidget {
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
     builder: (context, hovered) => GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: selected
+            ? OpticalControlTier.chip
+            : OpticalControlTier.menuTrigger,
+        borderRadius: BorderRadius.circular(6),
+        hovered: hovered,
+        selected: selected,
+        softPillHover: true,
         height: 24,
         padding: const EdgeInsets.symmetric(horizontal: 9),
         alignment: Alignment.center,
-        decoration: BoxDecoration(
+        fallbackDecoration: BoxDecoration(
           color: selected
               ? themeColors['toolbar.activeBackground']
               : hovered
@@ -853,7 +848,9 @@ class _FilterChip extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            color: selected ? AppColors.textPrimary : AppColors.textMuted,
+            color: selected || (ThemeSurfaceStyle.current != null && hovered)
+                ? AppColors.textPrimary
+                : AppColors.textMuted,
             fontSize: 12.5,
           ),
         ),
@@ -896,33 +893,46 @@ class _PaletteRow extends StatelessWidget {
             ? 'quickInputList.focusHighlightForeground'
             : 'list.highlightForeground'];
     final snippet = entry.snippet;
+    Widget frame(Widget child) {
+      final box = OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        selected: selected,
+        showLeftSelectionArc: true,
+        height: entry.height,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        fallbackDecoration: BoxDecoration(
+          color: selected
+              ? colors['quickInputList.focusBackground']
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: child,
+      );
+      // High contrast themes outline it, as the IDE's lists do.
+      final outline = selected ? colors.get('contrastActiveBorder') : null;
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: outline != null
+            ? DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  border: Border.all(color: outline),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: box,
+              )
+            : box,
+      );
+    }
+
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onHover: (_) => onHover(),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
-          height: entry.height,
-          margin: const EdgeInsets.symmetric(horizontal: 6),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: selected
-                ? colors['quickInputList.focusBackground']
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          // High contrast themes outline it, as the IDE's lists do.
-          foregroundDecoration: selected
-              ? switch (colors.get('contrastActiveBorder')) {
-                  final outline? => BoxDecoration(
-                    border: Border.all(color: outline),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  null => null,
-                }
-              : null,
-          child: IconTheme.merge(
+        child: frame(
+          IconTheme.merge(
             data: IconThemeData(
               color: selected
                   ? colors.get('quickInputList.focusIconForeground') ?? muted

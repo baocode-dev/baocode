@@ -1,5 +1,7 @@
 import 'package:path/path.dart' as p;
 
+import '../remote/remote_location.dart';
+
 /// What the `code` command asks, as VS Code's CLI takes it: the paths to
 /// open (relative ones from [cwd]) and how.
 ///
@@ -185,7 +187,7 @@ class CodeArgs {
 
 /// A path the `code` command gave, absolute, with where to go in it.
 class CodeTarget {
-  const CodeTarget(this.path, {this.line, this.column});
+  const CodeTarget(this.path, {this.line, this.column, this.local = false});
 
   final String path;
 
@@ -193,8 +195,22 @@ class CodeTarget {
   final int? line;
   final int? column;
 
+  /// Whether [path] is on this machine (e.g. dragged from Finder/Explorer or
+  /// passed to the local `code` command), so a remote SSH IDE window opens it
+  /// from the local filesystem instead of looking for it on the remote host.
+  final bool local;
+
+  /// Returns a copy marked as a local-machine file.
+  CodeTarget asLocal() =>
+      local ? this : CodeTarget(path, line: line, column: column, local: true);
+
   /// [arg] from [cwd]; with [goto], `path:line[:col]`.
   static CodeTarget parse(String arg, String cwd, {bool goto = false}) {
+    // Remote locations are already absolute on their host. Treating an
+    // `ssh://` location as a local relative path would silently turn it into
+    // a path under the caller's cwd, and `-g` must not strip a trailing
+    // `:digits` from a remote project directory name.
+    if (RemoteLocation.isRemote(arg)) return CodeTarget(arg);
     final target = (goto ? _split(arg) : null) ?? CodeTarget(arg);
     final context = _contextFor(cwd);
     final path = target.path;
@@ -235,10 +251,11 @@ class CodeTarget {
       other is CodeTarget &&
       other.path == path &&
       other.line == line &&
-      other.column == column;
+      other.column == column &&
+      other.local == local;
 
   @override
-  int get hashCode => Object.hash(path, line, column);
+  int get hashCode => Object.hash(path, line, column, local);
 
   @override
   String toString() => [path, ?line, ?column].join(':');

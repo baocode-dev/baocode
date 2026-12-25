@@ -10,6 +10,7 @@ import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
 import 'package:baocode/link/chat_codec.dart';
 import 'package:baocode/link/link_host.dart';
+import 'package:baocode/link/phone_push.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/workspace/project_workspace.dart';
 import 'package:baocode/workspace/workspace.dart';
@@ -117,28 +118,115 @@ void main() {
     expect(parsed.address.relays, offer.relays);
   });
 
-  test('one relay picked: kept to, told and bound to alone; automatic '
-      'again, all of BaoCode\'s', () async {
+  test('relays listed: the first bound to alone, all told and kept; '
+      'automatic again, all of BaoCode\'s', () async {
     await host.setEnabled(true);
     expect(platform.boundRelays, defaultLinkRelays);
-    // The one in use picked at first.
+    // The one in use listed at first.
     await host.setRelayMode(LinkRelayMode.pinned);
     expect(host.relays, [defaultLinkRelays.first]);
     expect(platform.boundRelays, host.relays);
 
-    await host.pinRelay(defaultLinkRelays.last);
+    await host.setPinnedRelays([defaultLinkRelays.last]);
     expect(platform.boundRelays, [defaultLinkRelays.last]);
 
-    // One at an address of one's own.
-    await host.pinRelay('https://relay.example.com');
-    expect(platform.boundRelays, ['https://relay.example.com']);
+    // One at an address of one's own first, BaoCode's after it.
+    const own = 'https://relay.example.com';
+    const extra = 'https://relay.backup.example.com';
+    final binds = platform.binds;
+    await host.setPinnedRelays([own, defaultLinkRelays.last, own]);
+    expect(host.relays, [own, defaultLinkRelays.last]);
+    expect(host.activeRelay, own);
+    expect(platform.boundRelays, [own]);
+    expect(platform.binds, binds + 1);
     expect(platform.kept['relayMode'], 'pinned');
-    expect(platform.kept['pinnedRelay'], 'https://relay.example.com');
+    expect(platform.kept['pinnedRelays'], [own, defaultLinkRelays.last]);
+    expect(platform.kept['pinnedRelay'], own);
     final offer = (await host.beginPairing())!;
-    expect(offer.relays, ['https://relay.example.com']);
+    expect(offer.relays, [own, defaultLinkRelays.last]);
+
+    // One added after the one bound to: not bound again.
+    await host.setPinnedRelays([...host.relays, extra]);
+    expect(platform.binds, binds + 1);
+    // None: nothing changed.
+    await host.setPinnedRelays(const []);
+    expect(host.relays, hasLength(3));
 
     await host.setRelayMode(LinkRelayMode.auto);
     expect(platform.boundRelays, defaultLinkRelays);
+  });
+
+  group('relays listed, in order', () {
+    const first = 'https://relay.example.com';
+    const second = 'https://relay.other.com';
+    const third = 'https://relay.third.com';
+
+    setUp(() async {
+      host.dispose();
+      host = LinkHost(
+        workspace: workspace,
+        platform: platform,
+        relayFailover: const Duration(milliseconds: 20),
+        relayRecheck: const Duration(milliseconds: 60),
+      );
+      await host.load();
+      await host.setEnabled(true);
+      await host.setPinnedRelays([first, second, third]);
+      expect(platform.boundRelays, [first]);
+    });
+
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 150));
+
+    test('the next that answers when the one kept to is out of reach; '
+        'back to the first once it answers', () async {
+      platform.network.relaysDown.addAll([first, second]);
+      await platform.node!.changed();
+      await settle();
+      expect(host.activeRelay, third);
+      expect(platform.boundRelays, [third]);
+      // All still told: a phone reaches it through the one it fell to.
+      final offer = (await host.beginPairing())!;
+      expect(offer.relays, containsAll([first, second, third]));
+
+      platform.network.relaysDown.remove(first);
+      await settle();
+      expect(host.activeRelay, first);
+      expect(platform.boundRelays, [first]);
+      // Kept to the first: none looked at any more.
+      platform.probed.clear();
+      await settle();
+      expect(platform.probed, isEmpty);
+      // The list kept as it was.
+      expect(host.relays, [first, second, third]);
+    });
+
+    test('none answers: it stays, binding no other', () async {
+      final binds = platform.binds;
+      platform.network.relaysDown.addAll([first, second, third]);
+      await platform.node!.changed();
+      await settle();
+      expect(host.activeRelay, first);
+      expect(platform.binds, binds);
+      expect(platform.probed, containsAll([second, third]));
+    });
+
+    test('one that turns it away is left, and not gone back to', () async {
+      platform.network.relaysDenying[first] = 'banned';
+      await platform.node!.changed();
+      await settle();
+      expect(host.activeRelay, second);
+      await settle();
+      expect(host.activeRelay, second);
+      expect(platform.probed, isNot(contains(first)));
+
+      // The list changed: the first tried again.
+      platform.network.relaysDenying.clear();
+      await host.setPinnedRelays([second, first]);
+      expect(host.activeRelay, second);
+      await host.setPinnedRelays([first, second]);
+      expect(host.activeRelay, first);
+    });
   });
 
   test(
@@ -187,8 +275,8 @@ void main() {
     expect(host.linkPort, 51000);
   });
 
-  test('relays of one\'s own kept before there was a choice: the first '
-      'picked', () async {
+  test('relays of one\'s own kept before there was a choice: listed, in '
+      'order', () async {
     host.dispose();
     platform.kept = {
       'relays': ['https://relay.example.com', 'https://relay.other.com'],
@@ -196,6 +284,20 @@ void main() {
     host = LinkHost(workspace: workspace, platform: platform);
     await host.load();
     expect(host.relayMode, LinkRelayMode.pinned);
+    expect(host.relays, [
+      'https://relay.example.com',
+      'https://relay.other.com',
+    ]);
+  });
+
+  test('one relay picked before there were more: listed alone', () async {
+    host.dispose();
+    platform.kept = {
+      'relayMode': 'pinned',
+      'pinnedRelay': 'https://relay.example.com',
+    };
+    host = LinkHost(workspace: workspace, platform: platform);
+    await host.load();
     expect(host.relays, ['https://relay.example.com']);
   });
 
@@ -650,6 +752,7 @@ void main() {
           '/code/site/index.html': '<p>',
           '/code/api/main.go': 'package main',
           '/code/api/go.mod': 'module api',
+          '${made.path}/shot.png': 'png',
         }),
         paths: p.posix,
       ),
@@ -660,6 +763,15 @@ void main() {
     final listed =
         (await peer.call(LinkMethods.files, {'project': made.path}))! as Map;
     expect(listed['paths'], ['site/index.html', 'api/go.mod', 'api/main.go']);
+    // A picture in the workspace's own folder (an agent's working there),
+    // named from the project's path as the phone names it.
+    expect(
+      await peer.call(LinkMethods.image, {
+        'project': made.path,
+        'path': 'shot.png',
+      }),
+      containsPair('type', 'image/png'),
+    );
     expect(await peer.call(LinkMethods.folder, {'project': made.path}), {
       'folders': ['site', 'api'],
       'files': <String>[],
@@ -924,6 +1036,74 @@ void main() {
     expect(host.offer, isNull);
   });
 
+  test('a phone away is pushed what its agents did, in its words', () async {
+    final peer = await pair();
+    final token = 'ab' * 32;
+    await peer.call(LinkMethods.push, {
+      'token': token,
+      'needsInput': '在 {device} 上等你处理',
+      'done': '在 {device} 上完成了',
+    });
+    // Kept with the phone.
+    expect(host.phones.single.push?.token, token);
+    expect(
+      ((platform.kept['phones']! as List).single as Map)['push'],
+      containsPair('token', token),
+    );
+    final state = LinkState.fromJson(
+      (await peer.call(LinkMethods.state))! as Map<String, Object?>,
+    );
+    final session = state.sessions.firstWhere(
+      (s) => s.title == 'Sticky user message on scroll',
+    );
+    final thread = workspace.threads.firstWhere(
+      (t) => t.title == session.title,
+    );
+    Future<void> turn(String text) async {
+      await peer.call(LinkMethods.send, {'session': session.id, 'text': text});
+      await _until(() => thread.shownStatus == ThreadStatus.running);
+      // Done with it sooner than its script would be.
+      await peer.call(LinkMethods.stop, {'session': session.id});
+      await _until(() => thread.shownStatus != ThreadStatus.running);
+    }
+
+    // In front: the phone tells of it itself.
+    await turn('one');
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(platform.posted, isEmpty);
+
+    // In the background: pushed, once.
+    await peer.call(LinkMethods.away, {'away': true});
+    await turn('two');
+    await _until(() => platform.posted.isNotEmpty);
+    final (url, body) = platform.posted.single;
+    expect(url.toString(), 'https://push.baocode.dev/v1/push');
+    final key = '${host.id}/${session.id}';
+    expect(body, {
+      'token': token,
+      'id': notificationIdOf(key),
+      'key': key,
+      'title': 'Sticky user message on scroll',
+      'body': '在 Test Mac 上完成了',
+    });
+
+    // Gone from the phone: forgotten, nothing more sent.
+    platform.answer = (_, _) => (410, {'gone': true});
+    await turn('three');
+    await _until(() => host.phones.single.push == null);
+    final sent = platform.posted.length;
+    await turn('four');
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(platform.posted, hasLength(sent));
+  });
+
+  test('a notification\'s number is the phone\'s', () {
+    // FNV-1a of the key's UTF-8, 31 bits: as the phone counts it.
+    expect(notificationIdOf(''), 0x811c9dc5 & 0x7fffffff);
+    expect(notificationIdOf('a'), 0xe40c292c & 0x7fffffff);
+    expect(notificationIdOf('bot:桌面/1'), notificationIdOf('bot:桌面/1'));
+  });
+
   test('unpaired on the desktop, the phone is told and let go', () async {
     final peer = await pair();
     final told = peer.events.firstWhere((e) => e.name == LinkEvents.unpaired);
@@ -932,6 +1112,147 @@ void main() {
     await peer.done;
     expect(host.phones, isEmpty);
   });
+
+  test('auto mode self-heals a wedged relay endpoint when probe succeeds, '
+      'and skips rebind when relay is genuinely unreachable', () async {
+    final probePlatform = _ProbeOverridePlatform();
+    final autoHost = LinkHost(
+      workspace: workspace,
+      platform: probePlatform,
+      relayHeal: const Duration(milliseconds: 30),
+    );
+    addTearDown(autoHost.dispose);
+    await autoHost.load();
+    await autoHost.setEnabled(true);
+    expect(probePlatform.binds, 1);
+
+    // Relay genuinely down: endpoint reports offline AND HTTP probe fails ->
+    // do not churn/rebind the endpoint.
+    probePlatform.network.relaysDown.addAll(defaultLinkRelays);
+    probePlatform.probeResult = false;
+    await probePlatform.node!.changed();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(probePlatform.probed, isNotEmpty);
+    expect(probePlatform.binds, 1);
+
+    // Relay is actually reachable via HTTP while the endpoint is wedged
+    // offline -> rebind automatically and recover online state.
+    probePlatform.probeResult = true;
+    probePlatform.onBind = () => probePlatform.network.relaysDown.clear();
+    await _until(
+      () => probePlatform.binds == 2 && autoHost.info?.online == true,
+    );
+    expect(probePlatform.binds, 2);
+    expect(autoHost.info?.online, isTrue);
+  });
+
+  test('portmap toggle persists, rebinds endpoint, and reloads', () async {
+    await host.setEnabled(true);
+    expect(host.portmap, isTrue);
+    expect(platform.boundPortmap, isTrue);
+    final binds = platform.binds;
+
+    await host.setPortmap(false);
+    expect(host.portmap, isFalse);
+    expect(platform.boundPortmap, isFalse);
+    expect(platform.binds, binds + 1);
+    expect(platform.kept['portmap'], isFalse);
+
+    // Persisted across reload.
+    final again = LinkHost(workspace: workspace, platform: platform);
+    addTearDown(again.dispose);
+    await host.setEnabled(false);
+    platform.kept['enabled'] = true;
+    await again.load();
+    expect(again.portmap, isFalse);
+    expect(platform.boundPortmap, isFalse);
+  });
+
+  test('public address / DDNS configures externalAddrs for IPs and advertises domains', () async {
+    await host.setEnabled(true);
+    await host.setRelayMode(LinkRelayMode.direct);
+    final bindsAfterDirect = platform.binds;
+
+    // Invalid address rejected without change.
+    expect(await host.setPublicAddress('https://home.example.com'), isFalse);
+    expect(host.publicAddress, isNull);
+
+    // Domain without explicit port uses current linkPort and does not rebind.
+    expect(await host.setPublicAddress('Home.Example.COM'), isTrue);
+    expect(host.publicAddress, 'home.example.com');
+    expect(host.effectivePublicAddress, 'home.example.com:$defaultLinkPort');
+    expect(host.directAddresses, contains('home.example.com:$defaultLinkPort'));
+    expect(platform.boundExternalAddrs, isEmpty);
+    expect(platform.binds, bindsAfterDirect);
+    expect(platform.kept['publicAddress'], 'home.example.com');
+
+    // Changing linkPort updates effective address for portless domain.
+    expect(await host.setLinkPort(51000), isTrue);
+    expect(host.effectivePublicAddress, 'home.example.com:51000');
+    final offer = (await host.beginPairing())!;
+    expect(offer.addrs, contains('home.example.com:51000'));
+
+    // Literal IP passes externalAddrs to bind() and rebinds.
+    final bindsBeforeIp = platform.binds;
+    expect(await host.setPublicAddress('203.0.113.7:52000'), isTrue);
+    expect(platform.boundExternalAddrs, ['203.0.113.7:52000']);
+    expect(platform.binds, bindsBeforeIp + 1);
+    expect(host.directAddresses, contains('203.0.113.7:52000'));
+
+    // Clearing removes it and rebinds without externalAddrs.
+    expect(await host.setPublicAddress(''), isTrue);
+    expect(host.publicAddress, isNull);
+    expect(platform.boundExternalAddrs, isEmpty);
+    expect(platform.kept.containsKey('publicAddress'), isFalse);
+  });
+
+  test('tellAddrs reserves slots for manual and public addresses when many LAN interfaces exist', () async {
+    await host.setEnabled(true);
+    platform.node!.addrs = [
+      for (var i = 1; i <= 10; i++) '172.18.0.$i:47100',
+      '203.0.113.9:47100',
+    ];
+    await platform.node!.changed();
+    expect(await host.setPublicAddress('10.home.ddns.net:47100'), isTrue);
+
+    final offer = (await host.beginPairing())!;
+    expect(offer.addrs, hasLength(8));
+    expect(offer.addrs, contains('10.home.ddns.net:47100'));
+    expect(offer.addrs, contains('203.0.113.9:47100'));
+    // LAN addresses remain first.
+    expect(isLanAddress(offer.addrs.first), isTrue);
+  });
+}
+
+class _ProbeOverridePlatform extends FakeLinkPlatform {
+  bool probeResult = true;
+  void Function()? onBind;
+
+  @override
+  Future<LinkNode> bind(
+    LinkIdentity identity, {
+    required List<String> relays,
+    required int port,
+    bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
+  }) {
+    onBind?.call();
+    return super.bind(
+      identity,
+      relays: relays,
+      port: port,
+      strictPort: strictPort,
+      portmap: portmap,
+      externalAddrs: externalAddrs,
+    );
+  }
+
+  @override
+  Future<bool> probeRelay(String url) async {
+    probed.add(url);
+    return probeResult;
+  }
 }
 
 Future<void> _until(bool Function() done) async {

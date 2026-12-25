@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
 
@@ -49,9 +50,11 @@ class EngineOptions {
     this.appendSystemPrompt,
     this.promptSuggestions = false,
     this.environment = const {},
+    this.rootCertificates = const [],
     this.configDir,
     this.productName = 'BaoCode',
     this.systemPrompt,
+    this.coreSystemPrompt,
     this.tools,
     this.maxTurns,
     this.strictMcpConfig = false,
@@ -78,9 +81,11 @@ class EngineOptions {
       for (final MapEntry(:key, :value) in asMap(json['environment']).entries)
         if (value is String) key: value,
     },
+    rootCertificates: [...asList(json['rootCertificates']).whereType<String>()],
     configDir: asText(json['configDir']),
     productName: asText(json['productName']) ?? 'BaoCode',
     systemPrompt: asString(json['systemPrompt']),
+    coreSystemPrompt: asString(json['coreSystemPrompt']),
     tools: json['tools'] is List
         ? [...asList(json['tools']).whereType<String>()]
         : null,
@@ -126,6 +131,11 @@ class EngineOptions {
   /// API's settings are read from.
   final Map<String, String> environment;
 
+  /// The machine's own roots (PEM, each a block), trusted beside the ones
+  /// Dart bundles: a provider may chain to one of those, which Mozilla's
+  /// list does not have.
+  final List<String> rootCertificates;
+
   /// Where Claude Code's files are, if not where the environment says.
   final String? configDir;
 
@@ -134,6 +144,10 @@ class EngineOptions {
 
   /// The system prompt in place of the agent's own (`--system-prompt`).
   final String? systemPrompt;
+
+  /// Replaces the agent's own default core instructions while keeping memory,
+  /// output style, budget, and any appended host instructions.
+  final String? coreSystemPrompt;
 
   /// The only tools offered (`--tools`); all when null.
   final List<String>? tools;
@@ -168,9 +182,11 @@ class EngineOptions {
     'appendSystemPrompt': ?appendSystemPrompt,
     'promptSuggestions': promptSuggestions,
     'environment': environment,
+    'rootCertificates': rootCertificates,
     'configDir': ?configDir,
     'productName': productName,
     'systemPrompt': ?systemPrompt,
+    'coreSystemPrompt': ?coreSystemPrompt,
     'tools': ?tools,
     'maxTurns': ?maxTurns,
     'strictMcpConfig': strictMcpConfig,
@@ -232,8 +248,9 @@ class AgentSession {
   /// Sends a control request to the host and waits for its answer.
   final Future<Map<String, Object?>> Function(
     String subtype,
-    Map<String, Object?> fields,
-  )
+    Map<String, Object?> fields, {
+    CancelToken? cancel,
+  })
   hostRequest;
 
   late final PermissionEngine permissions;
@@ -280,17 +297,12 @@ class AgentSession {
   /// The folder the agent's own memory of this project is kept in; null
   /// when that is turned off (`autoMemoryEnabled`,
   /// `CLAUDE_CODE_DISABLE_AUTO_MEMORY`).
-  String? get autoMemoryDir {
-    if (settings['autoMemoryEnabled'] == false) return null;
-    final off = environment['CLAUDE_CODE_DISABLE_AUTO_MEMORY'];
-    if (off != null && off.isNotEmpty && off != '0' && off != 'false') {
-      return null;
-    }
-    if (asText(settings['autoMemoryDirectory']) case final dir?) {
-      return p.normalize(paths.expandHome(dir));
-    }
-    return p.join(paths.projectDir(_realCwd), 'memory');
-  }
+  String? get autoMemoryDir => MemoryLoader.autoMemoryDir(
+    paths: paths,
+    settings: settings,
+    environment: environment,
+    cwd: _realCwd,
+  );
 
   /// [cwd] with its links followed, as the memory folder is named after.
   late final String _realCwd = () {
@@ -402,22 +414,24 @@ class AgentSession {
 
   /// The environment the API's settings are read from: the user's shell's,
   /// with the settings' `env` over it.
-  Map<String, String> get environment =>
-      _environment ??= {...options.environment, ...settings.env};
+  Map<String, String> get environment => _environment ??= caseFoldedEnvironment(
+    {...options.environment, ...settings.env},
+  );
 
   Map<String, String>? _commandEnvironment;
 
   /// The environment commands run in: [environment], but for the keys a
   /// provider was given (they are the session's, not the user's), and
   /// with what tells a program it runs under the agent.
-  Map<String, String> get commandEnvironment => _commandEnvironment ??= {
-    ...options.environment,
-    for (final MapEntry(:key, :value) in settings.env.entries)
-      if (!_secret(key) || options.environment[key] == value) key: value,
-    'CLAUDECODE': '1',
-    'CLAUDE_CODE_ENTRYPOINT': 'baocode-dart',
-    'GIT_EDITOR': 'true',
-  };
+  Map<String, String> get commandEnvironment =>
+      _commandEnvironment ??= caseFoldedEnvironment({
+        ...options.environment,
+        for (final MapEntry(:key, :value) in settings.env.entries)
+          if (!_secret(key) || options.environment[key] == value) key: value,
+        'CLAUDECODE': '1',
+        'CLAUDE_CODE_ENTRYPOINT': 'baocode-dart',
+        'GIT_EDITOR': 'true',
+      });
 
   /// The effort of a turn, as hooks and commands are told it: none for a
   /// model known to take none; a model not known is sent none, and works
@@ -468,10 +482,12 @@ class AgentSession {
 
   ApiConfig apiConfig() {
     final env = environment;
-    var apiKey = asText(env['ANTHROPIC_API_KEY']);
+    final apiKey = asText(env['ANTHROPIC_API_KEY']);
     final authToken = asText(env['ANTHROPIC_AUTH_TOKEN']);
-    if (apiKey == null && authToken == null) apiKey = _keyFromHelper();
-    if (apiKey == null && authToken == null) throw const MissingCredentials();
+    final hasHelper = settings.apiKeyHelper != null;
+    if (apiKey == null && authToken == null && !hasHelper) {
+      throw const MissingCredentials();
+    }
     final headers = <String, String>{};
     for (final line in (env['ANTHROPIC_CUSTOM_HEADERS'] ?? '').split('\n')) {
       final colon = line.indexOf(':');
@@ -484,11 +500,17 @@ class AgentSession {
       baseUrl: asText(env['ANTHROPIC_BASE_URL']) ?? ApiConfig.defaultBaseUrl,
       apiKey: apiKey,
       authToken: authToken,
+      resolveApiKey: apiKey == null && authToken == null && hasHelper
+          ? _resolveKeyFromHelper
+          : null,
       headers: headers,
       environment: env,
       maxRetries: asInt(env['CLAUDE_CODE_MAX_RETRIES']) ?? 10,
+      headerTimeout: Duration(
+        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 360000,
+      ),
       idleTimeout: Duration(
-        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 300000,
+        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 180000,
       ),
       userAgent: 'baocode-agent/1.0 (dart)',
       // As the CLI gives it (JSON with a `session_id`): what our model
@@ -505,7 +527,9 @@ class AgentSession {
       randomHex(32);
 
   /// The key the settings' `apiKeyHelper` prints, kept for five minutes.
-  String? _keyFromHelper() {
+  /// Runs asynchronously with a hard timeout so a stalled helper never
+  /// freezes the engine isolate.
+  Future<String?> _resolveKeyFromHelper() async {
     final helper = settings.apiKeyHelper;
     if (helper == null) return null;
     final ttl = Duration(
@@ -517,19 +541,34 @@ class AgentSession {
         DateTime.now().difference(_helperAt!) < ttl) {
       return _helperKey;
     }
+    final timeout = Duration(
+      milliseconds:
+          asInt(environment['CLAUDE_CODE_API_KEY_HELPER_TIMEOUT_MS']) ?? 15000,
+    );
+    Process? process;
     try {
-      final result = Process.runSync(
+      process = await Process.start(
         shell.executable,
-        shell.posix ? ['-c', helper] : ['/c', helper],
+        shell.run(helper),
         environment: commandEnvironment,
         includeParentEnvironment: false,
       );
-      final key = '${result.stdout}'.trim();
-      if (result.exitCode == 0 && key.isNotEmpty) {
+      final stdoutFuture = process.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join();
+      final stderrFuture = process.stderr.drain<void>().catchError((_) {});
+      final exitCode = await process.exitCode.timeout(timeout);
+      final key = (await stdoutFuture.timeout(const Duration(seconds: 2)))
+          .trim();
+      await stderrFuture.timeout(const Duration(seconds: 2), onTimeout: () {});
+      if (exitCode == 0 && key.isNotEmpty) {
         _helperKey = key;
         _helperAt = DateTime.now();
         return key;
       }
+    } on TimeoutException {
+      if (process != null) await killTree(process.pid);
+      return null;
     } on ProcessException {
       return null;
     }
@@ -574,8 +613,20 @@ class AgentSession {
     return modelWindow;
   }
 
-  /// The free room kept before compacting.
-  int get compactBuffer => contextWindow >= 100000 ? 33000 : contextWindow ~/ 5;
+  /// The free room kept before compacting: more of it when
+  /// `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` asks to compact at a lower share of
+  /// the window (never less). As Claude Code's, the share is of the window
+  /// but the room kept for the answer (20K of the 33K).
+  int get compactBuffer {
+    final window = contextWindow;
+    final buffer = window >= 100000 ? 33000 : window ~/ 5;
+    final percent = double.tryParse(
+      environment['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE']?.trim() ?? '',
+    );
+    if (percent == null || !(percent > 0 && percent <= 100)) return buffer;
+    final effective = window - math.min(20000, buffer);
+    return math.max(buffer, window - (effective * percent / 100).floor());
+  }
 
   /// The effort in effect: the one asked for, else the settings', else the
   /// model's own.
@@ -864,21 +915,28 @@ class AgentSession {
     int maxTokens,
   ) async {
     final info = catalog.info(model);
+    final disableThinking =
+        info.known &&
+        info.canDisableThinking &&
+        info.thinking != ThinkingStyle.none;
+    // Unknown/custom models (e.g. third-party reasoning models via Anthropic
+    // proxies) may emit thinking blocks by default when we cannot explicitly
+    // disable thinking; a small cap like 60 gets consumed entirely by
+    // thinking_delta, yielding empty text.
+    final effectiveMaxTokens =
+        disableThinking ? maxTokens : math.max(maxTokens, 1024);
     var accumulator = MessageAccumulator();
     await for (final event in client.stream(
       ModelRequest({
         'model': model,
-        'max_tokens': maxTokens,
+        'max_tokens': effectiveMaxTokens,
         'system': [
           {'type': 'text', 'text': system},
         ],
         'messages': [
           {'role': 'user', 'content': prompt},
         ],
-        if (info.known &&
-            info.canDisableThinking &&
-            info.thinking != ThinkingStyle.none)
-          'thinking': {'type': 'disabled'},
+        if (disableThinking) 'thinking': {'type': 'disabled'},
       }, headers: requestHints(environment, requestClass: 'auxiliary')),
       cancel: cancel,
     )) {

@@ -6,12 +6,38 @@ import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_keys.dart';
 import '../chat_models.dart';
 import '../widgets/code_citation.dart';
 import '../widgets/hover_builder.dart';
 import 'panel_card.dart';
+
+class _InteractionMemory {
+  _InteractionMemory({
+    required this.requestId,
+    required this.collapsed,
+    required this.step,
+    required this.highlighted,
+    required this.picks,
+    required this.texts,
+  });
+
+  final String requestId;
+  final bool collapsed;
+  final int step;
+  final int highlighted;
+  final List<Set<int>> picks;
+  final List<String> texts;
+}
+
+/// Remembers each conversation's in-progress interaction panel state
+/// (collapsed/expanded, step, picks, and typed notes) across switches.
+final Expando<_InteractionMemory> _rememberedInteraction = Expando(
+  'interaction panel',
+);
 
 /// The feedback area for what an agent waits on the user for: questions,
 /// or leave to use a tool. Each is a series of steps of
@@ -23,10 +49,15 @@ class InteractionPanel extends StatefulWidget {
     super.key,
     required this.request,
     required this.onAnswer,
+    this.stateKey,
   });
 
   final InteractionRequest request;
   final ValueChanged<InteractionAnswer> onAnswer;
+
+  /// Conversation object used to remember collapse and draft answers across
+  /// conversation switches.
+  final Object? stateKey;
 
   @override
   State<InteractionPanel> createState() => _InteractionPanelState();
@@ -77,15 +108,44 @@ class _InteractionPanelState extends State<InteractionPanel>
 
   /// Folded to its header, to read the chat above; the picks are kept.
   bool _collapsed = false;
+  bool _restored = false;
+  bool _answered = false;
 
   _Step get _current => _steps[_step];
   bool get _isLast => _step == _steps.length - 1;
 
+  void _saveMemory() {
+    if (_answered || !_restored) return;
+    if (widget.stateKey case final key?) {
+      _rememberedInteraction[key] = _InteractionMemory(
+        requestId: widget.request.id,
+        collapsed: _collapsed,
+        step: _step,
+        highlighted: _highlighted,
+        picks: [for (final p in _picks) Set<int>.of(p)],
+        texts: [for (final c in _texts) c.text],
+      );
+    }
+  }
+
+  void _clearMemory() {
+    _answered = true;
+    if (widget.stateKey case final key?) {
+      _rememberedInteraction[key] = null;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    if (widget.stateKey case final key?) {
+      final saved = _rememberedInteraction[key];
+      if (saved != null && saved.requestId == widget.request.id) {
+        _collapsed = saved.collapsed;
+      }
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focusNode.requestFocus();
+      if (mounted && !_collapsed) _focusNode.requestFocus();
     });
   }
 
@@ -93,10 +153,31 @@ class _InteractionPanelState extends State<InteractionPanel>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _steps = _stepsFor(widget.request, context.l10n);
+    if (!_restored) {
+      _restored = true;
+      if (widget.stateKey case final key?) {
+        final saved = _rememberedInteraction[key];
+        if (saved != null &&
+            saved.requestId == widget.request.id &&
+            saved.picks.length == _steps.length) {
+          _collapsed = saved.collapsed;
+          _step = saved.step.clamp(0, _steps.length - 1);
+          final rows = _steps[_step].rows.length;
+          _highlighted = rows > 0 ? saved.highlighted.clamp(0, rows - 1) : 0;
+          for (var i = 0; i < _steps.length; i++) {
+            _picks[i]
+              ..clear()
+              ..addAll(saved.picks[i]);
+            if (i < saved.texts.length) _texts[i].text = saved.texts[i];
+          }
+        }
+      }
+    }
   }
 
   @override
   void dispose() {
+    _saveMemory();
     _focusNode.dispose();
     _textFocus.dispose();
     for (final text in _texts) {
@@ -209,6 +290,7 @@ class _InteractionPanelState extends State<InteractionPanel>
       _focusNode.requestFocus();
       return;
     }
+    _clearMemory();
     widget.onAnswer(_answer(dismissed: false));
   }
 
@@ -224,10 +306,14 @@ class _InteractionPanelState extends State<InteractionPanel>
     _focusNode.requestFocus();
   }
 
-  void _dismiss() => widget.onAnswer(_answer(dismissed: true));
+  void _dismiss() {
+    _clearMemory();
+    widget.onAnswer(_answer(dismissed: true));
+  }
 
   void _toggleCollapsed() {
     setState(() => _collapsed = !_collapsed);
+    _saveMemory();
     _focusNode.requestFocus();
   }
 
@@ -389,8 +475,8 @@ class _InteractionPanelState extends State<InteractionPanel>
         cursor: SystemMouseCursors.click,
         child: Row(
           children: [
-            Icon(icon, size: 14, color: color),
-            const SizedBox(width: 6),
+            Icon(icon, size: 15, color: color),
+            const SizedBox(width: 8),
             // All the room there is, so the count sits at the end.
             Expanded(
               child: Row(
@@ -402,7 +488,7 @@ class _InteractionPanelState extends State<InteractionPanel>
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: AppColors.text,
-                        fontSize: 12,
+                        fontSize: DockAction.fontSize,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
@@ -432,7 +518,7 @@ class _InteractionPanelState extends State<InteractionPanel>
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: AppColors.textMuted,
-                          fontSize: 12,
+                          fontSize: DockAction.fontSize,
                         ),
                       ),
                     ),
@@ -659,6 +745,13 @@ class _OptionRow extends StatelessWidget {
   Widget _buildOption(BuildContext context) {
     final hint = row.textHint;
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    InputBorder inputBorder(Color color) => style != null
+        ? InputBorder.none
+        : OutlineInputBorder(
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: color),
+          );
     // As upstream's question list: hover, then the selection; high contrast
     // themes outline the selection. At once, as the other panels' rows: the
     // frames between the faint hover and none flashed both rows dark grey
@@ -667,11 +760,17 @@ class _OptionRow extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => onHover(),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: highlighted,
+          selected: selected,
+          showLeftSelectionArc: selected,
           margin: const EdgeInsets.only(bottom: 2),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          fallbackDecoration: BoxDecoration(
             color: selected
                 ? colors['list.activeSelectionBackground']
                 : highlighted
@@ -700,7 +799,9 @@ class _OptionRow extends StatelessWidget {
                           row.label,
                           style: TextStyle(
                             color: selected
-                                ? colors['list.activeSelectionForeground']
+                                ? (style != null
+                                      ? AppColors.textPrimary
+                                      : colors['list.activeSelectionForeground'])
                                 : highlighted
                                 ? AppColors.textPrimary
                                 : AppColors.text,
@@ -730,41 +831,37 @@ class _OptionRow extends StatelessWidget {
                       const SingleActivator(LogicalKeyboardKey.escape):
                           onTextEscape,
                     },
-                    child: TextField(
-                      controller: text,
-                      focusNode: textFocus,
-                      autofocus: true,
-                      minLines: 1,
-                      maxLines: 4,
-                      onSubmitted: (_) => onTextSubmitted(),
-                      style: TextStyle(
-                        color: colors['input.foreground'],
-                        fontSize: 13,
-                      ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: hint,
-                        hintStyle: TextStyle(
-                          color: colors['input.placeholderForeground'],
+                    child: OpticalInputSurface.wrap(
+                      focused: textFocus.hasFocus,
+                      child: TextField(
+                        controller: text,
+                        focusNode: textFocus,
+                        autofocus: true,
+                        minLines: 1,
+                        maxLines: 4,
+                        onSubmitted: (_) => onTextSubmitted(),
+                        style: TextStyle(
+                          color: colors['input.foreground'],
                           fontSize: 13,
                         ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 7,
-                        ),
-                        filled: true,
-                        fillColor: colors['input.background'],
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: colors['focusBorder']),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: hint,
+                          hintStyle: TextStyle(
+                            color: colors['input.placeholderForeground'],
+                            fontSize: 13,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 7,
+                          ),
+                          filled: style == null,
+                          fillColor: style == null
+                              ? colors['input.background']
+                              : null,
+                          border: inputBorder(AppColors.borderStrong),
+                          enabledBorder: inputBorder(AppColors.borderStrong),
+                          focusedBorder: inputBorder(colors['focusBorder']),
                         ),
                       ),
                     ),
@@ -951,12 +1048,17 @@ class PanelButton extends StatelessWidget {
     required this.label,
     this.onTap,
     this.primary = false,
+    this.pill = false,
     this.tooltip,
   });
 
   final String label;
   final VoidCallback? onTap;
   final bool primary;
+
+  /// Full-pill corners so buttons sit concentrically inside collapsed dock
+  /// capsules.
+  final bool pill;
 
   /// Its hover, e.g. [label] with the keys that do the same (`Submit
   /// (Enter)`); none when null.
@@ -978,6 +1080,7 @@ class PanelButton extends StatelessWidget {
   Widget _buildButton() {
     final enabled = onTap != null;
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     // A button as upstream's: primary or secondary; dimmed when disabled.
     final border = primary
         ? colors.get('button.border')
@@ -985,15 +1088,21 @@ class PanelButton extends StatelessWidget {
     return HoverBuilder(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       builder: (context, hovered) => Opacity(
-        opacity: enabled ? 1 : 0.4,
+        opacity: enabled ? 1 : (style != null && primary ? 0.8 : 0.4),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+          child: OpticalControlSurface(
+            tier: primary
+                ? OpticalControlTier.primary
+                : OpticalControlTier.glass,
+            hovered: hovered,
+            enabled: enabled,
             height: 24,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            padding: EdgeInsets.symmetric(horizontal: pill ? 11 : 10),
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(pill ? 12 : 6),
+            fallbackDecoration: BoxDecoration(
               color:
                   colors[switch ((primary, hovered && enabled)) {
                     (true, true) => 'button.hoverBackground',
@@ -1001,16 +1110,17 @@ class PanelButton extends StatelessWidget {
                     (false, true) => 'button.secondaryHoverBackground',
                     (false, false) => 'button.secondaryBackground',
                   }],
-              borderRadius: BorderRadius.circular(5),
+              borderRadius: BorderRadius.circular(pill ? 12 : 6),
               border: border == null ? null : Border.all(color: border),
             ),
             child: Text(
               label,
               style: TextStyle(
-                color:
-                    colors[primary
-                        ? 'button.foreground'
-                        : 'button.secondaryForeground'],
+                color: style != null && !primary && hovered && enabled
+                    ? AppColors.textPrimary
+                    : colors[primary
+                          ? 'button.foreground'
+                          : 'button.secondaryForeground'],
                 fontSize: 12,
                 fontWeight: primary ? FontWeight.w600 : FontWeight.w400,
               ),

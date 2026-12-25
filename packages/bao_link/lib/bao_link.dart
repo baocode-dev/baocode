@@ -13,5 +13,6 @@ export 'src/node.dart';
 export 'src/pairing.dart';
 export 'src/peer.dart';
 export 'src/protocol.dart';
+export 'src/public_address.dart';
 export 'src/relays.dart';
 export 'src/session_mirror.dart';

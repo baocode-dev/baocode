@@ -1,14 +1,20 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:path/path.dart' as p;
 
 import '../../ide/ide_hover.dart';
+import '../../ide/ide_quick_input.dart' show IdeKeycap;
+import '../../ide/host_paths.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/pixel_snapped_text_scaler.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchThemeScope, themeColors;
 import '../../workspace/editor_launcher.dart';
+import '../selection/chat_selection.dart' show ChatUnselectable;
 import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../composer/composer_embeds.dart' show FileImageChip;
@@ -19,9 +25,11 @@ import 'hover_scrollbar.dart';
 import 'inline_code.dart';
 import 'lazy_segment.dart';
 import 'markdown_cjk.dart';
+import 'markdown_html.dart';
 import 'markdown_math.dart';
 import 'markdown_tags.dart';
 import 'mermaid_code_block.dart';
+import 'selectable_token.dart';
 import 'table_selection.dart';
 import 'will_change_paint.dart';
 
@@ -49,10 +57,16 @@ class MarkdownView extends StatefulWidget {
     CodeCitationFenceSyntax(),
     MathBlockSyntax(),
   ];
-  static List<md.InlineSyntax> get inlineSyntaxes => [
+  static final List<md.InlineSyntax> _inlineSyntaxes = List.unmodifiable([
     InlineMathSyntax(),
+    InlineHtmlElementSyntax(),
     CjkEmphasisSyntax(),
-  ];
+    _SpacedLocalImageSyntax(),
+    _SpacedLocalLinkSyntax(),
+    _FastImageSyntax(),
+    _FastLinkSyntax(),
+  ]);
+  static List<md.InlineSyntax> get inlineSyntaxes => _inlineSyntaxes;
 
   /// A document parsing as it does; one keeps the link definitions it
   /// read (see the IDE's markdown preview). The chat's has [tags] too: a
@@ -60,17 +74,115 @@ class MarkdownView extends StatefulWidget {
   static md.Document document({bool tags = false}) => md.Document(
     extensionSet: _extensions,
     blockSyntaxes: [...blockSyntaxes, if (tags) const TagBlockSyntax()],
-    inlineSyntaxes: inlineSyntaxes,
+    inlineSyntaxes: _inlineSyntaxes,
     encodeHtml: false,
   );
 
-  static final _document = document(tags: true);
+  /// Image `src` attributes appearing in [markdown], in document order.
+  static List<String> imageSources(String markdown) {
+    if (!markdown.contains('![') && !markdown.contains('<img')) {
+      return const [];
+    }
+    return _imageSources(document(tags: true).parse(markdown));
+  }
+
+  /// [markdown]'s text as a copy of it shown takes it, for what of it is
+  /// not built: each block on a line of its own, a list's markers, a
+  /// table's cells apart by tabs, inline code a space each side.
+  static String copyText(String markdown) {
+    final lines = <String>[];
+    final line = StringBuffer();
+    // A list item's marker, before the first text in it.
+    String? marker;
+    void end() {
+      if (line.isNotEmpty) lines.add(line.toString());
+      line.clear();
+    }
+
+    void write(String text) {
+      if (text.isEmpty) return;
+      if (marker case final pending?) {
+        line.write(pending);
+        marker = null;
+      }
+      line.write(text);
+    }
+
+    void visit(md.Node node) {
+      switch (node) {
+        case md.Text(:final text):
+          write(text.replaceAll(_htmlComment, ''));
+        case md.Element(tag: 'pre'):
+          end();
+          write(_unescape(node.textContent).replaceAll(RegExp(r'\n+$'), ''));
+          end();
+        case md.Element(tag: 'code'):
+          write(_unescape(node.textContent));
+        case md.Element(tag: 'math' || 'img' || 'input' || 'hr'):
+          break;
+        case md.Element(tag: TagBlockSyntax.tag, :final children):
+          end();
+          if (TagSection.titleOf(node) case final title?) {
+            write(title);
+            end();
+          }
+          children?.forEach(visit);
+          end();
+        case md.Element(tag: 'ul' || 'ol', :final children):
+          end();
+          final ordered = node.tag == 'ol';
+          final start = int.tryParse(node.attributes['start'] ?? '') ?? 1;
+          var i = 0;
+          for (final item in children ?? const <md.Node>[]) {
+            if (item is! md.Element || item.tag != 'li') continue;
+            end();
+            final task = switch (item.children?.firstOrNull) {
+              md.Element(tag: 'input') => true,
+              _ => false,
+            };
+            marker = task ? null : (ordered ? '${start + i}. ' : '• ');
+            item.children?.forEach(visit);
+            marker = null;
+            end();
+            i++;
+          }
+        case md.Element(tag: 'tr', :final children):
+          end();
+          var first = true;
+          for (final cell in children ?? const <md.Node>[]) {
+            if (!first) line.write('\t');
+            first = false;
+            if (cell is md.Element) cell.children?.forEach(visit);
+          }
+          end();
+        case md.Element(:final tag, :final children):
+          final block = _copyBlocks.contains(tag);
+          if (block) end();
+          children?.forEach(visit);
+          if (block) end();
+      }
+    }
+
+    document(tags: true).parse(markdown).forEach(visit);
+    end();
+    return lines.join('\n');
+  }
+
+  static final _htmlComment = RegExp(r'<!--[\s\S]*?-->');
+  static const _copyBlocks = {
+    'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote', 'br', //
+    'table', 'thead', 'tbody',
+  };
 
   /// GitHub's, but struck through only between `~~`: a single `~` is how
   /// a range is written (`10-12~10-16`), and two of them on a line would
-  /// strike out what is between.
+  /// strike out what is between. Also wraps blockquotes to retain their
+  /// unquoted markdown source for the quote card's copy button.
   static final _extensions = md.ExtensionSet(
-    md.ExtensionSet.gitHubFlavored.blockSyntaxes,
+    [
+      ...md.ExtensionSet.gitHubFlavored.blockSyntaxes,
+      const _SourceBlockquoteSyntax(),
+    ],
     [
       for (final syntax in md.ExtensionSet.gitHubFlavored.inlineSyntaxes)
         if (syntax is! md.StrikethroughSyntax) syntax,
@@ -114,19 +226,28 @@ class _MarkdownViewState extends State<MarkdownView> {
 
   @override
   Widget build(BuildContext context) {
+    final snapRatio = PixelSnappedTextScaler.ratioFrom(
+      MediaQuery.textScalerOf(context),
+    );
     final from = (
       widget.data,
       widget.style,
       themeColors,
       WorkbenchThemeScope.restyles,
+      snapRatio,
     );
     if (_built case final built? when from == _builtFrom) return built;
     _builtFrom = from;
-    return _built = _build(context);
+    return _built = _build(context, snapRatio);
   }
 
-  Widget _build(BuildContext context) {
-    final from = (widget.style, themeColors, WorkbenchThemeScope.restyles);
+  Widget _build(BuildContext context, double? snapRatio) {
+    final from = (
+      widget.style,
+      themeColors,
+      WorkbenchThemeScope.restyles,
+      snapRatio,
+    );
     if (from != _segmentsFrom) _segments = const [];
     _segmentsFrom = from;
     final old = _segments;
@@ -181,17 +302,24 @@ class _MarkdownViewState extends State<MarkdownView> {
   /// scrolled out of the history and back (the minimap scrubbed through
   /// it, back and forth) is not parsed again. Its nodes are only read.
   static final Map<String, List<md.Node>> _parsed = {};
-  static const _parsedKept = 160;
+  static const _parsedKept = 480;
+  static const _parsedMaxChars = 2 * 1024 * 1024;
+  static int _parsedChars = 0;
 
   /// [text] parsed, as lately if it was; kept for later if [keep] (not as a
   /// reply streams in: each would be kept a moment, the others pushed out).
   static List<md.Node> _parse(String text, {required bool keep}) {
     if (_parsed.remove(text) case final nodes?) return _parsed[text] = nodes;
-    final nodes = MarkdownView._document.parse(text);
+    final nodes = MarkdownView.document(tags: true).parse(text);
     if (endsInOpenFence(text)) _markWriting(nodes);
-    if (keep) {
+    if (keep && text.length <= _parsedMaxChars ~/ 4) {
       _parsed[text] = nodes;
-      if (_parsed.length > _parsedKept) _parsed.remove(_parsed.keys.first);
+      _parsedChars += text.length;
+      while (_parsed.length > _parsedKept || _parsedChars > _parsedMaxChars) {
+        final oldest = _parsed.keys.first;
+        _parsed.remove(oldest);
+        _parsedChars -= oldest.length;
+      }
     }
     return nodes;
   }
@@ -352,9 +480,15 @@ List<String> _cut(String data, int from) {
     } else if (_mathOpening.firstMatch(line) case final opening?) {
       final close = opening[1] == r'$$' ? r'$$' : r'\]';
       if (!opening[2]!.trimRight().endsWith(close)) mathClose = close;
-    } else if (_tagOpening.firstMatch(line) case final opening?) {
+    } else if (_tagOpening.firstMatch(line) case final opening?
+        // More after it on its line: a `<details>`'s, closed there or not.
+        when opening[3]!.trim().isEmpty ||
+            opening[1]!.toLowerCase() == 'details') {
       final name = opening[1]!.toLowerCase();
-      if (!_voidTags.contains(name)) tags.add((name, true));
+      if (!_voidTags.contains(name) &&
+          !(name == 'details' && _closes(opening[3]!, (name, true)))) {
+        tags.add((name, true));
+      }
     } else if (_rawHtmlOpening.firstMatch(line) case final opening?) {
       // HTML's blocks that blank lines do not end, unless closed on it.
       final name = opening[1]!.toLowerCase();
@@ -416,8 +550,8 @@ final _linkDefinition = RegExp(r'^ {0,3}\[[^\]]+\]:', multiLine: true);
 /// A fence: its run, and anything after it (none on a closing one).
 final _fenceLine = RegExp(r'^ {0,3}(`{3,}|~{3,})[ \t]*(\S.*)?$');
 final _mathOpening = RegExp(r'^ {0,3}(\$\$|\\\[)(.*)$');
-final _tagOpening = RegExp(r'^ {0,3}<([A-Za-z][\w-]*)(\s[^<>]*)?>\s*$');
-final _tagClosing = RegExp(r'^ {0,3}</([A-Za-z][\w-]*)\s*>\s*$');
+final _tagOpening = RegExp(r'^ {0,3}<([A-Za-z][\w-]*)(\s[^<>]*)?>(.*)$');
+final _tagClosing = RegExp(r'</([A-Za-z][\w-]*)\s*>\s*$');
 final _rawHtmlOpening = RegExp(
   r'^ {0,3}<(script|pre|style|textarea)(\s|>|$)',
   caseSensitive: false,
@@ -427,7 +561,7 @@ const _voidTags = {
   'meta', 'source', 'track', 'wbr',
 };
 
-/// Whether [line] closes [open]: a tag section on a line of its own
+/// Whether [line] closes [open]: a tag section at its end
 /// ([TagBlockSyntax]), an HTML block anywhere in it.
 bool _closes(String line, (String, bool) open) => switch (open) {
   (final name, true) => _tagClosing.firstMatch(line)?[1]?.toLowerCase() == name,
@@ -587,9 +721,11 @@ class MarkdownBlocks extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final snappedStyle = PixelSnappedTextScaler.snapLineHeight(style, scaler);
     final children = <Widget>[];
     for (final node in nodes) {
-      final block = _block(node, style, options);
+      final block = _block(node, snappedStyle, options, scaler);
       if (block == null) continue;
       if (children.isNotEmpty) children.add(SizedBox(height: _gap(node)));
       children.add(block);
@@ -604,7 +740,12 @@ class MarkdownBlocks extends StatelessWidget {
   double _gap(md.Node node) => _gapBefore(node, options);
 }
 
-Widget? _block(md.Node node, TextStyle style, MarkdownOptions options) {
+Widget? _block(
+  md.Node node,
+  TextStyle style,
+  MarkdownOptions options,
+  TextScaler scaler,
+) {
   if (node is md.Text) {
     if (node.text.trim().isEmpty || isHtmlComment(node.text)) return null;
     return Text.rich(TextSpan(style: style, text: node.text));
@@ -619,19 +760,19 @@ Widget? _block(md.Node node, TextStyle style, MarkdownOptions options) {
       );
     case 'h1' || 'h2' || 'h3' || 'h4' || 'h5' || 'h6':
       final level = int.parse(node.tag.substring(1));
+      final headingStyle = PixelSnappedTextScaler.snapLineHeight(
+        style.copyWith(
+          color: AppColors.textPrimary,
+          fontSize: options.headingSizes[level - 1],
+          fontWeight: FontWeight.w600,
+          height: 1.4,
+        ),
+        scaler,
+      );
       final heading = Padding(
         padding: const EdgeInsets.only(top: 2),
         child: InlineCodeText(
-          _inlines(
-            node.children ?? const [],
-            style.copyWith(
-              color: AppColors.textPrimary,
-              fontSize: options.headingSizes[level - 1],
-              fontWeight: FontWeight.w600,
-              height: 1.4,
-            ),
-            options,
-          ),
+          _inlines(node.children ?? const [], headingStyle, options),
         ),
       );
       if (!options.headingRules || level > 2) return heading;
@@ -671,8 +812,11 @@ Widget? _block(md.Node node, TextStyle style, MarkdownOptions options) {
     case 'blockquote':
       final children = node.children ?? const <md.Node>[];
       return MarkdownQuoteBlock(
-        // Its paragraphs' text, as they read.
-        text: children.map((child) => child.textContent).join('\n\n'),
+        // Its inner markdown (outer `>` stripped), falling back to rendered
+        // text if the node did not come from [MarkdownView.document].
+        text:
+            _blockquoteSource[node] ??
+            children.map((child) => child.textContent).join('\n\n'),
         child: MarkdownBlocks(
           nodes: children,
           style: style.copyWith(color: AppColors.textMuted),
@@ -714,6 +858,7 @@ class _List extends StatelessWidget {
       for (final child in node.children ?? const <md.Node>[])
         if (child is md.Element && child.tag == 'li') child,
     ];
+    final scaler = MediaQuery.textScalerOf(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -728,7 +873,7 @@ class _List extends StatelessWidget {
                   width: _isTask(item) ? 22 : (ordered ? 24 : 18),
                   child: _marker(item, ordered ? '${start + i}.' : '•'),
                 ),
-                Expanded(child: _itemBody(item)),
+                Expanded(child: _itemBody(item, scaler)),
               ],
             ),
           ),
@@ -791,7 +936,7 @@ class _List extends StatelessWidget {
 
   /// An item's text and blocks: a tight item's text is inline children, a
   /// loose one's is paragraphs.
-  Widget _itemBody(md.Element item) {
+  Widget _itemBody(md.Element item, TextScaler scaler) {
     final children = [
       for (final child in item.children ?? const <md.Node>[])
         if (!(child is md.Element && child.tag == 'input')) child,
@@ -825,7 +970,7 @@ class _List extends StatelessWidget {
         continue;
       }
       flush();
-      final block = _block(child, style, options);
+      final block = _block(child, style, options, scaler);
       if (block != null) blocks.add(block);
     }
     flush();
@@ -861,14 +1006,9 @@ class _Table extends StatefulWidget {
   State<_Table> createState() => _TableState();
 }
 
-class _TableState extends State<_Table> {
-  final _scroll = ScrollController();
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
+class _TableState extends State<_Table> with SidewaysWrap {
+  /// Keeps the table's cells (and any selection in them) across wrap toggles.
+  final _table = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
@@ -892,8 +1032,15 @@ class _TableState extends State<_Table> {
         .map((row) => row.$2.length)
         .reduce((a, b) => a > b ? a : b);
     final line = BorderSide(color: themeColors['chat.requestBorder']);
+    final wrap = effectiveWrapped;
     final table = Table(
-      defaultColumnWidth: const IntrinsicColumnWidth(),
+      key: _table,
+      // Wrapped, columns shrink to fit the available width so cells wrap,
+      // capping each column's minimum width so long unbreakable tokens wrap
+      // instead of clipping columns off the right edge.
+      defaultColumnWidth: wrap
+          ? _WrappedColumnWidth(columns)
+          : const IntrinsicColumnWidth(),
       // The card draws the edge.
       border: TableBorder.symmetric(inside: line),
       children: [
@@ -930,32 +1077,67 @@ class _TableState extends State<_Table> {
           ),
       ],
     );
+    Widget scroll(Widget table) => SingleChildScrollView(
+      controller: wrapScroll,
+      scrollDirection: Axis.horizontal,
+      child: TableSelection(
+        registrar: SelectionContainer.maybeOf(context),
+        child: WillChangePaint(child: table),
+      ),
+    );
     return Align(
       alignment: AlignmentDirectional.centerStart,
-      child: Container(
-        // The edge over the cells, the header's color clipped to the corners.
-        foregroundDecoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.fromBorderSide(line),
-        ),
-        decoration: BoxDecoration(borderRadius: BorderRadius.circular(8)),
-        clipBehavior: Clip.antiAlias,
-        child: HoverScrollbar(
-          controller: _scroll,
-          // The table's selection is its own, not the scroll view's.
-          child: SelectionContainer.disabled(
-            child: SingleChildScrollView(
-              controller: _scroll,
-              scrollDirection: Axis.horizontal,
-              child: TableSelection(
-                registrar: SelectionContainer.maybeOf(context),
-                child: WillChangePaint(child: table),
-              ),
+      child: wrapContextMenu(
+        context,
+        child: Container(
+          // The edge over the cells, the header's color clipped to the
+          // corners.
+          foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.fromBorderSide(line),
+          ),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(8)),
+          clipBehavior: Clip.antiAlias,
+          child: HoverScrollbar(
+            controller: wrapScroll,
+            // The table's selection is its own, not the scroll view's.
+            child: SelectionContainer.disabled(
+              child: wrap
+                  // No wider than there is room for.
+                  ? LayoutBuilder(
+                      builder: (_, constraints) => scroll(
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: constraints.maxWidth,
+                          ),
+                          child: table,
+                        ),
+                      ),
+                    )
+                  : scroll(table),
             ),
           ),
         ),
       ),
     );
+  }
+}
+
+/// Like [IntrinsicColumnWidth] with `flex: 1`, but caps each column's minimum
+/// width at an equal share of the table's max width so long unbreakable tokens
+/// (URLs, paths) wrap inside their cell instead of overflowing and clipping
+/// columns off the right edge.
+class _WrappedColumnWidth extends IntrinsicColumnWidth {
+  const _WrappedColumnWidth(this.columns) : super(flex: 1);
+
+  final int columns;
+
+  @override
+  double minIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) {
+    final min = super.minIntrinsicWidth(cells, containerWidth);
+    return containerWidth.isFinite
+        ? math.min(min, containerWidth / columns)
+        : min;
   }
 }
 
@@ -965,10 +1147,13 @@ TextSpan _inlines(
   MarkdownOptions options,
 ) => TextSpan(
   style: style,
-  children: [for (final node in nodes) _inline(node, options)],
+  children: [for (final node in nodes) _inline(node, style, options)],
 );
 
-InlineSpan _inline(md.Node node, MarkdownOptions options) {
+Color get _markBackground =>
+    themeColors.dark ? const Color(0x4DEAB308) : const Color(0x66FDE047);
+
+InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
   if (node is md.Text) {
     // A comment is the writer's note, not shown (as HTML has it); the
     // parser joins it to the text after it.
@@ -979,8 +1164,8 @@ InlineSpan _inline(md.Node node, MarkdownOptions options) {
   }
   if (node is! md.Element) return const TextSpan();
   final children = node.children ?? const <md.Node>[];
-  List<InlineSpan> inner() => [
-    for (final child in children) _inline(child, options),
+  List<InlineSpan> inner([TextStyle? next]) => [
+    for (final child in children) _inline(child, next ?? style, options),
   ];
   if (node.tag == 'a') {
     final href = node.attributes['href'];
@@ -995,54 +1180,99 @@ InlineSpan _inline(md.Node node, MarkdownOptions options) {
         fontWeight: FontWeight.w600,
         color: AppColors.textPrimary,
       ),
-      children: inner(),
+      children: inner(
+        style.copyWith(
+          fontWeight: FontWeight.w600,
+          color: AppColors.textPrimary,
+        ),
+      ),
     ),
     'em' || 'i' => TextSpan(
       style: const TextStyle(fontStyle: FontStyle.italic),
+      children: inner(style.copyWith(fontStyle: FontStyle.italic)),
+    ),
+    'del' || 's' || 'strike' => TextSpan(
+      style: const TextStyle(decoration: TextDecoration.lineThrough),
+      children: inner(style.copyWith(decoration: TextDecoration.lineThrough)),
+    ),
+    'u' || 'ins' => TextSpan(
+      style: const TextStyle(decoration: TextDecoration.underline),
+      children: inner(style.copyWith(decoration: TextDecoration.underline)),
+    ),
+    'mark' => InlineCodeSpan(
+      background: _markBackground,
+      horizontalPadding: 2,
       children: inner(),
     ),
-    'del' => TextSpan(
-      style: const TextStyle(decoration: TextDecoration.lineThrough),
-      children: inner(),
+    'kbd' => _kbdSpan(_unescape(node.textContent)),
+    'sub' || 'sup' => _scriptSpan(
+      children,
+      style,
+      options,
+      superScript: node.tag == 'sup',
+      footnote:
+          node.tag == 'sup' &&
+          (node.attributes['class'] == 'footnote-ref' ||
+              node.attributes.containsKey('id')),
     ),
     'code' => switch (options.code?.call(_unescape(node.textContent))) {
-      // A file's: in the link's color, its icon first in the background.
-      final recognizer? => InlineCodeSpan(
-        style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
-        children: [
-          if (options.codeIcon?.call(_unescape(node.textContent))
-              case final icon?)
-            _linkIcon(
-              icon,
-              recognizer,
-              const EdgeInsets.only(left: 4, right: 3),
-            )
-          else
-            const TextSpan(text: ' '),
-          TextSpan(
-            text: '${_unescape(node.textContent)} ',
-            recognizer: recognizer,
-            mouseCursor: SystemMouseCursors.click,
-          ),
-        ],
-      ),
+      // A file's: as a tag naming it, its icon first.
+      final recognizer? => () {
+        final icon = options.codeIcon?.call(_unescape(node.textContent));
+        final link = FileLink.parseText(_unescape(node.textContent));
+        if (link != null && icon != null) {
+          return _fileTagSpan(link: link, icon: icon, recognizer: recognizer);
+        }
+        return InlineCodeSpan(
+          style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
+          children: [
+            if (icon != null)
+              _linkIcon(
+                icon,
+                recognizer,
+                const EdgeInsets.only(left: 3, right: 2),
+              )
+            else
+              inlineCodePad,
+            TextSpan(
+              text: _unescape(node.textContent),
+              recognizer: recognizer,
+              mouseCursor: SystemMouseCursors.click,
+            ),
+            inlineCodePad,
+          ],
+        );
+      }(),
       null => InlineCodeSpan(
-        text: ' ${_unescape(node.textContent)} ',
         style: MarkdownView.codeStyle,
+        children: [
+          inlineCodePad,
+          TextSpan(text: _unescape(node.textContent)),
+          inlineCodePad,
+        ],
       ),
     },
     'a' => switch ((options.link ?? _linkRecognizer)(node.attributes['href'])) {
-      final recognizer? => TextSpan(
-        style: TextStyle(color: AppColors.accent),
-        children: [
-          if (options.linkIcon?.call(node.attributes['href']) case final icon?)
-            _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
-          for (final span in inner()) _linked(span, recognizer),
-        ],
-      ),
+      final recognizer? => () {
+        final href = node.attributes['href'];
+        final icon = options.linkIcon?.call(href);
+        final link = FileLink.parseHref(href);
+        if (link != null && icon != null) {
+          return _fileTagSpan(link: link, icon: icon, recognizer: recognizer);
+        }
+        return TextSpan(
+          style: TextStyle(color: AppColors.accent),
+          children: [
+            if (icon != null)
+              _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
+            for (final span in inner(style.copyWith(color: AppColors.accent)))
+              _linked(span, recognizer),
+          ],
+        );
+      }(),
       null => TextSpan(
         style: TextStyle(color: AppColors.accent),
-        children: inner(),
+        children: inner(style.copyWith(color: AppColors.accent)),
       ),
     },
     'math' => WidgetSpan(
@@ -1067,6 +1297,45 @@ InlineSpan _inline(md.Node node, MarkdownOptions options) {
     },
     _ => TextSpan(children: inner()),
   };
+}
+
+WidgetSpan _kbdSpan(String label) => WidgetSpan(
+  alignment: PlaceholderAlignment.middle,
+  child: SelectableToken(
+    text: label,
+    child: ChatUnselectable(child: IdeKeycap(label)),
+  ),
+);
+
+InlineSpan _scriptSpan(
+  List<md.Node> children,
+  TextStyle style,
+  MarkdownOptions options, {
+  required bool superScript,
+  bool footnote = false,
+}) {
+  if (children.isEmpty) return const TextSpan();
+  final baseSize = style.fontSize ?? MarkdownView.baseStyle.fontSize!;
+  final scriptStyle = style.copyWith(
+    fontSize: baseSize * 0.75,
+    height: 1.0,
+    color: footnote ? AppColors.accent : null,
+  );
+  final dy = superScript ? -baseSize * 0.35 : baseSize * 0.2;
+  final plain = _unescape(children.map((c) => c.textContent).join());
+  return WidgetSpan(
+    alignment: PlaceholderAlignment.baseline,
+    baseline: TextBaseline.alphabetic,
+    child: Transform.translate(
+      offset: Offset(0, dy),
+      child: SelectableToken(
+        text: plain,
+        child: ChatUnselectable(
+          child: InlineCodeText(_inlines(children, scriptStyle, options)),
+        ),
+      ),
+    ),
+  );
 }
 
 /// Opens [href] in the default browser (or mail app). Only web and mail
@@ -1124,22 +1393,71 @@ WidgetSpan _linkIcon(
   return WidgetSpan(alignment: PlaceholderAlignment.middle, child: icon);
 }
 
+/// [link] as a tag: the file's name only (not its folders), with the lines
+/// it names after it (`app_theme.dart:129`), in the same chip as inline code.
+InlineSpan _fileTagSpan({
+  required FileLink link,
+  required Widget icon,
+  required GestureRecognizer recognizer,
+}) {
+  final range = link.range;
+  final lines = range == null
+      ? null
+      : range.start == range.end
+      ? ' L${range.start}'
+      : ' L${range.start}-${range.end}';
+  final color = AppColors.inlineCode;
+  return InlineCodeSpan(
+    style: MarkdownView.codeStyle.copyWith(color: color),
+    children: [
+      _linkIcon(icon, recognizer, const EdgeInsets.only(left: 3, right: 2)),
+      TextSpan(
+        text: hostBasename(link.path),
+        recognizer: recognizer,
+        mouseCursor: SystemMouseCursors.click,
+      ),
+      if (lines != null)
+        TextSpan(
+          text: lines,
+          style: TextStyle(color: color.withValues(alpha: color.a * 0.72)),
+          recognizer: recognizer,
+          mouseCursor: SystemMouseCursors.click,
+        ),
+      inlineCodePad,
+    ],
+  );
+}
+
 /// [span] with every piece of its text tappable: a tap lands on the
 /// innermost span, which does not inherit its parent's recognizer.
 InlineSpan _linked(InlineSpan span, GestureRecognizer recognizer) =>
     switch (span) {
-      // Code in a link keeps its background, and goes where the link does.
-      InlineCodeSpan(:final text, :final style) => InlineCodeSpan(
-        text: text,
-        style: style,
-        recognizer: recognizer,
-        mouseCursor: SystemMouseCursors.click,
-      ),
-      // An image in a link (`[![alt](src)](href)`).
-      WidgetSpan(:final child, :final alignment)
+      // Code (or mark) in a link keeps its background, and goes where the link
+      // does.
+      InlineCodeSpan(
+        :final text,
+        :final style,
+        :final children,
+        :final background,
+        :final horizontalPadding,
+      ) =>
+        InlineCodeSpan(
+          text: text,
+          style: style,
+          background: background,
+          horizontalPadding: horizontalPadding,
+          recognizer: recognizer,
+          mouseCursor: SystemMouseCursors.click,
+          children: children == null
+              ? null
+              : [for (final child in children) _linked(child, recognizer)],
+        ),
+      // An image or token in a link (`[![alt](src)](href)`).
+      WidgetSpan(:final child, :final alignment, :final baseline)
           when recognizer is TapGestureRecognizer =>
         WidgetSpan(
           alignment: alignment,
+          baseline: baseline,
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
             child: GestureDetector(onTap: recognizer.onTap, child: child),
@@ -1164,3 +1482,268 @@ String _unescape(String text) => text
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
     .replaceAll('&#39;', "'");
+
+/// Short-circuits reference-link and footnote lookup when the document defines
+/// no link or footnote references, avoiding `markdown`'s `normalizeLinkLabel`
+/// (`String.replaceRange` loop) on dense bracketed text while leaving inline
+/// links (`[text](url)`) untouched.
+bool _canSkipReferenceLink(md.InlineParser parser, {required bool isImage}) {
+  final doc = parser.document;
+  if (doc.linkReferences.isNotEmpty || doc.footnoteReferences.isNotEmpty) {
+    return false;
+  }
+  if (isImage ? doc.imageLinkBuilder != null : doc.linkBuilder != null) {
+    return false;
+  }
+  return parser.pos + 1 >= parser.source.length ||
+      parser.charAt(parser.pos + 1) != 0x28 /* ( */;
+}
+
+class _FastLinkSyntax extends md.LinkSyntax {
+  @override
+  Iterable<md.Node>? close(
+    md.InlineParser parser,
+    covariant md.SimpleDelimiter opener,
+    md.Delimiter? closer, {
+    String? tag,
+    required List<md.Node> Function() getChildren,
+  }) {
+    if (_canSkipReferenceLink(parser, isImage: false)) return null;
+    return super.close(
+      parser,
+      opener,
+      closer,
+      tag: tag,
+      getChildren: getChildren,
+    );
+  }
+}
+
+class _FastImageSyntax extends md.ImageSyntax {
+  @override
+  Iterable<md.Node>? close(
+    md.InlineParser parser,
+    covariant md.SimpleDelimiter opener,
+    md.Delimiter? closer, {
+    String? tag,
+    required List<md.Node> Function() getChildren,
+  }) {
+    if (_canSkipReferenceLink(parser, isImage: true)) return null;
+    return super.close(
+      parser,
+      opener,
+      closer,
+      tag: tag,
+      getChildren: getChildren,
+    );
+  }
+}
+
+/// Scans a single-line `[label](dest)` or `![alt](dest)` starting at [pos]
+/// (pointing at `[` or `!`) linearly without regex backtracking.
+({String label, String destination, int end})? _scanSpacedBracketParen(
+  String source,
+  int pos, {
+  required bool isImage,
+}) {
+  final len = source.length;
+  final openBracket = isImage ? pos + 1 : pos;
+  if (openBracket >= len || source.codeUnitAt(openBracket) != 0x5B /* [ */) {
+    return null;
+  }
+
+  var i = openBracket + 1;
+  while (i < len) {
+    final c = source.codeUnitAt(i);
+    if (c == 0x5D /* ] */) break;
+    if (c == 0x0A /* \n */) return null;
+    if (!isImage && c == 0x5B /* [ */) return null;
+    if (isImage &&
+        c == 0x21 /* ! */ &&
+        i + 1 < len &&
+        source.codeUnitAt(i + 1) == 0x5B /* [ */) {
+      return null;
+    }
+    i++;
+  }
+  if (i >= len || source.codeUnitAt(i) != 0x5D /* ] */) return null;
+  final closeBracket = i;
+  if (!isImage && closeBracket == openBracket + 1) return null;
+
+  final openParen = closeBracket + 1;
+  if (openParen >= len || source.codeUnitAt(openParen) != 0x28 /* ( */) {
+    return null;
+  }
+
+  var destStart = openParen + 1;
+  if (destStart < len && source.codeUnitAt(destStart) == 0x3C /* < */) {
+    destStart++;
+  }
+  var destEnd = destStart;
+  var hasSpace = false;
+  var closeParen = -1;
+  for (var j = destStart; j < len; j++) {
+    final c = source.codeUnitAt(j);
+    if (c == 0x29 /* ) */) {
+      destEnd = j;
+      closeParen = j;
+      break;
+    }
+    if (c == 0x3E /* > */) {
+      if (j + 1 < len && source.codeUnitAt(j + 1) == 0x29 /* ) */) {
+        destEnd = j;
+        closeParen = j + 1;
+        break;
+      }
+      return null;
+    }
+    if (c == 0x28 /* ( */ ||
+        c == 0x3C /* < */ ||
+        c == 0x22 /* " */ ||
+        c == 0x0A /* \n */) {
+      return null;
+    }
+    if (c == 0x20 /* space */) hasSpace = true;
+  }
+  if (closeParen < 0 || !hasSpace || destEnd <= destStart) return null;
+
+  return (
+    label: source.substring(openBracket + 1, closeBracket),
+    destination: source.substring(destStart, destEnd),
+    end: closeParen + 1,
+  );
+}
+
+/// Parses local image syntax whose path contains spaces without valid
+/// angle-bracket delimiters, such as
+/// `![shot](/Users/me/Application Support/shot.png)` or an unclosed
+/// `![shot](</Users/me/Application Support/shot.png)`: CommonMark rejects
+/// unbracketed spaces and unmatched `<`, leaving raw text.
+class _SpacedLocalImageSyntax extends md.InlineSyntax {
+  _SpacedLocalImageSyntax() : super(r'!\[', startCharacter: 0x21 /* ! */);
+
+  static final _imagePath = RegExp(
+    r'^(?:/(?!/)|[A-Za-z]:[/\\]|~[/\\]|file://).*\.(?:png|jpe?g|gif|webp|bmp|svg)$',
+    caseSensitive: false,
+  );
+
+  @override
+  bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
+    final pos = startMatchPos ?? parser.pos;
+    if (pos >= parser.source.length || parser.source.codeUnitAt(pos) != 0x21) {
+      return false;
+    }
+    final scanned = _scanSpacedBracketParen(parser.source, pos, isImage: true);
+    if (scanned == null) return false;
+    final src = scanned.destination.trim();
+    if (src.isEmpty || !src.contains(' ') || !_imagePath.hasMatch(src)) {
+      return false;
+    }
+    parser.writeText();
+    final element = md.Element.empty('img')
+      ..attributes['src'] = src
+      ..attributes['alt'] = scanned.label;
+    parser.addNode(element);
+    parser.consume(scanned.end - pos);
+    return true;
+  }
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) => false;
+}
+
+/// Parses markdown links whose local/file path contains spaces without valid
+/// angle-bracket delimiters, such as
+/// `[plan.json](/Users/me/Application Support/.../plan.json)` or an unclosed
+/// `[hero.webp](</Users/me/Application Support/.../hero.webp)`: CommonMark
+/// rejects unescaped spaces in bare destinations and unmatched `<`.
+class _SpacedLocalLinkSyntax extends md.InlineSyntax {
+  _SpacedLocalLinkSyntax() : super(r'\[', startCharacter: 0x5B /* [ */);
+
+  /// A trailing single-quoted markdown link title (` 'title'`), which belongs
+  /// to standard CommonMark links rather than a spaced path.
+  static final _singleQuotedTitle = RegExp(r"\s+'[^']*'$");
+
+  /// Must look like a file/folder path: absolute (`/`, `C:/`, `~/`), file/SSH
+  /// scheme (`file://`, `local:`, `ssh://`), or a relative path with a slash.
+  static final _pathLikeDestination = RegExp(
+    r'^(?:/(?!/)|[A-Za-z]:[/\\]|~[/\\]|file://|local:|ssh://[^/\s]+/|[^/\s][^:]*[/\\])',
+    caseSensitive: false,
+  );
+
+  @override
+  bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
+    final pos = startMatchPos ?? parser.pos;
+    if (pos >= parser.source.length || parser.source.codeUnitAt(pos) != 0x5B) {
+      return false;
+    }
+    // Do not steal an image (`![alt](...)`) that `_SpacedLocalImageSyntax` declined.
+    if (pos > 0 && parser.source.codeUnitAt(pos - 1) == 0x21) return false;
+    final scanned = _scanSpacedBracketParen(parser.source, pos, isImage: false);
+    if (scanned == null) return false;
+    final label = scanned.label;
+    final href = scanned.destination.trim();
+    if (label.isEmpty || href.isEmpty || !href.contains(' ')) return false;
+    if (_singleQuotedTitle.hasMatch(href)) return false;
+    if (!_pathLikeDestination.hasMatch(href)) return false;
+    if (FileLink.parseHref(href) == null) return false;
+    parser.writeText();
+    final children = md.InlineParser(label, parser.document).parse();
+    parser.addNode(md.Element('a', children)..attributes['href'] = href);
+    parser.consume(scanned.end - pos);
+    return true;
+  }
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) => false;
+}
+
+/// Raw inner markdown (with the outer `>` markers stripped) for each
+/// `blockquote` element parsed by [_SourceBlockquoteSyntax]. Stored out of
+/// band so `element.attributes` (and `md.renderToHtml`) stay untouched.
+final _blockquoteSource = Expando<String>('blockquoteSource');
+
+/// Records each blockquote's inner markdown lines as [md.BlockquoteSyntax]
+/// parses them, supporting nested blockquotes via a parse stack.
+class _SourceBlockquoteSyntax extends md.BlockquoteSyntax {
+  const _SourceBlockquoteSyntax();
+
+  static final List<List<md.Line>?> _captured = [];
+
+  @override
+  List<md.Line> parseChildLines(md.BlockParser parser) {
+    final lines = super.parseChildLines(parser);
+    if (_captured.isNotEmpty) {
+      _captured[_captured.length - 1] = lines;
+    }
+    return lines;
+  }
+
+  @override
+  md.Node parse(md.BlockParser parser) {
+    _captured.add(null);
+    final md.Node node;
+    final List<md.Line>? lines;
+    try {
+      node = super.parse(parser);
+    } finally {
+      lines = _captured.removeLast();
+    }
+    if (node is md.Element && lines != null) {
+      _blockquoteSource[node] = _quoteSource(lines);
+    }
+    return node;
+  }
+
+  static String _quoteSource(List<md.Line> lines) {
+    var start = 0;
+    var end = lines.length;
+    while (start < end && lines[start].isBlankLine) {
+      start++;
+    }
+    while (end > start && lines[end - 1].isBlankLine) {
+      end--;
+    }
+    return [for (var i = start; i < end; i++) lines[i].content].join('\n');
+  }
+}

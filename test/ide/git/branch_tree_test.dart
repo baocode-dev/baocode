@@ -49,11 +49,7 @@ void main() {
       'tags folded', () {
     expect(
       outline(
-        ideGitBranchRows(
-          refs,
-          current: 'main',
-          favorites: {'refs/heads/zeta'},
-        ),
+        ideGitBranchRows(refs, current: 'main', favorites: {'refs/heads/zeta'}),
       ),
       'HEAD\n'
       '  main\n'
@@ -133,9 +129,12 @@ void main() {
     );
 
     Future<void> open(WidgetTester tester) async {
-      await pumpWorkbench(tester, const {
-        'lib/a.dart': 'a',
-      }, git: git.repository(), size: const Size(1800, 900));
+      await pumpWorkbench(
+        tester,
+        const {'lib/a.dart': 'a'},
+        git: git.repository(),
+        size: const Size(1800, 900),
+      );
       await tester.pumpAndSettle();
       await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
       await tester.pumpAndSettle();
@@ -248,5 +247,71 @@ void main() {
       await menu(tester, 'feature', 'Add to Favorites');
       expect(top('feature'), lessThan(top('alpha')));
     });
+
+    testWidgets(
+      'branch dropdown keeps open to multi-select branches and shows them in root menu',
+      (tester) async {
+        await open(tester);
+        await tester.tap(find.text('All Branches'));
+        await tester.pumpAndSettle();
+
+        // Open Local Branches submenu and pick two branches without closing.
+        await tester.tap(find.text('Local Branches').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('main').last);
+        await tester.pumpAndSettle();
+        expect(git.callsTo('log').last, contains('refs/heads/main'));
+        // Submenu stays open for picking another branch.
+        await tester.tap(find.text('feature').last);
+        await tester.pumpAndSettle();
+        expect(
+          git.callsTo('log').last,
+          containsAll(['refs/heads/main', 'refs/heads/feature']),
+        );
+        expect(find.text('2 branches'), findsOneWidget);
+
+        // Close and reopen: picked branches appear directly in root menu.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('2 branches'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('feature').last);
+        await tester.pumpAndSettle();
+        expect(git.callsTo('log').last, contains('refs/heads/main'));
+        expect(git.callsTo('log').last, isNot(contains('refs/heads/feature')));
+
+        // Reset via All Branches.
+        await tester.tap(find.text('All Branches').last);
+        await tester.pumpAndSettle();
+        expect(find.text('All Branches'), findsOneWidget);
+        expect(
+          git.callsTo('log').last,
+          containsAll(['HEAD', '--branches', '--remotes']),
+        );
+      },
+    );
+
+    testWidgets(
+      'branch tree context menu adds and removes branches from log filter',
+      (tester) async {
+        await open(tester);
+        await menu(tester, 'feature', 'Show Only This in the Log');
+        expect(git.callsTo('log').last, contains('refs/heads/feature'));
+
+        await menu(tester, 'main', 'Add to Log Filter');
+        expect(
+          git.callsTo('log').last,
+          containsAll(['refs/heads/feature', 'refs/remotes/origin/main']),
+        );
+        expect(find.text('2 branches'), findsOneWidget);
+
+        await menu(tester, 'feature', 'Remove from Log Filter');
+        expect(git.callsTo('log').last, isNot(contains('refs/heads/feature')));
+        expect(git.callsTo('log').last, contains('refs/remotes/origin/main'));
+      },
+    );
   });
 }

@@ -50,6 +50,14 @@ const excludedThemes = ['Visual Studio Light', 'Light+', 'Visual Studio Dark', '
 
 const installedExtensions = [
   {
+    extension: 'toml',
+    name: 'Even Better TOML',
+    repository: 'tamasfe/taplo',
+    revision: '08f343be02ce1b20296470396a42f0fa47820449',
+    folder: 'editors/vscode',
+    languages: ['toml'],
+  },
+  {
     extension: 'vue',
     name: 'Vue - Official',
     repository: 'vuejs/language-tools',
@@ -312,6 +320,7 @@ for (const extension of themeExtensions) {
 const localThemes = [
   { extension: 'theme-bao', id: 'Bao Dark', label: 'Bao Dark', uiTheme: 'vs-dark', path: 'themes/bao-dark-color-theme.json' },
   { extension: 'theme-bao', id: 'Bao Light', label: 'Bao Light', uiTheme: 'vs', path: 'themes/bao-light-color-theme.json' },
+  { extension: 'theme-bao', id: 'Obsidian Indigo', label: 'Obsidian Indigo', uiTheme: 'vs-dark', path: 'themes/obsidian-indigo-color-theme.json' },
 ];
 for (const theme of localThemes) {
   const assetPath = `themes/${theme.extension}/${theme.path}`;

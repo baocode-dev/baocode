@@ -3,19 +3,18 @@ import 'package:flutter/services.dart';
 
 import '../../ide/ide_button.dart';
 import '../../ide/ide_input.dart';
+import '../../ide/ide_modal.dart';
 import '../../l10n/l10n.dart';
 import 'model_dialogs.dart';
 import 'settings_widgets.dart';
 
 /// Credentials stay in this dialog until the user explicitly imports them.
 Future<String?> showCodexImportDialog(BuildContext context) =>
-    showGeneralDialog<String>(
-      context: context,
+    showIdeModal<String>(
+      context,
       barrierDismissible: false,
-      barrierLabel: context.l10n.commonDismiss,
-      barrierColor: const Color(0x80000000),
-      transitionDuration: Duration.zero,
-      pageBuilder: (context, _, _) => const _CodexImportDialog(),
+      alignment: const Alignment(0, -0.5),
+      builder: (context) => const _CodexImportDialog(),
     );
 
 class _CodexImportDialog extends StatefulWidget {

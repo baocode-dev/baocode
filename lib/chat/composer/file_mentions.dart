@@ -19,7 +19,8 @@ class FileMentions {
     required this.paths,
     required this.index,
     this.home,
-  });
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   /// The project's host's files.
   final IdeFileService files;
@@ -30,14 +31,21 @@ class FileMentions {
   /// The project's listing.
   final IdeFileIndex index;
 
-  /// What `~` stands for; null where unknown (a remote host).
-  final String? home;
+  /// What `~` stands for; null while unknown (e.g. a remote host not yet
+  /// connected).
+  final String? Function()? home;
+
+  final DateTime Function() _now;
 
   static const _limit = 50;
 
   /// Listed again past this, as the next `@` is typed.
   static const _maxAge = Duration(minutes: 1);
   DateTime? _listedAt;
+
+  /// A listed directory is reused for this long while typing a path.
+  static const _dirCacheMaxAge = Duration(seconds: 5);
+  final Map<String, _DirCacheEntry> _dirCache = {};
 
   /// The kernel's answer is waited for this long once the listing's is in.
   static const _kernelWait = Duration(milliseconds: 800);
@@ -50,8 +58,15 @@ class FileMentions {
     String? root,
     Future<List<FileSuggestion>> Function(String query)? kernel,
   }) async {
-    if (_absolute(query) case final absolute?) {
-      return _inDirectory(absolute.directory, absolute.prefix, query, root);
+    if (_directDirectory(query, root) case final direct?) {
+      return await _inDirectory(direct.directory, direct.prefix, query, root) ??
+          const [];
+    }
+    if (_isRooted(query)) return const [];
+    if (_relativeDirectory(query, root) case final dir?) {
+      if (await _inDirectory(dir, '', query, root) case final entries?) {
+        return entries;
+      }
     }
     final asked = _safely(
       Future(() => kernel?.call(query) ?? const <FileSuggestion>[]),
@@ -76,15 +91,31 @@ class FileMentions {
       _kernelWait,
       onTimeout: () => const [],
     );
-    return _merge(query, root, kernelFiles);
+    final merged = await _merge(query, root, kernelFiles);
+    if (_relativePrefix(query, root) case final rel?
+        when merged.isEmpty ||
+            rel.prefix.startsWith('.') ||
+            query.startsWith('.')) {
+      if (await _inDirectory(rel.directory, rel.prefix, query, root)
+          case final entries? when entries.isNotEmpty) {
+        if (merged.isEmpty) return entries;
+        final seen = {for (final s in entries) _key(s.value)};
+        return [
+          ...entries,
+          for (final s in merged)
+            if (seen.add(_key(s.value))) s,
+        ].take(_limit).toList();
+      }
+    }
+    return merged;
   }
 
   /// The listing's matches, then the kernel's not among them.
-  List<Suggestion> _merge(
+  Future<List<Suggestion>> _merge(
     String query,
     String? root,
     List<FileSuggestion> kernelFiles,
-  ) {
+  ) async {
     final filter = query.replaceAll(r'\', '/');
     final seen = <String>{};
     final suggestions = <Suggestion>[];
@@ -103,17 +134,50 @@ class FileMentions {
       }
     } else {
       // The files matching, and the folders whose names match, best first;
-      // a folder first of the two where they match as well.
+      // a folder first of the two where they match as well. Root entries
+      // listed live supplement the index so empty or gitignored folders and
+      // files are still found by name.
+      final plainRoot =
+          root != null && !_isSeparator(query[0]) && !filter.contains('/');
+      final rootsToList = plainRoot
+          ? (index.roots ?? [root])
+          : const <String>[];
+      final (files, folders, listed) = await (
+        index.find(filter, limit: _limit),
+        index.findFolders(filter, limit: _maxFolders, minScore: _nameMatch),
+        Future.wait([
+          for (final folder in rootsToList)
+            _listDirectory(folder).then((entries) => (folder, entries)),
+        ]),
+      ).wait;
       final ranked = <({String path, String relative, int score, bool folder})>[
-        for (final (:path, :relative) in index.search(filter, limit: _limit))
+        for (final (:path, :relative) in files)
           (
             path: path,
             relative: relative,
             score: scoreFilePath(filter, relative)?.score ?? 0,
             folder: false,
           ),
-        ..._folders(filter),
+        for (final (folder: (:path, :relative), :score) in folders)
+          (path: path, relative: relative, score: score, folder: true),
       ];
+      final hidden = filter.startsWith('.');
+      for (final (folder, entries) in listed) {
+        if (entries == null) continue;
+        for (final entry in entries) {
+          if (!hidden && entry.name.startsWith('.')) continue;
+          final path = paths.join(folder, entry.name);
+          final relative = index.relativeOf(path);
+          final score = scoreFilePath(filter, relative)?.score ?? 0;
+          if (score < _nameMatch) continue;
+          ranked.add((
+            path: path,
+            relative: relative,
+            score: score,
+            folder: entry.isDirectory,
+          ));
+        }
+      }
       ranked.sort((a, b) {
         final byScore = b.score.compareTo(a.score);
         if (byScore != 0) return byScore;
@@ -142,20 +206,6 @@ class FileMentions {
     return suggestions;
   }
 
-  /// The listing's folders whose names match [filter], the best few.
-  List<({String path, String relative, int score, bool folder})> _folders(
-    String filter,
-  ) {
-    final found = [
-      for (final (:path, :relative) in index.folders)
-        if (scoreFilePath(filter, relative)
-            case (:final score, label: _, description: _)
-            when score >= _nameMatch)
-          (path: path, relative: relative, score: score, folder: true),
-    ]..sort((a, b) => b.score.compareTo(a.score));
-    return found.take(_maxFolders).toList();
-  }
-
   /// At most this many folders among the files.
   static const _maxFolders = 10;
 
@@ -177,42 +227,125 @@ class FileMentions {
     return key;
   }
 
-  /// [query] as a path from a root: the folder it is in, absolute, and the
-  /// start of the name typed after it; null for a path in the project.
-  ({String directory, String prefix})? _absolute(String query) {
+  bool _isSeparator(String char) =>
+      char == '/' || (paths.style == p.Style.windows && char == r'\');
+
+  int _lastSeparator(String query) => paths.style == p.Style.windows
+      ? query.lastIndexOf(RegExp(r'[\\/]'))
+      : query.lastIndexOf('/');
+
+  bool _isRooted(String query) {
     final windows = paths.style == p.Style.windows;
-    final rooted =
-        (!windows && query.startsWith('/')) ||
+    return (!windows && query.startsWith('/')) ||
         query.startsWith('~/') ||
         (windows && query.startsWith(r'~\')) ||
         (windows && RegExp(r'^[A-Za-z]:[\\/]').hasMatch(query));
-    if (!rooted) return null;
-    final cut = windows
-        ? query.lastIndexOf(RegExp(r'[\\/]'))
-        : query.lastIndexOf('/');
-    var directory = query.substring(0, cut + 1);
-    if (directory.startsWith('~')) {
-      final home = this.home;
-      if (home == null) return null;
-      directory = paths.join(home, directory.substring(2));
+  }
+
+  /// [query] as an explicit directory path (`/…`, `~/…`, `C:\…`, `./…`,
+  /// `../…`): the resolved folder and the name prefix typed after it; null
+  /// for a regular project query.
+  ({String directory, String prefix})? _directDirectory(
+    String query,
+    String? root,
+  ) {
+    final windows = paths.style == p.Style.windows;
+    if (_isRooted(query)) {
+      final cut = _lastSeparator(query);
+      var directory = query.substring(0, cut + 1);
+      if (directory.startsWith('~')) {
+        final home = this.home?.call();
+        if (home == null || home.isEmpty) return null;
+        final rest = directory
+            .substring(2)
+            .replaceFirst(windows ? RegExp(r'^[\\/]+') : RegExp(r'^/+'), '');
+        directory = rest.isEmpty ? home : paths.join(home, rest);
+      }
+      return (
+        directory: paths.normalize(directory),
+        prefix: query.substring(cut + 1),
+      );
     }
+    if (root == null) return null;
+    final dotRelative =
+        query.startsWith('./') ||
+        query.startsWith('../') ||
+        (windows && (query.startsWith(r'.\') || query.startsWith(r'..\')));
+    if (!dotRelative) return null;
+    final cut = _lastSeparator(query);
+    final directory = paths.normalize(
+      paths.join(root, query.substring(0, cut + 1)),
+    );
     return (directory: directory, prefix: query.substring(cut + 1));
   }
 
+  /// A relative folder path ending in a separator (e.g. `lib/chat/`), resolved
+  /// from [root], to list its direct entries when browsing folders.
+  String? _relativeDirectory(String query, String? root) {
+    if (root == null ||
+        query.isEmpty ||
+        _isRooted(query) ||
+        _isSeparator(query[0])) {
+      return null;
+    }
+    if (!_isSeparator(query[query.length - 1])) return null;
+    return paths.normalize(paths.join(root, query));
+  }
+
+  /// A relative `dir/prefix` path resolved from [root], used as a fallback
+  /// when the project index finds nothing (e.g. hidden or unindexed files).
+  ({String directory, String prefix})? _relativePrefix(
+    String query,
+    String? root,
+  ) {
+    if (root == null ||
+        query.isEmpty ||
+        _isRooted(query) ||
+        _isSeparator(query[0])) {
+      return null;
+    }
+    final cut = _lastSeparator(query);
+    if (cut <= 0 || cut == query.length - 1) return null;
+    return (
+      directory: paths.normalize(paths.join(root, query.substring(0, cut + 1))),
+      prefix: query.substring(cut + 1),
+    );
+  }
+
+  Future<List<IdeFile>?> _listDirectory(String directory) {
+    final key = paths.normalize(directory);
+    final now = _now();
+    if (_dirCache[key] case final cached?
+        when now.difference(cached.listedAt) <= _dirCacheMaxAge) {
+      return cached.entries;
+    }
+    _dirCache.removeWhere(
+      (_, entry) => now.difference(entry.listedAt) > _dirCacheMaxAge,
+    );
+    final entry = _DirCacheEntry(now);
+    _dirCache[key] = entry;
+    entry.entries = () async {
+      try {
+        return await files.list(key);
+      } on Object {
+        if (identical(_dirCache[key], entry)) _dirCache.remove(key);
+        return null;
+      }
+    }();
+    return entry.entries;
+  }
+
   /// The entries of [directory] whose names match [prefix], those starting
-  /// with it first; hidden ones only when [prefix] starts with a dot.
-  Future<List<Suggestion>> _inDirectory(
+  /// with it first; hidden ones only when [prefix] starts with a dot. Returns
+  /// null if [directory] cannot be listed.
+  Future<List<Suggestion>?> _inDirectory(
     String directory,
     String prefix,
     String query,
     String? root,
   ) async {
-    List<IdeFile> entries;
-    try {
-      entries = await files.list(directory);
-    } on Object {
-      return const [];
-    }
+    final entries = await _listDirectory(directory);
+    if (entries == null) return null;
     final lower = prefix.toLowerCase();
     final hidden = prefix.startsWith('.');
     final ranked = <({IdeFile entry, int score})>[];
@@ -237,8 +370,13 @@ class FileMentions {
     });
     // Where it is as typed (`~/Documents`), its trailing separator off.
     final shown = query.substring(0, query.length - prefix.length);
-    final trimmed = shown.substring(0, shown.length - 1);
-    final detail = trimmed.isEmpty || trimmed.endsWith(':') ? shown : trimmed;
+    final String detail;
+    if (shown.isEmpty) {
+      detail = '';
+    } else {
+      final trimmed = shown.substring(0, shown.length - 1);
+      detail = trimmed.isEmpty || trimmed.endsWith(':') ? shown : trimmed;
+    }
     return [
       for (final (:entry, score: _) in ranked.take(_limit))
         Suggestion(
@@ -259,4 +397,11 @@ class FileMentions {
       return const [];
     }
   }
+}
+
+class _DirCacheEntry {
+  _DirCacheEntry(this.listedAt);
+
+  final DateTime listedAt;
+  late final Future<List<IdeFile>?> entries;
 }

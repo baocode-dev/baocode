@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart' hide ColorScheme;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:bao_editor/monaco/vs/workbench/services/themes/common/color_theme_data.dart';
+import 'package:baocode/extensions/adapters/theme_extension_adapter.dart';
+import 'package:baocode/ide/ide_list.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/preference_store.dart';
@@ -334,6 +337,235 @@ void main() {
     await tester.pump();
     expect(builds, greaterThan(before));
   });
+
+  test('refreshCustomizations publishes a new ColorThemeData snapshot on '
+      'changes and is a no-op when unchanged', () async {
+    final themes = WorkbenchThemeService()..restore(setting: 'Bao Dark');
+    await themes.initialize();
+    addTearDown(themes.dispose);
+
+    final baseBg = themes.colors['editor.background'];
+    final baseTheme = themes.colorTheme;
+    var notifications = 0;
+    themes.addListener(() => notifications++);
+
+    var overrides = ThemeCustomizations.empty;
+    themes.customizationsResolver = (_) => overrides;
+
+    // Unchanged (empty -> empty): no notification, same objects.
+    final cachedColors = themes.colors;
+    themes.refreshCustomizations();
+    expect(notifications, 0);
+    expect(identical(themes.colorTheme, baseTheme), isTrue);
+    expect(identical(themes.colors, cachedColors), isTrue);
+
+    // Changing overrides produces a distinct ColorThemeData snapshot.
+    overrides = const ThemeCustomizations(
+      colors: {'editor.background': '#102030', 'focusBorder': 'invalid-hex'},
+    );
+    themes.refreshCustomizations();
+    expect(notifications, 1);
+    final customizedTheme = themes.colorTheme;
+    expect(identical(customizedTheme, baseTheme), isFalse);
+    expect(themes.colors['editor.background'], const Color(0xFF102030));
+    expect(themes.colors['focusBorder'], isNot(const Color(0xFFFF0000)));
+
+    // Calling refresh with equal overrides (different instances) is a no-op.
+    overrides = ThemeCustomizations(
+      colors: {'focusBorder': 'invalid-hex', 'editor.background': '#102030'},
+    );
+    final customColors = themes.colors;
+    themes.refreshCustomizations();
+    expect(notifications, 1);
+    expect(identical(themes.colorTheme, customizedTheme), isTrue);
+    expect(identical(themes.colors, customColors), isTrue);
+
+    // Clearing overrides restores the base theme (distinct from snapshot).
+    overrides = ThemeCustomizations.empty;
+    themes.refreshCustomizations();
+    expect(notifications, 2);
+    expect(identical(themes.colorTheme, customizedTheme), isFalse);
+    expect(identical(themes.colorTheme, baseTheme), isTrue);
+    expect(themes.colors['editor.background'], baseBg);
+  });
+
+  test('missing focusBorder falls back to a saturated theme accent and '
+      'derives a matching translucent selection background', () {
+    final theme = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#fcfcfc',
+        'button.background': '#ff8a00',
+        'textLink.foreground': '#ffb45b',
+        'list.activeSelectionBackground': '#e7e5e4',
+        'list.activeSelectionForeground': '#292524',
+        'list.activeSelectionIconForeground': '#ffffff',
+        'list.hoverBackground': '#e8e8e8',
+      },
+    );
+    final colors = WorkbenchColors(theme);
+    expect(colors.theme.defines('focusBorder'), isFalse);
+    expect(colors['focusBorder'], const Color(0xFFFF8A00));
+    expect(colors['list.focusOutline'], const Color(0xFFFF8A00));
+    expect(colors['agentsChatInput.focusBorder'], const Color(0xFFFF8A00));
+    // Active selection background is a clean luminous tint of the orange outline.
+    final selBg = colors['list.activeSelectionBackground'];
+    final selHsv = HSVColor.fromColor(selBg.withValues(alpha: 1));
+    expect(selHsv.hue, closeTo(32.5, 2.0));
+    expect(selHsv.value, greaterThanOrEqualTo(0.95));
+    expect(selBg.a, closeTo(0.105, 0.02));
+    // White icon on light selection surface is guarded to readable foreground.
+    expect(
+      colors['list.activeSelectionIconForeground'],
+      const Color(0xFF292524),
+    );
+  });
+
+  test('near-invisible hover and inactive selection surfaces are lifted and '
+      'low-contrast inactive foregrounds fall back to readable text', () {
+    final faintTheme = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#fcfcfc',
+        'foreground': '#292524',
+        'list.hoverBackground': '#00000005',
+        'list.inactiveSelectionBackground': '#f9f9f9',
+      },
+    );
+    final colors = WorkbenchColors(faintTheme);
+    expect(colors['list.hoverBackground'], isNot(const Color(0x05000000)));
+    expect(
+      colors['list.inactiveSelectionBackground'],
+      isNot(const Color(0xFFF9F9F9)),
+    );
+
+    final lowContrastInactiveFg =
+        ColorThemeData.createUnloadedThemeForThemeType(ColorScheme.light, {
+          'sideBar.background': '#fbf1c7',
+          'foreground': '#3c3836',
+          'list.inactiveSelectionBackground': '#ebdbb280',
+          'list.inactiveSelectionForeground': '#eee8d5',
+        });
+    expect(
+      WorkbenchColors(
+        lowContrastInactiveFg,
+      )['list.inactiveSelectionForeground'],
+      const Color(0xFF3C3836),
+    );
+  });
+
+  test('selection background derives from the outline hue while preserving '
+      'hand-tuned translucent themes and readable text', () {
+    // Light Modern: keeps its #005FB8 outline and tints its grey fill to match.
+    final lightModern = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#f8f8f8',
+        'foreground': '#3b3b3b',
+        'focusBorder': '#005fb8',
+        'list.focusAndSelectionOutline': '#005fb8',
+        'list.activeSelectionBackground': '#e8e8e8',
+        'list.activeSelectionForeground': '#000000',
+        'list.hoverBackground': '#f2f2f2',
+      },
+    );
+    final lmColors = WorkbenchColors(lightModern);
+    expect(lmColors['list.focusAndSelectionOutline'], const Color(0xFF005FB8));
+    final lmBg = lmColors['list.activeSelectionBackground'];
+    final lmHsv = HSVColor.fromColor(lmBg.withValues(alpha: 1));
+    // Light Modern lifts dark ink #005FB8 before blending so the blue channel
+    // stays airy over #F8F8F8 instead of dragging down into grey-blue mud.
+    expect(lmHsv.hue, closeTo(209.0, 2.0));
+    expect(lmHsv.value, greaterThanOrEqualTo(0.95));
+    expect(lmBg.a, closeTo(0.105, 0.02));
+    final lmSurface = Color.alphaBlend(lmBg, const Color(0xFFF8F8F8));
+    expect(lmSurface.b, greaterThanOrEqualTo(0xF8 / 255));
+    expect(lmColors['list.activeSelectionForeground'], const Color(0xFF000000));
+
+    // Hand-tuned translucent theme (Bao Light style) stays untouched.
+    final baoLight = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#f3f3f1',
+        'foreground': '#292927',
+        'focusBorder': '#c4975a',
+        'list.focusOutline': '#e2b373',
+        'list.activeSelectionBackground': '#e2b37338',
+        'list.activeSelectionForeground': '#292927',
+        'list.hoverBackground': '#25231e14',
+      },
+    );
+    expect(
+      WorkbenchColors(baoLight)['list.activeSelectionBackground'],
+      const Color(0x38E2B373),
+    );
+
+    // Light pastel theme with white selection text guards text to dark fg.
+    final oranji = ColorThemeData.createUnloadedThemeForThemeType(
+      ColorScheme.light,
+      {
+        'sideBar.background': '#fafafa',
+        'foreground': '#333333',
+        'focusBorder': '#ff9940cc',
+        'list.focusOutline': '#ff9940',
+        'list.activeSelectionBackground': '#ff994099',
+        'list.activeSelectionForeground': '#fffffd',
+        'list.hoverBackground': '#ff994033',
+      },
+    );
+    expect(
+      WorkbenchColors(oranji)['list.activeSelectionForeground'],
+      const Color(0xFF333333),
+    );
+  });
+
+  test(
+    'light resting selection outline softens harsh ink borders while keeping '
+    'keyboard focus, Bao Light, and dark themes intact',
+    () async {
+      double contrast(Color a, Color b) {
+        final la = a.computeLuminance();
+        final lb = b.computeLuminance();
+        final hi = la > lb ? la : lb;
+        final lo = la > lb ? lb : la;
+        return (hi + 0.05) / (lo + 0.05);
+      }
+
+      final previous = WorkbenchThemeService.instance;
+      final themes = WorkbenchThemeService()..restore(setting: 'Light Modern');
+      WorkbenchThemeService.instance = themes;
+      addTearDown(() {
+        WorkbenchThemeService.instance = previous;
+        themes.dispose();
+      });
+      await themes.initialize();
+
+      // Light Modern: keyboard focus keeps #005FB8; resting selection softens
+      // from ~5.9:1 down to a crisp ~1.8:1 hairline over #F8F8F8.
+      expect(
+        IdeListColors.selectionOutline(focused: true),
+        const Color(0xFF005FB8),
+      );
+      final lmResting = IdeListColors.selectionOutline(focused: false)!;
+      final lmBg = themes.colors['sideBar.background'].withValues(alpha: 1);
+      final lmRatio = contrast(Color.alphaBlend(lmResting, lmBg), lmBg);
+      expect(lmRatio, inInclusiveRange(1.65, 2.0));
+
+      // Bao Light's soft pastel border (#E2B373, ~1.73:1) stays untouched.
+      await themes.setColorTheme('Bao Light');
+      expect(
+        IdeListColors.selectionOutline(focused: false),
+        const Color(0xFFE2B373),
+      );
+
+      // Dark Modern keeps its outline unchanged in both states.
+      await themes.setColorTheme('Dark Modern');
+      expect(
+        IdeListColors.selectionOutline(focused: false),
+        IdeListColors.selectionOutline(focused: true),
+      );
+    },
+  );
 }
 
 /// A const widget, which only an explicit rebuild builds again.

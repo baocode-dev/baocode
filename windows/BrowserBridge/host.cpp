@@ -8,9 +8,12 @@
 //
 // Dart has no Unix sockets on Windows: BaoCode (lib/browser/
 // browser_bridge.dart) listens on 127.0.0.1, at the port its file in the
-// user's temporary folder says, baocode-browser.port: "<port> <token>".
-// Any program may connect there, so the host's hello says the token, which
-// only the user can read; BaoCode lets in no one who does not.
+// user's LocalAppData\BaoCode folder says, baocode-browser.port:
+// "<port> <token>" (resolved via SHGetKnownFolderPath so differing TEMP/TMP
+// environment variables across launchers never separate the host from BaoCode,
+// with a fallback to the temporary folder for older builds). Any program may
+// connect there, so the host's hello says the token, which only the user can
+// read; BaoCode lets in no one who does not.
 //
 // Both ways a message is the browser's: its length (4 bytes, this
 // machine's order), then that much JSON. The host says what goes on with
@@ -20,11 +23,15 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <objbase.h>
+#include <shlobj.h>
+#include <tlhelp32.h>
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #define MAX_MESSAGE (64 * 1024 * 1024)
 
@@ -112,13 +119,73 @@ static void tell_browser(bool connected) {
   to_browser(text, static_cast<uint32_t>(strlen(text)));
 }
 
-// BaoCode's port and token, from its file: false while there is none
-// (BaoCode is not running) or it is not whole yet.
-static bool find_bao(unsigned* port, char* token, size_t size) {
-  wchar_t path[MAX_PATH + 32];
-  const DWORD n = GetTempPathW(MAX_PATH + 1, path);
-  if (n == 0 || n > MAX_PATH) return false;
-  if (wcscat_s(path, L"baocode-browser.port") != 0) return false;
+// The parent of [pid], as the processes' snapshot has it; 0 when none.
+static DWORD parent_of(HANDLE snapshot, DWORD pid) {
+  PROCESSENTRY32 entry = {};
+  entry.dwSize = sizeof entry;
+  for (BOOL found = Process32First(snapshot, &entry); found;
+       found = Process32Next(snapshot, &entry)) {
+    if (entry.th32ProcessID == pid) return entry.th32ParentProcessID;
+  }
+  return 0;
+}
+
+// [pid]'s executable, in [wide] (a path), [length] its characters.
+static bool image_path(DWORD pid, wchar_t* wide, DWORD* length) {
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!process) return false;
+  const BOOL ok = QueryFullProcessImageNameW(process, 0, wide, length);
+  CloseHandle(process);
+  return ok != FALSE && *length > 0;
+}
+
+// The browser's executable, as the process that started this one runs it:
+// the folder says which browser it is (a fork's chrome.exe is not
+// Chrome's). Windows starts the host through cmd.exe, whose parent is the
+// browser: the chain is walked up to it. "" when it is not to be had.
+static void browser_path(char* buffer, size_t size) {
+  buffer[0] = 0;
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) return;
+  DWORD pid = GetCurrentProcessId();
+  wchar_t wide[1024];
+  for (int up = 0; up < 4; up++) {
+    pid = parent_of(snapshot, pid);
+    if (pid == 0) break;
+    DWORD length = static_cast<DWORD>(sizeof wide / sizeof wide[0]);
+    if (!image_path(pid, wide, &length)) break;
+    const wchar_t* name = wcsrchr(wide, L'\\');
+    name = name ? name + 1 : wide;
+    if (_wcsicmp(name, L"cmd.exe") == 0 ||
+        _wcsicmp(name, L"conhost.exe") == 0) {
+      continue;
+    }
+    const int n = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(length),
+                                      buffer, static_cast<int>(size - 1),
+                                      nullptr, nullptr);
+    if (n > 0) buffer[n] = 0;
+    break;
+  }
+  CloseHandle(snapshot);
+}
+
+// [text] as it goes in JSON: its quotes and backslashes escaped (a path
+// has no control characters in it).
+static void escape_json(const char* text, char* out, size_t size) {
+  size_t j = 0;
+  for (const char* p = text; *p && j + 3 < size; p++) {
+    if (*p == '"' || *p == '\\') out[j++] = '\\';
+    out[j++] = *p;
+  }
+  out[j] = 0;
+}
+
+// BaoCode's port and token, from [path]: false while there is none (BaoCode
+// is not running) or it is not whole yet.
+static bool read_port_file(const wchar_t* path,
+                           unsigned* port,
+                           char* token,
+                           size_t size) {
   HANDLE file = CreateFileW(
       path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -158,28 +225,61 @@ static SOCKET connect_bao(unsigned port) {
   return fd;
 }
 
+static SOCKET connect_port_file(const wchar_t* path, char* token, size_t size) {
+  unsigned port = 0;
+  if (!read_port_file(path, &port, token, size)) return INVALID_SOCKET;
+  return connect_bao(port);
+}
+
+// Connects to BaoCode using LocalAppData\BaoCode\baocode-browser.port (the
+// user's own known folder, immune to TEMP/TMP differences across launchers),
+// falling back to %TEMP%\baocode-browser.port for older BaoCode builds.
+static SOCKET connect_known_bao(char* token, size_t size) {
+  PWSTR local = nullptr;
+  const HRESULT hr =
+      SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
+  if (SUCCEEDED(hr) && local && local[0] != 0) {
+    wchar_t path[1024];
+    const int n = swprintf_s(path, sizeof path / sizeof path[0],
+                             L"%ls\\BaoCode\\baocode-browser.port", local);
+    CoTaskMemFree(local);
+    if (n > 0) {
+      SOCKET fd = connect_port_file(path, token, size);
+      if (fd != INVALID_SOCKET) return fd;
+    }
+  } else if (local) {
+    CoTaskMemFree(local);
+  }
+  wchar_t temp[MAX_PATH + 32];
+  const DWORD n = GetTempPathW(MAX_PATH + 1, temp);
+  if (n > 0 && n <= MAX_PATH && wcscat_s(temp, L"baocode-browser.port") == 0) {
+    return connect_port_file(temp, token, size);
+  }
+  return INVALID_SOCKET;
+}
+
 // BaoCode's messages, to the browser; connecting again each time BaoCode
 // comes back.
 static DWORD WINAPI from_bao(void*) {
   for (;;) {
-    unsigned port = 0;
     char token[128];
-    if (!find_bao(&port, token, sizeof token)) {
-      Sleep(1000);
-      continue;
-    }
-    SOCKET fd = connect_bao(port);
+    SOCKET fd = connect_known_bao(token, sizeof token);
     if (fd == INVALID_SOCKET) {
       Sleep(1000);
       continue;
     }
-    // Who it is: the extension's origin, as the browser gave it, and the
-    // token, which says the host is one the user started.
-    char hello[640];
+    // Who it is: the extension's origin, as the browser gave it; the
+    // token, which says the host is one the user started; and the
+    // browser's own executable, which tells one from another.
+    char path[1024];
+    char escaped[2048];
+    browser_path(path, sizeof path);
+    escape_json(path, escaped, sizeof escaped);
+    char hello[4096];
     const int n = snprintf(hello, sizeof hello,
                            "{\"type\":\"hello\",\"origin\":\"%s\","
-                           "\"token\":\"%s\"}",
-                           origin, token);
+                           "\"token\":\"%s\",\"path\":\"%s\"}",
+                           origin, token, escaped);
     if (n <= 0 || n >= static_cast<int>(sizeof hello) ||
         !send_message(fd, hello, static_cast<uint32_t>(n))) {
       closesocket(fd);

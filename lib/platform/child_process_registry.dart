@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart'
+    show runCommandOnProcessIsolate, stopProcessTree;
 import 'package:path/path.dart' as p;
 
 import 'data_dir.dart' show writeFileAtomically;
@@ -176,7 +178,7 @@ class ChildProcessRegistry {
 
   /// [lookup] by `ps`.
   static Future<RunningProcess?> psLookup(int child) async {
-    final result = await Process.run('ps', [
+    final result = await runCommandOnProcessIsolate('ps', [
       '-o',
       'ppid=,command=',
       '-p',
@@ -191,7 +193,12 @@ class ChildProcessRegistry {
     return (parent: parent, command: line.substring(space + 1).trim());
   }
 
-  static bool _signal(int child) => Process.killPid(child);
+  static bool _signal(int child) {
+    unawaited(
+      stopProcessTree(child, timeout: const Duration(milliseconds: 1500)),
+    );
+    return true;
+  }
 
   static bool _never(String command) => false;
 }

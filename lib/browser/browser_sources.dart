@@ -1120,7 +1120,7 @@ final _sourceTools = [
       'required': ['tabId', 'action'],
     },
     run: (input, call) async {
-      final tab = BrowserTab(BrowserTools._browser(), input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
       final debugging = await _debugging(tab);
       return switch (input['action']) {
         'read' => _readSource(debugging, input),
@@ -1179,8 +1179,8 @@ final _sourceTools = [
       'required': ['tabId', 'action'],
     },
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tab = BrowserTab(browser, input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
+      final browser = tab.browser;
       final debugging = await _debugging(tab);
       switch (input['action']) {
         case 'list':
@@ -1311,8 +1311,8 @@ final _sourceTools = [
       'required': ['tabId', 'action'],
     },
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tab = BrowserTab(browser, input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
+      final browser = tab.browser;
       final debugging = await _debugging(tab);
       final frame = input['frame'] as int? ?? 0;
       switch (input['action']) {

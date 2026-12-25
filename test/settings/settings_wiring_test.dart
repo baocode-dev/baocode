@@ -3,8 +3,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:baocode/ide/git/commit_message.dart'
+    show CommitMessagePromptSetting;
+import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/ide/ide_notifications.dart';
 import 'package:baocode/kernel/commit_attribution.dart';
+import 'package:baocode/keybindings/chat_keybindings.dart';
 import 'package:baocode/keybindings/import_dialog.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
@@ -18,6 +22,7 @@ import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/app_settings.dart';
 import 'package:baocode/settings/pages/general_page.dart';
 import 'package:baocode/settings/pages/settings_dropdown.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart';
 import 'package:baocode/settings/pages/keybindings_page.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/tips/builtin_tips.dart';
@@ -34,14 +39,14 @@ import '../keybindings/fake_home.dart';
 /// and Cursor installed) in temporary folders.
 void main() {
   late Directory data;
-  late Directory home;
+  Directory? home;
   late SettingsFiles files;
   late KeybindingsSync sync;
   late AppSettings settings;
 
   setUp(() async {
     data = await Directory.systemTemp.createTemp('baocode-settings-wiring');
-    home = await createFakeHome();
+    home = null;
     KeybindingService.instance = KeybindingService()
       ..debugPlatform = KeybindingPlatform.mac;
   });
@@ -51,11 +56,12 @@ void main() {
     files.dispose();
     KeybindingService.instance = KeybindingService();
     await data.delete(recursive: true);
-    await home.delete(recursive: true);
+    await home?.delete(recursive: true);
   });
 
   /// Makes the settings over the data folder, its files as they are now.
-  Future<void> start() async {
+  Future<void> start({bool fakeInstalls = true}) async {
+    final fakeHome = fakeInstalls ? (home ??= await createFakeHome()) : null;
     files = SettingsFiles(DataDirectory(data.path));
     await files.load();
     final catalog = KeymapCatalog(
@@ -72,11 +78,13 @@ void main() {
       files: files,
       catalog: catalog,
       sync: sync,
-      installs: VsCodeInstalls(
-        home: home.path,
-        environment: {'HOME': home.path},
-        platform: KeybindingPlatform.mac,
-      ),
+      installs: fakeHome == null
+          ? null
+          : VsCodeInstalls(
+              home: fakeHome.path,
+              environment: {'HOME': fakeHome.path},
+              platform: KeybindingPlatform.mac,
+            ),
     );
   }
 
@@ -373,6 +381,79 @@ void main() {
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
+  testWidgets('the Send Shortcut setting updates Keyboard Shortcuts, the '
+      'default unwritten', (tester) async {
+    await tester.runAsync(() => start(fakeInstalls: false));
+    await pumpApp(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pumpAndSettle();
+
+    final l10n = englishLocalizations;
+    final segmented = find.byType(SettingsSegmented<ComposerSendShortcut>);
+    final key = ComposerSendShortcut.settingKey;
+    ComposerSendShortcut current() =>
+        tester.widget<SettingsSegmented<ComposerSendShortcut>>(segmented).value;
+    String saved() => File(files.settings.path).readAsStringSync();
+
+    expect(current(), ComposerSendShortcut.enter);
+    expect(files.settings.values.containsKey(key), isFalse);
+
+    Future<void> choose(String label) async {
+      await tester.ensureVisible(segmented);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: segmented, matching: find.text(label)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> openTab(String title) async {
+      final tab = find.text(title);
+      await tester.ensureVisible(tab);
+      await tester.tap(tab);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> expectSendRows({required bool plainEnter}) async {
+      await openTab(l10n.settingsSectionKeyboard);
+      final keyboardPage = find.byType(KeybindingsSettingsPage);
+      final search = find.descendant(
+        of: keyboardPage,
+        matching: find.byType(EditableText),
+      );
+      await tester.enterText(search, ChatCommandIds.submit);
+      await tester.pumpAndSettle();
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is Text && widget.data == ChatCommandIds.submit,
+        ),
+        findsNWidgets(plainEnter ? 2 : 1),
+      );
+      expect(find.text('Enter'), plainEnter ? findsOneWidget : findsNothing);
+      expect(find.text('⌘Enter'), findsOneWidget);
+
+      await openTab(l10n.settingsSectionGeneral);
+    }
+
+    await expectSendRows(plainEnter: true);
+
+    await choose(l10n.generalSettingsComposerSendCmdEnter);
+    await settle(tester, () => files.settings[key] == 'ctrlEnter');
+    await tester.pump();
+    expect(current(), ComposerSendShortcut.ctrlEnter);
+    expect(saved(), contains('"chat.composer.sendShortcut": "ctrlEnter"'));
+    await expectSendRows(plainEnter: false);
+
+    await choose(l10n.generalSettingsComposerSendEnter);
+    await settle(tester, () => !files.settings.values.containsKey(key));
+    await tester.pump();
+    expect(current(), ComposerSendShortcut.enter);
+    expect(saved(), isNot(contains('"chat.composer.sendShortcut"')));
+    await expectSendRows(plainEnter: true);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
   test('the language is kept in argv.json, its comments too, and read back '
       'at the next start; an edit by hand applies at once', () async {
     final argv = DataDirectory(data.path).argvFile;
@@ -396,4 +477,72 @@ void main() {
     await files.argv.load();
     expect(locale.setting, 'en');
   });
+
+  testWidgets('custom git commit message rules persist in settings.json and '
+      'reset removes the key', (tester) async {
+    addTearDown(() => CommitMessagePromptSetting.current = () => '');
+    await tester.runAsync(start);
+    CommitMessagePromptSetting.current = () => CommitMessagePromptSetting.parse(
+      files.settings[CommitMessagePromptSetting.settingKey],
+    );
+    await pumpApp(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pumpAndSettle();
+    expect(find.byType(GeneralSettingsPage), findsOneWidget);
+
+    final label = find.text('Git commit message rules');
+    await tester.scrollUntilVisible(
+      label,
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(GeneralSettingsPage),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(label, findsOneWidget);
+
+    final input = find.byWidgetPredicate(
+      (widget) =>
+          widget is IdeInputBox &&
+          widget.semanticsLabel == 'Git commit message rules',
+    );
+    expect(input, findsOneWidget);
+
+    const rules = 'Use Chinese.\nPrefix with emoji.';
+    await tester.enterText(
+      find.descendant(of: input, matching: find.byType(EditableText)),
+      rules,
+    );
+    await tester.pump();
+    // Blur by tapping the label above the input so onSubmitted fires.
+    await tester.tap(label);
+    await settle(
+      tester,
+      () => files.settings[CommitMessagePromptSetting.settingKey] == rules,
+    );
+    await tester.pump();
+    expect(CommitMessagePromptSetting.current(), rules);
+    expect(
+      File(files.settings.path).readAsStringSync(),
+      contains('"git.commitMessagePrompt"'),
+    );
+
+    final reset = find.text('Reset');
+    expect(reset, findsOneWidget);
+    await tester.tap(reset);
+    await settle(
+      tester,
+      () => !files.settings.values.containsKey(
+        CommitMessagePromptSetting.settingKey,
+      ),
+    );
+    await tester.pump();
+    expect(CommitMessagePromptSetting.current(), '');
+    expect(find.text('Reset'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 }

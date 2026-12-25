@@ -889,4 +889,35 @@ void main() {
     expect(lastStopReason(events), 'end_turn');
     expect(events.last.type, 'message_stop');
   });
+
+  group('message ids', () {
+    test('streaming generates a unique msg_ id when upstream omits it', () {
+      const request = '{"model":"claude","stream":true,"messages":[]}';
+      final first = runStream(request, [
+        '{"id":"","model":"gpt","choices":[{"index":0,"delta":{"role":"assistant","content":"a"},"finish_reason":"stop"}]}',
+      ]);
+      final second = runStream(request, [
+        '{"model":"gpt","choices":[{"index":0,"delta":{"role":"assistant","content":"b"},"finish_reason":"stop"}]}',
+      ]);
+      final firstId = first.first.payload.get('message.id').string;
+      final secondId = second.first.payload.get('message.id').string;
+      expect(firstId, startsWith('msg_'));
+      expect(secondId, startsWith('msg_'));
+      expect(firstId, isNot(secondId));
+    });
+
+    test('non-streaming generates a unique msg_ id when upstream omits it', () {
+      final first = convertOpenAIResponseToClaudeNonStream(
+        '{"messages":[]}',
+        '{"id":"","model":"gpt","choices":[{"message":{"role":"assistant","content":"a"},"finish_reason":"stop"}]}',
+      );
+      final second = convertOpenAIResponseToClaudeNonStream(
+        '{"messages":[]}',
+        '{"model":"gpt","choices":[{"message":{"role":"assistant","content":"b"},"finish_reason":"stop"}]}',
+      );
+      expect(first['id'], startsWith('msg_'));
+      expect(second['id'], startsWith('msg_'));
+      expect(first['id'], isNot(second['id']));
+    });
+  });
 }

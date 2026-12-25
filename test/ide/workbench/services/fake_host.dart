@@ -49,6 +49,7 @@ class FakeWorkbenchHost implements WorkbenchHost {
     int? column,
     LspRange? range,
     bool focusEditor = false,
+    bool local = false,
   }) async =>
       calls.add(line == null ? 'openFile $path' : 'openFile $path:$line');
 

@@ -8,12 +8,16 @@ import 'rpc_peer.dart';
 /// Something the remote host failed at that has no type of its own here:
 /// what it said, and what it was there ([type]).
 class RemoteException implements Exception {
-  const RemoteException(this.message, {this.type});
+  const RemoteException(this.message, {this.type, this.code});
 
   final String message;
 
   /// The failure's type on the remote host (`FileSystemException`, …).
   final String? type;
+
+  /// JSON-RPC error code when returned over the wire (for example
+  /// [RpcError.methodNotFound]), or null when unspecified.
+  final int? code;
 
   @override
   String toString() => message;
@@ -58,6 +62,15 @@ class RpcError {
     IdeFileAccessDeniedException(:final path) => _typed(error, 'accessDenied', {
       'path': path,
     }),
+    // Before the base: `runGit` throws this on the host when Git is not
+    // installed there, and the welcome screen decides on it (Install Git,
+    // not Initialize Repository). The refusal needs no case of its own:
+    // the service probes for it here, where the screen is.
+    IdeGitUnavailableException(:final message, :final notInstalled) => _typed(
+      error,
+      'gitUnavailable',
+      {'message': message, if (notInstalled) 'notInstalled': true},
+    ),
     IdeGitException(:final message) => _typed(error, 'git', {
       'message': message,
     }),
@@ -87,8 +100,8 @@ class RpcError {
     FormatException(:final message) => _typed(error, 'format', {
       'message': message,
     }),
-    RemoteException(:final message, :final type) => RpcError(
-      internalError,
+    RemoteException(:final message, :final type, :final code) => RpcError(
+      code ?? internalError,
       message,
       data: {'type': 'remote', 'remoteType': ?type},
     ),
@@ -147,6 +160,10 @@ class RpcError {
       'exists' => IdeFileExistsException(path()),
       'accessDenied' => IdeFileAccessDeniedException(path()),
       'git' => IdeGitException(text()),
+      'gitUnavailable' => IdeGitUnavailableException(
+        text(),
+        notInstalled: data['notInstalled'] == true,
+      ),
       'claudeNotInstalled' => ClaudeNotInstalled(
         text(),
         detail: data['detail'] as String?,
@@ -165,7 +182,11 @@ class RpcError {
       ),
       'reviewUnavailable' => ReviewUnavailable(text()),
       'format' => FormatException(text()),
-      _ => RemoteException(message, type: data['remoteType'] as String?),
+      _ => RemoteException(
+        message,
+        type: data['remoteType'] as String?,
+        code: code,
+      ),
     };
   }
 }

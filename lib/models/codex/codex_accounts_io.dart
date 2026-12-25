@@ -5,6 +5,8 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../../network/http_timeout.dart';
+import '../../network/tls.dart';
 import '../model_provider.dart';
 import '../model_providers.dart';
 import '../model_runtime.dart' show UpstreamException;
@@ -17,6 +19,7 @@ import 'codex_import.dart';
 import 'codex_oauth.dart';
 import 'codex_service.dart';
 import 'codex_usage.dart';
+import 'loopback_login_io.dart';
 
 /// The ChatGPT (Codex) providers' accounts while the app runs: signing in
 /// to them, their access tokens (in memory; refreshed from the refresh
@@ -30,6 +33,7 @@ class CodexAccounts extends CodexService {
     this._openBrowser,
     DateTime Function()? now,
     this.loginTimeout = const Duration(minutes: 10),
+    this.requestTimeout = const Duration(seconds: 30),
   }) : _now = now ?? DateTime.now;
 
   final ModelProviders Function() _providers;
@@ -38,6 +42,7 @@ class CodexAccounts extends CodexService {
   final Future<bool> Function(String url)? _openBrowser;
   final DateTime Function() _now;
   final Duration loginTimeout;
+  final Duration requestTimeout;
 
   final CodexBalancer _balancer = CodexBalancer();
   final Map<String, ({String access, DateTime expiresAt})> _tokens = {};
@@ -60,9 +65,15 @@ class CodexAccounts extends CodexService {
       '$providerId/$accountId';
 
   HttpClient get _http => _client ??= HttpClient()
-    ..connectionTimeout = const Duration(seconds: 30)
+    ..connectionTimeout = requestTimeout
     ..idleTimeout = const Duration(seconds: 30)
     ..findProxy = _findProxy ?? (_) => 'DIRECT';
+
+  void resetConnections() {
+    final old = _client;
+    _client = null;
+    old?.close();
+  }
 
   void close() {
     _client?.close(force: true);
@@ -83,13 +94,21 @@ class CodexAccounts extends CodexService {
   DateTime? limitedUntil(String providerId, String accountId) {
     final key = _key(providerId, accountId);
     final now = _now();
-    final until = [?_limited[key], ?_usage[key]?.limitedUntil]
-        .where((time) => time.isAfter(now))
-        .fold<DateTime?>(
-          null,
-          (latest, time) =>
-              latest == null || time.isAfter(latest) ? time : latest,
-        );
+    final useCredits =
+        _providers().provider(providerId)?.useCreditsAfterFiveHours ?? false;
+    final until =
+        [
+              ?_limited[key],
+              ?_usage[key]?.limitedUntilWhen(
+                useCreditsAfterFiveHours: useCredits,
+              ),
+            ]
+            .where((time) => time.isAfter(now))
+            .fold<DateTime?>(
+              null,
+              (latest, time) =>
+                  latest == null || time.isAfter(latest) ? time : latest,
+            );
     return until;
   }
 
@@ -309,35 +328,22 @@ class CodexAccounts extends CodexService {
     final pkce = CodexPkce.generate();
     final state = codexState();
     final port = endpoints.callbackPort;
-    final servers = <HttpServer>[];
     // The port is the one OpenAI has for this client: no other will do.
     // Another program on it (a proxy in Docker, the Codex CLI signing in),
     // the browser lands on it all the same, and its address is pasted.
-    try {
-      servers.add(await HttpServer.bind(InternetAddress.loopbackIPv4, port));
-      // `localhost` may be ::1 first.
-      try {
-        servers.add(
-          await HttpServer.bind(
-            InternetAddress.loopbackIPv6,
-            port,
-            v6Only: true,
-          ),
-        );
-      } on SocketException {
-        // No IPv6 here.
-      }
-    } on SocketException {
-      // Taken.
-    }
+    final servers = await bindLoopback(port);
     final url = codexAuthorizeUrl(
       endpoints,
       state: state,
       challenge: pkce.challenge,
     );
-    final login = _Login(url, servers, state, loginTimeout);
-    login._result = login._code.future.then(
-      (code) => _signedIn(providerId, code, pkce.verifier),
+    final login = LoopbackLogin(
+      url,
+      servers,
+      state,
+      loginTimeout,
+      path: '/auth/callback',
+      exchange: (code) => _signedIn(providerId, code, pkce.verifier),
     );
     if (_openBrowser case final open?) unawaited(open('$url'));
     return login;
@@ -783,8 +789,10 @@ class CodexAccounts extends CodexService {
             : 'No account can be used now.',
       );
     }
+    // The version baocode.dev says now: a new model shows without a restart.
+    await loadCodexVersion();
     try {
-      final url = endpoints.models(codexVersionOf(provider));
+      final url = endpoints.models;
       final (status, text) = await _get(provider, account, url);
       if (status >= 400) {
         throw UpstreamException(
@@ -817,6 +825,7 @@ class CodexAccounts extends CodexService {
     String? session,
     bool events = false,
     Duration timeout = const Duration(minutes: 5),
+    void Function(ProviderAccount account)? onAccount,
   }) async {
     final tried = <String>{};
     final reset = <String>{};
@@ -829,6 +838,7 @@ class CodexAccounts extends CodexService {
               : 'No account can be used now.',
         );
       }
+      onAccount?.call(account);
       tried.add(account.id);
       try {
         String? rejected;
@@ -838,26 +848,31 @@ class CodexAccounts extends CodexService {
             account,
             rejected: rejected,
           );
-          final request = await _http.postUrl(url);
-          codexHeaders(
-            token,
-            accountId: account.accountId,
-            session: session,
-            events: events,
-            version: codexVersionOf(provider),
-          ).forEach(request.headers.set);
-          request.headers.contentType = contentType;
-          request.add(body);
-          final response = await request.close().timeout(timeout);
-          final text = await utf8.decodeStream(response).timeout(timeout);
-          if (response.statusCode == 401 && attempt == 0) {
+          final result = await fetchHttpText(
+            _http,
+            'POST',
+            url,
+            timeout: timeout,
+            body: body,
+            prepare: (request) {
+              codexHeaders(
+                token,
+                accountId: account.accountId,
+                session: session,
+                events: events,
+              ).forEach(request.headers.set);
+              request.headers.contentType = contentType;
+            },
+          );
+          final statusCode = result.statusCode;
+          final text = result.body;
+          if (statusCode == 401 && attempt == 0) {
             rejected = token;
             continue;
           }
-          record(provider, account, response.headers.value);
+          record(provider, account, result.headers.value);
           // Out of quota: the next account's turn.
-          if (codexLimitReset(response.statusCode, text, _now())
-              case final until?) {
+          if (codexLimitReset(statusCode, text, _now()) case final until?) {
             markLimited(provider, account, until);
             // A reset credit used up for it: it goes on, once.
             if (reset.add(account.id) &&
@@ -866,7 +881,7 @@ class CodexAccounts extends CodexService {
             }
             break;
           }
-          return (response.statusCode, text);
+          return (statusCode, text);
         }
       } on CodexException catch (error) {
         throw UpstreamException(error.message);
@@ -914,51 +929,53 @@ class CodexAccounts extends CodexService {
     String? rejected;
     for (var attempt = 0; ; attempt++) {
       final token = await accessToken(provider, account, rejected: rejected);
-      final request = body == null
-          ? await _http.getUrl(url)
-          : await _http.postUrl(url);
-      codexHeaders(
-        token,
-        accountId: account.accountId,
-        version: codexVersionOf(provider),
-      ).forEach(request.headers.set);
-      if (body != null) {
-        request.headers.contentType = ContentType.json;
-        request.add(body);
-      }
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
+      final result = await fetchHttpText(
+        _http,
+        body == null ? 'GET' : 'POST',
+        url,
+        timeout: requestTimeout,
+        body: body,
+        prepare: (request) {
+          codexHeaders(
+            token,
+            accountId: account.accountId,
+          ).forEach(request.headers.set);
+          if (body != null) request.headers.contentType = ContentType.json;
+        },
       );
-      final text = await utf8.decodeStream(response);
-      if (response.statusCode == 401 && attempt == 0) {
+      if (result.statusCode == 401 && attempt == 0) {
         rejected = token;
         continue;
       }
-      return (response.statusCode, text);
+      return (result.statusCode, result.body);
     }
   }
 
   Future<(int, String)> _postForm(Uri url, Map<String, String> form) async {
     try {
-      final request = await _http.postUrl(url);
-      request.headers
-        ..contentType = ContentType(
-          'application',
-          'x-www-form-urlencoded',
-          charset: 'utf-8',
-        )
-        ..set(HttpHeaders.acceptHeader, 'application/json');
-      request.write(Uri(queryParameters: form).query);
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
+      final result = await fetchHttpText(
+        _http,
+        'POST',
+        url,
+        timeout: requestTimeout,
+        body: utf8.encode(Uri(queryParameters: form).query),
+        prepare: (request) {
+          request.headers
+            ..contentType = ContentType(
+              'application',
+              'x-www-form-urlencoded',
+              charset: 'utf-8',
+            )
+            ..set(HttpHeaders.acceptHeader, 'application/json');
+        },
       );
-      return (response.statusCode, await utf8.decodeStream(response));
+      return (result.statusCode, result.body);
     } on SocketException catch (error) {
       throw CodexException('Could not reach ${url.host}: ${error.message}');
     } on TimeoutException {
       throw CodexException('${url.host} did not answer in time.');
     } on HandshakeException catch (error) {
-      throw CodexException('TLS failed: ${error.message}');
+      throw CodexException('TLS failed: ${handshakeFailure(error)}');
     }
   }
 
@@ -980,112 +997,4 @@ class _AccountRequests {
   /// A reset credit being used; when one last was tried.
   Future<void>? reset;
   DateTime? resetTriedAt;
-}
-
-/// A sign-in waiting for the browser to come back to this machine.
-class _Login implements CodexLogin {
-  _Login(this.url, this._servers, this._state, Duration timeout) {
-    for (final server in _servers) {
-      server.listen((request) => unawaited(_handle(request)));
-    }
-    _timer = Timer(timeout, () {
-      _finish(const CodexException('Sign-in took too long.'));
-    });
-  }
-
-  @override
-  final Uri url;
-  final List<HttpServer> _servers;
-  final String _state;
-  final Completer<String> _code = Completer();
-  late final Timer _timer;
-  late Future<ProviderAccount> _result;
-
-  @override
-  Future<ProviderAccount> get result => _result;
-
-  @override
-  bool get listening => _servers.isNotEmpty;
-
-  @override
-  void submit(String callback) {
-    final uri = Uri.tryParse(callback.trim());
-    final query = uri?.queryParameters ?? const {};
-    if (uri == null || !query.containsKey('state')) {
-      throw const CodexException(
-        'That is not the address sign-in came back to: it has no state.',
-      );
-    }
-    if (query['state'] != _state) {
-      throw const CodexException(
-        'That address is of another sign-in: start again.',
-      );
-    }
-    final code = query['code'];
-    if (code == null || code.isEmpty) {
-      final reason =
-          query['error_description'] ?? query['error'] ?? 'No code was given.';
-      _finish(CodexException('Sign-in failed: $reason'));
-      return;
-    }
-    _finish(code);
-  }
-
-  @override
-  void cancel() => _finish(const CodexCancelled());
-
-  void _finish(Object outcome) {
-    _timer.cancel();
-    if (!_code.isCompleted) {
-      if (outcome is String) {
-        _code.complete(outcome);
-      } else {
-        _code.completeError(outcome);
-      }
-    }
-    // After the page is answered.
-    Future<void>.delayed(const Duration(milliseconds: 200), () {
-      for (final server in _servers) {
-        unawaited(server.close(force: true));
-      }
-    });
-  }
-
-  Future<void> _handle(HttpRequest request) async {
-    final response = request.response;
-    if (request.uri.path != '/auth/callback') {
-      response.statusCode = HttpStatus.notFound;
-      return response.close();
-    }
-    final query = request.uri.queryParameters;
-    final error = query['error'];
-    final code = query['code'];
-    final String page;
-    if (query['state'] != _state) {
-      response.statusCode = HttpStatus.badRequest;
-      page = _page('Sign-in did not match', 'Start it again from BaoCode.');
-    } else if (error != null || code == null || code.isEmpty) {
-      response.statusCode = HttpStatus.badRequest;
-      final reason =
-          query['error_description'] ?? error ?? 'No code was given.';
-      page = _page('Sign-in failed', reason);
-      _finish(CodexException('Sign-in failed: $reason'));
-    } else {
-      page = _page(
-        'Signed in',
-        'You can close this page and go back to BaoCode.',
-      );
-      _finish(code);
-    }
-    response.headers.contentType = ContentType.html;
-    response.write(page);
-    await response.close();
-  }
-
-  static String _page(String title, String detail) {
-    const escape = HtmlEscape();
-    return '<!doctype html><meta charset="utf-8"><title>BaoCode</title>'
-        '<body style="font-family:system-ui;text-align:center;margin-top:20vh">'
-        '<h2>${escape.convert(title)}</h2><p>${escape.convert(detail)}</p>';
-  }
 }

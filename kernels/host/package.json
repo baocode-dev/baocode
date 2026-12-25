@@ -1,0 +1,12 @@
+{
+  "name": "@baocode/kernel-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bun stdio JSON-RPC 2.0 plugin runner for BaoCode kernels",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/runner.ts",
+  "scripts": {
+    "test": "bun test"
+  }
+}

@@ -4,12 +4,14 @@
 #include <shlobj.h>
 #include <windows.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <vector>
 
 #include "crash_report.h"
 #include "hang_watchdog.h"
 #include "utils.h"
+#include "win32_window.h"
 
 namespace log_folder {
 namespace {
@@ -96,17 +98,54 @@ std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> Listen(
       [](const flutter::MethodCall<flutter::EncodableValue>& call,
          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
              result) {
-        if (call.method_name() != "setFolder") {
-          result->NotImplemented();
+        if (call.method_name() == "setFolder") {
+          const auto* path = call.arguments() == nullptr
+                                 ? nullptr
+                                 : std::get_if<std::string>(call.arguments());
+          if (path != nullptr && !path->empty()) {
+            SetFolder(Utf16FromUtf8(*path));
+          }
+          result->Success();
           return;
         }
-        const auto* path = call.arguments() == nullptr
-                               ? nullptr
-                               : std::get_if<std::string>(call.arguments());
-        if (path != nullptr && !path->empty()) {
-          SetFolder(Utf16FromUtf8(*path));
+        if (call.method_name() == "presentStall") {
+          double seconds = 0.0;
+          int64_t frames = 0;
+          if (const auto* map =
+                  call.arguments() == nullptr
+                      ? nullptr
+                      : std::get_if<flutter::EncodableMap>(call.arguments())) {
+            if (const auto it = map->find(flutter::EncodableValue("seconds"));
+                it != map->end()) {
+              if (const auto* d = std::get_if<double>(&it->second)) {
+                seconds = *d;
+              } else if (const auto* i = std::get_if<int32_t>(&it->second)) {
+                seconds = static_cast<double>(*i);
+              } else if (const auto* i64 = std::get_if<int64_t>(&it->second)) {
+                seconds = static_cast<double>(*i64);
+              }
+            }
+            if (const auto it = map->find(flutter::EncodableValue("frames"));
+                it != map->end()) {
+              if (const auto* i = std::get_if<int32_t>(&it->second)) {
+                frames = *i;
+              } else if (const auto* i64 = std::get_if<int64_t>(&it->second)) {
+                frames = *i64;
+              }
+            }
+          }
+          char reason[256];
+          std::snprintf(
+              reason, sizeof(reason),
+              "Presentation stalled: no frame timings for %.1f s after %lld "
+              "submitted frames.",
+              seconds, static_cast<long long>(frames));
+          const bool started = hang_watchdog::ReportPresentStall(reason);
+          Win32Window::RequestResyncAllVisible("present stall");
+          result->Success(flutter::EncodableValue(started));
+          return;
         }
-        result->Success();
+        result->NotImplemented();
       });
   return channel;
 }

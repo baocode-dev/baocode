@@ -1,15 +1,18 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
 import '../side_panel/file_open.dart';
 import 'hover_builder.dart';
 import 'fade_curve.dart';
 import 'markdown_view.dart';
 import 'plan_start.dart';
-import '../../base/safe_selection_indexes.dart';
 
 /// A round of planning in the conversation: the plan's title over its
 /// text, the text fading out past a height; a click shows it in full beside
@@ -29,16 +32,22 @@ class PlanCard extends StatelessWidget {
         PlanStatus.sentBack => l10n.planSentBack,
       };
 
-  /// The card as text, e.g. for copying; in [l10n]'s language (English
-  /// when null).
+  /// The card's text as it shows, for copying it unbuilt; in [l10n]'s
+  /// language (English when null).
   static String plainText(PlanItem item, {AppLocalizations? l10n}) {
     final strings = l10n ?? englishLocalizations;
+    if (item.status == PlanStatus.sentBack) {
+      return '${strings.planCardLabel} ${strings.planCardRound(item.round)} '
+          '· ${strings.planSentBack}'
+          '${item.feedback == null ? '' : '：${item.feedback}'}';
+    }
     return [
-      '${strings.planCardLabel} ${strings.planCardRound(item.round)}',
-      item.name,
-      status(item.status, strings),
-      ?item.feedback,
-    ].join(' · ');
+      [
+        item.name,
+        if (item.round > 1) strings.planCardRound(item.round),
+      ].join(' '),
+      if (_body(item) case final body?) MarkdownView.copyText(body),
+    ].join('\n');
   }
 
   @override
@@ -63,8 +72,17 @@ class PlanCard extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: open,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.ghost,
+          scale: SpecularScale.compact,
+          hovered: hovered,
+          enabled: open != null,
+          padding: EdgeInsets.symmetric(
+            horizontal: ThemeSurfaceStyle.current != null && open != null
+                ? 6
+                : 0,
+            vertical: 3,
+          ),
           child: Row(
             children: [
               Icon(
@@ -117,23 +135,8 @@ class PlanCard extends StatelessWidget {
         : null;
     return HoverBuilder(
       cursor: open == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) => AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
-        decoration: BoxDecoration(
-          // Hovered, half a list row's hover over it: the whole of it is
-          // heavy on a card this big.
-          color: hovered
-              ? Color.alphaBlend(
-                  AppColors.hover.withValues(alpha: AppColors.hover.a * 0.5),
-                  AppColors.surface,
-                )
-              : AppColors.surface,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.partBorder),
-        ),
-        child: Column(
+      builder: (context, hovered) {
+        final content = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             GestureDetector(
@@ -148,8 +151,30 @@ class PlanCard extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 10),
               ),
           ],
-        ),
-      ),
+        );
+        return OpticalHoverRim.card(
+          scale: SpecularScale.compact,
+          borderRadius: BorderRadius.circular(10),
+          enabled: open != null,
+          hovered: hovered && open != null,
+          showInnerTopHighlight: true,
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+          fallbackDecoration: BoxDecoration(
+            // Hovered, half a list row's hover over it: the whole of it is
+            // heavy on a card this big.
+            color: hovered
+                ? Color.alphaBlend(
+                    AppColors.hover.withValues(alpha: AppColors.hover.a * 0.5),
+                    AppColors.surface,
+                  )
+                : AppColors.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.partBorder),
+          ),
+          child: content,
+        );
+      },
     );
   }
 
@@ -205,104 +230,20 @@ class PlanCard extends StatelessWidget {
   }
 }
 
-/// One selectable bounded by the preview, not by the hidden plan below it.
-class _PlanPreview extends StatefulWidget {
+/// The plan's top, faded out where it is cut.
+class _PlanPreview extends StatelessWidget {
   const _PlanPreview(this.text);
 
   final String text;
 
   @override
-  State<_PlanPreview> createState() => _PlanPreviewState();
-}
-
-class _PlanPreviewState extends State<_PlanPreview> {
-  final _selection = _PlanPreviewSelectionDelegate();
-
-  @override
-  void dispose() {
-    _selection.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => SelectionContainer(
-    delegate: _selection,
-    child: _FadedBody(
-      maxHeight: PlanCard.maxBodyHeight,
-      child: MarkdownView(
-        widget.text,
-        style: MarkdownView.baseStyle.copyWith(fontSize: 13),
-      ),
+  Widget build(BuildContext context) => _FadedBody(
+    maxHeight: PlanCard.maxBodyHeight,
+    child: MarkdownView(
+      text,
+      style: MarkdownView.baseStyle.copyWith(fontSize: 13),
     ),
   );
-}
-
-/// A paint clip does not clip selection events. Hidden paragraphs must not
-/// receive a pointer meant for a later reply. Crossing the whole preview
-/// still selects its full text, as select-all does.
-class _PlanPreviewSelectionDelegate extends StaticSelectionContainerDelegate
-    with SafeSelectionIndexes {
-  SelectionResult _resultAt(Offset globalPosition) {
-    final inverse = getTransformTo(null)..invert();
-    return SelectionUtils.getResultBasedOnRect(
-      Offset.zero & containerSize,
-      MatrixUtils.transformPoint(inverse, globalPosition),
-    );
-  }
-
-  Offset _outsideText(SelectionResult result) {
-    var bounds = Offset.zero & containerSize;
-    for (final selectable in selectables) {
-      final transform = getTransformFrom(selectable);
-      for (final rect in selectable.boundingBoxes) {
-        bounds = bounds.expandToInclude(
-          MatrixUtils.transformRect(transform, rect),
-        );
-      }
-    }
-    final local = result == SelectionResult.previous
-        ? bounds.topLeft - const Offset(0, 1)
-        : bounds.bottomRight + const Offset(0, 1);
-    return MatrixUtils.transformPoint(getTransformTo(null), local);
-  }
-
-  @override
-  SelectionResult dispatchSelectionEvent(SelectionEvent event) {
-    switch (event) {
-      case SelectionEdgeUpdateEvent():
-        final result = _resultAt(event.globalPosition);
-        if (result == SelectionResult.end) {
-          return super.dispatchSelectionEvent(event);
-        }
-        // Put the edge beyond all hidden text too, so a selection wholly
-        // below the card clears it instead of leaving hidden words selected.
-        final position = _outsideText(result);
-        super.dispatchSelectionEvent(
-          event.type == SelectionEventType.startEdgeUpdate
-              ? SelectionEdgeUpdateEvent.forStart(
-                  globalPosition: position,
-                  granularity: event.granularity,
-                )
-              : SelectionEdgeUpdateEvent.forEnd(
-                  globalPosition: position,
-                  granularity: event.granularity,
-                ),
-        );
-        return result;
-      case SelectParagraphSelectionEvent(absorb: true):
-        return super.dispatchSelectionEvent(event);
-      case SelectWordSelectionEvent(:final globalPosition) ||
-          SelectParagraphSelectionEvent(:final globalPosition):
-        final result = _resultAt(globalPosition);
-        if (result == SelectionResult.end) {
-          return super.dispatchSelectionEvent(event);
-        }
-        super.dispatchSelectionEvent(const ClearSelectionEvent());
-        return result;
-      default:
-        return super.dispatchSelectionEvent(event);
-    }
-  }
 }
 
 /// [child] in full up to [maxHeight]; past that, its top [maxHeight],
@@ -343,13 +284,29 @@ class _RenderFadedBody extends RenderProxyBox {
 
   bool _overflows = false;
   final _maskLayer = LayerHandle<ShaderMaskLayer>();
+  ui.Shader? _cachedShader;
+  Rect? _cachedFadeRect;
+
+  void _releaseShader() {
+    retireShader(_cachedShader);
+    _cachedShader = null;
+    _cachedFadeRect = null;
+  }
 
   @override
   bool get alwaysNeedsCompositing => _overflows;
 
   @override
+  void detach() {
+    _maskLayer.layer = null;
+    _releaseShader();
+    super.detach();
+  }
+
+  @override
   void dispose() {
     _maskLayer.layer = null;
+    _releaseShader();
     super.dispose();
   }
 
@@ -375,6 +332,7 @@ class _RenderFadedBody extends RenderProxyBox {
     final child = this.child!;
     if (!_overflows) {
       _maskLayer.layer = null;
+      _releaseShader();
       context.paintChild(child, offset);
       return;
     }
@@ -384,17 +342,13 @@ class _RenderFadedBody extends RenderProxyBox {
       size.width,
       size.height - _fadeOffset,
     );
-    final samples = easedFade().toList().reversed;
+    if (_cachedShader == null || _cachedFadeRect != fade) {
+      _releaseShader();
+      _cachedFadeRect = fade;
+      _cachedShader = createBottomFadeShader(fade);
+    }
     _maskLayer.layer = (_maskLayer.layer ?? ShaderMaskLayer())
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          for (final (_, opacity) in samples)
-            Color.fromRGBO(255, 255, 255, opacity),
-        ],
-        stops: [for (final (t, _) in samples) 1 - t],
-      ).createShader(fade)
+      ..shader = _cachedShader
       ..maskRect = offset & size
       ..blendMode = BlendMode.dstIn;
     context.pushLayer(

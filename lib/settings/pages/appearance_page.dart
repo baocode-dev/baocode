@@ -9,10 +9,12 @@ import 'package:flutter/material.dart' hide ColorScheme;
 import '../../chat/chat_keys.dart';
 import '../../chat/chat_width.dart';
 import '../../chat/edit_detail.dart';
+import '../../chat/message_times.dart';
 import '../../chat/reply_scroll.dart';
 import '../../chat/user_message_style.dart';
 import '../../chat/widgets/chat_minimap.dart';
 import '../../chat/widgets/pixel_loader.dart';
+import '../../chat/widgets/reply_image.dart' show ReplyImageBranding;
 import '../../ide/editor_minimap_setting.dart';
 import '../../ide/editor_word_wrap.dart';
 import '../../ide/ide_code_editor.dart';
@@ -27,8 +29,11 @@ import '../../l10n/l10n.dart';
 import '../../platform/event_log.dart' show appEvent;
 import '../../theme/app_theme.dart';
 import '../../theme/code_font.dart';
+import '../../theme/linux_code_fonts.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/window_blur.dart';
-import '../../theme/workbench_theme.dart' show ThemeSettingDefaults;
+import '../../theme/workbench_theme.dart'
+    show AutoColorThemePreferences, ThemeSettingDefaults;
 import '../user_settings.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
@@ -109,16 +114,18 @@ class AppearanceSettingsPage extends StatelessWidget {
     }),
   );
 
-  /// The families the dropdown offers: each is put first, then the defaults.
-  static const _codeFontPresets = <String>[
-    'JetBrains Mono',
-    'Fira Code',
-    'Cascadia Code',
-    'Consolas',
-    'Menlo',
-    'Monaco',
-    'Courier New',
-  ];
+  void _selectPreferred(
+    AutoColorThemePreferences auto,
+    String id, {
+    required bool dark,
+  }) => unawaited(
+    (dark
+            ? auto.setPreferredDarkColorTheme(id)
+            : auto.setPreferredLightColorTheme(id))
+        .catchError((Object error) {
+          debugPrint('$id preferred theme not kept: $error');
+        }),
+  );
 
   /// The step of [steps] nearest [value]: the slider's position.
   static int _nearest<T extends num>(List<T> steps, num value) {
@@ -200,6 +207,17 @@ class AppearanceSettingsPage extends StatelessWidget {
     _keep(ChatMinimap.settingKey, ChatMinimap.setting(on));
   }
 
+  void _selectMinimapSide(ChatMinimapSide side) {
+    ChatMinimap.side.value = side;
+    _keep(ChatMinimap.sideKey, ChatMinimap.sideSetting(side));
+  }
+
+  static String _minimapSideName(BuildContext context, ChatMinimapSide side) =>
+      switch (side) {
+        ChatMinimapSide.left => context.l10n.minimapSideLeft,
+        ChatMinimapSide.right => context.l10n.minimapSideRight,
+      };
+
   void _selectMinimapGlass(double opacity) {
     ChatMinimap.glass.value = opacity;
     _keep(ChatMinimap.glassKey, ChatMinimap.glassSetting(opacity));
@@ -218,6 +236,16 @@ class AppearanceSettingsPage extends StatelessWidget {
   void _selectSidebarTimes(bool on) {
     SidebarTimes.shown.value = on;
     _keep(SidebarTimes.settingKey, SidebarTimes.setting(on));
+  }
+
+  void _selectMessageTimes(bool on) {
+    MessageTimes.shown.value = on;
+    _keep(MessageTimes.settingKey, MessageTimes.setting(on));
+  }
+
+  void _selectReplyImageBranding(bool on) {
+    ReplyImageBranding.shown.value = on;
+    _keep(ReplyImageBranding.settingKey, ReplyImageBranding.setting(on));
   }
 
   static String elasticityName(
@@ -382,15 +410,19 @@ class AppearanceSettingsPage extends StatelessWidget {
         changes,
         ChatWidth.current,
         UserMessageStyle.current,
+        MessageTimes.shown,
+        ReplyImageBranding.shown,
         EditDetail.current,
         ReplyScroll.current,
         ChatMinimap.enabled,
         ChatMinimap.glass,
         ChatMinimap.elasticity,
+        ChatMinimap.side,
         SidebarTimes.shown,
         WindowBlur.enabled,
         for (final role in PixelLoaderRole.values) ...[role.style, role.speed],
         CodeFont.families,
+        LinuxCodeFonts.resolved,
         CodeFont.size,
         CodeFont.ligatures,
         CodeFont.uiScale,
@@ -410,6 +442,10 @@ class AppearanceSettingsPage extends StatelessWidget {
           context,
           ReplyScroll.current.value,
         );
+        final minimapSideShown = _minimapSideName(
+          context,
+          ChatMinimap.side.value,
+        );
         final glass = ChatMinimap.glass.value;
         final glassShown = '${(glass * 100).round()}%';
         final elasticityShown = elasticityName(
@@ -426,14 +462,65 @@ class AppearanceSettingsPage extends StatelessWidget {
             ? l10n.appearanceSettingsTerminalSizeFollow
             : l10n.appearanceSettingsTerminalSizeCustom;
         final groups = _groups();
+        final allThemes = [for (final group in groups) ...group];
+        String labelOf(String id) {
+          final entry = allThemes.where((theme) => theme.id == id).firstOrNull;
+          return entry == null ? id : localizedColorThemeLabel(entry, l10n);
+        }
+
         final currentId = themes.colorThemeId;
-        final current = groups
-            .expand((group) => group)
-            .where((theme) => theme.id == currentId)
-            .firstOrNull;
-        final shown = currentId == IdeColorThemeController.autoId
-            ? l10n.themeAuto
-            : current?.label ?? currentId;
+        final isAuto = currentId == IdeColorThemeController.autoId;
+        final shown = isAuto ? l10n.themeAuto : labelOf(currentId);
+        final auto = themes is AutoColorThemePreferences
+            ? themes as AutoColorThemePreferences
+            : null;
+        Widget preferredRow(bool dark) {
+          final prefs = auto!;
+          final selected = dark
+              ? prefs.preferredDarkColorTheme
+              : prefs.preferredLightColorTheme;
+          final currentLabel = labelOf(selected);
+          final hcType = dark
+              ? ColorScheme.highContrastDark
+              : ColorScheme.highContrastLight;
+          final choices = [
+            groups[dark ? 1 : 0],
+            [
+              for (final t in groups[2])
+                if (t.type == hcType) t,
+            ],
+          ].where((g) => g.isNotEmpty);
+          return SettingsRow(
+            label: dark
+                ? l10n.appearanceSettingsPreferredDarkTheme
+                : l10n.appearanceSettingsPreferredLightTheme,
+            description: dark
+                ? l10n.appearanceSettingsPreferredDarkThemeDescription
+                : l10n.appearanceSettingsPreferredLightThemeDescription,
+            trailing: SettingsDropdown(
+              current: currentLabel,
+              width: 220,
+              semanticLabel: dark
+                  ? l10n.appearanceSettingsPreferredDarkThemeLabel(currentLabel)
+                  : l10n.appearanceSettingsPreferredLightThemeLabel(
+                      currentLabel,
+                    ),
+              entries: () => ideMenuGroups([
+                for (final group in choices)
+                  [
+                    for (final theme in group)
+                      IdeMenuAction(
+                        localizedColorThemeLabel(theme, l10n),
+                        checked: theme.id == selected,
+                        onSelected: () =>
+                            _selectPreferred(prefs, theme.id, dark: dark),
+                      ),
+                  ],
+              ]),
+            ),
+          );
+        }
+
         final key = ChatKeys.keyLabel(ideSelectColorThemeCommandId);
         return SettingsPage(
           title: l10n.appearanceSettingsTitle,
@@ -458,7 +545,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                         IdeMenuAction(
                           l10n.themeAuto,
                           keybinding: l10n.themeFollowSystem,
-                          checked: currentId == IdeColorThemeController.autoId,
+                          checked: isAuto,
                           onSelected: () =>
                               _select(IdeColorThemeController.autoId),
                         ),
@@ -467,7 +554,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                         [
                           for (final theme in group)
                             IdeMenuAction(
-                              theme.label,
+                              localizedColorThemeLabel(theme, l10n),
                               checked: theme.id == currentId,
                               onSelected: () => _select(theme.id),
                             ),
@@ -475,6 +562,10 @@ class AppearanceSettingsPage extends StatelessWidget {
                     ]),
                   ),
                 ),
+                if (isAuto && auto != null) ...[
+                  preferredRow(false),
+                  preferredRow(true),
+                ],
                 SettingsRow(
                   label: l10n.appearanceSettingsChatWidth,
                   description: l10n.appearanceSettingsChatWidthDescription,
@@ -510,6 +601,19 @@ class AppearanceSettingsPage extends StatelessWidget {
                       ],
                     ]),
                   ),
+                ),
+                SettingsSwitchRow(
+                  label: l10n.appearanceSettingsMessageTimes,
+                  description: l10n.appearanceSettingsMessageTimesDescription,
+                  value: MessageTimes.shown.value,
+                  onChanged: _selectMessageTimes,
+                ),
+                SettingsSwitchRow(
+                  label: l10n.appearanceSettingsReplyImageBranding,
+                  description:
+                      l10n.appearanceSettingsReplyImageBrandingDescription,
+                  value: ReplyImageBranding.shown.value,
+                  onChanged: _selectReplyImageBranding,
                 ),
                 SettingsRow(
                   label: l10n.appearanceSettingsEditDetail,
@@ -559,6 +663,28 @@ class AppearanceSettingsPage extends StatelessWidget {
                   value: ChatMinimap.enabled.value,
                   onChanged: _selectMinimap,
                 ),
+                if (ChatMinimap.enabled.value)
+                  SettingsRow(
+                    label: l10n.appearanceSettingsMinimapSide,
+                    description: l10n.appearanceSettingsMinimapSideDescription,
+                    trailing: SettingsDropdown(
+                      current: minimapSideShown,
+                      width: 220,
+                      semanticLabel: l10n.appearanceSettingsMinimapSideLabel(
+                        minimapSideShown,
+                      ),
+                      entries: () => ideMenuGroups([
+                        [
+                          for (final side in ChatMinimapSide.values)
+                            IdeMenuAction(
+                              _minimapSideName(context, side),
+                              checked: side == ChatMinimap.side.value,
+                              onSelected: () => _selectMinimapSide(side),
+                            ),
+                        ],
+                      ]),
+                    ),
+                  ),
                 if (ChatMinimap.enabled.value)
                   SettingsRow(
                     label: l10n.appearanceSettingsMinimapGlass,
@@ -650,25 +776,30 @@ class AppearanceSettingsPage extends StatelessWidget {
                     semanticLabel: l10n.appearanceSettingsCodeFontLabel(
                       _familyName(context, families),
                     ),
-                    entries: () => ideMenuGroups([
-                      [
-                        IdeMenuAction(
-                          l10n.appearanceSettingsCodeFontDefault,
-                          checked: listEquals(
-                            families,
-                            CodeFont.defaultFamilies,
-                          ),
-                          onSelected: () =>
-                              _selectFamilies(CodeFont.defaultFamilies),
-                        ),
-                        for (final name in _codeFontPresets)
+                    entries: () {
+                      // On Linux, what it offers loaded ahead of a pick.
+                      unawaited(LinuxCodeFonts.preloadPresets());
+                      return ideMenuGroups([
+                        [
                           IdeMenuAction(
-                            name,
-                            checked: listEquals(families, _presetOf(name)),
-                            onSelected: () => _selectFamilies(_presetOf(name)),
+                            l10n.appearanceSettingsCodeFontDefault,
+                            checked: listEquals(
+                              families,
+                              CodeFont.defaultFamilies,
+                            ),
+                            onSelected: () =>
+                                _selectFamilies(CodeFont.defaultFamilies),
                           ),
-                      ],
-                    ]),
+                          for (final name in CodeFont.familyPresets)
+                            IdeMenuAction(
+                              name,
+                              checked: listEquals(families, _presetOf(name)),
+                              onSelected: () =>
+                                  _selectFamilies(_presetOf(name)),
+                            ),
+                        ],
+                      ]);
+                    },
                   ),
                 ),
                 // Not const: it must redraw as the font, size or ligatures
@@ -789,6 +920,7 @@ class _TerminalFontPreview extends StatelessWidget {
       listenable: Listenable.merge([
         terminalColorTheme,
         CodeFont.families,
+        LinuxCodeFonts.resolved,
         CodeFont.terminalSize,
       ]),
       builder: (context, _) {
@@ -813,7 +945,10 @@ class _TerminalFontPreview extends StatelessWidget {
           decoration: BoxDecoration(
             color: colors.background,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppColors.partBorder),
+            border: ThemeSurfaceStyle.subtleOutlineBorder(
+              context,
+              fallback: AppColors.partBorder,
+            ),
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -893,7 +1028,10 @@ if (add(p, q).x >= 0 && p !== q) {
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppColors.partBorder),
+          border: ThemeSurfaceStyle.subtleOutlineBorder(
+            context,
+            fallback: AppColors.partBorder,
+          ),
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(8),

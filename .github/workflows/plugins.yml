@@ -1,0 +1,130 @@
+# Builds and publishes self-contained official plugins to R2 under
+# `dl.baocode.dev/plugins/api-<pluginHostApi>/` with a signed `index.json`.
+#
+#   git tag plugins-codex-fix && git push origin plugins-codex-fix
+#                                      build, smoke-test against stub sdk/acp,
+#                                      sign, and publish to R2 (requires `plugins-*`
+#                                      in the `release` environment tag rules)
+#   Actions -> Plugins -> Run workflow dry-run build + smoke-test only
+name: Plugins
+
+on:
+  push:
+    tags: ['plugins-*']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
+      generation:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.47.5
+
+jobs:
+  build:
+    name: Build & smoke-test official plugins
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      host_api: ${{ steps.meta.outputs.host_api }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+      - id: iroh
+        uses: ./.github/actions/bao-iroh-prebuilt
+      - if: steps.iroh.outputs.hit != 'true'
+        uses: ./.github/actions/setup-rust
+      - run: flutter pub get
+      - id: meta
+        name: Read pluginHostApi
+        run: |
+          api=$(dart run tool/publish_plugins.dart --print-host-api | tail -n 1 | tr -d '\r')
+          echo "host_api=$api" >> "$GITHUB_OUTPUT"
+          echo "pluginHostApi=$api"
+      - name: Build and smoke-test inlined plugins
+        run: dart run tool/publish_plugins.dart --out dist/plugins --no-sign --smoke
+
+  publish:
+    name: Publish to dl.baocode.dev/plugins/
+    needs: [build]
+    if: >-
+      (github.ref_type == 'tag' && startsWith(github.ref_name, 'plugins-')) ||
+      (github.event_name == 'workflow_call' && inputs.publish)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    environment: release
+    env:
+      HOST_API: ${{ needs.build.outputs.host_api }}
+      GENERATION: ${{ inputs.generation }}
+      SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+      - id: iroh
+        uses: ./.github/actions/bao-iroh-prebuilt
+      - if: steps.iroh.outputs.hit != 'true'
+        uses: ./.github/actions/setup-rust
+      - run: flutter pub get
+      - name: Sign and package plugins
+        run: |
+          prev_arg=()
+          if curl -fsSL "https://dl.baocode.dev/plugins/api-$HOST_API/index.json" -o prev-index.json; then
+            prev_arg=(--previous prev-index.json)
+          else
+            rm -f prev-index.json
+          fi
+          gen_arg=()
+          if [ -n "$GENERATION" ]; then
+            gen_arg=(--generation "$GENERATION")
+          fi
+          key=$(mktemp)
+          printf '%s' "$SIGNING_KEY" > "$key"
+          chmod 600 "$key"
+          trap 'rm -f "$key"' EXIT
+          BAOCODE_UPDATE_SIGNING_KEY="$key" dart run tool/publish_plugins.dart \
+            --out dist/plugins \
+            "${prev_arg[@]}" \
+            "${gen_arg[@]}"
+      - name: Upload archives, then index.json
+        run: |
+          dir="dist/plugins/api-$HOST_API"
+          immutable='public, max-age=31536000, immutable'
+          aws s3 cp "$dir" "s3://$R2_BUCKET/plugins/api-$HOST_API/" \
+            --recursive --exclude '*' --include '*.tar.gz' \
+            --cache-control "$immutable"
+          aws s3 cp "$dir/index.json" "s3://$R2_BUCKET/plugins/api-$HOST_API/index.json" \
+            --cache-control 'public, max-age=60' --content-type application/json
+          url="https://dl.baocode.dev/plugins/api-$HOST_API/index.json"
+          served=$(curl -fsSI "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }')
+          [ "$served" = "$(stat -c %s "$dir/index.json")" ] || { echo "::error::$url size mismatch"; exit 1; }
+          echo "Published $url" >> "$GITHUB_STEP_SUMMARY"

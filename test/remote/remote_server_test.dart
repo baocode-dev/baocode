@@ -15,9 +15,12 @@ import 'package:bao_remote/local.dart'
 import 'package:bao_remote/lsp.dart';
 import 'package:bao_remote/search.dart';
 import 'package:bao_remote/server.dart' show ServerClaude;
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/remote/remote_claude.dart' show ClaudeCatalog;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import '../kernel/fake_antigravity_plugin_manager.dart';
 import 'remote_harness.dart';
 
 /// The server's methods, through the client, against folders of this
@@ -64,6 +67,45 @@ void main() {
       // The file's own line endings are kept.
       expect(File(at('b.txt')).readAsStringSync(), 'one\r\ntwo\r\nthree\r\n');
     });
+
+    test(
+      'readEncoded and writeEncoded round-trip GBK and convert encodings',
+      () async {
+        const source = '-- 远程服务端脚本配置\r\nlocal id = 1\r\n';
+        File(at('gbk.lua'))
+            .writeAsBytesSync(TextEncodings.encode(source, 'gbk'));
+
+        final decoded = await client().readEncoded(root, at('gbk.lua'));
+        expect(decoded.encoding, 'gbk');
+        expect(decoded.text, source);
+
+        // Saving keeps GBK and CRLF.
+        await client().writeEncoded(
+          root,
+          at('gbk.lua'),
+          '-- 远程服务端脚本配置\nlocal id = 2\n',
+          expectedText: source,
+        );
+        expect(
+          File(at('gbk.lua')).readAsBytesSync(),
+          TextEncodings.encode('-- 远程服务端脚本配置\r\nlocal id = 2\r\n', 'gbk'),
+        );
+
+        // Converting to UTF-8 with BOM via writeEncoded.
+        await client().writeEncoded(
+          root,
+          at('gbk.lua'),
+          '-- 远程服务端脚本配置\nlocal id = 2\n',
+          encoding: 'utf8bom',
+        );
+        final converted = File(at('gbk.lua')).readAsBytesSync();
+        expect(converted.sublist(0, 3), [0xEF, 0xBB, 0xBF]);
+        expect(
+          TextEncodings.decode(converted, 'utf8bom'),
+          '-- 远程服务端脚本配置\r\nlocal id = 2\r\n',
+        );
+      },
+    );
 
     test('a file changed on disk since it was read is not saved', () async {
       File(at('a.txt')).writeAsStringSync('mine');
@@ -215,6 +257,28 @@ void main() {
       );
     });
 
+    test('browsed from its root, the hidden entries marked', () async {
+      Directory(at('src')).createSync();
+      Directory(at('.cache')).createSync();
+      File(at('.env')).writeAsStringSync('');
+      File(at('a.txt')).writeAsStringSync('');
+      Link(at('linked')).createSync(at('src'));
+      final roots = await client().roots();
+      expect(roots.first.path, '/');
+      final entries = {
+        for (final entry in await client().browse(root))
+          entry.name: (entry.isDirectory, entry.hidden, entry.system),
+      };
+      expect(entries, {
+        'src': (true, false, false),
+        '.cache': (true, true, false),
+        '.env': (false, true, false),
+        'a.txt': (false, false, false),
+        'linked': (true, false, false),
+      });
+      await expectLater(client().browse(at('none')), throwsA(anything));
+    });
+
     test('a folder is watched until the subscription ends', () async {
       final changes = <void>[];
       final subscription = client().watchDirectory(root).listen(changes.add);
@@ -256,6 +320,19 @@ void main() {
       File(at('skip/hidden.txt')).writeAsStringSync('h');
       await Future<void>.delayed(const Duration(milliseconds: 500));
       expect(events.where((e) => e.path.contains('hidden')), isEmpty);
+      // A folder renamed is followed where it went, not where it was; the
+      // one beside it, its name a prefix of it, still is.
+      Directory(at('a2')).createSync();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      Directory(at('a')).renameSync(at('z'));
+      await until(() => events.any((e) => e.path == at('z')));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      events.clear();
+      File(at('z/b/d.txt')).writeAsStringSync('d');
+      File(at('a2/e.txt')).writeAsStringSync('e');
+      await until(() => events.any((e) => e.path == at('z/b/d.txt')));
+      await until(() => events.any((e) => e.path == at('a2/e.txt')));
+      expect(events.where((e) => e.path.startsWith(at('a/'))), isEmpty);
       await subscription.cancel();
     });
   });
@@ -336,7 +413,13 @@ void main() {
     test('git that cannot run fails as a Git error', () async {
       await expectLater(
         client().git(['status'], cwd: at('missing')),
-        throwsA(isA<IdeGitException>()),
+        throwsA(
+          isA<IdeGitUnavailableException>().having(
+            (e) => e.notInstalled,
+            'notInstalled',
+            isFalse,
+          ),
+        ),
       );
     });
   });
@@ -550,8 +633,137 @@ printf '%s\n' "$line"
       final goal = await client().claudeGoal('abc');
       expect([for (final e in goal) e['uuid']], ['g1']);
       expect(await client().claudeGoal('none'), isEmpty);
-      await client().claudeDelete('abc');
+      final linked = await client().claudeDelete('abc');
+      expect(linked, isEmpty);
       expect(await client().claudeProjects(), isEmpty);
+    });
+
+    test('claudeDelete returns linked plugin markers and ClaudeCatalog calls forgetSession', () async {
+      final sessions = Directory(p.join(home.path, '.claude', 'projects', '-x'))
+        ..createSync(recursive: true);
+      final outside = File(p.join(home.path, 'outside.jsonl'))
+        ..writeAsStringSync(
+          '${jsonEncode({'type': 'antigravity-session', 'agySessionId': 'escaped'})}\n',
+        );
+      Link(p.join(sessions.path, 'sym.jsonl')).createSync(outside.path);
+
+      File(p.join(sessions.path, 'sess-linked.jsonl')).writeAsStringSync(
+        [
+          jsonEncode({'type': 'user', 'uuid': 'u1', 'cwd': root}),
+          jsonEncode({'type': 'antigravity-session', 'agySessionId': 'agy-1'}),
+          jsonEncode({
+            'type': 'kernel-session',
+            'kernelId': 'antigravity-acp',
+            'remoteSessionId': 'agy-2',
+          }),
+          jsonEncode({
+            'type': 'kernel-session',
+            'kernelId': 'codex',
+            'remoteSessionId': 'cx-1',
+          }),
+          '{truncated json',
+          // Duplicate marker is deduplicated.
+          jsonEncode({'type': 'antigravity-session', 'agySessionId': 'agy-1'}),
+        ].join('\n'),
+      );
+      File(p.join(sessions.path, 'sess-plain.jsonl')).writeAsStringSync(
+        '${jsonEncode({'type': 'user', 'uuid': 'u1', 'cwd': root})}\n',
+      );
+
+      final forgotten =
+          <
+            ({String pluginId, String sessionId, String? remote, String? cwd})
+          >[];
+      final prev = KernelPluginManager.current;
+      addTearDown(() => KernelPluginManager.current = prev);
+      KernelPluginManager.current = FakeAntigravityPluginManager(
+        onForgetSession:
+            (id, {required sessionId, remoteSessionId, cwd}) async {
+              forgotten.add((
+                pluginId: id,
+                sessionId: sessionId,
+                remote: remoteSessionId,
+                cwd: cwd,
+              ));
+              if (id == 'antigravity' && remoteSessionId == 'agy-1') {
+                throw StateError('transient cleanup failure');
+              }
+            },
+      );
+
+      final catalog = ClaudeCatalog(clientFor: (_) async => client());
+
+      // Plain Claude session deletes cleanly without invoking any plugin.
+      await catalog.deleteIn('sess-plain', 'ssh://devbox$root');
+      expect(forgotten, isEmpty);
+      expect(
+        File(p.join(sessions.path, 'sess-plain.jsonl')).existsSync(),
+        isFalse,
+      );
+
+      // Symlinked session file is not followed for plugin marker scanning.
+      expect(await client().claudeDelete('sym'), isEmpty);
+
+      // Invalid session id is still rejected.
+      await expectLater(
+        client().claudeDelete('../escape'),
+        throwsA(isA<Object>()),
+      );
+
+      // Linked session returns markers and forgets all of them even if one throws.
+      await catalog.deleteIn('sess-linked', 'ssh://devbox$root');
+      expect(
+        File(p.join(sessions.path, 'sess-linked.jsonl')).existsSync(),
+        isFalse,
+      );
+      expect(
+        forgotten,
+        unorderedEquals([
+          (
+            pluginId: 'antigravity',
+            sessionId: 'sess-linked',
+            remote: 'agy-1',
+            cwd: null,
+          ),
+          (
+            pluginId: 'antigravity',
+            sessionId: 'sess-linked',
+            remote: 'agy-2',
+            cwd: null,
+          ),
+          (
+            pluginId: 'codex',
+            sessionId: 'sess-linked',
+            remote: 'cx-1',
+            cwd: null,
+          ),
+        ]),
+      );
+
+      // `delete` without cwd looks up the cached host and uses ssh://<host>/.
+      forgotten.clear();
+      File(p.join(sessions.path, 'sess-by-id.jsonl')).writeAsStringSync(
+        [
+          jsonEncode({
+            'type': 'user',
+            'uuid': 'u1',
+            'cwd': root,
+            'timestamp': '2026-10-01T10:00:00Z',
+            'message': {'role': 'user', 'content': 'Hi'},
+          }),
+          jsonEncode({'type': 'antigravity-session', 'agySessionId': 'agy-9'}),
+        ].join('\n'),
+      );
+      await catalog.sessionsIn('ssh://devbox$root');
+      await catalog.delete('sess-by-id');
+      expect(forgotten, [
+        (
+          pluginId: 'antigravity',
+          sessionId: 'sess-by-id',
+          remote: 'agy-9',
+          cwd: null,
+        ),
+      ]);
     });
 
     test(
@@ -884,12 +1096,22 @@ printf '%s\n' "$line"
         for (final entry in page.entries) entry['uuid'],
       ];
 
-      // Past the size, at the first line of a message: not between a
-      // message's lines.
+      // A single turn over `bytes` but under `maxSingleTurnBytes` stays whole.
+      final whole = await client().claudeHistoryPage(
+        path,
+        turns: 10,
+        bytes: 2000,
+      );
+      expect(whole.earlier, isNull);
+      expect(ids(whole), [for (final line in lines) line['uuid']]);
+
+      // Past `maxSingleTurnBytes`, cut within the turn at the first line of a
+      // message: not between a message's lines.
       final last2 = await client().claudeHistoryPage(
         path,
         turns: 10,
         bytes: 2000,
+        maxSingleTurnBytes: 2000,
       );
       expect(ids(last2), [
         'a3a',

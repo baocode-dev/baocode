@@ -251,6 +251,102 @@ void main() {
       expect(usage.usedUp(now), isTrue);
     });
 
+    test('extra credits relax a full five-hour window only when opted in', () {
+      CodexUsage fiveHoursFull({
+        bool allowed = true,
+        bool limitReached = false,
+        int? primaryMinutes = 300,
+        int resetAfterSeconds = 600,
+        double secondaryUsed = 40,
+        Map<String, Object?>? credits = const {
+          'has_credits': true,
+          'balance': '12.5',
+        },
+      }) => CodexUsage.fromJson({
+        'plan_type': 'plus',
+        'rate_limit': {
+          'allowed': allowed,
+          'limit_reached': limitReached,
+          'primary_window': {
+            'used_percent': 100,
+            if (primaryMinutes != null)
+              'limit_window_seconds': primaryMinutes * 60,
+            'reset_after_seconds': resetAfterSeconds,
+          },
+          'secondary_window': {
+            'used_percent': secondaryUsed,
+            'limit_window_seconds': 604800,
+            'reset_after_seconds': 2 * 86400,
+          },
+        },
+        'credits': ?credits,
+      }, now);
+
+      final withCredits = fiveHoursFull();
+      expect(withCredits.hasCredits, isTrue);
+      // Default off: still excluded locally until five-hour reset.
+      expect(withCredits.limitedUntil, now.add(const Duration(minutes: 10)));
+      expect(
+        withCredits.limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNull,
+      );
+
+      final unlimited = fiveHoursFull(credits: const {'unlimited': true});
+      expect(unlimited.hasCredits, isTrue);
+      expect(
+        unlimited.limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNull,
+      );
+
+      // Missing, zero, or negative credits do not relax the limit.
+      for (final empty in <Map<String, Object?>?>[
+        null,
+        const {'has_credits': false, 'balance': '12.5'},
+        const {'has_credits': true, 'balance': '0'},
+        const {'has_credits': true, 'balance': '-1'},
+      ]) {
+        final usage = fiveHoursFull(credits: empty);
+        expect(usage.hasCredits, isFalse);
+        expect(
+          usage.limitedUntilWhen(useCreditsAfterFiveHours: true),
+          now.add(const Duration(minutes: 10)),
+        );
+      }
+
+      // Server rejection and full weekly window still block.
+      expect(
+        fiveHoursFull(allowed: false)
+            .limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNotNull,
+      );
+      expect(
+        fiveHoursFull(limitReached: true)
+            .limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNotNull,
+      );
+      expect(
+        fiveHoursFull(secondaryUsed: 100)
+            .limitedUntilWhen(useCreditsAfterFiveHours: true),
+        now.add(const Duration(days: 2)),
+      );
+
+      // Without window minutes, falls back to reset duration from snapshot time.
+      expect(
+        fiveHoursFull(
+          primaryMinutes: null,
+          resetAfterSeconds: 3 * 3600,
+        ).limitedUntilWhen(useCreditsAfterFiveHours: true),
+        isNull,
+      );
+      expect(
+        fiveHoursFull(
+          primaryMinutes: null,
+          resetAfterSeconds: 6 * 3600,
+        ).limitedUntilWhen(useCreditsAfterFiveHours: true),
+        now.add(const Duration(hours: 6)),
+      );
+    });
+
     test('reset credits: their count, those that can be used', () {
       CodexUsage usage(int minutes) => CodexUsage.fromJson({
         'rate_limit': {
@@ -466,6 +562,7 @@ void main() {
         name: 'ChatGPT',
         protocol: ProviderProtocol.codex,
         balance: AccountBalance.mostRemaining,
+        useCreditsAfterFiveHours: true,
         accounts: const [
           ProviderAccount(id: 'a', email: 'a@x', plan: 'plus', accountId: 'w'),
           ProviderAccount(id: 'b', enabled: false),
@@ -476,6 +573,7 @@ void main() {
       )!;
       expect(again.protocol, ProviderProtocol.codex);
       expect(again.balance, AccountBalance.mostRemaining);
+      expect(again.useCreditsAfterFiveHours, isTrue);
       expect(again.accounts, provider.accounts);
       expect(again.connected, isTrue);
       expect(again.host, 'chatgpt.com');
@@ -514,6 +612,52 @@ void main() {
       );
     });
 
+    test('Persistent and Ultra normalize reasoning effort without touching instructions', () {
+      final request = prepareCodexRequest({
+        'instructions': 'Be brief.',
+        'reasoning': const {'effort': 'persistent', 'summary': 'detailed'},
+      });
+      expect(request['reasoning'], {
+        'effort': 'disabled',
+        'summary': 'detailed',
+      });
+      expect(request['instructions'], 'Be brief.');
+
+      final capitalized = prepareCodexRequest({
+        'reasoning': const {'effort': 'Persistent', 'summary': 'auto'},
+      });
+      expect(capitalized['reasoning'], {
+        'effort': 'disabled',
+        'summary': 'auto',
+      });
+      expect(capitalized['instructions'], '');
+
+      expect(
+        prepareCodexRequest(
+          {
+            'reasoning': const {'effort': 'ultra', 'summary': 'auto'},
+          },
+          supportedEfforts: const ['low', 'high', 'max', 'persistent', 'ultra'],
+        )['reasoning'],
+        {'effort': 'max', 'summary': 'auto'},
+      );
+      expect(
+        prepareCodexRequest(
+          {
+            'reasoning': const {'effort': 'ultra'},
+          },
+          supportedEfforts: const ['low', 'high', 'xhigh', 'ultra'],
+        )['reasoning'],
+        {'effort': 'xhigh'},
+      );
+      expect(
+        prepareCodexRequest({
+          'reasoning': const {'effort': 'ultra'},
+        })['reasoning'],
+        {'effort': 'medium'},
+      );
+    });
+
     test('reasoning items are dropped for another account', () {
       final request = <String, Object?>{
         'input': [
@@ -534,6 +678,13 @@ void main() {
       );
     });
 
+    test("baocode.dev's Codex version, none where it has none", () {
+      expect(parseCodexVersion('{"clientVersion": " 0.170.0 "}'), '0.170.0');
+      expect(parseCodexVersion('{"clientVersion": ""}'), isNull);
+      expect(parseCodexVersion('{"clientVersion": 170}'), isNull);
+      expect(parseCodexVersion('<html>'), isNull);
+    });
+
     test('the models it lists, with their efforts', () {
       final models = parseCodexModels({
         'models': [
@@ -545,6 +696,8 @@ void main() {
             'supported_reasoning_levels': [
               {'effort': 'low'},
               {'effort': 'high'},
+              {'effort': 'persistent'},
+              {'effort': 'ultra'},
             ],
             'input_modalities': ['text', 'image'],
           },
@@ -557,7 +710,7 @@ void main() {
       final model = models.single;
       expect(model.label, 'GPT-5.5');
       expect(model.contextWindow, 272000);
-      expect(model.efforts, ['low', 'high']);
+      expect(model.efforts, ['low', 'high', 'persistent']);
       expect(model.images, isTrue);
     });
   });
@@ -844,12 +997,15 @@ void main() {
       expect(asked.headers['chatgpt-account-id'], 'ws-a');
       expect(asked.query['client_version'], codexClientVersion);
 
-      // A version of the provider's own: asked as that Codex CLI.
-      await providers.save(provider().copyWith(clientVersion: () => '0.170.0'));
+      // A version baocode.dev says now: asked as that Codex CLI.
+      codexFeed = (url) async {
+        expect(url, codexVersionFeed);
+        return '{"clientVersion": "0.170.0"}';
+      };
       await accounts.listModels(provider());
       final newer = openai.to('/backend-api/codex/models').last;
       expect(newer.query['client_version'], '0.170.0');
-      expect(newer.headers['user-agent'], codexUserAgent('0.170.0'));
+      expect(newer.headers['user-agent'], contains('codex-tui/0.170.0'));
     });
 
     group('reset credits', () {
@@ -990,6 +1146,73 @@ void main() {
         await settle();
         expect(openai.to(consumePath), hasLength(2));
         expect(accounts.limitedUntil('cx', 'a'), isNull);
+      });
+
+      test('extra credits option keeps account available locally when only five hours are full', () async {
+        weekUsedUp = false;
+        fiveHoursUsedUp = true;
+        var allowed = true;
+        var limitReached = false;
+        openai.reply = (path, _, _) => switch (path) {
+          '/oauth/token' => tokens('access'),
+          usagePath => (
+            200,
+            const {},
+            [
+              jsonEncode({
+                'rate_limit': {
+                  'allowed': allowed,
+                  'limit_reached': limitReached,
+                  'primary_window': {
+                    'used_percent': 100,
+                    'limit_window_seconds': 18000,
+                    'reset_after_seconds': 600,
+                  },
+                  'secondary_window': {
+                    'used_percent': 20,
+                    'limit_window_seconds': 604800,
+                    'reset_after_seconds': 3 * 86400,
+                  },
+                },
+                'credits': {'has_credits': true, 'balance': '10'},
+              }),
+            ],
+          ),
+          _ => (404, const {}, const []),
+        };
+
+        await providers.save(provider().copyWith(accounts: const [a]));
+        await accounts.refreshUsage(provider());
+        await settle();
+        // Default off: account excluded.
+        expect(accounts.available(provider()), isEmpty);
+
+        // Opted in: account becomes available without consuming a reset credit.
+        await providers.save(
+          provider().copyWith(useCreditsAfterFiveHours: true),
+        );
+        expect(accounts.available(provider()).map((a) => a.id), ['a']);
+        expect(openai.to(consumePath), isEmpty);
+
+        // Explicit server rejection still excludes it.
+        allowed = false;
+        limitReached = true;
+        await accounts.refreshUsage(provider());
+        await settle();
+        expect(accounts.available(provider()), isEmpty);
+
+        // Explicit 429 cooldown also still excludes it even when server allows.
+        allowed = true;
+        limitReached = false;
+        await accounts.refreshUsage(provider());
+        await settle();
+        expect(accounts.available(provider()).map((a) => a.id), ['a']);
+        accounts.markLimited(
+          provider(),
+          a,
+          DateTime.now().add(const Duration(minutes: 5)),
+        );
+        expect(accounts.available(provider()), isEmpty);
       });
 
       test('on: a request out of quota goes on, a credit used', () async {
@@ -1753,6 +1976,33 @@ void main() {
         expect(errors.last, isNull);
       });
 
+      test('Persistent applies only to the selected request', () async {
+        openai.reply = (path, _, _) => switch (path) {
+          '/oauth/token' => tokens('access-a'),
+          _ => (200, const {'content-type': 'text/event-stream'}, _stream),
+        };
+
+        for (final (suffix, tier) in const [
+          ('persistent', null),
+          ('persistent;fast', 'priority'),
+        ]) {
+          final answer = await ask(model: 'gpt-6.3-astra($suffix)');
+          expect(answer.status, 200);
+          final sent = openai.to('/backend-api/codex/responses').last;
+          final body = jsonDecode(sent.body) as Map;
+          expect(body['model'], 'gpt-6.3-astra');
+          expect(body['reasoning'], {'effort': 'disabled', 'summary': 'auto'});
+          expect(body['instructions'], isEmpty);
+          expect(body['service_tier'], tier);
+        }
+
+        expect((await ask(model: 'gpt-6.3-astra(max)')).status, 200);
+        final sent = openai.to('/backend-api/codex/responses').last;
+        final body = jsonDecode(sent.body) as Map;
+        expect(body['reasoning'], containsPair('effort', 'max'));
+        expect(body['instructions'], isEmpty);
+      });
+
       test('per-request Fast reaches Codex unless overridden', () async {
         openai.reply = (path, _, _) => switch (path) {
           '/oauth/token' => tokens('access-a'),
@@ -1896,6 +2146,34 @@ void main() {
         expect(errors.last, isNotNull);
       });
 
+      test('all out of quota as last learned: asked again first', () async {
+        openai.reply = (path, _, _) => switch (path) {
+          '/oauth/token' => tokens('access'),
+          '/backend-api/wham/usage' => (
+            200,
+            const {},
+            [
+              jsonEncode({
+                'rate_limit': {
+                  'primary_window': {'used_percent': 0},
+                },
+              }),
+            ],
+          ),
+          _ => (200, const {}, _stream),
+        };
+        // Started over early, as nothing here watched.
+        final later = DateTime.now().add(const Duration(days: 3));
+        accounts
+          ..markLimited(provider(), a, later)
+          ..markLimited(provider(), b, later);
+        final answer = await ask();
+        expect(answer.status, 200);
+        expect(answer.text, contains('"text":"hi"'));
+        expect(openai.to('/backend-api/wham/usage'), hasLength(2));
+        expect(accounts.backAt(provider()), isNull);
+      });
+
       test('reasoning another account encrypted is dropped', () async {
         openai.reply = (path, _, body) {
           if (path == '/oauth/token') return tokens('access');
@@ -1965,6 +2243,6 @@ void main() {
       UpstreamUrls.conversation(provider),
       const CodexEndpoints().responses,
     );
-    expect(UpstreamUrls.models(provider), [const CodexEndpoints().models()]);
+    expect(UpstreamUrls.models(provider), [const CodexEndpoints().models]);
   });
 }

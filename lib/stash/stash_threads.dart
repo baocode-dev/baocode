@@ -61,13 +61,25 @@ class StashThreads {
   void start() {
     if (_started) return;
     _started = true;
+    store.addListener(_invalidateIndex);
     workspace.addListener(_changed);
     _changed();
   }
 
   void dispose() {
     _disposed = true;
-    if (_started) workspace.removeListener(_changed);
+    if (_started) {
+      store.removeListener(_invalidateIndex);
+      workspace.removeListener(_changed);
+    }
+  }
+
+  List<StashNote>? _indexedNotes;
+  Map<String, List<StashNote>>? _bySession;
+
+  void _invalidateIndex() {
+    _indexedNotes = null;
+    _bySession = null;
   }
 
   /// The conversation [link] is to, if it is listed.
@@ -80,10 +92,28 @@ class StashThreads {
 
   /// The stashes carried out in [session], the lowest number first: what
   /// its row in the sidebar shows.
-  List<StashNote> stashesOf(String session) => [
-    for (final note in store.notes)
-      if (note.threadOf(session) != null) note,
-  ]..sort((a, b) => a.id.compareTo(b.id));
+  List<StashNote> stashesOf(String session) {
+    final notes = store.notes;
+    var bySession = _bySession;
+    if (bySession == null || !identical(_indexedNotes, notes)) {
+      bySession = <String, List<StashNote>>{};
+      for (final note in notes) {
+        if (note.threads.isEmpty) continue;
+        final seen = <String>{};
+        for (final link in note.threads) {
+          if (seen.add(link.session)) {
+            (bySession[link.session] ??= []).add(note);
+          }
+        }
+      }
+      for (final list in bySession.values) {
+        if (list.length > 1) list.sort((a, b) => a.id.compareTo(b.id));
+      }
+      _indexedNotes = notes;
+      _bySession = bySession;
+    }
+    return bySession[session] ?? const [];
+  }
 
   /// How many of each session's messages were read for the stashes they
   /// name; and of its items done with, for the pull requests they link.
@@ -125,7 +155,10 @@ class StashThreads {
             note.issues.add(link);
             changed = true;
           }
-          if (changed) await store.save(note, touch: false);
+          if (changed) {
+            _invalidateIndex();
+            await store.save(note, touch: false);
+          }
         }
       } while (_again && !_disposed);
     } finally {

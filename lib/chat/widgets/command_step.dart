@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar_menu.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
 import '../floating/floating_placement.dart';
 import 'hover_builder.dart';
@@ -167,11 +169,18 @@ class _CommandMenu extends StatelessWidget {
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: menu.open,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.menuTrigger,
+              scale: SpecularScale.micro,
+              hovered: hovered,
+              selected: menu.isOpen,
               width: 22,
               height: 22,
-              decoration: BoxDecoration(
+              alignment: Alignment.center,
+              borderRadius: BorderRadius.circular(5),
+              fallbackDecoration: BoxDecoration(
                 color: hovered || menu.isOpen
                     ? AppColors.hover
                     : Colors.transparent,
@@ -181,7 +190,9 @@ class _CommandMenu extends StatelessWidget {
                 Icons.more_horiz_rounded,
                 size: 16,
                 color: hovered || menu.isOpen
-                    ? AppColors.text
+                    ? (ThemeSurfaceStyle.current != null
+                          ? AppColors.textPrimary
+                          : AppColors.text)
                     : AppColors.textMuted,
               ),
             ),

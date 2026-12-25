@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart';
 
 import '../kernel/claude_code/claude_environment.dart';
 import 'connection_test.dart';
 import 'proxy_settings.dart';
+import 'tls.dart';
 import 'windows_internet_settings.dart';
 
 /// The proxy the app's requests and the Claude Code it starts go through,
@@ -41,6 +43,12 @@ class NetworkProxy {
   /// Counts the settings' changes: a read begun before one is not kept.
   int _generation = 0;
 
+  final _RouteNotifier _routeChanges = _RouteNotifier();
+
+  /// Fires whenever the active proxy route changes (settings toggled or
+  /// system proxy updated), so shared [HttpClient] pools drop stale sockets.
+  Listenable get routeChanges => _routeChanges;
+
   /// How long a connection's proxy is taken from what was read last.
   static const connectionMaxAge = Duration(seconds: 10);
 
@@ -58,8 +66,18 @@ class NetworkProxy {
   void _changed() {
     _generation++;
     _readAt = null;
+    _routeChanges.notify();
     unawaited(resolve());
   }
+
+  static bool _sameRoute(ProxyRoute a, ProxyRoute b) =>
+      a.source == b.source &&
+      a.http == b.http &&
+      a.https == b.https &&
+      a.bypassSimpleHostnames == b.bypassSimpleHostnames &&
+      a.autoConfig == b.autoConfig &&
+      a.bypass.length == b.bypass.length &&
+      a.bypass.join(',') == b.bypass.join(',');
 
   /// The route now, read again when older than [maxAge] (always, by
   /// default: a session starts with the proxy as it is).
@@ -81,8 +99,10 @@ class NetworkProxy {
         _setting?.call(ProxyMode.urlKey),
       );
       if (generation != _generation) continue;
+      final changed = !_sameRoute(_route, route);
       _route = route;
       _readAt = _clock();
+      if (changed) _routeChanges.notify();
       return route;
     }
   }
@@ -228,9 +248,11 @@ class NetworkProxyOverrides extends HttpOverrides {
 /// elsewhere, and when it cannot be read.
 Future<ProxyRoute> readSystemProxy() async {
   if (Platform.isMacOS) {
-    final result = await Process.run('/usr/sbin/scutil', const [
-      '--proxy',
-    ]).timeout(const Duration(seconds: 3));
+    final result = await runCommandOnProcessIsolate(
+      '/usr/sbin/scutil',
+      const ['--proxy'],
+      timeout: const Duration(seconds: 3),
+    );
     if (result.exitCode != 0) return const ProxyRoute.direct();
     return parseScutilProxy('${result.stdout}');
   }
@@ -247,8 +269,16 @@ Future<void> startNetworkProxy(
   // A Future<void> of its own: a Future<ProxyRoute> passed on as one
   // would refuse main's `timeout(onTimeout: () {})` as it runs.
   await proxy.resolve();
+  // Read in the background: the machine's certificates, which the first
+  // request to an upstream would otherwise wait for (PowerShell's a while
+  // on Windows).
+  unawaited(systemCertificatesPem());
 }
 
 Future<ProxyRoute> currentProxyRoute() => NetworkProxy.instance.resolve();
 
 Future<Duration> probeConnection(Uri url) => NetworkProxy.instance.probe(url);
+
+class _RouteNotifier extends ChangeNotifier {
+  void notify() => notifyListeners();
+}

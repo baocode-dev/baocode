@@ -29,10 +29,14 @@ class Harness {
     List<String> directories = const [],
     String? model,
     List<String> sdkServers = const [],
+    List<String>? tools,
     String? effort,
     String? thinkingDisplay,
     bool strictMcpConfig = false,
     bool firstParty = true,
+    String? systemPrompt,
+    String? coreSystemPrompt,
+    String? appendSystemPrompt,
   }) async {
     final root =
         from?.root ??
@@ -63,9 +67,13 @@ class Harness {
         directories: directories,
         model: model,
         sdkServers: sdkServers,
+        tools: tools,
         effort: effort,
         thinkingDisplay: thinkingDisplay,
         strictMcpConfig: strictMcpConfig,
+        systemPrompt: systemPrompt,
+        coreSystemPrompt: coreSystemPrompt,
+        appendSystemPrompt: appendSystemPrompt,
         environment: {
           'HOME': root,
           'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',

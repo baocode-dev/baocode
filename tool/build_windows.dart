@@ -75,6 +75,8 @@ const _required = [
   // installer's keys point the browsers to (windows/BrowserBridge).
   'baocode-browser-host.exe',
   'dev.baocode.browser.json',
+  // The headless virtual display helper & service (packages/bao_screen/windows).
+  'baocode-vdd-helper.exe',
   // What writes down a fast fail (windows/wer), which the app registers.
   'baocode_wer.dll',
   // The VC++ runtime, carried rather than taken from System32, which may
@@ -175,6 +177,10 @@ Future<void> main(List<String> arguments) async {
       'windows',
       '--release',
       if (channel) '--dart-define=BAOCODE_CHANNEL=true',
+      if ((Platform.environment['BAOCODE_PLUGIN_BASELINE'] ?? '')
+          .trim()
+          .isNotEmpty)
+        '--dart-define=BAOCODE_PLUGIN_BASELINE=${Platform.environment['BAOCODE_PLUGIN_BASELINE']!.trim()}',
       // Not --split-debug-info, which would also leave the app's stack
       // traces (errors.log) unnamed, as offsets.
       '--extra-gen-snapshot-options=--save-debugging-info='
