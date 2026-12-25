@@ -88,5 +88,68 @@ void main() {
     test('answers none for a missing folder', () async {
       expect(await ProjectIconScanner.scan('/no/such/folder'), isEmpty);
     });
+
+    test(
+      'handles extensionless files, dotfiles, and trailing separator',
+      () async {
+        final root = await Directory.systemTemp.createTemp('icons');
+        addTearDown(() => root.delete(recursive: true));
+        Future<void> put(String relative) =>
+            File(p.join(root.path, relative)).create(recursive: true);
+        await put('README');
+        await put('Makefile');
+        await put('.gitignore');
+        await put('.png');
+        await put('logo.png');
+        await put('assets/icon.svg');
+        final withTrailing = '${root.path}${Platform.pathSeparator}';
+        final found = await ProjectIconScanner.scan(withTrailing);
+        final relative = [
+          for (final path in found) p.relative(path, from: root.path),
+        ];
+        expect(relative, ['logo.png', p.join('assets', 'icon.svg')]);
+      },
+    );
+
+    test('skips .venv, .next, __pycache__ and similar directories', () async {
+      final root = await Directory.systemTemp.createTemp('icons');
+      addTearDown(() => root.delete(recursive: true));
+      Future<void> put(String relative) =>
+          File(p.join(root.path, relative)).create(recursive: true);
+      await put('logo.png');
+      await put('.venv/lib/logo.png');
+      await put('.next/static/logo.png');
+      await put('__pycache__/logo.png');
+      await put('.cache/logo.png');
+      await put('tmp/logo.png');
+      final found = await ProjectIconScanner.scan(root.path);
+      final relative = [
+        for (final path in found) p.relative(path, from: root.path),
+      ];
+      expect(relative, ['logo.png']);
+    });
+
+    test('stops at maxDirectories and maxFiles caps', () async {
+      final root = await Directory.systemTemp.createTemp('icons');
+      addTearDown(() => root.delete(recursive: true));
+      Future<void> put(String relative) =>
+          File(p.join(root.path, relative)).create(recursive: true);
+      await put('a/logo-a.png');
+      await put('b/logo-b.png');
+      await put('c/logo-c.png');
+      final dirCapped = await ProjectIconScanner.scan(
+        root.path,
+        maxDirectories: 2,
+      );
+      expect(dirCapped, hasLength(1));
+
+      final flat = await Directory.systemTemp.createTemp('icons-flat');
+      addTearDown(() => flat.delete(recursive: true));
+      for (var i = 0; i < 5; i++) {
+        await File(p.join(flat.path, 'logo-$i.png')).create();
+      }
+      final fileCapped = await ProjectIconScanner.scan(flat.path, maxFiles: 2);
+      expect(fileCapped.length, lessThanOrEqualTo(2));
+    });
   });
 }

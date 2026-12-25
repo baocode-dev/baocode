@@ -450,8 +450,8 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
   }
 
   /// Looks in the target's folder for pictures that may be its icon,
-  /// once: their previews as cells, kept only when the picker still
-  /// shows and the tab is still the custom one.
+  /// once: their previews are saved even if the user switched tabs mid-scan,
+  /// and shown once the custom tab is active.
   Future<void> _findCandidates() async {
     final folder = _target.folder;
     if (folder == null || _foundSearched) return;
@@ -459,6 +459,7 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
     final found = await ProjectIconPicker.scanFolder(folder);
     final cells = <_Cell>[];
     for (final path in found) {
+      if (!mounted || folder != _target.folder) return;
       final image = await _library.previewFile(path);
       if (image == null) continue;
       cells.add(
@@ -470,12 +471,10 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
         ),
       );
     }
-    if (!mounted) return;
+    if (!mounted || folder != _target.folder) return;
+    _found = cells;
     if (_tab != IconPickerTab.custom) return;
-    setState(() {
-      _found = cells;
-      _build();
-    });
+    setState(_build);
   }
 
   // --- What shows ----------------------------------------------------------

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -268,6 +269,7 @@ void main() {
           '/in/wide.jpg': fixture('wide.jpg'),
           '/in/logo.svg': fixture('logo.svg'),
           '/in/notes.txt': Uint8List.fromList('hello'.codeUnits),
+          '/in/broken.svg': Uint8List.fromList('<svg><not-closed'.codeUnits),
           '/missing.png': Uint8List(0),
         },
       );
@@ -277,19 +279,22 @@ void main() {
         final svg = await library.previewFile('/in/logo.svg');
         // Not a picture, or not there: none.
         expect(await library.previewFile('/in/notes.txt'), isNull);
+        expect(await library.previewFile('/in/broken.svg'), isNull);
         expect(await library.previewFile('/missing.png'), isNull);
         // Nothing kept by previewing.
         expect(library.images, isEmpty);
         expect(storage.files, isEmpty);
-        // As they will be kept: squared with the same id and bytes, an
-        // SVG as given.
+        // As they will be kept: squared with the same id, bytes, and
+        // luminance; an SVG as given.
         expect(jpg?.kind, IconImageKind.png);
         final kept = await library.addFile('/in/wide.jpg');
         expect(jpg?.id, kept.id);
         expect(jpg?.bytes, kept.bytes);
+        expect(jpg?.luminance, kept.luminance);
         expect(svg?.kind, IconImageKind.svg);
         final keptSvg = await library.addFile('/in/logo.svg');
         expect(svg?.id, keptSvg.id);
+        expect(svg?.luminance, keptSvg.luminance);
       });
     });
 
@@ -770,6 +775,33 @@ void main() {
         find.descendant(of: headerIcon, matching: find.byType(SvgPicture)),
         findsOneWidget,
       );
+    });
+
+    testWidgets('switching tabs mid-scan preserves found candidates', (
+      tester,
+    ) async {
+      final storage = MemoryIconStorage(
+        userFiles: {'/tmp/project/logo.svg': fixture('logo.svg')},
+      );
+      await pumpApp(tester, storage: storage);
+      final scan = Completer<List<String>>();
+      ProjectIconPicker.scanFolder = (_) => scan.future;
+      addTearDown(() {
+        ProjectIconPicker.scanFolder = ProjectIconScanner.scan;
+      });
+      await openPicker(tester);
+      await tester.tap(inPicker(find.text('Custom')));
+      await tester.pump();
+      // Switch away before the scan completes.
+      await tester.tap(inPicker(find.text('Icons')));
+      await tester.pump();
+      scan.complete(['/tmp/project/logo.svg']);
+      await settle(tester);
+      // Returning to Custom shows the saved results without re-scanning.
+      await tester.tap(inPicker(find.text('Custom')));
+      await settle(tester);
+      expect(inPicker(find.text('Found in this project')), findsOneWidget);
+      expect(cell('logo'), findsOneWidget);
     });
 
     testWidgets('an image pasted is uploaded; a file too large is refused', (

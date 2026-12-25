@@ -2283,6 +2283,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get iconPickerUploaded => 'Đã tải lên';
 
   @override
+  String get iconPickerFoundInProject => 'Found in this project';
+
+  @override
   String get iconPickerDeleteFromLibrary => 'Xóa khỏi Thư viện';
 
   @override

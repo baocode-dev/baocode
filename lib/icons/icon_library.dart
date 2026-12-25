@@ -199,23 +199,32 @@ class IconLibrary extends ChangeNotifier {
     // The id the picture will be kept under: of the bytes as given, be
     // they squared as kept or not (as [add] gives it).
     final id = sha256.convert(bytes).toString().substring(0, 20);
+    final kind = switch (format) {
+      _Format.gif => IconImageKind.gif,
+      _Format.svg => IconImageKind.svg,
+      _ => IconImageKind.png,
+    };
     var kept = bytes;
-    if (format != _Format.gif && format != _Format.svg) {
+    double? luminance;
+    if (kind == IconImageKind.png) {
       try {
-        kept = await _square(bytes);
+        final square = await _square(bytes);
+        kept = square.bytes;
+        luminance = square.luminance;
       } on Object {
         return null;
       }
+    } else if (kind == IconImageKind.svg) {
+      final result = await _inspectSvg(bytes);
+      if (!result.valid) return null;
+      luminance = result.luminance;
     }
     return IconImage(
       id: id,
-      kind: switch (format) {
-        _Format.gif => IconImageKind.gif,
-        _Format.svg => IconImageKind.svg,
-        _ => IconImageKind.png,
-      },
+      kind: kind,
       name: p.basenameWithoutExtension(path),
       bytes: kept,
+      luminance: luminance,
     );
     // Not kept: not in _images, not written. addFile gives it, as kept,
     // once the user picks it.

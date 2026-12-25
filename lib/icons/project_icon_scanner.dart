@@ -27,6 +27,12 @@ class ProjectIconScanner {
   /// ios/Runner/Assets.xcassets/AppIcon.appiconset, no further.
   static const depth = 4;
 
+  /// How many directories [scan] enters, at most.
+  static const maxDirectories = 250;
+
+  /// How many files [scan] inspects, at most.
+  static const maxFiles = 2000;
+
   /// The folders not looked into (their names, anywhere).
   static const _skipped = {
     '.git',
@@ -36,6 +42,25 @@ class ProjectIconScanner {
     '.gradle',
     '.idea',
     '.vscode',
+    '.venv',
+    'venv',
+    '.virtualenv',
+    '__pycache__',
+    '.pytest_cache',
+    '.mypy_cache',
+    '.ruff_cache',
+    '.tox',
+    '.next',
+    '.nuxt',
+    '.svelte-kit',
+    '.turbo',
+    '.cache',
+    '.output',
+    '.parcel-cache',
+    '.angular',
+    '.terraform',
+    '.cxx',
+    '.expo',
     'node_modules',
     'build',
     'dist',
@@ -44,6 +69,9 @@ class ProjectIconScanner {
     'target',
     'pods',
     'coverage',
+    'tmp',
+    'temp',
+    'logs',
     'test',
     'tests',
     '__tests__',
@@ -58,47 +86,59 @@ class ProjectIconScanner {
 
   /// Looks for candidates in [root], best first (their absolute paths);
   /// none when there is no such folder.
-  static Future<List<String>> scan(String root) async {
+  static Future<List<String>> scan(
+    String root, {
+    int maxDirectories = maxDirectories,
+    int maxFiles = maxFiles,
+  }) async {
     final directory = Directory(root);
     if (!await directory.exists()) return const [];
     final found = <ProjectIconCandidate>[];
-    await _walk(root, directory, 0, found);
-    return [for (final candidate in _best(found)) p.join(root, candidate.path)];
-  }
-
-  static Future<void> _walk(
-    String root,
-    Directory directory,
-    int depth,
-    List<ProjectIconCandidate> found,
-  ) async {
-    final List<FileSystemEntity> entries;
-    try {
-      entries = await directory.list(followLinks: false).toList();
-    } on FileSystemException {
-      return;
-    }
-    for (final entry in entries) {
-      final name = p.basename(entry.path);
-      if (entry is Link) continue;
-      if (entry is Directory) {
-        if (depth >= ProjectIconScanner.depth) continue;
-        if (_skipped.contains(name.toLowerCase())) continue;
-        await _walk(root, entry, depth + 1, found);
+    final queue = <(Directory, int)>[(directory, 0)];
+    var directories = 0;
+    var files = 0;
+    var limitReached = false;
+    while (queue.isNotEmpty && directories < maxDirectories && !limitReached) {
+      final (current, level) = queue.removeAt(0);
+      directories++;
+      try {
+        await for (final entry in current.list(followLinks: false)) {
+          if (entry is Link) continue;
+          final name = p.basename(entry.path);
+          if (entry is Directory) {
+            if (level >= depth) continue;
+            if (_skipped.contains(name.toLowerCase())) continue;
+            if (directories + queue.length < maxDirectories) {
+              queue.add((entry, level + 1));
+            }
+            continue;
+          }
+          if (entry is! File) continue;
+          if (files >= maxFiles) {
+            limitReached = true;
+            break;
+          }
+          files++;
+          final ext = p.extension(name).toLowerCase();
+          if (ext.isEmpty || !extensions.contains(ext.substring(1))) {
+            continue;
+          }
+          // The path as ranked: relative, on / separators.
+          final relative = p.posix.normalize(
+            p.relative(entry.path, from: root).replaceAll('\\', '/'),
+          );
+          if (_score(relative) case final score when score > 0) {
+            found.add((path: relative, score: score));
+          }
+        }
+      } on FileSystemException {
         continue;
       }
-      if (entry is! File) continue;
-      if (!extensions.contains(p.extension(name).substring(1).toLowerCase())) {
-        continue;
-      }
-      // The path as ranked: relative, on / separators.
-      final relative = p.posix
-          .normalize(entry.path.substring(root.length + 1))
-          .replaceAll('\\', '/');
-      if (_score(relative) case final score when score > 0) {
-        found.add((path: relative, score: score));
-      }
     }
+    return [
+      for (final candidate in _best(found))
+        p.join(root, p.joinAll(p.posix.split(candidate.path))),
+    ];
   }
 
   /// [paths] (each relative to the project's root, on / separators)
