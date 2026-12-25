@@ -66,10 +66,9 @@ Future<int> fileByteSize(String path) =>
 
 Future<Object?> fileStamp(String path) async => null;
 
-Future<({int size, Stream<Uint8List> bytes})> readFilePieces(
-  String path,
-  int length,
-) => Future.error(UnsupportedError('Local editing requires the desktop app'));
+Future<({int size, int totalSize, int offset, Stream<Uint8List> bytes})>
+readFilePieces(String path, int length, {int offset = 0, int? expectedSize}) =>
+    Future.error(UnsupportedError('Local editing requires the desktop app'));
 
 Future<void> writeFilePieces(String path, Stream<Uint8List> bytes) =>
     Future.error(UnsupportedError('Local editing requires the desktop app'));
