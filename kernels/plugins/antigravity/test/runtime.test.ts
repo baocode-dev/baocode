@@ -942,9 +942,11 @@ with zipfile.ZipFile(${JSON.stringify(zipPath)}, "w") as zf:
       );
     }
     const stalePart = path.join(managed.binDir, ".part-1.6.1-darwin_arm64.tar.gz");
+    const staleStage = path.join(managed.binDir, ".stage-1.6.1-999-123");
     const keepPart = path.join(managed.binDir, ".part-1.6.4-darwin_arm64.tar.gz");
     const customDir = path.join(managed.binDir, "custom-notes");
     writeFileSync(stalePart, "stale");
+    mkdirSync(staleStage);
     writeFileSync(keepPart, "resuming");
     mkdirSync(customDir);
 
@@ -955,11 +957,13 @@ with zipfile.ZipFile(${JSON.stringify(zipPath)}, "w") as zf:
     expect(removed).toContain("1.6.0");
     expect(removed).toContain("1.6.1");
     expect(removed).toContain(".part-1.6.1-darwin_arm64.tar.gz");
+    expect(removed).toContain(".stage-1.6.1-999-123");
     expect(existsSync(path.join(managed.binDir, "1.6.0"))).toBe(false);
     expect(existsSync(path.join(managed.binDir, "1.6.1"))).toBe(false);
     expect(existsSync(path.join(managed.binDir, "1.6.2"))).toBe(true);
     expect(existsSync(path.join(managed.binDir, "1.6.3"))).toBe(true);
     expect(existsSync(stalePart)).toBe(false);
+    expect(existsSync(staleStage)).toBe(false);
     expect(existsSync(keepPart)).toBe(true);
     expect(existsSync(customDir)).toBe(true);
 

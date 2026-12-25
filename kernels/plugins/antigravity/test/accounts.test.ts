@@ -1267,6 +1267,32 @@ process.stdin.on("data", (chunk) => {
       readGeminiDirTokenIdentity(home)!.fingerprint,
     );
 
+    // Probed-email account (slot has email metadata, token file itself has no
+    // email claim) must still accept refresh_token rotation without reverting.
+    const srcProbed = path.join(dir, "srcProbed");
+    const probedFile = path.join(srcProbed, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(probedFile), { recursive: true });
+    writeFileSync(
+      probedFile,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-probe-1" } }),
+      "utf8",
+    );
+    const slotProbed = store.upsertFromGeminiDir(srcProbed, {
+      email: "probed@example.com",
+      makeActive: true,
+    })!;
+    expect(slotProbed.email).toBe("probed@example.com");
+    expect(readGeminiDirTokenIdentity(store.slotGeminiDir(slotProbed.id))!.email).toBeNull();
+    writeFileSync(
+      anonHomeToken,
+      JSON.stringify({ token: { access_token: "at", refresh_token: "rt-probe-2" } }),
+      "utf8",
+    );
+    expect(store.syncActiveToVault(home)).toBe(true);
+    expect(store.find(slotProbed.id)!.fingerprint).toBe(
+      readGeminiDirTokenIdentity(home)!.fingerprint,
+    );
+
     // `activate` back to A must not corrupt B either when `home` still has A's token.
     store.activate(slotB.id, home);
     writeToken(home, "alpha@gmail.com", "rt-alpha-refreshed-2");

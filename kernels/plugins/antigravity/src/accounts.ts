@@ -1124,11 +1124,18 @@ export class AgyAccountStore {
             a.id !== active.id && a.email?.trim().toLowerCase() === homeEmail,
         )
       : undefined;
+    const activeGemini = this.slotGeminiDir(active.id);
+    const activeTokenEmail =
+      readGeminiDirTokenIdentity(activeGemini)?.email?.trim().toLowerCase() ||
+      null;
     const emailMismatch =
       (activeEmail !== null && homeEmail !== null && activeEmail !== homeEmail) ||
       (activeEmail === null && otherOwnerByEmail !== undefined);
+    // Only reject an email-less token when the active slot's own token file
+    // actually embeds an email; probed-email accounts rotate refresh tokens
+    // without an embedded email claim.
     const emailMissingMismatch =
-      activeEmail !== null &&
+      activeTokenEmail !== null &&
       homeEmail === null &&
       identity.fingerprint !== active.fingerprint;
     const otherOwnerByFingerprint =
@@ -1157,7 +1164,6 @@ export class AgyAccountStore {
       }
       // Restore the active slot's credentials into `homeDir` so the stale
       // foreign token does not linger for subsequent calls.
-      const activeGemini = this.slotGeminiDir(active.id);
       if (hasGeminiDirTokens(activeGemini)) {
         copyTokensBetweenDirs(activeGemini, homeDir, {
           isWindows: this.isWindows,
@@ -1166,7 +1172,7 @@ export class AgyAccountStore {
       return false;
     }
 
-    const targetGemini = this.slotGeminiDir(active.id);
+    const targetGemini = activeGemini;
     mkdirSync(targetGemini, { recursive: true });
     const copied = copyTokensBetweenDirs(homeDir, targetGemini, {
       isWindows: this.isWindows,

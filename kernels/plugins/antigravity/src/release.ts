@@ -1762,6 +1762,16 @@ export class ManagedAgy {
         removed.push(entry.name);
         continue;
       }
+      if (entry.name.startsWith(".stage-")) {
+        if (!includeParts || !entry.isDirectory() || entry.isSymbolicLink()) continue;
+        try {
+          await rm(full, { recursive: true, force: true });
+          removed.push(entry.name);
+        } catch {
+          // Locked by another process; retried later.
+        }
+        continue;
+      }
       if (keep.size === 0) continue;
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
       if (!AGY_VERSION_PATTERN.test(entry.name)) continue;
