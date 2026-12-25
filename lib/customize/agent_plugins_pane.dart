@@ -5254,8 +5254,12 @@ class _PluginStatusSection extends StatelessWidget {
           if (cards.isNotEmpty) const SizedBox(height: 18),
           SettingsCard(
             children: [
-              for (final group in quota!.groups)
-                _PluginQuotaGroupRow(group: group, locale: locale, now: now),
+              if (quota!.groups.isNotEmpty)
+                _PluginQuotaGroupsView(
+                  groups: quota!.groups,
+                  locale: locale,
+                  now: now,
+                ),
               if (quota!.updatedAtDateTime case final updated?)
                 Padding(
                   padding: const EdgeInsets.symmetric(
@@ -5589,16 +5593,16 @@ class _PluginAccountRow extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Wrap(
                   spacing: 6,
-                  runSpacing: 4,
+                  runSpacing: 2,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
@@ -5630,106 +5634,102 @@ class _PluginAccountRow extends StatelessWidget {
                         tone: _BadgeTone.warning,
                         compact: true,
                       ),
+                    if (showEmail)
+                      Text(
+                        email,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: SettingsText.description.copyWith(
+                          fontSize: 11.5,
+                          color: SettingsColors.textTertiary,
+                        ),
+                      ),
                   ],
                 ),
-                if (showEmail) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    email,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: SettingsText.description.copyWith(
-                      fontSize: 11.5,
-                      color: SettingsColors.textSecondary,
-                    ),
-                  ),
-                ],
-                if (account.quotaGroups.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  for (final group in account.quotaGroups)
-                    _PluginQuotaGroupRow(
-                      group: group,
-                      locale: locale,
-                      now: now,
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                    ),
-                ] else if (account.error == null) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    l10n.modelsAccountQuotaUnknown,
-                    style: SettingsText.description.copyWith(fontSize: 11.5),
-                  ),
-                ],
-                if (account.error case final err?
-                    when err.trim().isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  SelectableText(
-                    _sanitizeText(l10n, err.trim()),
-                    maxLines: 2,
-                    style: SettingsText.description.copyWith(
-                      fontSize: 11.5,
-                      color: themeColors['errorForeground'],
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (canActivate && !isActive && account.enabled) ...[
-                IdeButton(
-                  label: l10n.pluginsAccountUse,
-                  secondary: true,
-                  onPressed: busy ? null : onActivate,
-                ),
-                const SizedBox(width: 6),
-              ],
-              IdeActionButton(
-                icon: Codicons.refresh,
-                iconWidget: refreshing
-                    ? IdeSpinning(
-                        Icon(
-                          Codicons.sync,
-                          size: 14,
-                          color: IdeActionButton.foreground,
-                        ),
-                      )
-                    : null,
-                tooltip: l10n.modelsAccountRefreshQuota(account.label),
-                iconSize: 14,
-                onPressed: busy ? null : onRefreshQuota,
               ),
-              if (canToggle) ...[
-                const SizedBox(width: 6),
-                IdeSwitch(
-                  value: account.enabled,
-                  enabled: !busy,
-                  height: 18,
-                  semanticLabel: l10n.modelsAccountEnable(account.label),
-                  onChanged: onToggleEnabled,
-                ),
-              ],
-              const SizedBox(width: 4),
-              SidebarMenu(
-                width: 160,
-                placement: (
-                  side: FloatingSide.bottom,
-                  align: FloatingAlign.end,
-                ),
-                items: () => menuItems,
-                builder: (context, menuState) => IdeActionButton(
-                  icon: Codicons.ellipsis,
-                  tooltip: l10n.modelsMore,
-                  iconSize: 14,
-                  checked: menuState.isOpen,
-                  onPressed: busy ? null : menuState.open,
-                ),
+              const SizedBox(width: 12),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (canActivate && !isActive && account.enabled) ...[
+                    IdeButton(
+                      label: l10n.pluginsAccountUse,
+                      secondary: true,
+                      onPressed: busy ? null : onActivate,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  IdeActionButton(
+                    icon: Codicons.refresh,
+                    iconWidget: refreshing
+                        ? IdeSpinning(
+                            Icon(
+                              Codicons.sync,
+                              size: 14,
+                              color: IdeActionButton.foreground,
+                            ),
+                          )
+                        : null,
+                    tooltip: l10n.modelsAccountRefreshQuota(account.label),
+                    iconSize: 14,
+                    onPressed: busy ? null : onRefreshQuota,
+                  ),
+                  if (canToggle) ...[
+                    const SizedBox(width: 6),
+                    IdeSwitch(
+                      value: account.enabled,
+                      enabled: !busy,
+                      height: 18,
+                      semanticLabel: l10n.modelsAccountEnable(account.label),
+                      onChanged: onToggleEnabled,
+                    ),
+                  ],
+                  const SizedBox(width: 4),
+                  SidebarMenu(
+                    width: 160,
+                    placement: (
+                      side: FloatingSide.bottom,
+                      align: FloatingAlign.end,
+                    ),
+                    items: () => menuItems,
+                    builder: (context, menuState) => IdeActionButton(
+                      icon: Codicons.ellipsis,
+                      tooltip: l10n.modelsMore,
+                      iconSize: 14,
+                      checked: menuState.isOpen,
+                      onPressed: busy ? null : menuState.open,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
+          if (account.quotaGroups.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _PluginQuotaGroupsView(
+              groups: account.quotaGroups,
+              locale: locale,
+              now: now,
+              padding: EdgeInsets.zero,
+            ),
+          ] else if (account.error == null) ...[
+            const SizedBox(height: 4),
+            Text(
+              l10n.modelsAccountQuotaUnknown,
+              style: SettingsText.description.copyWith(fontSize: 11.5),
+            ),
+          ],
+          if (account.error case final err? when err.trim().isNotEmpty) ...[
+            const SizedBox(height: 4),
+            SelectableText(
+              _sanitizeText(l10n, err.trim()),
+              maxLines: 2,
+              style: SettingsText.description.copyWith(
+                fontSize: 11.5,
+                color: themeColors['errorForeground'],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -5842,8 +5842,12 @@ class _PluginStatusCardView extends StatelessWidget {
             _ => _ProgressBar(value: progress.value?.clamp(0.0, 1.0)),
           },
         ),
-      for (final group in card.quotaGroups)
-        _PluginQuotaGroupRow(group: group, locale: locale, now: now),
+      if (card.quotaGroups.isNotEmpty)
+        _PluginQuotaGroupsView(
+          groups: card.quotaGroups,
+          locale: locale,
+          now: now,
+        ),
       for (final row in card.rows)
         _PluginStatusRowView(
           row: row,
@@ -6051,18 +6055,146 @@ class _PluginStatusRowViewState extends State<_PluginStatusRowView> {
   }
 }
 
+class _PluginQuotaGroupsView extends StatelessWidget {
+  const _PluginQuotaGroupsView({
+    required this.groups,
+    required this.locale,
+    required this.now,
+    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+  });
+
+  final List<PluginQuotaGroup> groups;
+  final String locale;
+  final DateTime now;
+  final EdgeInsetsGeometry padding;
+
+  static const _twoColumnMinWidth = 520.0;
+  static const _columnGap = 20.0;
+  static const _rowGap = 10.0;
+
+  @override
+  Widget build(BuildContext context) {
+    if (groups.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: padding,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final twoCol = constraints.maxWidth >= _twoColumnMinWidth;
+          if (groups.length == 1) {
+            return _PluginQuotaGroupRow(
+              group: groups.first,
+              locale: locale,
+              now: now,
+              padding: EdgeInsets.zero,
+              twoColumnBuckets: twoCol && groups.first.buckets.length >= 2,
+            );
+          }
+          if (!twoCol) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (i, group) in groups.indexed) ...[
+                  if (i > 0) const SizedBox(height: _rowGap),
+                  _PluginQuotaGroupRow(
+                    group: group,
+                    locale: locale,
+                    now: now,
+                    padding: EdgeInsets.zero,
+                  ),
+                ],
+              ],
+            );
+          }
+          final rows = <Widget>[];
+          for (var i = 0; i < groups.length; i += 2) {
+            if (i > 0) rows.add(const SizedBox(height: _rowGap));
+            final left = groups[i];
+            if (i + 1 < groups.length) {
+              final right = groups[i + 1];
+              rows.add(
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: _PluginQuotaGroupRow(
+                        group: left,
+                        locale: locale,
+                        now: now,
+                        padding: EdgeInsets.zero,
+                        separateHeader: true,
+                      ),
+                    ),
+                    const SizedBox(width: _columnGap),
+                    Expanded(
+                      child: _PluginQuotaGroupRow(
+                        group: right,
+                        locale: locale,
+                        now: now,
+                        padding: EdgeInsets.zero,
+                        separateHeader: true,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            } else if (left.buckets.length >= 2) {
+              rows.add(
+                _PluginQuotaGroupRow(
+                  group: left,
+                  locale: locale,
+                  now: now,
+                  padding: EdgeInsets.zero,
+                  twoColumnBuckets: true,
+                  separateHeader: true,
+                ),
+              );
+            } else {
+              rows.add(
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: _PluginQuotaGroupRow(
+                        group: left,
+                        locale: locale,
+                        now: now,
+                        padding: EdgeInsets.zero,
+                        separateHeader: true,
+                      ),
+                    ),
+                    const SizedBox(width: _columnGap),
+                    const Expanded(child: SizedBox.shrink()),
+                  ],
+                ),
+              );
+            }
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: rows,
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _PluginQuotaGroupRow extends StatelessWidget {
   const _PluginQuotaGroupRow({
     required this.group,
     required this.locale,
     required this.now,
-    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+    this.padding = const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    this.twoColumnBuckets = false,
+    this.separateHeader = false,
   });
 
   final PluginQuotaGroup group;
   final String locale;
   final DateTime now;
   final EdgeInsetsGeometry padding;
+  final bool twoColumnBuckets;
+  final bool separateHeader;
 
   String _windowLabel(AppLocalizations l10n, PluginQuotaBucket bucket) {
     final named = bucket.name.resolve(locale).trim();
@@ -6080,7 +6212,23 @@ class _PluginQuotaGroupRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final headingText = group.name.resolve(locale);
-    final single = group.buckets.length == 1;
+    final inlineSingle = !separateHeader && group.buckets.length == 1;
+    final headingStyle = SettingsText.label.copyWith(
+      fontSize: 12,
+      height: 16 / 12,
+      fontWeight: FontWeight.w500,
+    );
+    final windowStyle = SettingsText.description.copyWith(
+      fontSize: 11.5,
+      height: 15 / 11.5,
+      color: SettingsColors.textTertiary,
+    );
+    final detailStyle = SettingsText.description.copyWith(
+      fontSize: 11.5,
+      height: 15 / 11.5,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
     Widget buildBucket(PluginQuotaBucket bucket, {required bool inlineTitle}) {
       final reset = bucket.resetDateTime;
       final over = reset != null && !reset.isAfter(now);
@@ -6099,45 +6247,45 @@ class _PluginQuotaGroupRow extends StatelessWidget {
           l10n.pluginsQuotaResets(rawReset),
       ].join(' · ');
       final window = _windowLabel(l10n, bucket);
+      final header = inlineTitle
+          ? Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 2,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(headingText, style: headingStyle),
+                    if (window.isNotEmpty && window != headingText)
+                      Text(window, style: windowStyle),
+                  ],
+                ),
+                Text(detail, style: detailStyle),
+              ],
+            )
+          : Row(
+              children: [
+                if (window.isNotEmpty) Text(window, style: windowStyle),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    detail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: detailStyle,
+                  ),
+                ),
+              ],
+            );
       Widget block = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 2,
-            children: [
-              Wrap(
-                spacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (inlineTitle)
-                    Text(
-                      headingText,
-                      style: SettingsText.label.copyWith(
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  if (window.isNotEmpty &&
-                      (!inlineTitle || window != headingText))
-                    Text(
-                      window,
-                      style: SettingsText.description.copyWith(
-                        color: SettingsColors.textTertiary,
-                      ),
-                    ),
-                ],
-              ),
-              Text(
-                detail,
-                style: SettingsText.description.copyWith(
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
+          header,
+          const SizedBox(height: 4),
           Container(
             height: 4,
             alignment: AlignmentDirectional.centerStart,
@@ -6164,20 +6312,45 @@ class _PluginQuotaGroupRow extends StatelessWidget {
       return block;
     }
 
+    final bucketWidgets = <Widget>[];
+    if (twoColumnBuckets && group.buckets.length >= 2) {
+      for (var i = 0; i < group.buckets.length; i += 2) {
+        if (i > 0) bucketWidgets.add(const SizedBox(height: 6));
+        final left = buildBucket(group.buckets[i], inlineTitle: false);
+        final right = i + 1 < group.buckets.length
+            ? buildBucket(group.buckets[i + 1], inlineTitle: false)
+            : const SizedBox.shrink();
+        bucketWidgets.add(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: left),
+              const SizedBox(width: _PluginQuotaGroupsView._columnGap),
+              Expanded(child: right),
+            ],
+          ),
+        );
+      }
+    } else {
+      for (final (i, bucket) in group.buckets.indexed) {
+        if (i > 0) bucketWidgets.add(const SizedBox(height: 6));
+        bucketWidgets.add(buildBucket(bucket, inlineTitle: inlineSingle));
+      }
+    }
+
     Widget content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!single) ...[
+        if (!inlineSingle) ...[
           Text(
             headingText,
-            style: SettingsText.label.copyWith(fontWeight: FontWeight.w500),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: headingStyle,
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 5),
         ],
-        for (final (i, bucket) in group.buckets.indexed) ...[
-          if (i > 0) const SizedBox(height: 12),
-          buildBucket(bucket, inlineTitle: single),
-        ],
+        ...bucketWidgets,
       ],
     );
     final detail = group.description?.resolve(locale).trim();

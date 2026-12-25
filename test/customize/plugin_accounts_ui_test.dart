@@ -842,4 +842,149 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'Antigravity account row aligns full-width quota grid with header and footer in compact 2 columns',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final resetIso = DateTime.now()
+          .toUtc()
+          .add(const Duration(days: 2, hours: 1))
+          .toIso8601String();
+      final record = _multiRecord('antigravity', 'Antigravity');
+      final snapshot = PluginAccountsSnapshot(
+        activeAccountId: 'a1',
+        balanceStrategy: 'fill-first',
+        balanceOptions: record.manifest.accounts!.resolvedBalanceOptions,
+        canToggle: true,
+        canActivate: true,
+        canRename: true,
+        canReorder: true,
+        accounts: [
+          PluginAccountInfo(
+            id: 'a1',
+            label: 'ui***np@gmail.com',
+            email: 'ui***np@gmail.com',
+            enabled: true,
+            active: true,
+            quotaGroups: [
+              PluginQuotaGroup(
+                name: const LocalizedText.plain('Gemini Models'),
+                buckets: [
+                  const PluginQuotaBucket(
+                    id: 'g-5h',
+                    window: '5h',
+                    name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                    remainingFraction: 1.0,
+                  ),
+                  PluginQuotaBucket(
+                    id: 'g-week',
+                    window: 'weekly',
+                    name: const LocalizedText({'en': 'Weekly', 'zh': '每周'}),
+                    remainingFraction: 0.44,
+                    resetTime: resetIso,
+                  ),
+                ],
+              ),
+              const PluginQuotaGroup(
+                name: LocalizedText.plain('Claude and GPT models'),
+                buckets: [
+                  PluginQuotaBucket(
+                    id: 'c-5h',
+                    window: '5h',
+                    name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                    remainingFraction: 1.0,
+                  ),
+                  PluginQuotaBucket(
+                    id: 'c-week',
+                    window: 'weekly',
+                    name: LocalizedText({'en': 'Weekly', 'zh': '每周'}),
+                    remainingFraction: 1.0,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      );
+      final manager = _FakeMultiAccountPluginManager(
+        installed: [record],
+        accounts: {'antigravity': snapshot},
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: AgentPluginsPane(
+              manager: manager,
+              selectedPluginId: 'antigravity',
+              selectionToken: 1,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final accountRowFinder = find.byKey(
+        const ValueKey('plugin-account:antigravity:a1'),
+      );
+      final accountRowRect = tester.getRect(accountRowFinder);
+      final labelRect = tester.getRect(find.text('ui***np@gmail.com'));
+      final geminiRect = tester.getRect(find.text('Gemini Models'));
+      final claudeRect = tester.getRect(find.text('Claude and GPT models'));
+      final addButtonRect = tester.getRect(
+        find.byWidgetPredicate((w) => w is IdeButton && w.label == '添加账号'),
+      );
+      final moreButtonRect = tester.getRect(
+        find.descendant(
+          of: accountRowFinder,
+          matching: find.byWidgetPredicate(
+            (w) => w is IdeActionButton && w.icon == Codicons.ellipsis,
+          ),
+        ),
+      );
+
+      // Two quota groups render side-by-side on the same top baseline.
+      expect(
+        (geminiRect.top - claudeRect.top).abs(),
+        lessThan(1.0),
+        reason: 'Two quota groups should sit side-by-side on desktop width',
+      );
+      expect(claudeRect.left, greaterThan(geminiRect.right));
+
+      // Left edge aligns with the account label.
+      expect((geminiRect.left - labelRect.left).abs(), lessThan(1.0));
+
+      // Rightmost quota text aligns with the card's right content edge
+      // (matching the overflow button and the Add Account button below),
+      // rather than stopping short beside the header action buttons.
+      final quotaDetailRects = tester
+          .widgetList<Text>(
+            find.descendant(
+              of: accountRowFinder,
+              matching: find.textContaining('已用'),
+            ),
+          )
+          .length;
+      expect(quotaDetailRects, equals(4));
+      final maxQuotaRight = find
+          .descendant(of: accountRowFinder, matching: find.textContaining('已用'))
+          .evaluate()
+          .map((e) => tester.getRect(find.byElementPredicate((el) => el == e)))
+          .map((r) => r.right)
+          .reduce((a, b) => a > b ? a : b);
+      expect((maxQuotaRight - addButtonRect.right).abs(), lessThan(1.0));
+      expect((maxQuotaRight - moreButtonRect.right).abs(), lessThan(1.0));
+
+      // Compact height: 4 quota buckets + header fits well under 140px.
+      expect(accountRowRect.height, lessThan(140.0));
+    },
+  );
 }
