@@ -509,6 +509,8 @@ abstract final class SessionTools {
                   final model? => ', on $model',
                   null => '',
                 }}.',
+            if (session.goal case final goal?)
+              'Goal (${goal.state.name}): ${goal.condition}',
             if (_waitsFor(session) case final asked?)
               '$asked Only the user can answer it.',
             for (final (_, message) in session.queued)
@@ -559,10 +561,7 @@ abstract final class SessionTools {
                 "beside the repository's folder (default: inherit working "
                 'directory).',
           },
-          'role': {
-            'type': 'string',
-            'description': 'Optional alias for name.',
-          },
+          'role': {'type': 'string', 'description': 'Optional alias for name.'},
           'agent': {
             'type': 'string',
             'description':
@@ -707,18 +706,23 @@ abstract final class SessionTools {
               spawned = true;
               SessionTools.releaseSpawnCleanup(plan, run: false);
               final suppressAutoReport = _suppressAutoReport(call, thread);
+              final handAsGoal = _isGoalCommand(text);
+              final worktreeNote = switch (worktree) {
+                (:final path, :final branch) =>
+                  'Work in $path (branch $branch, a worktree made for this '
+                      'task): read and edit the files and run the commands '
+                      'there.',
+                null => null,
+              };
               _hand(
                 workspace,
                 call,
                 thread,
-                switch (worktree) {
-                  (:final path, :final branch) =>
-                    'Work in $path (branch $branch, a worktree made for this '
-                        'task): read and edit the files and run the commands '
-                        'there.\n\n$text',
-                  null => text,
-                },
+                handAsGoal || worktreeNote == null
+                    ? text
+                    : '$worktreeNote\n\n$text',
                 replaceSystemNote: plan.workerSystemNote,
+                extraNote: handAsGoal ? worktreeNote : null,
               );
               return [
                 'Started: ${plan.assignedName} in ${project.name}'
@@ -730,6 +734,9 @@ abstract final class SessionTools {
                   'It works in $path, on the new branch $branch.',
                 if (forkedRecord != null)
                   'Forked context from caller conversation.',
+                if (handAsGoal)
+                  'Forwarded /goal directly (check session_read for goal '
+                      'activation).',
                 if (suppressAutoReport)
                   'Updates arrive on the shared board via board_post (@mentions); '
                       'end your turn once all workers are spawned and wait for '
@@ -800,11 +807,7 @@ abstract final class SessionTools {
             _select(session.models, model.id);
           }
           if (requestedEffort != null) {
-            _selectEffortIfPresent(
-              session,
-              model?.id ?? '',
-              requestedEffort,
-            );
+            _selectEffortIfPresent(session, model?.id ?? '', requestedEffort);
           }
           // A bot's leave (all, with no one at the computer) not passed on:
           // the user's default for new conversations.
@@ -820,13 +823,23 @@ abstract final class SessionTools {
           if (requestedName != null) {
             workspace.rename(thread, requestedName);
           }
-          _hand(workspace, call, thread, switch (worktree) {
+          final handAsGoal = _isGoalCommand(text);
+          final worktreeNote = switch (worktree) {
             (:final path, :final branch) =>
               'Work in $path (branch $branch, a worktree made for this '
                   'task): read and edit the files and run the commands '
-                  'there.\n\n$text',
-            null => text,
-          });
+                  'there.',
+            null => null,
+          };
+          _hand(
+            workspace,
+            call,
+            thread,
+            handAsGoal || worktreeNote == null
+                ? text
+                : '$worktreeNote\n\n$text',
+            extraNote: handAsGoal ? worktreeNote : null,
+          );
           return [
             'Started: ${idOf(thread)} in ${project.name}'
                 '${switch (_modelOf(thread)) {
@@ -837,6 +850,9 @@ abstract final class SessionTools {
               'It works in $path, on the new branch $branch.',
             if (forkedRecord != null)
               'Forked context from caller conversation.',
+            if (handAsGoal)
+              'Forwarded /goal directly (check session_read for goal '
+                  'activation).',
             _toldOf(call.cwd),
           ].join(' ');
         },
@@ -853,9 +869,11 @@ abstract final class SessionTools {
             'itself once done, failed, or waiting on the user; in Orchestrator '
             'Mode prefer board_post (@name) for coordination. Not given while '
             'it waits on the user (they decide that), nor the same message '
-            'twice. '
-            'With [model], it goes on on that model (as the user would pick '
-            'it). Only what the user has you hand on.',
+            'twice. With [model] and/or [effort], it goes on on that model '
+            'and reasoning effort level (as the user would pick them). A '
+            'message starting with /goal is forwarded unwrapped so the target '
+            'session can handle it as a command. Only what the user has you '
+            'hand on.',
         {
           'session': sessionId,
           'text': {'type': 'string'},
@@ -864,6 +882,12 @@ abstract final class SessionTools {
             'description':
                 'The model it goes on on, its id as session_models lists '
                 'them; the one it is on if none.',
+          },
+          'effort': {
+            'type': 'string',
+            'description':
+                'Optional reasoning effort level id (as session_models lists '
+                'them).',
           },
         },
         (input, call) async {
@@ -888,6 +912,7 @@ abstract final class SessionTools {
                 'until its turn ends. Try again then (session_wait).';
           }
           final working = session.isStreaming;
+          String? selectedModelId;
           if (input['model'] case final String name
               when name.trim().isNotEmpty) {
             final model = _modelNamed(
@@ -899,21 +924,35 @@ abstract final class SessionTools {
                   'restart it on another upstream. Try again once its turn '
                   'ends (session_wait).';
             }
+            selectedModelId = model.id;
             _select(session.models, model.id);
           }
+          if (input['effort'] case final String effort
+              when effort.trim().isNotEmpty) {
+            _selectEffortIfPresent(
+              session,
+              selectedModelId ?? '',
+              effort.trim(),
+            );
+          }
+          final handAsGoal = _isGoalCommand(text);
           final suppressAutoReport = _suppressAutoReport(call, thread);
           _hand(workspace, call, thread, text);
           _sent[key] = (text, now);
+          final goalNote = handAsGoal
+              ? ' Forwarded /goal directly (check session_read for goal '
+                    'activation).'
+              : '';
           if (suppressAutoReport) {
             return working
                 ? 'Queued: it is at work, and takes this up once its turn '
-                      'ends.'
-                : 'Sent: it is on it.';
+                      'ends.$goalNote'
+                : 'Sent: it is on it.$goalNote';
           }
           return working
               ? 'Queued: it is at work, and takes this up once its turn '
-                    'ends. ${_toldOf(call.cwd)}'
-              : 'Sent: it is on it. ${_toldOf(call.cwd)}';
+                    'ends.$goalNote ${_toldOf(call.cwd)}'
+              : 'Sent: it is on it.$goalNote ${_toldOf(call.cwd)}';
         },
         required: ['session', 'text'],
         summary: titled,
@@ -1242,10 +1281,12 @@ abstract final class SessionTools {
               worktreeClean &&
               host is! SshHost) {
             try {
-              final removed = await git_platform.runGit(
-                ['worktree', 'remove', '--', worktreePath],
-                workingDirectory: project.root,
-              );
+              final removed = await git_platform.runGit([
+                'worktree',
+                'remove',
+                '--',
+                worktreePath,
+              ], workingDirectory: project.root);
               if (removed.exitCode == 0) {
                 removedWorktree = true;
                 _worktrees.remove(thread);
@@ -1317,6 +1358,11 @@ abstract final class SessionTools {
   /// shown as such, with what the agent there should know of it. The one
   /// asking is told when it is done ([_Reports]), unless suppressed by the
   /// worker-to-worker P2P anti-echo guard.
+  static final _goalCommand = RegExp(r'^/goal(?:\s|$)');
+
+  static bool _isGoalCommand(String text) =>
+      _goalCommand.hasMatch(text.trimLeft());
+
   static void _hand(
     Workspace workspace,
     ClaudeSdkCall call,
@@ -1394,16 +1440,14 @@ abstract final class SessionTools {
     if (extraNote != null && extraNote.trim().isNotEmpty) {
       notes.add(_wrapReminder(extraNote));
     }
-    thread.session.send(
-      ComposerMessage(
-        text: agentMessage(
-          fromLabel,
-          text,
-          session: from == null || bot != null ? null : idOf(from),
-        ),
-      ),
-      notes: notes,
-    );
+    final payload = _isGoalCommand(text)
+        ? text.trimLeft()
+        : agentMessage(
+            fromLabel,
+            text,
+            session: from == null || bot != null ? null : idOf(from),
+          );
+    thread.session.send(ComposerMessage(text: payload), notes: notes);
   }
 
   /// [text] as a message from another agent, [from] it: shown as its card.
@@ -1832,9 +1876,7 @@ class _Reports {
     // orchestrator sessions keep receiving worker reports.
     if (!SessionToolsSetting.current()) {
       for (final entry in [..._told.entries]) {
-        entry.value.removeWhere(
-          (by) => !_isOrchestratorTracked(entry.key, by),
-        );
+        entry.value.removeWhere((by) => !_isOrchestratorTracked(entry.key, by));
         if (entry.value.isEmpty) _forget(entry.key);
       }
       _undelivered.removeWhere(
@@ -1912,11 +1954,7 @@ class _Reports {
           bridge?.displayNameForSession(to, fromId) ?? from.title;
       session.send(
         ComposerMessage(
-          text: SessionTools.agentMessage(
-            displayName,
-            text,
-            session: fromId,
-          ),
+          text: SessionTools.agentMessage(displayName, text, session: fromId),
         ),
         notes: [
           '<system-reminder>A report from a conversation you handed work '
