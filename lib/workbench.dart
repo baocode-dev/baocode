@@ -712,7 +712,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     WindowControls.handleEditCommands(_viewId);
     WindowControls.handleWindowEvents(_viewId);
     // What signing in to a host asks, asked here.
-    SshHosts.instance.passwords.ask = _askSshPassword;
+    SshHosts.instance.passwords.addAskHandler(_askSshPassword);
     KernelPluginManager.currentChanges.addListener(_syncPluginPromptHandler);
     _syncPluginPromptHandler();
     // The servers saved with the host picker's form.
@@ -1233,9 +1233,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     for (final edits in _ideAgentEdits.values) {
       edits.dispose();
     }
-    if (SshHosts.instance.passwords.ask == _askSshPassword) {
-      SshHosts.instance.passwords.ask = null;
-    }
+    SshHosts.instance.passwords.removeAskHandler(_askSshPassword);
     if (SshHosts.instance.activeHost == _activeSshHost) {
       SshHosts.instance.activeHost = null;
     }
