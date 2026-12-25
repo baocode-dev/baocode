@@ -4321,5 +4321,12 @@
   "orchestratorChimeInLabel": "Nhắn tới:",
   "orchestratorCoordinatorName": "Điều phối",
   "orchestratorFallbackActive": "dự phòng",
-  "orchestratorExitDesignAction": "Thoát thiết kế"
+  "orchestratorExitDesignAction": "Thoát thiết kế",
+  "swarmStallUnanswered": "Swarm bị treo: {members} chưa phản hồi #{seq}",
+  "swarmStallUnread": "Swarm bị treo: điều phối viên bỏ lỡ {count} bài đăng",
+  "swarmStallReported": "Swarm bị treo: bộ giám sát báo treo tại #{seq}",
+  "swarmStallMemberQuota": "Swarm bị treo: @{member} đã hết hạn mức",
+  "swarmStallMemberFailed": "Swarm bị treo: @{member} dừng do lỗi",
+  "swarmStallResume": "Tiếp tục",
+  "swarmStallDismiss": "Bỏ qua"
 }

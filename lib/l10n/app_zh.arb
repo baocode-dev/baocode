@@ -4339,5 +4339,12 @@
   "orchestratorChimeInLabel": "插话给：",
   "orchestratorCoordinatorName": "指挥官",
   "orchestratorFallbackActive": "已替补接力",
-  "orchestratorExitDesignAction": "退出设计"
+  "orchestratorExitDesignAction": "退出设计",
+  "swarmStallUnanswered": "蜂群停滞：{members} 未响应 #{seq}，全员互等中",
+  "swarmStallUnread": "蜂群停滞：协调者有 {count} 条未读消息，全员已休眠",
+  "swarmStallReported": "蜂群停滞：监控在 #{seq} 报告停滞，等待推进",
+  "swarmStallMemberQuota": "蜂群停滞：@{member} 额度耗尽，需切换模型",
+  "swarmStallMemberFailed": "蜂群停滞：@{member} 执行出错，全员已停",
+  "swarmStallResume": "唤醒继续",
+  "swarmStallDismiss": "忽略"
 }

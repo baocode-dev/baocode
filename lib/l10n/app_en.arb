@@ -10040,5 +10040,50 @@
   "orchestratorChimeInLabel": "Direct to:",
   "orchestratorCoordinatorName": "Coordinator",
   "orchestratorFallbackActive": "fallback",
-  "orchestratorExitDesignAction": "Exit design"
+  "orchestratorExitDesignAction": "Exit design",
+  "swarmStallUnanswered": "Swarm stalled: {members} did not reply to #{seq}",
+  "@swarmStallUnanswered": {
+    "placeholders": {
+      "members": {
+        "type": "String"
+      },
+      "seq": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallUnread": "Swarm stalled: coordinator missed {count} board posts",
+  "@swarmStallUnread": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallReported": "Swarm stalled: monitor reported a stall at #{seq}",
+  "@swarmStallReported": {
+    "placeholders": {
+      "seq": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallMemberQuota": "Swarm stalled: @{member} ran out of quota",
+  "@swarmStallMemberQuota": {
+    "placeholders": {
+      "member": {
+        "type": "String"
+      }
+    }
+  },
+  "swarmStallMemberFailed": "Swarm stalled: @{member} stopped with an error",
+  "@swarmStallMemberFailed": {
+    "placeholders": {
+      "member": {
+        "type": "String"
+      }
+    }
+  },
+  "swarmStallResume": "Resume",
+  "swarmStallDismiss": "Dismiss"
 }

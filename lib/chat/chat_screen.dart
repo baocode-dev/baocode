@@ -76,6 +76,7 @@ import 'panels/queue_panel.dart';
 import 'panels/todo_panel.dart';
 import 'panels/reply_suggestion_bar.dart';
 import 'panels/reset_credits_hint.dart';
+import 'panels/swarm_stall_banner.dart';
 import 'side_panel/file_link.dart';
 import 'side_panel/file_open.dart';
 import 'stop_confirmation.dart';
@@ -2091,6 +2092,15 @@ class _ChatScreenState extends State<ChatScreen>
     if (sent != null) _back(0);
   }
 
+  /// Sends a targeted recovery prompt to wake a stalled Antigravity native
+  /// swarm's coordinator.
+  void _resumeStalledSwarm(String prompt) {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty || !_session.canSend) return;
+    final sent = _session.send(ComposerMessage(text: trimmed));
+    if (sent != null && _agentShown != null) _back(0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final links = widget.fileLinks;
@@ -2811,6 +2821,21 @@ class _ChatScreenState extends State<ChatScreen>
             // Reset credits of the model's ChatGPT accounts about to
             // expire: a plan to use them.
             ResetCreditsHint(model: _session.selected(KernelChoiceKind.model)),
+            // Antigravity native swarm deadlocked / parked with unresolved
+            // mentions or unread coordinator posts: offer one-click resume.
+            if (_session.swarm case final swarm?
+                when _session.pendingInteraction == null &&
+                    !HealthBanner.shows(_session.health) &&
+                    SwarmStallBanner.shows(
+                      swarm,
+                      isRunning: _session.isStreaming,
+                    ))
+              SwarmStallBanner(
+                stateKey: _session,
+                swarm: swarm,
+                canSend: _session.canSend,
+                onResume: _resumeStalledSwarm,
+              ),
             _PanelSlot(
               child: switch (_session.pendingInteraction) {
                 final request? => InteractionPanel(
