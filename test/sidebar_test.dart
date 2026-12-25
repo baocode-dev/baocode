@@ -27,6 +27,7 @@ import 'package:baocode/sidebar/sidebar_times.dart';
 import 'package:baocode/theme/code_font.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/svg_icons.dart';
+import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/chat_grid_view.dart';
 import 'package:baocode/workspace/chat_drag.dart';
@@ -266,6 +267,276 @@ void main() {
     await tester.pump();
     expect(label('alpha'), findsNothing);
     expect(label('two'), findsOneWidget);
+  });
+
+  testWidgets('folder tree filters visibleThreads when parent folder folds', (
+    tester,
+  ) async {
+    final root = paths.absolute('work', 'alpha');
+    final client = paths.join(root, 'client');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a', paths.join(client, 'one'), 1),
+        kept('b', paths.join(client, 'two'), 2),
+        kept('c', paths.absolute('work', 'beta'), 3),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    await tester.pump();
+    List<String?> visibleIds() => tester
+        .widget<Sidebar>(find.byType(Sidebar))
+        .link!
+        .visibleThreads!
+        .map((thread) => thread.record?.id)
+        .toList();
+    expect(visibleIds(), containsAll(['a', 'b', 'c']));
+    await tester.tap(inSidebar(find.text('client')));
+    await tester.pump();
+    expect(visibleIds(), isNot(contains('a')));
+    expect(visibleIds(), isNot(contains('b')));
+    expect(visibleIds(), contains('c'));
+    await tester.tap(inSidebar(find.text('client')));
+    await tester.pump();
+    expect(visibleIds(), containsAll(['a', 'b', 'c']));
+    await tester.tap(inSidebar(find.text('work')));
+    await tester.pump();
+    expect(visibleIds(), isNot(contains('a')));
+    expect(visibleIds(), isNot(contains('b')));
+    expect(visibleIds(), isNot(contains('c')));
+    await tester.tap(inSidebar(find.text('work')));
+    await tester.pump();
+    expect(visibleIds(), containsAll(['a', 'b', 'c']));
+  });
+
+  testWidgets(
+    'folder tree header aggregates counts, statuses, located highlight, '
+    'hover feedback, and path tooltip',
+    (tester) async {
+      final root = paths.absolute('work', 'alpha');
+      final one = paths.join(root, 'one');
+      final two = paths.join(root, 'two');
+      final other = paths.absolute('work', 'beta');
+      final workspace = await pumpKept(
+        tester,
+        KeptCatalog([
+          kept('a', one, 1),
+          kept('b', one, 2),
+          kept('c', two, 3),
+          kept('d', other, 4),
+        ]),
+      );
+      workspace.sidebarGrouping = 'folders';
+      workspace.select(keptThread(workspace, 'b'));
+      await tester.pumpAndSettle();
+
+      final alphaLabel = inSidebar(find.text('alpha'));
+      final alphaSurface = find.ancestor(
+        of: alphaLabel,
+        matching: find.byType(OpticalControlSurface),
+      );
+      expect(
+        tester.widget<OpticalControlSurface>(alphaSurface).enabled,
+        isTrue,
+      );
+
+      // Hover feedback + full path tooltip.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(alphaLabel));
+      await tester.pump(ideHoverDelay + const Duration(milliseconds: 150));
+      expect(
+        tester.widget<OpticalControlSurface>(alphaSurface).hovered,
+        isTrue,
+      );
+      expect(find.text(root), findsOneWidget);
+      await mouse.removePointer();
+      await tester.pump();
+
+      // Start a descendant running and fold alpha.
+      final threadC = keptThread(workspace, 'c');
+      threadC.session.send(const ComposerMessage(text: 'working'));
+      await tester.pump();
+      expect(threadC.shownStatus, ThreadStatus.running);
+      await tester.tap(alphaLabel);
+      await tester.pump();
+
+      final alphaHeader = find.ancestor(
+        of: alphaLabel,
+        matching: find.byType(OpticalControlSurface),
+      );
+      expect(
+        find.descendant(of: alphaHeader, matching: find.text('3')),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<OpticalControlSurface>(alphaHeader).selected,
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: alphaHeader,
+          matching: find.byType(StatusIndicator),
+        ),
+        findsOneWidget,
+      );
+      threadC.session.stop();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets('folder tree aligns selection slide with indented rows', (
+    tester,
+  ) async {
+    final root = paths.absolute('work', 'alpha');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a', paths.join(root, 'one'), 1),
+        kept('b', paths.join(root, 'two'), 2),
+        kept('c', paths.absolute('work', 'beta'), 3),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    await tester.pumpAndSettle();
+
+    Finder rowOf(String title) => find.ancestor(
+      of: inSidebar(find.text(title)),
+      matching: find.byType(IdeListRow),
+    );
+    final slideFill = inSidebar(
+      find.byKey(const ValueKey('sidebar.selectionSlide.fill')),
+    );
+
+    await tester.tap(inSidebar(find.text('Chat a')));
+    await tester.pumpAndSettle();
+    final rectA = tester.getRect(rowOf('Chat a'));
+    final rectC = tester.getRect(rowOf('Chat c'));
+    expect(rectA.left, greaterThan(rectC.left));
+
+    // Slide from indented Chat a to outer Chat c starts aligned with Chat a.
+    await tester.tap(inSidebar(find.text('Chat c')));
+    await tester.pump();
+    final slideRect = tester.getRect(slideFill);
+    expect(slideRect.left, closeTo(rectA.left, 0.5));
+    expect(slideRect.right, closeTo(rectA.right, 0.5));
+
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final midRect = tester.getRect(slideFill);
+    expect(midRect.left, lessThan(slideRect.left - 0.5));
+    expect(midRect.left, greaterThan(rectC.left + 0.5));
+
+    await tester.pumpAndSettle();
+    expect(slideFill, findsNothing);
+  });
+
+  testWidgets('folder tree normalizes Windows separators and drive casing', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a', r'c:/work/alpha/one', 1),
+        kept('b', r'C:\work\alpha\two', 2),
+        kept('c', r'c:\work/beta', 3),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    await tester.pump();
+
+    Finder label(String text) => inSidebar(find.text(text));
+    expect(label('alpha'), findsOneWidget);
+    expect(label('one'), findsOneWidget);
+    expect(label(Project.at(r'C:\work\alpha\two').name), findsOneWidget);
+    expect(label('beta'), findsOneWidget);
+
+    await tester.tap(label('alpha'));
+    await tester.pump();
+    expect(label('one'), findsNothing);
+    expect(label(Project.at(r'C:\work\alpha\two').name), findsNothing);
+    expect(label('beta'), findsOneWidget);
+    expect(
+      workspace.isCollapsed(Workspace.folderGroup(r'c:/work/alpha/')),
+      isTrue,
+    );
+    expect(
+      workspace.isCollapsed(Workspace.folderGroup(r'C:\work\alpha')),
+      isTrue,
+    );
+  });
+
+  testWidgets('folder tree aggregates child project summary on parent project '
+      'fold', (tester) async {
+    final parent = paths.absolute('work', 'alpha');
+    final child = paths.join(parent, 'client');
+    final other = paths.absolute('work', 'beta');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('own', parent, 1),
+        kept('c1', child, 2),
+        kept('c2', child, 3),
+        kept('b', other, 4),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    // Current session lives inside the nested child project.
+    workspace.select(keptThread(workspace, 'c1'));
+    await tester.pumpAndSettle();
+
+    // Start another descendant thread running.
+    final threadC2 = keptThread(workspace, 'c2');
+    threadC2.session.send(const ComposerMessage(text: 'working'));
+    await tester.pump();
+    expect(threadC2.shownStatus, ThreadStatus.running);
+
+    final parentLabel = inSidebar(find.text('alpha'));
+    await tester.tap(parentLabel);
+    await tester.pump();
+
+    expect(inSidebar(find.text('client')), findsNothing);
+    expect(inSidebar(find.text('Chat own')), findsNothing);
+    expect(inSidebar(find.text('Chat c1')), findsNothing);
+    final parentHeader = find.ancestor(
+      of: parentLabel,
+      matching: find.byType(OpticalControlSurface),
+    );
+    // Count includes own (1) + child project (2) = 3.
+    expect(
+      find.descendant(of: parentHeader, matching: find.text('3')),
+      findsOneWidget,
+    );
+    expect(tester.widget<OpticalControlSurface>(parentHeader).selected, isTrue);
+    expect(
+      find.descendant(of: parentHeader, matching: find.byType(StatusIndicator)),
+      findsOneWidget,
+    );
+
+    threadC2.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('prunes stale folder collapsed keys on refresh', (tester) async {
+    final keepRoot = paths.absolute('work', 'alpha');
+    final keepMember = paths.join(keepRoot, 'one');
+    final keepSibling = paths.join(keepRoot, 'two');
+    final staleFolder = Workspace.folderGroup(paths.absolute('work', 'gone'));
+    final legacyWindows = 'folder:c:/work/alpha';
+    final keepFolder = Workspace.folderGroup(keepRoot);
+    final store = MemoryPreferenceStore({
+      'sidebar': {
+        'collapsed': [keepFolder, staleFolder, legacyWindows],
+      },
+    });
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a', keepMember, 1), kept('b', keepSibling, 2)]),
+      preferences: store,
+    );
+    expect(workspace.isCollapsed(keepFolder), isTrue);
+    expect(workspace.isCollapsed(staleFolder), isFalse);
+    expect(workspace.isCollapsed(legacyWindows), isFalse);
   });
 
   testWidgets('lists agents by project and opens the one clicked', (
@@ -3061,10 +3332,7 @@ void main() {
           matching: find.byType(IdeListRow),
         );
         return find.descendant(
-          of: find.descendant(
-            of: row,
-            matching: find.byType(HoverScrollText),
-          ),
+          of: find.descendant(of: row, matching: find.byType(HoverScrollText)),
           matching: find.byType(SingleChildScrollView),
         );
       }

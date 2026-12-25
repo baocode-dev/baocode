@@ -17,13 +17,13 @@ import '../chat/resume_after_reset.dart';
 import '../icons/emoji_sheet.dart';
 import '../icons/icon_library.dart';
 import '../icons/project_icon.dart';
+import '../ide/host_paths.dart';
 import '../kernel/agent_kernel.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
-import '../orchestrator/orchestrator_board.dart'
-    show OrchestratorBoardStore;
+import '../orchestrator/orchestrator_board.dart' show OrchestratorBoardStore;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntimeRegistry;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
@@ -1750,6 +1750,38 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// The sidebar's key for the group of [path]'s project.
   static String projectGroup(String path) => 'project:$path';
 
+  static const _folderGroupPrefix = 'folder:';
+
+  /// The sidebar's key for a parent folder group at [path] in the folder tree.
+  static String folderGroup(String path) =>
+      '$_folderGroupPrefix${normalizeFolderPath(path)}';
+
+  /// Normalizes a local path for folder-tree grouping: Windows paths use
+  /// backslashes and an uppercase drive letter.
+  static String normalizeFolderPath(String path) {
+    final context = hostContext(path);
+    final normalized = context.normalize(path);
+    return context.style == p.Style.windows
+        ? capitalDrive(normalized)
+        : normalized;
+  }
+
+  /// Normalized ancestor paths along [path] (root first). Returns empty for
+  /// relative paths.
+  static List<String> folderTreePaths(String path, {bool parentOnly = false}) {
+    final context = hostContext(path);
+    if (!context.isAbsolute(path)) return const [];
+    final normalized = normalizeFolderPath(path);
+    final target = parentOnly ? context.dirname(normalized) : normalized;
+    final result = <String>[];
+    var key = '';
+    for (final part in context.split(target)) {
+      key = key.isEmpty ? part : context.join(key, part);
+      result.add(key);
+    }
+    return result;
+  }
+
   /// Sessions pinned, by id, in the order the sidebar lists them; and
   /// archived. Claude Code keeps neither.
   final Set<String> _pinned = {}, _archived = {};
@@ -3109,9 +3141,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       (path) => listed.contains(path) && !inTempFolder(path),
     );
     final paths = {for (final project in _projects) project.path};
+    final folderKeys = <String>{};
+    for (final project in _projects) {
+      if (project.host != null) continue;
+      final space = _workspaces[project.path];
+      final path = switch (space?.folders) {
+        null => project.path,
+        [final folder] => folder,
+        _ => null,
+      };
+      if (path == null || RemoteLocation.isRemote(path)) continue;
+      for (final folder in folderTreePaths(path, parentOnly: space != null)) {
+        folderKeys.add(folderGroup(folder));
+      }
+    }
     bool gone(String group) =>
-        group.startsWith(projectGroup('')) &&
-        !paths.contains(group.substring(projectGroup('').length));
+        (group.startsWith(projectGroup('')) &&
+            !paths.contains(group.substring(projectGroup('').length))) ||
+        (group.startsWith(_folderGroupPrefix) && !folderKeys.contains(group));
     int size() => Object.hashAll([
       _collapsedGroups.length,
       _expandedGroups.length,
@@ -4679,8 +4726,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }) {
     final base = _kernelWorkspace(cwd);
     final trimmedParent = parentSessionId?.trim();
-    final effectiveParent =
-        (trimmedParent != null && trimmedParent.isNotEmpty)
+    final effectiveParent = (trimmedParent != null && trimmedParent.isNotEmpty)
         ? trimmedParent
         : base?.parentSessionId;
     if (!approvesAll &&
