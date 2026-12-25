@@ -3235,26 +3235,34 @@ class _SidebarState extends State<Sidebar>
     VoidCallback? settings,
     Widget? update,
   ) {
+    final settingsButton = settings == null
+        ? null
+        : SidebarIconButton(
+            icon: Codicons.settingsGear,
+            tooltip: context.l10n.settingsTitle,
+            command: openSettingsCommandId,
+            onTap: settings,
+          );
     // As high with the archived toggle as without: the buttons where the
     // conversation's branch is beside it.
     return SizedBox(
       height: _footerRowHeight,
       child: Row(
         children: [
-          Expanded(
-            child: count == 0
-                ? const SizedBox.shrink()
-                : _buildArchivedToggle(count),
-          ),
-          if (update != null) ...[const SizedBox(width: 4), update],
-          if (settings != null) ...[
-            const SizedBox(width: 4),
-            SidebarIconButton(
-              icon: Codicons.settingsGear,
-              tooltip: context.l10n.settingsTitle,
-              command: openSettingsCommandId,
-              onTap: settings,
-            ),
+          if (count > 0) ...[
+            Expanded(child: _buildArchivedToggle(count)),
+            if (update != null) ...[const SizedBox(width: 4), update],
+            if (settingsButton != null) ...[
+              const SizedBox(width: 4),
+              settingsButton,
+            ],
+          ] else ...[
+            ?update,
+            if (update != null && settingsButton != null) ...[
+              const Spacer(),
+              const SizedBox(width: 4),
+            ],
+            ?settingsButton,
           ],
         ],
       ),
