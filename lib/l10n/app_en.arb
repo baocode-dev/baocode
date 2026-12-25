@@ -4111,9 +4111,9 @@
       }
     }
   },
-  "workspaceCovered": "{count, plural, =1{1 conversation under this one} other{{count} conversations under this one}}",
-  "@workspaceCovered": {
-    "description": "A pane's button that lists the conversations it covers, to show one again.",
+  "workspacePaneConversations": "{count, plural, =1{1 conversation in this pane} other{{count} conversations in this pane}}",
+  "@workspacePaneConversations": {
+    "description": "Lists all conversations in this pane, including the current one.",
     "placeholders": {
       "count": {
         "type": "int"

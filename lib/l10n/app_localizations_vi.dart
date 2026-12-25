@@ -5804,14 +5804,8 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
-  String workspaceCovered(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count cuộc trò chuyện con',
-      one: '1 cuộc trò chuyện con',
-    );
-    return '$_temp0';
+  String workspacePaneConversations(int count) {
+    return '$count cuộc trò chuyện trong khung này';
   }
 
   @override

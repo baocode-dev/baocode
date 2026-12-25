@@ -5,6 +5,7 @@ import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/hover_scroll_text.dart';
 import '../ide/ide_chat_title.dart' show IdeThreadIcon;
 import '../ide/ide_hover.dart';
+import '../ide/tab_strip_scroll.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
@@ -18,7 +19,7 @@ import 'workspace.dart';
 /// the bar's buttons are, without the editor tabs' borders. The one shown
 /// is filled; a click shows another, its close button (or a middle click)
 /// closes it, a right click opens its menu.
-class PaneTabs extends StatelessWidget {
+class PaneTabs extends StatefulWidget {
   const PaneTabs({
     super.key,
     required this.tabs,
@@ -35,18 +36,54 @@ class PaneTabs extends StatelessWidget {
   final void Function(AgentThread tab, Offset position) onMenu;
 
   @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
+  State<PaneTabs> createState() => _PaneTabsState();
+}
+
+class _PaneTabsState extends State<PaneTabs> {
+  final _scroll = ScrollController();
+  final _shownKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleReveal();
+  }
+
+  @override
+  void didUpdateWidget(PaneTabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.shown, widget.shown) ||
+        oldWidget.tabs.length != widget.tabs.length) {
+      _scheduleReveal();
+    }
+  }
+
+  void _scheduleReveal() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_shownKey.currentContext case final tab?) TabStripScroll.reveal(tab);
+    });
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TabStripScroll(
+    controller: _scroll,
     child: Row(
       children: [
-        for (final (i, tab) in tabs.indexed) ...[
+        for (final (i, tab) in widget.tabs.indexed) ...[
           if (i > 0) const SizedBox(width: 2),
           _PaneTab(
+            key: identical(tab, widget.shown) ? _shownKey : ObjectKey(tab),
             tab: tab,
-            active: identical(tab, shown),
-            onSelect: () => onSelect(tab),
-            onClose: () => onClose(tab),
-            onMenu: (position) => onMenu(tab, position),
+            active: identical(tab, widget.shown),
+            onSelect: () => widget.onSelect(tab),
+            onClose: () => widget.onClose(tab),
+            onMenu: (position) => widget.onMenu(tab, position),
           ),
         ],
       ],
@@ -56,6 +93,7 @@ class PaneTabs extends StatelessWidget {
 
 class _PaneTab extends StatelessWidget {
   const _PaneTab({
+    super.key,
     required this.tab,
     required this.active,
     required this.onSelect,
