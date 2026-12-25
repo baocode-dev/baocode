@@ -6286,6 +6286,42 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 queued} other{{count} queued}} · sent when the agent is done'**
   String queuedMessages(int count);
 
+  /// No description provided for @queuedAllHeld.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 on hold} other{{count} on hold}} · won\'t auto-send'**
+  String queuedAllHeld(int count);
+
+  /// No description provided for @queuedMixed.
+  ///
+  /// In en, this message translates to:
+  /// **'{active, plural, =1{1 queued} other{{active} queued}} · {held, plural, =1{1 on hold} other{{held} on hold}}'**
+  String queuedMixed(int active, int held);
+
+  /// No description provided for @queuedHeldBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold'**
+  String get queuedHeldBadge;
+
+  /// No description provided for @queuedHold.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold (don\'t auto-send when done)'**
+  String get queuedHold;
+
+  /// No description provided for @queuedUnhold.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume auto-send'**
+  String get queuedUnhold;
+
+  /// No description provided for @queuedSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send now'**
+  String get queuedSend;
+
   /// No description provided for @queuedImages.
   ///
   /// In en, this message translates to:
@@ -13927,6 +13963,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Right'**
   String get minimapSideRight;
+
+  /// No description provided for @minimapMarkMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark for review'**
+  String get minimapMarkMessage;
+
+  /// No description provided for @minimapUnmarkMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmark'**
+  String get minimapUnmarkMessage;
+
+  /// No description provided for @appearanceSettingsMarkedMessageHue.
+  ///
+  /// In en, this message translates to:
+  /// **'Marked Message Colour'**
+  String get appearanceSettingsMarkedMessageHue;
+
+  /// No description provided for @appearanceSettingsMarkedMessageHueDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The colour of messages marked for review on the minimap, turned from the theme\'s accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).'**
+  String get appearanceSettingsMarkedMessageHueDescription;
+
+  /// No description provided for @appearanceSettingsMarkedMessageHueLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Marked message colour: {hue}'**
+  String appearanceSettingsMarkedMessageHueLabel(String hue);
+
+  /// No description provided for @markedMessageHueSplit.
+  ///
+  /// In en, this message translates to:
+  /// **'Split complementary (150°)'**
+  String get markedMessageHueSplit;
+
+  /// No description provided for @markedMessageHueComplementary.
+  ///
+  /// In en, this message translates to:
+  /// **'Complementary (180°)'**
+  String get markedMessageHueComplementary;
+
+  /// No description provided for @markedMessageHueTriadic.
+  ///
+  /// In en, this message translates to:
+  /// **'Triadic (120°)'**
+  String get markedMessageHueTriadic;
+
+  /// No description provided for @markedMessageHueTetradic.
+  ///
+  /// In en, this message translates to:
+  /// **'Tetradic (90°)'**
+  String get markedMessageHueTetradic;
 
   /// No description provided for @appearanceSettingsCodeFont.
   ///
@@ -26471,6 +26561,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No models discovered yet. Add a custom rule below by model ID or original name.'**
   String get modelsDisplayNamesEmpty;
+
+  /// No description provided for @turnUsageBreakdownCost.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator {coordinator} · Worker {worker}'**
+  String turnUsageBreakdownCost(String coordinator, String worker);
+
+  /// No description provided for @turnUsageBreakdownTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator {coordinator} · Worker {worker}'**
+  String turnUsageBreakdownTokens(String coordinator, String worker);
+
+  /// No description provided for @turnUsageUnpriced.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 unpriced call} other{{count} unpriced calls}}'**
+  String turnUsageUnpriced(int count);
+
+  /// No description provided for @turnUsageUnclassified.
+  ///
+  /// In en, this message translates to:
+  /// **'Unclassified {tokens}'**
+  String turnUsageUnclassified(String tokens);
 }
 
 class _AppLocalizationsDelegate

@@ -11,6 +11,7 @@ import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../../usage/usage_prices.dart';
+import '../../usage/usage_query.dart';
 import '../chat_models.dart';
 import '../message_times.dart';
 import 'agent_step.dart';
@@ -66,6 +67,7 @@ class TurnFooter extends StatelessWidget {
     this.worked,
     this.usage,
     this.cost,
+    this.ledgerUsage,
     this.live,
     this.since,
   });
@@ -89,6 +91,11 @@ class TurnFooter extends StatelessWidget {
   /// What this turn's kept calls cost at the current model prices
   /// ([UsagePrices]). Takes precedence over [TurnUsage.costUsd] when present.
   final UsageCost? cost;
+
+  /// Same-source per-turn ledger aggregate (cost + tokens + worker breakdown +
+  /// unpriced count). When present with recorded usage, drives both the cost
+  /// and token figures so they always come from the exact same calls.
+  final TurnUsageSummary? ledgerUsage;
 
   /// What the turn under way has written so far, and how fast.
   final TurnOutput? live;
@@ -169,13 +176,23 @@ class TurnFooter extends StatelessWidget {
     children: items,
   );
 
+  UsageCost? get _effectiveCost => ledgerUsage?.cost ?? cost;
+
   String? _costText() {
-    if (cost case final priced?) {
-      if (priced.text case final text?) return text;
+    final effective = _effectiveCost;
+    if (effective case final priced?) {
+      if (priced.text case final text?) {
+        return priced.unpriced > 0 ? '$text (+${priced.unpriced})' : text;
+      }
       // Calls were recorded for this turn but none are priced yet: avoid
       // showing a misleading $0.00 from a CLI unfamiliar with the model.
       if (usage?.costUsd case final usd? when usd > 0) {
-        return formatCost(usd);
+        return priced.unpriced > 0
+            ? '${formatCost(usd)} (+${priced.unpriced})'
+            : formatCost(usd);
+      }
+      if (priced.unpriced > 0) {
+        return '— (${priced.unpriced})';
       }
       return null;
     }
@@ -183,10 +200,57 @@ class TurnFooter extends StatelessWidget {
     return null;
   }
 
+  String _costHint(AppLocalizations l10n) {
+    final parts = <String>[l10n.turnCostHint];
+    if (ledgerUsage case final summary?) {
+      if (summary.workerCalls > 0) {
+        parts.add(
+          l10n.turnUsageBreakdownCost(
+            summary.coordinatorCost.text ?? '—',
+            summary.workerCost.text ?? '—',
+          ),
+        );
+      }
+      if (summary.cost.unpriced > 0) {
+        final models = summary.unpricedModels.toList()..sort();
+        final modelList = models.isEmpty ? '' : ' (${models.join(', ')})';
+        parts.add('${l10n.turnUsageUnpriced(summary.cost.unpriced)}$modelList');
+      }
+    } else if (cost case final priced? when priced.unpriced > 0) {
+      parts.add(l10n.turnUsageUnpriced(priced.unpriced));
+    }
+    return parts.join(' · ');
+  }
+
   List<Widget> _stats(AppLocalizations l10n) {
     final speed = usage?.tokensPerSecond;
     final costText = _costText();
-    final tokens = usage?.totalTokens;
+    final summary = ledgerUsage;
+    final useLedgerTokens = summary != null && summary.total > 0;
+    final tokens = useLedgerTokens ? summary.total : usage?.totalTokens;
+    final tokensHint = useLedgerTokens
+        ? () {
+            final base = l10n.turnTokensHint(
+              AgentStep.formatTokens(summary.prompt),
+              AgentStep.formatTokens(summary.output),
+            );
+            final extras = <String>[
+              if (summary.unclassified > 0)
+                l10n.turnUsageUnclassified(
+                  AgentStep.formatTokens(summary.unclassified),
+                ),
+              if (summary.workerCalls > 0)
+                l10n.turnUsageBreakdownTokens(
+                  AgentStep.formatTokens(summary.coordinatorTokens),
+                  AgentStep.formatTokens(summary.workerTokens),
+                ),
+            ];
+            return extras.isEmpty ? base : '$base · ${extras.join(' · ')}';
+          }()
+        : l10n.turnTokensHint(
+            AgentStep.formatTokens(usage?.inputTokens ?? 0),
+            AgentStep.formatTokens(usage?.outputTokens ?? 0),
+          );
     return [
       if (worked case final worked?)
         _Stat(
@@ -200,14 +264,11 @@ class TurnFooter extends StatelessWidget {
           text: l10n.turnSpeed(speed.toStringAsFixed(2)),
           hint: l10n.turnSpeedHint,
         ),
-      if (costText != null) _Stat(text: costText, hint: l10n.turnCostHint),
+      if (costText != null) _Stat(text: costText, hint: _costHint(l10n)),
       if (tokens != null && tokens > 0)
         _Stat(
           text: l10n.turnTokens(AgentStep.formatTokens(tokens, decimals: 2)),
-          hint: l10n.turnTokensHint(
-            AgentStep.formatTokens(usage?.inputTokens ?? 0),
-            AgentStep.formatTokens(usage?.outputTokens ?? 0),
-          ),
+          hint: tokensHint,
         ),
     ];
   }

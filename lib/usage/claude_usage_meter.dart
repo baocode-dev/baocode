@@ -38,6 +38,8 @@ class ClaudeUsageMeter {
     required this.record,
     required this.session,
     this.parentSessionId,
+    this.workerId,
+    this.workerName,
     this.provider = 'claude-code',
     this.providerName,
     this.quota,
@@ -66,6 +68,27 @@ class ClaudeUsageMeter {
   /// Optional coordinator session id owning this worker session for immediate
   /// first-packet usage roll-up.
   final String? parentSessionId;
+
+  /// Optional explicit orchestrator worker id and member name snapshot.
+  final String? workerId;
+  final String? workerName;
+
+  /// Resolves the worker id stamped on recorded calls: explicit [workerId],
+  /// else [currentSession] when distinct from [parentSessionId].
+  String? effectiveWorkerIdFor(String? currentSession) {
+    if (workerId case final id? when id.trim().isNotEmpty) return id.trim();
+    final parent = parentSessionId?.trim();
+    final self = currentSession?.trim();
+    if (parent != null &&
+        parent.isNotEmpty &&
+        self != null &&
+        self.isNotEmpty &&
+        self != parent) {
+      return self;
+    }
+    return null;
+  }
+
   final String provider;
 
   /// The plan or the login it went as ("Claude Max").
@@ -192,6 +215,7 @@ class ClaudeUsageMeter {
   UsageCall _askingProgress() {
     final now = _clock();
     final at = _requestedAt ?? now;
+    final currentSession = session();
     return UsageCall(
       at: at,
       duration: now.difference(at),
@@ -200,8 +224,10 @@ class ClaudeUsageMeter {
       providerName: providerName,
       protocol: 'anthropic',
       model: _clean(_model ?? ''),
-      session: session(),
+      session: currentSession,
       parentSessionId: parentSessionId,
+      workerId: effectiveWorkerIdFor(currentSession),
+      workerName: workerName,
     );
   }
 
@@ -210,6 +236,7 @@ class ClaudeUsageMeter {
     if (call == null) return _askingProgress();
     final tokens = call.usage;
     final agent = call.parent == null ? null : _agents[call.parent];
+    final currentSession = session();
     return UsageCall(
       at: call.at,
       duration: _clock().difference(call.at),
@@ -220,8 +247,10 @@ class ClaudeUsageMeter {
       providerName: providerName,
       protocol: 'anthropic',
       model: _clean(call.model ?? ''),
-      session: session(),
+      session: currentSession,
       parentSessionId: parentSessionId,
+      workerId: effectiveWorkerIdFor(currentSession),
+      workerName: workerName,
       requestClass: call.parent == null ? UsageClass.main : UsageClass.subagent,
       agentId: call.parent,
       agentType: agent?.type,
@@ -262,6 +291,7 @@ class ClaudeUsageMeter {
       case 'api_retry':
         final now = _clock();
         final at = _requestedAt ?? now;
+        final currentSession = session();
         record(
           _stamp(
             UsageCall(
@@ -273,8 +303,10 @@ class ClaudeUsageMeter {
               providerName: providerName,
               protocol: 'anthropic',
               model: _clean(_model ?? ''),
-              session: session(),
+              session: currentSession,
               parentSessionId: parentSessionId,
+              workerId: effectiveWorkerIdFor(currentSession),
+              workerName: workerName,
             ),
           ),
         );
@@ -491,6 +523,7 @@ class ClaudeUsageMeter {
   }) {
     final tokens = call.usage;
     final agent = call.parent == null ? null : _agents[call.parent];
+    final currentSession = session();
     return UsageCall(
       at: call.at,
       duration: call.timed ? _clock().difference(call.at) : Duration.zero,
@@ -505,8 +538,10 @@ class ClaudeUsageMeter {
       serviceTier: tokens.serviceTier,
       geo: tokens.geo,
       serverTools: tokens.serverTools,
-      session: session(),
+      session: currentSession,
       parentSessionId: parentSessionId,
+      workerId: effectiveWorkerIdFor(currentSession),
+      workerName: workerName,
       requestClass: call.parent == null ? UsageClass.main : UsageClass.subagent,
       context: switch (call.parent == null ? makeup?.call() : null) {
         final detail? => usageContextOf(
@@ -635,6 +670,7 @@ class ClaudeUsageMeter {
     _keepHeld();
     if (past.total == 0) return;
     final now = _clock();
+    final currentSession = session();
     record(
       _stamp(
         UsageCall(
@@ -645,8 +681,10 @@ class ClaudeUsageMeter {
           providerName: providerName,
           protocol: 'anthropic',
           model: _clean(_auxiliaryModel(usage) ?? most ?? _model ?? ''),
-          session: session(),
+          session: currentSession,
           parentSessionId: parentSessionId,
+          workerId: effectiveWorkerIdFor(currentSession),
+          workerName: workerName,
           requestClass: UsageClass.auxiliary,
           input: past.input,
           output: past.output,

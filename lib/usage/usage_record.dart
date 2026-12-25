@@ -332,6 +332,8 @@ class UsageCall {
     this.stream = true,
     this.session,
     this.parentSessionId,
+    this.workerId,
+    this.workerName,
     this.requestClass = UsageClass.main,
     this.agentId,
     this.parentAgentId,
@@ -344,6 +346,7 @@ class UsageCall {
     this.cacheWrite = 0,
     this.cacheWriteLong = 0,
     this.reasoning = 0,
+    this.unclassifiedTokens = 0,
     this.costUsd,
     this.stopReason,
     this.context,
@@ -415,6 +418,12 @@ class UsageCall {
   /// worker) so token and cost usage rolls up into the parent conversation.
   final String? parentSessionId;
 
+  /// Orchestrator worker session id (null for coordinator / normal sessions).
+  final String? workerId;
+
+  /// Snapshot of the orchestrator worker member name (e.g. `'后端'`).
+  final String? workerName;
+
   final UsageClass requestClass;
 
   /// The subagent's, and the one that started it.
@@ -441,6 +450,11 @@ class UsageCall {
 
   /// Of [output], the reasoning (where the upstream tells it).
   final int reasoning;
+
+  /// Tokens reported only as a combined `total_tokens` without input/output
+  /// breakdown: counted in [total] for display parity without mis-pricing as
+  /// [input].
+  final int unclassifiedTokens;
 
   /// Explicit cost reported directly by the upstream/plugin, in USD.
   final double? costUsd;
@@ -487,7 +501,7 @@ class UsageCall {
 
   /// All of its input: read, written and neither.
   int get prompt => input + cacheRead + cacheWrite;
-  int get total => prompt + output;
+  int get total => prompt + output + unclassifiedTokens;
   bool get failed => !cancelled && (status >= 400 || error != null);
 
   /// Given up on by Claude Code before it was answered in full (it closed
@@ -507,8 +521,60 @@ class UsageCall {
     return output * 1000 / ms;
   }
 
-  /// The agent it is the work of: the subagent's id, else the main one's.
-  String get agentKey => agentId ?? '';
+  /// Prefix used in [agentKey] / `UsageSummary.byAgent` for orchestrator
+  /// worker sessions so they are separated from the coordinator's main agent
+  /// and from Claude Code `parent_tool_use_id` subagents.
+  static const workerKeyPrefix = 'worker:';
+
+  static bool isWorkerKey(String key) => key.startsWith(workerKeyPrefix);
+
+  /// Resolved orchestrator worker session id: explicit [workerId], or derived
+  /// for legacy records where [session] differs from [parentSessionId].
+  String? get effectiveWorkerId {
+    if (workerId case final id? when id.trim().isNotEmpty) return id.trim();
+    final parent = parentSessionId?.trim();
+    final self = session?.trim();
+    if (parent != null &&
+        parent.isNotEmpty &&
+        self != null &&
+        self.isNotEmpty &&
+        self != parent) {
+      return self;
+    }
+    return null;
+  }
+
+  /// Resolved display label for an orchestrator worker: explicit [workerName],
+  /// else [sessionTitle] when [effectiveWorkerId] is present.
+  String? get effectiveWorkerName {
+    if (workerName case final name? when name.trim().isNotEmpty) {
+      return name.trim();
+    }
+    if (effectiveWorkerId != null) {
+      if (sessionTitle case final title?
+          when title.trim().isNotEmpty && title != 'New Chat') {
+        return title.trim();
+      }
+    }
+    return null;
+  }
+
+  /// Whether this call belongs to an orchestrator worker session.
+  bool get isOrchestratorWorker => effectiveWorkerId != null;
+
+  /// The agent it is the work of: `''` for coordinator / normal main agent,
+  /// `agentId` for subagents of the main agent, `worker:<workerId>` for an
+  /// orchestrator worker's own main calls, and `worker:<workerId>/<agentId>`
+  /// for a subagent spawned inside that worker.
+  String get agentKey {
+    final worker = effectiveWorkerId;
+    if (worker != null) {
+      return agentId == null
+          ? '$workerKeyPrefix$worker'
+          : '$workerKeyPrefix$worker/$agentId';
+    }
+    return agentId ?? '';
+  }
 
   static String _clip(String text, int max) =>
       text.length <= max ? text : '${text.substring(0, max)}…';
@@ -536,6 +602,8 @@ class UsageCall {
     if (!stream) 's': false,
     'sid': ?session,
     'psid': ?parentSessionId,
+    'wk': ?workerId,
+    'wn': ?workerName,
     if (requestClass != UsageClass.main) 'c': requestClass.key,
     'aid': ?agentId,
     'paid': ?parentAgentId,
@@ -548,6 +616,7 @@ class UsageCall {
     if (cacheWrite > 0) 'cw': cacheWrite,
     if (cacheWriteLong > 0) 'cw1': cacheWriteLong,
     if (reasoning > 0) 'rt': reasoning,
+    if (unclassifiedTokens > 0) 'ut': unclassifiedTokens,
     'usd': ?costUsd,
     'sr': ?stopReason,
     if (context?.toJson() case final context? when context.isNotEmpty)
@@ -632,6 +701,8 @@ class UsageCall {
       stream: json['s'] != false,
       session: text('sid'),
       parentSessionId: text('psid'),
+      workerId: text('wk'),
+      workerName: text('wn'),
       requestClass: UsageClass.parse(text('c')) ?? UsageClass.main,
       agentId: text('aid'),
       parentAgentId: text('paid'),
@@ -644,6 +715,7 @@ class UsageCall {
       cacheWrite: count('cw'),
       cacheWriteLong: count('cw1'),
       reasoning: count('rt'),
+      unclassifiedTokens: count('ut'),
       costUsd: switch (json['usd']) {
         final num value when value.isFinite && value >= 0 => value.toDouble(),
         _ => null,
@@ -702,6 +774,8 @@ class UsageCall {
     stream: stream,
     session: session,
     parentSessionId: parentSessionId,
+    workerId: workerId,
+    workerName: workerName,
     requestClass: requestClass,
     agentId: agentId,
     parentAgentId: parentAgentId,
@@ -713,6 +787,7 @@ class UsageCall {
     cacheWrite: cacheWrite,
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
+    unclassifiedTokens: unclassifiedTokens,
     costUsd: costUsd,
     stopReason: stopReason,
     messages: messages,
@@ -730,6 +805,8 @@ class UsageCall {
     String? project,
     String? task,
     String? parentSessionId,
+    String? workerId,
+    String? workerName,
   }) => UsageCall(
     at: at,
     duration: duration,
@@ -750,6 +827,8 @@ class UsageCall {
     stream: stream,
     session: session,
     parentSessionId: parentSessionId ?? this.parentSessionId,
+    workerId: workerId ?? this.workerId,
+    workerName: workerName ?? this.workerName,
     requestClass: requestClass,
     agentId: agentId,
     parentAgentId: parentAgentId,
@@ -762,6 +841,68 @@ class UsageCall {
     cacheWrite: cacheWrite,
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
+    unclassifiedTokens: unclassifiedTokens,
+    costUsd: costUsd,
+    stopReason: stopReason,
+    context: context,
+    messages: messages,
+    toolCount: toolCount,
+    toolResults: toolResults,
+    toolCalls: toolCalls,
+    toolTimes: toolTimes,
+    sessionTitle: sessionTitle,
+    project: project,
+    task: task,
+    account: account,
+    requestBytes: requestBytes,
+    responseBytes: responseBytes,
+    traceId: traceId,
+    quota: quota,
+    quotaResetsAt: quotaResetsAt,
+  );
+
+  /// Returns a copy with resolved orchestrator attribution stamped without
+  /// overwriting unrelated metadata such as [sessionTitle], [project], or
+  /// [task].
+  UsageCall withAttribution({
+    String? parentSessionId,
+    String? workerId,
+    String? workerName,
+  }) => UsageCall(
+    at: at,
+    duration: duration,
+    headers: headers,
+    firstToken: firstToken,
+    status: status,
+    error: error,
+    provider: provider,
+    providerName: providerName,
+    protocol: protocol,
+    model: model,
+    upstreamModel: upstreamModel,
+    effort: effort,
+    fast: fast,
+    serviceTier: serviceTier,
+    geo: geo,
+    serverTools: serverTools,
+    stream: stream,
+    session: session,
+    parentSessionId: parentSessionId ?? this.parentSessionId,
+    workerId: workerId ?? this.workerId,
+    workerName: workerName ?? this.workerName,
+    requestClass: requestClass,
+    agentId: agentId,
+    parentAgentId: parentAgentId,
+    agentType: agentType,
+    promptId: promptId,
+    compacted: compacted,
+    input: input,
+    output: output,
+    cacheRead: cacheRead,
+    cacheWrite: cacheWrite,
+    cacheWriteLong: cacheWriteLong,
+    reasoning: reasoning,
+    unclassifiedTokens: unclassifiedTokens,
     costUsd: costUsd,
     stopReason: stopReason,
     context: context,
@@ -804,6 +945,8 @@ class UsageCall {
     stream: stream,
     session: session,
     parentSessionId: parentSessionId,
+    workerId: workerId,
+    workerName: workerName,
     requestClass: requestClass,
     agentId: agentId,
     parentAgentId: parentAgentId,
@@ -816,6 +959,7 @@ class UsageCall {
     cacheWrite: cacheWrite,
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
+    unclassifiedTokens: unclassifiedTokens,
     costUsd: costUsd,
     stopReason: stopReason,
     context: context,

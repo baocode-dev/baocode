@@ -34,7 +34,7 @@ import '../../settings/user_settings.dart';
 import '../../swarm/swarm_model.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
-import '../../usage/usage_capture.dart' show UsageHeaders;
+import '../../usage/usage_capture.dart' show UsageHeaders, UsageScope;
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../../workspace/session_tools.dart' show SessionTools;
@@ -870,6 +870,7 @@ class ClaudeCodeKernel
   };
 
   double? _cost;
+  bool _resumedLaunch = false;
 
   /// The conversation's requests to the model, by their message's id, and
   /// how the cache took their input: from the session's file when resumed
@@ -1019,16 +1020,28 @@ class ClaudeCodeKernel
           (parentSessionId != null && parentSessionId.isNotEmpty)
           ? parentSessionId
           : null;
-      if (env != null && effectiveParentSessionId != null) {
+      final workerName = workspace?.workerName?.trim();
+      final effectiveWorkerName = (workerName != null && workerName.isNotEmpty)
+          ? workerName
+          : null;
+      final isResumed = _sessionId != null && _sessionId!.isNotEmpty;
+      _resumedLaunch = isResumed;
+      if (env != null &&
+          (effectiveParentSessionId != null || effectiveWorkerName != null)) {
         final existingHeaders =
             env[ClaudeModelVariables.customHeadersVariable]?.trim() ?? '';
-        final headerLine =
-            '${UsageHeaders.parentSession}: $effectiveParentSessionId';
+        final headerLines = <String>[
+          if (effectiveParentSessionId != null)
+            '${UsageHeaders.parentSession}: $effectiveParentSessionId',
+          if (effectiveParentSessionId != null || effectiveWorkerName != null)
+            '${UsageHeaders.usageScope}: ${UsageScope(parentSessionId: effectiveParentSessionId, workerId: effectiveParentSessionId != null && _sessionId != null && _sessionId != effectiveParentSessionId ? _sessionId : null, workerName: effectiveWorkerName).toHeaderValue()}',
+        ];
+        final joined = headerLines.join('\n');
         env = {
           ...env,
           ClaudeModelVariables.customHeadersVariable: existingHeaders.isEmpty
-              ? headerLine
-              : '$existingHeaders\n$headerLine',
+              ? joined
+              : '$existingHeaders\n$joined',
         };
       }
       _launchedProvider = target.provider;
@@ -1125,6 +1138,7 @@ class ClaudeCodeKernel
             record: (call, {trace}) => UsageLedger.current.record(call),
             session: () => _sessionId,
             parentSessionId: effectiveParentSessionId,
+            workerName: effectiveWorkerName,
             provider: record.id,
             providerName: record.manifest.label,
             protocol: record.id == 'antigravity' ? 'agy' : 'claude-stream',
@@ -1135,6 +1149,7 @@ class ClaudeCodeKernel
                 ? 'antigravity'
                 : record.id,
             recordEmptyFailures: record.id == 'antigravity',
+            resumedSession: isResumed,
             effort: effort,
           ),
         // Events-mode plugins (native ACP and custom CLI plugins) also bypass
@@ -1144,6 +1159,7 @@ class ClaudeCodeKernel
           record: (call, {trace}) => UsageLedger.current.record(call),
           session: () => _sessionId,
           parentSessionId: effectiveParentSessionId,
+          workerName: effectiveWorkerName,
           provider: record.id,
           providerName: record.manifest.label,
           protocol: 'plugin',
@@ -1152,6 +1168,7 @@ class ClaudeCodeKernel
               : selectedModel,
           fallbackModel: record.id,
           recordEmptyFailures: false,
+          resumedSession: isResumed,
           effort: effort,
         ),
         null when custom == null => ClaudeUsageMeter(
@@ -1164,6 +1181,7 @@ class ClaudeCodeKernel
           makeup: () => _shownDetail,
           session: () => _sessionId,
           parentSessionId: effectiveParentSessionId,
+          workerName: effectiveWorkerName,
           providerName: 'Claude Code',
           quota: () => _quota,
         ),
@@ -1172,6 +1190,7 @@ class ClaudeCodeKernel
           record: (call, {trace}) {},
           session: () => _sessionId,
           parentSessionId: effectiveParentSessionId,
+          workerName: effectiveWorkerName,
         ),
       };
       // If a turn already began before launch finished (cold start or switch),
@@ -1549,6 +1568,23 @@ class ClaudeCodeKernel
   /// turn: one of them waits there at a time (see [_holds]), the rest here.
   final Map<String, bool> _held = {};
 
+  /// Reference count of queued ids currently being cancelled inside
+  /// [_resendQueued]. Their [ItemRemoved] events are deferred until
+  /// [QueuedReplaced] is emitted so listeners keep visual slots and metadata
+  /// aligned with held items.
+  final Map<String, int> _resending = {};
+
+  /// Ids whose [ItemRemoved] event was deferred while in [_resending].
+  final Set<String> _deferredRemovals = {};
+
+  void _emitRemovedOrDefer(String turnId) {
+    if (_resending.containsKey(turnId)) {
+      _deferredRemovals.add(turnId);
+    } else {
+      emit(ItemRemoved(nextSeq, turnId));
+    }
+  }
+
   /// Whether a message queued now waits in [_held]: while another waits in
   /// the CLI, unless messages join the turn running (then all wait there,
   /// but for one sent now, to be taken up alone).
@@ -1700,12 +1736,17 @@ class ClaudeCodeKernel
     };
     _translator.settle();
     // As streamed, where it was: the agent's own requests, timed.
+    // Note: ClaudeCodeTranslator.turnUsage.inputTokens already includes cache
+    // read/write tokens (per existing TurnUsage contract), so preserve
+    // reasoningTokens and model without adding cacheRead/cacheCreation again.
     if (_translator.turnUsage case final streamed?) {
       usage = TurnUsage(
         inputTokens: streamed.inputTokens,
         outputTokens: streamed.outputTokens,
+        reasoningTokens: usage?.reasoningTokens ?? streamed.reasoningTokens,
         tokensPerSecond: streamed.tokensPerSecond,
         costUsd: usage?.costUsd,
+        model: usage?.model ?? streamed.model,
       );
     } else if (usage != null && usage.tokensPerSecond == null) {
       // Counted by the result alone: timed as it streamed all the same.
@@ -1871,7 +1912,7 @@ class ClaudeCodeKernel
     if (!_queued.contains(turnId)) return false;
     if (_held.remove(turnId) != null) {
       _queued.remove(turnId);
-      emit(ItemRemoved(nextSeq, turnId));
+      _emitRemovedOrDefer(turnId);
       return true;
     }
     if (!_running) return false;
@@ -1885,7 +1926,7 @@ class ClaudeCodeKernel
     }
     // The CLI tells of it as cancelled before it answers: then already
     // taken out (see _lifecycle).
-    if (_queued.remove(turnId)) emit(ItemRemoved(nextSeq, turnId));
+    if (_queued.remove(turnId)) _emitRemovedOrDefer(turnId);
     _release();
     return true;
   }
@@ -1995,25 +2036,62 @@ class ClaudeCodeKernel
   /// Those held here first, for none to be given the CLI meanwhile.
   void _resendQueued(List<String> order, {String? now}) {
     unawaited(() async {
-      final taken = {
-        for (final id in [
-          ...order.where(_held.containsKey),
-          ...order.where((id) => !_held.containsKey(id)),
-        ])
-          if (await cancelQueued(id)) id,
-      };
-      for (final id in order.where(taken.contains)) {
-        final turn = _sent[id]!;
-        send(
-          KernelTurn(
-            id: _newSessionId(),
-            text: turn.text,
-            mentions: turn.mentions,
-            images: turn.images,
-            notes: turn.notes,
-            now: id == now,
-          ),
-        );
+      final batch = order.toSet();
+      for (final id in batch) {
+        _resending[id] = (_resending[id] ?? 0) + 1;
+      }
+      try {
+        final taken = {
+          for (final id in [
+            ...order.where(_held.containsKey),
+            ...order.where((id) => !_held.containsKey(id)),
+          ])
+            if (await cancelQueued(id)) id,
+        };
+        final replacements = <String, String>{};
+        final turns = <KernelTurn>[];
+        for (final id in order.where(taken.contains)) {
+          final turn = _sent[id]!;
+          final newId = _newSessionId();
+          replacements[id] = newId;
+          turns.add(
+            KernelTurn(
+              id: newId,
+              text: turn.text,
+              mentions: turn.mentions,
+              images: turn.images,
+              notes: turn.notes,
+              now: id == now,
+            ),
+          );
+        }
+        if (replacements.isNotEmpty) {
+          emit(QueuedReplaced(nextSeq, replacements));
+        }
+        for (final id in batch) {
+          if ((_resending[id] == 1 || replacements.containsKey(id)) &&
+              _deferredRemovals.remove(id)) {
+            emit(ItemRemoved(nextSeq, id));
+          }
+        }
+        for (final turn in turns) {
+          send(turn);
+        }
+        if (turns.isNotEmpty) {
+          emit(QueueReordered(nextSeq, [..._queued]));
+        }
+      } finally {
+        for (final id in batch) {
+          final next = (_resending[id] ?? 1) - 1;
+          if (next <= 0) {
+            _resending.remove(id);
+            if (_deferredRemovals.remove(id)) {
+              emit(ItemRemoved(nextSeq, id));
+            }
+          } else {
+            _resending[id] = next;
+          }
+        }
       }
     }());
   }
@@ -3083,7 +3161,7 @@ class ClaudeCodeKernel
         }
         _release();
       case 'cancelled':
-        if (_queued.remove(id)) emit(ItemRemoved(nextSeq, id));
+        if (_queued.remove(id)) _emitRemovedOrDefer(id);
         _release();
     }
   }
@@ -3091,12 +3169,17 @@ class ClaudeCodeKernel
   void _result(Map<String, Object?> message) {
     _clearCancelWatchdog();
     // The session's cost so far: the turn's is what it grew by (all of it
-    // when it fell, the CLI having started over).
+    // when it fell, the CLI having started over). On the first result of a
+    // resumed session without an explicit turn_cost_usd, treat total_cost_usd
+    // as the historical baseline so prior turns are not attributed to this one.
     double? turnCost;
     if (message['total_cost_usd'] case final num cost) {
+      final hadBaseline = _cost != null;
       final before = _cost ?? 0;
       _cost = cost.toDouble();
-      turnCost = _cost! >= before ? _cost! - before : _cost;
+      if (hadBaseline || !_resumedLaunch) {
+        turnCost = _cost! >= before ? _cost! - before : _cost;
+      }
       _reportStats();
     }
     if (_onPlugin) {

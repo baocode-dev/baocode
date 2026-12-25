@@ -3659,6 +3659,46 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String queuedAllHeld(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count on hold',
+      one: '1 on hold',
+    );
+    return '$_temp0 · won\'t auto-send';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    String _temp0 = intl.Intl.pluralLogic(
+      active,
+      locale: localeName,
+      other: '$active queued',
+      one: '1 queued',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      held,
+      locale: localeName,
+      other: '$held on hold',
+      one: '1 on hold',
+    );
+    return '$_temp0 · $_temp1';
+  }
+
+  @override
+  String get queuedHeldBadge => 'Hold';
+
+  @override
+  String get queuedHold => 'Hold (don\'t auto-send when done)';
+
+  @override
+  String get queuedUnhold => 'Resume auto-send';
+
+  @override
+  String get queuedSend => 'Send now';
+
+  @override
   String queuedImages(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -8605,6 +8645,36 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get minimapSideRight => 'Right';
+
+  @override
+  String get minimapMarkMessage => 'Mark for review';
+
+  @override
+  String get minimapUnmarkMessage => 'Unmark';
+
+  @override
+  String get appearanceSettingsMarkedMessageHue => 'Marked Message Colour';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      'The colour of messages marked for review on the minimap, turned from the theme\'s accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return 'Marked message colour: $hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => 'Split complementary (150°)';
+
+  @override
+  String get markedMessageHueComplementary => 'Complementary (180°)';
+
+  @override
+  String get markedMessageHueTriadic => 'Triadic (120°)';
+
+  @override
+  String get markedMessageHueTetradic => 'Tetradic (90°)';
 
   @override
   String get appearanceSettingsCodeFont => 'Code Font';
@@ -16275,4 +16345,30 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get modelsDisplayNamesEmpty =>
       'No models discovered yet. Add a custom rule below by model ID or original name.';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count unpriced calls',
+      one: '1 unpriced call',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return 'Unclassified $tokens';
+  }
 }

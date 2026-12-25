@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show TextSelection;
 import 'package:path/path.dart' as p;
 
+import '../chat/chat_message_marks.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
@@ -1880,6 +1881,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   String? orchestratorParentSessionIdOf(String sessionId) =>
       _orchestratorParentBySessionId[sessionId];
 
+  /// All known orchestrator worker session ids owned by [parentSessionId].
+  Set<String> orchestratorChildSessionIdsOf(String parentSessionId) {
+    final parent = parentSessionId.trim();
+    if (parent.isEmpty) return const {};
+    return {
+      for (final entry in _orchestratorParentBySessionId.entries)
+        if (entry.value == parent && entry.key != parent) entry.key,
+    };
+  }
+
   /// Coordinator session id that owns worker [thread], if known.
   String? orchestratorParentSessionIdOfThread(AgentThread thread) =>
       _orchestratorParentByThread[thread] ??
@@ -3333,9 +3344,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _saveDrafts();
   }
 
-  /// As the app quits: the messages queued in each conversation would go
-  /// with the turn the quit stops. Each goes back in its composer instead,
-  /// after what is typed there, to be sent again; kept before this returns.
+  /// As the app quits: the messages queued in each conversation (including
+  /// held/待定 prompts) would go with the session the quit stops. Each goes
+  /// back in its composer instead, after what is typed there, to be sent again
+  /// after restart; kept before this returns.
   Future<void> keepQueued() async {
     var kept = false;
     for (final thread in _threads) {
@@ -4618,9 +4630,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     List<String> disallowedTools = const [],
     bool hideFromSidebar = false,
     String? parentSessionId,
+    String? workerName,
   }) {
     final trimmedCwd = cwd?.trim();
     final trimmedParent = parentSessionId?.trim();
+    final trimmedWorkerName = workerName?.trim();
     final customized =
         kernel != null ||
         (trimmedCwd != null && trimmedCwd.isNotEmpty) ||
@@ -4629,7 +4643,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         noQuestions ||
         disallowedTools.isNotEmpty ||
         hideFromSidebar ||
-        (trimmedParent != null && trimmedParent.isNotEmpty);
+        (trimmedParent != null && trimmedParent.isNotEmpty) ||
+        (trimmedWorkerName != null && trimmedWorkerName.isNotEmpty);
     if (!customized) {
       for (final thread in _threads) {
         if (thread.project == project &&
@@ -4655,6 +4670,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       parentSessionId: trimmedParent != null && trimmedParent.isNotEmpty
           ? trimmedParent
           : null,
+      workerName: trimmedWorkerName != null && trimmedWorkerName.isNotEmpty
+          ? trimmedWorkerName
+          : null,
     );
     notifyListeners();
     return thread;
@@ -4671,6 +4689,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     KernelDescriptor? kernel,
     String? cwd,
     String? parentSessionId,
+    String? workerName,
   }) {
     final trimmedId = sessionId.trim();
     if (trimmedId.isEmpty) return null;
@@ -4740,6 +4759,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             noQuestions: true,
             disallowedTools: workerDisallowedTools,
             parentSessionId: trimmedParent,
+            workerName: trimmedTitle.isNotEmpty ? trimmedTitle : workerName,
           ),
         ),
         historyCount: 0,
@@ -4765,16 +4785,23 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     required bool noQuestions,
     required List<String> disallowedTools,
     String? parentSessionId,
+    String? workerName,
   }) {
     final base = _kernelWorkspace(cwd);
     final trimmedParent = parentSessionId?.trim();
+    final trimmedWorkerName = workerName?.trim();
     final effectiveParent = (trimmedParent != null && trimmedParent.isNotEmpty)
         ? trimmedParent
         : base?.parentSessionId;
+    final effectiveWorkerName =
+        (trimmedWorkerName != null && trimmedWorkerName.isNotEmpty)
+        ? trimmedWorkerName
+        : base?.workerName;
     if (!approvesAll &&
         !noQuestions &&
         disallowedTools.isEmpty &&
-        effectiveParent == base?.parentSessionId) {
+        effectiveParent == base?.parentSessionId &&
+        effectiveWorkerName == base?.workerName) {
       return base;
     }
     final mergedDisallowed = <String>[
@@ -4796,6 +4823,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       queuedMessages: base?.queuedMessages,
       queuedInPlace: base?.queuedInPlace ?? false,
       parentSessionId: effectiveParent,
+      workerName: effectiveWorkerName,
     );
   }
 
@@ -4810,6 +4838,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     List<String> disallowedTools = const [],
     bool hideFromSidebar = false,
     String? parentSessionId,
+    String? workerName,
   }) {
     final resolvedKernel =
         kernel ??
@@ -4845,6 +4874,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             noQuestions: noQuestions,
             disallowedTools: disallowedTools,
             parentSessionId: parentSessionId,
+            workerName: workerName,
           ),
         ),
         historyCount: 0,
@@ -5545,6 +5575,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _removed.add(id);
       _forgetDraft(id);
       resumes.remove(id);
+      ChatMessageMarks.removeSession(id);
       final kept = [_pinned.remove(id), _archived.remove(id)];
       final named = _names.remove(id) != null;
       if (save && (named || kept.contains(true))) _save();

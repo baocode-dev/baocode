@@ -5,15 +5,19 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart' show Icon, Icons;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_column.dart';
 import '../chat_models.dart';
 import '../composer/composer_files.dart' show splitCodeAppendix;
+import '../floating/hover_tooltip.dart';
+import '../marked_message_hue.dart';
 import '../user_message_style.dart';
 import 'user_message_bubble.dart' show UserMessageBubble, UserMessagePreview;
 
@@ -93,6 +97,9 @@ class ChatMinimap extends StatefulWidget {
     required this.onSeek,
     required this.onSeekEnd,
     this.at = ChatMinimapSide.left,
+    this.marked,
+    this.onToggleMark,
+    this.marks,
     this.onPointerDown,
     this.onPointerSignal,
     this.onPointerPanZoomStart,
@@ -108,6 +115,16 @@ class ChatMinimap extends StatefulWidget {
   /// The side of the column it is on: the one the column keeps its room
   /// on.
   final ChatMinimapSide at;
+
+  /// Whether the message at [row] is marked for review.
+  final bool Function(int row, UserMessageItem message)? marked;
+
+  /// Marks the message at [row] for review, or unmarks it; null when marks
+  /// cannot be changed.
+  final void Function(int row, UserMessageItem message)? onToggleMark;
+
+  /// Notifies when the marks change.
+  final Listenable? marks;
 
   final int rowCount;
   final ChatMinimapRow Function(int index) rowAt;
@@ -334,6 +351,9 @@ class _ChatMinimapState extends State<ChatMinimap>
   List<int> _users = const [];
   List<double> _usersAt = const [];
 
+  /// Which of [_users] are marked for review.
+  List<bool> _marked = const [];
+
   /// What they were sampled for: the column's width (in steps of 16, not
   /// sampled anew at each width a pane is dragged through) and the user's
   /// messages' style.
@@ -381,6 +401,11 @@ class _ChatMinimapState extends State<ChatMinimap>
     tops[count] = y;
     _users = users;
     _usersAt = usersAt;
+    _marked = [
+      for (final row in users)
+        widget.marked?.call(row, widget.rowAt(row).item as UserMessageItem) ??
+            false,
+    ];
     // The tiles above the first row that changed (or moved) still hold.
     var same = 0;
     final common = math.min(count, _rows.length);
@@ -846,14 +871,44 @@ class _ChatMinimapState extends State<ChatMinimap>
 
   bool _snapScheduled = false;
 
+  /// Whether the pointer is over the peek card (its mark button is there),
+  /// and a timer letting the pointer cross from the minimap to it.
+  bool _cardHovered = false;
+  Timer? _peekClear;
+
   void _pointAt(double? y) {
+    _peekClear?.cancel();
+    if (y == null) {
+      // The pointer left the minimap: keep the peek a moment, so it can
+      // reach the card, unless it is on it already.
+      if (_cardHovered) return;
+      _pointerAt = null;
+      _peekClear = Timer(const Duration(milliseconds: 120), () {
+        if (!mounted || _cardHovered) return;
+        _snap();
+      });
+      return;
+    }
     _pointerAt = y;
     _snap();
+  }
+
+  /// The pointer entered or left the peek card.
+  void _setCardHovered(bool over) {
+    _cardHovered = over;
+    _peekClear?.cancel();
+    if (!over && _pointerAt == null) {
+      _peekClear = Timer(const Duration(milliseconds: 120), () {
+        if (!mounted || _cardHovered) return;
+        _snap();
+      });
+    }
   }
 
   /// Lights the mark nearest the pointer, if one is near it, and peeks at
   /// it; none while the glass is held.
   void _snap() {
+    if (_cardHovered && _pointerAt == null) return;
     final pointer = _pointerAt;
     int? row;
     var at = 0.0;
@@ -873,6 +928,7 @@ class _ChatMinimapState extends State<ChatMinimap>
       _lit = row;
       _lighting.forward(from: 0);
     }
+    if (row == null) _cardHovered = false;
     _peek.value = row == null
         ? null
         : (row: row, at: at + ChatMinimap._inset + _underRail);
@@ -912,7 +968,15 @@ class _ChatMinimapState extends State<ChatMinimap>
 
     final before = said(row - 1, -1);
     return (
-      card: _PeekCard(message: item, before: before, after: said(row + 1, 1)),
+      card: _PeekCard(
+        message: item,
+        before: before,
+        after: said(row + 1, 1),
+        marked: widget.marked?.call(row, item) ?? false,
+        onToggleMark: widget.onToggleMark == null
+            ? null
+            : () => widget.onToggleMark!(row, item),
+      ),
       firstLine: _PeekCard.firstLine(before: before != null),
     );
   }
@@ -960,14 +1024,43 @@ class _ChatMinimapState extends State<ChatMinimap>
   }
 
   @override
+  void initState() {
+    super.initState();
+    widget.marks?.addListener(_marksChanged);
+    MarkedMessageHue.current.addListener(_hueChanged);
+  }
+
+  /// The marks changed: refresh marked flags, redraw, and update the peek
+  /// card's button state.
+  void _marksChanged() {
+    _stale = true;
+    _repaint.ping();
+    if (mounted) setState(() {});
+  }
+
+  /// The mark hue changed: repaint with the new color without re-syncing
+  /// row samples.
+  void _hueChanged() {
+    _repaint.ping();
+    if (mounted) setState(() {});
+  }
+
+  @override
   void didUpdateWidget(ChatMinimap oldWidget) {
     super.didUpdateWidget(oldWidget);
     _stale = true;
+    if (oldWidget.marks != widget.marks) {
+      oldWidget.marks?.removeListener(_marksChanged);
+      widget.marks?.addListener(_marksChanged);
+    }
     if (oldWidget.at != widget.at) _seedRailClearance(_rail);
   }
 
   @override
   void dispose() {
+    widget.marks?.removeListener(_marksChanged);
+    MarkedMessageHue.current.removeListener(_hueChanged);
+    _peekClear?.cancel();
     _rail?.removeListener(_railChanged);
     _ticker.dispose();
     _conceal?.cancel();
@@ -1097,20 +1190,20 @@ class _ChatMinimapState extends State<ChatMinimap>
                 ),
               ),
             ),
-            // Over the column, from beside the minimap: nothing to point at.
+            // Over the column, from beside the minimap: the card's mark
+            // button is the one thing to point at.
             if (shown)
               Positioned.fill(
-                child: IgnorePointer(
-                  child: _Peek(
-                    target: _peek,
-                    // From the side the minimap is on.
-                    start: right
-                        ? width - left + ChatMinimap._outset + 10
-                        : left + _width + ChatMinimap._outset + 10,
-                    fromRight: right,
-                    maxWidth: math.min(440.0, column.width * 0.8),
-                    content: _peekAt,
-                  ),
+                child: _Peek(
+                  target: _peek,
+                  // From the side the minimap is on.
+                  start: right
+                      ? width - left + ChatMinimap._outset + 10
+                      : left + _width + ChatMinimap._outset + 10,
+                  fromRight: right,
+                  maxWidth: math.min(440.0, column.width * 0.8),
+                  content: _peekAt,
+                  onHover: _setCardHovered,
                 ),
               ),
           ],
@@ -1161,6 +1254,7 @@ class _ChatMinimapState extends State<ChatMinimap>
   /// How thick a user's message's mark is.
   static const _userMark = 3.0;
   final Paint _userPaint = Paint();
+  final Path _ribbonPath = Path();
 
   final Map<int, ui.Image> _tiles = {};
 
@@ -1369,6 +1463,8 @@ class _ChatMinimapState extends State<ChatMinimap>
     final snapped = (offset * _pixelRatio).roundToDouble() / _pixelRatio;
     final lighting = Curves.easeOutCubic.transform(_lighting.value);
     final height = size.height;
+    Color? markColor;
+    Color? markBackground;
     for (var i = 0; i < _users.length; i++) {
       var y = _usersAt[i] - snapped;
       if (y < -height) continue;
@@ -1402,6 +1498,23 @@ class _ChatMinimapState extends State<ChatMinimap>
           ? 1 - lighting
           : 0.0;
       final out = ChatMinimap._outset * lit;
+      final marked = i < _marked.length && _marked[i];
+      if (marked) {
+        markColor ??= AppColors.mark;
+        markBackground ??= AppColors.code;
+        _paintMarkedRibbon(
+          canvas,
+          size,
+          y,
+          edge: edge,
+          lit: lit,
+          hover: hover,
+          out: out,
+          mark: markColor,
+          background: markBackground,
+        );
+        continue;
+      }
       final thickness = _userMark + 2 * lit;
       _userPaint.color = accent.withValues(
         alpha: edge * (0.78 + 0.1 * hover + (0.22 - 0.1 * hover) * lit),
@@ -1417,6 +1530,67 @@ class _ChatMinimapState extends State<ChatMinimap>
         _userPaint,
       );
     }
+  }
+
+  /// A message marked for review: a crisp horizontal bookmark ribbon with a
+  /// swallowtail notch, spilling from the track toward the conversation's
+  /// column (to the left when the minimap is on the right), in [mark].
+  void _paintMarkedRibbon(
+    Canvas canvas,
+    Size size,
+    double y, {
+    required double edge,
+    required double lit,
+    required double hover,
+    required double out,
+    required Color mark,
+    required Color background,
+  }) {
+    final h = 6.5 + 1.5 * lit;
+    final rCap = h / 2;
+    final extra = 8.0 + 2.0 * lit;
+    const notch = 4.0;
+    final right = widget.at == ChatMinimapSide.right;
+    final left = 1 - out;
+    final rightEdge = size.width - 1 + out;
+    final l = right ? left - extra : left;
+    final r = right ? rightEdge : rightEdge + extra;
+    final ribbon = _ribbonPath..reset();
+    if (right) {
+      ribbon
+        ..moveTo(l, y - rCap)
+        ..lineTo(r - rCap, y - rCap)
+        ..arcToPoint(Offset(r - rCap, y + rCap), radius: Radius.circular(rCap))
+        ..lineTo(l, y + rCap)
+        ..lineTo(l + notch, y)
+        ..close();
+    } else {
+      ribbon
+        ..moveTo(l + rCap, y - rCap)
+        ..lineTo(r, y - rCap)
+        ..lineTo(r - notch, y)
+        ..lineTo(r, y + rCap)
+        ..lineTo(l + rCap, y + rCap)
+        ..arcToPoint(Offset(l + rCap, y - rCap), radius: Radius.circular(rCap))
+        ..close();
+    }
+    _userPaint.color = mark.withValues(
+      alpha: edge * (0.82 + 0.1 * hover + (0.18 - 0.1 * hover) * lit),
+    );
+    canvas.drawPath(ribbon, _userPaint);
+    // A small gap near the rounded end, as a bookmark's fold.
+    final gap = right ? r - 9.5 : l + 4.5;
+    _userPaint.color = background.withValues(alpha: edge * 0.6);
+    canvas.drawRRect(
+      RRect.fromLTRBR(
+        gap,
+        y - 0.9,
+        gap + 5,
+        y + 0.9,
+        const Radius.circular(0.9),
+      ),
+      _userPaint,
+    );
   }
 
   /// The tiles of the strokes from [from] down to [to] in the minimap, the
@@ -1767,6 +1941,7 @@ class _Peek extends StatefulWidget {
     this.fromRight = false,
     required this.maxWidth,
     required this.content,
+    this.onHover,
   });
 
   final ValueListenable<({int row, double at})?> target;
@@ -1774,6 +1949,9 @@ class _Peek extends StatefulWidget {
   final bool fromRight;
   final double maxWidth;
   final ({Widget card, double firstLine}) Function(int row) content;
+
+  /// Whether the pointer is over the card.
+  final ValueChanged<bool>? onHover;
 
   @override
   State<_Peek> createState() => _PeekState();
@@ -1868,27 +2046,36 @@ class _PeekState extends State<_Peek> with TickerProviderStateMixin {
     if (row == null) return const SizedBox.shrink();
     final content = widget.content(row);
     return AnimatedBuilder(
-      animation: Listenable.merge([_fade, _glide, _moved]),
+      animation: Listenable.merge([_fade, _glide, _moved, widget.target]),
       builder: (context, child) {
         final fade = Curves.easeOut.transform(_fade.value);
-        return CustomSingleChildLayout(
-          delegate: _PeekLayout(
-            widget.start,
-            _at - content.firstLine,
-            widget.maxWidth,
-            fromRight: widget.fromRight,
-          ),
-          child: Opacity(
-            opacity: fade,
-            child: Transform.translate(
-              // Out from the minimap.
-              offset: Offset((widget.fromRight ? 4 : -4) * (1 - fade), 0),
-              child: child,
+        return IgnorePointer(
+          ignoring: widget.target.value == null,
+          child: CustomSingleChildLayout(
+            delegate: _PeekLayout(
+              widget.start,
+              _at - content.firstLine,
+              widget.maxWidth,
+              fromRight: widget.fromRight,
+            ),
+            child: Opacity(
+              opacity: fade,
+              child: Transform.translate(
+                // Out from the minimap.
+                offset: Offset((widget.fromRight ? 4 : -4) * (1 - fade), 0),
+                child: child,
+              ),
             ),
           ),
         );
       },
-      child: RepaintBoundary(child: content.card),
+      child: RepaintBoundary(
+        child: MouseRegion(
+          onEnter: (_) => widget.onHover?.call(true),
+          onExit: (_) => widget.onHover?.call(false),
+          child: content.card,
+        ),
+      ),
     );
   }
 }
@@ -1939,11 +2126,23 @@ class _PeekLayout extends SingleChildLayoutDelegate {
 /// the card at its top and bottom, as more goes on past them; nothing in
 /// it scrolls.
 class _PeekCard extends StatelessWidget {
-  const _PeekCard({required this.message, this.before, this.after});
+  const _PeekCard({
+    required this.message,
+    this.before,
+    this.after,
+    this.marked = false,
+    this.onToggleMark,
+  });
 
   final UserMessageItem message;
   final String? before;
   final String? after;
+
+  /// Whether the message is marked for review.
+  final bool marked;
+
+  /// Marks it, or unmarks it; null when it cannot be.
+  final VoidCallback? onToggleMark;
 
   static const _pad = 12.0;
   static const _gap = 10.0;
@@ -1991,10 +2190,25 @@ class _PeekCard extends StatelessWidget {
               ),
               const SizedBox(height: _gap),
             ],
-            UserMessagePreview(
-              text: message.text,
-              images: message.images,
-              maxLines: 4,
+            Stack(
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(
+                    right: onToggleMark == null ? 0 : 26,
+                  ),
+                  child: UserMessagePreview(
+                    text: message.text,
+                    images: message.images,
+                    maxLines: 4,
+                  ),
+                ),
+                if (onToggleMark case final onToggleMark?)
+                  Positioned(
+                    top: -2,
+                    right: -4,
+                    child: _MarkButton(marked: marked, onTap: onToggleMark),
+                  ),
+              ],
             ),
             if (after case final after?) ...[
               const SizedBox(height: _gap),
@@ -2062,6 +2276,45 @@ class _PeekCard extends StatelessWidget {
       style: style,
     ),
   );
+}
+
+/// The peek's mark button: a bookmark that fills once the message is
+/// marked for review.
+class _MarkButton extends StatelessWidget {
+  const _MarkButton({required this.marked, required this.onTap});
+
+  final bool marked;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final label = marked ? l10n.minimapUnmarkMessage : l10n.minimapMarkMessage;
+    return HoverTooltip(
+      content: (context) => Text(label),
+      showDelay: const Duration(milliseconds: 400),
+      child: Semantics(
+        label: label,
+        button: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: SizedBox(
+              width: 24,
+              height: 24,
+              child: Icon(
+                marked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                size: 16,
+                color: marked ? AppColors.mark : AppColors.textMuted,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _MinimapPainter extends CustomPainter {

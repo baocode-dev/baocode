@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fixture } from "./harness.ts";
 import plugin from "../src/index.ts";
 import { managedBinaryPath } from "../src/connection.ts";
+import { MAX_ARCHIVE_BYTES, MAX_EXTRACTED_BYTES } from "../src/remote_install.ts";
 
 test("offline remote update verifies desktop uploads via streaming extract, rejects foreign sources and preserves the old CLI on failure", async () => {
   const { dir, host } = fixture();
@@ -118,4 +119,18 @@ test("streaming remote archive extraction rejects path traversal entries", async
   expect(result.ok).toBe(false);
   expect(existsSync(join(dir, "escape"))).toBe(false);
   expect(readdirSync(cache)).toEqual([]);
+});
+
+test("archive and extraction limits comfortably accommodate real Codex platform packages", () => {
+  expect(MAX_ARCHIVE_BYTES).toBeGreaterThanOrEqual(256 * 1024 * 1024);
+  expect(MAX_EXTRACTED_BYTES).toBeGreaterThanOrEqual(768 * 1024 * 1024);
+  // Measured @openai/codex@0.180.0 sizes across darwin/linux x64/arm64.
+  const measuredTarballs = [163_489_578, 165_824_016, 147_801_584, 159_255_419];
+  const measuredUnpacked = [436_381_162, 436_339_396, 388_522_030, 412_747_222];
+  for (const bytes of measuredTarballs) {
+    expect(MAX_ARCHIVE_BYTES).toBeGreaterThan(bytes);
+  }
+  for (const bytes of measuredUnpacked) {
+    expect(MAX_EXTRACTED_BYTES).toBeGreaterThan(bytes);
+  }
 });

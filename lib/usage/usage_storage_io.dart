@@ -166,7 +166,10 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
         _appendTextLocked(shardFile, '${lines.join('\n')}\n');
       }
       if (calls.isNotEmpty) {
-        _appendBytesLocked(costFile, _encodeCostChunk(calls));
+        _appendBytesLocked(
+          costFile,
+          _encodeCostChunk(calls, ownerSession: session),
+        );
       }
       final nextDays = {...meta.days, day}.toList()..sort();
       final nextSizes = {...meta.daySizes, day: dayOffsetAfter};
@@ -445,7 +448,10 @@ _ShardMeta? _readMeta(File file, {String? expectedSession}) {
     final rawDays = decoded['days'];
     final rawSizes = decoded['daySizes'];
     if (rawDays is! List || rawSizes is! Map) return null;
-    final days = [for (final d in rawDays) if (d is String) d];
+    final days = [
+      for (final d in rawDays)
+        if (d is String) d,
+    ];
     final sizes = <String, int>{};
     for (final MapEntry(:key, :value) in rawSizes.entries) {
       if (key is String && value is int && value >= 0) {
@@ -634,7 +640,10 @@ List<UsageCall> _syncAndReadSession(
           _appendTextLocked(shardFile, '${appendedLines.join('\n')}\n');
         }
         if (appendedCalls.isNotEmpty) {
-          _appendBytesLocked(costFile, _encodeCostChunk(appendedCalls));
+          _appendBytesLocked(
+            costFile,
+            _encodeCostChunk(appendedCalls, ownerSession: session),
+          );
         }
         _writeMetaAtomic(
           metaFile,
@@ -717,7 +726,10 @@ List<UsageCall> _syncAndReadSession(
   final sortedCalls = _ensureSorted(calls);
   try {
     _writeTextAtomic(shardFile, shardLines.toString());
-    _writeBytesAtomic(costFile, _encodeCostChunk(sortedCalls));
+    _writeBytesAtomic(
+      costFile,
+      _encodeCostChunk(sortedCalls, ownerSession: session),
+    );
     _writeMetaAtomic(
       metaFile,
       _ShardMeta(session: session, days: sortedDays, daySizes: daySizes),
@@ -789,12 +801,12 @@ List<UsageCall> _ensureSorted(List<UsageCall> calls) {
   return calls;
 }
 
-// --- Framed binary cost shard codec ('BC01') --------------------------------
+// --- Framed binary cost shard codec ('BC02') --------------------------------
 
 const _costMagic0 = 0x42; // 'B'
 const _costMagic1 = 0x43; // 'C'
 const _costMagic2 = 0x30; // '0'
-const _costMagic3 = 0x31; // '1'
+const _costMagic3 = 0x32; // '2'
 
 const _flagFast = 1;
 const _flagCostUsd = 2;
@@ -803,8 +815,18 @@ const _flagGeo = 8;
 const _flagServerTools = 16;
 const _flagTokens = 32;
 const _flagCacheWriteLong = 64;
+const _flagHasExt = 128;
 
-Uint8List _encodeCostChunk(List<UsageCall> calls) {
+const _extReasoning = 1;
+const _extUnclassified = 2;
+const _extRequestClass = 4;
+const _extSession = 8;
+const _extParentSession = 16;
+const _extAgentId = 32;
+const _extWorkerId = 64;
+const _extWorkerName = 128;
+
+Uint8List _encodeCostChunk(List<UsageCall> calls, {String? ownerSession}) {
   if (calls.isEmpty) return Uint8List(0);
 
   final pool = <String>[];
@@ -822,6 +844,14 @@ Uint8List _encodeCostChunk(List<UsageCall> calls) {
     for (final name in call.serverTools.keys) {
       intern(name);
     }
+    if (call.session case final sid?
+        when ownerSession == null || sid != ownerSession) {
+      intern(sid);
+    }
+    if (call.parentSessionId case final psid?) intern(psid);
+    if (call.agentId case final aid?) intern(aid);
+    if (call.workerId case final wid?) intern(wid);
+    if (call.effectiveWorkerName case final wn?) intern(wn);
   }
 
   final payload = _CostWriter();
@@ -847,6 +877,26 @@ Uint8List _encodeCostChunk(List<UsageCall> calls) {
         call.cacheRead > 0 ||
         call.cacheWrite > 0 ||
         hasLongWrite;
+    final hasReasoning = call.reasoning > 0;
+    final hasUnclassified = call.unclassifiedTokens > 0;
+    final hasClass = call.requestClass != UsageClass.main;
+    final customSession = switch (call.session) {
+      final sid? when ownerSession == null || sid != ownerSession => sid,
+      _ => null,
+    };
+    final parentSid = call.parentSessionId;
+    final aid = call.agentId;
+    final wid = call.workerId;
+    final wname = call.effectiveWorkerName;
+    final extFlags =
+        (hasReasoning ? _extReasoning : 0) |
+        (hasUnclassified ? _extUnclassified : 0) |
+        (hasClass ? _extRequestClass : 0) |
+        (customSession != null ? _extSession : 0) |
+        (parentSid != null ? _extParentSession : 0) |
+        (aid != null ? _extAgentId : 0) |
+        (wid != null ? _extWorkerId : 0) |
+        (wname != null ? _extWorkerName : 0);
     final flags =
         (call.fast ? _flagFast : 0) |
         (hasCost ? _flagCostUsd : 0) |
@@ -854,7 +904,8 @@ Uint8List _encodeCostChunk(List<UsageCall> calls) {
         (hasGeo ? _flagGeo : 0) |
         (hasTools ? _flagServerTools : 0) |
         (hasTokens ? _flagTokens : 0) |
-        (hasLongWrite ? _flagCacheWriteLong : 0);
+        (hasLongWrite ? _flagCacheWriteLong : 0) |
+        (extFlags != 0 ? _flagHasExt : 0);
 
     payload
       ..writeByte(flags)
@@ -880,6 +931,19 @@ Uint8List _encodeCostChunk(List<UsageCall> calls) {
           ..writeVarUint(poolIndex[key]!)
           ..writeVarUint(value);
       }
+    }
+    if (extFlags != 0) {
+      payload.writeByte(extFlags);
+      if (hasReasoning) payload.writeVarUint(call.reasoning);
+      if (hasUnclassified) payload.writeVarUint(call.unclassifiedTokens);
+      if (hasClass) payload.writeByte(call.requestClass.index);
+      if (customSession != null) {
+        payload.writeVarUint(poolIndex[customSession]!);
+      }
+      if (parentSid != null) payload.writeVarUint(poolIndex[parentSid]!);
+      if (aid != null) payload.writeVarUint(poolIndex[aid]!);
+      if (wid != null) payload.writeVarUint(poolIndex[wid]!);
+      if (wname != null) payload.writeVarUint(poolIndex[wname]!);
     }
   }
 
@@ -911,6 +975,8 @@ List<UsageCall>? _readCostFile(File file, String session) {
           bytes[offset + 1] != _costMagic1 ||
           bytes[offset + 2] != _costMagic2 ||
           bytes[offset + 3] != _costMagic3) {
+        // Legacy BC01 shards lack requestClass / parentSessionId / worker
+        // attribution: return null to trigger a one-time lazy rebuild to BC02.
         return null;
       }
       final bodyLen = ByteData.sublistView(
@@ -936,7 +1002,11 @@ List<UsageCall>? _readCostFile(File file, String session) {
         final flags = r.readByte();
         final provider = pool[r.readVarUint()];
         final model = pool[r.readVarUint()];
-        var input = 0, output = 0, cacheRead = 0, cacheWrite = 0, cacheWriteLong = 0;
+        var input = 0,
+            output = 0,
+            cacheRead = 0,
+            cacheWrite = 0,
+            cacheWriteLong = 0;
         if (flags & _flagTokens != 0) {
           input = r.readVarUint();
           output = r.readVarUint();
@@ -960,6 +1030,32 @@ List<UsageCall>? _readCostFile(File file, String session) {
             serverTools[name] = r.readVarUint();
           }
         }
+        var reasoning = 0;
+        var unclassifiedTokens = 0;
+        var requestClass = UsageClass.main;
+        String? callSession = session;
+        String? parentSessionId;
+        String? agentId;
+        String? workerId;
+        String? workerName;
+        if (flags & _flagHasExt != 0) {
+          final ext = r.readByte();
+          if (ext & _extReasoning != 0) reasoning = r.readVarUint();
+          if (ext & _extUnclassified != 0) unclassifiedTokens = r.readVarUint();
+          if (ext & _extRequestClass != 0) {
+            final idx = r.readByte();
+            if (idx >= 0 && idx < UsageClass.values.length) {
+              requestClass = UsageClass.values[idx];
+            }
+          }
+          if (ext & _extSession != 0) callSession = pool[r.readVarUint()];
+          if (ext & _extParentSession != 0) {
+            parentSessionId = pool[r.readVarUint()];
+          }
+          if (ext & _extAgentId != 0) agentId = pool[r.readVarUint()];
+          if (ext & _extWorkerId != 0) workerId = pool[r.readVarUint()];
+          if (ext & _extWorkerName != 0) workerName = pool[r.readVarUint()];
+        }
         calls.add(
           UsageCall(
             at: DateTime.fromMillisecondsSinceEpoch(atMs),
@@ -971,12 +1067,19 @@ List<UsageCall>? _readCostFile(File file, String session) {
             serviceTier: serviceTier,
             geo: geo,
             serverTools: serverTools,
-            session: session,
+            session: callSession,
+            parentSessionId: parentSessionId,
+            workerId: workerId,
+            workerName: workerName,
+            requestClass: requestClass,
+            agentId: agentId,
             input: input,
             output: output,
             cacheRead: cacheRead,
             cacheWrite: cacheWrite,
             cacheWriteLong: cacheWriteLong,
+            reasoning: reasoning,
+            unclassifiedTokens: unclassifiedTokens,
             costUsd: costUsd,
           ),
         );
@@ -1066,7 +1169,9 @@ class _CostReader {
     final len = readVarUint();
     if (len == 0) return '';
     if (_offset + len > _end) throw const FormatException('EOF');
-    final s = utf8.decode(Uint8List.sublistView(_bytes, _offset, _offset + len));
+    final s = utf8.decode(
+      Uint8List.sublistView(_bytes, _offset, _offset + len),
+    );
     _offset += len;
     return s;
   }

@@ -3698,6 +3698,40 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String queuedAllHeld(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count đang giữ',
+      one: '1 đang giữ',
+    );
+    return '$_temp0 · không tự động gửi';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    String _temp0 = intl.Intl.pluralLogic(
+      active,
+      locale: localeName,
+      other: '$active tin nhắn chờ',
+      one: '1 tin nhắn chờ',
+    );
+    return '$_temp0 · $held đang giữ';
+  }
+
+  @override
+  String get queuedHeldBadge => 'Đang giữ';
+
+  @override
+  String get queuedHold => 'Giữ lại (không tự động gửi khi xong)';
+
+  @override
+  String get queuedUnhold => 'Khôi phục tự động gửi';
+
+  @override
+  String get queuedSend => 'Gửi ngay';
+
+  @override
   String queuedImages(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -8634,6 +8668,36 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get minimapSideRight => 'Phải';
+
+  @override
+  String get minimapMarkMessage => 'Đánh dấu để xem lại';
+
+  @override
+  String get minimapUnmarkMessage => 'Bỏ đánh dấu';
+
+  @override
+  String get appearanceSettingsMarkedMessageHue => 'Màu tin nhắn được đánh dấu';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      'Màu của tin nhắn được đánh dấu để xem lại trên minimap, xoay từ sắc độ nhấn của chủ đề: bổ sung tách (150°) theo mặc định, bổ sung (180°), tam giác (120°) hoặc tứ giác (90°).';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return 'Màu tin nhắn được đánh dấu: $hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => 'Bổ sung tách (150°)';
+
+  @override
+  String get markedMessageHueComplementary => 'Bổ sung (180°)';
+
+  @override
+  String get markedMessageHueTriadic => 'Tam giác (120°)';
+
+  @override
+  String get markedMessageHueTetradic => 'Tứ giác (90°)';
 
   @override
   String get appearanceSettingsCodeFont => 'Phông chữ mã nguồn';
@@ -16316,4 +16380,24 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get modelsDisplayNamesEmpty =>
       'Chưa phát hiện mô hình nào. Hãy thêm quy tắc tùy chỉnh bên dưới theo ID hoặc tên.';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return 'Điều phối $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return 'Điều phối $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    return '$count cuộc gọi chưa định giá';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return 'Chưa phân loại $tokens';
+  }
 }

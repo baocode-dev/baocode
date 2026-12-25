@@ -3548,6 +3548,28 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String queuedAllHeld(int count) {
+    return '$count 条待定 · 不会自动发送';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    return '$active 条排队中 · $held 条待定';
+  }
+
+  @override
+  String get queuedHeldBadge => '待定';
+
+  @override
+  String get queuedHold => '设为待定（任务结束后不自动发送）';
+
+  @override
+  String get queuedUnhold => '恢复自动发送';
+
+  @override
+  String get queuedSend => '立即发送';
+
+  @override
   String queuedImages(int count) {
     return '$count 张图片';
   }
@@ -8098,6 +8120,36 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get minimapSideRight => '右侧';
+
+  @override
+  String get minimapMarkMessage => '标记待审查';
+
+  @override
+  String get minimapUnmarkMessage => '取消标记';
+
+  @override
+  String get appearanceSettingsMarkedMessageHue => '标记消息颜色';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      '缩略图上被标记为待审查的消息所用的颜色，由主题强调色的色相旋转得到：默认分裂互补（150°），也可选互补（180°）、三元色（120°）、四分色（90°）。';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return '标记消息颜色：$hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => '分裂互补（150°）';
+
+  @override
+  String get markedMessageHueComplementary => '互补（180°）';
+
+  @override
+  String get markedMessageHueTriadic => '三元色（120°）';
+
+  @override
+  String get markedMessageHueTetradic => '四分色（90°）';
 
   @override
   String get appearanceSettingsCodeFont => '代码字体';
@@ -15359,4 +15411,24 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsDisplayNamesEmpty => '尚未发现模型，可在下方按模型 ID 或原名添加显示名规则。';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return '主控 $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return '主控 $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    return '$count 次未定价';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return '未分类 $tokens';
+  }
 }

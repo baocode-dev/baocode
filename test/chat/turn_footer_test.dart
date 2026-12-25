@@ -16,6 +16,7 @@ import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_prices.dart';
+import 'package:baocode/usage/usage_query.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -740,6 +741,151 @@ void main() {
         ),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'TurnFooter uses same-source ledgerUsage tokens, cost, unpriced marker, and worker breakdown tooltip',
+    (tester) async {
+      final summary = TurnUsageSummary()
+        ..add(
+          UsageCall(
+            at: DateTime(2026, 12, 25, 20, 0),
+            duration: const Duration(seconds: 1),
+            status: 200,
+            provider: 'claude-code',
+            model: 'claude-sonnet-4-6',
+            session: 'coord-1',
+            input: 1000,
+            output: 200,
+          ),
+          const ModelPrice(input: 1000, output: 1000),
+        )
+        ..add(
+          UsageCall(
+            at: DateTime(2026, 12, 25, 20, 1),
+            duration: const Duration(seconds: 1),
+            status: 200,
+            provider: 'codex',
+            model: 'gpt-5.4-codex',
+            session: 'worker-1',
+            parentSessionId: 'coord-1',
+            workerId: 'worker-1',
+            workerName: '后端',
+            input: 3000,
+            output: 800,
+          ),
+          null,
+        );
+      await _pump(
+        tester,
+        TurnFooter(
+          worked: const Duration(seconds: 10),
+          // Deliberately stale coordinator-only TurnUsage tokens.
+          usage: const TurnUsage(
+            inputTokens: 100,
+            outputTokens: 50,
+            tokensPerSecond: 42.5,
+          ),
+          ledgerUsage: summary,
+        ),
+      );
+      expect(find.text('5.00k tokens'), findsOneWidget);
+      expect(find.text(r'$1.20 (+1)'), findsOneWidget);
+      expect(find.text('42.50 tok/s'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ChatHistoryView reloads session usage even when settingsVersion changes in the same notification',
+    (tester) async {
+      final prevLedger = UsageLedger.current;
+      final prevPrices = UsagePrices.current;
+      final ledger = UsageLedger(MemoryUsageStorage());
+      final prices = UsagePrices({
+        'claude-code/claude-sonnet-4-6': const ModelPrice(
+          input: 1000,
+          output: 1000,
+        ),
+      });
+      UsageLedger.current = ledger;
+      UsagePrices.current = prices;
+      addTearDown(() {
+        ledger.dispose();
+        prices.dispose();
+        UsageLedger.current = prevLedger;
+        UsagePrices.current = prevPrices;
+      });
+
+      final cli = _TestCli();
+      final descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) => ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          context,
+          start: (_) async => cli,
+        ),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      await _pump(tester, ChatHistoryView(feed: session));
+      await tester.pump();
+
+      session.send(const ComposerMessage(text: 'hi'));
+      await tester.pump();
+      cli.push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'sess-dual-bump',
+      });
+      cli.push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'm1',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Hello.'},
+          ],
+        },
+      });
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'duration_ms': 1000,
+        'total_cost_usd': 0,
+        'usage': {'input_tokens': 1000, 'output_tokens': 0},
+      });
+      await tester.pump();
+
+      // Advance both settingsVersion and sessionVersion before the 250ms
+      // notify timer fires so both change in the exact same notification.
+      final prompt = session.itemAt(0) as UserMessageItem;
+      ledger.record(
+        UsageCall(
+          at: prompt.sentAt!.add(const Duration(milliseconds: 100)),
+          duration: const Duration(milliseconds: 200),
+          status: 200,
+          provider: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          session: 'sess-dual-bump',
+          input: 1000,
+          output: 0,
+        ),
+      );
+      await ledger.save(UsageLedger.auxiliaryKey, true);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+
+      expect(find.text(r'$1.00'), findsOneWidget);
     },
   );
 }

@@ -94,6 +94,12 @@ abstract final class LinkMethods {
   /// sync.
   static const moveQueued = 'moveQueued';
 
+  /// `{"session", "id", "held": bool}`: marks the queued message `id` as held
+  /// (待定, will not auto-send when the turn ends) or restores it to auto-send.
+  /// Answered with `{"changed": bool, "id"?: String}`. `unknown` from a desktop
+  /// before held-queue support.
+  static const setQueuedHeld = 'setQueuedHeld';
+
   /// `{"session", "request", "answer"}`: answers what the agent asked (see
   /// [LinkSessionUpdate.interaction]).
   static const answer = 'answer';
@@ -1131,7 +1137,8 @@ class LinkSessionUpdate {
   final Map<String, Object?>? quota;
 
   /// The messages waiting in the desktop's queue for this session: each
-  /// `{"id", "item"}` (`item` a `UserMessageItem` encoded by `chat_codec.dart`),
+  /// `{"id", "item", "held"?: true}` (`item` a `UserMessageItem` encoded by
+  /// `chat_codec.dart`; `'held': true` when paused from auto-sending),
   /// the next first. Present (empty when none wait) when the desktop and this
   /// session's kernel support server-side queueing; null when they do not.
   final List<Map<String, Object?>>? queued;

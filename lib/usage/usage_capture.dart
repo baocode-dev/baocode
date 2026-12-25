@@ -25,6 +25,11 @@ abstract final class UsageHeaders {
   /// into.
   static const parentSession = 'x-baocode-parent-session';
 
+  /// BaoCode's own: JSON-encoded [UsageScope] (`psid`, `wk`, `wn`) carrying
+  /// explicit orchestrator worker attribution through the local model proxy.
+  /// Never forwarded upstream.
+  static const usageScope = 'x-baocode-usage-scope';
+
   /// Claude Code's variable that has it send them to a gateway (what the
   /// proxy is to it).
   static const gatewayHintsVariable = 'CLAUDE_CODE_GATEWAY_HINT_HEADERS';
@@ -40,7 +45,50 @@ abstract final class UsageHeaders {
     toolDurations,
     session,
     parentSession,
+    usageScope,
   };
+}
+
+/// Explicit orchestrator attribution carried from worker launch to proxy and
+/// usage meters so historical calls never depend on mutable runtime maps.
+class UsageScope {
+  const UsageScope({this.parentSessionId, this.workerId, this.workerName});
+
+  final String? parentSessionId;
+  final String? workerId;
+  final String? workerName;
+
+  bool get isEmpty =>
+      (parentSessionId == null || parentSessionId!.isEmpty) &&
+      (workerId == null || workerId!.isEmpty) &&
+      (workerName == null || workerName!.isEmpty);
+
+  String toHeaderValue() => jsonEncode({
+    if (parentSessionId case final psid? when psid.trim().isNotEmpty)
+      'psid': psid.trim(),
+    if (workerId case final wk? when wk.trim().isNotEmpty) 'wk': wk.trim(),
+    if (workerName case final wn? when wn.trim().isNotEmpty) 'wn': wn.trim(),
+  });
+
+  static UsageScope? parseHeaderValue(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      String? text(String key) => switch (decoded[key]) {
+        final String s when s.trim().isNotEmpty => s.trim(),
+        _ => null,
+      };
+      final scope = UsageScope(
+        parentSessionId: text('psid'),
+        workerId: text('wk'),
+        workerName: text('wn'),
+      );
+      return scope.isEmpty ? null : scope;
+    } on FormatException {
+      return null;
+    }
+  }
 }
 
 /// What a request's body and headers tell of it, before it goes.
@@ -539,6 +587,8 @@ class UsageMeter {
     this.stream = true,
     this.session,
     this.parentSessionId,
+    this.workerId,
+    this.workerName,
     this.requestBytes = 0,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now {
@@ -555,6 +605,8 @@ class UsageMeter {
   final bool stream;
   final String? session;
   final String? parentSessionId;
+  final String? workerId;
+  final String? workerName;
   final UsageRequestInfo info;
   final int requestBytes;
   final DateTime Function() _clock;
@@ -571,6 +623,7 @@ class UsageMeter {
   /// The request followed whole, while debugging.
   UsageTrace? trace;
   var _input = 0, _output = 0, _cacheRead = 0, _cacheWrite = 0;
+  var _cacheWriteLong = 0;
   var _reasoning = 0;
   var _responseBytes = 0;
   String? _serviceTier;
@@ -750,6 +803,10 @@ class UsageMeter {
     if (at('cache_creation_input_tokens') case final n? when n > 0) {
       _cacheWrite = n;
     }
+    if (usage['cache_creation'] case final Map<Object?, Object?> creation) {
+      final long = (creation['ephemeral_1h_input_tokens'] as num?)?.toInt();
+      if (long != null && long > _cacheWriteLong) _cacheWriteLong = long;
+    }
     if (usage['service_tier'] case final String tier when tier.isNotEmpty) {
       _serviceTier = tier;
     }
@@ -825,6 +882,8 @@ class UsageMeter {
       stream: stream,
       session: session,
       parentSessionId: parentSessionId,
+      workerId: workerId,
+      workerName: workerName,
       requestClass: info.requestClass,
       agentId: info.agentId,
       parentAgentId: info.parentAgentId,
@@ -835,6 +894,7 @@ class UsageMeter {
       output: _output,
       cacheRead: _cacheRead,
       cacheWrite: _cacheWrite,
+      cacheWriteLong: _cacheWriteLong,
       reasoning: _reasoning,
       stopReason: _stopReason,
       context: info.context,

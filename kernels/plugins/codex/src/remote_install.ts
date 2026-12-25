@@ -7,8 +7,9 @@ import type { KernelHostContext } from "@baocode/kernel-sdk";
 
 const REGISTRY = "https://registry.npmjs.org/@openai/codex/";
 const MAX_METADATA_BYTES = 1 * 1024 * 1024;
-const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
-const MAX_EXTRACTED_BYTES = 512 * 1024 * 1024;
+// Real @openai/codex platform tarballs are ~148–166 MB compressed and ~389–436 MB unpacked.
+export const MAX_ARCHIVE_BYTES = 320 * 1024 * 1024;
+export const MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024;
 const MAX_TAR_PATH_BYTES = 64 * 1024;
 
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
