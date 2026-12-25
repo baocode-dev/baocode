@@ -2,15 +2,21 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'scroll_edge_fade.dart';
+
 /// One line of text, cut off with an ellipsis when too long for its room;
-/// while the pointer is over it, it scrolls to show the rest, back and
-/// forth, then shows its start again once the pointer leaves. Without
-/// animations (the system's reduced motion), it is only cut off.
+/// while the pointer is over it (or [hovered] is true), it scrolls to show the
+/// rest, back and forth, then shows its start again once the pointer leaves.
+/// Without animations (the system's reduced motion), it is only cut off.
 class HoverScrollText extends StatefulWidget {
-  const HoverScrollText(this.text, {super.key, this.style});
+  const HoverScrollText(this.text, {super.key, this.style, this.hovered});
 
   final String text;
   final TextStyle? style;
+
+  /// Optional external hover state (e.g. an enclosing row's hover). When null,
+  /// tracks pointer hover on the text itself.
+  final bool? hovered;
 
   /// How fast it scrolls, in logical pixels a second.
   static const speed = 40.0;
@@ -24,13 +30,39 @@ class HoverScrollText extends StatefulWidget {
 
 class _HoverScrollTextState extends State<HoverScrollText> {
   final ScrollController _scroll = ScrollController();
-  bool _hovered = false;
+  bool _selfHovered = false;
 
   /// Counts the hovers: a scroll begun for one ends as it ends.
   int _run = 0;
 
   /// The rest at an end before the next scroll.
   Timer? _rest;
+
+  bool get _active => widget.hovered ?? _selfHovered;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.hovered == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.hovered == true) _start();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(HoverScrollText old) {
+    super.didUpdateWidget(old);
+    final wasActive = old.hovered ?? _selfHovered;
+    if (widget.hovered != null && _selfHovered) _selfHovered = false;
+    final nowActive = _active;
+    if (nowActive && (!wasActive || old.text != widget.text)) {
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      _start();
+    } else if (!nowActive && wasActive) {
+      _stop();
+    }
+  }
 
   @override
   void dispose() {
@@ -45,18 +77,23 @@ class _HoverScrollTextState extends State<HoverScrollText> {
     _rest = null;
   }
 
-  void _enter() {
+  void _start() {
     if (MediaQuery.disableAnimationsOf(context)) return;
-    setState(() => _hovered = true);
     _stop();
     final run = _run;
     // Once the scrolling text is laid out.
     WidgetsBinding.instance.addPostFrameCallback((_) => _next(run));
   }
 
+  void _enter() {
+    if (MediaQuery.disableAnimationsOf(context)) return;
+    setState(() => _selfHovered = true);
+    _start();
+  }
+
   void _exit() {
     _stop();
-    if (_hovered) setState(() => _hovered = false);
+    if (_selfHovered) setState(() => _selfHovered = false);
   }
 
   /// Rests, then scrolls to the other end, and so on while [run] goes.
@@ -84,6 +121,7 @@ class _HoverScrollTextState extends State<HoverScrollText> {
   @override
   Widget build(BuildContext context) {
     final style = DefaultTextStyle.of(context).style.merge(widget.style);
+    final animationsOff = MediaQuery.disableAnimationsOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final painter = TextPainter(
@@ -95,12 +133,17 @@ class _HoverScrollTextState extends State<HoverScrollText> {
         final overflows =
             constraints.hasBoundedWidth && painter.width > constraints.maxWidth;
         painter.dispose();
-        final Widget text = _hovered && overflows
-            ? SingleChildScrollView(
-                controller: _scroll,
-                scrollDirection: Axis.horizontal,
-                physics: const NeverScrollableScrollPhysics(),
-                child: Text(widget.text, maxLines: 1, style: style),
+        final scrolling = _active && overflows && !animationsOff;
+        final Widget text = scrolling
+            ? ScrollEdgeFade(
+                axis: Axis.horizontal,
+                fadeLength: 14,
+                child: SingleChildScrollView(
+                  controller: _scroll,
+                  scrollDirection: Axis.horizontal,
+                  physics: const NeverScrollableScrollPhysics(),
+                  child: Text(widget.text, maxLines: 1, style: style),
+                ),
               )
             : Text(
                 widget.text,
@@ -108,6 +151,7 @@ class _HoverScrollTextState extends State<HoverScrollText> {
                 overflow: TextOverflow.ellipsis,
                 style: style,
               );
+        if (widget.hovered != null) return text;
         return MouseRegion(
           onEnter: overflows ? (_) => _enter() : null,
           onExit: (_) => _exit(),

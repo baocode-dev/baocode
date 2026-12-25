@@ -985,9 +985,9 @@
   "sidebarAgents": "Agents",
   "sidebarCollapseAll": "Collapse All",
   "sidebarExpandAll": "Expand All",
-  "sidebarAttentionTitle": "Recent attention",
+  "sidebarAttentionTitle": "Priority",
   "@sidebarAttentionTitle": {
-    "description": "Tooltip and header for the sidebar megaphone popover showing conversations needing attention or recently completed."
+    "description": "Button label and tooltip for the sidebar attention popover showing conversations needing attention, pinned, running, or recently completed."
   },
   "sidebarAttentionNeedsYou": "Needs attention",
   "sidebarAttentionRecentCompleted": "Recently completed",
@@ -997,6 +997,9 @@
   "sidebarAttentionQuestion": "Needs answer",
   "sidebarAttentionPlan": "Plan ready",
   "sidebarAttentionNewReply": "New reply",
+  "sidebarAttentionSearchPlaceholder": "Search conversations…",
+  "sidebarAttentionFilterAll": "All",
+  "sidebarAttentionNoMatch": "No matching conversations",
   "sidebarNoMatchingAgents": "No matching agents",
   "sidebarNoAgentsYet": "No agents yet",
   "sidebarHideArchived": "Hide archived",

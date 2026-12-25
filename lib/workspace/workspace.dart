@@ -121,6 +121,54 @@ enum ThreadStatus {
   idle,
 }
 
+/// Turns a user's message into a single-line plain-text snippet for compact
+/// previews (stripping image refs, system-reminder tags, and Markdown syntax
+/// while keeping inline code/angle brackets intact); null when empty.
+String? plainUserMessagePreview(String? raw, {int maxChars = 240}) {
+  if (raw == null || raw.isEmpty) return null;
+  var text = raw
+      .replaceAll('\r\n', '\n')
+      .replaceAll(_systemReminderTag, '')
+      .replaceAll(imageReferencePattern, '');
+  text = text
+      // Markdown images: drop url, keep alt text if any.
+      .replaceAllMapped(_mdImage, (m) => m[1]!)
+      // Markdown links: keep visible text.
+      .replaceAllMapped(_mdLink, (m) => m[1]!)
+      // Code fences, headings, quotes, list markers, and task checkboxes.
+      .replaceAll(_mdFence, '')
+      .replaceAll(_mdHeading, '')
+      .replaceAll(_mdQuote, '')
+      .replaceAll(_mdList, '')
+      // Emphasis, strike, inline code, and math delimiters.
+      .replaceAll(_mdInlineMarks, '')
+      .replaceAll(_mdStar, '')
+      // Collapse all whitespace/newlines into single spaces.
+      .replaceAll(_previewWhitespace, ' ')
+      .trim();
+  if (text.isEmpty) return null;
+  if (text.runes.length > maxChars) {
+    return '${String.fromCharCodes(text.runes.take(maxChars))}…';
+  }
+  return text;
+}
+
+final _systemReminderTag = RegExp(
+  r'<system-reminder>[\s\S]*?</system-reminder>',
+);
+final _mdImage = RegExp(r'!\[([^\]]*)\]\([^)]*\)');
+final _mdLink = RegExp(r'\[([^\]]*)\]\([^)]*\)');
+final _mdFence = RegExp(r'^\s*(```+|~~~+).*$', multiLine: true);
+final _mdHeading = RegExp(r'^\s{0,3}#{1,6}\s+', multiLine: true);
+final _mdQuote = RegExp(r'^\s*>\s?', multiLine: true);
+final _mdList = RegExp(
+  r'^\s*([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?',
+  multiLine: true,
+);
+final _mdInlineMarks = RegExp(r'(\*\*|__|~~|`|\$\$?)');
+final _mdStar = RegExp(r'(?<![\w*])\*(?!\s)|(?<!\s)\*(?![\w*])');
+final _previewWhitespace = RegExp(r'\s+');
+
 /// One agent conversation in the sidebar. A kept session's conversation
 /// is only read, and its kernel only started, once it is opened.
 class AgentThread {
@@ -135,7 +183,8 @@ class AgentThread {
     this.archived = false,
     bool unread = false,
   }) : _seenSeq = unread ? -1 : 0,
-       _wantsTitle = record == null && _title.isEmpty;
+       _wantsTitle = record == null && _title.isEmpty,
+       _lastUserMessage = plainUserMessagePreview(record?.lastUserMessage);
 
   /// Its project: replaced by one of the new name when a workspace is
   /// renamed.
@@ -287,12 +336,41 @@ class AgentThread {
     );
   }
 
+  /// Plain-text preview of the user's most recent message in this thread,
+  /// without opening a closed session (falls back to [record]).
+  String? get lastUserMessage => _lastUserMessage;
+  String? _lastUserMessage;
+  UserMessageItem? _lastUserItem;
+
+  /// Refreshes [_lastUserMessage] from the open session's latest user-authored
+  /// message, short-circuiting when the same item is still the latest.
+  void _refreshLastUserMessage() {
+    final session = _session;
+    if (session == null) return;
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      final item = session.itemAt(i);
+      if (item is! UserMessageItem) continue;
+      if (item.fromAgent != null || item.fromSession != null) continue;
+      if (identical(item, _lastUserItem)) return;
+      final preview = plainUserMessagePreview(item.text);
+      if (preview == null) continue;
+      _lastUserItem = item;
+      _lastUserMessage = preview;
+      return;
+    }
+    if (!session.loadingHistory && session.itemCount == 0) {
+      _lastUserItem = null;
+      _lastUserMessage = plainUserMessagePreview(record?.lastUserMessage);
+    }
+  }
+
   /// What the sidebar shows of it, to tell when that changed.
   _Snapshot get _snapshot => (
     status: status,
     background: runsInBackground,
     lastCompletedSeq: _completedSeq,
     title: title,
+    lastUserMessage: lastUserMessage,
     diff: diff,
     kernel: kernel.id,
     mode: _session?.selected(KernelChoiceKind.mode),
@@ -309,6 +387,7 @@ typedef _Snapshot = ({
   bool background,
   int lastCompletedSeq,
   String title,
+  String? lastUserMessage,
   ({int added, int removed})? diff,
   String kernel,
   String? mode,
@@ -720,7 +799,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   bool _noteGoneOn(SessionRecord record) {
     var noted = false;
     for (final thread in _threads) {
-      if (thread.record?.id != record.id || thread._goneOnElsewhere) continue;
+      if (thread.record?.id != record.id) continue;
+      if (!thread.isOpen) {
+        final preview = plainUserMessagePreview(record.lastUserMessage);
+        if (preview != null && preview != thread._lastUserMessage) {
+          thread._lastUserMessage = preview;
+          noted = true;
+        }
+      }
+      if (thread._goneOnElsewhere) continue;
       final quiet = thread._quietSince;
       if (thread.isOpen &&
           quiet != null &&
@@ -3650,6 +3737,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_names[thread.record?.id] case final name?) thread.session.rename(name);
     _followDraft(thread);
     thread._quietSince = DateTime.now();
+    thread._refreshLastUserMessage();
     void listener() => _sync(thread);
     _listeners[thread] = listener;
     thread.session.addListener(listener);
@@ -3662,6 +3750,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   void _sync(AgentThread thread) {
     if (!_threads.contains(thread)) return;
     final session = thread.session;
+    thread._refreshLastUserMessage();
     _noteLimit(thread);
     if (session.isStreaming) {
       thread._quietSince = null;

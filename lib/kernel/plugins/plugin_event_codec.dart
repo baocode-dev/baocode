@@ -57,6 +57,7 @@ abstract final class PluginEventCodec {
     'updatedAt': record.updatedAt.millisecondsSinceEpoch,
     'cwd': record.cwd,
     'path': ?record.path,
+    'lastUserMessage': ?record.lastUserMessage,
   };
 
   static Map<String, Object?> encodeWorkspace(KernelWorkspace workspace) => {
@@ -86,6 +87,7 @@ abstract final class PluginEventCodec {
           _time(map['updatedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0),
       cwd: _text(map, 'cwd'),
       path: _optional(map, 'path'),
+      lastUserMessage: _optional(map, 'lastUserMessage'),
     );
   }
 

@@ -1970,7 +1970,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarExpandAll => 'Expand All';
 
   @override
-  String get sidebarAttentionTitle => 'Recent attention';
+  String get sidebarAttentionTitle => 'Priority';
 
   @override
   String get sidebarAttentionNeedsYou => 'Needs attention';
@@ -1995,6 +1995,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarAttentionNewReply => 'New reply';
+
+  @override
+  String get sidebarAttentionSearchPlaceholder => 'Search conversations…';
+
+  @override
+  String get sidebarAttentionFilterAll => 'All';
+
+  @override
+  String get sidebarAttentionNoMatch => 'No matching conversations';
 
   @override
   String get sidebarNoMatchingAgents => 'No matching agents';

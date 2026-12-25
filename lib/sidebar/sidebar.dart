@@ -1480,6 +1480,13 @@ class _SidebarState extends State<Sidebar>
               surface: widget.surface,
               onSelect: _open,
             ),
+            priority: 1,
+            compact: SidebarAttentionButton(
+              workspace: _workspace,
+              surface: widget.surface,
+              onSelect: _open,
+              compact: true,
+            ),
           ),
           GiveWay(collapseAll ?? const SizedBox.shrink()),
           GiveWay(
@@ -1531,58 +1538,65 @@ class _SidebarState extends State<Sidebar>
       ],
       builder: (context, menu) {
         final style = ThemeSurfaceStyle.current;
-        final trigger = HoverBuilder(
-          cursor: SystemMouseCursors.click,
-          builder: (context, hovered) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: menu.open,
-            child: OpticalControlSurface(
-              tier: OpticalControlTier.menuTrigger,
-              hovered: hovered,
-              selected: menu.isOpen,
-              height: 20,
-              padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
-              borderRadius: BorderRadius.circular(5),
-              fallbackDecoration: BoxDecoration(
-                color: hovered || menu.isOpen
-                    ? AppColors.hover
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (compact)
-                    Icon(
-                      _grouping.icon,
-                      size: 13,
-                      color: style != null && (hovered || menu.isOpen)
-                          ? AppColors.textPrimary
-                          : AppColors.textMuted,
-                    )
-                  else
-                    Text(
-                      label,
-                      style: TextStyle(
+        final trigger = Semantics(
+          button: true,
+          label: label,
+          excludeSemantics: !compact,
+          child: HoverBuilder(
+            cursor: SystemMouseCursors.click,
+            builder: (context, hovered) => GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: menu.open,
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.menuTrigger,
+                hovered: hovered,
+                selected: menu.isOpen,
+                height: 20,
+                padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
+                borderRadius: BorderRadius.circular(5),
+                fallbackDecoration: BoxDecoration(
+                  color: hovered || menu.isOpen
+                      ? AppColors.hover
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (compact)
+                      Icon(
+                        _grouping.icon,
+                        size: 13,
                         color: style != null && (hovered || menu.isOpen)
                             ? AppColors.textPrimary
                             : AppColors.textMuted,
-                        fontSize: 11.5,
+                      )
+                    else
+                      Text(
+                        label,
+                        style: TextStyle(
+                          color: style != null && (hovered || menu.isOpen)
+                              ? AppColors.textPrimary
+                              : AppColors.textMuted,
+                          fontSize: 11.5,
+                        ),
                       ),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 14,
+                      color: style != null && menu.isOpen
+                          ? AppColors.accent
+                          : AppColors.textFaint,
                     ),
-                  Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 14,
-                    color: style != null && menu.isOpen
-                        ? AppColors.accent
-                        : AppColors.textFaint,
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
         );
-        return compact ? IdeHover(message: label, child: trigger) : trigger;
+        return compact
+            ? IdeHover(message: label, excludeFromSemantics: true, child: trigger)
+            : trigger;
       },
     );
   }

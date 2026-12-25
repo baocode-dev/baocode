@@ -470,6 +470,7 @@ class SessionRecord {
     required this.updatedAt,
     required this.cwd,
     this.path,
+    this.lastUserMessage,
   });
 
   final String id;
@@ -484,6 +485,9 @@ class SessionRecord {
 
   /// Where the kernel keeps it.
   final String? path;
+
+  /// Plain-text preview of the user's most recent message, if known.
+  final String? lastUserMessage;
 }
 
 /// A project directory and its sessions, newest first.

@@ -2003,7 +2003,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarExpandAll => 'Mở rộng tất cả';
 
   @override
-  String get sidebarAttentionTitle => 'Hoạt động cần chú ý gần đây';
+  String get sidebarAttentionTitle => 'Ưu tiên';
 
   @override
   String get sidebarAttentionNeedsYou => 'Cần chú ý';
@@ -2028,6 +2028,15 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get sidebarAttentionNewReply => 'Phản hồi mới';
+
+  @override
+  String get sidebarAttentionSearchPlaceholder => 'Tìm cuộc trò chuyện…';
+
+  @override
+  String get sidebarAttentionFilterAll => 'Tất cả';
+
+  @override
+  String get sidebarAttentionNoMatch => 'Không có cuộc trò chuyện phù hợp';
 
   @override
   String get sidebarNoMatchingAgents => 'Không có agent phù hợp';

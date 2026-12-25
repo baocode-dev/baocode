@@ -58,4 +58,36 @@ void main() {
     await hover(tester);
     expect(scroll(tester), isNull);
   });
+
+  testWidgets('external hovered flag starts and stops scrolling', (
+    tester,
+  ) async {
+    Future<void> pumpHovered(bool hovered) => tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 120,
+            child: HoverScrollText(long, hovered: hovered),
+          ),
+        ),
+      ),
+    );
+
+    await pumpHovered(false);
+    expect(scroll(tester), isNull);
+
+    await pumpHovered(true);
+    await tester.pump();
+    expect(scroll(tester), isNotNull);
+    await tester.pump(HoverScrollText.pause);
+    await tester.pump(const Duration(seconds: 2));
+    expect(scroll(tester)!.offset, greaterThan(0));
+
+    await pumpHovered(false);
+    await tester.pump();
+    expect(scroll(tester), isNull);
+    await tester.pumpAndSettle();
+  });
 }

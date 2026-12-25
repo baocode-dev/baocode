@@ -3550,10 +3550,10 @@ abstract class AppLocalizations {
   /// **'Expand All'**
   String get sidebarExpandAll;
 
-  /// Tooltip and header for the sidebar megaphone popover showing conversations needing attention or recently completed.
+  /// Button label and tooltip for the sidebar attention popover showing conversations needing attention, pinned, running, or recently completed.
   ///
   /// In en, this message translates to:
-  /// **'Recent attention'**
+  /// **'Priority'**
   String get sidebarAttentionTitle;
 
   /// No description provided for @sidebarAttentionNeedsYou.
@@ -3603,6 +3603,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'New reply'**
   String get sidebarAttentionNewReply;
+
+  /// No description provided for @sidebarAttentionSearchPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Search conversations…'**
+  String get sidebarAttentionSearchPlaceholder;
+
+  /// No description provided for @sidebarAttentionFilterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get sidebarAttentionFilterAll;
+
+  /// No description provided for @sidebarAttentionNoMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching conversations'**
+  String get sidebarAttentionNoMatch;
 
   /// No description provided for @sidebarNoMatchingAgents.
   ///

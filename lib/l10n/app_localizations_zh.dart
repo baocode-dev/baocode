@@ -1914,7 +1914,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarExpandAll => '全部展开';
 
   @override
-  String get sidebarAttentionTitle => '最近关注';
+  String get sidebarAttentionTitle => '优先关注';
 
   @override
   String get sidebarAttentionNeedsYou => '需要关注';
@@ -1939,6 +1939,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sidebarAttentionNewReply => '新回复';
+
+  @override
+  String get sidebarAttentionSearchPlaceholder => '搜索对话…';
+
+  @override
+  String get sidebarAttentionFilterAll => '全部';
+
+  @override
+  String get sidebarAttentionNoMatch => '暂无匹配的对话';
 
   @override
   String get sidebarNoMatchingAgents => '没有匹配的智能体';
