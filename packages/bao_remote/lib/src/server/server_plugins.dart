@@ -97,6 +97,33 @@ class ServerPlugins {
   /// Default maximum size of a single uploaded archive or asset (256 MB).
   static const defaultMaxUploadBytes = 256 * 1024 * 1024;
 
+  /// Builds the CLI arguments used to spawn a remote Bun plugin host.
+  ///
+  /// Passes `--smol` so JavaScriptCore runs GC more aggressively and returns
+  /// freed heap pages instead of letting RSS climb monotonically in long-lived
+  /// remote host processes.
+  static List<String> buildRunnerArgs({
+    required String runnerPath,
+    required String pluginDir,
+    required String entry,
+    required String sdkPath,
+    required String acpPath,
+    List<String> extraArgs = const [],
+  }) => [
+    'run',
+    '--smol',
+    runnerPath,
+    '--plugin',
+    pluginDir,
+    '--entry',
+    entry,
+    '--sdk',
+    sdkPath,
+    '--acp',
+    acpPath,
+    ...extraArgs,
+  ];
+
   static const _maxPendingUploads = 16;
   static const _requiredRuntimeFiles = ['runner.js', 'sdk.js', 'acp.js'];
   static const _syncMarkerFile = '.baocode-sync.json';
@@ -732,19 +759,14 @@ class ServerPlugins {
     try {
       process = await Process.start(
         runtime.executable,
-        [
-          'run',
-          runnerPath,
-          '--plugin',
-          realPluginDir,
-          '--entry',
-          entry,
-          '--sdk',
-          sdkPath,
-          '--acp',
-          acpPath,
-          ...extraArgs,
-        ],
+        buildRunnerArgs(
+          runnerPath: runnerPath,
+          pluginDir: realPluginDir,
+          entry: entry,
+          sdkPath: sdkPath,
+          acpPath: acpPath,
+          extraArgs: extraArgs,
+        ),
         workingDirectory: realPluginDir,
         environment: env,
         includeParentEnvironment: _isWindows,

@@ -697,7 +697,7 @@ const rl = createInterface({ input: process.stdin });
 for await (const line of rl) {
   const msg = JSON.parse(line);
   if (msg.cmd === "quit") process.exit(0);
-  console.log(JSON.stringify({ echo: msg.val, args: process.argv.slice(2) }));
+  console.log(JSON.stringify({ echo: msg.val, args: process.argv.slice(2), execArgv: process.execArgv }));
 }
 ''',
         'sdk.js': 'export {};',
@@ -762,6 +762,7 @@ for await (const line of rl) {
       final args = (parsed['args'] as List).cast<String>();
       expect(args, containsAllInOrder(['--entry', 'src/index.ts']));
       expect(args.sublist(args.length - 2), ['--flag', 'val']);
+      expect((parsed['execArgv'] as List).cast<String>(), contains('--smol'));
 
       proc.writeLine(jsonEncode({'cmd': 'quit'}));
       expect(
