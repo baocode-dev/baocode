@@ -223,15 +223,18 @@ class IoKernelPluginManager extends KernelPluginManager {
   @override
   List<InstalledPluginRecord> get installed => List.unmodifiable(_installed);
 
+  List<InstalledPluginRecord> _computeEnabledPlugins() => List.unmodifiable([
+    for (final record in _installed)
+      if (record.enabled &&
+          record.manifest.supportsPlatform(Platform.operatingSystem) &&
+          record.manifest.isCompatibleWithApp(_appVersion))
+        record,
+  ]);
+
   @override
-  List<InstalledPluginRecord> get enabledPlugins =>
-      _enabledPluginsCache ??= List.unmodifiable([
-        for (final record in _installed)
-          if (record.enabled &&
-              record.manifest.supportsPlatform(Platform.operatingSystem) &&
-              record.manifest.isCompatibleWithApp(_appVersion))
-            record,
-      ]);
+  List<InstalledPluginRecord> get enabledPlugins => _initialized
+      ? (_enabledPluginsCache ??= _computeEnabledPlugins())
+      : _computeEnabledPlugins();
 
   @override
   List<CatalogEntry> get catalog => _catalog;
@@ -468,8 +471,12 @@ class IoKernelPluginManager extends KernelPluginManager {
       invalidatePluginIconCache(dir);
     }
     await _syncBundledPluginsOnStartup();
+    _enabledPluginsCache = null;
     _initialized = true;
     _notify();
+    if (!_disposed) {
+      unawaited(probeClis().catchError((Object _) {}));
+    }
     if (_autoCheckRegistry && !_disposed) {
       unawaited(checkRegistryUpdates());
       _registryCheckTimer?.cancel();
@@ -1462,6 +1469,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     if (specs.isEmpty) return;
 
     final env = await _safeEnvironment();
+    if (_disposed) return;
     final home = AppPaths.home(env);
     final searchDirs = _binarySearchDirs(env, home);
     final next = <String, PluginCliProbe>{};
@@ -2296,35 +2304,40 @@ class IoKernelPluginManager extends KernelPluginManager {
   }
 
   Future<void> _loadInstalled() async {
-    _installed.clear();
-    _enabledPluginsCache = null;
-    _lastRegistryGeneration = 0;
+    final loaded = <InstalledPluginRecord>[];
+    var loadedGeneration = 0;
     try {
-      if (!await _installedFile.exists()) return;
-      final decoded = jsonDecode(await _installedFile.readAsString());
-      if (decoded is Map && decoded['registryGeneration'] is int) {
-        final storedApi = decoded['registryHostApi'];
-        final gen = decoded['registryGeneration'] as int;
-        if (gen > 0 && (storedApi == null || storedApi == _hostApi)) {
-          _lastRegistryGeneration = gen;
+      if (await _installedFile.exists()) {
+        final decoded = jsonDecode(await _installedFile.readAsString());
+        if (decoded is Map && decoded['registryGeneration'] is int) {
+          final storedApi = decoded['registryHostApi'];
+          final gen = decoded['registryGeneration'] as int;
+          if (gen > 0 && (storedApi == null || storedApi == _hostApi)) {
+            loadedGeneration = gen;
+          }
         }
-      }
-      final list = switch (decoded) {
-        final List items => items,
-        {'plugins': final List items} => items,
-        _ => const <Object?>[],
-      };
-      for (final item in list) {
-        if (item is! Map) continue;
-        try {
-          _installed.add(InstalledPluginRecord.fromJson(item));
-        } on FormatException {
-          // Skip malformed entries rather than breaking startup.
+        final list = switch (decoded) {
+          final List items => items,
+          {'plugins': final List items} => items,
+          _ => const <Object?>[],
+        };
+        for (final item in list) {
+          if (item is! Map) continue;
+          try {
+            loaded.add(InstalledPluginRecord.fromJson(item));
+          } on FormatException {
+            // Skip malformed entries rather than breaking startup.
+          }
         }
       }
     } on Object {
       // Missing or unreadable installed.json starts empty.
     }
+    _installed
+      ..clear()
+      ..addAll(loaded);
+    _lastRegistryGeneration = loadedGeneration;
+    _enabledPluginsCache = null;
   }
 
   Future<void> _saveInstalled() async {

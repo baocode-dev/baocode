@@ -187,7 +187,16 @@ abstract final class PluginTools {
   }) async {
     if (manager == null) return const {'error': _unavailableMessage};
 
+    await manager.ready;
+
     final includeCatalog = input['include_catalog'] == true;
+    final hasCliSpec =
+        manager.installed.any((record) => record.manifest.cli != null) ||
+        (includeCatalog &&
+            manager.catalog.any((entry) => entry.cli != null));
+    if (manager.cliProbes.isEmpty && hasCliSpec) {
+      await manager.probeClis().catchError((Object _) {});
+    }
     final probes = manager.cliProbes;
 
     final installed = [
