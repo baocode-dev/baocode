@@ -5108,11 +5108,11 @@ class ClaudeCodeKernel
       if (provider.protocolOf(info).proxied)
         for (final effort in info.effortLevels)
           requestedModel(provider, info, effort: effort),
-      if (provider.protocolOf(info)
-          case ProviderProtocol.openaiResponses || ProviderProtocol.codex) ...[
+      if (provider.supportsFast(info)) ...[
         requestedModel(provider, info, fast: true),
-        for (final effort in info.effortLevels)
-          requestedModel(provider, info, effort: effort, fast: true),
+        if (provider.protocolOf(info).proxied)
+          for (final effort in info.effortLevels)
+            requestedModel(provider, info, effort: effort, fast: true),
       ],
     ],
   }.toList();
@@ -5847,11 +5847,9 @@ class ClaudeCodeKernel
         return _pluginFastOptions(ref.pluginId, ref.modelId);
       }
       return switch (_providers.resolve(model)) {
-        (final provider, final info)
-            when provider.protocolOf(info) ==
-                    ProviderProtocol.openaiResponses ||
-                provider.protocolOf(info) == ProviderProtocol.codex =>
-          const [KernelOption('fast', 'Fast', Icons.bolt_rounded, '')],
+        (final provider, final info) when provider.supportsFast(info) => const [
+          KernelOption('fast', 'Fast', Icons.bolt_rounded, ''),
+        ],
         _ => const [],
       };
     },
