@@ -855,17 +855,33 @@ class ModelProxy {
         upstreamRequest.headers.set(name, values);
       }
     });
+    final requested = parseSuffix('${body['model'] ?? ''}');
+    final modelId = requested.modelName.trim();
+    final fast =
+        requested.hasSuffix && requested.rawSuffix.trim() == fastModelSuffix;
+    final info = fast ? provider.model(modelId) : null;
     final tools = body['tools'];
-    final outgoing = opencode && tools is List && tools.isEmpty
-        ? ({...body}..remove('tools'))
-        : body;
+    final stripTools = opencode && tools is List && tools.isEmpty;
+    final injectFast =
+        !countTokens &&
+        fast &&
+        provider.followsMagpie &&
+        info?.fast == true &&
+        !body.containsKey('speed');
+    final outgoing = !stripTools && !fast
+        ? body
+        : ({
+            ...body,
+            if (fast) 'model': modelId,
+            if (injectFast) 'speed': 'fast',
+          }..removeWhere((key, _) => stripTools && key == 'tools'));
     customUpstreamHeaders(
       provider,
       session: sessionId(
         body,
         header: request.headers.value(sessionHeaderName),
       ),
-      model: '${body['model'] ?? ''}',
+      model: fast ? modelId : '${body['model'] ?? ''}',
     ).forEach(upstreamRequest.headers.set);
     upstreamRequest.headers.contentType = ContentType.json;
     final (payload, encoded) = await _encodeJson(outgoing);
