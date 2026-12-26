@@ -16,6 +16,7 @@ import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../link/chat_codec.dart';
 import '../link/workspace_bridge.dart' show WorkspaceBridge;
 import '../models/image_api.dart' show imageMediaType;
+import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'bot.dart';
 import 'bot_groups.dart' show BotGroups;
@@ -49,8 +50,23 @@ abstract final class BotTools {
   /// Who [tool] is for, if a bot's.
   static BotToolAccess? abilityOf(String tool) => _access[tool];
 
+  static final Expando<String> _syntheticAliases = Expando<String>(
+    'bot synthetic alias',
+  );
+
   /// [thread]'s id, as the phones have it.
-  static String idOf(AgentThread thread) => WorkspaceBridge.idOf(thread);
+  static String idOf(AgentThread thread) {
+    final id = WorkspaceBridge.idOf(thread);
+    if (id.startsWith('new-')) {
+      _syntheticAliases[thread] ??= id;
+    }
+    return id;
+  }
+
+  /// The initial synthetic `new-*` handle assigned to [thread] before its
+  /// persistent kernel session id arrived, if any.
+  static String? syntheticAliasOf(AgentThread thread) =>
+      _syntheticAliases[thread];
 
   static void register(Bots bots) {
     unregister();
@@ -92,10 +108,14 @@ abstract final class BotTools {
 
     AgentThread chat(Map<String, Object?> input) {
       final id = input['chat'];
-      for (final thread in chats()) {
-        if (idOf(thread) == id || thread.id == id) return thread;
+      if (id is! String || id.trim().isEmpty) {
+        throw StateError('No chat $id. List them with session_list.');
       }
-      throw StateError('No chat $id. List them with session_list.');
+      return SessionTools.resolveThread(
+        chats(),
+        id,
+        notFoundLabel: 'No chat',
+      );
     }
 
     String text(Map<String, Object?> input, String key) {
