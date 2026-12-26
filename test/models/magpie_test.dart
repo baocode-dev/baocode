@@ -65,6 +65,66 @@ void main() {
       expect(models[1].kind, ModelKind.chat);
       expect(models[2].images, isFalse);
       expect(models[3].kind, ModelKind.image);
+      expect(models.every((m) => !m.fast), isTrue);
+    });
+
+    test('parses service_tiers priority into fast and syncs changes', () {
+      final listed = parseModelList({
+        'data': [
+          {
+            'id': 'codex/gpt-6.2-astra',
+            'display_name': 'GPT-6.2 Astra',
+            'service_tiers': [
+              {'id': 'standard', 'name': 'Standard'},
+              {'id': 'priority', 'name': 'Fast'},
+            ],
+          },
+          {
+            'id': 'codex/gpt-6.2-sol',
+            'service_tiers': ['Priority'],
+          },
+          {
+            'id': 'claude/claude-opus-5-5',
+            'service_tiers': [
+              {'id': 'standard', 'name': 'Standard'},
+            ],
+          },
+          {'id': 'deepseek/deepseek-v4.1-flash'},
+        ],
+      });
+      expect(listed.map((m) => (m.id, m.fast)), [
+        ('codex/gpt-6.2-astra', true),
+        ('codex/gpt-6.2-sol', true),
+        ('claude/claude-opus-5-5', false),
+        ('deepseek/deepseek-v4.1-flash', false),
+      ]);
+
+      final first = Magpie.synced(Magpie.provider('magpie'), listed, {});
+      expect(first.model('codex/gpt-6.2-astra')!.fast, isTrue);
+      expect(first.model('codex/gpt-6.2-sol')!.fast, isTrue);
+      expect(first.model('claude/claude-opus-5-5')!.fast, isFalse);
+      expect(first.model('deepseek/deepseek-v4.1-flash')!.fast, isFalse);
+
+      // Re-sync reflects capability changes in both directions.
+      final updated = Magpie.synced(first, const [
+        RemoteModel('codex/gpt-6.2-astra', fast: false),
+        RemoteModel('codex/gpt-6.2-sol', fast: true),
+        RemoteModel('claude/claude-opus-5-5', fast: true),
+      ], {});
+      expect(updated.model('codex/gpt-6.2-astra')!.fast, isFalse);
+      expect(updated.model('codex/gpt-6.2-sol')!.fast, isTrue);
+      expect(updated.model('claude/claude-opus-5-5')!.fast, isTrue);
+
+      // Non-follow merge keeps an existing model's fast flag as stored.
+      final merged = mergeModelList(
+        const [ProviderModel(id: 'codex/gpt-6.2-astra', fast: false)],
+        const [
+          RemoteModel('codex/gpt-6.2-astra', fast: true),
+          RemoteModel('codex/gpt-6.2-sol', fast: true),
+        ],
+      );
+      expect(merged.first.fast, isFalse);
+      expect(merged.last.fast, isTrue);
     });
   });
 

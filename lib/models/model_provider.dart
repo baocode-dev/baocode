@@ -160,6 +160,7 @@ class ProviderModel {
     this.efforts,
     this.contexts,
     this.images = true,
+    this.fast = false,
     this.enabled = true,
     this.custom = false,
     this.missing = false,
@@ -215,6 +216,9 @@ class ProviderModel {
 
   /// Whether it takes images.
   final bool images;
+
+  /// Whether the upstream advertises the `priority` service tier (Fast).
+  final bool fast;
 
   /// Offered in the picker.
   final bool enabled;
@@ -291,6 +295,7 @@ class ProviderModel {
     List<String>? Function()? efforts,
     List<int>? Function()? contexts,
     bool? images,
+    bool? fast,
     bool? enabled,
     bool? custom,
     bool? missing,
@@ -304,6 +309,7 @@ class ProviderModel {
     efforts: efforts == null ? this.efforts : efforts(),
     contexts: contexts == null ? this.contexts : contexts(),
     images: images ?? this.images,
+    fast: fast ?? this.fast,
     enabled: enabled ?? this.enabled,
     custom: custom ?? this.custom,
     missing: missing ?? this.missing,
@@ -321,6 +327,7 @@ class ProviderModel {
     'efforts': ?efforts,
     'contexts': ?contexts,
     if (!images) 'images': false,
+    if (fast) 'fast': true,
     if (!enabled) 'enabled': false,
     if (custom) 'custom': true,
     if (missing) 'missing': true,
@@ -355,6 +362,7 @@ class ProviderModel {
         _ => null,
       },
       images: json['images'] != false,
+      fast: json['fast'] == true,
       enabled: json['enabled'] != false,
       custom: json['custom'] == true,
       missing: json['missing'] == true,
@@ -375,6 +383,7 @@ class ProviderModel {
       _sameList(other.efforts, efforts) &&
       _sameList(other.contexts, contexts) &&
       other.images == images &&
+      other.fast == fast &&
       other.enabled == enabled &&
       other.custom == custom &&
       other.missing == missing &&
@@ -390,6 +399,7 @@ class ProviderModel {
     efforts == null ? null : Object.hashAll(efforts!),
     contexts == null ? null : Object.hashAll(contexts!),
     images,
+    fast,
     enabled,
     custom,
     missing,
@@ -870,6 +880,15 @@ class ModelProvider {
   ProviderProtocol protocolOf(ProviderModel model) =>
       protocol.usesAccounts ? protocol : model.protocol ?? protocol;
 
+  /// Whether [model] supports the session-level Fast switch: Responses and
+  /// Codex always do; a Magpie Messages model does when Magpie advertises the
+  /// `priority` service tier for it (#1541).
+  bool supportsFast(ProviderModel model) => switch (protocolOf(model)) {
+    ProviderProtocol.openaiResponses || ProviderProtocol.codex => true,
+    ProviderProtocol.anthropic => followsMagpie && model.fast,
+    _ => false,
+  };
+
   /// Where [model] is spoken to in full, when not where [baseUrl] says:
   /// its own address, else the upstream's [endpointUrl] if it speaks the
   /// upstream's protocol. A ChatGPT (Codex) upstream's all go as it does.
@@ -918,7 +937,7 @@ class ModelProvider {
       models.any(
         (model) =>
             protocolOf(model) == ProviderProtocol.anthropic &&
-            endpointOf(model) != null,
+            (endpointOf(model) != null || (followsMagpie && model.fast)),
       );
 
   ModelProvider copyWith({
@@ -1089,6 +1108,10 @@ class ModelProvider {
       for (final model in models) ...[
         if (model.protocol case final protocol?) '${model.id}=${protocol.id}',
         if (model.endpointUrl case final url?) '${model.id}@$url',
+        if (followsMagpie &&
+            protocolOf(model) == ProviderProtocol.anthropic &&
+            model.fast)
+          '${model.id};fast',
       ],
     ]..sort()).join(','),
     disableNonessentialTraffic,
