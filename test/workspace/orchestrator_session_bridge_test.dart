@@ -12,6 +12,7 @@ import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/plugin_model_ref.dart';
+import 'package:baocode/orchestrator/orchestrator_host.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/orchestrator_tools.dart';
 import 'package:baocode/usage/usage_ledger.dart';
@@ -884,6 +885,157 @@ void main() {
           await until(() => !thread.session.isStreaming);
         }
       }
+    },
+  );
+
+  test(
+    'external callers listing multiple orchestrator coordinators receive '
+    'canonical session IDs that round-trip into session_read while '
+    'in-orchestration callers and WorkspaceSessionLinks keep short names',
+    () async {
+      final coord1 = workspace.startAgent(workspace.projectAt(app));
+      workspace.rename(coord1, 'Orchestrator Alpha');
+      coord1.session.send(const ComposerMessage(text: 'alpha plan'));
+      await settle(coord1);
+
+      final coord2 = workspace.startAgent(workspace.projectAt(app));
+      workspace.rename(coord2, 'Orchestrator Beta');
+      coord2.session.send(const ComposerMessage(text: 'beta plan'));
+      await settle(coord2);
+
+      final external = workspace.startAgent(workspace.projectAt(app));
+      workspace.rename(external, 'External Assistant');
+      external.session.send(const ComposerMessage(text: 'inspect chats'));
+      await settle(external);
+
+      OrchestratorRuntimeRegistry.clear();
+      final runtime1 = OrchestratorRuntime(
+        host: WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coord1.id,
+          cwd: app,
+        ),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: coord1.id,
+        cwd: app,
+      );
+      final runtime2 = OrchestratorRuntime(
+        host: WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coord2.id,
+          cwd: app,
+        ),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: coord2.id,
+        cwd: app,
+      );
+      runtime1.enter();
+      runtime2.enter();
+      addTearDown(() {
+        runtime1.dispose();
+        runtime2.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+
+      SessionTools.orchestratorBridge = RuntimeOrchestratorSessionBridge(
+        workspace: workspace,
+        runtimeResolver: (sid, cwd) {
+          if (sid == coord1.id ||
+              (sid != null && runtime1.isWorkerSessionId(sid))) {
+            return runtime1;
+          }
+          if (sid == coord2.id ||
+              (sid != null && runtime2.isWorkerSessionId(sid))) {
+            return runtime2;
+          }
+          return null;
+        },
+      );
+
+      // Spawn a worker under coord1 so we can verify in-orchestration listing
+      // and WorkspaceSessionLinks.titleOf alongside external callers.
+      final spawnOut = await callTool('session_new', {
+        'name': 'api-worker',
+        'text': 'build endpoint (quick)',
+      }, from: coord1.id);
+      expect(spawnOut, startsWith('Started: api-worker in app'));
+      final worker1 = workspace.threads.firstWhere(
+        (t) => t.title == 'api-worker',
+      );
+      await until(() => worker1.id != null && !worker1.session.isStreaming);
+
+      // 1. External caller with non-null sessionId sees canonical IDs for both
+      //    coordinators (never orchestratorCoordinatorName) and can session_read them.
+      final extListed = await callTool('session_list', {}, from: external.id);
+      final extLines = extListed.split('\n');
+      final alphaLine = extLines.singleWhere(
+        (line) => line.contains('Orchestrator Alpha'),
+      );
+      final betaLine = extLines.singleWhere(
+        (line) => line.contains('Orchestrator Beta'),
+      );
+      final alphaCol1 = alphaLine.split(' | ').first;
+      final betaCol1 = betaLine.split(' | ').first;
+      expect(alphaCol1, coord1.id);
+      expect(betaCol1, coord2.id);
+      expect(alphaCol1, isNot(orchestratorCoordinatorName));
+      expect(betaCol1, isNot(orchestratorCoordinatorName));
+      expect(extListed, isNot(contains('api-worker')));
+
+      final readAlpha = await callTool(
+        'session_read',
+        {'session': alphaCol1},
+        from: external.id,
+      );
+      expect(readAlpha, startsWith('"Orchestrator Alpha" in app'));
+      final readBeta = await callTool(
+        'session_read',
+        {'session': betaCol1},
+        from: external.id,
+      );
+      expect(readBeta, startsWith('"Orchestrator Beta" in app'));
+
+      // 2. External caller with null sessionId (e.g. before first persistence)
+      //    also sees canonical IDs rather than orchestratorCoordinatorName.
+      final nullCallerList = await callTool('session_list', {}, from: null);
+      final nullLines = nullCallerList.split('\n');
+      expect(
+        nullLines
+            .singleWhere((line) => line.contains('Orchestrator Alpha'))
+            .split(' | ')
+            .first,
+        coord1.id,
+      );
+      expect(
+        nullLines
+            .singleWhere((line) => line.contains('Orchestrator Beta'))
+            .split(' | ')
+            .first,
+        coord2.id,
+      );
+
+      // 3. In-orchestration worker still sees coordinator short name and can
+      //    round-trip it into session_read.
+      final workerList = await callTool('session_list', {}, from: worker1.id);
+      expect(
+        workerList.split('\n').single.split(' | ').first,
+        orchestratorCoordinatorName,
+      );
+      final workerReadCoord = await callTool(
+        'session_read',
+        {'session': orchestratorCoordinatorName},
+        from: worker1.id,
+      );
+      expect(workerReadCoord, startsWith('"Orchestrator Alpha" in app'));
+
+      // 4. WorkspaceSessionLinks.titleOf still resolves worker labels via null fallback.
+      final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+      addTearDown(links.dispose);
+      expect(links.titleOf(worker1.id!), 'api-worker');
     },
   );
 }
