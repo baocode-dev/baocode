@@ -144,6 +144,9 @@ abstract final class SessionTools {
 
   static const _resendAfter = Duration(minutes: 10);
 
+  /// Minimum length required to resolve a session by a unique ID prefix.
+  static const minShortPrefixLength = 8;
+
   /// A reply read whole: long enough for an agent's report.
   static const _whole = 20000;
 
@@ -285,7 +288,7 @@ abstract final class SessionTools {
 
     AgentThread? findThreadById(String candidate) {
       for (final thread in workspace.threads) {
-        if (thread.id == candidate || BotTools.idOf(thread) == candidate) {
+        if (_idsOf(thread).contains(candidate)) {
           return thread;
         }
       }
@@ -329,8 +332,14 @@ abstract final class SessionTools {
           }
         }
       }
-      if (found == null && id is String) {
-        found = findThreadById(id);
+      if (found == null && raw != null && raw.isNotEmpty) {
+        found = findThreadById(raw);
+      }
+      if (found == null && raw != null && raw.isNotEmpty) {
+        if (_matchesCallerQuery(workspace, call, raw)) {
+          throw ArgumentError('That is this conversation.');
+        }
+        return resolveThread(chats(call), raw);
       }
       if (found == null) {
         throw StateError('No session $id. List them with session_list.');
@@ -1489,11 +1498,139 @@ abstract final class SessionTools {
   /// from run to run), else the one it goes by until then.
   static String idOf(AgentThread thread) => thread.id ?? BotTools.idOf(thread);
 
+  static Iterable<String> _idsOf(AgentThread thread) sync* {
+    final primary = thread.id;
+    if (primary != null && primary.isNotEmpty) yield primary;
+    final bridgeId = BotTools.idOf(thread);
+    if (bridgeId.isNotEmpty && bridgeId != primary) yield bridgeId;
+    final alias = BotTools.syntheticAliasOf(thread);
+    if (alias != null &&
+        alias.isNotEmpty &&
+        alias != primary &&
+        alias != bridgeId) {
+      yield alias;
+    }
+  }
+
+  /// Resolves [rawQuery] against [candidates] using a 4-tier deterministic
+  /// lookup shared by `session_*` and `bot_*` tools:
+  /// 1. Exact ID match (`thread.id`, `BotTools.idOf(thread)`, or synthetic
+  ///    `new-*` alias).
+  /// 2. Unique case-insensitive ID prefix match when length >=
+  ///    [minShortPrefixLength]. Synthetic `new-*` handles match only in Tier 1
+  ///    (never Tier 2 prefix match) so an archived/deleted `new-<run>-1` cannot
+  ///    prefix-match a live `new-<run>-10`.
+  /// 3. Unique case-insensitive exact title match.
+  /// 4. Unique case-insensitive title substring match.
+  ///
+  /// Throws a [StateError] listing matching candidates whenever tiers 2–4 are
+  /// ambiguous so callers never act on the wrong conversation.
+  static AgentThread resolveThread(
+    Iterable<AgentThread> candidates,
+    String rawQuery, {
+    String notFoundLabel = 'No session',
+  }) {
+    final query = rawQuery.trim();
+    if (query.isEmpty) {
+      throw StateError('$notFoundLabel $rawQuery. List them with session_list.');
+    }
+    final list = candidates is List<AgentThread>
+        ? candidates
+        : candidates.toList(growable: false);
+
+    // Tier 1: Exact ID match (including synthetic new-* aliases).
+    for (final thread in list) {
+      if (_idsOf(thread).contains(query)) return thread;
+    }
+
+    final lower = query.toLowerCase();
+
+    // Tier 2: Unique case-insensitive ID prefix match (8+ characters).
+    // Synthetic new-* handles are excluded from prefix matching so an archived
+    // or deleted new-<run>-1 never prefix-matches a live new-<run>-10.
+    if (lower.length >= minShortPrefixLength && !lower.startsWith('new-')) {
+      final prefixMatches = [
+        for (final thread in list)
+          if (_idsOf(thread).any((id) {
+            final idLower = id.toLowerCase();
+            return !idLower.startsWith('new-') && idLower.startsWith(lower);
+          }))
+            thread,
+      ];
+      if (prefixMatches.length == 1) return prefixMatches.single;
+      if (prefixMatches.length > 1) {
+        throw StateError(_formatAmbiguous(query, prefixMatches));
+      }
+    }
+
+    // Tier 3: Unique case-insensitive exact title match.
+    final exactTitleMatches = [
+      for (final thread in list)
+        if (thread.title.trim().toLowerCase() == lower) thread,
+    ];
+    if (exactTitleMatches.length == 1) return exactTitleMatches.single;
+    if (exactTitleMatches.length > 1) {
+      throw StateError(_formatAmbiguous(query, exactTitleMatches));
+    }
+
+    // Tier 4: Unique case-insensitive title substring match.
+    final substringTitleMatches = [
+      for (final thread in list)
+        if (thread.title.toLowerCase().contains(lower)) thread,
+    ];
+    if (substringTitleMatches.length == 1) return substringTitleMatches.single;
+    if (substringTitleMatches.length > 1) {
+      throw StateError(_formatAmbiguous(query, substringTitleMatches));
+    }
+
+    throw StateError('$notFoundLabel $rawQuery. List them with session_list.');
+  }
+
+  static String _formatAmbiguous(String query, List<AgentThread> matches) {
+    const maxListed = 10;
+    final lines = [
+      'Ambiguous session "$query" matches ${matches.length} conversations. '
+          'Specify a full or longer session id:',
+      for (final thread in matches.take(maxListed))
+        '  ${idOf(thread)} | ${thread.project.name} | ${thread.title}',
+      if (matches.length > maxListed)
+        '  ... and ${matches.length - maxListed} more.',
+    ];
+    return lines.join('\n');
+  }
+
+  static bool _matchesCallerQuery(
+    Workspace workspace,
+    ClaudeSdkCall call,
+    String rawQuery,
+  ) {
+    final query = rawQuery.trim();
+    if (query.isEmpty) return false;
+    final lower = query.toLowerCase();
+    final caller = _callerOf(workspace, call);
+    final ids = <String>{
+      if (call.sessionId case final sid? when sid.isNotEmpty) sid,
+      if (caller != null) ..._idsOf(caller),
+    };
+    final allowPrefix =
+        lower.length >= minShortPrefixLength && !lower.startsWith('new-');
+    for (final id in ids) {
+      if (id == query) return true;
+      if (allowPrefix) {
+        final idLower = id.toLowerCase();
+        if (!idLower.startsWith('new-') && idLower.startsWith(lower)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /// The conversation [id] names ([idOf], the one it went by before its
   /// session started, or an orchestrator short name); null for none.
   static AgentThread? threadOf(Workspace workspace, String id) {
     for (final thread in workspace.threads) {
-      if (thread.id == id || BotTools.idOf(thread) == id) return thread;
+      if (_idsOf(thread).contains(id)) return thread;
     }
     final bridge = orchestratorBridge;
     if (bridge != null) {
@@ -1502,7 +1639,7 @@ abstract final class SessionTools {
           bridge.resolveMemberSessionId(null, id);
       if (resolved != null && resolved != id) {
         for (final thread in workspace.threads) {
-          if (thread.id == resolved || BotTools.idOf(thread) == resolved) {
+          if (_idsOf(thread).contains(resolved)) {
             return thread;
           }
         }
