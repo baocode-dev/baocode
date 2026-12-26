@@ -645,4 +645,87 @@ void main() {
       expect(OrchestratorSkill.serverInstructions, isNot(contains(forbidden)));
     }
   });
+
+  test(
+    'RuntimeOrchestratorSessionBridge.displayNameForSession scopes non-null '
+    'callers strictly to their own orchestration while keeping null fallback '
+    'for UI links',
+    () async {
+      final runtimeA = OrchestratorRuntime(
+        host: _StubHost(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-a',
+        cwd: '/repo-a',
+      );
+      final runtimeB = OrchestratorRuntime(
+        host: _StubHost(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-b',
+        cwd: '/repo-b',
+      );
+      addTearDown(() {
+        runtimeA.dispose();
+        runtimeB.dispose();
+      });
+      runtimeA.enter();
+      runtimeB.enter();
+
+      await runtimeA.recordSpawn(
+        name: 'worker-a',
+        sessionId: 'w-a',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Slice A',
+      );
+      await runtimeB.recordSpawn(
+        name: 'worker-b',
+        sessionId: 'w-b',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Slice B',
+      );
+
+      final bridge = RuntimeOrchestratorSessionBridge(
+        runtimeResolver: (sid, cwd) => switch (sid) {
+          'coord-a' || 'w-a' => runtimeA,
+          'coord-b' || 'w-b' => runtimeB,
+          _ => null,
+        },
+      );
+
+      // External callers must never receive orchestrator role names.
+      expect(bridge.displayNameForSession('external-session', 'coord-a'), isNull);
+      expect(bridge.displayNameForSession('external-session', 'w-a'), isNull);
+      expect(bridge.displayNameForSession('', 'coord-a'), isNull);
+      expect(bridge.displayNameForSession('', 'w-a'), isNull);
+
+      // Cross-orchestration callers must not see the other orchestration's names.
+      expect(bridge.displayNameForSession('coord-a', 'coord-b'), isNull);
+      expect(bridge.displayNameForSession('coord-a', 'w-b'), isNull);
+      expect(bridge.displayNameForSession('w-a', 'coord-b'), isNull);
+
+      // Same-orchestration callers keep short names in both directions.
+      expect(bridge.displayNameForSession('coord-a', 'w-a'), 'worker-a');
+      expect(
+        bridge.displayNameForSession('w-a', 'coord-a'),
+        orchestratorCoordinatorName,
+      );
+      expect(bridge.displayNameForSession('coord-b', 'w-b'), 'worker-b');
+      expect(
+        bridge.displayNameForSession('w-b', 'coord-b'),
+        orchestratorCoordinatorName,
+      );
+
+      // Null caller retains target fallback for UI label lookups (WorkspaceSessionLinks.titleOf).
+      expect(bridge.displayNameForSession(null, 'w-a'), 'worker-a');
+      expect(
+        bridge.displayNameForSession(null, 'coord-a'),
+        orchestratorCoordinatorName,
+      );
+    },
+  );
 }

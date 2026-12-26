@@ -615,7 +615,19 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     String? callerSessionId,
     String targetSessionId,
   ) {
-    final runtime = _resolve(callerSessionId) ?? _resolve(targetSessionId);
+    if (callerSessionId != null) {
+      if (callerSessionId.isEmpty) return null;
+      final runtime = _resolve(callerSessionId);
+      if (runtime == null || !_belongsToRuntime(runtime, targetSessionId)) {
+        return null;
+      }
+      if (targetSessionId == runtime.sessionId) {
+        return orchestratorCoordinatorName;
+      }
+      return runtime.memberNameForSession(targetSessionId) ??
+          runtime.snapshot.memberByNameOrSession(targetSessionId)?.name;
+    }
+    final runtime = _resolve(targetSessionId);
     if (runtime == null) return null;
     if (targetSessionId == runtime.sessionId) {
       return orchestratorCoordinatorName;
