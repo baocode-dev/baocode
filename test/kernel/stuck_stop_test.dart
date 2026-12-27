@@ -61,6 +61,15 @@ void main() {
     expect(replies(), ['Done: two']);
   });
 
+  test('an explicit refusal to stop does not kill a responsive CLI', () async {
+    talk([_Stops.refuses]);
+    kernel.send(const KernelTurn(id: 'one', text: 'hang'));
+    await until(() => started.length == 1 && started[0].asked.isNotEmpty);
+    kernel.cancel();
+    await Future<void>.delayed(wait * 4);
+    expect(started[0].closed, isFalse);
+  });
+
   test('one that says it stops, and is still at it, is ended too', () async {
     talk([_Stops.saysSo, _Stops.atOnce]);
     kernel.send(const KernelTurn(id: 'one', text: 'hang'));
@@ -85,7 +94,7 @@ void main() {
 }
 
 /// What a CLI does, told to stop.
-enum _Stops { atOnce, saysSo, never }
+enum _Stops { atOnce, saysSo, never, refuses }
 
 /// A CLI that answers each message, but one that says `hang`: at that until
 /// it is stopped.
@@ -128,6 +137,17 @@ class _Cli implements ClaudeCodeTransport {
         'request': {'subtype': final subtype},
       }:
         if (subtype == 'interrupt' && stops == _Stops.never) return;
+        if (subtype == 'interrupt' && stops == _Stops.refuses) {
+          _out.add({
+            'type': 'control_response',
+            'response': {
+              'subtype': 'error',
+              'request_id': id,
+              'error': 'not interruptible',
+            },
+          });
+          return;
+        }
         _out.add({
           'type': 'control_response',
           'response': {

@@ -1758,15 +1758,24 @@ class ClaudeCodeKernel
     final transport = _transport;
     if (!_running || transport == null) return;
     _clearStopWatch();
-    _stopWatch = Timer(stopTimeout, _restartStuck);
-    void answered(Object? _) {
-      if (_stopWatch == null || !identical(_transport, transport)) return;
+    final waiting = _stopWatch = Timer(stopTimeout, _restartStuck);
+    void answered({required bool accepted}) {
+      // A late answer must not clear a newer turn's watchdog. An explicit
+      // refusal is a response, but no promise that the CLI will go idle.
+      if (!identical(_stopWatch, waiting)) return;
       _clearStopWatch();
-      if (_cliWorking) _stopWatch = Timer(stopTimeout, _restartStuck);
+      if (accepted && _cliWorking) {
+        _stopWatch = Timer(stopTimeout, _restartStuck);
+      }
     }
 
     unawaited(
-      _control!.request('interrupt').then<void>(answered, onError: answered),
+      _control!
+          .request('interrupt')
+          .then<void>(
+            (_) => answered(accepted: true),
+            onError: (Object _) => answered(accepted: false),
+          ),
     );
   }
 
