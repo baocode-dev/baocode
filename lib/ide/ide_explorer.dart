@@ -773,6 +773,7 @@ class IdeExplorer extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpen,
+    this.onPin,
     this.focusNode,
     this.git,
     this.onMoved,
@@ -816,6 +817,10 @@ class IdeExplorer extends StatefulWidget {
 
   /// Opens a file; [focusEditor] when opened from the keyboard.
   final void Function(String path, bool focusEditor) onOpen;
+
+  /// A double click on a file, after the click that opened it: pins that
+  /// preview. None: the second click is another click.
+  final VoidCallback? onPin;
   final FocusNode? focusNode;
 
   /// For the rows' colors and letters.
@@ -2503,6 +2508,7 @@ class IdeExplorerState extends State<IdeExplorer>
                     _focusNode.requestFocus();
                     _click(row, segment: segment);
                   },
+                  onDoubleTap: row.isDirectory ? null : widget.onPin,
                   onContextMenu: (position, segment) {
                     _focusNode.requestFocus();
                     unawaited(_showMenu(position, row, segment: segment));
@@ -2653,6 +2659,7 @@ class _ExplorerRowView extends StatefulWidget {
     required this.decoration,
     required this.onTap,
     required this.onContextMenu,
+    this.onDoubleTap,
   });
 
   final IdeExplorerRow row;
@@ -2667,6 +2674,7 @@ class _ExplorerRowView extends StatefulWidget {
   final bool focused;
   final IdeGitDecoration? decoration;
   final ValueChanged<IdeExplorerSegment?> onTap;
+  final VoidCallback? onDoubleTap;
   final void Function(Offset position, IdeExplorerSegment? segment)
   onContextMenu;
 
@@ -2853,6 +2861,7 @@ class _ExplorerRowViewState extends State<_ExplorerRowView> {
       focusedItem: widget.focusedItem,
       focused: widget.focused,
       onTap: () => widget.onTap(_segmentAt(_lastPointerDown)),
+      onDoubleTap: widget.onDoubleTap,
       onContextMenu: (position) =>
           widget.onContextMenu(position, _segmentAt(position)),
       // ResourceLabel's title (labels.ts): the path label, tildified as

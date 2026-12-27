@@ -25,7 +25,22 @@ List<String> _tabNames(WidgetTester tester) => [
 FontStyle? _tabStyle(WidgetTester tester, String name) =>
     tester.widget<Text>(_tab(name)).textSpan?.style?.fontStyle;
 
+/// [WidgetTester.tap] stamps every pointer at zero, so two taps on one row
+/// are always a double click. Single opens step the stamp past that window.
+Duration _clickAt = Duration.zero;
+
 Future<void> _open(WidgetTester tester, String name) async {
+  final gesture = await tester.createGesture();
+  final location = tester.getCenter(_file(name));
+  await gesture.down(location, timeStamp: _clickAt);
+  await gesture.up(timeStamp: _clickAt);
+  _clickAt += kDoubleTapTimeout + const Duration(milliseconds: 50);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _doubleTapFile(WidgetTester tester, String name) async {
+  await tester.tap(_file(name));
+  await tester.pump(const Duration(milliseconds: 80));
   await tester.tap(_file(name));
   await tester.pumpAndSettle();
 }
@@ -41,7 +56,10 @@ Future<void> _doubleTapTab(WidgetTester tester, String name) async {
 void main() {
   const files = {'a.dart': 'a', 'b.dart': 'b', 'c.dart': 'c', 'd.dart': 'd'};
 
-  setUp(() => EditorPreview.on.value = true);
+  setUp(() {
+    EditorPreview.on.value = true;
+    _clickAt = Duration.zero;
+  });
   tearDown(() => EditorPreview.on.value = true);
 
   testWidgets('clicking A then B then C leaves only C as a preview', (
@@ -61,6 +79,20 @@ void main() {
     expect(workspace.documents.single.preview, isTrue);
     expect(workspace.active!.path, inRoot('c.dart'));
     expect(_tabStyle(tester, 'c.dart'), FontStyle.italic);
+  });
+
+  testWidgets('double-clicking a file name pins its preview', (tester) async {
+    final workspace = await pumpWorkbench(tester, files);
+    await tester.pumpAndSettle();
+
+    await _doubleTapFile(tester, 'a.dart');
+    expect(workspace.documents.single.preview, isFalse);
+    expect(workspace.active!.path, inRoot('a.dart'));
+    expect(_tabStyle(tester, 'a.dart'), isNull);
+
+    await _open(tester, 'b.dart');
+    expect(_tabNames(tester), ['a.dart', 'b.dart']);
+    expect(workspace.documents.map((doc) => doc.preview), [false, true]);
   });
 
   testWidgets('pinning a preview keeps it when the next file opens', (
