@@ -12,12 +12,14 @@ import 'cli_locator.dart';
 /// Of how far a download is: the bytes so far, and all of them.
 typedef ClaudeDownloadProgress = void Function(int received, int size);
 
+typedef _CachedVersion = ({String stamp, List<int> version});
+
 /// The Claude Code to run on a machine: the newest of the user's builds
 /// and the one BaoCode installed there ([managed]), the user's where they
 /// are as new. A machine with none is given one, when asked to.
 ///
-/// What each of the user's builds is, it is asked (`--version`) once per
-/// file: kept, by its size and time, in [managed]'s folder.
+/// Each successful `--version` probe is kept by file size and modification
+/// time in [managed]'s folder. A failed probe is retried on the next lookup.
 ///
 /// The one installed does not update itself (that would put it in the
 /// user's `~/.local`): this does, now and then, for the next start.
@@ -51,9 +53,8 @@ class ClaudeRuntime {
   @visibleForTesting
   static Duration askTimeout = const Duration(seconds: 10);
 
-  /// The versions asked, by the build's real path: with the file's stamp
-  /// they were asked of.
-  Map<String, ({String stamp, String? version})>? _versions;
+  /// Successfully parsed versions by the build's real path.
+  Map<String, _CachedVersion>? _versions;
 
   /// The builds found too old, by their stamp.
   final Set<String> _tooOld = {};
@@ -163,7 +164,7 @@ class ClaudeRuntime {
     }
     final real = _realPath(executable);
     if (_stampOf(real) case final stamp?) _tooOld.add(stamp);
-    final version = _parse(_versions?[real]?.version);
+    final version = _versions?[real]?.version;
     if (version != null && (_floor == null || _compare(version, _floor!) > 0)) {
       _floor = version;
     }
@@ -293,19 +294,21 @@ class ClaudeRuntime {
 
   // --- Versions ---------------------------------------------------------------
 
-  /// [cli]'s version: asked once per file, [askTimeout] given to say it.
+  /// [cli]'s version, giving it [askTimeout] to answer on a cache miss.
   Future<List<int>?> _versionOf(ClaudeCli cli) async {
     final real = _realPath(cli.executable);
     final stamp = _stampOf(real);
     if (stamp == null) return null;
     final versions = _versions ??= _readVersions();
     if (versions[real] case final known? when known.stamp == stamp) {
-      return _parse(known.version);
+      return known.version;
     }
-    final version = await askVersion(cli);
+    versions.remove(real);
+    final version = _parse(await askVersion(cli));
+    if (version == null) return null;
     versions[real] = (stamp: stamp, version: version);
     _writeVersions(versions);
-    return _parse(version);
+    return version;
   }
 
   /// What `[cli] --version` says it is (`2.1.3`), or null if it does not.
@@ -342,7 +345,7 @@ class ClaudeRuntime {
     }
   }
 
-  Map<String, ({String stamp, String? version})> _readVersions() {
+  Map<String, _CachedVersion> _readVersions() {
     try {
       final json = jsonDecode(_versionsFile.readAsStringSync());
       if (json is! Map) return {};
@@ -350,16 +353,17 @@ class ClaudeRuntime {
         for (final entry in json.entries)
           if (entry case MapEntry(
             key: final String path,
-            value: {'stamp': final String stamp, 'version': final String? v},
+            value: {'stamp': final String stamp, 'version': final String text},
           ))
-            path: (stamp: stamp, version: v),
+            if (_parse(text) case final version? when version.join('.') == text)
+              path: (stamp: stamp, version: version),
       };
     } on Object {
       return {};
     }
   }
 
-  void _writeVersions(Map<String, ({String stamp, String? version})> versions) {
+  void _writeVersions(Map<String, _CachedVersion> versions) {
     try {
       final file = _versionsFile;
       file.parent.createSync(recursive: true);
@@ -367,7 +371,7 @@ class ClaudeRuntime {
         ..writeAsStringSync(
           jsonEncode({
             for (final MapEntry(:key, :value) in versions.entries)
-              key: {'stamp': value.stamp, 'version': value.version},
+              key: {'stamp': value.stamp, 'version': value.version.join('.')},
           }),
         );
       part.renameSync(file.path);
@@ -395,7 +399,13 @@ class ClaudeRuntime {
     final match = RegExp(r'^(\d+)\.(\d+)\.(\d+)')
         .firstMatch(version?.trim() ?? '');
     if (match == null) return null;
-    return [for (var i = 1; i <= 3; i++) int.parse(match.group(i)!)];
+    final parts = <int>[];
+    for (var i = 1; i <= 3; i++) {
+      final part = int.tryParse(match.group(i)!);
+      if (part == null) return null;
+      parts.add(part);
+    }
+    return parts;
   }
 
   static int _compare(List<int> a, List<int> b) {

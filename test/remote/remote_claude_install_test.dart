@@ -7,7 +7,12 @@ import 'dart:io';
 
 import 'package:bao_remote/client.dart';
 import 'package:bao_remote/local.dart'
-    show ClaudeDownloadFailed, ClaudeEnvironment, CliLocator, ManagedClaude;
+    show
+        ClaudeDownloadFailed,
+        ClaudeEnvironment,
+        ClaudeUnavailable,
+        CliLocator,
+        ManagedClaude;
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/remote/remote_binaries.dart';
@@ -118,6 +123,40 @@ void main() {
     await again.claudeUpdate(check: true);
     expect(releases.served, ['/latest', '/stable', '/stable']);
     expect(managed.version, '9.9.9');
+  });
+
+  test('a failed version probe can be retried through claude/update', () async {
+    final user = File(p.join(home.path, 'claude'))
+      ..writeAsStringSync(
+        '#!/bin/sh\n'
+        '[ -f "\$MARKS/ready" ] || exit 1\n'
+        'echo "2.1.353 (Claude Code)"\n',
+      );
+    Process.runSync('chmod', ['+x', user.path]);
+    CliLocator.candidatesOverride = (_) => [user.path];
+    final client = await hosts['dev'].ready;
+    await expectLater(client.claudeUpdate(), throwsA(isA<ClaudeUnavailable>()));
+    await expectLater(
+      client.claudeUpdate(check: true, latest: true),
+      throwsA(isA<ClaudeUnavailable>()),
+    );
+    expect(releases.served, isEmpty);
+
+    File(p.join(marks.path, 'ready')).createSync();
+    releases.stable = '2.1.353';
+    expect(await client.claudeUpdate(check: true), (
+      latest: false,
+      version: '2.1.353',
+    ));
+    expect(releases.served, ['/stable']);
+  });
+
+  test('a named CLI keeps updates unavailable', () async {
+    ClaudeEnvironment.use({'BAOCODE_CLAUDE_PATH': p.join(home.path, 'custom')});
+    final client = await hosts['dev'].ready;
+    expect(await client.claudeUpdate(), isNull);
+    expect(await client.claudeUpdate(check: true, latest: true), isNull);
+    expect(releases.served, isEmpty);
   });
 
   test(
