@@ -106,4 +106,72 @@ void main() {
       TargetPlatform.linux,
     }),
   );
+
+  testWidgets(
+    'ChatComposer pushes updated IME transform when gliding from start center to bottom before typing',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final session = ChatSession(historyCount: 0);
+      final centered = ValueNotifier<bool>(true);
+      addTearDown(() {
+        centered.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: centered,
+              builder: (context, isCentered, _) => Column(
+                children: [
+                  const Expanded(child: SizedBox.shrink()),
+                  ChatComposer(session: session, draft: session.draft),
+                  if (isCentered) const Expanded(child: SizedBox.shrink()),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      double? lastTransformY() {
+        final calls = tester.testTextInput.log
+            .where((c) => c.method == 'TextInput.setEditableSizeAndTransform')
+            .toList();
+        if (calls.isEmpty) return null;
+        final args = calls.last.arguments as Map<Object?, Object?>;
+        final matrix = (args['transform'] as List<Object?>).cast<num>();
+        return matrix[13].toDouble();
+      }
+
+      final editorFinder = find.byType(MarkdownEditor);
+      final editor = tester.widget<MarkdownEditor>(editorFinder);
+      editor.focusNode!.requestFocus();
+      await tester.pump();
+
+      final centeredTop = tester.getTopLeft(editorFinder).dy;
+      expect(centeredTop, inInclusiveRange(300, 500));
+      expect(lastTransformY(), closeTo(centeredTop, 0.5));
+
+      // Collapse bottom spacer (same geometry shift as New Chat -> Orchestrator
+      // Mode) without changing text or selection.
+      tester.testTextInput.log.clear();
+      centered.value = false;
+      await tester.pump();
+
+      final bottomTop = tester.getTopLeft(editorFinder).dy;
+      expect(bottomTop, greaterThan(centeredTop + 250));
+      expect(lastTransformY(), closeTo(bottomTop, 0.5));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
+      session.dispose();
+    },
+  );
 }

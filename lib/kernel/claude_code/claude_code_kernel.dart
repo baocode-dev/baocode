@@ -164,6 +164,7 @@ class ClaudeCodeKernel
     this._codex,
     ProviderEnvironment? providerEnvironment,
     Future<bool> Function(String url)? openLink,
+    this.stopTimeout = const Duration(seconds: 8),
   }) : _openLink = openLink ?? openExternal,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
@@ -293,6 +294,13 @@ class ClaudeCodeKernel
   /// Opens a link an MCP server asks the user to visit.
   final Future<bool> Function(String url) _openLink;
   final ClaudeTransportFactory _start;
+
+  /// How long the CLI is given to answer that it stops, and then to have
+  /// stopped (see [_interrupt]).
+  final Duration stopTimeout;
+
+  /// Runs while the CLI, told to stop, has given no sign that it did.
+  Timer? _stopWatch;
   final ClaudeGoalReader? _readGoal;
   final ClaudeSessionForker? _forkSession;
   final ClaudeUsageSwitch _usageOffBy;
@@ -1237,6 +1245,7 @@ class ClaudeCodeKernel
   }
 
   void _teardown() {
+    _clearStopWatch();
     _usage?.close();
     _usage = null;
     unawaited(_subscription?.cancel());
@@ -1737,8 +1746,50 @@ class ClaudeCodeKernel
     final turn = _turn;
     if (turn == null) return;
     _stoppedTurns.add(turn);
-    _tell('interrupt');
+    _interrupt();
     _endTurn(interrupted: true);
+  }
+
+  /// Has the CLI stop its turn. One that neither does nor answers within
+  /// [stopTimeout], or answers and is at it still as long after, is stuck:
+  /// its process is ended, and what the user sent since goes to a new one.
+  void _interrupt() {
+    final transport = _transport;
+    if (!_running || transport == null) return;
+    _clearStopWatch();
+    _stopWatch = Timer(stopTimeout, _restartStuck);
+    void answered(Object? _) {
+      if (_stopWatch == null || !identical(_transport, transport)) return;
+      _clearStopWatch();
+      if (_cliWorking) _stopWatch = Timer(stopTimeout, _restartStuck);
+    }
+
+    unawaited(
+      _control!.request('interrupt').then<void>(answered, onError: answered),
+    );
+  }
+
+  void _clearStopWatch() {
+    _stopWatch?.cancel();
+    _stopWatch = null;
+  }
+
+  void _restartStuck() {
+    final turn = _turn;
+    final given = {
+      for (final id in _queued)
+        if (!_held.containsKey(id)) id: _inAsk,
+    };
+    _teardown();
+    _translator.endTasks();
+    _setHealth(KernelHealth.idle);
+    // Before those held already, as they were sent.
+    final held = {...given, ..._held};
+    _held
+      ..clear()
+      ..addAll(held);
+    if (_sent[turn] case final sent?) _write(sent, ask: _inAsk);
+    _release();
   }
 
   /// Completes as the turn's calls of the app's own tools are given up
@@ -2595,6 +2646,7 @@ class ClaudeCodeKernel
         _translator.translate(message);
       case 'system' when message['subtype'] == 'session_state_changed':
         _cliWorking = message['state'] != 'idle';
+        if (!_cliWorking) _clearStopWatch();
         // A turn's checks of the goal are all kept by now.
         if (!_cliWorking) _syncGoal();
         if (!_cliWorking && _releaseWanted) release();
@@ -2907,6 +2959,7 @@ class ClaudeCodeKernel
     if (id == null) return;
     switch (message['state']) {
       case 'started':
+        if (!_stoppedTurns.contains(id)) _clearStopWatch();
         if (_queued.remove(id)) {
           emit(
             ItemUpserted(nextSeq, id, switch (_sent[id]) {
@@ -2928,6 +2981,7 @@ class ClaudeCodeKernel
   }
 
   void _result(Map<String, Object?> message) {
+    _clearStopWatch();
     // The session's cost so far: the turn's is what it grew by (all of it
     // when it fell, the CLI having started over).
     double? turnCost;

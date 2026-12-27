@@ -486,12 +486,31 @@ Writing style:
 - Summarize changes by user-visible behavior and outcome, not a file-by-file inventory of internal helpers or private symbols. Attach file links naturally at the end of a point, and mention internal function names only when the user asks for implementation details.
 </formatting>''';
 
-  /// Lets the host rewind the files a turn changed, and has the CLI say
-  /// when it is at work and when idle (`session_state_changed`).
+  /// Enables todo/task tools on third-party and newer models unless the user
+  /// explicitly overrides it.
+  static const todoToolsVariable = 'CLAUDE_CODE_ENABLE_TODO_TOOLS';
+
+  /// Lets the host rewind the files a turn changed, has the CLI say
+  /// when it is at work and when idle (`session_state_changed`), and enables
+  /// todo/task tools by default (leaving `CLAUDE_CODE_ENABLE_TASKS` unset so
+  /// both modern Task tools and explicit legacy TodoWrite opt-ins work).
   static const environment = {
     'CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING': '1',
     'CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS': '1',
+    todoToolsVariable: '1',
   };
+
+  /// Returns [environment] while preserving an explicit non-empty
+  /// `CLAUDE_CODE_ENABLE_TODO_TOOLS` override from [userEnvironment].
+  static Map<String, String> environmentFor([
+    Map<String, String> userEnvironment = const {},
+  ]) {
+    final override = userEnvironment[todoToolsVariable];
+    if (override != null && override.isNotEmpty) {
+      return {...environment, todoToolsVariable: override};
+    }
+    return environment;
+  }
 }
 
 /// Starts Claude Code; throws [ClaudeUnavailable] when it cannot.

@@ -501,6 +501,28 @@ void main() {
           'env.CLAUDE_CODE_DISABLE_1M_CONTEXT',
         ]),
       );
+      expect(
+        audit.fileOverrides
+            .firstWhere(
+              (e) => e.displayKey == 'env.ANTHROPIC_DEFAULT_FABLE_MODEL',
+            )
+            .kind,
+        ClaudeSettingsOverrideKind.model,
+      );
+      final envAudit = ClaudeSettingsGuard.auditText(
+        '/u/.claude/settings.json',
+        '{}',
+        environment: const {'ANTHROPIC_DEFAULT_FABLE_MODEL': 'env-fable'},
+      );
+      expect(envAudit.hasEnvironmentOverrides, isTrue);
+      expect(
+        envAudit.environmentOverrides.single.displayKey,
+        'ANTHROPIC_DEFAULT_FABLE_MODEL',
+      );
+      expect(
+        envAudit.environmentOverrides.single.kind,
+        ClaudeSettingsOverrideKind.model,
+      );
 
       final cleaned = jsonDecode(
         ClaudeSettingsGuard.cleanText(raw),

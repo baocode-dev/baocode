@@ -41,6 +41,10 @@ class ResponsesResponseTranslator {
   final JsonValue _request;
 
   bool hasEmittedToolUse = false;
+
+  /// The upstream said how the reply ended: whole, cut to its limit, or
+  /// failed.
+  bool ended = false;
   int blockIndex = 0;
   bool _hasTextDelta = false;
   bool _textBlockOpen = false;
@@ -78,9 +82,11 @@ class ResponsesResponseTranslator {
     final output = StringBuffer();
     switch (type) {
       case 'error':
+        ended = true;
         output.write(_streamError(root));
       case 'response.failed':
         // Its error is the response's (context_length_exceeded, …).
+        ended = true;
         output.write(_streamError(root.get('response')));
       case 'response.created':
         output.write(
@@ -143,6 +149,7 @@ class ResponsesResponseTranslator {
         // Waits for the item, with its query, at output_item.done.
         break;
       case 'response.completed' || 'response.incomplete':
+        ended = true;
         final response = root.get('response');
         output
           ..write(_finalizeThinkingBlock())

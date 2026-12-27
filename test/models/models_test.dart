@@ -1359,6 +1359,7 @@ void main() {
         // The provider's own extra environment goes last.
         'ANTHROPIC_MODEL': 'override',
         'ANTHROPIC_DEFAULT_OPUS_MODEL': 'big',
+        'ANTHROPIC_DEFAULT_FABLE_MODEL': 'big',
         'ANTHROPIC_DEFAULT_SONNET_MODEL': 'big',
         'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'small',
         'CLAUDE_CODE_SUBAGENT_MODEL': 'sub',
@@ -1519,11 +1520,33 @@ void main() {
       expect(env['ANTHROPIC_BASE_URL'], 'http://127.0.0.1:5000/p/a');
       expect(env.values, isNot(contains('sk-ant')));
       expect(env['ANTHROPIC_DEFAULT_OPUS_MODEL'], '@gw/gpt-5');
+      expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL'], 'claude-opus-4-5');
       // Its own, by its id.
       expect(env['ANTHROPIC_DEFAULT_SONNET_MODEL'], 'claude-opus-4-5');
       expect(env['ANTHROPIC_DEFAULT_HAIKU_MODEL'], '@ds/deepseek-chat');
       expect(env['CLAUDE_CODE_SUBAGENT_MODEL'], '');
       expect(env['CLAUDE_CODE_ALWAYS_ENABLE_EFFORT'], '1');
+    });
+
+    test('Fable tier is mapped, allowed, and cleared from inherited env', () {
+      final env = launchEnvironment(
+        provider: const ModelProvider(
+          id: 'a',
+          name: 'A',
+          baseUrl: 'https://api.anthropic.com',
+        ),
+        model: 'custom-model',
+        key: 'sk-ant',
+      );
+      expect(env[ClaudeModelVariables.fable], 'custom-model');
+      expect(
+        allowedModels(const {'ANTHROPIC_DEFAULT_FABLE_MODEL': 'fable-m'}, []),
+        containsAll(['fable-m', 'fable']),
+      );
+      expect(
+        ClaudeModelVariables.inherited,
+        contains(ClaudeModelVariables.fable),
+      );
     });
 
     test('a model at an endpoint of its own: through the proxy, the '

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -9,12 +10,18 @@ import '../../platform/data_dir.dart';
 
 String? pastesDirectory() => DataDirectory.current.pastesDir;
 
-String? savePaste(String text) {
+String? savePaste(String text) =>
+    _savePasteTo(DataDirectory.current.pastesDir, text);
+
+Future<String?> savePasteAsync(String text) {
+  final dir = DataDirectory.current.pastesDir;
+  return Isolate.run(() => _savePasteTo(dir, text));
+}
+
+String? _savePasteTo(String dir, String text) {
   final bytes = utf8.encode(text);
   final hash = sha256.convert(bytes).toString();
-  final file = File(
-    p.join(DataDirectory.current.pastesDir, '${hash.substring(0, 20)}.txt'),
-  );
+  final file = File(p.join(dir, '${hash.substring(0, 20)}.txt'));
   try {
     // Pasted again: the one kept.
     if (!file.existsSync()) {

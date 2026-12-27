@@ -2254,10 +2254,20 @@ class _Sampler {
     final most = bubbles ? width * 0.85 : width;
     // As the bubble shows it: what goes after its text (a long paste, lines
     // of a file) only as the tag in it, and of a long one its first lines.
-    final lines = splitCodeAppendix(item.text).body.trimRight().split('\n');
+    final body = splitCodeAppendix(item.text).body.trimRight();
+    const collapsed = UserMessageBubble.collapsedLines;
+    const maxSampleLines = 32;
     var widest = item.images.length * (thumb + 6);
-    for (final line in lines) {
+    var sampled = 0;
+    var at = 0;
+    while (at <= body.length && sampled < maxSampleLines) {
+      final nl = body.indexOf('\n', at);
+      final end = nl < 0 ? body.length : nl;
+      final line = body.substring(at, end);
       widest = math.max(widest, _units(line) * _char);
+      sampled++;
+      if (nl < 0 || widest >= most) break;
+      at = nl + 1;
     }
     final bubble = bubbles
         ? math.min(most, math.max(widest, 40) + 2 * padX)
@@ -2267,11 +2277,16 @@ class _Sampler {
     if (item.images.isNotEmpty) _y += (thumb + 8) * _scale;
     final room = math.max(_char * 4, bubble - 2 * padX);
     var rows = 0;
-    for (final line in lines) {
+    at = 0;
+    while (at <= body.length) {
+      final nl = body.indexOf('\n', at);
+      final end = nl < 0 ? body.length : nl;
+      final line = body.substring(at, end);
       rows += math.max(1, (_units(line) * _char / room).ceil());
+      if (rows > collapsed + 1 || nl < 0) break;
+      at = nl + 1;
     }
     // Up to one line more than it collapses to shows whole.
-    const collapsed = UserMessageBubble.collapsedLines;
     if (rows > collapsed + 1) rows = collapsed;
     _y += (rows * _line + padY) * _scale;
     _userAt = (top + _y) / 2;

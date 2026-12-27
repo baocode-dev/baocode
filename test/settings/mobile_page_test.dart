@@ -25,10 +25,17 @@ class _TestBaoScreenHost extends BaoScreenHost {
   }) : super.base();
 
   ScreenPermissions permissions;
+  final StreamController<ScreenPermissions> permissionsController =
+      StreamController<ScreenPermissions>.broadcast();
+  final List<({bool screen, bool input})> requestedPermissions = [];
   final List<ScreenPermissionKind> openedSettings = [];
 
   @override
   Stream<EncodedVideoFrame> get frames => const Stream.empty();
+
+  @override
+  Stream<ScreenPermissions> get permissionsChanged =>
+      permissionsController.stream;
 
   @override
   Future<ScreenPermissions> checkPermissions() async => permissions;
@@ -37,7 +44,10 @@ class _TestBaoScreenHost extends BaoScreenHost {
   Future<ScreenPermissions> requestPermissions({
     bool screen = true,
     bool input = false,
-  }) async => permissions;
+  }) async {
+    requestedPermissions.add((screen: screen, input: input));
+    return permissions;
+  }
 
   @override
   Future<bool> openPermissionSettings(ScreenPermissionKind kind) async {
@@ -80,7 +90,9 @@ class _TestBaoScreenHost extends BaoScreenHost {
   Future<bool> writeClipboard(String text) async => true;
 
   @override
-  Future<void> dispose() async {}
+  Future<void> dispose() async {
+    await permissionsController.close();
+  }
 }
 
 /// The code to pair with: not the phone app's downloads beside it.
@@ -579,6 +591,16 @@ void main() {
       expect(find.text('Open System Settings'), findsNWidgets(2));
       expect(find.text('Granted'), findsNothing);
 
+      // Enabling toggles prompts for each missing OS permission.
+      await tester.tap(find.text('Allow Screen Viewing'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Allow Remote Mouse & Keyboard'));
+      await tester.pumpAndSettle();
+      expect(fakeScreen.requestedPermissions, [
+        (screen: true, input: false),
+        (screen: false, input: true),
+      ]);
+
       await tester.tap(find.text('Open System Settings').first);
       await tester.pump();
       await tester.tap(find.text('Open System Settings').last);
@@ -588,19 +610,15 @@ void main() {
         ScreenPermissionKind.input,
       ]);
 
-      // Simulate user granting permissions in System Settings and refreshing.
-      fakeScreen.permissions = const ScreenPermissions(
+      // Native permission push updates rows automatically without clicking
+      // Refresh Permissions.
+      const granted = ScreenPermissions(
         screen: true,
         input: true,
         platform: 'macos',
       );
-      await tester.tap(
-        find
-            .byWidgetPredicate(
-              (w) => w is IdeActionButton && w.tooltip == 'Refresh Permissions',
-            )
-            .first,
-      );
+      fakeScreen.permissions = granted;
+      fakeScreen.permissionsController.add(granted);
       await tester.pumpAndSettle();
 
       expect(find.text('Open System Settings'), findsNothing);

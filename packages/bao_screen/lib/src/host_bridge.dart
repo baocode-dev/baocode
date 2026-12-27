@@ -34,6 +34,12 @@ abstract class BaoScreenHost {
   /// to an empty stream.
   Stream<bool> get localInputYielding => const Stream.empty();
 
+  /// Broadcast stream of OS screen/input permission updates pushed by the
+  /// native plugin (for example when macOS Accessibility or Screen Recording
+  /// changes in System Settings or when the app becomes active). Platforms
+  /// without native permission push notifications default to an empty stream.
+  Stream<ScreenPermissions> get permissionsChanged => const Stream.empty();
+
   /// Checks current OS screen capture and input injection permissions.
   Future<ScreenPermissions> checkPermissions();
 
@@ -208,6 +214,8 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
       StreamController<EncodedVideoFrame>.broadcast();
   final StreamController<bool> _localInputYieldController =
       StreamController<bool>.broadcast();
+  final StreamController<ScreenPermissions> _permissionsController =
+      StreamController<ScreenPermissions>.broadcast();
   bool _disposed = false;
 
   @override
@@ -216,13 +224,25 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
   @override
   Stream<bool> get localInputYielding => _localInputYieldController.stream;
 
+  @override
+  Stream<ScreenPermissions> get permissionsChanged =>
+      _permissionsController.stream;
+
   void _handleControlCallback(MethodCall call) {
-    if (_disposed || _localInputYieldController.isClosed) return;
-    if (call.method == 'onLocalInputYield' && call.arguments is Map) {
+    if (_disposed) return;
+    if (call.method == 'onLocalInputYield' &&
+        !_localInputYieldController.isClosed &&
+        call.arguments is Map) {
       final active = (call.arguments as Map<Object?, Object?>)['active'];
       if (active is bool) {
         _localInputYieldController.add(active);
       }
+    } else if (call.method == 'onPermissionsChanged' &&
+        !_permissionsController.isClosed &&
+        call.arguments is Map) {
+      _permissionsController.add(
+        ScreenPermissions.fromMap(call.arguments as Map<Object?, Object?>),
+      );
     }
   }
 
@@ -508,5 +528,6 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
     );
     await _framesController.close();
     await _localInputYieldController.close();
+    await _permissionsController.close();
   }
 }

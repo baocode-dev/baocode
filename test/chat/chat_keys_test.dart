@@ -2,6 +2,7 @@
 // a chat alone, its composer and a prompt's options.
 
 import 'package:bao_markdown/bao_markdown.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -158,6 +159,126 @@ void main() {
     await press(tester, LogicalKeyboardKey.escape);
     await tester.pump(const Duration(seconds: 1));
     expect(session.isStreaming, isTrue);
+    await stopTurn(tester, session);
+  });
+
+  testWidgets('double Esc within kDoubleTapTimeout stops a running turn', (
+    tester,
+  ) async {
+    final session = await pumpChat(tester);
+    await typeText(tester, 'hello');
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(session.isStreaming, isTrue);
+
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(session.isStreaming, isTrue);
+
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(seconds: 3));
+    expect(session.isStreaming, isFalse);
+  });
+
+  testWidgets('two Esc presses past kDoubleTapTimeout reset the window', (
+    tester,
+  ) async {
+    final session = await pumpChat(tester);
+    await typeText(tester, 'hello');
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(session.isStreaming, isTrue);
+
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(session.isStreaming, isTrue);
+
+    // Pressing again within the window of the second Esc stops the turn.
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(seconds: 3));
+    expect(session.isStreaming, isFalse);
+  });
+
+  testWidgets('another key between two Esc presses resets the double-Esc '
+      'window', (tester) async {
+    final session = await pumpChat(tester);
+    await typeText(tester, 'hello');
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(session.isStreaming, isTrue);
+
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 80));
+    await press(tester, LogicalKeyboardKey.keyA, character: 'a');
+    await tester.pump(const Duration(milliseconds: 80));
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(seconds: 1));
+    expect(session.isStreaming, isTrue);
+    await stopTurn(tester, session);
+  });
+
+  testWidgets('holding Esc (key repeat) does not stop a running turn', (
+    tester,
+  ) async {
+    final session = await pumpChat(tester);
+    await typeText(tester, 'hello');
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(session.isStreaming, isTrue);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(seconds: 1));
+    expect(session.isStreaming, isTrue);
+    await stopTurn(tester, session);
+  });
+
+  testWidgets('Esc closing the / menu does not arm double-Esc cancel', (
+    tester,
+  ) async {
+    final session = await pumpChat(tester);
+    await typeText(tester, 'hello');
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(session.isStreaming, isTrue);
+
+    await typeText(tester, '/');
+    expect(find.byType(SuggestionMenu), findsOneWidget);
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(SuggestionMenu), findsNothing);
+    expect(session.isStreaming, isTrue);
+
+    // A follow-up Esc within kDoubleTapTimeout only starts the window.
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(seconds: 1));
+    expect(session.isStreaming, isTrue);
+    await stopTurn(tester, session);
+  });
+
+  testWidgets('double Esc while a dialog is open does not stop the turn', (
+    tester,
+  ) async {
+    final session = await pumpChat(tester);
+    await typeText(tester, 'hello');
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(session.isStreaming, isTrue);
+
+    final context = tester.element(find.byType(ChatScreen));
+    showDialog<void>(
+      context: context,
+      builder: (_) => const AlertDialog(title: Text('Dialog')),
+    );
+    await tester.pump();
+    expect(find.text('Dialog'), findsOneWidget);
+
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 100));
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(seconds: 1));
+    expect(session.isStreaming, isTrue);
+    Navigator.of(context).pop();
+    await tester.pump();
     await stopTurn(tester, session);
   });
 

@@ -211,6 +211,82 @@ void main() {
     expect(large, inInclusiveRange(1000, 2000));
   });
 
+  group('a reply broken off is an error, not a whole reply:', () {
+    Future<List<Map<String, Object?>>> streamed(List<String> lines) async {
+      upstream.reply = (_) => (200, lines);
+      final answer = await post(
+        await messages(),
+        {
+          'model': 'gpt-5',
+          'max_tokens': 1000,
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(answer.status, 200);
+      return answer.data;
+    }
+
+    Matcher broken() => isA<List<Map<String, Object?>>>()
+        .having((data) => data.last['type'], 'the last event', 'error')
+        .having(
+          (data) => '${data.last['error']}',
+          'why',
+          contains('Gateway broke off'),
+        )
+        .having(
+          (data) => data.map((event) => event['type']),
+          'the events',
+          isNot(contains('message_stop')),
+        );
+
+    const said =
+        'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Half a"},"finish_reason":null}]}';
+
+    test('Chat Completions', () async {
+      expect(await streamed([said, '']), broken());
+      // Nothing at all came.
+      expect(await streamed([]), broken());
+    });
+
+    test('Chat Completions that said why it ended, but no [DONE], is '
+        'whole', () async {
+      final data = await streamed([
+        said,
+        '',
+        'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"gpt-5","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+        '',
+      ]);
+      expect(data.last['type'], 'message_stop');
+    });
+
+    test('Responses', () async {
+      provider = ModelProvider(
+        id: 'gw',
+        name: 'Gateway',
+        protocol: ProviderProtocol.openaiResponses,
+        baseUrl: upstream.base,
+        models: const [ProviderModel(id: 'gpt-5')],
+      );
+      const begun = [
+        'data: {"type":"response.created","response":{"id":"r1","model":"gpt-5"}}',
+        '',
+        'data: {"type":"response.output_text.delta","output_index":0,"delta":"Half a"}',
+        '',
+      ];
+      expect(await streamed(begun), broken());
+      final whole = await streamed([
+        ...begun,
+        'data: {"type":"response.completed","response":{"id":"r1","model":"gpt-5","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}',
+        '',
+      ]);
+      expect(whole.last['type'], 'message_stop');
+    });
+  });
+
   test('Chat Completions: a tool call goes out and its stream comes back '
       'as Anthropic\'s', () async {
     upstream.reply = (_) => (

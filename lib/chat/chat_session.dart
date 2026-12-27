@@ -1337,6 +1337,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return [editor?.note ?? OpenEditor.closedNote];
   }
 
+  /// Monotonic count of direct user sends via [send] with `fromUser: true`
+  /// (including queued sends, excluding `<agent-message>`, automated/bot/
+  /// resume sends, and [editMessage] resends).
+  int get userSendSeq => _userSendSeq;
+  int _userSendSeq = 0;
+
   /// Sends [message]; [now], taken up at once, the turn running stopped
   /// for it (rather than queued behind it). With a plan awaiting (see
   /// [awaitingPlan]), it says what should change in it.
@@ -1352,6 +1358,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
+    bool fromUser = false,
   }) {
     if (message.isEmpty || !canSend) return null;
     int? targetIndex;
@@ -1373,9 +1380,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     final turn = KernelTurn(
       id: newTurnId(),
       // Pastes too long to send, kept in files the agent reads; a remote
-      // project's agent cannot, and is sent them.
+      // project's agent cannot, and is sent them inline.
       text: switch (kernelContext.cwd) {
-        final cwd? when RemoteLocation.isRemote(cwd) => message.text.trim(),
+        final cwd? when RemoteLocation.isRemote(cwd) => PasteStore.inline(
+          message.text.trim(),
+        ),
         _ => PasteStore.offload(message.text.trim()),
       },
       mentions: message.mentions,
@@ -1389,12 +1398,18 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         if (from != null) ..._suggestionNotes(),
       ],
     );
+    // Increment before calling the kernel so synchronous listeners see it,
+    // and notify afterward so async kernels (e.g. PluginKernel) close the
+    // history edit box immediately rather than on a later unrelated event.
+    final countsAsUserSend = fromUser && !isAgentMessage;
+    if (countsAsUserSend) _userSendSeq++;
     _kernel.send(turn);
     if (targetIndex != null) {
       if (_kernel case final QueuesMessages kernel) {
         kernel.moveQueued(turn.id, targetIndex);
       }
     }
+    if (countsAsUserSend && !_disposed) notifyListeners();
     return turn.id;
   }
 

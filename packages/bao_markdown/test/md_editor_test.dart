@@ -1063,6 +1063,162 @@ void main() {
       scroll.dispose();
     },
   );
+
+  testWidgets(
+    'IME transform tracks editor movement from layout shifts and retained RepaintBoundary without typing',
+    (tester) async {
+      final controller = MarkdownController();
+      final focus = FocusNode();
+      final topSpacer = ValueNotifier<double>(120);
+      final slideY = ValueNotifier<double>(0);
+      addTearDown(() {
+        controller.dispose();
+        focus.dispose();
+        topSpacer.dispose();
+        slideY.dispose();
+      });
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: ValueListenableBuilder<double>(
+            valueListenable: topSpacer,
+            builder: (context, spacer, _) => ValueListenableBuilder<double>(
+              valueListenable: slideY,
+              builder: (context, dy, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(height: spacer),
+                  Transform.translate(
+                    offset: Offset(0, dy),
+                    // Retained RepaintBoundary mimics ChatComposer's
+                    // OpticalRepaintBoundary around MarkdownEditor.
+                    child: RepaintBoundary(
+                      child: SizedBox(
+                        height: 80,
+                        child: MarkdownEditor(
+                          controller: controller,
+                          style: _style,
+                          focusNode: focus,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      double? lastTransformY() {
+        final calls = tester.testTextInput.log
+            .where((c) => c.method == 'TextInput.setEditableSizeAndTransform')
+            .toList();
+        if (calls.isEmpty) return null;
+        final args = calls.last.arguments as Map<Object?, Object?>;
+        final matrix = (args['transform'] as List<Object?>).cast<num>();
+        return matrix[13].toDouble();
+      }
+
+      focus.requestFocus();
+      await tester.pump();
+      expect(lastTransformY(), closeTo(120, 0.5));
+
+      // Move editor downward via layout change (like empty-chat centered
+      // composer gliding to the bottom when entering Orchestrator Mode)
+      // WITHOUT changing text or selection.
+      tester.testTextInput.log.clear();
+      topSpacer.value = 460;
+      await tester.pump();
+      expect(lastTransformY(), closeTo(460, 0.5));
+
+      // Stationary re-composite sends zero duplicate platform calls.
+      tester.testTextInput.log.clear();
+      await tester.pump();
+      expect(
+        tester.testTextInput.log.where(
+          (c) => c.method == 'TextInput.setEditableSizeAndTransform',
+        ),
+        isEmpty,
+      );
+
+      // Moving via ancestor Transform over a retained RepaintBoundary also
+      // pushes the updated screen position immediately.
+      slideY.value = 48;
+      await tester.pump();
+      expect(lastTransformY(), closeTo(508, 0.5));
+
+      // Unfocusing cancels tracking so later layout moves send nothing.
+      focus.unfocus();
+      await tester.pump();
+      tester.testTextInput.log.clear();
+      topSpacer.value = 200;
+      await tester.pump();
+      expect(
+        tester.testTextInput.log.where(
+          (c) => c.method == 'TextInput.setEditableSizeAndTransform',
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'IME window stays bounded on a single massive line and on Select All over '
+    '20,000 lines',
+    (tester) async {
+      final focus = FocusNode();
+      final singleHugeLine = 'a' * 50000;
+      final controller = MarkdownController(
+        text: singleHugeLine,
+        plain: true,
+        selection: const TextSelection.collapsed(offset: 25000),
+      );
+      addTearDown(() {
+        focus.dispose();
+        controller.dispose();
+      });
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox(
+            height: 120,
+            child: MarkdownEditor(
+              controller: controller,
+              style: _style,
+              focusNode: focus,
+            ),
+          ),
+        ),
+      );
+      focus.requestFocus();
+      await tester.pump();
+
+      final editor = tester.state<MarkdownEditorState>(
+        find.byType(MarkdownEditor),
+      );
+      expect(
+        editor.currentTextEditingValue!.text.length,
+        lessThanOrEqualTo(4200),
+      );
+
+      // Select all over 20,000 lines also stays bounded.
+      final manyLines = List.generate(20000, (i) => 'line $i').join('\n');
+      controller.replace(
+        0,
+        controller.length,
+        manyLines,
+        selection: TextSelection(baseOffset: 0, extentOffset: manyLines.length),
+      );
+      await tester.pump();
+      expect(
+        editor.currentTextEditingValue!.text.length,
+        lessThanOrEqualTo(4200),
+      );
+    },
+  );
 }
 
 /// Images as tall as [height] says.

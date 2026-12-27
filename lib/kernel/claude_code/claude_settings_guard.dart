@@ -303,6 +303,7 @@ class ClaudeSettingsGuard extends ChangeNotifier {
     // Model / role takeover
     'ANTHROPIC_MODEL': _EnvRule(ClaudeSettingsOverrideKind.model),
     'ANTHROPIC_DEFAULT_OPUS_MODEL': _EnvRule(ClaudeSettingsOverrideKind.model),
+    'ANTHROPIC_DEFAULT_FABLE_MODEL': _EnvRule(ClaudeSettingsOverrideKind.model),
     'ANTHROPIC_DEFAULT_SONNET_MODEL': _EnvRule(
       ClaudeSettingsOverrideKind.model,
     ),

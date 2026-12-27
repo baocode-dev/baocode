@@ -85,6 +85,7 @@ Map<String, String> launchEnvironment({
     ClaudeModelVariables.apiKey: apiKey,
     ClaudeModelVariables.model: model,
     ClaudeModelVariables.opus: role(roles.opus) ?? model,
+    ClaudeModelVariables.fable: model,
     ClaudeModelVariables.sonnet: role(roles.sonnet) ?? model,
     // The background work: the model picked, unless one is set for it.
     ClaudeModelVariables.haiku: role(roles.haiku) ?? model,
@@ -158,12 +159,14 @@ List<String> allowedModels(Map<String, String>? env, Iterable<String> models) =>
       for (final name in const [
         ClaudeModelVariables.model,
         ClaudeModelVariables.opus,
+        ClaudeModelVariables.fable,
         ClaudeModelVariables.sonnet,
         ClaudeModelVariables.haiku,
         ClaudeModelVariables.subagent,
       ])
         if (env?[name] case final value? when value.isNotEmpty) value,
       'opus',
+      'fable',
       'sonnet',
       'haiku',
     }.toList();
@@ -175,6 +178,7 @@ abstract final class ClaudeModelVariables {
   static const apiKey = 'ANTHROPIC_API_KEY';
   static const model = 'ANTHROPIC_MODEL';
   static const opus = 'ANTHROPIC_DEFAULT_OPUS_MODEL';
+  static const fable = 'ANTHROPIC_DEFAULT_FABLE_MODEL';
   static const sonnet = 'ANTHROPIC_DEFAULT_SONNET_MODEL';
   static const haiku = 'ANTHROPIC_DEFAULT_HAIKU_MODEL';
   static const subagent = 'CLAUDE_CODE_SUBAGENT_MODEL';
@@ -215,6 +219,7 @@ abstract final class ClaudeModelVariables {
     apiKey,
     model,
     opus,
+    fable,
     sonnet,
     haiku,
     subagent,

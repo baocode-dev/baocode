@@ -335,7 +335,8 @@ class ModelCatalog {
         return _envModel('ANTHROPIC_DEFAULT_HAIKU_MODEL') ??
             _familyDefaults['haiku']!;
       case 'fable':
-        return _familyDefaults['fable']!;
+        return _envModel('ANTHROPIC_DEFAULT_FABLE_MODEL') ??
+            _familyDefaults['fable']!;
     }
     return name;
   }

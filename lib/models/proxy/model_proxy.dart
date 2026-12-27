@@ -24,6 +24,7 @@ import 'prompt_cache_key.dart';
 import 'translate/antigravity_request.dart';
 import 'translate/antigravity_response.dart';
 import 'translate/antigravity_signature.dart';
+import 'translate/common.dart' show sseEvent;
 import 'translate/gemini_request.dart';
 import 'translate/openai_chat_request.dart';
 import 'translate/openai_chat_response.dart';
@@ -386,7 +387,11 @@ class ModelProxy {
       } else {
         debugPrint('Model proxy: $error');
         meter?.fail('$error');
-        await _fail(response, 502, '$error');
+        if (slot.eventsStarted) {
+          await _failEvents(response, '$error');
+        } else {
+          await _fail(response, 502, '$error');
+        }
       }
     } finally {
       final trace = meter?.trace;
@@ -628,6 +633,11 @@ class ModelProxy {
         }
         await response.flush();
       }
+      if (!done &&
+          translator.finishReason.isEmpty &&
+          !translator.messageStopSent) {
+        throw _cutShort(provider);
+      }
       if (!done) {
         for (final frame in translator.convert('data: [DONE]')) {
           response.write(frame);
@@ -671,6 +681,7 @@ class ModelProxy {
         held.write(events);
         meter?.events(events);
       }
+      if (!translator.ended) throw _cutShort(provider);
       if (!_searched(provider, probe, '$held')) {
         return _searchHere(body, probe.search, response);
       }
@@ -687,6 +698,7 @@ class ModelProxy {
       meter?.events(events);
       await response.flush();
     }
+    if (!translator.ended) throw _cutShort(provider);
     return response.close();
   }
 
@@ -1595,6 +1607,7 @@ class ModelProxy {
   }
 
   static void _startEvents(HttpResponse response) {
+    _slot?.eventsStarted = true;
     response
       ..statusCode = 200
       ..bufferOutput = false
@@ -1712,6 +1725,21 @@ class ModelProxy {
       await response.close().catchError((_) {});
     }
   }
+
+  /// Ends the events under way in [response] with an error: what came
+  /// before it is not the whole reply.
+  static Future<void> _failEvents(HttpResponse response, String message) async {
+    try {
+      final frame = sseEvent('error', {
+        'type': 'error',
+        'error': {'type': 'api_error', 'message': message},
+      });
+      _trace?.answerText(frame);
+      response.write(frame);
+    } finally {
+      await response.close().catchError((_) {});
+    }
+  }
 }
 
 /// A web search tool's request whose model is not known to run the tool
@@ -1735,7 +1763,15 @@ class _Slot {
 
   /// Claude Code gave up on it.
   bool left = false;
+
+  /// Its answer is under way, as events: no status can be answered any more.
+  bool eventsStarted = false;
 }
+
+/// Why a reply of [provider]'s that stopped coming is no reply: it never said
+/// that it was at its end, and Claude Code would take it for the whole.
+HttpException _cutShort(ModelProvider provider) =>
+    HttpException('${provider.name} broke off before the end of its reply');
 
 /// Why an upstream request was given up on: Claude Code gave up on it.
 class _ClientGone implements Exception {

@@ -52,8 +52,10 @@ import 'composer/command_details.dart';
 import 'composer/composer.dart';
 import 'composer/composer_draft.dart';
 import 'composer/composer_embeds.dart';
+import 'composer/composer_files.dart' show PastedText;
 import 'composer/composer_mock_data.dart';
 import 'composer/file_mentions.dart';
+import 'composer/paste_store.dart';
 import 'panels/activity_strip.dart';
 import 'panels/health_banner.dart';
 import 'panels/interaction_panel.dart';
@@ -893,7 +895,7 @@ class _ChatScreenState extends State<ChatScreen>
         ? _pickedReplies
         : const <String>[];
     if (picked.isEmpty &&
-        ((draft.content?.trim().isNotEmpty ?? false) ||
+        ((draft.content != null && hasNonWhitespace(draft.content!)) ||
             draft.images.isNotEmpty)) {
       return null;
     }
@@ -926,6 +928,7 @@ class _ChatScreenState extends State<ChatScreen>
           ComposerMessage(text: said),
           editor: widget.openEditor,
           from: UserPlace.computer,
+          fromUser: true,
         );
       },
     );
@@ -1322,7 +1325,7 @@ class _ChatScreenState extends State<ChatScreen>
         (trimmed.length == prefix.length ||
             !RegExp(r'[A-Za-z0-9_-]').hasMatch(trimmed[prefix.length]));
     final payload = alreadyPrefixed ? trimmed : '$prefix $trimmed';
-    final sent = _session.send(ComposerMessage(text: payload));
+    final sent = _session.send(ComposerMessage(text: payload), fromUser: true);
     if (sent != null) _back(0);
   }
 
@@ -2461,6 +2464,8 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
     forceStrutHeight: true,
   );
 
+  static final _largePasteFormatter = _LargePasteOffloadFormatter();
+
   late TextEditingController _controller;
   late FocusNode _focus;
   late bool _ownsController;
@@ -2650,6 +2655,7 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
                               enabled: widget.canSend,
                               minLines: 1,
                               maxLines: 5,
+                              inputFormatters: [_largePasteFormatter],
                               style: baseStyle,
                               strutStyle: _strutStyle,
                               decoration: const InputDecoration.collapsed(
@@ -2692,6 +2698,46 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Offloads huge pastes in plain [TextField] composers (like
+/// [SwarmWorkerComposer]) to [PasteStore] before Flutter lays out tens of
+/// thousands of lines in a single [RenderEditable].
+class _LargePasteOffloadFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final text = newValue.text;
+    if (text.length <= oldValue.text.length || !PasteStore.isStored(text)) {
+      return newValue;
+    }
+    final oldText = oldValue.text;
+    var prefix = 0;
+    final shorter = math.min(oldText.length, text.length);
+    while (prefix < shorter &&
+        oldText.codeUnitAt(prefix) == text.codeUnitAt(prefix)) {
+      prefix++;
+    }
+    var suffix = 0;
+    while (suffix < shorter - prefix &&
+        oldText.codeUnitAt(oldText.length - 1 - suffix) ==
+            text.codeUnitAt(text.length - 1 - suffix)) {
+      suffix++;
+    }
+    final inserted = text.substring(prefix, text.length - suffix);
+    if (!PasteStore.isStored(inserted)) return newValue;
+    final path = PasteStore.save(inserted.replaceAll('\r\n', '\n'));
+    if (path == null) return newValue;
+    final note = PastedText.keptNote(path);
+    final replaced =
+        '${text.substring(0, prefix)}$note${text.substring(text.length - suffix)}';
+    return TextEditingValue(
+      text: replaced,
+      selection: TextSelection.collapsed(offset: prefix + note.length),
     );
   }
 }

@@ -70,6 +70,38 @@ final _kept = RegExp(
   r'|⟦[^⟧\n]*⟧',
 );
 
+/// Whether [content] has any polishable words outside embeds and [_kept]
+/// runs, short-circuiting on the first word instead of scanning everything.
+bool composerHasPolishWords(String content) {
+  for (final piece in composerPieces(content)) {
+    if (piece is! String || piece.isEmpty) continue;
+    var i = 0;
+    while (i < piece.length) {
+      final unit = piece.codeUnitAt(i);
+      if (unit == 0x20 ||
+          unit == 0x09 ||
+          unit == 0x0A ||
+          unit == 0x0D ||
+          unit == 0x0B ||
+          unit == 0x0C ||
+          unit == 0xA0 ||
+          unit == 0xFEFF ||
+          unit == 0x3000) {
+        i++;
+        continue;
+      }
+      if (unit > 0x7F && piece[i].trim().isEmpty) {
+        i++;
+        continue;
+      }
+      final match = _kept.matchAsPrefix(piece, i);
+      if (match == null) return true;
+      i = match.end;
+    }
+  }
+  return false;
+}
+
 /// [content] (the composer's text) as the model is given it.
 ComposerPolishText composerPolishText(String content) {
   final text = StringBuffer();

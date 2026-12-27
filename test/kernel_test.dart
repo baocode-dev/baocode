@@ -8857,6 +8857,30 @@ exec /usr/bin/env "\$@"
       },
     );
 
+    test('ClaudeLaunch.environment enables todo tools by default and preserves explicit user override', () {
+      expect(ClaudeLaunch.environment['CLAUDE_CODE_ENABLE_TODO_TOOLS'], '1');
+      expect(
+        ClaudeLaunch.environment.containsKey('CLAUDE_CODE_ENABLE_TASKS'),
+        isFalse,
+      );
+      expect(
+        ClaudeLaunch.environmentFor({})['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '1',
+      );
+      expect(
+        ClaudeLaunch.environmentFor({
+          'CLAUDE_CODE_ENABLE_TODO_TOOLS': '',
+        })['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '1',
+      );
+      expect(
+        ClaudeLaunch.environmentFor({
+          'CLAUDE_CODE_ENABLE_TODO_TOOLS': '0',
+        })['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '0',
+      );
+    });
+
     test(
       'deleting a session removes all of it, and only it, idempotently',
       () async {

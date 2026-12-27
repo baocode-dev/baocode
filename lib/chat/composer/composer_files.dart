@@ -91,10 +91,18 @@ final _trailing = RegExp(r'[.:]$');
   String path;
   int end;
   if (start < text.length && text[start] == '"') {
-    final close = text.indexOf('"', start + 1);
+    var close = -1;
+    for (var i = start + 1; i < text.length; i++) {
+      final code = text.codeUnitAt(i);
+      if (code == 0x0A) return null; // '\n'
+      if (code == 0x22) {
+        // '"'
+        close = i;
+        break;
+      }
+    }
     if (close < 0) return null;
     path = text.substring(start + 1, close);
-    if (path.contains('\n')) return null;
     end = close + 1;
   } else {
     end = start;
@@ -253,15 +261,12 @@ class PastedText extends AppendedText {
 
   /// Whether pasting [text] puts it in as a tag rather than as text.
   static bool isLong(String text) =>
-      text.length > maxLength || '\n'.allMatches(text).length > maxLineBreaks;
+      text.length > maxLength || hasMoreNewlinesThan(text, maxLineBreaks);
 
   /// Its line breaks, the last one aside: the lines past the first.
   int get extraLines {
     if (lines case final lines?) return lines;
-    final trimmed = text.endsWith('\n')
-        ? text.substring(0, text.length - 1)
-        : text;
-    return '\n'.allMatches(trimmed).length;
+    return countExtraLines(text);
   }
 
   /// `[Pasted text #1 +120 lines]`, or `[Pasted text #1]` for one line; a
@@ -471,19 +476,59 @@ final _quoteLine = RegExp(
 );
 final _stashLine = RegExp(r'^\[Stash #(\d+)\]$');
 
+/// Whether [text] has strictly more than [limit] `\n` line breaks, without
+/// scanning the rest of [text] once exceeded.
+bool hasMoreNewlinesThan(String text, int limit) {
+  var count = 0;
+  var at = 0;
+  while (true) {
+    final nl = text.indexOf('\n', at);
+    if (nl < 0) return false;
+    if (++count > limit) return true;
+    at = nl + 1;
+  }
+}
+
+/// Counts line breaks in [text], ignoring a single trailing `\n`.
+int countExtraLines(String text) {
+  final end = text.endsWith('\n') ? text.length - 1 : text.length;
+  var count = 0;
+  var at = 0;
+  while (at < end) {
+    final nl = text.indexOf('\n', at);
+    if (nl < 0 || nl >= end) break;
+    count++;
+    at = nl + 1;
+  }
+  return count;
+}
+
+bool _isOnlyBackticks(String line) {
+  if (line.length < 3) return false;
+  for (var i = 0; i < line.length; i++) {
+    if (line.codeUnitAt(i) != 0x60) return false;
+  }
+  return true;
+}
+
 /// The last block of a [codeAppendix] at the end of [text], and the text
 /// before it; null when it does not end in one.
 ({String body, AppendedText reference})? _lastBlock(String text) {
-  final lines = text.split('\n');
+  final lastNl = text.lastIndexOf('\n');
+  final lastLine = lastNl < 0 ? text : text.substring(lastNl + 1);
   // A paste kept in a file: an empty line, its reference, where it is.
-  if (PastedText._keptNote.firstMatch(lines.last) case final kept?
-      when lines.length >= 3 && lines[lines.length - 3].isEmpty) {
-    final header = lines[lines.length - 2];
+  if (PastedText._keptNote.firstMatch(lastLine) case final kept?) {
+    if (lastNl <= 0) return null;
+    final headerNl = text.lastIndexOf('\n', lastNl - 1);
+    if (headerNl < 0) return null;
+    // The line before header must be empty (at index 0 or preceded by '\n').
+    if (headerNl > 0 && text.codeUnitAt(headerNl - 1) != 0x0A) return null;
+    final header = text.substring(headerNl + 1, lastNl);
     final quote = _quoteLine.firstMatch(header);
     final match = quote ?? _pastedLine.firstMatch(header);
     if (match == null) return null;
     return (
-      body: lines.sublist(0, lines.length - 3).join('\n'),
+      body: headerNl == 0 ? '' : text.substring(0, headerNl - 1),
       reference: PastedText(
         number: int.parse(match[1]!),
         text: '',
@@ -493,14 +538,18 @@ final _stashLine = RegExp(r'^\[Stash #(\d+)\]$');
       ),
     );
   }
-  final fence = lines.last;
-  if (fence.length < 3 || fence.replaceAll('`', '').isNotEmpty) return null;
+  if (!_isOnlyBackticks(lastLine) || lastNl <= 0) return null;
+  final fence = lastLine;
   // No line of the code is the fence (see [_fenceFor]).
-  final open = lines.lastIndexOf(fence, lines.length - 2);
+  final needle = '\n$fence\n';
+  final found = text.lastIndexOf(needle, lastNl);
+  if (found < 2) return null;
   // An empty line, the reference, the opening fence.
-  if (open < 3 || lines[open - 2].isNotEmpty) return null;
-  final header = lines[open - 1];
-  final content = lines.sublist(open + 1, lines.length - 1).join('\n');
+  final headerNl = text.lastIndexOf('\n', found - 1);
+  if (headerNl < 1 || text.codeUnitAt(headerNl - 1) != 0x0A) return null;
+  final header = text.substring(headerNl + 1, found);
+  final openEnd = found + 1 + fence.length;
+  final content = openEnd >= lastNl ? '' : text.substring(openEnd + 1, lastNl);
   final AppendedText reference;
   if (_pastedLine.firstMatch(header) case final match?) {
     reference = PastedText(number: int.parse(match[1]!), text: content);
@@ -525,5 +574,5 @@ final _stashLine = RegExp(r'^\[Stash #(\d+)\]$');
   } else {
     return null;
   }
-  return (body: lines.sublist(0, open - 2).join('\n'), reference: reference);
+  return (body: text.substring(0, headerNl - 1), reference: reference);
 }
