@@ -16,9 +16,6 @@ class DiskSwarmFiles implements SwarmFiles {
   /// One write after another, as asked.
   Future<void> _written = Future.value();
 
-  /// The members still to be written, as last given.
-  final Map<String, String> _due = {};
-
   String _folder(String swarm) =>
       p.join(root, 'boards', swarm.replaceAll(RegExp(r'[^\w-]'), '_'));
   File _board(String swarm) => File(p.join(_folder(swarm), 'board.jsonl'));
@@ -43,7 +40,9 @@ class DiskSwarmFiles implements SwarmFiles {
       try {
         final members = jsonDecode(await _members(swarm).readAsString());
         final board = _board(swarm);
-        final text = await board.exists() ? await board.readAsString() : '';
+        final text = await board.exists()
+            ? utf8.decode(await board.readAsBytes(), allowMalformed: true)
+            : '';
         // A line cut short does not take the next post with it.
         if (text.isNotEmpty && !text.endsWith('\n')) {
           await board.writeAsString('\n', mode: FileMode.append);
@@ -71,13 +70,13 @@ class DiskSwarmFiles implements SwarmFiles {
 
   @override
   void keep(String swarm, SwarmBoard board) {
-    final waiting = _due.containsKey(swarm);
-    _due[swarm] = const JsonEncoder.withIndent('  ').convert(board.toJson());
-    if (waiting) return;
+    // Capture this snapshot now. A later keep may refer to an append
+    // queued after this write, so it cannot replace this one's contents.
+    final snapshot = const JsonEncoder.withIndent('  ').convert(board.toJson());
     _then(() async {
       final file = _members(swarm);
       await file.parent.create(recursive: true);
-      await writeFileAtomically(file, _due.remove(swarm)!);
+      await writeFileAtomically(file, snapshot);
     });
   }
 

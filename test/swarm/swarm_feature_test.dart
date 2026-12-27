@@ -24,6 +24,27 @@ void main() {
   setUp(() => folder = Directory.systemTemp.createTempSync('swarm-feature'));
   tearDown(() => folder.deleteSync(recursive: true));
 
+  test('a truncated multilingual post does not hide the saved swarm', () async {
+    final files = SwarmFiles(folder.path);
+    final board = SwarmBoard(title: 'test');
+    board.members['coordinator'] = SwarmBoardMember('coordinator');
+    final entry = board.post('coordinator', '第一条').post;
+    files
+      ..append('lead', entry)
+      ..keep('lead', board);
+    await files.written;
+    final log = File(p.join(folder.path, 'boards', 'lead', 'board.jsonl'));
+    await log.writeAsBytes([123, 34, 0xe4, 0xb8], mode: FileMode.append);
+    final restored = (await files.load())['lead']!;
+    expect(restored.posts.single.text, '第一条');
+    files.append('lead', restored.post('coordinator', '第二条').post);
+    await files.written;
+    expect((await files.load())['lead']!.posts.map((p) => p.text), [
+      '第一条',
+      '第二条',
+    ]);
+  });
+
   Future<List<String>> offered(String cwd) async {
     final answer = await ClaudeSdkTools.handle({
       'jsonrpc': '2.0',
