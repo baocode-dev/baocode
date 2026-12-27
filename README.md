@@ -1,8 +1,8 @@
 # DioCode
 
-DioCode is a desktop fork of [BaoCode](https://github.com/baocode-dev/baocode) with scheduled prompts, a sidebar inbox and custom conversation groups.
+DioCode is a desktop fork of [BaoCode](https://github.com/baocode-dev/baocode) with scheduled prompts, a sidebar inbox, custom conversation groups and an optional [Swarm plugin](docs/swarm-plugin.md).
 
-[Download DioCode](https://github.com/wangbingnan136/diocode/releases/latest) · [Release notes](release-notes/diocode/0.6.0.en.md)
+[Download DioCode](https://github.com/wangbingnan136/diocode/releases/latest) · [Release notes](release-notes/diocode/0.9.0.en.md)
 
 ## Original BaoCode documentation
 
@@ -110,7 +110,7 @@ dart run tool/build_remote_server.dart    # the SSH remote server, for Linux, ma
 
 The full test suite is slow; run the tests for what you changed, for example `flutter test test/update`.
 
-Releases are built and published by CI when a `v*` tag is pushed; versions, signing and where releases go are in [docs/release.md](docs/release.md). More in [docs/](docs): [auto-update](docs/auto-update.md), [SSH remote](docs/ssh-remote.md), [Windows](docs/windows.md), [the phone link](docs/mobile-link.md) (some are in Chinese).
+DioCode uses the Release workflow to build desktop packages. See [DioCode updates](docs/diocode-updates.md) for signing and publication on GitHub. More in [docs/](docs): [auto-update](docs/auto-update.md), [SSH remote](docs/ssh-remote.md), [Windows](docs/windows.md), [the phone link](docs/mobile-link.md) (some are in Chinese).
 
 ## Repository
 

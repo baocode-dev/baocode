@@ -1,8 +1,8 @@
 # DioCode
 
-DioCode 基于 [BaoCode](https://github.com/baocode-dev/baocode) 开发，增加了定时任务、侧栏收件箱和自定义对话分组。
+DioCode 基于 [BaoCode](https://github.com/baocode-dev/baocode) 开发，增加了定时任务、侧栏收件箱、自定义对话分组和可选的[蜂群插件](docs/swarm-plugin.md)。
 
-[下载 DioCode](https://github.com/wangbingnan136/diocode/releases/latest) · [版本说明](release-notes/diocode/0.6.0.zh.md)
+[下载 DioCode](https://github.com/wangbingnan136/diocode/releases/latest) · [版本说明](release-notes/diocode/0.9.0.zh.md)
 
 ## BaoCode 原项目说明
 
@@ -110,7 +110,7 @@ dart run tool/build_remote_server.dart    # SSH 远程服务端，用于 Linux�
 
 完整测试套件很慢，只跑和改动相关的测试，例如 `flutter test test/update`。
 
-推送 `v*` 标签后，CI 会构建并发布。版本号、签名和发布位置见 [docs/release.md](docs/release.md)。更多文档在 [docs/](docs)：[自动更新](docs/auto-update.md)、[SSH 远程](docs/ssh-remote.md)、[Windows](docs/windows.md)、[手机连接](docs/mobile-link.md)。
+DioCode 使用 Release 工作流构建桌面安装包。更新签名和 GitHub 发布步骤见 [DioCode 的应用内更新](docs/diocode-updates.md)。更多文档在 [docs/](docs)：[自动更新](docs/auto-update.md)、[SSH 远程](docs/ssh-remote.md)、[Windows](docs/windows.md)、[手机连接](docs/mobile-link.md)。
 
 ## 仓库结构
 
