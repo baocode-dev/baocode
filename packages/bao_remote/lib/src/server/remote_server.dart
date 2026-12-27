@@ -176,8 +176,7 @@ class RemoteServer {
       '${lspUnlinkedTimeout.inSeconds}s unlinked',
     );
     await Future.wait([
-      for (final process in lspProcesses)
-        process.stop(reason: 'idle_unlinked'),
+      for (final process in lspProcesses) process.stop(reason: 'idle_unlinked'),
     ]);
   }
 
@@ -200,8 +199,21 @@ class RemoteServer {
     handlers[RemoteProtocol.fsList] = (params, _) async {
       final args = paramsOf(params);
       final files = await _filesOf(args).list(args['path'] as String);
+      // Without `links: true`, stay a 3-tuple: shipped clients match that
+      // length exactly and drop anything longer. Old servers ignore `links`.
+      final links = args['links'] == true;
       return [
-        for (final file in files) [file.path, file.name, file.isDirectory],
+        for (final file in files)
+          [
+            file.path,
+            file.name,
+            file.isDirectory,
+            if (links) ...[
+              file.isSymbolicLink,
+              file.linkTarget,
+              file.linkBroken,
+            ],
+          ],
       ];
     };
     handlers[RemoteProtocol.fsRead] = (params, _) {
@@ -600,10 +612,7 @@ class RemoteServer {
       final file = File(path);
       if (!await file.exists()) return null;
       final bytes = await file.readAsBytes();
-      return {
-        'file': path,
-        'text': utf8.decode(bytes, allowMalformed: true),
-      };
+      return {'file': path, 'text': utf8.decode(bytes, allowMalformed: true)};
     };
     handlers[RemoteProtocol.claudeAppend] = (params, _) async {
       final args = paramsOf(params);

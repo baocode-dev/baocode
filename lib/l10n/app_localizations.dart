@@ -6661,6 +6661,30 @@ abstract class AppLocalizations {
   /// **'Cannot read folder: {error}'**
   String explorerCannotReadFolder(String error);
 
+  /// No description provided for @explorerSymbolicLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Symbolic link'**
+  String get explorerSymbolicLink;
+
+  /// No description provided for @explorerSymbolicLinkTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Symbolic link → {target}'**
+  String explorerSymbolicLinkTarget(String target);
+
+  /// No description provided for @explorerBrokenSymbolicLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Broken symbolic link'**
+  String get explorerBrokenSymbolicLink;
+
+  /// No description provided for @explorerBrokenSymbolicLinkTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Broken symbolic link → {target}'**
+  String explorerBrokenSymbolicLinkTarget(String target);
+
   /// No description provided for @explorerNameRequired.
   ///
   /// In en, this message translates to:

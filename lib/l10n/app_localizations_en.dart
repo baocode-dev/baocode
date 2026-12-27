@@ -3942,6 +3942,22 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get explorerSymbolicLink => 'Symbolic link';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return 'Symbolic link → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => 'Broken symbolic link';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return 'Broken symbolic link → $target';
+  }
+
+  @override
   String get explorerNameRequired => 'A file or folder name must be provided.';
 
   @override

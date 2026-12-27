@@ -67,7 +67,18 @@ class LocalFiles {
     final files = <IdeFile>[];
     for (final entry in entries) {
       // A link is what it leads to, as VS Code's explorer shows it; one
-      // leading nowhere, a file.
+      // leading nowhere, a file. The listed path stays the link's own.
+      String? linkTarget;
+      var linkBroken = false;
+      if (entry is Link) {
+        linkTarget = await entry.target();
+        final targetPath = p.isAbsolute(linkTarget)
+            ? linkTarget
+            : p.normalize(p.join(p.dirname(entry.path), linkTarget));
+        linkBroken =
+            await FileSystemEntity.type(targetPath, followLinks: false) ==
+            FileSystemEntityType.notFound;
+      }
       final isDirectory = switch (entry) {
         Directory() => true,
         File() => false,
@@ -79,7 +90,16 @@ class LocalFiles {
       if ((isDirectory ? _hiddenDirectories : _hiddenFiles).contains(name)) {
         continue;
       }
-      files.add(IdeFile(entry.path, name, isDirectory: isDirectory));
+      files.add(
+        IdeFile(
+          entry.path,
+          name,
+          isDirectory: isDirectory,
+          isSymbolicLink: entry is Link,
+          linkTarget: linkTarget,
+          linkBroken: linkBroken,
+        ),
+      );
     }
     files.sort((a, b) {
       if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
