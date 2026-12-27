@@ -1861,6 +1861,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           'type': 'system',
           'subtype': 'session_title_changed',
           'title': title,
+          // Yields to the name the user gave it.
+          if (automatic) 'automatic': true,
         });
       case UsageReported(:final usage):
         final nextWindow = usage.window > 0 ? usage.window : _contextWindow;

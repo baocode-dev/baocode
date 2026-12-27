@@ -72,6 +72,7 @@ import 'file_open.dart';
 import 'file_preview.dart';
 import 'git_changes.dart';
 import 'side_panel_controller.dart';
+import 'side_panel_pages.dart';
 import '../../theme/svg_icons.dart';
 import '../../remote/remote_location.dart';
 import '../../remote/ports_view.dart';
@@ -681,6 +682,7 @@ class AgentSidePanelView extends StatelessWidget {
       BrowserBridge.instance,
       // Its first call kept: its usage page offered.
       UsageLedger.current,
+      SidePanelPages.changes,
     ]),
     builder: (context, _) {
       final tabs = panel.tabsOf(session);
@@ -716,6 +718,19 @@ class AgentSidePanelView extends StatelessWidget {
             ),
             null => const SizedBox.shrink(),
           },
+          SidePanelSection.page => Builder(
+            key: ValueKey(('page', tabs.page, session)),
+            builder: (context) => switch (SidePanelPages.byId(tabs.page)) {
+              final page? => page.build(
+                context,
+                SidePanelPageHost(
+                  session: session,
+                  showBeside: (other) => panel.showPage(other, page.id),
+                ),
+              ),
+              null => const SizedBox.shrink(),
+            },
+          ),
         },
       );
     },
@@ -1492,6 +1507,8 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.usage => SvgIcons.usage,
     SidePanelSection.plan => Codicons.checklist,
     SidePanelSection.ports => Codicons.plug,
+    // Its own says ([SidePanelPage.icon]).
+    SidePanelSection.page => Codicons.extensions,
   };
 
   /// The command that shows it; none for the plan's, there only at times.
@@ -1500,7 +1517,9 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => ChatCommandIds.sidePanelChanges,
     SidePanelSection.terminal => ChatCommandIds.sidePanelTerminal,
     SidePanelSection.usage => ChatCommandIds.sidePanelUsage,
-    SidePanelSection.plan || SidePanelSection.ports => null,
+    SidePanelSection.plan ||
+    SidePanelSection.ports ||
+    SidePanelSection.page => null,
   };
 
   String label(BuildContext context) => switch (this) {
@@ -1510,6 +1529,8 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.usage => context.l10n.sidePanelUsage,
     SidePanelSection.plan => context.l10n.sidePanelPlan,
     SidePanelSection.ports => context.l10n.sidePanelPorts,
+    // Its own says ([SidePanelPage.label]).
+    SidePanelSection.page => '',
   };
 }
 
@@ -1536,11 +1557,16 @@ class SidePanelRail extends StatelessWidget {
   const SidePanelRail({
     super.key,
     required this.onSelect,
+    this.onSelectPage,
     this.session,
     this.gits = const [],
   });
 
   final ValueChanged<SidePanelSection> onSelect;
+
+  /// A feature's page picked ([SidePanelPages]): their buttons after the
+  /// panel's own; none without it.
+  final ValueChanged<SidePanelPage>? onSelectPage;
 
   /// The conversation focused: its background commands running are
   /// counted on the terminal's button.
@@ -1564,7 +1590,8 @@ class SidePanelRail extends StatelessWidget {
     SidePanelSection.files ||
     SidePanelSection.usage ||
     SidePanelSection.plan ||
-    SidePanelSection.ports => 0,
+    SidePanelSection.ports ||
+    SidePanelSection.page => 0,
   };
 
   static const _button = 26.0;
@@ -1576,7 +1603,12 @@ class SidePanelRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([?session, ...gits, UsageLedger.current]),
+    listenable: Listenable.merge([
+      ?session,
+      ...gits,
+      UsageLedger.current,
+      SidePanelPages.changes,
+    ]),
     builder: (context, _) => OpticalHoverRim.card(
       key: const ValueKey('side-panel-rail'),
       scale: SpecularScale.compact,
@@ -1599,35 +1631,57 @@ class SidePanelRail extends StatelessWidget {
             if (_portsHost(session) != null) SidePanelSection.ports,
           ].indexed) ...[
             if (i > 0) const SizedBox(height: _gap),
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                SidebarIconButton(
-                  icon: section.icon,
-                  tooltip: section.label(context),
-                  command: section.command,
-                  size: _button,
-                  onTap: () => onSelect(section),
-                ),
-                // At its top right corner, over the rail's edge, as an
-                // activity bar's badge; the button's hover stays its own.
-                if (_count(section) case final count when count > 0)
-                  Positioned(
-                    top: -5,
-                    right: -7,
-                    child: IgnorePointer(
-                      child: IdeTitleBadge(
-                        count,
-                        key: ValueKey(('rail', section)),
-                      ),
-                    ),
-                  ),
-              ],
+            _entry(
+              icon: section.icon,
+              tooltip: section.label(context),
+              command: section.command,
+              count: _count(section),
+              badge: ValueKey(('rail', section)),
+              onTap: () => onSelect(section),
             ),
           ],
+          if (onSelectPage case final onSelect?)
+            for (final page in SidePanelPages.of(session)) ...[
+              const SizedBox(height: _gap),
+              _entry(
+                icon: page.icon,
+                tooltip: page.label(context),
+                count: page.count?.call(session!) ?? 0,
+                badge: ValueKey(('rail', page.id)),
+                onTap: () => onSelect(page),
+              ),
+            ],
         ],
       ),
     ),
+  );
+
+  Widget _entry({
+    required IconData icon,
+    required String tooltip,
+    String? command,
+    required int count,
+    required Key badge,
+    required VoidCallback onTap,
+  }) => Stack(
+    clipBehavior: Clip.none,
+    children: [
+      SidebarIconButton(
+        icon: icon,
+        tooltip: tooltip,
+        command: command,
+        size: _button,
+        onTap: onTap,
+      ),
+      // At its top right corner, over the rail's edge, as an activity bar's
+      // badge; the button's hover stays its own.
+      if (count > 0)
+        Positioned(
+          top: -5,
+          right: -7,
+          child: IgnorePointer(child: IdeTitleBadge(count, key: badge)),
+        ),
+    ],
   );
 }
 
@@ -1678,13 +1732,11 @@ class _SectionBar extends StatelessWidget {
     if (_portsHost(session) != null) SidePanelSection.ports,
   ];
 
-  /// What the tabs of [sections] take with their names (see
-  /// [_SectionTab]), with [counts] by page: more than that, they show only
-  /// their icons.
+  /// What the tabs of [tabs] take with their names (see [_SectionTab]) and
+  /// counts: more than that, they show only their icons.
   static double _fullWidth(
     BuildContext context,
-    List<SidePanelSection> sections,
-    Map<SidePanelSection, int> counts,
+    Iterable<(String label, int count)> tabs,
   ) {
     final inherited = DefaultTextStyle.of(context).style;
     final scaler = MediaQuery.textScalerOf(context);
@@ -1701,16 +1753,15 @@ class _SectionBar extends StatelessWidget {
     }
 
     var width = 0.0;
-    for (final section in sections) {
+    for (final (label, count) in tabs) {
       // Its padding, icon, label and the room to the next (see
       // [_SectionTab]).
       width +=
           2 * _SectionTab.padding +
           _SectionTab.iconSize +
           _SectionTab.gap +
-          measure(section.label(context), _SectionTab.labelStyle) +
+          measure(label, _SectionTab.labelStyle) +
           _SectionTab.spacing;
-      final count = counts[section] ?? 0;
       if (count > 0) {
         width +=
             _SectionTab.gap +
@@ -1737,13 +1788,24 @@ class _SectionBar extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final sections = _sections;
+          final pages = SidePanelPages.of(session);
           final shown = tabs.shown;
+          int counted(SidePanelSection section) => switch (section) {
+            SidePanelSection.changes => changes,
+            SidePanelSection.terminal => running,
+            _ => 0,
+          };
+          int countedOn(SidePanelPage page) => page.count?.call(session) ?? 0;
+          bool inFront(SidePanelPage page) =>
+              shown == SidePanelSection.page && tabs.page == page.id;
           final compact =
               constraints.maxWidth <
-              _fullWidth(context, sections, {
-                    SidePanelSection.changes: changes,
-                    SidePanelSection.terminal: running,
-                  }) +
+              _fullWidth(context, [
+                    for (final section in sections)
+                      (section.label(context), counted(section)),
+                    for (final page in pages)
+                      (page.label(context), countedOn(page)),
+                  ]) +
                   _actionsWidth +
                   inset +
                   (leading == null ? 0 : _leadingWidth);
@@ -1765,19 +1827,34 @@ class _SectionBar extends StatelessWidget {
                     width: _SectionTab.spacing,
                   ),
                 _SectionTab(
-                  section: section,
+                  tabKey: ValueKey(section),
+                  icon: section.icon,
+                  label: section.label(context),
+                  command: section.command,
                   atStart: i == 0 && inset == 0 && leading == null,
                   selected: shown == section,
                   compact: compact,
-                  count: switch (section) {
-                    SidePanelSection.files ||
-                    SidePanelSection.usage ||
-                    SidePanelSection.plan ||
-                    SidePanelSection.ports => 0,
-                    SidePanelSection.changes => changes,
-                    SidePanelSection.terminal => running,
-                  },
+                  count: counted(section),
                   onTap: () => panel.showSection(session, section),
+                ),
+              ],
+              for (final (i, page) in pages.indexed) ...[
+                IslandTabSeparator(
+                  shown:
+                      !inFront(page) &&
+                      (i == 0
+                          ? shown != sections.last
+                          : !inFront(pages[i - 1])),
+                  width: _SectionTab.spacing,
+                ),
+                _SectionTab(
+                  tabKey: ValueKey(('page', page.id)),
+                  icon: page.icon,
+                  label: page.label(context),
+                  selected: inFront(page),
+                  compact: compact,
+                  count: countedOn(page),
+                  onTap: () => panel.showPage(session, page.id),
                 ),
               ],
               const SizedBox(width: _SectionTab.spacing),
@@ -1826,7 +1903,10 @@ class _SectionBar extends StatelessWidget {
 /// icon alone [compact]), with a count of what is in it.
 class _SectionTab extends StatelessWidget {
   const _SectionTab({
-    required this.section,
+    required this.tabKey,
+    required this.icon,
+    required this.label,
+    this.command,
     this.atStart = false,
     required this.selected,
     required this.compact,
@@ -1834,7 +1914,12 @@ class _SectionTab extends StatelessWidget {
     required this.onTap,
   });
 
-  final SidePanelSection section;
+  final Key tabKey;
+  final IconData icon;
+  final String label;
+
+  /// The command that shows it, if any.
+  final String? command;
 
   /// See [IslandTab.atStart].
   final bool atStart;
@@ -1854,9 +1939,8 @@ class _SectionTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final label = section.label(context);
     final tab = IslandTab(
-      key: ValueKey(section),
+      key: tabKey,
       active: selected,
       atStart: atStart,
       color: AppColors.code,
@@ -1866,7 +1950,7 @@ class _SectionTab extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            AppIcon(section.icon, size: iconSize, color: foreground),
+            AppIcon(icon, size: iconSize, color: foreground),
             if (!compact) ...[
               const SizedBox(width: gap),
               Text(
@@ -1884,7 +1968,7 @@ class _SectionTab extends StatelessWidget {
       ),
     );
     return IdeHover(
-      message: switch (section.command) {
+      message: switch (command) {
         final command? => KeybindingService.instance.titleWithKeybinding(
           label,
           command,

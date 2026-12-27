@@ -60,6 +60,7 @@ class ClaudeSdkTool {
     this.alwaysLoad = false,
     this.offeredIn,
     this.asksItself = false,
+    this.annotations,
   });
 
   /// Whether it asks the user itself ([ClaudeSdkCall.ask], which answers
@@ -93,6 +94,11 @@ class ClaudeSdkTool {
   /// search (where it would see only its name): for a tool it should think
   /// of unprompted.
   final bool alwaysLoad;
+
+  /// What it says of itself, as MCP has it (`readOnlyHint`,
+  /// `destructiveHint`, `openWorldHint`): an agent whose leave is not given
+  /// by server (Codex) asks the user at each call of one that says nothing.
+  final Map<String, bool>? annotations;
 }
 
 /// An image as MCP content, for a tool's answer.
@@ -171,6 +177,18 @@ abstract final class ClaudeSdkTools {
   /// them when null.
   static ClaudeSdkGate? gate;
 
+  /// Which calls are refused, and why (what the agent is told), by feature:
+  /// what a folder's agents are offered, a conversation of a feature's own
+  /// there may have to go without.
+  static final Map<String, String? Function(ClaudeSdkCall call, String tool)>
+  _refusals = {};
+
+  /// Has [why] asked of each call for [feature]; null takes it back.
+  static void refuse(
+    String feature,
+    String? Function(ClaudeSdkCall call, String tool)? why,
+  ) => why == null ? _refusals.remove(feature) : _refusals[feature] = why;
+
   static bool _offers(String cwd, String tool) =>
       (_tools[tool]?.offeredIn?.call(cwd) ?? true) &&
       (gate?.offersTool(cwd, tool) ?? true);
@@ -236,6 +254,7 @@ abstract final class ClaudeSdkTools {
                   'name': tool.name,
                   'description': tool.description,
                   'inputSchema': tool.inputSchema,
+                  'annotations': ?tool.annotations,
                   if (tool.alwaysLoad ||
                       (gate?.loadsTool(call.cwd, tool.name) ?? false))
                     '_meta': {'anthropic/alwaysLoad': true},
@@ -256,6 +275,14 @@ abstract final class ClaudeSdkTools {
             ],
             'isError': true,
           });
+        }
+        for (final why in _refusals.values) {
+          if (why(call, tool.name) case final reason?) {
+            return result({
+              'content': [claudeSdkText(reason)],
+              'isError': true,
+            });
+          }
         }
         // Given up as the turn stops, or as the agent says.
         final cancel = Completer<void>();

@@ -10,6 +10,7 @@ class ClaudeLaunchAddition {
     this.path,
     this.hooks = const {},
     this.instructions,
+    this.skills,
   });
 
   /// A folder put first on the session's `PATH`: what is in it is found
@@ -22,6 +23,10 @@ class ClaudeLaunchAddition {
 
   /// What the agent is told, after the session's own instructions.
   final String? instructions;
+
+  /// A folder whose `.claude/skills` the session has too: the feature's own,
+  /// so that none is written among the user's.
+  final String? skills;
 }
 
 /// The [ClaudeLaunchAddition]s of what registered one, each asked for as a
@@ -64,16 +69,21 @@ final class ClaudeLaunchAdditions {
   }
 
   /// [launch] with what the features tell the agent after its own
-  /// instructions; [launch] itself when they have nothing to tell, or its
-  /// prompt is all its own.
+  /// instructions, and their skills; [launch] itself when they have neither,
+  /// or its prompt is all its own.
   ClaudeLaunch told(ClaudeLaunch launch) {
     final notes = [for (final addition in _all) ?addition.instructions];
-    if (notes.isEmpty || launch.ownPrompt) return launch;
+    // shortcut: one folder, the first's; a list once two features have skills.
+    final skills = [for (final addition in _all) ?addition.skills].firstOrNull;
+    if (notes.isEmpty && skills == null || launch.ownPrompt) return launch;
     return launch.copyWith(
-      instructions: [
-        if (launch.instructions case final own? when own.isNotEmpty) own,
-        ...notes,
-      ].join('\n\n'),
+      skillsDirectory: skills,
+      instructions: notes.isEmpty
+          ? null
+          : [
+              if (launch.instructions case final own? when own.isNotEmpty) own,
+              ...notes,
+            ].join('\n\n'),
     );
   }
 

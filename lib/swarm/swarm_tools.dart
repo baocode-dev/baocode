@@ -1,0 +1,495 @@
+import '../chat/chat_models.dart';
+import '../chat/chat_session.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/claude_code/claude_sdk_tools.dart';
+import '../kernel/kernel_types.dart';
+import '../models/magpie_stub.dart'
+    if (dart.library.io) '../models/magpie_io.dart'
+    as magpie;
+import '../workspace/session_tools.dart';
+import '../workspace/workspace.dart';
+import 'swarm_board.dart';
+import 'swarm_policy.dart';
+import 'swarm_runtime.dart';
+
+/// The four tools the members of a swarm have (docs/swarm-plugin.md, 4),
+/// named as Antigravity's: `mcp__baocode__swarm` and the board's.
+abstract final class SwarmTools {
+  static const swarm = 'swarm';
+  static const post = 'post_message';
+  static const read = 'read_board';
+  static const wait = 'swarm_wait';
+  static const names = [swarm, post, read, wait];
+
+  static void unregister() => names.forEach(ClaudeSdkTools.unregister);
+
+  /// [groups]: what the user's routing groups pick from
+  /// ([SwarmPolicy.refuses]), as it is when asked.
+  static void register(
+    SwarmRuntime runtime, {
+    Future<Map<String, List<String>>> Function() groups =
+        magpie.readMagpieGroups,
+  }) {
+    for (final tool in _tools(runtime, groups)) {
+      ClaudeSdkTools.register(tool);
+    }
+  }
+
+  static List<ClaudeSdkTool> _tools(
+    SwarmRuntime runtime,
+    Future<Map<String, List<String>>> Function() groups,
+  ) {
+    final workspace = runtime.workspace;
+    (Swarm, SwarmBoardMember) member(ClaudeSdkCall call) =>
+        runtime.memberOf(call.sessionId) ??
+        (throw const SwarmRefusal(
+          'There is no swarm here. Only the user starts one: they type '
+          '/swarm and the task.',
+        ));
+
+    /// The swarm the one asking is in, or now leads: the user asked it to.
+    (Swarm, String) leading(ClaudeSdkCall call, AgentThread caller) {
+      if (runtime.memberOf(call.sessionId) case (final swarm, final member)?) {
+        return (swarm, member.name);
+      }
+      if (!_askedFor(caller.session)) {
+        throw const SwarmRefusal(
+          'Only the user starts a swarm: they type /swarm and the task. If '
+          'this one is worth it, tell them so.',
+        );
+      }
+      return (runtime.lead(caller), SwarmBoard.coordinator);
+    }
+
+    AgentThread callerOf(ClaudeSdkCall call) =>
+        switch (call.sessionId) {
+          final id? => SessionTools.threadOf(workspace, id),
+          null => null,
+        } ??
+        (throw const SwarmRefusal('This conversation is not known.'));
+
+    /// The model [asked] names, for workers; for none, [caller]'s own, or
+    /// the one the user's new conversations start on where that is not one.
+    Future<KernelOption> modelFor(ChatSession caller, Object? asked) async {
+      final options = caller.models?.options ?? const <KernelOption>[];
+      final known = await groups();
+      String? refused(KernelOption option) =>
+          runtime.policy.refuses(option, known);
+      String theirs() => [
+        'Those that are:',
+        for (final option in options)
+          if (refused(option) == null) '${option.id} | ${option.label}',
+      ].join('\n');
+      if (asked is String && asked.trim().isNotEmpty) {
+        final name = asked.trim();
+        final option = SwarmPolicy.named(name, options);
+        final why = option == null
+            ? runtime.policy.refusesName(name) ?? 'There is no model "$name".'
+            : refused(option);
+        if (why != null) throw SwarmRefusal('$why ${theirs()}');
+        return option!;
+      }
+      for (final id in [
+        caller.selected(KernelChoiceKind.model),
+        workspace.newAgentModel,
+      ]) {
+        final option = options.where((option) => option.id == id).firstOrNull;
+        if (option != null && refused(option) == null) return option;
+      }
+      throw SwarmRefusal(
+        'Neither the model you are on nor the one the user\'s new '
+        'conversations start on is for workers: name one (`model`). '
+        '${theirs()}',
+      );
+    }
+
+    Future<String> add(Map<String, Object?> input, ClaudeSdkCall call) async {
+      final caller = callerOf(call);
+      if (caller.session.selected(KernelChoiceKind.mode) case final mode?
+          when mode != 'agent') {
+        throw SwarmRefusal(
+          'You are in $mode mode, and workers do the work: tell the user what '
+          'a swarm would do, and add them once they have you start.',
+        );
+      }
+      final workers = _workersOf(input);
+      final copies = switch (input['workspace']) {
+        null || 'inherit' => false,
+        'share' => true,
+        final other => throw SwarmRefusal(
+          'workspace is "inherit" or "share", not "$other".',
+        ),
+      };
+      final (swarm, by) = leading(call, caller);
+      final model = await modelFor(caller.session, input['model']);
+      final briefs = await runtime.add(
+        swarm,
+        by,
+        workers,
+        model: model,
+        copies: copies,
+      );
+      final board = swarm.board;
+      return [
+        'Added ${[for (final worker in workers) '@${worker.name}'].join(', ')} '
+            'on ${model.label}: ${board.liveWorkers.length} of at most '
+            '${runtime.policy.maxLiveWorkers} workers are alive. '
+            '${briefs.length == 1 ? 'The brief is' : 'Their briefs are'} '
+            '${[for (final brief in briefs) '#${brief.seq}'].join(', ')} on '
+            'the board.',
+        if (copies) ...[
+          for (final (:name, brief: _) in workers)
+            '@$name works in ${board.members[name]!.folder} (branch '
+                '${board.members[name]!.branch}).',
+          'Each copy is of the last commit: what is not committed is not in '
+              'it.',
+        ],
+        'Add the others there are to be, then end your turn: you are woken '
+            'when a post calls on @$by.',
+      ].join('\n');
+    }
+
+    String status(ClaudeSdkCall call) {
+      final (swarm, asking) = member(call);
+      final board = swarm.board;
+      return [
+        '${board.title.isEmpty ? 'The swarm' : '"${board.title}"'}: the board '
+            'is at #${board.head}, ${board.liveWorkers.length} of at most '
+            '${runtime.policy.maxLiveWorkers} workers are alive'
+            '${board.held ? ', all stopped by the user' : ''}.',
+        'name | does | read up to | model | added by',
+        for (final member in board.live)
+          [
+            '@${member.name}${member == asking ? ' (you)' : ''}',
+            _doing(runtime, swarm, member),
+            '#${member.lastRead}',
+            member.model ?? '?',
+            member.addedBy == null ? 'the user' : '@${member.addedBy}',
+            if (member.folder case final folder?)
+              '$folder (branch ${member.branch})',
+          ].join(' | '),
+        if (board.members.length > board.live.length)
+          'Ended: ${[for (final member in board.members.values)
+            if (member.killed) '@${member.name}'].join(', ')}.',
+      ].join('\n');
+    }
+
+    Future<String> move(Map<String, Object?> input, ClaudeSdkCall call) async {
+      final (swarm, by) = member(call);
+      final name = _nameIn(input);
+      if (name == SwarmBoard.coordinator) {
+        throw const SwarmRefusal(
+          "The coordinator's model is the user's to pick.",
+        );
+      }
+      swarm.board.checkManages(by.name, name, 'switch the model of');
+      final model = await modelFor(callerOf(call).session, input['model']);
+      runtime.moveTo(swarm, name, model);
+      return '@$name is on ${model.label} now.';
+    }
+
+    String kill(Map<String, Object?> input, ClaudeSdkCall call) {
+      final (swarm, by) = member(call);
+      final board = swarm.board;
+      final name = _nameIn(input);
+      board.checkManages(by.name, name, 'end');
+      runtime.kill(swarm, name);
+      final ended = board.members[name]!;
+      final helpers = [
+        for (final member in board.liveWorkers)
+          if (member.addedBy == name) '@${member.name}',
+      ];
+      return [
+        'Ended @$name.',
+        if (ended.folder case final folder?)
+          'Its working copy stays: $folder (branch ${ended.branch}).',
+        if (helpers.isNotEmpty)
+          'The helpers it added are still alive: ${helpers.join(', ')}.',
+      ].join(' ');
+    }
+
+    return [
+      ClaudeSdkTool(
+        name: swarm,
+        description:
+            'The swarm this conversation is in: workers, each an agent in a '
+            'conversation of its own, who talk on one message board. Only '
+            'once the user typed /swarm, or in a swarm already: never begin '
+            'one yourself. `add` starts a worker (`name`, `brief`; `tasks` '
+            'for one each, name-1, name-2…; `n` for copies), its brief '
+            'posted on the board and all it knows. `status` says what each '
+            'does. `model` moves a sleeping worker to another model. `kill` '
+            'ends a worker for good. `title` names the swarm. A worker may '
+            'add helpers for its own part, and move and end those.',
+        inputSchema: const {
+          'type': 'object',
+          'properties': {
+            'action': {
+              'type': 'string',
+              'enum': ['add', 'status', 'model', 'kill', 'title'],
+            },
+            'name': {
+              'type': 'string',
+              'description':
+                  'The worker, named for its job (`parser`): lowercase '
+                  'letters, digits, - and _, at most 24.',
+            },
+            'brief': {
+              'type': 'string',
+              'description':
+                  'For add: what it owns, what it must leave alone, the '
+                  'facts it needs, and what done means. Everyone can read it.',
+            },
+            'tasks': {
+              'type': 'array',
+              'items': {'type': 'string'},
+              'description':
+                  'For add: one worker for each, given `brief` and its task.',
+            },
+            'n': {
+              'type': 'integer',
+              'minimum': 1,
+              'description': 'For add: this many copies on the same brief.',
+            },
+            'model': {
+              'type': 'string',
+              'description':
+                  'For add and model: its id or name. Left out, a worker is '
+                  'on yours, or on the one the user\'s new conversations '
+                  'start on where yours is not for workers.',
+            },
+            'workspace': {
+              'type': 'string',
+              'enum': ['inherit', 'share'],
+              'description':
+                  'For add: inherit (default), the project\'s own folder; '
+                  'share, a git worktree of its own on a new branch, for '
+                  'authors who change files while others do.',
+            },
+            'title': {'type': 'string', 'description': 'For title.'},
+          },
+          'required': ['action'],
+        },
+        offeredIn: runtime.runsIn,
+        annotations: _ownDoing,
+        kind: ToolKind.agent,
+        summary: (input, _) => [
+          input['action'],
+          input['name'] ?? input['title'],
+        ].nonNulls.join(' '),
+        run: (input, call) async => switch (input['action']) {
+          'add' => await add(input, call),
+          'status' => status(call),
+          'model' => await move(input, call),
+          'kill' => kill(input, call),
+          'title' => () {
+            final (swarm, by) = leading(call, callerOf(call));
+            if (by != SwarmBoard.coordinator) {
+              throw const SwarmRefusal('The title is the coordinator\'s.');
+            }
+            final title = '${input['title'] ?? ''}'.trim();
+            if (title.isEmpty) throw const SwarmRefusal('title is empty.');
+            runtime.entitle(swarm, title);
+            return 'The swarm is "$title".';
+          }(),
+          final other => throw SwarmRefusal(
+            'action is add, status, model, kill or title, not "$other".',
+          ),
+        },
+      ),
+      ClaudeSdkTool(
+        name: post,
+        description:
+            "Posts a message on your swarm's board, where every member can "
+            'read it. `@name` wakes that member, `@all` everyone: call on '
+            'whoever acts next, and refer to posts by number (#12).',
+        inputSchema: const {
+          'type': 'object',
+          'properties': {
+            'text': {'type': 'string'},
+          },
+          'required': ['text'],
+        },
+        offeredIn: runtime.runsIn,
+        annotations: _ownDoing,
+        kind: ToolKind.message,
+        summary: (input, _) => '${input['text'] ?? ''}'.split('\n').first,
+        run: (input, call) async {
+          final (swarm, author) = member(call);
+          final (:post, :warnings) = runtime.post(
+            swarm,
+            author.name,
+            '${input['text'] ?? ''}',
+          );
+          final called = [
+            for (final member in swarm.board.live)
+              if (swarm.board.callsOn(post, member.name)) '@${member.name}',
+          ];
+          return [
+            'Posted as #${post.seq}.',
+            if (called.isNotEmpty)
+              '${called.join(', ')} will read it.'
+            else
+              'It calls on nobody, so nobody is woken for it.',
+            ...warnings,
+          ].join(' ');
+        },
+      ),
+      ClaudeSdkTool(
+        name: read,
+        description:
+            "Reads your swarm's board: the posts you have not read, oldest "
+            'first. `seqs` for those of these numbers, `since` for those '
+            'after one.',
+        inputSchema: const {
+          'type': 'object',
+          'properties': {
+            'since': {'type': 'integer'},
+            'seqs': {
+              'type': 'array',
+              'items': {'type': 'integer'},
+            },
+            'limit': {'type': 'integer', 'description': '20 if none.'},
+          },
+        },
+        offeredIn: runtime.runsIn,
+        annotations: const {'readOnlyHint': true},
+        kind: ToolKind.read,
+        summary: (_, _) => 'swarm board',
+        run: (input, call) async {
+          final (swarm, reader) = member(call);
+          final (:posts, :more, :missed) = runtime.read(
+            swarm,
+            reader.name,
+            since: (input['since'] as num?)?.toInt(),
+            limit: (input['limit'] as num?)?.toInt() ?? 20,
+            seqs: (input['seqs'] as List<Object?>?)
+                ?.whereType<num>()
+                .map((seq) => seq.toInt())
+                .toList(),
+          );
+          return [
+            for (final post in posts)
+              '#${post.seq} @${post.agent}, '
+                  '${post.at.toIso8601String().substring(11, 16)}:\n'
+                  '${post.text}',
+            [
+              if (posts.isEmpty) 'Nothing you have not read.',
+              'The board is at #${swarm.board.head}.',
+              if (more) 'There is more: read_board again.',
+              if (missed != null)
+                'You passed over #$missed, which calls on you: read it.',
+            ].join(' '),
+          ].join('\n\n');
+        },
+      ),
+      ClaudeSdkTool(
+        name: wait,
+        description:
+            'Has you sleep once your turn ends, at no cost, until a post '
+            'calls on you; with `mentions_only: false`, until anything is '
+            'posted. Ending your turn does the first by itself: call this '
+            'for the second.',
+        inputSchema: const {
+          'type': 'object',
+          'properties': {
+            'mentions_only': {'type': 'boolean'},
+          },
+        },
+        offeredIn: runtime.runsIn,
+        annotations: _ownDoing,
+        kind: ToolKind.other,
+        summary: (_, _) => 'swarm board',
+        run: (input, call) async {
+          final (swarm, asking) = member(call);
+          final any = input['mentions_only'] == false;
+          final unread = runtime.askToSleep(
+            swarm,
+            asking.name,
+            any ? SwarmWake.anything : SwarmWake.mentions,
+          );
+          return unread.isEmpty
+              ? 'You sleep once this turn ends: end it now, and call '
+                    'nothing more. You are woken when '
+                    '${any ? 'anything is posted' : 'a post calls on you'}.'
+              : 'Not yet: ${unread.map((post) => '#${post.seq}').join(', ')} '
+                    'came for you. read_board first.';
+        },
+      ),
+    ];
+  }
+
+  /// What stays in the app and destroys nothing: the user asked for it as
+  /// they started the swarm.
+  static const _ownDoing = {'destructiveHint': false, 'openWorldHint': false};
+
+  /// Whether the user asked for a swarm in [session]: typed `/swarm`.
+  static bool _askedFor(ChatSession session) {
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      if (session.itemAt(i) case UserMessageItem(:final text, fromAgent: null)
+          when SwarmRuntime.asks(text)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static String _nameIn(Map<String, Object?> input) {
+    final name = '${input['name'] ?? ''}'.trim();
+    if (name.isEmpty) throw const SwarmRefusal('name is empty: which worker?');
+    return name.startsWith('@') ? name.substring(1) : name;
+  }
+
+  /// The workers `add` is asked for: one, one a task, or copies.
+  static List<({String name, String brief})> _workersOf(
+    Map<String, Object?> input,
+  ) {
+    final name = _nameIn(input);
+    final brief = '${input['brief'] ?? ''}'.trim();
+    final tasks = [
+      for (final task in input['tasks'] as List<Object?>? ?? const [])
+        '$task'.trim(),
+    ];
+    final n = (input['n'] as num?)?.toInt();
+    if (tasks.any((task) => task.isEmpty) || brief.isEmpty && tasks.isEmpty) {
+      throw const SwarmRefusal(
+        'A worker knows only its brief: say what it is to do.',
+      );
+    }
+    if (tasks.isNotEmpty && n != null && n != tasks.length) {
+      throw const SwarmRefusal('Give tasks or n, not both.');
+    }
+    if (tasks.isNotEmpty) {
+      return [
+        for (final (i, task) in tasks.indexed)
+          (
+            name: '$name-${i + 1}',
+            brief: [if (brief.isNotEmpty) brief, task].join('\n\n'),
+          ),
+      ];
+    }
+    if (n == null || n <= 1) return [(name: name, brief: brief)];
+    return [
+      for (var i = 1; i <= n; i++)
+        (
+          name: '$name-$i',
+          brief: '$brief\n\nYou are copy $i of $n, all on this brief.',
+        ),
+    ];
+  }
+
+  /// What [member] does, in a few words.
+  static String _doing(
+    SwarmRuntime runtime,
+    Swarm swarm,
+    SwarmBoardMember member,
+  ) {
+    if (runtime.waitsOnUser(swarm, member.name)) return 'waits on the user';
+    if (!member.asleep) return 'works';
+    return switch (member) {
+      SwarmBoardMember(:final failure?) => 'asleep, stopped on $failure',
+      SwarmBoardMember(cutOff: true) => 'asleep, stopped before it was done',
+      _ => 'asleep',
+    };
+  }
+}

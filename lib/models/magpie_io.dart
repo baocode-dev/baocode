@@ -74,6 +74,19 @@ Future<String?> _version(int port, {required bool installed}) async {
   }
 }
 
+/// [Magpie.groupsOf] of magpie here, as they are now; none where they cannot
+/// be read. The file has the providers' keys too: nothing else of it is kept.
+Future<Map<String, List<String>>> readMagpieGroups() async {
+  final dir = AppPaths.magpieDirectory(await ClaudeEnvironment.of());
+  if (dir == null) return const {};
+  try {
+    final file = File(p.join(dir, 'providers.json'));
+    return Magpie.groupsOf(jsonDecode(await file.readAsString()));
+  } on Object {
+    return const {};
+  }
+}
+
 /// Claude Code's settings.json, decoded; null when there is none to read.
 Future<Object?> readClaudeSettings() async {
   try {

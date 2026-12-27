@@ -143,6 +143,7 @@ import 'stash/stash_disk.dart';
 import 'stash/stash_panel_view.dart';
 import 'stash/stash_settings.dart';
 import 'stash/stash_store.dart';
+import 'swarm/swarm_feature.dart';
 import 'telemetry/telemetry_service.dart';
 import 'telemetry/telemetry_store.dart';
 import 'theme/app_theme.dart';
@@ -398,6 +399,9 @@ Future<void> main(List<String> arguments) async {
       keepOn: (on) => unawaited(files?.storage.set(FeaturePlugins.onKey, on)),
     );
     FeaturePlugins.register(scheduleFeature(tasks, workspace));
+    FeaturePlugins.register(
+      swarmFeature(workspace, plugins: KernelPluginManager.current),
+    );
     // And the tools the plugins catalog lists, as it has them.
     if (KernelPluginManager.current case final plugins?) ToolPlugins(plugins);
   }

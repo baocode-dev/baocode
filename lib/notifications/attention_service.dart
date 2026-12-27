@@ -141,7 +141,8 @@ class AttentionService {
         _notify(thread, AttentionEvent.needsInput);
       } else if (before == ThreadStatus.running &&
           (status == ThreadStatus.unread || status == ThreadStatus.idle) &&
-          !thread.session.lastTurnInterrupted) {
+          !thread.session.lastTurnInterrupted &&
+          !(workspace.endsQuietly?.call(thread) ?? false)) {
         // What the agent did about a background subagent's report (a
         // turn it took up on its own): shown, but without a sound.
         _notify(

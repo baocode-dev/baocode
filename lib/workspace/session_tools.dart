@@ -387,11 +387,18 @@ abstract final class SessionTools {
           };
           final worktree = switch (input['worktree']) {
             final String branch when branch.trim().isNotEmpty =>
-              await _newWorktree(workspace, project, branch.trim()),
+              await newWorktree(workspace, project, branch.trim()),
             _ => null,
           };
           final thread = workspace.startAgent(project);
           final session = thread.session;
+          // First: what is picked for one listed under another is its own,
+          // not what the user's next conversation starts with.
+          if (_botAt(call.cwd) == null &&
+              caller != null &&
+              !workspace.isAppFolder(caller.project.path)) {
+            workspace.attachChild(thread, caller);
+          }
           if (model != null) {
             _select(session.models, model.id);
           }
@@ -401,9 +408,6 @@ abstract final class SessionTools {
             if (caller?.session.selected(KernelChoiceKind.permission)
                 case final permission?) {
               _select(session.permissions, permission);
-            }
-            if (caller != null && !workspace.isAppFolder(caller.project.path)) {
-              workspace.attachChild(thread, caller);
             }
           }
           if (input['title'] case final String title
@@ -814,7 +818,7 @@ abstract final class SessionTools {
 
   /// A worktree of [project]'s repository on a new [branch], beside its
   /// folder, as the branch bar's New Worktree… makes them.
-  static Future<({String path, String branch})> _newWorktree(
+  static Future<({String path, String branch})> newWorktree(
     Workspace workspace,
     Project project,
     String branch,

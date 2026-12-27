@@ -24925,6 +24925,144 @@ abstract class AppLocalizations {
   /// **'↑↓ Switch · ↵ Connect'**
   String get remoteDialogShortcutHint;
 
+  /// No description provided for @swarmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm'**
+  String get swarmTitle;
+
+  /// No description provided for @swarmFeatureHint.
+  ///
+  /// In en, this message translates to:
+  /// **'/swarm splits a task among several conversations that work at once and talk on one board. Costs as much as that many conversations.'**
+  String get swarmFeatureHint;
+
+  /// No description provided for @swarmEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No swarm in this conversation yet. Type /swarm and the task: this conversation leads, adds the workers it needs, each a conversation of its own, and tells you once it is done.'**
+  String get swarmEmpty;
+
+  /// No description provided for @swarmUntitled.
+  ///
+  /// In en, this message translates to:
+  /// **'Untitled swarm'**
+  String get swarmUntitled;
+
+  /// No description provided for @swarmHere.
+  ///
+  /// In en, this message translates to:
+  /// **'this conversation'**
+  String get swarmHere;
+
+  /// No description provided for @swarmStopAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop all'**
+  String get swarmStopAll;
+
+  /// No description provided for @swarmGoOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Go on'**
+  String get swarmGoOn;
+
+  /// No description provided for @swarmHeld.
+  ///
+  /// In en, this message translates to:
+  /// **'All stopped: nobody is woken until you have them go on.'**
+  String get swarmHeld;
+
+  /// No description provided for @swarmMembers.
+  ///
+  /// In en, this message translates to:
+  /// **'Members'**
+  String get swarmMembers;
+
+  /// No description provided for @swarmBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Board'**
+  String get swarmBoard;
+
+  /// No description provided for @swarmLead.
+  ///
+  /// In en, this message translates to:
+  /// **'Lead'**
+  String get swarmLead;
+
+  /// No description provided for @swarmWorks.
+  ///
+  /// In en, this message translates to:
+  /// **'Working'**
+  String get swarmWorks;
+
+  /// No description provided for @swarmAsleep.
+  ///
+  /// In en, this message translates to:
+  /// **'Asleep'**
+  String get swarmAsleep;
+
+  /// No description provided for @swarmWaitsOnYou.
+  ///
+  /// In en, this message translates to:
+  /// **'Waits on you'**
+  String get swarmWaitsOnYou;
+
+  /// No description provided for @swarmOutOfQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Out of its usage limit'**
+  String get swarmOutOfQuota;
+
+  /// No description provided for @swarmFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped on an error'**
+  String get swarmFailed;
+
+  /// No description provided for @swarmCutOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped before it was done'**
+  String get swarmCutOff;
+
+  /// No description provided for @swarmEnded.
+  ///
+  /// In en, this message translates to:
+  /// **'Ended'**
+  String get swarmEnded;
+
+  /// No description provided for @swarmGone.
+  ///
+  /// In en, this message translates to:
+  /// **'Its conversation is gone'**
+  String get swarmGone;
+
+  /// No description provided for @swarmBrief.
+  ///
+  /// In en, this message translates to:
+  /// **'Task'**
+  String get swarmBrief;
+
+  /// No description provided for @swarmUnread.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} unread'**
+  String swarmUnread(int count);
+
+  /// No description provided for @swarmAlive.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 worker} other{{count} workers}}, {working} working'**
+  String swarmAlive(int count, int working);
+
+  /// No description provided for @swarmEndedGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Ended ({count})'**
+  String swarmEndedGroup(int count);
+
   /// No description provided for @scheduleTitle.
   ///
   /// In en, this message translates to:

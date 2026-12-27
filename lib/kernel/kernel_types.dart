@@ -12,6 +12,7 @@ class KernelOption {
     this.caution = false,
     this.iconBuilder,
     this.group,
+    this.standsFor,
   });
 
   /// What the kernel is told (a model name, a permission mode, …).
@@ -30,6 +31,10 @@ class KernelOption {
   /// What it is listed under, e.g. the provider of a model.
   final KernelOptionGroup? group;
 
+  /// The model [id] is but a name for (`sonnet`), as the user's settings
+  /// have it: it may be any other's. Null where the kernel does not say.
+  final String? standsFor;
+
   @override
   bool operator ==(Object other) =>
       other is KernelOption &&
@@ -37,10 +42,12 @@ class KernelOption {
       other.label == label &&
       other.description == description &&
       other.caution == caution &&
-      other.group == group;
+      other.group == group &&
+      other.standsFor == standsFor;
 
   @override
-  int get hashCode => Object.hash(id, label, description, caution, group);
+  int get hashCode =>
+      Object.hash(id, label, description, caution, group, standsFor);
 }
 
 /// Options listed together under a heading, e.g. a provider's models.

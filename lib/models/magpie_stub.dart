@@ -4,3 +4,5 @@ import 'magpie.dart';
 Future<MagpieStatus> probeMagpie() async => const MagpieStatus();
 
 Future<Object?> readClaudeSettings() async => null;
+
+Future<Map<String, List<String>>> readMagpieGroups() async => const {};

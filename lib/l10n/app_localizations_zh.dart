@@ -14507,6 +14507,83 @@ class AppLocalizationsZh extends AppLocalizations {
   String get remoteDialogShortcutHint => '↑↓ 切换 · ↵ 连接';
 
   @override
+  String get swarmTitle => '蜂群';
+
+  @override
+  String get swarmFeatureHint =>
+      '用 /swarm 把任务分给几个对话同时做，大家在一块留言板上配合。几个工人就是几份对话的花费。';
+
+  @override
+  String get swarmEmpty =>
+      '这个对话还没有蜂群。输入 /swarm 和任务：这个对话就是队长，它会按需派工人，每个工人是一个单独的对话，做完了告诉你。';
+
+  @override
+  String get swarmUntitled => '未命名的蜂群';
+
+  @override
+  String get swarmHere => '本对话';
+
+  @override
+  String get swarmStopAll => '全部停下';
+
+  @override
+  String get swarmGoOn => '继续';
+
+  @override
+  String get swarmHeld => '已全部停下：在你点“继续”之前，谁也不会被叫醒。';
+
+  @override
+  String get swarmMembers => '成员';
+
+  @override
+  String get swarmBoard => '留言板';
+
+  @override
+  String get swarmLead => '队长';
+
+  @override
+  String get swarmWorks => '干活中';
+
+  @override
+  String get swarmAsleep => '睡着';
+
+  @override
+  String get swarmWaitsOnYou => '等你点头';
+
+  @override
+  String get swarmOutOfQuota => '额度用完';
+
+  @override
+  String get swarmFailed => '出错停下';
+
+  @override
+  String get swarmCutOff => '没做完就停了';
+
+  @override
+  String get swarmEnded => '已结束';
+
+  @override
+  String get swarmGone => '对话已删除';
+
+  @override
+  String get swarmBrief => '任务';
+
+  @override
+  String swarmUnread(int count) {
+    return '$count 条未读';
+  }
+
+  @override
+  String swarmAlive(int count, int working) {
+    return '$count 个工人，$working 个在干活';
+  }
+
+  @override
+  String swarmEndedGroup(int count) {
+    return '已结束（$count）';
+  }
+
+  @override
   String get scheduleTitle => '定时任务';
 
   @override

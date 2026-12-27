@@ -18,6 +18,7 @@ import '../../ide/ide_view_state.dart';
 import '../../settings/user_settings.dart';
 import 'file_edit.dart';
 import 'file_open.dart';
+import 'side_panel_pages.dart';
 
 /// A file the side panel shows: its text or its changes, as [request]
 /// asked last.
@@ -80,6 +81,9 @@ enum SidePanelSection {
 
   /// An SSH project's ports forwarded (see PortsView).
   ports,
+
+  /// A feature's own page, [SidePanelTabs.page] ([SidePanelPages]).
+  page,
 }
 
 /// How the agent window lays out, from its left: the sidebar (the
@@ -132,10 +136,16 @@ class SidePanelTabs {
   /// The plan the agent wrote, on the plan page: none until it writes one.
   SidePanelTab? plan;
 
+  /// Which page of the features' shows, by its id, on
+  /// [SidePanelSection.page].
+  String? page;
+
   /// The page that shows: [section], but the changes page for the plan's
-  /// without a plan.
+  /// without a plan, or a feature's that is gone (turned off).
   SidePanelSection get shown => switch (section) {
     SidePanelSection.plan when plan == null => SidePanelSection.changes,
+    SidePanelSection.page when SidePanelPages.byId(page) == null =>
+      SidePanelSection.changes,
     _ => section,
   };
 
@@ -161,7 +171,8 @@ class SidePanelTabs {
     SidePanelSection.changes => activeDiff,
     SidePanelSection.terminal ||
     SidePanelSection.usage ||
-    SidePanelSection.ports => null,
+    SidePanelSection.ports ||
+    SidePanelSection.page => null,
     SidePanelSection.plan => plan,
   };
 }
@@ -595,6 +606,12 @@ class AgentSidePanel extends ChangeNotifier {
     _showFor(conversation);
   }
 
+  /// Shows the feature's page [id] ([SidePanelPages]).
+  void showPage(Object conversation, String id) {
+    tabsOf(conversation).page = id;
+    showSection(conversation, SidePanelSection.page);
+  }
+
   /// Shows [id] on the terminal page: a terminal (its instance), or a
   /// background command's output (its id).
   void openTerminal(Object conversation, Object id) {
@@ -883,7 +900,8 @@ class AgentSidePanel extends ChangeNotifier {
       // Its tabs are the terminals themselves, killed by their own Close.
       case SidePanelSection.terminal ||
           SidePanelSection.usage ||
-          SidePanelSection.ports:
+          SidePanelSection.ports ||
+          SidePanelSection.page:
         break;
     }
     hide();

@@ -15373,6 +15373,90 @@ class AppLocalizationsEn extends AppLocalizations {
   String get remoteDialogShortcutHint => '↑↓ Switch · ↵ Connect';
 
   @override
+  String get swarmTitle => 'Swarm';
+
+  @override
+  String get swarmFeatureHint =>
+      '/swarm splits a task among several conversations that work at once and talk on one board. Costs as much as that many conversations.';
+
+  @override
+  String get swarmEmpty =>
+      'No swarm in this conversation yet. Type /swarm and the task: this conversation leads, adds the workers it needs, each a conversation of its own, and tells you once it is done.';
+
+  @override
+  String get swarmUntitled => 'Untitled swarm';
+
+  @override
+  String get swarmHere => 'this conversation';
+
+  @override
+  String get swarmStopAll => 'Stop all';
+
+  @override
+  String get swarmGoOn => 'Go on';
+
+  @override
+  String get swarmHeld =>
+      'All stopped: nobody is woken until you have them go on.';
+
+  @override
+  String get swarmMembers => 'Members';
+
+  @override
+  String get swarmBoard => 'Board';
+
+  @override
+  String get swarmLead => 'Lead';
+
+  @override
+  String get swarmWorks => 'Working';
+
+  @override
+  String get swarmAsleep => 'Asleep';
+
+  @override
+  String get swarmWaitsOnYou => 'Waits on you';
+
+  @override
+  String get swarmOutOfQuota => 'Out of its usage limit';
+
+  @override
+  String get swarmFailed => 'Stopped on an error';
+
+  @override
+  String get swarmCutOff => 'Stopped before it was done';
+
+  @override
+  String get swarmEnded => 'Ended';
+
+  @override
+  String get swarmGone => 'Its conversation is gone';
+
+  @override
+  String get swarmBrief => 'Task';
+
+  @override
+  String swarmUnread(int count) {
+    return '$count unread';
+  }
+
+  @override
+  String swarmAlive(int count, int working) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count workers',
+      one: '1 worker',
+    );
+    return '$_temp0, $working working';
+  }
+
+  @override
+  String swarmEndedGroup(int count) {
+    return 'Ended ($count)';
+  }
+
+  @override
   String get scheduleTitle => 'Scheduled tasks';
 
   @override

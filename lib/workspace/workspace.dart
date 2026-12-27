@@ -950,7 +950,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
                 ..._preferredSettingsFor(session.cwd),
                 ...?_agentSettings[session.id],
               }),
-              workspace: () => _kernelWorkspace(session.cwd),
+              workspace: () =>
+                  _kernelWorkspace(session.cwd, session: session.id),
             ),
             historyCount: 0,
           );
@@ -1858,6 +1859,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (setup != null) _leaveAppFolders();
   }
 
+  /// What a conversation of a feature's own is told and the tools it has, by
+  /// its session's id, over what its folder ([folder]) says: asked each time
+  /// one kept is started again. Null for one that is none.
+  KernelWorkspace? Function(String session, KernelWorkspace? folder)?
+  conversationSetup;
+
+  /// Whether the last turn of a conversation of a feature's own is no news
+  /// to the user, as another tells them of what came of it: seen as it ends,
+  /// and not notified of. One that waits on them is, all the same.
+  bool Function(AgentThread thread)? endsQuietly;
+
   /// The agents of the app's own folders (a bot's) out of the panes: never
   /// shown here, their user on the phone.
   void _leaveAppFolders() {
@@ -2520,15 +2532,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
-  KernelWorkspace? _kernelWorkspace(String? cwd) =>
-      switch (cwd == null ? null : multiRootAt(cwd)) {
-        final multi? => KernelWorkspace(
-          folders: multi.added,
-          instructions: multi.systemPrompt,
-        ),
-        null when cwd != null => agentSetup?.call(cwd)?.workspace(),
-        null => null,
-      };
+  KernelWorkspace? _kernelWorkspace(String? cwd, {String? session}) {
+    final folder = switch (cwd == null ? null : multiRootAt(cwd)) {
+      final multi? => KernelWorkspace(
+        folders: multi.added,
+        instructions: multi.systemPrompt,
+      ),
+      null when cwd != null => agentSetup?.call(cwd)?.workspace(),
+      null => null,
+    };
+    if (session == null) return folder;
+    return conversationSetup?.call(session, folder) ?? folder;
+  }
 
   /// Makes a workspace of [folders] named [name], listed first: new agents
   /// in it work across them. Null where workspaces cannot be kept (the
@@ -3753,7 +3768,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _save();
     }
     // What ends in view is seen, while the window is in front.
-    if (_windowActive && isShown(thread)) thread._markSeen();
+    if (_windowActive && isShown(thread) ||
+        thread.unread && (endsQuietly?.call(thread) ?? false)) {
+      thread._markSeen();
+    }
     if (session.lastTurnEndSeq > thread._completedSeq) {
       thread._completedSeq = session.lastTurnEndSeq;
       if (!session.lastTurnInterrupted) {
@@ -3783,8 +3801,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final snapshot = thread._snapshot;
     if (snapshot == before) return;
     var changed = _keepChoices(thread, snapshot);
-    // Picked for an agent of the app's own (a bot's): its alone.
-    if (before != null && !isAppFolder(thread.project.path)) {
+    // Picked for an agent of the app's own (a bot's), or one started beside
+    // another, by an agent as a rule: its alone.
+    if (before != null &&
+        !isAppFolder(thread.project.path) &&
+        parentOf(thread) == null) {
       // Picked for this agent: the next new one starts with it too.
       if (before.kernel != snapshot.kernel) {
         _preferredKernel = thread.kernel;
@@ -4244,19 +4265,41 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return thread;
   }
 
+  /// A new agent in [project] beside [from], listed under it
+  /// ([attachChild]): set up on its own, [settings] over those the user
+  /// picked last, and as [setup] has it over what its folder says
+  /// ([conversationSetup] has it once it is kept).
+  AgentThread startChild(
+    Project project,
+    AgentThread from, {
+    Map<String, String> settings = const {},
+    KernelWorkspace? Function(KernelWorkspace? folder)? setup,
+  }) {
+    final thread = _newThread(project, settings: settings, setup: setup);
+    attachChild(thread, from);
+    return thread;
+  }
+
   /// A new, empty agent in [project], listed here but not shown.
-  AgentThread _newThread(Project project) {
+  AgentThread _newThread(
+    Project project, {
+    Map<String, String> settings = const {},
+    KernelWorkspace? Function(KernelWorkspace? folder)? setup,
+  }) {
     final kernel =
         switch (agentSetup?.call(project.path)?.kernel) {
           final id? => kernels.where((k) => k.id == id).firstOrNull,
           null => null,
         } ??
         _preferredKernel;
-    final settings = _setUp(project.path, {
-      ..._preferredSettingsFor(project.path),
-      // Settings → Models' pick, if any, over the last one.
-      KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
-    });
+    final started = {
+      ..._setUp(project.path, {
+        ..._preferredSettingsFor(project.path),
+        // Settings → Models' pick, if any, over the last one.
+        KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+      }),
+      ...settings,
+    };
     final cwd = project.path;
     final thread = AgentThread._(
       project: project,
@@ -4267,8 +4310,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         kernels: kernels,
         kernelContext: KernelContext(
           cwd: cwd,
-          settings: settings,
-          workspace: () => _kernelWorkspace(cwd),
+          settings: started,
+          workspace: () {
+            final folder = _kernelWorkspace(cwd);
+            return setup == null ? folder : setup(folder);
+          },
         ),
         historyCount: 0,
       ),
@@ -4349,7 +4395,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             ..._preferredSettingsFor(record.cwd),
             ...?_agentSettings[record.id],
           }),
-          workspace: () => _kernelWorkspace(record.cwd),
+          workspace: () => _kernelWorkspace(record.cwd, session: record.id),
         ),
         historyCount: 0,
       ),

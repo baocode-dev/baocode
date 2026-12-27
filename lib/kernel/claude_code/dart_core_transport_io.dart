@@ -72,7 +72,8 @@ class DartCoreTransport implements ClaudeCodeTransport {
     environment.addAll(
       additions.environment(environment, windows: Platform.isWindows),
     );
-    final instructions = additions.told(launch).instructions;
+    final told = additions.told(launch);
+    final instructions = told.instructions;
     final settings = launch.settings;
     final customPrompt = launch.ownPrompt ? null : CoreSystemPrompt.current();
     final appendedParts = [
@@ -89,7 +90,7 @@ class DartCoreTransport implements ClaudeCodeTransport {
       thinkingDisplay: ClaudeLaunch.thinkingDisplay,
       autocompact: launch.autocompact,
       persist: launch.persist,
-      directories: launch.directories,
+      directories: [...launch.directories, ?told.skillsDirectory],
       flagSettings: additions.settings(settings) ?? settings,
       sdkServers: launch.sdkServers,
       // The app's servers' tools offered as well; user servers are discovered

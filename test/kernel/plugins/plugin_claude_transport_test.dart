@@ -657,6 +657,55 @@ void main() {
       expect(fake.sentTurns.single.notes, isEmpty);
     });
 
+    test('a title of the agent\'s own is told as such, to yield to the '
+        'user\'s', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-title-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, resume: 'sess-1', pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(
+          sessionId: 'sess-1',
+          cwd: temp.path,
+          file: p.join(temp.path, 'sess-1.jsonl'),
+        ),
+        handoffDir: p.join(temp.path, 'handoff'),
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) => k
+            ..push(SessionRenamed(k.nextSeq, 'Its own', automatic: true))
+            ..push(SessionRenamed(k.nextSeq, 'Renamed there'))
+            ..push(TurnEnded(k.nextSeq, turn.id)),
+        ),
+      );
+      addTearDown(transport.close);
+      final titles = <Map<String, Object?>>[];
+      final sub = transport.messages.listen((message) {
+        if (message['subtype'] == 'session_title_changed') titles.add(message);
+      });
+      addTearDown(sub.cancel);
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'Say hi'},
+          ],
+        },
+      });
+      await done;
+      expect(
+        [
+          for (final message in titles)
+            (message['title'], message['automatic']),
+        ],
+        [('Its own', true), ('Renamed there', null)],
+      );
+    });
+
     test('plugin diffs keep numbered hunks live and on replay', () async {
       final temp = Directory.systemTemp.createTempSync('plg-diff-');
       addTearDown(() => temp.deleteSync(recursive: true));

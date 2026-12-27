@@ -145,6 +145,25 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
+  testWidgets('a turn whose end is no news is seen as it ends, without a '
+      'word; its question is told of all the same', (tester) async {
+    start();
+    final background = _thread(workspace, 'Rate limit per API key');
+    workspace.endsQuietly = (thread) => identical(thread, background);
+    background.session.send(const ComposerMessage(text: '加一个限流'));
+    await _runUntilQuestion(tester, background.session);
+    expect(host.notifications, hasLength(1));
+    expect(host.badge, 2);
+
+    background.session.answer(_answer);
+    await _runUntilDone(tester, background.session);
+    expect(background.status, ThreadStatus.idle);
+    expect(host.notifications, hasLength(1));
+    expect(host.sounds, hasLength(1));
+    expect(host.badge, 1, reason: 'the one unread from the start');
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('notifies of a plan put to the user, to start or change', (
     tester,
   ) async {

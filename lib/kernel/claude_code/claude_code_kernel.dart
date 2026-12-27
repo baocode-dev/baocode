@@ -32,6 +32,7 @@ import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
 import '../commit_attribution.dart';
+import '../edit_refusals.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
@@ -2845,13 +2846,27 @@ class ClaudeCodeKernel
     final path = tool?['file_path'] ?? tool?['notebook_path'];
     final watch = _editWatch;
     // A plan is not a change to review.
-    if (watch != null &&
-        path is String &&
+    if (path is String &&
         path.isNotEmpty &&
         !ClaudeTranslator.isPlanPath(path)) {
+      if (request['callback_id'] == _beforeEdit) {
+        final why = EditRefusals.of(_sessionId, path);
+        // A plugin's agent only tells of its edits: it cannot be kept from
+        // one, which is then to be reviewed as any.
+        if (why != null && !_onPlugin) {
+          _control?.respond(id, {
+            'hookSpecificOutput': {
+              'hookEventName': 'PreToolUse',
+              'permissionDecision': 'deny',
+              'permissionDecisionReason': why,
+            },
+          });
+          return;
+        }
+      }
       final told = switch (request['callback_id']) {
-        _beforeEdit => watch.beforeEdit(path),
-        _afterEdit => watch.afterEdit(path),
+        _beforeEdit => watch?.beforeEdit(path),
+        _afterEdit => watch?.afterEdit(path),
         _ => null,
       };
       try {
@@ -5026,6 +5041,7 @@ class ClaudeCodeKernel
               variants.first.description,
               group: _builtinGroup,
               iconBuilder: _modelIcon(builtinProviderId, id),
+              standsFor: variants.first.resolved,
             ),
       for (final provider in providers)
         for (final info in provider.enabledModels)

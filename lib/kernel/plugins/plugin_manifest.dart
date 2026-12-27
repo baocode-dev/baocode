@@ -1201,6 +1201,7 @@ class CatalogEntry {
     required this.source,
     this.type = CatalogEntryType.kernel,
     this.tool,
+    this.feature,
     this._localizedLabel,
     this._localizedDescription,
     this.remoteSource,
@@ -1263,6 +1264,11 @@ class CatalogEntry {
           raw.cast<String, Object?>(),
         _ => null,
       },
+      feature: switch (json['feature']) {
+        final Map raw when type == CatalogEntryType.feature =>
+          raw.cast<String, Object?>(),
+        _ => null,
+      },
       remoteSource: _optionalNonEmpty(json['remoteSource']),
       bundled: json['bundled'] == true,
       cli: switch (json['cli']) {
@@ -1301,6 +1307,11 @@ class CatalogEntry {
   /// A [CatalogEntryType.tool]'s own part of the entry, as the catalog has
   /// it (read by lib/tool_plugins/tool_spec.dart).
   final Map<String, Object?>? tool;
+
+  /// A [CatalogEntryType.feature]'s own part of the entry: what of it (the
+  /// texts its agents are given, say) changes without a new app, read by the
+  /// feature.
+  final Map<String, Object?>? feature;
   final String? remoteSource;
   final bool bundled;
   final PluginCliSpec? cli;
@@ -1340,6 +1351,7 @@ class CatalogEntry {
     if (type != CatalogEntryType.kernel) 'type': type.name,
     if (source.isNotEmpty) 'source': source,
     'tool': ?tool,
+    'feature': ?feature,
     'remoteSource': ?remoteSource,
     if (bundled) 'bundled': true,
     if (cli case final cli?) 'cli': cli.toJson(),

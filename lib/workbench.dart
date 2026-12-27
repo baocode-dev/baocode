@@ -4617,6 +4617,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         }
         _showSidePanelSection(section);
       },
+      onSelectPage: (page) {
+        if (_agentThread == null && !identical(thread, _workspace.current)) {
+          _workspace.select(thread);
+        }
+        _sidePanel.showPage(thread.session, page.id);
+      },
       session: thread.session,
       gits: switch (_shownRepositories(
         thread,
@@ -5930,6 +5936,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       SidePanelSection.terminal ||
       SidePanelSection.usage ||
       SidePanelSection.ports ||
+      SidePanelSection.page ||
       SidePanelSection.plan => null,
     };
   }

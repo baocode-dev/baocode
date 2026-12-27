@@ -129,6 +129,20 @@ abstract final class Magpie {
   static bool isGroup(String id) =>
       id.startsWith('auto/') || id.startsWith('group/');
 
+  /// The routing groups the user has, of magpie's providers.json
+  /// ([providers], decoded), by their ids (`group/<id>` without the
+  /// `group/`): the models each picks from, in its order. None for one magpie
+  /// found itself, whose id says the model it is of.
+  static Map<String, List<String>> groupsOf(Object? providers) => {
+    if (providers case {'groups': final List<Object?> groups})
+      for (final group in groups)
+        if (group case {'id': final String id})
+          id: [
+            if (group case {'members': final List<Object?> members})
+              ...members.whereType<String>(),
+          ],
+  };
+
   /// The models Claude Code is set to, by [ProviderRoles] role, when magpie
   /// set it up: its settings.json ([settings], decoded) sending it to the
   /// gateway at [port]. As written there; see [match].

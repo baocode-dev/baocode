@@ -228,7 +228,9 @@ class PushWatcher {
       if (had == null || was == status) continue;
       final asking = status == ThreadStatus.needsInput;
       if (!asking &&
-          !(status == ThreadStatus.idle && was == ThreadStatus.running)) {
+          (status != ThreadStatus.idle ||
+              was != ThreadStatus.running ||
+              (workspace.endsQuietly?.call(thread) ?? false))) {
         continue;
       }
       final title = thread.localizedTitle(l10n);

@@ -13,13 +13,15 @@ void main() {
     expect(ClaudeSdkTools.servers, isEmpty);
   });
 
-  test('a tool always loaded says so, not to be deferred', () async {
+  test('a tool always loaded says so, not to be deferred; and what it does '
+      'not do', () async {
     ClaudeSdkTools.register(
       ClaudeSdkTool(
         name: 'echo',
         description: 'Says it back.',
         inputSchema: const {'type': 'object'},
         alwaysLoad: true,
+        annotations: const {'readOnlyHint': true},
         run: (input, call) async => '',
       ),
     );
@@ -29,6 +31,7 @@ void main() {
     }, call);
     final tools = (list['result'] as Map)['tools'] as List;
     expect(tools.single, containsPair('_meta', {'anthropic/alwaysLoad': true}));
+    expect(tools.single, containsPair('annotations', {'readOnlyHint': true}));
   });
 
   test('says its features\' instructions as it is initialized', () async {
