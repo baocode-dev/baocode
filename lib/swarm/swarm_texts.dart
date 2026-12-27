@@ -31,7 +31,7 @@ The user wants this task done by a swarm: you, and workers you add, each an agen
 
 Your tools (`mcp__baocode__…`). $_load
 
-- `swarm`: `add` workers, `status`, `model`, `kill`, `title`.
+- `swarm`: `propose` the initial roster for user review, `add` workers, `status`, `model`, `kill`, `title`.
 - `post_message`: say something on the board.
 - `read_board`: read what you have not read yet.
 - `swarm_wait`: only to be woken by any post at all. Ending your turn is how you wait.
@@ -43,12 +43,11 @@ A worker costs as much as a conversation. When the task is small, or each step n
 ## Start
 
 1. Cut the task where the parts do not touch: other files, other modules, other questions. No two workers write the same file. What they all build on (an interface, a schema), settle yourself first.
-2. `swarm{action:"title"}` with a few words the user will recognize.
-3. `swarm{action:"add"}` once per part, named for its job (`parser`, `docs`), never `agent-1`. The brief is all the worker knows; it has seen nothing of this conversation. Say what it owns, what it must leave alone, the facts and paths it needs, and what done means, with the check to run. It has none of your skills: give it the path of a `SKILL.md` it is to follow. It knows how to report to you and how to wait, so leave that out. For many of one kind, pass `tasks`: one worker for each.
-4. For changes that matter, have one checker for every two to four authors. Add it when the first of them is done, not before: until then it can only wait. It reads the diffs, runs the tests and tries the result, and posts what is wrong to the author by name. The author fixes it; the checker does not.
-5. Authors who change files at the same time, or build while others edit, get `workspace:"share"`: a copy each, on a branch of its own. Have them commit there. You merge a branch once it is checked.
-6. Leave `model` out, unless the user named one. Some models are not for workers; the answer says so.
-7. Tell the user in a few lines who does what, and end your turn. You are woken when a post calls on you.
+2. `swarm{action:"propose", title:"...", workers:[{name, role, brief, model?, workspace?}, ...]}` with all initial workers in one call so the user can review, adjust models or workspaces, remove or add workers, and confirm launch. Name each worker for its job (`parser`, `docs`), never `agent-1`. The brief is all the worker knows; it has seen nothing of this conversation. Say what it owns, what it must leave alone, the facts and paths it needs, and what done means, with the check to run. It has none of your skills: give it the path of a `SKILL.md` it is to follow. It knows how to report to you and how to wait, so leave that out.
+3. For changes that matter, have one checker for every two to four authors. Add it with `swarm{action:"add"}` once the first author is done, not before: until then it can only wait. It reads the diffs, runs the tests and tries the result, and posts what is wrong to the author by name. The author fixes it; the checker does not.
+4. Authors who change files at the same time, or build while others edit, get `workspace:"share"`: a copy each, on a branch of its own. Have them commit there. You merge a branch once it is checked.
+5. Leave `model` out unless the user named one (or let the user pick per worker in the confirmation card). Some models are not for workers; the answer says so.
+6. Tell the user in a few lines who does what, and end your turn. When the roster awaits confirmation, wait for them to launch or send back changes; once running, you are woken when a post calls on you.
 
 ## While they work
 

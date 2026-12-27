@@ -47,11 +47,15 @@ void main() {
   late String folder;
   late SwarmPolicy policy;
 
-  Future<void> begin({bool persist = true}) async {
+  Future<void> begin({
+    bool persist = true,
+    bool confirmBeforeLaunch = false,
+  }) async {
     runtime = SwarmRuntime(
       workspace,
       files: persist ? SwarmFiles(p.join(folder, 'swarm')) : null,
       policy: () => policy,
+      confirmBeforeLaunch: confirmBeforeLaunch,
     );
     SwarmTools.register(runtime, groups: () async => const {});
     await runtime.start();
@@ -918,9 +922,9 @@ void main() {
     expect(find.text('Ended (1)'), findsOneWidget);
     // The lead's, the two at work's.
     expect(find.text('1 unread'), findsNWidgets(3));
-    // Its own is not opened: it is here.
-    await tester.tap(find.text('coordinator  this conversation'));
-    await tester.tap(find.text('lexer'));
+    // Its own has no jump button: it is here.
+    expect(find.byKey(const ValueKey('swarm-open-coordinator')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('swarm-open-lexer')));
     expect(opened.ids, [lexer.id]);
     expect(beside, [lexer.session]);
 
@@ -942,6 +946,94 @@ void main() {
     expect(find.text('Working · $model'), findsNWidgets(2));
     await tester.pumpWidget(const SizedBox());
   });
+
+  test(
+    'confirmBeforeLaunch stages propose/add, launches user-edited models & '
+    'briefs, supports send-back, user board posts, and mid-flight model switch',
+    () async {
+      runtime.dispose();
+      await begin(confirmBeforeLaunch: true);
+
+      final lead = await asked('/swarm audit three platforms');
+      final proposed = await swarm(lead.id, {
+        'action': 'propose',
+        'title': 'Platform audit',
+        'workers': [
+          {'name': 'bili', 'role': 'B站', 'brief': 'check bili'},
+          {'name': 'xhs', 'role': '小红书', 'brief': 'check xhs'},
+        ],
+      });
+      expect(proposed, contains('Proposed draft roster (round 1)'));
+      // No worker conversation has started yet.
+      expect(_Agent.started.length, 1);
+
+      final it = runtime.swarms[lead.id]!;
+      expect(runtime.draftOf(lead.id)?.$2.workers.length, 2);
+
+      // Send back round 1 -> coordinator is woken with user feedback.
+      agentOf(lead).reply('Waiting for your confirmation.');
+      await until(() => !lead.session.isStreaming);
+      runtime.sendBackDraft(it, 'Just keep bili');
+      await until(() => agentOf(lead).heard.length == 2);
+      expect(agentOf(lead).heard.last, contains('Just keep bili'));
+      expect(it.draft!.round, 2);
+      expect(it.draft!.sentBack.single.round, 1);
+
+      // Round 2: coordinator uses plain `add` calls — still staged while unlaunched.
+      final staged = await swarm(lead.id, {
+        'action': 'add',
+        'name': 'bili',
+        'brief': 'check bili v2',
+      });
+      expect(staged, contains('Staged @bili'));
+      expect(_Agent.started.length, 1);
+
+      // User customizes model to haiku and edits brief, then launches.
+      final haiku = lead.session.models!.options.firstWhere(
+        (o) => o.id == 'haiku',
+      );
+      runtime.updateDraft(it, (draft) {
+        draft.workers.single
+          ..modelId = haiku.id
+          ..modelLabel = haiku.label
+          ..brief = 'check bili with user redline';
+      });
+      await runtime.launchDraft(it);
+      expect(it.draft!.launched, isTrue);
+      final bili = runtime.threadOf(it, 'bili')!;
+      expect(bili.session.selected(KernelChoiceKind.model), 'haiku');
+      await until(() => _Agent.started.length == 2 && agentOf(bili).heard.isNotEmpty);
+      expect(
+        agentOf(bili).heard.single,
+        contains('check bili with user redline'),
+      );
+
+      // User posts directly to the board without @ -> auto-prefixes @all and wakes.
+      agentOf(bili).reply('Standing by.');
+      await until(() => !bili.session.isStreaming);
+      final userPost = runtime.postFromUser(it, 'focus on intro pacing');
+      expect(userPost.agent, SwarmBoard.user);
+      expect(userPost.text, '@all focus on intro pacing');
+      await until(() => agentOf(bili).heard.length == 2);
+      expect(agentOf(bili).heard.last, contains('#${userPost.seq}'));
+
+      // User switches bili's model mid-flight while streaming.
+      final sonnet = lead.session.models!.options.firstWhere(
+        (o) => o.id == 'sonnet',
+      );
+      runtime.switchWorkerModel(it, 'bili', sonnet);
+      expect(bili.session.selected(KernelChoiceKind.model), 'sonnet');
+      expect(it.board.members['bili']!.model, sonnet.label);
+
+      // Persisting autoLaunch skips confirmation on restart.
+      runtime.setAutoLaunch(true);
+      await runtime.files?.written;
+      runtime.dispose();
+      await begin(confirmBeforeLaunch: true);
+      expect(runtime.autoLaunch, isTrue);
+      expect(runtime.confirmBeforeLaunch, isFalse);
+    },
+  );
 }
 
 /// An agent whose turns the test ends: it begins one for each message, and

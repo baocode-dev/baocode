@@ -237,6 +237,7 @@ class SwarmBoard {
   }
 
   static const coordinator = 'coordinator';
+  static const user = 'user';
   static const maxText = 64 * 1024;
   static const maxName = 24;
 
@@ -391,7 +392,7 @@ class SwarmBoard {
     String author,
     String text,
   ) {
-    final from = alive(author);
+    final from = author == user ? null : alive(author);
     final said = text.trim();
     if (said.isEmpty) throw const SwarmRefusal('text is empty.');
     if (utf8.encode(said).length > maxText) {
@@ -408,9 +409,11 @@ class SwarmBoard {
       );
     }
     final post = _append(author, said);
-    from
-      .._posted = true
-      ..unposted = null;
+    if (from != null) {
+      from
+        .._posted = true
+        ..unposted = null;
+    }
     final rings = <String>[
       for (final member in live)
         if (_wakes(member, post)) member.name,

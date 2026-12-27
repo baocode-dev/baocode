@@ -14584,6 +14584,152 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get swarmAllMembers => '全部成员';
+
+  @override
+  String swarmFilterAll(int count) {
+    return '全部 ($count)';
+  }
+
+  @override
+  String swarmFilterUpdates(int count) {
+    return '进展 ($count)';
+  }
+
+  @override
+  String swarmFilterBriefs(int count) {
+    return '派单 ($count)';
+  }
+
+  @override
+  String get swarmExpandBrief => '展开任务单';
+
+  @override
+  String get swarmCollapseBrief => '收起';
+
+  @override
+  String get swarmDone => '已交差';
+
+  @override
+  String get swarmOpenChat => '进对话';
+
+  @override
+  String get swarmClearFilter => '显示全部';
+
+  @override
+  String get swarmNoPostsFiltered => '这个筛选下暂时没有留言。';
+
+  @override
+  String swarmWaitingCount(int count) {
+    return '$count 人等你点头';
+  }
+
+  @override
+  String get swarmDraftPending => '待确认编队';
+
+  @override
+  String swarmDraftRound(int round) {
+    return '第 $round 轮';
+  }
+
+  @override
+  String get swarmDraftSubtitle =>
+      '确认前不会启动子对话、不扣工人额度。你可以增删工人、逐个挑模型、切独立分支或改任务书。';
+
+  @override
+  String get swarmDraftAddWorker => '加一个工人';
+
+  @override
+  String get swarmDraftBatchLabel => '全员批量';
+
+  @override
+  String get swarmDraftBatchModel => '一键全员换模型…';
+
+  @override
+  String get swarmDraftAllShared => '全共享目录';
+
+  @override
+  String get swarmDraftAllBranch => '全独立分支';
+
+  @override
+  String swarmDraftSelectedCount(int count, int max) {
+    return '已选 $count / 上限 $max 人';
+  }
+
+  @override
+  String get swarmDraftSharedDir => '共享目录';
+
+  @override
+  String get swarmDraftWorktree => '独立分支';
+
+  @override
+  String get swarmDraftEditBrief => '改任务';
+
+  @override
+  String get swarmDraftHideBrief => '收起';
+
+  @override
+  String get swarmDraftBriefHint => '写清这个工人负责什么、红线和交付标准…';
+
+  @override
+  String get swarmDraftAutoLaunch => '下次免确认直接发车';
+
+  @override
+  String get swarmDraftSendBack => '打回重排';
+
+  @override
+  String get swarmDraftSendBackHint => '告诉队长怎么重排，比如：合并成 2 个工人就行…';
+
+  @override
+  String get swarmDraftSendBackSubmit => '让队长重排';
+
+  @override
+  String get swarmDraftCancel => '取消';
+
+  @override
+  String swarmDraftSentBackLine(int round, int count, String feedback) {
+    return '编队方案 第 $round 轮（原 $count 人）· 已打回：$feedback';
+  }
+
+  @override
+  String swarmDraftLaunch(int count) {
+    return '确认发车（$count 人）';
+  }
+
+  @override
+  String get swarmDraftLaunched => '已确认发车';
+
+  @override
+  String get swarmDraftLaunching => '正在发车…';
+
+  @override
+  String get swarmDraftWaitingRevision => '正在等待队长按你的意见重新排班…';
+
+  @override
+  String get swarmDraftCustomRole => '自定义';
+
+  @override
+  String get swarmDraftPolicyDenied => '策略禁用';
+
+  @override
+  String get swarmYou => '你';
+
+  @override
+  String get swarmWorkerActions => '中途微调';
+
+  @override
+  String get swarmSwitchModel => '切换模型';
+
+  @override
+  String get swarmEndWorker => '结束这个工人';
+
+  @override
+  String get swarmBossInputHint => '直接发留言板插话（用 @工人名 点名，未 @ 默认 @all）…';
+
+  @override
+  String get swarmSend => '发送';
+
+  @override
   String get scheduleTitle => '定时任务';
 
   @override

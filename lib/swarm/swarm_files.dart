@@ -28,4 +28,9 @@ abstract interface class SwarmFiles {
   /// Writes the `/swarm` skill: the folder to give sessions for it
   /// (ClaudeLaunchAddition.skills); null where there is none.
   Future<String?> writeSkill(String text);
+
+  /// Whether the user chose to skip the launch confirmation card next time.
+  Future<bool> readAutoLaunch();
+
+  void writeAutoLaunch(bool value);
 }
