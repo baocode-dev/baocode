@@ -88,10 +88,20 @@ Uint8List? readImageNow(String path) {
   return null;
 }
 
-Set<String> _candidates(String path) => {
-  path,
-  p.join(DataDirectory.current.pastesDir, p.basename(path)),
-};
+// A message may have come from another machine or contain a hand-written
+// appendix. Only the app's own paste names can be resolved, even when the
+// data directory has moved. Never follow a link out of that directory.
+final _pasteName = RegExp(r'^[0-9a-f]{20}\.txt$');
+
+Iterable<String> _candidates(String path) sync* {
+  final name = p.basename(path);
+  if (!_pasteName.hasMatch(name)) return;
+  final file = p.join(DataDirectory.current.pastesDir, name);
+  if (FileSystemEntity.typeSync(file, followLinks: false) ==
+      FileSystemEntityType.file) {
+    yield file;
+  }
+}
 
 Set<String> _imageCandidates(String path) => {
   path,

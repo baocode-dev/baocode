@@ -58,6 +58,31 @@ void main() {
     expect(Directory(DataDirectory.current.pastesDir).listSync(), hasLength(1));
   });
 
+  test('remote messages only inline files owned by the paste store', () {
+    final temp = Directory.systemTemp.createTempSync('paste-check');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final file = File('${temp.path}/0123456789abcdef0123.txt')
+      ..writeAsStringSync('private fixture');
+    final ref = const PastedText(number: 1, text: '').storedAt(file.path);
+    expect(
+      PasteStore.inline(_message([ref])),
+      isNot(contains('private fixture')),
+    );
+    final kept = PasteStore.save('stored paste')!;
+    expect(
+      PasteStore.inline(_message([ref.storedAt(kept)])),
+      contains('stored paste'),
+    );
+    if (!Platform.isWindows) {
+      File(kept).deleteSync();
+      Link(kept).createSync(file.path);
+      expect(
+        PasteStore.inline(_message([ref.storedAt(kept)])),
+        isNot(contains('private fixture')),
+      );
+    }
+  });
+
   test('a message without long pastes goes as it is', () {
     final text = _message([PastedText(number: 1, text: _log(30))]);
     expect(PasteStore.offload(text), text);
