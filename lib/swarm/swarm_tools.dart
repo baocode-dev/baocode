@@ -353,7 +353,7 @@ abstract final class SwarmTools {
           },
         },
         offeredIn: runtime.runsIn,
-        annotations: const {'readOnlyHint': true},
+        annotations: const {..._ownDoing, 'readOnlyHint': true},
         kind: ToolKind.read,
         summary: (_, _) => 'swarm board',
         run: (input, call) async {

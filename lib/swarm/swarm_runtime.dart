@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../bots/bot_tools.dart' show BotTools;
 import '../chat/chat_models.dart';
@@ -165,7 +166,6 @@ class SwarmRuntime extends ChangeNotifier {
     KernelWorkspace? folder,
   ) => KernelWorkspace(
     folders: folder?.folders ?? const [],
-    reaches: [?member.folder],
     tools: policy.workerTools,
     instructions: [
       if (folder != null && folder.instructions.isNotEmpty) folder.instructions,
@@ -193,7 +193,11 @@ class SwarmRuntime extends ChangeNotifier {
   String? _keepsFrom(String? session, String path) {
     final (swarm, member) = memberOf(session) ?? (null, null);
     if (swarm == null || member == null || member.killed) return null;
-    final has = swarm.board.claim(member.name, path);
+    final root = member.folder ?? threadOf(swarm, member.name)?.project.root;
+    final absolute = root == null || p.isAbsolute(path)
+        ? path
+        : p.join(root, path);
+    final has = swarm.board.claim(member.name, SwarmFiles.editPath(absolute));
     if (has == null) return null;
     return 'Not written: @$has is changing $path, and has it until its turn '
         'ends. Do not write it another way. Go on with what else is yours; '
@@ -303,7 +307,9 @@ class SwarmRuntime extends ChangeNotifier {
     for (final (i, (:name, :brief)) in workers.indexed) {
       final member = board.members[name]!;
       final thread = workspace.startChild(
-        from.project,
+        member.folder == null
+            ? from.project
+            : workspace.projectAt(member.folder!),
         from,
         settings: {
           KernelChoiceKind.model.name: model.id,

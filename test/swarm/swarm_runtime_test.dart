@@ -47,10 +47,10 @@ void main() {
   late String folder;
   late SwarmPolicy policy;
 
-  Future<void> begin() async {
+  Future<void> begin({bool persist = true}) async {
     runtime = SwarmRuntime(
       workspace,
-      files: SwarmFiles(p.join(folder, 'swarm')),
+      files: persist ? SwarmFiles(p.join(folder, 'swarm')) : null,
       policy: () => policy,
     );
     SwarmTools.register(runtime, groups: () async => const {});
@@ -76,7 +76,7 @@ void main() {
     SwarmTools.unregister();
     SessionTools.unregister();
     workspace.dispose();
-    await runtime.files!.written;
+    await runtime.files?.written;
     Directory(folder).deleteSync(recursive: true);
   });
 
@@ -156,6 +156,60 @@ void main() {
     await until(() => !lead.session.isStreaming);
     return (lead, workers);
   }
+
+  test('a shared worker starts inside its own worktree', () async {
+    Future<void> git(List<String> args) async {
+      final result = await Process.run('git', args, workingDirectory: folder);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+
+    await git(['init', '-q']);
+    await git([
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '--allow-empty',
+      '-m',
+      'init',
+    ]);
+    final lead = await asked('/swarm test');
+    final result = await swarm(lead.id, {
+      'action': 'add',
+      'name': 'writer',
+      'brief': 'write',
+      'workspace': 'share',
+    });
+    expect(result, startsWith('Added @writer'));
+    final it = runtime.swarms[lead.id]!;
+    final worker = runtime.threadOf(it, 'writer')!;
+    final copy = it.board.members['writer']!.folder!;
+    addTearDown(() async {
+      if (Directory(copy).existsSync()) await git(['worktree', 'remove', copy]);
+    });
+    await until(() => worker.id != null && worker.session.isStreaming);
+    expect(agentOf(worker).launch.cwd, copy);
+    expect(agentOf(worker).launch.directories, isNot(contains(folder)));
+    expect(workspace.parentOf(worker), same(lead));
+    expect(await agentOf(worker).edit('README'), isNull);
+    expect(await agentOf(lead).edit(p.join(folder, 'README')), isNull);
+    expect(
+      await agentOf(lead).edit(p.join(copy, 'README')),
+      contains('@writer'),
+    );
+  });
+
+  test('relative paths and symlinks use the same file lock', () async {
+    final (_, [parser, docs]) = await swarmOf(['parser', 'docs']);
+    final file = File(p.join(folder, 'notes'))..writeAsStringSync('notes');
+    expect(await agentOf(parser).edit(file.path), isNull);
+    expect(await agentOf(docs).edit('notes'), contains('@parser'));
+    if (!Platform.isWindows) {
+      final link = Link(p.join(folder, 'alias'))..createSync(file.path);
+      expect(await agentOf(docs).edit(link.path), contains('@parser'));
+    }
+  });
 
   test('only an exact command starts a swarm', () {
     expect(SwarmRuntime.asks('/swarm-next task'), isFalse);
@@ -816,6 +870,10 @@ void main() {
       ..physicalSize = const Size(1100, 700)
       ..devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    // The widget clock cannot flush queued disk writes after a tap.
+    // Persistence and restart are exercised with real files above.
+    runtime.dispose();
+    await tester.runAsync(() => begin(persist: false));
     final (lead, [parser, docs, lexer, old]) = (await tester.runAsync(
       () => swarmOf(['parser', 'docs', 'lexer', 'old']),
     ))!;

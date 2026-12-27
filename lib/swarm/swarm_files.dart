@@ -8,6 +8,9 @@ import 'swarm_files_stub.dart'
 /// (`members.json`). A post is written before the members it moves: cut
 /// short between the two, no post is lost, and one is read again.
 abstract interface class SwarmFiles {
+  /// The path used for a file claim, resolving aliases on disk.
+  static String editPath(String path) => platform.editPath(path);
+
   /// In the folder [root]; none kept on the web.
   factory SwarmFiles(String root) = platform.DiskSwarmFiles;
 

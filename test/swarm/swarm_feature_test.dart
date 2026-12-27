@@ -24,6 +24,21 @@ void main() {
   setUp(() => folder = Directory.systemTemp.createTempSync('swarm-feature'));
   tearDown(() => folder.deleteSync(recursive: true));
 
+  test(
+    'the first post survives a shutdown before the first members snapshot',
+    () async {
+      final files = SwarmFiles(folder.path);
+      final board = SwarmBoard();
+      board.members['coordinator'] = SwarmBoardMember('coordinator');
+      files.append('lead', board.post('coordinator', 'hello').post);
+      await files.written;
+      final restored = (await files.load())['lead']!;
+      expect(restored.posts.single.text, 'hello');
+      expect(restored.members['coordinator']!.conversation, 'lead');
+      expect(restored.members['coordinator']!.asleep, isTrue);
+    },
+  );
+
   test('a truncated multilingual post does not hide the saved swarm', () async {
     final files = SwarmFiles(folder.path);
     final board = SwarmBoard(title: 'test');

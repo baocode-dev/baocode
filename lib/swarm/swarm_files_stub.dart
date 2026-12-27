@@ -1,6 +1,8 @@
 import 'swarm_board.dart';
 import 'swarm_files.dart';
 
+String editPath(String path) => path;
+
 class DiskSwarmFiles implements SwarmFiles {
   DiskSwarmFiles(String root);
 

@@ -8,6 +8,23 @@ import '../platform/data_dir.dart' show writeFileAtomically;
 import 'swarm_board.dart';
 import 'swarm_files.dart';
 
+// A new file may not exist yet, but its parent can be a symlink.
+String editPath(String path) {
+  var at = p.normalize(path);
+  final suffix = <String>[];
+  while (true) {
+    try {
+      final real = File(at).resolveSymbolicLinksSync();
+      return p.joinAll([real, ...suffix.reversed]);
+    } on FileSystemException {
+      final parent = p.dirname(at);
+      if (at == parent) return path;
+      suffix.add(p.basename(at));
+      at = parent;
+    }
+  }
+}
+
 class DiskSwarmFiles implements SwarmFiles {
   DiskSwarmFiles(this.root);
 
@@ -38,8 +55,19 @@ class DiskSwarmFiles implements SwarmFiles {
       if (entry is! Directory) continue;
       final swarm = p.basename(entry.path);
       try {
-        final members = jsonDecode(await _members(swarm).readAsString());
         final board = _board(swarm);
+        final snapshot = _members(swarm);
+        // A crash can leave the first append without a members snapshot.
+        // Recover the board and the lead only, never invent worker sessions.
+        final members = await snapshot.exists()
+            ? jsonDecode(await snapshot.readAsString()) as Map
+            : (SwarmBoard()
+                    ..members[SwarmBoard.coordinator] = SwarmBoardMember(
+                      SwarmBoard.coordinator,
+                      conversation: swarm,
+                      wake: SwarmWake.mentions,
+                    ))
+                  .toJson();
         final text = await board.exists()
             ? utf8.decode(await board.readAsBytes(), allowMalformed: true)
             : '';
@@ -47,10 +75,13 @@ class DiskSwarmFiles implements SwarmFiles {
         if (text.isNotEmpty && !text.endsWith('\n')) {
           await board.writeAsString('\n', mode: FileMode.append);
         }
-        boards[swarm] = SwarmBoard.fromJson(
-          members as Map,
+        final restored = SwarmBoard.fromJson(
+          members,
           const LineSplitter().convert(text),
         );
+        if (restored.posts.isNotEmpty || await snapshot.exists()) {
+          boards[swarm] = restored;
+        }
       } on Object catch (error) {
         debugPrint('The swarm in ${entry.path} is not read: $error');
       }
