@@ -14,6 +14,7 @@ import '../../../theme/codicons.dart';
 import '../../../theme/workbench_theme.dart';
 import '../../../workspace/islands.dart';
 import '../../../workspace/window_controls.dart';
+import '../../editor_preview.dart';
 import '../../file_service.dart';
 import '../../git/ide_timeline_view.dart';
 import '../../host_paths.dart';
@@ -187,6 +188,7 @@ class ExplorerViewPart extends StatelessWidget {
                                 services.get<EditorService>().open(
                                   path,
                                   focusEditor: focusEditor,
+                                  preview: EditorPreview.on.value,
                                 ),
                               ),
                               onMoved: workspace.moved,

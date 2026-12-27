@@ -1769,6 +1769,8 @@
   "explorerExcludeSettingPlaceholder": "例如 .git, node_modules, *.log",
   "explorerCompactFoldersSetting": "折叠单子文件夹",
   "explorerCompactFoldersSettingDescription": "以紧凑形式显示文件夹，将仅包含单个子文件夹的层级合并为一行（例如 java/com/example）。（explorer.compactFolders）",
+  "editorPreviewSetting": "预览标签",
+  "editorPreviewSettingDescription": "在资源管理器中单击文件时以预览标签打开，再次打开其他文件会替换它；双击标签或编辑后固定。（workbench.editor.enablePreview）",
   "gitAutoFetchSetting": "Git 自动获取",
   "gitAutoFetchSettingDescription": "定期在后台获取当前分支的远端更新，无需手动获取即可看到落后提交数。（git.autofetchInterval）",
   "gitAutoFetchOff": "关闭",

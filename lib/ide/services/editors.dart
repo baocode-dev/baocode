@@ -311,7 +311,10 @@ class EditorService extends ChangeNotifier
 
   /// Opens [path] in an editor: at [range] (selected where [select], in
   /// the middle where [center]; [afterReveal] once shown) or [line] and
-  /// [column], with the keyboard where [focusEditor].
+  /// [column], with the keyboard where [focusEditor]. With [preview], a
+  /// file that is not open yet is a preview tab (the explorer, when that
+  /// setting is on); an open tab is selected as it is, and pinned when
+  /// [preview] is false.
   Future<void> open(
     String path, {
     int? line,
@@ -323,9 +326,10 @@ class EditorService extends ChangeNotifier
     bool pulse = false,
     bool focusEditor = false,
     bool local = false,
+    bool preview = false,
     VoidCallback? afterReveal,
   }) => _whileBusy(() async {
-    await _ws.open(path, local: local);
+    await _ws.open(path, local: local, preview: preview);
     if (host.context == null) return;
     onShowEditor?.call();
     // The active one opened again changes nothing the workbench follows,
@@ -350,6 +354,9 @@ class EditorService extends ChangeNotifier
       }
     });
   });
+
+  /// Pins [doc], or the active preview, so the next preview open keeps it.
+  void pin([IdeDocument? doc]) => _ws.pin(doc);
 
   /// Opens [location] (another file too), recording where the caret was
   /// for Go Back where [record].

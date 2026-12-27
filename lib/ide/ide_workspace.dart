@@ -222,7 +222,8 @@ class IdeDocument {
       view = null,
       isUntitled = false,
       forced = false,
-      isLocal = document.isLocal;
+      isLocal = document.isLocal,
+      preview = document.preview;
 
   /// [document] at [path], after its file moved: the same text, history
   /// and unsaved changes.
@@ -241,7 +242,8 @@ class IdeDocument {
       isUntitled = document.isUntitled,
       forced = document.forced,
       isLocal = document.isLocal,
-      tailing = document.tailing;
+      tailing = document.tailing,
+      preview = document.preview;
 
   final String path;
   final EditorDocumentModel model;
@@ -296,6 +298,10 @@ class IdeDocument {
   /// Whether Notepad++-style tail (`tail -f`) monitoring is active on this
   /// tab: read-only, periodically polled, and auto-scrolled to the bottom.
   bool tailing = false;
+
+  /// Whether the tab is a preview (VS Code's): italic, and replaced by the
+  /// next file opened as one, unless it is dirty or pinned.
+  bool preview = false;
 
   /// Tells the tab apart from [path]'s others.
   String get key {
@@ -881,6 +887,10 @@ class IdeWorkspace extends ChangeNotifier
   final Map<EditorDocumentModel, StreamSubscription<EditorContentChangeEvent>>
   _syncing = {};
   final List<IdeDocument> _documents = [];
+
+  /// Preview tabs, so an edit that dirties one pins it.
+  final Map<IdeDocument, StreamSubscription<EditorContentChangeEvent>>
+  _previewWatches = {};
   final Map<String, Future<DecodedFileText>> _reads = {};
 
   Future<DecodedFileText> _readFile(
@@ -968,11 +978,84 @@ class IdeWorkspace extends ChangeNotifier
           .where((d) => d.path == path && !d.readOnly && d.isLocal == local)
           .firstOrNull;
 
+  /// Makes [doc] a normal tab, the active one when [doc] is omitted.
+  /// One that is not a preview is left as it is.
+  void pin([IdeDocument? doc]) {
+    final target = doc ?? active;
+    if (_disposed || target == null || !target.preview) return;
+    target.preview = false;
+    _dropPreview(target);
+    notifyListeners();
+  }
+
+  /// The preview an opening preview replaces: the clean one. A dirty
+  /// preview stays, even when it has not been pinned yet.
+  IdeDocument? _replaceablePreview() {
+    for (final doc in _documents) {
+      if (doc.preview && !doc.dirty) return doc;
+    }
+    return null;
+  }
+
+  void _watchPreview(IdeDocument doc) {
+    if (!doc.preview || _previewWatches.containsKey(doc)) return;
+    _previewWatches[doc] = doc.model.changes.listen((_) {
+      if (!_pinIfDirty(doc) || _disposed) return;
+      // After the edit that pinned it, so the tab is rebuilt italic-free
+      // without notifying from inside the editor's own listener.
+      scheduleMicrotask(() {
+        if (!_disposed) notifyListeners();
+      });
+    });
+  }
+
+  void _dropPreview(IdeDocument doc) {
+    final watch = _previewWatches.remove(doc);
+    if (watch != null) unawaited(watch.cancel());
+  }
+
+  /// Pins [doc] when an edit has made it dirty. False when it was not a
+  /// clean preview.
+  bool _pinIfDirty(IdeDocument doc) {
+    if (!doc.preview || !doc.dirty) return false;
+    doc.preview = false;
+    _dropPreview(doc);
+    return true;
+  }
+
+  /// [doc] takes [previous]'s place among the tabs (a preview replaced).
+  void _replacePreview(IdeDocument previous, IdeDocument doc) {
+    final index = _documents.indexOf(previous);
+    if (index < 0) {
+      _add(doc, select: true);
+      return;
+    }
+    _documents.removeAt(index);
+    _deferredSync.remove(previous);
+    _dropPreview(previous);
+    _stopSync(previous);
+    _release(previous);
+    _documents.insert(index, doc);
+    if (doc.preview) _watchPreview(doc);
+    _startSync(doc);
+    _activeKey = doc.key;
+    _ensureSynced(doc);
+    _lifecycle?.setActiveDocument(activePath);
+    notifyListeners();
+  }
+
   /// Opens [path], or selects it when open. A file that cannot be read
   /// opens too, as VS Code opens one: a tab whose editor says why
   /// ([IdeDocument.openError]). With [local], reads and saves [path] on
-  /// this machine even when this workspace is remote.
-  Future<void> open(String path, {bool local = false}) async {
+  /// this machine even when this workspace is remote. With [preview], a
+  /// file that is not open yet is a preview tab, replacing the clean
+  /// preview already open; an open tab is only selected, and pinned when
+  /// [preview] is false.
+  Future<void> open(
+    String path, {
+    bool local = false,
+    bool preview = false,
+  }) async {
     if (_disposed) return;
     if (!local) {
       if (_virtuals?.virtualDocumentFor(path) case final source?) {
@@ -985,7 +1068,9 @@ class IdeWorkspace extends ChangeNotifier
     final key = isLocal ? '${IdeDocument.localPrefix}$path' : path;
     _dropReveal(key);
     final request = ++_selection;
-    if (_documents.any((d) => d.key == key)) {
+    if (_documents.where((d) => d.key == key).firstOrNull
+        case final existing?) {
+      if (!preview) pin(existing);
       select(key);
       return;
     }
@@ -1017,7 +1102,24 @@ class IdeWorkspace extends ChangeNotifier
         if (identical(_reads[key], read)) _reads.remove(key);
       }
     }
-    _add(doc, select: request == _selection);
+    if (_disposed) {
+      _release(doc);
+      return;
+    }
+    if (_documents.where((d) => d.key == doc.key).firstOrNull
+        case final open?) {
+      _release(doc);
+      if (!preview) pin(open);
+      if (request == _selection) select(open.key);
+      return;
+    }
+    if (preview) doc.preview = true;
+    final previous = preview ? _replaceablePreview() : null;
+    if (previous != null && request == _selection) {
+      _replacePreview(previous, doc);
+    } else {
+      _add(doc, select: request == _selection);
+    }
   }
 
   static const _maxVirtualReadAttempts = 4;
@@ -1185,6 +1287,7 @@ class IdeWorkspace extends ChangeNotifier
       _release(doc);
     } else {
       _documents.add(doc);
+      if (doc.preview) _watchPreview(doc);
       if (deferSync && !select && doc.isFile && !doc.isLocal) {
         _deferredSync.add(doc);
       } else {
@@ -1379,13 +1482,16 @@ class IdeWorkspace extends ChangeNotifier
         isLocal: doc.isLocal,
       );
     }
+    replacement.preview = doc.preview;
     final index = _documents.indexOf(doc);
     if (_disposed || index < 0) {
       replacement.dispose();
       return;
     }
+    _dropPreview(doc);
     _documents[index] = replacement;
     _release(doc);
+    if (replacement.preview) _watchPreview(replacement);
     _startSync(replacement);
     notifyListeners();
   }
@@ -1649,10 +1755,12 @@ class IdeWorkspace extends ChangeNotifier
           ? to
           : paths.join(to, paths.relative(doc.path, from: from));
       _stopSync(doc, force: true);
+      _dropPreview(doc);
       final next = IdeDocument._moved(path, doc);
       FileEncodingOverrides.instance.move(doc.path, path);
       _succeeded(doc, next);
       _documents[index] = next;
+      if (next.preview) _watchPreview(next);
       moved.add(next);
       if (_activeKey == doc.key) _activeKey = next.key;
     }
@@ -1734,8 +1842,10 @@ class IdeWorkspace extends ChangeNotifier
   /// of it, i.e. the document going dirty or clean again.
   void notifyDocumentEdited(IdeDocument doc) {
     if (_disposed || !_documents.contains(doc)) return;
+    // An edit that dirties a preview pins it, as a double click does.
+    final pinned = _pinIfDirty(doc);
     final dirty = doc.dirty;
-    if (_dirtyShown[doc] != dirty) {
+    if (pinned || _dirtyShown[doc] != dirty) {
       notifyListeners();
       _dirtyShown[doc] = dirty;
     }
@@ -2028,9 +2138,11 @@ class IdeWorkspace extends ChangeNotifier
     final index = _documents.indexOf(doc);
     if (index < 0) return null;
     _stopSync(doc, force: true);
+    _dropPreview(doc);
     final saved = IdeDocument._saved(path, doc)..savedText = text;
     _succeeded(doc, saved);
     _documents[index] = saved;
+    if (saved.preview) _watchPreview(saved);
     if (_activeKey == doc.key) _activeKey = saved.key;
     _startSync(saved);
     if (_syncing.containsKey(saved.model)) _sync?.saveDocument(path, text);
@@ -2091,6 +2203,7 @@ class IdeWorkspace extends ChangeNotifier
     _selection++;
     _documents.removeAt(index);
     _deferredSync.remove(doc);
+    _dropPreview(doc);
     if (doc.isUntitled) viewStates.keep(doc.key, IdeViewState.empty);
     _stopSync(doc);
     _release(doc);
@@ -2107,6 +2220,10 @@ class IdeWorkspace extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    for (final watch in _previewWatches.values) {
+      unawaited(watch.cancel());
+    }
+    _previewWatches.clear();
     _deferredSync.clear();
     unawaited(_virtualChanges?.cancel());
     _changesTimer?.cancel();
