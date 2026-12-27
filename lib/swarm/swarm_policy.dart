@@ -9,7 +9,6 @@ import 'swarm_texts.dart';
 /// app's own where the catalog has none, or one for another engine.
 class SwarmPolicy {
   const SwarmPolicy({
-    this.maxLiveWorkers = 8,
     this.workerTools = _tools,
     this.denyModels = _notForWorkers,
     this.coordinator = SwarmTexts.coordinator,
@@ -29,10 +28,6 @@ class SwarmPolicy {
     };
     String? text(String key) => words(key)?.join('\n');
     return SwarmPolicy(
-      maxLiveWorkers: switch (feature['maxLiveWorkers']) {
-        final int most when most > 0 => most,
-        _ => own.maxLiveWorkers,
-      },
       workerTools: words('workerTools') ?? own.workerTools,
       denyModels: words('denyModels') ?? own.denyModels,
       coordinator: text('coordinator') ?? own.coordinator,
@@ -41,14 +36,10 @@ class SwarmPolicy {
   }
 
   /// The engine the texts are for: raised when what they tell of changes.
-  static const api = 1;
+  static const api = 2;
 
-  /// How many workers may be alive at once.
-  final int maxLiveWorkers;
-
-  /// The built-in tools a worker has: none to start agents of its own with,
-  /// nor `Skill`, whose list of all the user has is read at every step (a
-  /// brief names the file of one it is to follow).
+  /// The built-in tools a worker has: the user's skills among them, none to
+  /// start agents of its own with.
   final List<String> workerTools;
 
   /// Words the models not for workers have in their names.
@@ -70,6 +61,7 @@ class SwarmPolicy {
     'WebSearch',
     'TodoWrite',
     'ToolSearch',
+    'Skill',
   ];
 
   static const _notForWorkers = ['opus', 'gpt', 'neon', 'carbon'];

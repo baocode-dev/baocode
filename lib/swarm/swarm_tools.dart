@@ -112,7 +112,7 @@ abstract final class SwarmTools {
           'a swarm would do, and add them once they have you start.',
         );
       }
-      final workers = _workersOf(input, runtime.policy.maxLiveWorkers);
+      final workers = _workersOf(input);
       final copies = switch (input['workspace']) {
         null || 'inherit' => false,
         'share' => true,
@@ -132,8 +132,7 @@ abstract final class SwarmTools {
       final board = swarm.board;
       return [
         'Added ${[for (final worker in workers) '@${worker.name}'].join(', ')} '
-            'on ${model.label}: ${board.liveWorkers.length} of at most '
-            '${runtime.policy.maxLiveWorkers} workers are alive. '
+            'on ${model.label}: ${board.liveWorkers.length} alive. '
             '${briefs.length == 1 ? 'The brief is' : 'Their briefs are'} '
             '${[for (final brief in briefs) '#${brief.seq}'].join(', ')} on '
             'the board.',
@@ -141,8 +140,8 @@ abstract final class SwarmTools {
           for (final (:name, brief: _) in workers)
             '@$name works in ${board.members[name]!.folder} (branch '
                 '${board.members[name]!.branch}).',
-          'Each copy is of the last commit: what is not committed is not in '
-              'it.',
+          'Each copy starts as the folder is now, with what is not '
+              'committed: have each commit its own changes alone.',
         ],
         'Add the others there are to be, then end your turn: you are woken '
             'when a post calls on @$by.',
@@ -154,14 +153,14 @@ abstract final class SwarmTools {
       final board = swarm.board;
       return [
         '${board.title.isEmpty ? 'The swarm' : '"${board.title}"'}: the board '
-            'is at #${board.head}, ${board.liveWorkers.length} of at most '
-            '${runtime.policy.maxLiveWorkers} workers are alive'
-            '${board.held ? ', all stopped by the user' : ''}.',
-        'name | does | read up to | model | added by',
+            'is at #${board.head}, ${board.liveWorkers.length} workers are '
+            'alive${board.held ? ', all stopped by the user' : ''}.',
+        'name | does | last post | read up to | model | added by',
         for (final member in board.live)
           [
             '@${member.name}${member == asking ? ' (you)' : ''}',
             _doing(runtime, swarm, member),
+            _lastPost(board, member),
             '#${member.lastRead}',
             member.model ?? '?',
             member.addedBy == null ? 'the user' : '@${member.addedBy}',
@@ -244,12 +243,15 @@ abstract final class SwarmTools {
               'type': 'array',
               'items': {'type': 'string'},
               'description':
-                  'For add: one worker for each, given `brief` and its task.',
+                  'For add, when the user asks for many of one kind: a worker '
+                  'for each, given `brief` and its task.',
             },
             'n': {
               'type': 'integer',
               'minimum': 1,
-              'description': 'For add: this many copies on the same brief.',
+              'description':
+                  'For add, when the user asks for many of one kind: this '
+                  'many copies on the same brief.',
             },
             'model': {
               'type': 'string',
@@ -263,8 +265,9 @@ abstract final class SwarmTools {
               'enum': ['inherit', 'share'],
               'description':
                   'For add: inherit (default), the project\'s own folder; '
-                  'share, a git worktree of its own on a new branch, for '
-                  'authors who change files while others do.',
+                  'share, a git worktree of its own on a new branch, as the '
+                  'folder is now, for authors who change files while others '
+                  'do.',
             },
             'title': {'type': 'string', 'description': 'For title.'},
           },
@@ -370,9 +373,7 @@ abstract final class SwarmTools {
           );
           return [
             for (final post in posts)
-              '#${post.seq} @${post.agent}, '
-                  '${post.at.toIso8601String().substring(11, 16)}:\n'
-                  '${post.text}',
+              '#${post.seq} @${post.agent}, ${_time(post)}:\n${post.text}',
             [
               if (posts.isEmpty) 'Nothing you have not read.',
               'The board is at #${swarm.board.head}.',
@@ -440,19 +441,23 @@ abstract final class SwarmTools {
     return name.startsWith('@') ? name.substring(1) : name;
   }
 
+  /// As many posts as Antigravity's board takes in a minute: no more briefs
+  /// come of one call, whatever number the model writes.
+  static const _mostAtOnce = 600;
+
   /// The workers `add` is asked for: one, one a task, or copies.
   static List<({String name, String brief})> _workersOf(
     Map<String, Object?> input,
-    int most,
   ) {
     final name = _nameIn(input);
     final brief = '${input['brief'] ?? ''}'.trim();
     // Check before generating any briefs: n is supplied by the model.
     final n = input['n'];
     final items = input['tasks'] as List<Object?>? ?? const [];
-    if (n != null && (n is! int || n < 1 || n > most) || items.length > most) {
-      throw SwarmRefusal(
-        'The worker count must be an integer between 1 and $most.',
+    if (n != null && (n is! int || n < 1 || n > _mostAtOnce) ||
+        items.length > _mostAtOnce) {
+      throw const SwarmRefusal(
+        'The worker count must be an integer between 1 and $_mostAtOnce.',
       );
     }
     final tasks = [for (final task in items) '$task'.trim()];
@@ -482,6 +487,18 @@ abstract final class SwarmTools {
         ),
     ];
   }
+
+  /// When [member] was last heard of on the board: one asleep that never was
+  /// has told nobody anything.
+  static String _lastPost(SwarmBoard board, SwarmBoardMember member) =>
+      switch (board.posts.where((post) => post.agent == member.name)) {
+        final posts when posts.isNotEmpty =>
+          '#${posts.last.seq}, ${_time(posts.last)}',
+        _ => 'none',
+      };
+
+  static String _time(SwarmPost post) =>
+      post.at.toIso8601String().substring(11, 16);
 
   /// What [member] does, in a few words.
   static String _doing(

@@ -229,7 +229,7 @@ void main() {
             'brief': 'task',
             'n': n,
           }),
-          contains('between 1 and 8'),
+          contains('between 1 and 600'),
         );
       }
       expect(runtime.swarms, isEmpty);
@@ -307,7 +307,7 @@ void main() {
       'brief': 'You own reader.go.',
       'model': 'haiku',
     });
-    expect(answer, contains('1 of at most 8 workers are alive'));
+    expect(answer, contains('1 alive'));
     expect(answer, contains('The brief is #1 on the board.'));
     final worker = runtime.threadOf(runtime.swarms[lead.id]!, 'parser')!;
     await until(() => worker.id != null && worker.session.isStreaming);
@@ -319,10 +319,15 @@ void main() {
 
     final agent = agentOf(worker);
     expect(agent.launch.tools, isNot(contains('Agent')));
-    expect(agent.launch.tools, contains('Bash'));
+    expect(agent.launch.tools, containsAll(['Bash', 'Skill']));
     expect(agent.launch.userServers, isFalse);
     expect(agent.launch.instructions, 'You are parser, for coordinator.');
-    expect(agent.heard.single, contains('#1 on the board:\n\nYou own reader'));
+    // What the lead says is not the user's: no hook on theirs hears it.
+    expect(agent.given.single, contains('#1 on the board:\n\nYou own reader'));
+    expect(
+      agent.heard.single,
+      allOf(contains('start on your part, #1'), isNot(contains('reader'))),
+    );
     // The lead has all it had.
     expect(agentOf(lead).launch.tools, isNull);
 
@@ -510,7 +515,7 @@ void main() {
     agentOf(parser).fail('API Error: 529 overloaded');
     await until(() => agentOf(lead).heard.length == 2);
     expect(
-      agentOf(lead).heard.last,
+      agentOf(lead).given.single,
       allOf(
         contains('everyone is asleep'),
         contains('@parser stopped on an error: API Error: 529 overloaded'),
@@ -518,11 +523,16 @@ void main() {
       ),
     );
     expect(
+      agentOf(lead).heard.last,
+      allOf(contains('everyone is asleep'), isNot(contains('I am fini'))),
+    );
+    // Its own briefs are the lead's posts; of the others there are none.
+    expect(
       await swarm(lead.id, {'action': 'status'}),
       allOf(
-        contains('@coordinator (you) | works'),
+        contains(RegExp(r'@coordinator \(you\) \| works \| #2, \d\d:\d\d \|')),
         contains('@parser | asleep, stopped on an error: API Error: 529'),
-        contains('@docs | asleep | '),
+        contains('@docs | asleep | none | #2 | '),
       ),
     );
     agentOf(lead).reply('Never mind.');
@@ -629,9 +639,8 @@ void main() {
     expect(workspace.newAgentModel, isNot('haiku'));
   });
 
-  test('several of a kind, no more than there may be, and none while '
+  test('several of a kind, as many as there are parts, and none while '
       'planning', () async {
-    policy = const SwarmPolicy(maxLiveWorkers: 3);
     final lead = await asked('/swarm x');
     expect(
       await swarm(lead.id, {
@@ -649,9 +658,9 @@ void main() {
         'action': 'add',
         'name': 'more',
         'brief': 'x',
-        'n': 2,
+        'n': 7,
       }),
-      startsWith('Cannot add 2 worker(s): 2 of at most 3 are alive.'),
+      contains(': 9 alive.'),
     );
     expect(
       await swarm(lead.id, {'action': 'add', 'name': 'x'}),
@@ -855,7 +864,7 @@ void main() {
     workspace.delete(parser);
     await until(() => agentOf(lead).heard.length == 2);
     expect(
-      agentOf(lead).heard.last,
+      agentOf(lead).given.last,
       contains('@parser stopped on its conversation being deleted'),
     );
     expect(
@@ -961,6 +970,9 @@ class _Agent implements ClaudeCodeTransport {
   /// Each message it was sent, with the notes that came with it.
   final List<String> heard = [];
 
+  /// What it was given to read ahead of one, as not the user's.
+  final List<String> given = [];
+
   /// How many of what it asked ([ask]) it was let do.
   int allowed = 0;
 
@@ -982,6 +994,22 @@ class _Agent implements ClaudeCodeTransport {
   @override
   void write(Map<String, Object?> message) {
     switch (message) {
+      // As the CLI: read back, and done with, in no turn.
+      case {
+        'type': 'user',
+        'shouldQuery': false,
+        'uuid': final String uuid,
+        'message': {'content': [{'text': final String text}]},
+      }:
+        given.add(text);
+        _emit({...message, 'isReplay': true});
+        _emit({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'num_turns': 0,
+          'user_message_uuid': uuid,
+        });
       case {
         'type': 'user',
         'uuid': final String uuid,

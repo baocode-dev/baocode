@@ -252,6 +252,31 @@ void main() {
     await Future<void>.delayed(Duration.zero);
   }
 
+  test("another agent's words go to a plugin's agent as one message: it has "
+      'none that starts no turn', () async {
+    final transport = _FakeTransport();
+    final transcript = Transcript();
+    final kernel = ClaudeCodeKernel(
+      descriptor,
+      const KernelContext(cwd: '/tmp/project'),
+      providers: providersWithAgy(),
+      start: (_) async => transport,
+    );
+    addTearDown(kernel.dispose);
+    kernel.events.listen(transcript.apply);
+    kernel.model.select(agyModel);
+    kernel.send(
+      const KernelTurn(id: 'u1', text: 'your part', starter: 'start on it'),
+    );
+    await settle();
+    final sent = transport.written.where((m) => m['type'] == 'user').single;
+    expect(sent, isNot(contains('shouldQuery')));
+    expect((sent['message'] as Map)['content'], [
+      {'type': 'text', 'text': 'your part'},
+    ]);
+    expect(_summary(transcript), ['user:your part']);
+  });
+
   test('emits forward and reverse kernel switches on live turns only after '
       'prior conversation', () async {
     final transports = <_FakeTransport>[];

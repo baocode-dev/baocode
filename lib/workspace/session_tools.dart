@@ -817,12 +817,14 @@ abstract final class SessionTools {
   }
 
   /// A worktree of [project]'s repository on a new [branch], beside its
-  /// folder, as the branch bar's New Worktree… makes them.
+  /// folder, as the branch bar's New Worktree… makes them; [asItStands],
+  /// with what is not committed there ([IdeGitService.addWorktree]).
   static Future<({String path, String branch})> newWorktree(
     Workspace workspace,
     Project project,
-    String branch,
-  ) async {
+    String branch, {
+    bool asItStands = false,
+  }) async {
     final name = ideSanitizeBranchName(branch);
     if (name.isEmpty) throw ArgumentError('"$branch" is no branch name.');
     if (workspace.multiRootAt(project.path) != null) {
@@ -846,7 +848,7 @@ abstract final class SessionTools {
       taken: [for (final worktree in worktrees) worktree.path],
       paths: host.paths,
     );
-    await git.addWorktree(path, newBranch: name);
+    await git.addWorktree(path, newBranch: name, asItStands: asItStands);
     return (path: path, branch: name);
   }
 
