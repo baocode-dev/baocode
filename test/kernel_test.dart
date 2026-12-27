@@ -3990,6 +3990,116 @@ void main() {
       kernel.dispose();
     });
 
+    for (final mode in QueuedMessages.values) {
+      test(
+        'Retry after a failed launch leaves the queue usable ($mode, #1800)',
+        () async {
+          QueuedMessages.current = () => mode;
+          addTearDown(
+            () => QueuedMessages.current = () => QueuedMessages.fallback,
+          );
+          final cli = FakeCli();
+          final launch = Completer<ClaudeCodeTransport>();
+          var available = false;
+          var starts = 0;
+          final descriptor = KernelDescriptor(
+            id: 'claude-code',
+            label: 'Claude Code',
+            icon: Icons.auto_awesome_rounded,
+            description: '',
+            create: (context) => ClaudeCodeKernel(
+              MockKernels.claudeCode,
+              context,
+              start: (_) async {
+                starts++;
+                if (available) return cli;
+                return launch.future;
+              },
+            ),
+          );
+          final session = ChatSession(
+            kernel: descriptor,
+            kernels: [descriptor],
+            kernelContext: const KernelContext(cwd: 'ssh://dev/project'),
+            historyCount: 0,
+          );
+          addTearDown(session.dispose);
+          String send(String text) =>
+              session.send(ComposerMessage(text: text))!;
+          send('A');
+          await pumpEventQueue();
+          final b = send('B');
+          final c = send('C');
+          launch.completeError(const ClaudeUnavailable('Could not start'));
+          await pumpEventQueue();
+          expect(session.health.status, KernelHealthStatus.failed);
+          expect(starts, 1);
+          expect(
+            [
+              for (final (id, item) in session.queued)
+                (id, item.text, item.held),
+            ],
+            [(b, 'B', true), (c, 'C', true)],
+          );
+
+          // Retry in the error banner starts the CLI without replaying B and C.
+          available = true;
+          session.restart();
+          await pumpEventQueue();
+          expect(session.health.status, KernelHealthStatus.ready);
+          expect(cli.users, isEmpty);
+          final d = send('D');
+          await pumpEventQueue();
+          final e = send('E');
+          await pumpEventQueue();
+          cli.push({'type': 'result', 'subtype': 'success', 'session_id': 's'});
+          await pumpEventQueue();
+          expect(cli.users.map((m) => m['uuid']), [d, e]);
+          cli.push({
+            'type': 'command_lifecycle',
+            'state': 'started',
+            'command_uuid': e,
+          });
+          await pumpEventQueue();
+          expect(session.queued.map((m) => m.$1), [b, c]);
+
+          expect(await session.cancelQueued(c), isTrue);
+          final resumed = await session.setQueuedHeld(b, held: false);
+          expect(resumed, isNotNull);
+          await pumpEventQueue();
+          expect(cli.users.map((m) => m['uuid']), [d, e, resumed]);
+        },
+      );
+    }
+
+    test(
+      'a prompt cancelled during initialization stays cancelled on exit',
+      () async {
+        final cli = _SilentCli();
+        final (:kernel, :transcript, :events) = claude(cli);
+        addTearDown(kernel.dispose);
+        kernel
+          ..send(const KernelTurn(id: 'a', text: 'first'))
+          ..send(const KernelTurn(id: 'b', text: 'cancel this'))
+          ..send(const KernelTurn(id: 'c', text: 'keep this'));
+        await pumpEventQueue();
+        expect(kernel.health.status, KernelHealthStatus.starting);
+        expect(await kernel.cancelQueued('b'), isTrue);
+        cli.push(ClaudeExit.message(1, 'Start failed'));
+        await pumpEventQueue();
+
+        expect(cli.users, isEmpty);
+        expect(transcript.queued, isEmpty);
+        expect(
+          [
+            for (final event in events.whereType<ItemRemoved>())
+              if (event.hold != null) event.id,
+          ],
+          ['c'],
+        );
+      },
+    );
+
     test(
       'a queued message sent now while the process starts is not lost',
       () async {

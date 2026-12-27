@@ -1326,16 +1326,28 @@ class ClaudeCodeKernel
     _releaseWanted = false;
   }
 
-  /// Runs [write] once ready and after the writes before it; a failure to
-  /// start ends the turn.
-  void _whenReady(void Function(ClaudeCodeTransport transport) write) {
+  /// Writes still waiting for the CLI. A provider switch can resubmit an id.
+  final Map<String, Object> _pendingWrites = {};
+
+  void _whenReady(String turn, void Function(ClaudeCodeTransport) write) {
+    final token = Object();
+    _pendingWrites[turn] = token;
+    bool current() =>
+        !_disposed &&
+        _pendingWrites[turn] == token &&
+        (_turn == turn || _queued.contains(turn));
     _writes = _writes
-        .then((_) => _ensureStarted())
+        .then((_) async {
+          if (current()) await _ensureStarted();
+        })
         .then((_) {
+          if (!current()) return;
           if (_transport case final transport?) write(transport);
         })
         .catchError((Object error) {
-          if (_turn case final turn?) {
+          if (!current()) return;
+          if (_transport == null) _holdPendingQueue();
+          if (_turn == turn) {
             if (_transport == null &&
                 _turnKernels.isNotEmpty &&
                 _turnKernels.last.promptId == turn) {
@@ -1350,7 +1362,23 @@ class ClaudeCodeKernel
             );
             _endTurn(interrupted: true);
           }
+        })
+        .whenComplete(() {
+          if (_pendingWrites[turn] == token) _pendingWrites.remove(turn);
         });
+  }
+
+  /// A failed launch will never report command_lifecycle for unsent prompts.
+  /// Return them to the composer before later writes can start another CLI.
+  void _holdPendingQueue() {
+    for (final id in _queued.toList()) {
+      if (_pendingWrites.containsKey(id) || _held.containsKey(id)) {
+        _pendingWrites.remove(id);
+        _held.remove(id);
+        _queued.remove(id);
+        emit(ItemRemoved(nextSeq, id, hold: _sentItem(_sent[id]!)));
+      }
+    }
   }
 
   Future<Map<String, Object?>> _request(
@@ -1606,10 +1634,9 @@ class ClaudeCodeKernel
   }
 
   void _write(KernelTurn turn, {required bool ask}) {
-    // The message may wait for the CLI to start.
-    final askEnded = _inAsk && !ask;
-    _inAsk = ask;
-    _whenReady((transport) {
+    _whenReady(turn.id, (transport) {
+      final askEnded = _inAsk && !ask;
+      _inAsk = ask;
       // Queued to go now, with tasks in the background: the CLI's interrupt
       // ends those too, so the CLI stops the turn for it itself, once the
       // call under way is done.
@@ -1910,9 +1937,10 @@ class ClaudeCodeKernel
   @override
   Future<bool> cancelQueued(String turnId) async {
     if (!_queued.contains(turnId)) return false;
-    if (_held.remove(turnId) != null) {
+    if (_held.remove(turnId) != null || _pendingWrites.remove(turnId) != null) {
       _queued.remove(turnId);
       _emitRemovedOrDefer(turnId);
+      _release();
       return true;
     }
     if (!_running) return false;
@@ -1937,7 +1965,7 @@ class ClaudeCodeKernel
     if (!_running) {
       // The queue is shown before the process finishes starting. Keep the
       // request behind its pending writes, then check the queue again.
-      _whenReady((_) {
+      _writes = _writes.then((_) {
         if (_running) sendQueuedNow(turnId);
       });
       return;
@@ -1990,7 +2018,7 @@ class ClaudeCodeKernel
     if (!_running) {
       // The queue is shown before the process finishes starting. Keep the
       // request behind its pending writes, then check the queue again.
-      _whenReady((_) {
+      _writes = _writes.then((_) {
         if (_running) moveQueued(turnId, index);
       });
       return;
@@ -3969,6 +3997,7 @@ class ClaudeCodeKernel
       );
       _endTurn(interrupted: true);
     }
+    if (!wasReady) _holdPendingQueue();
     for (final id in _queued) {
       emit(ItemRemoved(nextSeq, id));
     }
