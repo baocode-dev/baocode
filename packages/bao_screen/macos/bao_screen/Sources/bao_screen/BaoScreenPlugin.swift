@@ -356,38 +356,17 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         if wantScreen && !CGPreflightScreenCaptureAccess() {
             _ = CGRequestScreenCaptureAccess()
         }
-        guard wantInput && !AXIsProcessTrusted() else {
-            let perms = currentPermissions()
-            let map = recordAndNotifyPermissions(perms)
-            if (wantScreen && !perms.screen) || (wantInput && !perms.input) {
-                startPermissionPollTimer(screen: wantScreen, input: wantInput)
-            }
-            result(map)
-            return
+        // A remote request must not reset a local accessibility decision.
+        // Reserve stale-grant repair for the user's Open Settings action.
+        if wantInput && !AXIsProcessTrusted() {
+            Self.promptAccessibilityIfUntrusted()
         }
-
-        let bundleId = Bundle.main.bundleIdentifier
-        Self.ensureSingleAccessibilityReset(
-            bundleIdentifier: bundleId,
-            on: permissionQueue
-        ) { [weak self] outcome in
-            if outcome != .joinedInFlight {
-                Self.promptAccessibilityIfUntrusted()
-            }
-            guard let self = self else {
-                result(Self.permissionsMap((
-                    screen: CGPreflightScreenCaptureAccess(),
-                    input: AXIsProcessTrusted()
-                )))
-                return
-            }
-            let perms = self.currentPermissions()
-            let map = self.recordAndNotifyPermissions(perms)
-            if !perms.input || (wantScreen && !perms.screen) {
-                self.startPermissionPollTimer(screen: wantScreen, input: true)
-            }
-            result(map)
+        let perms = currentPermissions()
+        let map = recordAndNotifyPermissions(perms)
+        if (wantScreen && !perms.screen) || (wantInput && !perms.input) {
+            startPermissionPollTimer(screen: wantScreen, input: wantInput)
         }
+        result(map)
     }
 
     private func openPermissionSettings(
@@ -457,7 +436,7 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         accessibilityResetLock.lock()
         defer { accessibilityResetLock.unlock() }
         return (
-            alreadyTriggered: didAttemptAccessibilityReset || didPromptAccessibility,
+            alreadyTriggered: didAttemptAccessibilityReset,
             inFlight: accessibilityResetInFlight
         )
     }
@@ -494,6 +473,7 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
             let waiters = accessibilityResetWaiters
             accessibilityResetWaiters.removeAll()
             accessibilityResetInFlight = false
+            didPromptAccessibility = false
             accessibilityResetLock.unlock()
 
             DispatchQueue.main.async {
@@ -508,6 +488,10 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
     private static func promptAccessibilityIfUntrusted() {
         guard !AXIsProcessTrusted() else { return }
         accessibilityResetLock.lock()
+        guard !didPromptAccessibility else {
+            accessibilityResetLock.unlock()
+            return
+        }
         didPromptAccessibility = true
         accessibilityResetLock.unlock()
         let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
