@@ -157,6 +157,59 @@ void main() {
     return (lead, workers);
   }
 
+  test('only an exact command starts a swarm', () {
+    expect(SwarmRuntime.asks('/swarm-next task'), isFalse);
+    expect(SwarmRuntime.asks('/swarm.txt'), isFalse);
+    expect(SwarmRuntime.asks(' /swarm task'), isTrue);
+  });
+
+  test(
+    'invalid counts cannot start a worker or allocate an oversized batch',
+    () async {
+      final lead = await asked('/swarm task');
+      for (final n in [0, -1, 1.5, 1000]) {
+        expect(
+          await swarm(lead.id, {
+            'action': 'add',
+            'name': 'fix',
+            'brief': 'task',
+            'n': n,
+          }),
+          contains('between 1 and 8'),
+        );
+      }
+      expect(runtime.swarms, isEmpty);
+    },
+  );
+
+  test(
+    'stopping all blocks new workers and model changes until resumed',
+    () async {
+      final (lead, [parser]) = await swarmOf(['parser']);
+      final it = runtime.swarms[lead.id]!;
+      runtime.stopAll(it);
+      await until(() => !parser.session.isStreaming);
+      expect(
+        await swarm(lead.id, {
+          'action': 'add',
+          'name': 'more',
+          'brief': 'task',
+        }),
+        contains('stopped'),
+      );
+      expect(
+        await swarm(lead.id, {
+          'action': 'model',
+          'name': 'parser',
+          'model': 'sonnet',
+        }),
+        contains('stopped'),
+      );
+      expect(it.board.liveWorkers, hasLength(1));
+      expect(parser.session.isStreaming, isFalse);
+    },
+  );
+
   test('only the user starts one: they typed /swarm', () async {
     final chat = await asked('please use a swarm for this');
     expect(

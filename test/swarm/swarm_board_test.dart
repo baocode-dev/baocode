@@ -292,6 +292,39 @@ void main() {
     });
   });
 
+  test('failed or stopped workers no longer wake on every post', () {
+    for (final how in [
+      SwarmTurnEnd.failed,
+      SwarmTurnEnd.outOfQuota,
+      SwarmTurnEnd.stopped,
+    ]) {
+      swarm(['parser', 'docs']);
+      board.askToSleep('parser', SwarmWake.anything);
+      board.turnEnded('parser', how);
+      expect(board.post('docs', 'ordinary progress').rings, isEmpty);
+      expect(board.post('docs', '@parser ready').rings, ['parser']);
+    }
+  });
+
+  test('stopped work still resumes after saving and reopening the board', () {
+    board.held = true;
+    sleeps('parser', SwarmTurnEnd.stopped);
+    sleeps('docs');
+    final restored = SwarmBoard.fromJson(board.toJson(), [
+      for (final post in board.posts) jsonEncode(post.toJson()),
+    ]);
+    expect(restored.goOn(), [(name: 'parser', post: null)]);
+  });
+
+  test('an ended member cannot manage its former helpers', () {
+    board.members['docs'] = SwarmBoardMember('docs', addedBy: 'parser');
+    board.kill('parser');
+    expect(
+      refused(() => board.checkManages('parser', 'docs', 'end')),
+      contains('was ended'),
+    );
+  });
+
   group('stopped by the user', () {
     test('none is woken until they go on; then those cut off resume', () {
       board.held = true;

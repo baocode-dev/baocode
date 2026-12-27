@@ -225,7 +225,7 @@ class SwarmRuntime extends ChangeNotifier {
 
   /// Whether the user asks for a swarm in [text].
   static bool asks(String text) => _command.hasMatch(text);
-  static final _command = RegExp(r'^\s*/swarm\b');
+  static final _command = RegExp(r'^\s*/swarm(?:\s|$)');
 
   static bool _onPlugin(ChatSession session) =>
       parsePluginModelRef(session.selected(KernelChoiceKind.model)) != null;
@@ -247,6 +247,12 @@ class SwarmRuntime extends ChangeNotifier {
     return swarm;
   }
 
+  void _checkRunning(Swarm swarm) {
+    if (_disposed || swarm.board.held) {
+      throw const SwarmRefusal('The swarm was stopped by the user.');
+    }
+  }
+
   /// Adds [workers] for [by], on [model], each in a working copy of its own
   /// with [copies]: their conversations started, and briefed.
   Future<List<SwarmPost>> add(
@@ -257,11 +263,17 @@ class SwarmRuntime extends ChangeNotifier {
     bool copies = false,
   }) async {
     final board = swarm.board;
-    final from = threadOf(swarm, by)!;
     final names = [for (final worker in workers) worker.name];
-    void check() => board.checkNew(names, most: policy.maxLiveWorkers);
+    void check() {
+      _checkRunning(swarm);
+      board.alive(by);
+      board.checkNew(names, most: policy.maxLiveWorkers);
+    }
+
     // Before anything is made; and again after, as others may add too.
     check();
+    final from = threadOf(swarm, by);
+    if (from == null) throw SwarmRefusal('@$by has no conversation left.');
     final copied = <({String path, String branch})?>[
       for (final name in names)
         copies
@@ -389,6 +401,7 @@ class SwarmRuntime extends ChangeNotifier {
 
   /// Has the worker [name], asleep, go on on [model].
   void moveTo(Swarm swarm, String name, KernelOption model) {
+    _checkRunning(swarm);
     final member = swarm.board.alive(name);
     final thread = threadOf(swarm, name);
     final choice = thread?.session.models;
@@ -415,6 +428,7 @@ class SwarmRuntime extends ChangeNotifier {
   /// Ends the worker [name] for good; what it said and changed stays.
   void kill(Swarm swarm, String name) {
     swarm.board.kill(name);
+    swarm._running.remove(name);
     _toTell.removeWhere((told) => told.swarm == swarm && told.name == name);
     final thread = threadOf(swarm, name);
     if (_streams(thread)) thread!.session.stop();
@@ -562,6 +576,7 @@ class SwarmRuntime extends ChangeNotifier {
     if (_disposed) return;
     for (final told in [..._toTell]) {
       final (:swarm, :name, :text, :from, :seq) = told;
+      if (_disposed || swarm.board.held || !_toTell.contains(told)) continue;
       final thread = threadOf(swarm, name);
       if (thread == null || thread.archived) {
         _toTell.remove(told);

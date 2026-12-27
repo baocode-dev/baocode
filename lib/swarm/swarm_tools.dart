@@ -112,7 +112,7 @@ abstract final class SwarmTools {
           'a swarm would do, and add them once they have you start.',
         );
       }
-      final workers = _workersOf(input);
+      final workers = _workersOf(input, runtime.policy.maxLiveWorkers);
       final copies = switch (input['workspace']) {
         null || 'inherit' => false,
         'share' => true,
@@ -443,20 +443,25 @@ abstract final class SwarmTools {
   /// The workers `add` is asked for: one, one a task, or copies.
   static List<({String name, String brief})> _workersOf(
     Map<String, Object?> input,
+    int most,
   ) {
     final name = _nameIn(input);
     final brief = '${input['brief'] ?? ''}'.trim();
-    final tasks = [
-      for (final task in input['tasks'] as List<Object?>? ?? const [])
-        '$task'.trim(),
-    ];
-    final n = (input['n'] as num?)?.toInt();
+    // Check before generating any briefs: n is supplied by the model.
+    final n = input['n'];
+    final items = input['tasks'] as List<Object?>? ?? const [];
+    if (n != null && (n is! int || n < 1 || n > most) || items.length > most) {
+      throw SwarmRefusal(
+        'The worker count must be an integer between 1 and $most.',
+      );
+    }
+    final tasks = [for (final task in items) '$task'.trim()];
     if (tasks.any((task) => task.isEmpty) || brief.isEmpty && tasks.isEmpty) {
       throw const SwarmRefusal(
         'A worker knows only its brief: say what it is to do.',
       );
     }
-    if (tasks.isNotEmpty && n != null && n != tasks.length) {
+    if (tasks.isNotEmpty && n != null) {
       throw const SwarmRefusal('Give tasks or n, not both.');
     }
     if (tasks.isNotEmpty) {
@@ -468,7 +473,7 @@ abstract final class SwarmTools {
           ),
       ];
     }
-    if (n == null || n <= 1) return [(name: name, brief: brief)];
+    if (n is! int || n == 1) return [(name: name, brief: brief)];
     return [
       for (var i = 1; i <= n; i++)
         (

@@ -111,25 +111,28 @@ class SwarmBoardMember {
     int at(String key) => (json[key] as num?)?.toInt() ?? 0;
     final conversation = json['conversation_id'];
     return SwarmBoardMember(
-      name,
-      conversation: conversation is String && conversation.isNotEmpty
-          ? conversation
-          : null,
-      addedBy: json['added_by'] as String?,
-      model: json['model'] as String?,
-      permission: json['permission'] as String?,
-      folder: json['workspace'] as String?,
-      branch: json['branch'] as String?,
-      // None is in a turn as the app starts.
-      wake: json['wake_mode'] == SwarmWake.anything.name
-          ? SwarmWake.anything
-          : SwarmWake.mentions,
-      waitSince: at('wait_since'),
-      lastRead: at('last_read_seq'),
-      lastNudged: at('last_nudged_seq'),
-      lastBlocked: at('last_park_blocked_seq'),
-      killed: json['killed'] == true,
-    )..cutOff = json['wake_mode'] == SwarmWake.working.name;
+        name,
+        conversation: conversation is String && conversation.isNotEmpty
+            ? conversation
+            : null,
+        addedBy: json['added_by'] as String?,
+        model: json['model'] as String?,
+        permission: json['permission'] as String?,
+        folder: json['workspace'] as String?,
+        branch: json['branch'] as String?,
+        // None is in a turn as the app starts.
+        wake: json['wake_mode'] == SwarmWake.anything.name
+            ? SwarmWake.anything
+            : SwarmWake.mentions,
+        waitSince: at('wait_since'),
+        lastRead: at('last_read_seq'),
+        lastNudged: at('last_nudged_seq'),
+        lastBlocked: at('last_park_blocked_seq'),
+        killed: json['killed'] == true,
+      )
+      ..cutOff =
+          json['cut_off'] == true ||
+          json['wake_mode'] == SwarmWake.working.name;
   }
 
   final String name;
@@ -193,6 +196,7 @@ class SwarmBoardMember {
     'workspace': ?folder,
     'branch': ?branch,
     'wake_mode': wake.name,
+    if (cutOff) 'cut_off': true,
     'wait_since': waitSince,
     'last_read_seq': lastRead,
     'last_nudged_seq': lastNudged,
@@ -335,6 +339,7 @@ class SwarmBoard {
   /// Refuses [by] what only who added [name] may do to it, or the
   /// coordinator.
   void checkManages(String by, String name, String what) {
+    alive(by);
     final member = alive(name);
     if (by == coordinator || member.addedBy == by) return;
     throw SwarmRefusal(
@@ -610,7 +615,9 @@ class SwarmBoard {
     _letGo(name);
     final member = members[name]!;
     if (member.killed) return null;
-    final wake = member._asked ?? SwarmWake.mentions;
+    final wake = how == SwarmTurnEnd.replied
+        ? member._asked ?? SwarmWake.mentions
+        : SwarmWake.mentions;
     member
       ..wake = wake
       ..waitSince = member.lastRead
