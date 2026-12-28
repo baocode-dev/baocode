@@ -45,6 +45,27 @@ class _Manager extends ChangeNotifier implements KernelPluginManager {
   List<CatalogEntry> listings = [];
 
   @override
+  bool initialized = true;
+
+  @override
+  List<InstalledPluginRecord> installed = [];
+
+  /// The settings of the agents, and how often each was given new ones.
+  final Map<String, Map<String, Object?>> configs = {};
+  final List<String> updates = [];
+
+  @override
+  Map<String, Object?> configOf(String id) => {...?configs[id]};
+
+  @override
+  Future<void> updateConfig(String id, Map<String, Object?> values) async {
+    updates.add(id);
+    configs[id] = {...?configs[id], ...values}
+      ..removeWhere((_, value) => value == null);
+    notifyListeners();
+  }
+
+  @override
   Widget Function(double size, Color color)? catalogIconOf(
     CatalogEntry entry,
   ) => null;
@@ -57,6 +78,31 @@ class _Manager extends ChangeNotifier implements KernelPluginManager {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
+
+InstalledPluginRecord _agent(String id) => InstalledPluginRecord(
+  id: id,
+  name: id,
+  version: '1.0.0',
+  source: 'github:o/r/$id',
+  enabled: true,
+  installedAt: DateTime.utc(2026),
+  manifest: KernelPluginManifest(
+    id: id,
+    name: id,
+    version: '1.0.0',
+    label: id,
+    description: '',
+    entry: './src/index.ts',
+    apiVersion: 2,
+  ),
+);
+
+Map<String, Object?> _addon(String id, {String owner = 'someone'}) => {
+  'id': id,
+  'type': 'addon',
+  'label': id,
+  'addon': {'kernel': 'orbit', 'source': 'https://github.com/$owner/$id'},
+};
 
 void main() {
   const launch = ClaudeLaunch(cwd: '/w', instructions: 'Be brief.');
@@ -318,8 +364,92 @@ void main() {
     expect(FeaturePlugins.all.single.builtIn, isTrue);
   });
 
+  test("another agent's plugin is offered, off until the user turns it on: "
+      'then that agent is told where from, beside its other settings, and '
+      'told again when it is off', () {
+    manager
+      ..installed = [_agent('orbit'), _agent('comet')]
+      ..configs['orbit'] = {'path': '/bin/orbit'}
+      ..downloaded([_addon('swift')]);
+
+    final plugin = FeaturePlugins.all.single;
+    expect((plugin.id, plugin.builtIn), ('swift', false));
+    expect(FeaturePlugins.isOn('swift'), isFalse);
+    expect(manager.updates, isEmpty);
+
+    FeaturePlugins.setOn('swift', true);
+    expect(manager.configs, {
+      'orbit': {
+        'path': '/bin/orbit',
+        'addons': {'swift': 'https://github.com/someone/swift'},
+      },
+    });
+    // Nothing of it goes into Claude Code's sessions.
+    expect(ClaudeLaunchAdditions.snapshot().told(launch), same(launch));
+
+    FeaturePlugins.setOn('swift', false);
+    expect(manager.configs['orbit'], {'path': '/bin/orbit'});
+    expect(manager.updates, ['orbit', 'orbit']);
+  });
+
+  test('add-ons left on are neither taken away nor given anew as the app '
+      'starts; an agent installed later is told then', () {
+    manager.downloaded([_addon('swift'), _addon('swallow')]);
+    FeaturePlugins.setOn('swift', true);
+    FeaturePlugins.setOn('swallow', true);
+    expect(manager.updates, isEmpty);
+    manager
+      ..installed = [_agent('orbit')]
+      ..downloaded(const []);
+    // The catalog is what lists them: gone from it, they are off.
+    expect(manager.configs, isEmpty);
+    manager.downloaded([_addon('swift'), _addon('swallow')]);
+    final kept = {...manager.configs['orbit']!};
+    expect((kept['addons']! as Map).keys, ['swift', 'swallow']);
+
+    // The next start: the agents are read first, then the catalog.
+    final on = List.of(keptOn);
+    tools.dispose();
+    FeaturePlugins.restore(const [], (_) {}, on: on);
+    manager = _Manager()
+      ..initialized = false
+      ..installed = [_agent('orbit')]
+      ..configs['orbit'] = kept;
+    tools = ToolPlugins(manager);
+    manager
+      ..listings = CatalogEntry.parseList([_addon('swift'), _addon('swallow')])
+      ..initialized = true
+      ..notifyListeners();
+    expect(FeaturePlugins.isOn('swallow'), isTrue);
+    expect(manager.updates, isEmpty);
+  });
+
+  test('an add-on of another repository is off until turned on again, and '
+      'one from elsewhere than GitHub is not offered', () {
+    manager
+      ..installed = [_agent('orbit')]
+      ..downloaded([_addon('swift')]);
+    FeaturePlugins.setOn('swift', true);
+    manager.downloaded([_addon('swift', owner: 'another')]);
+    expect(FeaturePlugins.isOn('swift'), isFalse);
+    expect(manager.configs['orbit'], isEmpty);
+
+    for (final addon in [
+      null,
+      {'kernel': 'orbit'},
+      {'kernel': 'orbit', 'source': 'https://example.com/a/b'},
+      {'kernel': 'orbit', 'source': 'https://github.com/a/b --force'},
+      {'kernel': 'orbit', 'source': 'https://github.com/a/b/tree/main'},
+    ]) {
+      manager.downloaded([
+        {..._addon('swift'), 'addon': addon},
+      ]);
+      expect(FeaturePlugins.all, isEmpty, reason: '$addon');
+    }
+  });
+
   test('the app names no tool: what they are is the catalog\'s to say', () {
-    final named = RegExp(r'\brtk\b|Rtk|RTK');
+    final named = RegExp(r'\brtk\b|Rtk|RTK|agy-fast');
     for (final file in Directory('lib').listSync(recursive: true)) {
       if (file is! File) continue;
       if (!file.path.endsWith('.dart') && !file.path.endsWith('.arb')) continue;

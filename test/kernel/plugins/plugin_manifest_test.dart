@@ -364,6 +364,14 @@ void main() {
           'label': 'RTK',
           'tool': {'binary': 'rtk'},
         },
+        {
+          'id': 'swift',
+          'type': 'addon',
+          'label': 'Swift',
+          'addon': {'kernel': 'orbit'},
+        },
+        // Its id is a folder's name on disk.
+        {'id': '../swift', 'type': 'addon', 'label': 'Swift', 'addon': {}},
         // A kernel is installed from somewhere.
         {'id': 'nowhere', 'label': 'Nowhere'},
         {'id': 'nowhere-too', 'type': 'kernel', 'label': 'Nowhere'},
@@ -376,6 +384,7 @@ void main() {
         ('codex', CatalogEntryType.kernel),
         ('schedule', CatalogEntryType.feature),
         ('rtk', CatalogEntryType.tool),
+        ('swift', CatalogEntryType.addon),
       ]);
       expect(entries[1].source, isEmpty);
       expect(entries[1].labelFor('zh'), '定时任务');
@@ -391,6 +400,7 @@ void main() {
         for (final entry in entries) (entry.id, entry.type),
       ]);
       expect(again[2].tool, entries[2].tool);
+      expect(again[3].addon, {'kernel': 'orbit'});
       expect(entries[0].toJson().containsKey('type'), isFalse);
       expect(entries[1].toJson().containsKey('source'), isFalse);
     });

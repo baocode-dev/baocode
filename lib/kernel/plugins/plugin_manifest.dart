@@ -1186,10 +1186,11 @@ class KernelPluginManifest {
 
 /// What an entry of `catalog.json` is: an agent kernel, installed from its
 /// [CatalogEntry.source]; a command-line tool the app keeps and adds to its
-/// sessions ([CatalogEntry.tool] says how); or one of the app's own features,
+/// sessions ([CatalogEntry.tool] says how); one of the app's own features,
 /// whose code ships in the app and whose name and description the catalog
-/// keeps.
-enum CatalogEntryType { kernel, tool, feature }
+/// keeps; or a plugin of another agent's own, which that agent loads
+/// ([CatalogEntry.addon] says whose and where from).
+enum CatalogEntryType { kernel, tool, feature, addon }
 
 /// An entry in `catalog.json`: one of the plugins the Plugins page offers.
 class CatalogEntry {
@@ -1202,6 +1203,7 @@ class CatalogEntry {
     this.type = CatalogEntryType.kernel,
     this.tool,
     this.feature,
+    this.addon,
     this._localizedLabel,
     this._localizedDescription,
     this.remoteSource,
@@ -1233,8 +1235,8 @@ class CatalogEntry {
     if (id == null ||
         localizedLabel.isEmpty ||
         type == null ||
-        // Tool ids become directory names in the user's data folder.
-        (type == CatalogEntryType.tool &&
+        // These ids become directory names in the user's data folder.
+        ((type == CatalogEntryType.tool || type == CatalogEntryType.addon) &&
             !KernelPluginManifest.idPattern.hasMatch(id)) ||
         (source == null && type == CatalogEntryType.kernel)) {
       throw const FormatException(
@@ -1266,6 +1268,11 @@ class CatalogEntry {
       },
       feature: switch (json['feature']) {
         final Map raw when type == CatalogEntryType.feature =>
+          raw.cast<String, Object?>(),
+        _ => null,
+      },
+      addon: switch (json['addon']) {
+        final Map raw when type == CatalogEntryType.addon =>
           raw.cast<String, Object?>(),
         _ => null,
       },
@@ -1312,6 +1319,10 @@ class CatalogEntry {
   /// texts its agents are given, say) changes without a new app, read by the
   /// feature.
   final Map<String, Object?>? feature;
+
+  /// A [CatalogEntryType.addon]'s own part of the entry: whose it is and
+  /// where from (read by lib/tool_plugins/tool_plugins.dart).
+  final Map<String, Object?>? addon;
   final String? remoteSource;
   final bool bundled;
   final PluginCliSpec? cli;
@@ -1352,6 +1363,7 @@ class CatalogEntry {
     if (source.isNotEmpty) 'source': source,
     'tool': ?tool,
     'feature': ?feature,
+    'addon': ?addon,
     'remoteSource': ?remoteSource,
     if (bundled) 'bundled': true,
     if (cli case final cli?) 'cli': cli.toJson(),
