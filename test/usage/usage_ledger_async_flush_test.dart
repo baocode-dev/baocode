@@ -495,15 +495,16 @@ void main() {
     expect(await ledger.ofSession('s-clear'), isEmpty);
   });
 
-  test('concurrent UsageFiles flushBatch and shard reads never collide on temp '
-      'files', () async {
+  test('concurrent UsageFiles flushBatch with bySession and shard reads/costs '
+      'preserve exact unique records without temp collisions', () async {
     final dir = await Directory.systemTemp.createTemp('baocode_usage_tmp_');
     addTearDown(() => dir.delete(recursive: true));
 
     final day = DateTime(2026, 12, 28, 18);
     final files = UsageFiles(dir.path);
 
-    // Seed a call so readSession materializes/rebuilds shards in parallel.
+    // Seed a call and pre-materialize shard so flushBatch hits appendSession
+    // while readSession / readSessionCosts run concurrently in sibling isolates.
     final seed = _call(day, session: 's-par', input: 1);
     await files.flushBatch(
       UsageFlushBatch(
@@ -518,19 +519,31 @@ void main() {
         },
       ),
     );
+    expect(
+      await files.readSession('s-par', const [
+        '2026-12-28',
+      ], today: '2026-12-28'),
+      hasLength(1),
+    );
 
-    await Future.wait([
-      for (var i = 0; i < 8; i++)
+    final pending = <Future<Object?>>[];
+    for (var i = 0; i < 8; i++) {
+      final call = _call(
+        day.add(Duration(seconds: i + 1)),
+        session: 's-par',
+        input: i + 2,
+      );
+      final encoded = call.encode();
+      pending.add(
         files.flushBatch(
           UsageFlushBatch(
             unwritten: {
-              '2026-12-28': [
-                _call(
-                  day.add(Duration(seconds: i + 1)),
-                  session: 's-par',
-                  input: i + 2,
-                ).encode(),
-              ],
+              '2026-12-28': [encoded],
+            },
+            bySession: {
+              '2026-12-28': {
+                's-par': (lines: [encoded], calls: [call]),
+              },
             },
             index: {
               'v': 1,
@@ -541,20 +554,164 @@ void main() {
             },
           ),
         ),
-      for (var i = 0; i < 4; i++)
+      );
+      pending.add(
         files.readSession('s-par', const ['2026-12-28'], today: '2026-12-28'),
-    ]);
+      );
+      pending.add(
+        files.readSessionCosts('s-par', const [
+          '2026-12-28',
+        ], today: '2026-12-28'),
+      );
+    }
+    await Future.wait(pending);
 
+    final expected = [1, 2, 3, 4, 5, 6, 7, 8, 9];
     final dayCalls = await files.read(const ['2026-12-28']);
-    expect(dayCalls, hasLength(9));
+    expect(dayCalls.map((c) => c.input).toList()..sort(), expected);
     final calls = await files.readSession('s-par', const [
       '2026-12-28',
     ], today: '2026-12-28');
-    expect(calls, hasLength(9));
+    expect(calls.map((c) => c.input).toList()..sort(), expected);
+    final costs = await files.readSessionCosts('s-par', const [
+      '2026-12-28',
+    ], today: '2026-12-28');
+    expect(costs.map((c) => c.input).toList()..sort(), expected);
     final temps = dir
         .listSync(recursive: true)
         .whereType<File>()
         .where((f) => f.path.endsWith('.tmp'));
     expect(temps, isEmpty);
   });
+
+  test(
+    'flushAsync clears _flushInFlight synchronously so a microtask right '
+    'after completion starts a new flush instead of dropping writes',
+    () async {
+      final storage = _SpyShardedStorage();
+      final day = DateTime(2026, 12, 28, 19);
+      final ledger = UsageLedger(storage, clock: () => day);
+      addTearDown(ledger.dispose);
+
+      ledger.record(_call(day, input: 1));
+      final first = ledger.flushAsync();
+      Future<void>? second;
+      // Immediately queued when the first flush future resolves (same microtask
+      // turn as any `.whenComplete` hook would have raced against).
+      scheduleMicrotask(() {
+        ledger.record(_call(day.add(const Duration(seconds: 1)), input: 2));
+        second = ledger.flushAsync();
+      });
+
+      await first;
+      await second;
+
+      expect(
+        decodeUsageLines(storage.dayLines['2026-12-28']!).map((c) => c.input),
+        [1, 2],
+      );
+    },
+  );
+
+  test('_loadSessionShard collects session days after flushAsync completes so '
+      'cross-day records written during flush are included', () async {
+    final storage = _SpyShardedStorage();
+    final d1 = DateTime(2026, 12, 27, 10);
+    final d2 = DateTime(2026, 12, 28, 10);
+    final flushStarted = Completer<void>();
+    final releaseFlush = Completer<void>();
+    var batchNum = 0;
+
+    storage.onFlushBatch = (batch) async {
+      batchNum++;
+      if (batchNum == 1) {
+        flushStarted.complete();
+        await releaseFlush.future;
+      }
+      storage.applyBatch(batch);
+      return (failedDays: const <String>{}, indexFailed: false);
+    };
+
+    final ledger = UsageLedger(storage, clock: () => d2);
+    addTearDown(ledger.dispose);
+
+    ledger.record(_call(d1, session: 's-xday', input: 11));
+    final initialFlush = ledger.flushAsync();
+    await flushStarted.future;
+
+    // Start loading s-xday while day 1 flush is in flight; record a day 2 call
+    // before the flush finishes.
+    final loadFuture = ledger.ofSession('s-xday');
+    ledger.record(_call(d2, session: 's-xday', input: 22));
+    releaseFlush.complete();
+
+    await initialFlush;
+    final loaded = await loadFuture;
+    expect(loaded.map((c) => c.input), [11, 22]);
+  });
+
+  test('hasCalls swallows readIndex errors and flushAsync still persists day '
+      'jsonl while keeping _indexChanged', () async {
+    final storage = _SpyShardedStorage();
+    var failIndex = true;
+    storage.onReadIndex = () async {
+      if (failIndex) throw StateError('corrupt index read');
+      return {
+        'v': 1,
+        's': {
+          'existing': ['2026-12-20'],
+        },
+      };
+    };
+
+    final day = DateTime(2026, 12, 28, 20);
+    final ledger = UsageLedger(storage, clock: () => day);
+    addTearDown(ledger.dispose);
+
+    expect(ledger.hasCalls('existing'), isFalse);
+    await Future<void>.delayed(Duration.zero);
+
+    ledger.record(_call(day, session: 's-day', input: 88));
+    await ledger.flushAsync();
+
+    // Authoritative day file persisted even though readIndex failed; index kept
+    // dirty and not overwritten.
+    expect(
+      decodeUsageLines(storage.dayLines['2026-12-28']!).map((c) => c.input),
+      [88],
+    );
+    expect(storage.index, isNull);
+
+    // Once readIndex recovers, the next flush merges and writes index.json.
+    failIndex = false;
+    await ledger.flushAsync();
+    final saved = storage.index?['s'] as Map?;
+    expect(saved?['existing'], ['2026-12-20']);
+    expect(saved?['s-day'], ['2026-12-28']);
+  });
+
+  test(
+    'clear does not throw if ledger is disposed while awaiting final flush',
+    () async {
+      final storage = _SpyShardedStorage();
+      final flushStarted = Completer<void>();
+      final releaseFlush = Completer<void>();
+      storage.onFlushBatch = (batch) async {
+        if (!flushStarted.isCompleted) flushStarted.complete();
+        await releaseFlush.future;
+        storage.applyBatch(batch);
+        return (failedDays: const <String>{}, indexFailed: false);
+      };
+
+      final day = DateTime(2026, 12, 28, 21);
+      final ledger = UsageLedger(storage, clock: () => day);
+      ledger.record(_call(day, session: 's-disp', input: 5));
+      final clearFuture = ledger.clear(UsageClearSpec(session: 's-disp'));
+      await flushStarted.future;
+
+      ledger.dispose();
+      releaseFlush.complete();
+      await expectLater(clearFuture, completes);
+    },
+  );
 }

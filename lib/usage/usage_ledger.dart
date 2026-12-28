@@ -747,75 +747,79 @@ class UsageLedger extends ChangeNotifier {
     if (!hasWork) return Future.value();
     final completer = Completer<void>();
     _flushInFlight = completer;
-    unawaited(
-      _drainFlush().whenComplete(() {
-        _flushInFlight = null;
-        completer.complete();
-      }),
-    );
+    unawaited(_drainFlush(completer));
     return completer.future;
   }
 
-  Future<void> _drainFlush() async {
-    final sharded = storage is SessionUsageStorage
-        ? storage as SessionUsageStorage
-        : null;
-    while (true) {
-      if (_indexChanged && _index != null && !_indexRead) {
-        try {
-          await _sessions();
-        } on Object catch (error) {
-          debugPrint('Usage index load failed before flush: $error');
+  Future<void> _drainFlush(Completer<void> completer) async {
+    try {
+      final sharded = storage is SessionUsageStorage
+          ? storage as SessionUsageStorage
+          : null;
+      var indexLoadFailed = false;
+      while (true) {
+        if (_indexChanged &&
+            _index != null &&
+            !_indexRead &&
+            !indexLoadFailed) {
+          try {
+            await _sessions();
+          } on Object catch (error) {
+            debugPrint('Usage index load failed before flush: $error');
+            indexLoadFailed = true;
+          }
+        }
+        final unwritten = Map.of(_unwritten);
+        _unwritten.clear();
+        final bySession = Map.of(_unwrittenBySession);
+        _unwrittenBySession.clear();
+        Map<String, Object?>? indexSnapshot;
+        if (_indexChanged && _index != null && _indexRead) {
+          _indexChanged = false;
+          indexSnapshot = _snapshotIndex(_index!);
+        }
+        if (unwritten.isEmpty && bySession.isEmpty && indexSnapshot == null) {
           break;
         }
-      }
-      final unwritten = Map.of(_unwritten);
-      _unwritten.clear();
-      final bySession = Map.of(_unwrittenBySession);
-      _unwrittenBySession.clear();
-      Map<String, Object?>? indexSnapshot;
-      if (_indexChanged && _index != null && _indexRead) {
-        _indexChanged = false;
-        indexSnapshot = _snapshotIndex(_index!);
-      }
-      if (unwritten.isEmpty && bySession.isEmpty && indexSnapshot == null) {
-        break;
-      }
-      if (sharded != null) {
-        final batch = UsageFlushBatch(
-          unwritten: unwritten,
-          bySession: bySession,
-          index: indexSnapshot,
-        );
-        try {
-          final result = await sharded.flushBatch(batch);
-          if (result.failedDays.isNotEmpty || result.indexFailed) {
+        if (sharded != null) {
+          final batch = UsageFlushBatch(
+            unwritten: unwritten,
+            bySession: bySession,
+            index: indexSnapshot,
+          );
+          try {
+            final result = await sharded.flushBatch(batch);
+            if (result.failedDays.isNotEmpty || result.indexFailed) {
+              _restoreBatch(
+                unwritten,
+                bySession,
+                failedDays: result.failedDays,
+                restoreIndex: result.indexFailed,
+              );
+              break;
+            }
+          } on Object catch (error) {
+            debugPrint('Usage flush failed: $error');
             _restoreBatch(
               unwritten,
               bySession,
-              failedDays: result.failedDays,
-              restoreIndex: result.indexFailed,
+              failedDays: unwritten.keys.toSet(),
+              restoreIndex: indexSnapshot != null,
             );
             break;
           }
-        } on Object catch (error) {
-          debugPrint('Usage flush failed: $error');
-          _restoreBatch(
-            unwritten,
-            bySession,
-            failedDays: unwritten.keys.toSet(),
-            restoreIndex: indexSnapshot != null,
-          );
-          break;
-        }
-      } else {
-        for (final MapEntry(:key, :value) in unwritten.entries) {
-          storage.append(key, value);
-        }
-        if (indexSnapshot != null) {
-          storage.writeIndex(indexSnapshot);
+        } else {
+          for (final MapEntry(:key, :value) in unwritten.entries) {
+            storage.append(key, value);
+          }
+          if (indexSnapshot != null) {
+            storage.writeIndex(indexSnapshot);
+          }
         }
       }
+    } finally {
+      _flushInFlight = null;
+      completer.complete();
     }
   }
 
@@ -940,9 +944,11 @@ class UsageLedger extends ChangeNotifier {
   bool hasCalls(String session) {
     if (!_indexRead && _indexLoad == null && !_disposed) {
       unawaited(
-        _sessions().then((_) {
-          if (!_disposed) notifyListeners();
-        }),
+        _sessions()
+            .then((_) {
+              if (!_disposed) notifyListeners();
+            })
+            .catchError((Object _) {}),
       );
     }
     return _index?[session]?.isNotEmpty ?? false;
@@ -1176,13 +1182,14 @@ class UsageLedger extends ChangeNotifier {
     String session, {
     required bool costOnly,
   }) async {
-    final days = (await _sessions())[session]?.toList() ?? <String>[];
-    if (days.isEmpty) return const [];
     final clearedBefore = _clearedVersion;
+    await _sessions();
     await flushAsync();
     if (_clearedVersion != clearedBefore) {
       return const [];
     }
+    final days = _index?[session]?.toList() ?? <String>[];
+    if (days.isEmpty) return const [];
     final inflight = _sessionInflight[session] ??= <UsageCall>[];
     final before = inflight.length;
     final loaded = costOnly
@@ -1371,7 +1378,7 @@ class UsageLedger extends ChangeNotifier {
     _clearedVersion = _version;
     _sessionVersions.clear();
     await flushAsync();
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     return changed;
   }
 

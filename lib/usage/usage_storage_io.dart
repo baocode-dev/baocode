@@ -102,6 +102,36 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
 
   // --- Per-session shards ---------------------------------------------------
 
+  /// Serializes intra-process off-isolate flushes, shard reads/syncs,
+  /// invalidations, rewrites, and deletes per canonical directory because
+  /// POSIX `fcntl` file locks are per-process and do not exclude sibling
+  /// isolates (and concurrent rename/replace can trigger sharing violations
+  /// on Windows).
+  static final Map<String, Future<void>> _dirQueues = {};
+
+  Future<T> _serialized<T>(Future<T> Function() work) {
+    final key = p.canonicalize(directory);
+    final previous = _dirQueues[key];
+    final result = (previous ?? Future<void>.value()).then((_) => work());
+    final marker = result.then<void>((_) {}, onError: (Object _) {});
+    _dirQueues[key] = marker;
+    unawaited(
+      marker.whenComplete(() {
+        if (identical(_dirQueues[key], marker)) _dirQueues.remove(key);
+      }),
+    );
+    return result;
+  }
+
+  static Future<List<UsageCall>> _runSyncAndReadSession(
+    String dir,
+    String session,
+    List<String> days, {
+    required bool costOnly,
+  }) => Isolate.run(
+    () => _syncAndReadSession(dir, session, days, costOnly: costOnly),
+  );
+
   @override
   Future<List<UsageCall>> readSession(
     String session,
@@ -110,8 +140,8 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }) {
     final dir = directory;
     final sorted = List<String>.of(days);
-    return Isolate.run(
-      () => _syncAndReadSession(dir, session, sorted, costOnly: false),
+    return _serialized(
+      () => _runSyncAndReadSession(dir, session, sorted, costOnly: false),
     );
   }
 
@@ -123,8 +153,8 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }) {
     final dir = directory;
     final sorted = List<String>.of(days);
-    return Isolate.run(
-      () => _syncAndReadSession(dir, session, sorted, costOnly: true),
+    return _serialized(
+      () => _runSyncAndReadSession(dir, session, sorted, costOnly: true),
     );
   }
 
@@ -185,7 +215,13 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }
 
   @override
-  Future<void> invalidateSessions({String? session, Set<String>? days}) async {
+  Future<void> invalidateSessions({String? session, Set<String>? days}) =>
+      _serialized(() => _invalidateSessionsImpl(session: session, days: days));
+
+  Future<void> _invalidateSessionsImpl({
+    String? session,
+    Set<String>? days,
+  }) async {
     final folder = _sessionsDir;
     if (!await folder.exists()) return;
     if (session != null) {
@@ -251,7 +287,9 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }
 
   @override
-  Future<void> delete(String day) async {
+  Future<void> delete(String day) => _serialized(() => _deleteImpl(day));
+
+  Future<void> _deleteImpl(String day) async {
     try {
       await _file(day).delete();
     } on FileSystemException {
@@ -260,7 +298,13 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }
 
   @override
-  Future<int> rewrite(String day, bool Function(UsageCall call) drop) async {
+  Future<int> rewrite(String day, bool Function(UsageCall call) drop) =>
+      _serialized(() => _rewriteImpl(day, drop));
+
+  Future<int> _rewriteImpl(
+    String day,
+    bool Function(UsageCall call) drop,
+  ) async {
     final file = _file(day);
     if (!await file.exists()) return 0;
     final open = await file.open(mode: FileMode.append);
@@ -398,29 +442,13 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
     }
   }
 
-  /// Serializes intra-process off-isolate flushes per directory because POSIX
-  /// `fcntl` file locks are per-process and do not exclude sibling isolates.
-  static final Map<String, Future<void>> _flushQueues = {};
-
   @override
   Future<UsageFlushResult> flushBatch(UsageFlushBatch batch) {
     if (batch.isEmpty) {
       return Future.value((failedDays: const <String>{}, indexFailed: false));
     }
     final dir = directory;
-    final key = p.canonicalize(dir);
-    final previous = _flushQueues[key];
-    final result = (previous ?? Future<void>.value()).then(
-      (_) => _runFlushBatch(dir, batch),
-    );
-    final marker = result.then<void>((_) {}, onError: (Object _) {});
-    _flushQueues[key] = marker;
-    unawaited(
-      marker.whenComplete(() {
-        if (identical(_flushQueues[key], marker)) _flushQueues.remove(key);
-      }),
-    );
-    return result;
+    return _serialized(() => _runFlushBatch(dir, batch));
   }
 
   static Future<UsageFlushResult> _runFlushBatch(
@@ -536,8 +564,10 @@ _ShardMeta? _readMeta(File file, {String? expectedSession}) {
   }
 }
 
+int _tempSeq = 0;
+
 File _uniqueTempFile(File file) =>
-    File('${file.path}.$pid.${Isolate.current.hashCode}.tmp');
+    File('${file.path}.$pid.${Isolate.current.hashCode}.${_tempSeq++}.tmp');
 
 void _writeMetaAtomic(File file, _ShardMeta meta) {
   file.parent.createSync(recursive: true);
