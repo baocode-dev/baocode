@@ -21,6 +21,7 @@ class HandedConversation {
     required this.title,
     required this.status,
     this.model,
+    this.onCall = false,
   });
 
   final String id;
@@ -30,16 +31,21 @@ class HandedConversation {
   /// The model it is on, by its name; null where not known.
   final String? model;
 
+  /// Its turn over, another may wake it yet (a swarm's worker): not one that
+  /// is finished.
+  final bool onCall;
+
   @override
   bool operator ==(Object other) =>
       other is HandedConversation &&
       other.id == id &&
       other.title == title &&
       other.status == status &&
-      other.model == model;
+      other.model == model &&
+      other.onCall == onCall;
 
   @override
-  int get hashCode => Object.hash(id, title, status, model);
+  int get hashCode => Object.hash(id, title, status, model, onCall);
 }
 
 int _handedRank(HandedStatus status) => switch (status) {

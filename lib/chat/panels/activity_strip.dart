@@ -311,8 +311,9 @@ class _ActivityStripState extends State<ActivityStrip> {
     final settledHanded = showsHanded
         ? [
             for (final conversation in handed)
-              if (conversation.status == HandedStatus.done ||
-                  conversation.status == HandedStatus.failed)
+              if (!conversation.onCall &&
+                  (conversation.status == HandedStatus.done ||
+                      conversation.status == HandedStatus.failed))
                 conversation,
           ]
         : const <HandedConversation>[];

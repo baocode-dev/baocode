@@ -163,6 +163,7 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
             title: thread.title,
             status: WorkspaceSessionLinks._status(thread),
             model: SessionTools.modelOf(thread)?.label,
+            onCall: links.workspace.onCall?.call(thread) ?? false,
           ),
     ]);
     if (!listEquals(now, value)) value = now;

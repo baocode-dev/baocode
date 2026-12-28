@@ -332,6 +332,25 @@ void main() {
     await pickMenu(tester, 'Archive All');
     expect(archivedMany.last, ['r1', 'f1', 'd1']);
 
+    // One another may wake yet is not finished.
+    await pumpStrip(
+      tester,
+      [
+        ...handed,
+        const HandedConversation(
+          id: 's1',
+          title: 'Asleep worker',
+          status: HandedStatus.done,
+          onCall: true,
+        ),
+      ],
+      onArchiveManyHanded: (list) =>
+          archivedMany.add([for (final c in list) c.id]),
+    );
+    await rightClick(tester, find.text('4 sub-conversations'));
+    await pickMenu(tester, 'Archive Finished');
+    expect(archivedMany.last, ['f1', 'd1']);
+
     // Without settled items, header menu omits Archive Finished.
     await pumpStrip(tester, const [
       HandedConversation(

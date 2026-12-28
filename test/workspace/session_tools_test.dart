@@ -558,6 +558,22 @@ void main() {
     await settle(runningChild);
   });
 
+  test('the strip knows which of them another may wake yet', () async {
+    final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(links.dispose);
+    final boss = await lead();
+    final child = started(
+      await call('session_new', {'text': 'a look (quick)'}, from: boss.id),
+    );
+    await until(() => fromAgents(boss).isNotEmpty);
+    final handed = links.handedFrom(boss.session);
+    expect(handed.value.single.onCall, isFalse);
+    workspace.onCall = (thread) => identical(thread, child);
+    workspace.rename(child, 'Tests');
+    expect(handed.value.single.onCall, isTrue);
+    await settle(boss);
+  });
+
   test('session_rename updates another conversation without waking or interrupting it', () async {
     final boss = await lead();
     final worker = started(

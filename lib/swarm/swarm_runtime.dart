@@ -149,6 +149,7 @@ class SwarmRuntime extends ChangeNotifier {
     workspace
       ..addListener(_look)
       ..conversationSetup = _setupOf
+      ..onCall = _onCall
       ..endsQuietly = _endsQuietly;
     TurnNotes.register(feature, _noteFor);
     ClaudeSdkTools.refuse(feature, _refuses);
@@ -172,6 +173,7 @@ class SwarmRuntime extends ChangeNotifier {
     workspace
       ..removeListener(_look)
       ..conversationSetup = null
+      ..onCall = null
       ..endsQuietly = null;
     TurnNotes.unregister(feature);
     ClaudeSdkTools.refuse(feature, null);
@@ -232,6 +234,13 @@ class SwarmRuntime extends ChangeNotifier {
     return !member.isCoordinator ||
         swarm.board.liveWorkers.any((worker) => !worker.asleep);
   }
+
+  /// One asleep wakes for the next post that calls on it, until it is ended
+  /// or the lead says that all is done.
+  bool _onCall(AgentThread thread) => switch (memberOf(thread.id)) {
+    (final swarm, final member) => !member.killed && !swarm.board.finished,
+    null => false,
+  };
 
   /// Whether [session]'s last turn was on what the user wrote there, not on
   /// what another agent did.

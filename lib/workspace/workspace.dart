@@ -1877,6 +1877,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// and not notified of. One that waits on them is, all the same.
   bool Function(AgentThread thread)? endsQuietly;
 
+  /// Whether a conversation of a feature's own is on call: its turn over,
+  /// another may wake it yet, so it is not one that is finished.
+  bool Function(AgentThread thread)? onCall;
+
   /// The agents of the app's own folders (a bot's) out of the panes: never
   /// shown here, their user on the phone.
   void _leaveAppFolders() {

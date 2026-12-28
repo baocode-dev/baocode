@@ -211,6 +211,7 @@ App 重启后所有成员都算睡着，不自动开工。停在半路的，面�
 | `lib/chat/turn_notes.dart` | 功能可在消息发出时附一句提醒 |
 | `lib/workspace/workspace.dart` | `startChild` 开一个子对话，带自己的设置、工具和系统提示；重开时按会话编号再取一次（`conversationSetup`） |
 | 同上 | `endsQuietly`：功能说了算，某个对话的一轮结束算不算新闻（桌面通知、角标、手机推送都听它的） |
+| 同上 | `onCall`：某个对话这一轮完了、但还可能被叫醒，就不算“已结束”（输入框上方的“归档已结束项”不收它） |
 | `lib/kernel/claude_code/claude_sdk_tools.dart` | 可按会话拒绝某个工具并给出理由；工具可带 MCP `annotations` |
 | `lib/kernel/edit_refusals.dart` | 功能可在智能体写文件之前说“不行”，并给出理由 |
 | `lib/kernel/claude_code/claude_launch_additions.dart` | 功能可带一个技能目录 |
