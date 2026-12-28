@@ -2965,9 +2965,17 @@ class ClaudeCodeKernel
 
   // --- Output -------------------------------------------------------------------------
 
+  bool _isStaleResult(Map<String, Object?> message) {
+    if (message['type'] != 'result') return false;
+    final turnId = message['turn_id'];
+    return turnId is String && turnId.isNotEmpty && turnId != _turn;
+  }
+
   void _receive(Map<String, Object?> message) {
     if (_control?.receive(message) ?? false) return;
-    _usage?.receive(message);
+    if (!(_isStaleResult(message) && _turn != null)) {
+      _usage?.receive(message);
+    }
     if (message['type'] == 'stream_event') {
       final told = _toldContext;
       _toldContext = _usage?.mainContextTokens ?? _toldContext;
@@ -3126,6 +3134,8 @@ class ClaudeCodeKernel
             contextRequest: _usage?.mainContextRequest,
           );
         }
+      case 'system' when message['subtype'] == 'output_reported':
+        _outputReported(message);
       case 'assistant':
         final told = _toldContext;
         if (_countRequest(message)) _reportStats();
@@ -3439,6 +3449,12 @@ class ClaudeCodeKernel
       }
       _reportStats();
     }
+    if (_isStaleResult(message)) {
+      if (_turn == null) {
+        unawaited(_refreshContext(completed: _custom == null || _onPlugin));
+      }
+      return;
+    }
     if (_onPlugin) {
       if (message['turn_cost_usd'] case final num cost
           when cost.isFinite && cost >= 0) {
@@ -3519,6 +3535,32 @@ class ClaudeCodeKernel
     }
   }
 
+  void _outputReported(Map<String, Object?> message) {
+    final turn = _turn;
+    if (turn == null) return;
+    final turnId = message['turn_id'];
+    if (turnId is String && turnId.isNotEmpty && turnId != turn) return;
+    final raw = message['output'];
+    if (raw is! Map) return;
+    final tokens = claudeInt(raw['tokens']);
+    if (tokens == null || tokens < 0) return;
+    final tokensPerSecond = switch (raw['tokens_per_second']) {
+      final num n when n.isFinite && n > 0 => n.toDouble(),
+      _ => null,
+    };
+    final estimated = switch (raw['estimated_tokens_per_second']) {
+      final num n when n.isFinite && n > 0 => n.toDouble(),
+      _ => null,
+    };
+    _translator.reportOutput(
+      TurnOutput(
+        tokens: tokens,
+        tokensPerSecond: tokensPerSecond,
+        estimatedTokensPerSecond: estimated,
+      ),
+    );
+  }
+
   TurnUsage _turnUsageFromResult(
     Map<Object?, Object?> usage, {
     double? costUsd,
@@ -3536,10 +3578,15 @@ class ClaudeCodeKernel
         n,
       _ => null,
     };
+    final tokensPerSecond = switch (usage['tokens_per_second']) {
+      final num n when n.isFinite && n > 0 => n.toDouble(),
+      _ => null,
+    };
     return TurnUsage(
       inputTokens: totalOnly != null ? null : input,
       outputTokens: totalOnly != null ? null : output,
       totalTokens: totalOnly,
+      tokensPerSecond: tokensPerSecond,
       costUsd: costUsd,
     );
   }

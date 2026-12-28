@@ -20,6 +20,7 @@ import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
 import 'package:baocode/remote/remote_plugin_setup_card.dart';
+import 'package:baocode/usage/usage_ledger.dart';
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -4247,6 +4248,406 @@ void main() {
         ((rewindResp['response']! as Map)['response']! as Map)['rewound'],
         isTrue,
       );
+    });
+  });
+
+  group('issue #1836 turn isolation & OutputReported forwarding', () {
+    test('deferred TurnEnded(A) after cancel does not end turn B, preserves '
+        'queued C, and keeps UsageLedger accounting for B', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-turn-id-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      final prevLedger = UsageLedger.current;
+      final prevManager = KernelPluginManager.current;
+      final prevQueuedMode = QueuedMessages.current;
+      final ledger = UsageLedger(MemoryUsageStorage());
+      final manager = _FakePluginManager(installed: [_record('demo')]);
+      UsageLedger.current = ledger;
+      KernelPluginManager.current = manager;
+      QueuedMessages.current = () => QueuedMessages.afterTurn;
+      addTearDown(() {
+        UsageLedger.current = prevLedger;
+        KernelPluginManager.current = prevManager;
+        QueuedMessages.current = prevQueuedMode;
+        ledger.dispose();
+        manager.dispose();
+      });
+
+      late _FakePluginKernel plugin;
+      late PluginClaudeTransport transport;
+      late ClaudeCodeKernel outerKernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (ctx) => outerKernel = ClaudeCodeKernel(
+          descriptor,
+          ctx,
+          providers: ModelProviders.memory(),
+          start: (launch) async {
+            transport = await PluginClaudeTransport.start(
+              launch,
+              pluginId: 'demo',
+              label: 'Demo Plugin',
+              store: SessionStore(sessionId: 'sess-1836-1', cwd: temp.path),
+              createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+            );
+            return transport;
+          },
+        ),
+      );
+
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: temp.path,
+          settings: const {'model': '@plugin:demo/default'},
+        ),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      final endedTurns = <TurnEnded>[];
+      final eventsSub = outerKernel.events.listen((event) {
+        if (event is TurnEnded) endedTurns.add(event);
+      });
+      addTearDown(eventsSub.cancel);
+
+      Future<void> pump() =>
+          Future<void>.delayed(const Duration(milliseconds: 40));
+
+      final turnA = session.send(const ComposerMessage(text: 'A'))!;
+      await pump();
+      expect(plugin.sentTurns.map((t) => t.id), [turnA]);
+      expect(session.isStreaming, isTrue);
+
+      // Cancel A while plugin defers TurnEnded(A), then immediately send B and queue C.
+      session.stop();
+      await pump();
+      expect(plugin.cancelled, isTrue);
+      expect(endedTurns.map((e) => e.turnId), [turnA]);
+      expect(session.isStreaming, isFalse);
+
+      // Late real-time noise on cancelled turn A must not leak into outer stream.
+      final leakedBeforeB = <Map<String, Object?>>[];
+      final transportSub = transport.messages.listen((m) {
+        if (m['type'] == 'system' && m['subtype'] == 'status') {
+          leakedBeforeB.add(m);
+        }
+        if (m['type'] == 'stream_event') leakedBeforeB.add(m);
+      });
+      addTearDown(transportSub.cancel);
+
+      final turnB = session.send(const ComposerMessage(text: 'B'))!;
+      expect(session.isStreaming, isTrue);
+      await pump();
+      final turnC = session.send(const ComposerMessage(text: 'C'))!;
+      await pump();
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(turnC, 'C', false)],
+      );
+
+      // Emit late events for cancelled A before finally emitting TurnEnded(A).
+      plugin.push(TurnStarted(plugin.nextSeq, turnA));
+      plugin.push(
+        ActivityReported(
+          plugin.nextSeq,
+          KernelActivity(KernelActivityKind.waiting, DateTime.now()),
+        ),
+      );
+      plugin.push(TextDelta(plugin.nextSeq, 'a-text', 0, 'late A'));
+      plugin.push(
+        ItemCompleted(
+          plugin.nextSeq,
+          'a-text',
+          item: const AssistantTextItem('late A'),
+        ),
+      );
+      await pump();
+      expect(leakedBeforeB, isEmpty);
+
+      // Now A finally finishes; B must keep streaming and C must stay queued.
+      plugin.push(
+        TurnEnded(
+          plugin.nextSeq,
+          turnA,
+          interrupted: true,
+          usage: const TurnUsage(inputTokens: 10, outputTokens: 5),
+        ),
+      );
+      await pump();
+      expect(plugin.sentTurns.map((t) => t.id), [turnA, turnB]);
+      expect(session.isStreaming, isTrue);
+      expect(endedTurns.where((e) => e.turnId == turnB), isEmpty);
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(turnC, 'C', false)],
+      );
+
+      // Now B finishes cleanly; ledger must record B's usage (not swallowed by A).
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'b-text',
+          const AssistantTextItem('reply B'),
+          streaming: true,
+        ),
+      );
+      plugin.push(
+        ItemCompleted(
+          plugin.nextSeq,
+          'b-text',
+          item: const AssistantTextItem('reply B'),
+        ),
+      );
+      plugin.push(
+        TurnEnded(
+          plugin.nextSeq,
+          turnB,
+          worked: const Duration(milliseconds: 200),
+          usage: const TurnUsage(inputTokens: 120, outputTokens: 45),
+        ),
+      );
+      await pump();
+
+      final bEnded = endedTurns.where((e) => e.turnId == turnB).toList();
+      expect(bEnded, hasLength(1));
+      expect(bEnded.single.interrupted, isFalse);
+
+      // C automatically started after B ended cleanly.
+      expect(plugin.sentTurns.map((t) => t.id), [turnA, turnB, turnC]);
+      expect(session.queued, isEmpty);
+      expect(session.isStreaming, isTrue);
+
+      final calls = await ledger.ofSession('sess-1836-1');
+      expect(
+        calls.any((c) => c.input == 120 && c.output == 45),
+        isTrue,
+        reason: 'expected UsageLedger to record turn B (120/45), got $calls',
+      );
+
+      // Finish C cleanly so session returns to idle.
+      plugin.push(TurnEnded(plugin.nextSeq, turnC));
+      await pump();
+      expect(session.isStreaming, isFalse);
+    });
+
+    test('forwards OutputReported immediately without zeroing from text close, '
+        'replaces within turn, preserves tokensPerSecond, and resets next turn', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-output-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      late _FakePluginKernel plugin;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (ctx) => ClaudeCodeKernel(
+          descriptor,
+          ctx,
+          providers: ModelProviders.memory(),
+          start: (launch) => PluginClaudeTransport.start(
+            launch,
+            pluginId: 'demo',
+            label: 'Demo Plugin',
+            store: SessionStore(sessionId: 'sess-1836-2', cwd: temp.path),
+            createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+          ),
+        ),
+      );
+
+      final kernel = descriptor.create(
+        KernelContext(
+          cwd: temp.path,
+          settings: const {'model': '@plugin:demo/default'},
+        ),
+      );
+      addTearDown(kernel.dispose);
+
+      final outputs = <TurnOutput>[];
+      final endedTurns = <TurnEnded>[];
+      final sub = kernel.events.listen((event) {
+        if (event is OutputReported) outputs.add(event.output);
+        if (event is TurnEnded) endedTurns.add(event);
+      });
+      addTearDown(sub.cancel);
+
+      Future<void> pump() =>
+          Future<void>.delayed(const Duration(milliseconds: 40));
+
+      kernel.send(const KernelTurn(id: 't1', text: 'hello'));
+      await pump();
+
+      // Emit authoritative OutputReported before TurnEnded.
+      plugin.push(
+        OutputReported(
+          plugin.nextSeq,
+          const TurnOutput(tokens: 23, estimatedTokensPerSecond: 14.5),
+        ),
+      );
+      await pump();
+      expect(outputs, isNotEmpty);
+      expect(outputs.last.tokens, 23);
+      expect(outputs.last.tokensPerSecond, isNull);
+      expect(outputs.last.estimatedTokensPerSecond, 14.5);
+
+      // Interleaving TextDelta + ItemCompleted must NOT overwrite/zero reported output.
+      final countAfterFirstReport = outputs.length;
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'm1',
+          const AssistantTextItem(''),
+          streaming: true,
+        ),
+      );
+      plugin.push(TextDelta(plugin.nextSeq, 'm1', 0, 'hi there'));
+      plugin.push(
+        ItemCompleted(
+          plugin.nextSeq,
+          'm1',
+          item: const AssistantTextItem('hi there'),
+        ),
+      );
+      await pump();
+      expect(outputs.length, countAfterFirstReport);
+      expect(outputs.last.tokens, 23);
+      expect(outputs.last.estimatedTokensPerSecond, 14.5);
+
+      // Subsequent OutputReported in same turn replaces (does not accumulate).
+      plugin.push(
+        OutputReported(
+          plugin.nextSeq,
+          const TurnOutput(tokens: 48, tokensPerSecond: 31.2),
+        ),
+      );
+      await pump();
+      expect(outputs.last.tokens, 48);
+      expect(outputs.last.tokensPerSecond, 31.2);
+      expect(outputs.last.estimatedTokensPerSecond, isNull);
+
+      plugin.push(
+        TurnEnded(
+          plugin.nextSeq,
+          't1',
+          usage: const TurnUsage(
+            inputTokens: 10,
+            outputTokens: 48,
+            tokensPerSecond: 31.2,
+          ),
+        ),
+      );
+      await pump();
+      final t1Ended = endedTurns.singleWhere((e) => e.turnId == 't1');
+      expect(t1Ended.usage?.tokensPerSecond, 31.2);
+
+      // Next turn resets _reportedOutput so stale 48 / 31.2 does not leak.
+      outputs.clear();
+      kernel.send(const KernelTurn(id: 't2', text: 'again'));
+      await pump();
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'm2',
+          const AssistantTextItem(''),
+          streaming: true,
+        ),
+      );
+      plugin.push(TextDelta(plugin.nextSeq, 'm2', 0, 'a' * 30));
+      plugin.push(
+        ItemCompleted(plugin.nextSeq, 'm2', item: AssistantTextItem('a' * 30)),
+      );
+      await pump();
+      expect(outputs, isNotEmpty);
+      expect(outputs.last.tokens, 10);
+      expect(outputs.last.tokensPerSecond, isNull);
+
+      plugin.push(TurnEnded(plugin.nextSeq, 't2'));
+      await pump();
+    });
+
+    test('without OutputReported, _closeOpen omits output_tokens: 0 and keeps '
+        'local token estimate intact', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-no-output-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      late _FakePluginKernel plugin;
+      final transport = await PluginClaudeTransport.start(
+        const ClaudeLaunch(cwd: '/tmp'),
+        pluginId: 'demo',
+        label: 'Demo Plugin',
+        store: SessionStore(sessionId: 'sess-1836-3', cwd: temp.path),
+        createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final rawMessages = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(rawMessages.add);
+      addTearDown(sub.cancel);
+
+      final resultDone = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-no-out',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'hi'},
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'm1',
+          const AssistantTextItem(''),
+          streaming: true,
+        ),
+      );
+      plugin.push(TextDelta(plugin.nextSeq, 'm1', 0, 'a' * 60));
+      plugin.push(
+        ItemCompleted(plugin.nextSeq, 'm1', item: AssistantTextItem('a' * 60)),
+      );
+      plugin.push(TurnEnded(plugin.nextSeq, 'u-no-out'));
+      final result = await resultDone;
+      expect(result['turn_id'], 'u-no-out');
+
+      final messageDeltas = [
+        for (final msg in rawMessages)
+          if (msg['type'] == 'stream_event' &&
+              (msg['event'] as Map?)?['type'] == 'message_delta')
+            msg['event']! as Map<String, Object?>,
+      ];
+      expect(messageDeltas, hasLength(1));
+      expect(messageDeltas.single.containsKey('usage'), isFalse);
+
+      // Feed the emitted stream directly into ClaudeTranslator and confirm
+      // local estimate stays at 20 tokens (60 ASCII chars / 3) rather than 0.
+      final translated = <KernelEvent>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: translated.add,
+        nextSeq: () => ++seq,
+      )..begin();
+      for (final msg in rawMessages) {
+        translator.translate(msg);
+      }
+      final reported = translated.whereType<OutputReported>().toList();
+      expect(reported, isNotEmpty);
+      expect(reported.last.output.tokens, 20);
     });
   });
 }
