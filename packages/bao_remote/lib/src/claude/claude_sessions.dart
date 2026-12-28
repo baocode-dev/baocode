@@ -481,6 +481,22 @@ String _fork(
   for (final entry in copied) {
     out.writeln(jsonEncode({...entry, 'sessionId': into}));
   }
+  // Where Antigravity's own session stood after each turn kept: its plugin
+  // forks that as well. Under a type of its own: taken for the copy's, both
+  // conversations would go on in the one session.
+  for (final entry in entries) {
+    if (entry
+        case {
+          'type': 'antigravity-session' || 'antigravity-fork',
+          'step': String _,
+          'syncedUuid': final String synced,
+        }
+        when seen.contains(synced)) {
+      out.writeln(
+        jsonEncode({...entry, 'type': 'antigravity-fork', 'sessionId': into}),
+      );
+    }
+  }
   if (title != null && title.trim().isNotEmpty) {
     out.writeln(
       jsonEncode({
