@@ -5278,7 +5278,14 @@ class ClaudeCodeKernel
       if (!_builtinAvailable) return null;
       return switch (_currentModel?.value) {
         final value? => _baseOf(value),
-        null => _models.isEmpty ? 'default' : null,
+        null =>
+          _models.isEmpty
+              ? switch (_model) {
+                  final m? when m.isNotEmpty && parseModelRef(m) == null =>
+                    _baseOf(m),
+                  _ => 'default',
+                }
+              : null,
       };
     },
     select: _selectModel,

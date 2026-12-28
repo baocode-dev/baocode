@@ -635,6 +635,7 @@ class UsageLedger extends ChangeNotifier {
   /// begin, are kept and end many times a second, and each page told sums
   /// its calls up again.
   void _notifySoon() {
+    if (!hasListeners) return;
     _notify ??= Timer(const Duration(milliseconds: 250), () {
       _notify = null;
       notifyListeners();
@@ -737,9 +738,19 @@ class UsageLedger extends ChangeNotifier {
   ]..sort((a, b) => a.at.compareTo(b.at));
 
   @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      _notify?.cancel();
+      _notify = null;
+    }
+  }
+
+  @override
   void dispose() {
     flush();
     _notify?.cancel();
+    _notify = null;
     _settings?.removeListener(_read);
     super.dispose();
   }

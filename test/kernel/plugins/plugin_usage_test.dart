@@ -232,11 +232,14 @@ void main() {
       ],
       const {
         'gemini': [
-          KernelOption('gemini-2.5-pro', 'Gemini 2.5 Pro', Icons.hub_outlined, ''),
+          KernelOption(
+            'gemini-2.5-pro',
+            'Gemini 2.5 Pro',
+            Icons.hub_outlined,
+            '',
+          ),
         ],
-        'codex': [
-          KernelOption('gpt-5.4', 'GPT-5.4', Icons.hub_outlined, ''),
-        ],
+        'codex': [KernelOption('gpt-5.4', 'GPT-5.4', Icons.hub_outlined, '')],
         'antigravity': [
           KernelOption('gemini-3.8-flash', 'Flash', Icons.hub_outlined, ''),
         ],
@@ -402,7 +405,9 @@ void main() {
     expect(calls[1].costUsd, isNull);
 
     // TurnEnded for turn 1 receives per-turn delta cost (0.02), not cumulative 1.02.
-    final ended1 = events.whereType<TurnEnded>().firstWhere((e) => e.turnId == 'u1');
+    final ended1 = events.whereType<TurnEnded>().firstWhere(
+      (e) => e.turnId == 'u1',
+    );
     expect(ended1.usage?.totalTokens, 5700);
     expect(ended1.usage?.costUsd, closeTo(0.02, 1e-12));
 
@@ -423,7 +428,10 @@ void main() {
       now: now,
     );
     expect((report['totals']! as Map)['calls'], 2);
-    expect(((report['totals']! as Map)['cost']! as Map)['USD'], closeTo(1.27, 1e-9));
+    expect(
+      ((report['totals']! as Map)['cost']! as Map)['USD'],
+      closeTo(1.27, 1e-9),
+    );
   });
 
   test('preserves Antigravity claude-stream, Claude Code, and skips custom proxy provider', () async {
@@ -618,9 +626,22 @@ void main() {
                 'stats': {'costUsd': 1.05},
               }, k.nextSeq)!,
             );
-            k.push(ItemUpserted(k.nextSeq, 'a1', const AssistantTextItem(''), streaming: true));
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'a1',
+                const AssistantTextItem(''),
+                streaming: true,
+              ),
+            );
             k.push(TextDelta(k.nextSeq, 'a1', 0, 'ok'));
-            k.push(ItemCompleted(k.nextSeq, 'a1', item: const AssistantTextItem('ok')));
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'a1',
+                item: const AssistantTextItem('ok'),
+              ),
+            );
             k.push(
               PluginEventCodec.decodeEvent({
                 'type': 'turnEnded',
@@ -642,7 +663,9 @@ void main() {
             k.push(
               PluginEventCodec.decodeEvent({
                 'type': 'stats',
-                'stats': {'cost': {'amount': 1.08, 'currency': 'USD'}},
+                'stats': {
+                  'cost': {'amount': 1.08, 'currency': 'USD'},
+                },
               }, k.nextSeq)!,
             );
             k.push(
@@ -663,7 +686,10 @@ void main() {
     );
     addTearDown(kernel.dispose);
     final ended = <TurnEnded>[];
-    final sub = kernel.events.where((e) => e is TurnEnded).cast<TurnEnded>().listen(ended.add);
+    final sub = kernel.events
+        .where((e) => e is TurnEnded)
+        .cast<TurnEnded>()
+        .listen(ended.add);
     addTearDown(sub.cancel);
 
     kernel.send(const KernelTurn(id: 'e1', text: 'first'));
@@ -714,7 +740,7 @@ void main() {
         .listen(ended.add);
     addTearDown(sub.cancel);
 
-    // Turn 1: total_tokens only, no cost -> shown in TurnEnded, omitted from ledger.
+    // Turn 1: total_tokens only, no cost -> kept as unclassifiedTokens in ledger.
     kernel.send(const KernelTurn(id: 't1', text: 'hi'));
     await pumpEventQueue();
     transport.emit({
@@ -739,7 +765,7 @@ void main() {
     });
     await pumpEventQueue();
 
-    // Turn 2: total_tokens + positive cost -> shown in TurnEnded, ledger keeps cost with 0 input.
+    // Turn 2: total_tokens + positive cost -> kept as unclassifiedTokens with cost in ledger.
     kernel.send(const KernelTurn(id: 't2', text: 'hi 2'));
     await pumpEventQueue();
     transport.emit({
@@ -767,10 +793,16 @@ void main() {
     expect(ended[1].usage?.costUsd, closeTo(0.02, 1e-12));
 
     final calls = await ledger.ofSession('sess-tot');
-    expect(calls, hasLength(1));
-    expect(calls.single.input, 0);
-    expect(calls.single.output, 0);
-    expect(calls.single.total, 0);
-    expect(calls.single.costUsd, closeTo(0.02, 1e-12));
+    expect(calls, hasLength(2));
+    expect(calls[0].input, 0);
+    expect(calls[0].output, 0);
+    expect(calls[0].unclassifiedTokens, 1234);
+    expect(calls[0].total, 1234);
+    expect(calls[0].costUsd, isNull);
+    expect(calls[1].input, 0);
+    expect(calls[1].output, 0);
+    expect(calls[1].unclassifiedTokens, 2500);
+    expect(calls[1].total, 2500);
+    expect(calls[1].costUsd, closeTo(0.02, 1e-12));
   });
 }

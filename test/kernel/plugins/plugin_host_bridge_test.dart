@@ -2823,6 +2823,7 @@ void main() {
     test('events mode forwards fast launch, apply_flag_settings fast, live fast options, and PluginKernel toggle semantics', () async {
       late String instanceId;
       Map<Object?, Object?>? createParams;
+      final createArrived = Completer<void>();
       final selects = <Map<Object?, Object?>>[];
       final proc = makeProcess((ch, msg) {
         final id = msg['id'];
@@ -2836,6 +2837,7 @@ void main() {
           case 'session/create':
             createParams = (msg['params']! as Map).cast<Object?, Object?>();
             instanceId = createParams!['instanceId']! as String;
+            if (!createArrived.isCompleted) createArrived.complete();
             ch.sendResult(id, {'ok': true});
             ch.sendNotification('session/state', {
               'instanceId': instanceId,
@@ -2884,6 +2886,7 @@ void main() {
 
       late PluginKernel createdKernel;
       Map<String, List<KernelOption>> reportedFast = const {};
+      final fastReported = Completer<void>();
       final transport = await PluginClaudeTransport.start(
         ClaudeLaunch(cwd: cwd, model: 'gpt-6.3-astra', fast: 'fast'),
         pluginId: 'codex',
@@ -2893,6 +2896,9 @@ void main() {
         brief: const ForeignBrief(),
         onModelsChanged: (_, _, {contexts = const {}, fast = const {}}) {
           reportedFast = fast;
+          if (fast.isNotEmpty && !fastReported.isCompleted) {
+            fastReported.complete();
+          }
         },
         createKernel: (ctx) => createdKernel = makeKernel(
           ctx,
@@ -2921,7 +2927,8 @@ void main() {
         'request': {'subtype': 'initialize'},
       });
       await initDone;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await Future.wait([createArrived.future, fastReported.future])
+          .timeout(const Duration(seconds: 5));
 
       expect((createParams!['settings']! as Map)['fast'], 'fast');
       expect(createParams!['fast'], 'fast');

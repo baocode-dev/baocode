@@ -414,7 +414,7 @@ void main() {
   group('Antigravity plugin cutover integration', () {
     test(
       'ClaudeCodeKernel remaps legacy @agy/<model>, records AgyUsageMeter '
-      'turns & subagent usage, and exposes host-scoped plugin quota',
+      'turns & subagent usage, and exposes local plugin quota on remote cwd',
       () async {
         final previousPlugins = KernelPluginManager.current;
         final previousLedger = UsageLedger.current;
@@ -488,7 +488,8 @@ void main() {
 
         await kernel.refreshUsage(force: true);
         await pumpEventQueue();
-        expect(quotaRequests, [('antigravity', true, 'dev')]);
+        // Since plugins run locally over remote MCP, quota is shared (host: null).
+        expect(quotaRequests, [('antigravity', true, null)]);
         expect(kernel.usageAccount, 'al***th@example.com');
         expect(kernel.accountLimits, hasLength(1));
         expect(kernel.accountLimits.single.utilization, closeTo(0.75, 0.001));
@@ -523,8 +524,8 @@ void main() {
       },
     );
 
-    test('remote plugin failures mark RemotePluginSetups on ControlError, '
-        'ClaudeUnavailable detail, result error, and process exit', () async {
+    test('remote plugin failures leave RemotePluginSetups idle because '
+        'plugins run locally over remote MCP', () async {
       final previousPlugins = KernelPluginManager.current;
       KernelPluginManager.current = FakeAntigravityPluginManager();
       addTearDown(() => KernelPluginManager.current = previousPlugins);
@@ -563,14 +564,14 @@ void main() {
             'Antigravity is not installed. Install it in Plugins.',
           ),
         ),
-        PluginSetupStage.needsInstall,
+        PluginSetupStage.idle,
       );
       expect(
         await runCase(
           'ctrl-auth',
           start: (_) async => _ErrorInitCli('Authentication required'),
         ),
-        PluginSetupStage.needsSignIn,
+        PluginSetupStage.idle,
       );
 
       // ClaudeUnavailable carrying "not installed" in detail.
@@ -584,7 +585,7 @@ void main() {
             ),
           ),
         ),
-        PluginSetupStage.needsInstall,
+        PluginSetupStage.idle,
       );
 
       // Error result during a turn.
@@ -600,7 +601,7 @@ void main() {
             'result': 'Antigravity is not installed.',
           }),
         ),
-        PluginSetupStage.needsInstall,
+        PluginSetupStage.idle,
       );
       final resAuthCli = FakeCli();
       expect(
@@ -614,7 +615,7 @@ void main() {
             'result': 'Please sign in to continue.',
           }),
         ),
-        PluginSetupStage.needsSignIn,
+        PluginSetupStage.idle,
       );
 
       // Unexpected process exit.
@@ -629,7 +630,7 @@ void main() {
             'stderr': 'Antigravity is not installed',
           }),
         ),
-        PluginSetupStage.needsInstall,
+        PluginSetupStage.idle,
       );
       final exitAuthCli = FakeCli();
       expect(
@@ -642,7 +643,7 @@ void main() {
             'stderr': 'Error: not logged in',
           }),
         ),
-        PluginSetupStage.needsSignIn,
+        PluginSetupStage.idle,
       );
     });
 
@@ -702,8 +703,8 @@ void main() {
       expect(File(p.join(proj.path, 's-linked.jsonl')).existsSync(), isFalse);
     });
 
-    test('IoKernelPluginManager routes remote cwd RPCs through remoteBridge '
-        'with host prefix stripped', () async {
+    test('IoKernelPluginManager does not route remote cwd RPCs through '
+        'remoteBridge because plugins run locally', () async {
       final temp = Directory.systemTemp.createTempSync('kpm-remote-route-');
       addTearDown(() => temp.deleteSync(recursive: true));
       final kernelsDir = p.join(temp.path, 'kernels');
@@ -766,14 +767,14 @@ void main() {
         remoteSessionId: 'agy-1',
         cwd: remoteCwd,
       );
-      expect(snap?['title'], 'Remote');
+      expect(snap, isNull);
 
       final steps = await manager.readSwarmTranscript(
         'antigravity',
         conversationId: 'c1',
         cwd: remoteCwd,
       );
-      expect(steps, hasLength(1));
+      expect(steps, isEmpty);
 
       await manager.forgetSession(
         'antigravity',
@@ -787,30 +788,14 @@ void main() {
         prompt: 'hi',
         cwd: remoteCwd,
       );
-      expect(aux, 'Remote answer');
+      expect(aux, isNull);
 
       await manager.warmPlugin('antigravity', cwd: remoteCwd);
       await manager.refreshPluginModels('antigravity', cwd: remoteCwd);
 
-      expect(bridge.opened, [('dev', 'antigravity')]);
-      expect(bridge.rpcCalls.map((c) => c.$1).toList(), [
-        'plugin/restoreSwarm',
-        'plugin/readSwarmTranscript',
-        'plugin/forgetSession',
-        'plugin/auxiliaryPrompt',
-        'plugin/warm',
-        'plugin/models',
-      ]);
-      for (final call in bridge.rpcCalls.take(5)) {
-        expect(call.$2['cwd'], '/home/me/app', reason: call.$1);
-      }
-      expect(
-        manager
-            .cachedModelsOf('antigravity', host: 'dev')
-            .map((m) => m.id)
-            .toList(),
-        ['gemini-3-pro'],
-      );
+      expect(bridge.opened, isEmpty);
+      expect(bridge.rpcCalls, isEmpty);
+      expect(manager.cachedModelsOf('antigravity', host: 'dev'), isEmpty);
       expect(manager.cachedModelsOf('antigravity'), isEmpty);
     });
   });
