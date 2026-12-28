@@ -121,59 +121,55 @@ void main() {
     );
   }
 
-  test(
-    'reading enabledPlugins during initialize does not poison cache and '
-    'preserves cachedModelsOf after initialization',
-    () async {
-      writeInstalled([
-        _record(id: 'alpha', enabled: true),
-        _record(id: 'beta', enabled: false),
-      ]);
-      writeModelsCache({
-        'alpha': [
-          {'id': 'alpha-model-1', 'label': 'Alpha Model 1'},
-        ],
-      });
+  test('reading enabledPlugins during initialize does not poison cache and '
+      'preserves cachedModelsOf after initialization', () async {
+    writeInstalled([
+      _record(id: 'alpha', enabled: true),
+      _record(id: 'beta', enabled: false),
+    ]);
+    writeModelsCache({
+      'alpha': [
+        {'id': 'alpha-model-1', 'label': 'Alpha Model 1'},
+      ],
+    });
 
-      final manager = IoKernelPluginManager(
-        secrets: MemorySecretStore(),
-        bun: _FakeBun(),
-        kernelsDir: kernelsDir,
-        logsDir: logsDir,
-        dataDir: tempDir.path,
-        runtimeAssets: _FakeAssets(),
-        environment: () async => {'PATH': binDir},
-      );
-      addTearDown(manager.dispose);
+    final manager = IoKernelPluginManager(
+      secrets: MemorySecretStore(),
+      bun: _FakeBun(),
+      kernelsDir: kernelsDir,
+      logsDir: logsDir,
+      dataDir: tempDir.path,
+      runtimeAssets: _FakeAssets(),
+      environment: () async => {'PATH': binDir},
+    );
+    addTearDown(manager.dispose);
 
-      final snapshots = <List<String>>[];
-      manager.addListener(() {
-        snapshots.add([for (final r in manager.enabledPlugins) r.id]);
-      });
+    final snapshots = <List<String>>[];
+    manager.addListener(() {
+      snapshots.add([for (final r in manager.enabledPlugins) r.id]);
+    });
 
-      // Kick off cold-start initialization without awaiting it first,
-      // mirroring main.dart's unawaited(pluginManager.initialize()).
-      final initFuture = manager.initialize();
+    // Kick off cold-start initialization without awaiting it first,
+    // mirroring main.dart's unawaited(pluginManager.initialize()).
+    final initFuture = manager.initialize();
 
-      // Synchronous read before installed.json finishes loading must return
-      // empty transiently without memoizing an empty _enabledPluginsCache.
-      expect(manager.initialized, isFalse);
-      expect(manager.enabledPlugins, isEmpty);
+    // Synchronous read before installed.json finishes loading must return
+    // empty transiently without memoizing an empty _enabledPluginsCache.
+    expect(manager.initialized, isFalse);
+    expect(manager.enabledPlugins, isEmpty);
 
-      await initFuture;
+    await initFuture;
 
-      expect(manager.initialized, isTrue);
-      final afterFirst = manager.enabledPlugins;
-      final afterSecond = manager.enabledPlugins;
-      expect([for (final r in afterFirst) r.id], ['alpha']);
-      expect(identical(afterFirst, afterSecond), isTrue);
-      expect(snapshots, contains(equals(['alpha'])));
-      expect(
-        manager.cachedModelsOf('alpha').map((m) => m.id).toList(),
-        ['alpha-model-1'],
-      );
-    },
-  );
+    expect(manager.initialized, isTrue);
+    final afterFirst = manager.enabledPlugins;
+    final afterSecond = manager.enabledPlugins;
+    expect([for (final r in afterFirst) r.id], ['alpha']);
+    expect(identical(afterFirst, afterSecond), isTrue);
+    expect(snapshots, contains(equals(['alpha'])));
+    expect(manager.cachedModelsOf('alpha').map((m) => m.id).toList(), [
+      'alpha-model-1',
+    ]);
+  });
 
   test(
     'PluginTools.listOf awaits ready and runs CLI probes during cold start',
@@ -219,10 +215,9 @@ void main() {
 
       // Call plugin_list concurrently while initialize() is still in flight.
       final initFuture = manager.initialize();
-      final result = await PluginTools.listOf(
-        const {'include_catalog': true},
-        manager: manager,
-      );
+      final result = await PluginTools.listOf(const {
+        'include_catalog': true,
+      }, manager: manager);
       await initFuture;
 
       expect(manager.initialized, isTrue);
@@ -233,17 +228,13 @@ void main() {
 
       expect(byId.keys, containsAll(['cli-present', 'cli-missing', 'no-cli']));
       expect(byId['cli-present']!['cliFound'], isTrue);
-      expect(
-        byId['cli-present']!['cliPath'],
-        equals(presentBinary.path),
-      );
+      expect(byId['cli-present']!['cliPath'], equals(presentBinary.path));
       expect(byId['cli-missing']!['cliFound'], isFalse);
       expect(byId['cli-missing']!['cliPath'], isNull);
       expect(byId['no-cli']!['cliFound'], isNull);
       expect(byId['no-cli']!['cliPath'], isNull);
 
-      final catalog = (result['catalog'] as List)
-          .cast<Map<String, Object?>>();
+      final catalog = (result['catalog'] as List).cast<Map<String, Object?>>();
       final catalogEntry = catalog.singleWhere(
         (item) => item['id'] == 'catalog-cli',
       );

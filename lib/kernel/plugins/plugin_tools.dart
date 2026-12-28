@@ -192,8 +192,7 @@ abstract final class PluginTools {
     final includeCatalog = input['include_catalog'] == true;
     final hasCliSpec =
         manager.installed.any((record) => record.manifest.cli != null) ||
-        (includeCatalog &&
-            manager.catalog.any((entry) => entry.cli != null));
+        (includeCatalog && manager.catalog.any((entry) => entry.cli != null));
     if (manager.cliProbes.isEmpty && hasCliSpec) {
       await manager.probeClis().catchError((Object _) {});
     }

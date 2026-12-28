@@ -91,8 +91,10 @@ class IoKernelPluginManager extends KernelPluginManager {
        _logsDirOverride = logsDir,
        _dataDirOverride = dataDir,
        _environment = environment ?? ClaudeEnvironment.of,
-       _proxyEnvironment = proxyEnvironment ?? NetworkProxy.instance.environment,
-       _proxyRouteChanges = proxyRouteChanges ?? NetworkProxy.instance.routeChanges,
+       _proxyEnvironment =
+           proxyEnvironment ?? NetworkProxy.instance.environment,
+       _proxyRouteChanges =
+           proxyRouteChanges ?? NetworkProxy.instance.routeChanges,
        _onOpenUrl = onOpenUrl ?? ((uri) => openExternal(uri.toString())),
        _appVersion = appVersion ?? currentAppVersion,
        _verifyStagedOverride = verifyStaged {
