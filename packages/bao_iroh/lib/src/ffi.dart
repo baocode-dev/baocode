@@ -63,11 +63,28 @@ external void biEndpointConnect(
   int len,
 );
 
+@Native<Void Function(Int64, Int64, Pointer<Uint8>, Size)>(
+  symbol: 'bi_endpoint_connect_0rtt',
+  isLeaf: true,
+)
+external void biEndpointConnect0Rtt(
+  int req,
+  int handle,
+  Pointer<Uint8> args,
+  int len,
+);
+
 @Native<Void Function(Int64)>(
   symbol: 'bi_endpoint_network_change',
   isLeaf: true,
 )
 external void biEndpointNetworkChange(int handle);
+
+@Native<Void Function(Int64, Int64)>(
+  symbol: 'bi_endpoint_force_network_change',
+  isLeaf: true,
+)
+external void biEndpointForceNetworkChange(int req, int handle);
 
 @Native<Void Function(Int64, Int64)>(symbol: 'bi_endpoint_close', isLeaf: true)
 external void biEndpointClose(int req, int handle);
@@ -80,6 +97,30 @@ external void biConnectionOpen(int req, int handle);
   isLeaf: true,
 )
 external void biConnectionAccept(int req, int handle);
+
+@Native<Void Function(Int64, Int64)>(
+  symbol: 'bi_connection_open_v3',
+  isLeaf: true,
+)
+external void biConnectionOpenV3(int req, int handle);
+
+@Native<Void Function(Int64, Int64)>(
+  symbol: 'bi_connection_accept_v3',
+  isLeaf: true,
+)
+external void biConnectionAcceptV3(int req, int handle);
+
+@Native<Void Function(Int64, Int64)>(
+  symbol: 'bi_connection_handshake_confirmed',
+  isLeaf: true,
+)
+external void biConnectionHandshakeConfirmed(int req, int handle);
+
+@Native<Int32 Function(Int64)>(
+  symbol: 'bi_connection_is_early_data',
+  isLeaf: true,
+)
+external int biConnectionIsEarlyData(int handle);
 
 @Native<Void Function(Int64, Int64)>(symbol: 'bi_connection_info', isLeaf: true)
 external void biConnectionInfo(int req, int handle);
@@ -160,6 +201,33 @@ external void biStreamFinish(int req, int handle);
 
 @Native<Void Function(Int64)>(symbol: 'bi_stream_reset', isLeaf: true)
 external void biStreamReset(int handle);
+
+@Native<Void Function(Int64, Int64, Pointer<Uint8>, Size, Uint8)>(
+  symbol: 'bi_stream_v3_send',
+  isLeaf: true,
+)
+external void biStreamV3Send(
+  int req,
+  int handle,
+  Pointer<Uint8> data,
+  int len,
+  int extraFlags,
+);
+
+@Native<Void Function(Int64, Int64, Pointer<Uint8>, Size, Uint8)>(
+  symbol: 'bi_stream_v3_send_raw',
+  isLeaf: true,
+)
+external void biStreamV3SendRaw(
+  int req,
+  int handle,
+  Pointer<Uint8> data,
+  int len,
+  int extraFlags,
+);
+
+@Native<Void Function(Int64, Int64)>(symbol: 'bi_stream_v3_recv', isLeaf: true)
+external void biStreamV3Recv(int req, int handle);
 
 @Native<Void Function(Int64, Int64, Pointer<Uint8>, Size)>(
   symbol: 'bi_raw_stream_write',

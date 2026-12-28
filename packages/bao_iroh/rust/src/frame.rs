@@ -35,8 +35,8 @@ static DECODE_WIRE_BYTES: AtomicU64 = AtomicU64::new(0);
 static DECODE_RAW_BYTES: AtomicU64 = AtomicU64::new(0);
 static DECODE_FRAMES: AtomicU64 = AtomicU64::new(0);
 
-/// Cumulative compression/framing statistics for [`frame`].
-#[derive(Debug, Clone, Copy, Serialize)]
+/// Cumulative compression/framing statistics for [`frame`] and [`crate::frame_v3`].
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameStatsSnapshot {
     pub encode_raw_bytes: u64,
@@ -49,6 +49,19 @@ pub struct FrameStatsSnapshot {
     pub decode_raw_bytes: u64,
     pub decode_frames: u64,
     pub compression_ratio: f64,
+    pub v3_encode_raw_bytes: u64,
+    pub v3_encode_wire_bytes: u64,
+    pub v3_encode_frames: u64,
+    pub v3_encode_compressed_frames: u64,
+    pub v3_encode_dict_frames: u64,
+    pub v3_encode_raw_passthrough_bytes: u64,
+    pub v3_encode_raw_passthrough_frames: u64,
+    pub v3_decode_wire_bytes: u64,
+    pub v3_decode_raw_bytes: u64,
+    pub v3_decode_frames: u64,
+    pub v3_compression_ratio: f64,
+    pub v3_dict_id: u8,
+    pub v3_dict_sha256: &'static str,
 }
 
 pub fn stats() -> FrameStatsSnapshot {
@@ -59,6 +72,7 @@ pub fn stats() -> FrameStatsSnapshot {
     } else {
         encode_wire_bytes as f64 / encode_raw_bytes as f64
     };
+    let v3 = crate::frame_v3::stats();
     FrameStatsSnapshot {
         encode_raw_bytes,
         encode_wire_bytes,
@@ -70,6 +84,19 @@ pub fn stats() -> FrameStatsSnapshot {
         decode_raw_bytes: DECODE_RAW_BYTES.load(Ordering::Relaxed),
         decode_frames: DECODE_FRAMES.load(Ordering::Relaxed),
         compression_ratio,
+        v3_encode_raw_bytes: v3.encode_raw_bytes,
+        v3_encode_wire_bytes: v3.encode_wire_bytes,
+        v3_encode_frames: v3.encode_frames,
+        v3_encode_compressed_frames: v3.encode_compressed_frames,
+        v3_encode_dict_frames: v3.encode_dict_frames,
+        v3_encode_raw_passthrough_bytes: v3.encode_raw_passthrough_bytes,
+        v3_encode_raw_passthrough_frames: v3.encode_raw_passthrough_frames,
+        v3_decode_wire_bytes: v3.decode_wire_bytes,
+        v3_decode_raw_bytes: v3.decode_raw_bytes,
+        v3_decode_frames: v3.decode_frames,
+        v3_compression_ratio: v3.compression_ratio,
+        v3_dict_id: v3.dict_id,
+        v3_dict_sha256: v3.dict_sha256,
     }
 }
 
