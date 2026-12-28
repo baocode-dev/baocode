@@ -110,14 +110,28 @@ class ChannelAttentionHost implements AttentionHost {
   static bool get _available => AppPlatform.isMacOS || AppPlatform.isWindows;
 
   void Function(String? id)? _onOpen;
+  void Function()? _onWillSleep;
+  void Function()? _onDidWake;
 
   @override
   set onOpen(void Function(String? id)? handler) => _onOpen = handler;
+
+  /// Called when the OS reports the machine is about to sleep
+  /// (`NSWorkspace.willSleepNotification` / `PBT_APMSUSPEND`).
+  set onWillSleep(void Function()? handler) => _onWillSleep = handler;
+
+  /// Called when the OS reports the machine woke from sleep
+  /// (`NSWorkspace.didWakeNotification` / `PBT_APMRESUME*`).
+  set onDidWake(void Function()? handler) => _onDidWake = handler;
 
   Future<Object?> _handle(MethodCall call) async {
     switch (call.method) {
       case 'open':
         _onOpen?.call(call.arguments as String?);
+      case 'willSleep':
+        _onWillSleep?.call();
+      case 'didWake':
+        _onDidWake?.call();
       // Windows: the tray icon could not go up (Shell_NotifyIcon's error).
       case 'trayFailed':
         appEvent('tray', 'icon not added: error ${call.arguments}');
