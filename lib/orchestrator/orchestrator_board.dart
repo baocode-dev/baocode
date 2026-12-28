@@ -21,6 +21,10 @@ const String orchestratorCoordinatorName = '指挥官';
 /// automatic worker turn-error wakeups).
 const String orchestratorSystemName = 'system';
 
+/// Whether [raw] matches the reserved framework sender name case-insensitively.
+bool isOrchestratorSystemName(String raw) =>
+    raw.trim().toLowerCase() == orchestratorSystemName;
+
 /// Normalizes an agent/kernel display label to its canonical kernel/plugin id.
 String canonicalOrchestratorAgentId(String raw) {
   final value = raw.trim().toLowerCase();
@@ -788,6 +792,10 @@ bool isOrchestratorMessageUnreadFor(
 }) {
   if (msg.from == participant) return false;
   if (msg.isClose) return false;
+  if (isOrchestratorSystemName(msg.from) &&
+      participant != orchestratorCoordinatorName) {
+    return false;
+  }
   if (msg.from == orchestratorCoordinatorName &&
       msg.isDone &&
       msg.mentions.isEmpty &&
@@ -1222,7 +1230,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
         if (!event.isDone) {
           closed = false;
         }
-        final sender = from == orchestratorSystemName ? null : findMember(from);
+        final sender = isOrchestratorSystemName(from) ? null : findMember(from);
         if (sender != null) {
           sender.postsCount += 1;
           sender.lastPostSeq = event.seq;
@@ -1390,7 +1398,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
   final edgeMap = <(String, String), ({int direct, int viaAll})>{};
 
   for (final msg in messages) {
-    if (msg.from == orchestratorSystemName) continue;
+    if (isOrchestratorSystemName(msg.from)) continue;
     final directTargets = <String>{};
     for (final to in msg.mentions) {
       if (to == msg.from) continue;

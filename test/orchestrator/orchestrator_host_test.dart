@@ -61,7 +61,12 @@ class _EffortSetting implements ModelSetting {
 }
 
 class _FakeKernel
-    implements AgentKernel, SelectsModel, SelectsEffort, ConfirmsModelSwitch {
+    implements
+        AgentKernel,
+        SelectsModel,
+        SelectsEffort,
+        ConfirmsModelSwitch,
+        LoadsHistory {
   _FakeKernel(
     this.descriptor, {
     required this.sessionId,
@@ -145,6 +150,32 @@ class _FakeKernel
   Stream<KernelEvent> get events => _events.stream;
 
   KernelHealth _health = const KernelHealth(KernelHealthStatus.ready);
+  bool _loadingHistory = false;
+
+  @override
+  bool get loadingHistory => _loadingHistory;
+
+  @override
+  bool get hasEarlierHistory => false;
+
+  @override
+  bool get loadingEarlier => false;
+
+  @override
+  Future<void> loadEarlier() async {}
+
+  @override
+  Future<List<({String promptUuid, int occurrences})>> searchEarlier(
+    RegExp pattern,
+  ) async => const [];
+
+  @override
+  Future<void> loadUntil(String promptUuid) async {}
+
+  void setLoadingHistory(bool loading) {
+    _loadingHistory = loading;
+    _events.add(KernelInfoChanged(++_seq));
+  }
 
   @override
   KernelHealth get health => _health;
@@ -1784,8 +1815,7 @@ void main() {
       },
     );
 
-    test('does not wake coordinator on user stop, pause, kill, done, closed board, '
-        'or when worker already notified coordinator', () async {
+    test('does not wake coordinator on user stop, pause, kill, done, or closed board', () async {
       setupWorkspace(stallDelay: const Duration(seconds: 60));
       final project = workspace.projectAt('/repo');
       final wThread = workspace.startAgent(project, hideFromSidebar: true);
@@ -1821,26 +1851,34 @@ void main() {
       wKernel.finishLastTurn(reply: 'ok');
       await Future<void>.delayed(Duration.zero);
 
-      // 3. Worker already notified coordinator during the failing turn.
+      // 3. Worker mid-turn progress post mentioning coordinator MUST NOT swallow
+      //    a subsequent fatal error later in the same turn.
       wThread.session.send(const ComposerMessage(text: 'turn 3'));
       await Future<void>.delayed(Duration.zero);
       await runtime.postMessage(
         from: '后端',
-        text: '@指挥官 I ran into a server error and need help',
+        text: '@指挥官 Reading files and running checks',
       );
       await Future<void>.delayed(const Duration(milliseconds: 10));
       final coordAfterWorkerPost = coordKernel.receivedTurns.length;
       expect(coordAfterWorkerPost, 1);
-      wKernel.emitError('HTTP 500 after self-report');
+      coordKernel.finishLastTurn(reply: 'Noted progress');
+      await Future<void>.delayed(Duration.zero);
+      wKernel.emitError('HTTP 500 after progress update');
       wKernel.finishLastTurn(interrupted: true);
       await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(coordKernel.receivedTurns, hasLength(coordAfterWorkerPost));
+      expect(coordKernel.receivedTurns, hasLength(coordAfterWorkerPost + 1));
       expect(
-        runtime.snapshot.messages.where(
-          (m) => m.from == orchestratorSystemName,
-        ),
-        isEmpty,
+        coordKernel.receivedTurns.last.text,
+        contains('HTTP 500 after progress update'),
       );
+      final systemPostsAfterProgress = runtime.snapshot.messages
+          .where((m) => m.from == orchestratorSystemName)
+          .toList();
+      expect(systemPostsAfterProgress, hasLength(1));
+      expect(systemPostsAfterProgress.single.text, contains('resume'));
+      coordKernel.finishLastTurn(reply: 'Ack error');
+      await Future<void>.delayed(Duration.zero);
 
       // 4. Worker marked [done].
       await runtime.postMessage(from: '后端', text: '@指挥官 [done] finished');
@@ -2037,6 +2075,225 @@ void main() {
         coordKernel.receivedTurns.last.text,
         contains('HTTP 500: AI配置状态为不可用'),
       );
+    });
+
+    test('old NoticeItem from turn 1 does not mask turn 2 silent interrupted crash', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      // Turn 1 fails with a NoticeItem error.
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+      await Future<void>.delayed(Duration.zero);
+      wKernel.emitError('HTTP 500: first failure');
+      wKernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, hasLength(1));
+      expect(
+        coordKernel.receivedTurns.single.text,
+        contains('HTTP 500: first failure'),
+      );
+      coordKernel.finishLastTurn(reply: 'Ack 1');
+      await Future<void>.delayed(Duration.zero);
+
+      // Turn 2 starts and crashes silently with NO UserMessageItem and NO new
+      // NoticeItem — only TurnStarted + TurnEnded(interrupted: true).
+      wKernel.send(const KernelTurn(id: 'turn-2-direct', text: 'resume'));
+      wKernel.setHealth(
+        const KernelHealth(
+          KernelHealthStatus.failed,
+          message: 'Process crashed on turn 2',
+        ),
+      );
+      wKernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(coordKernel.receivedTurns, hasLength(2));
+      expect(
+        coordKernel.receivedTurns.last.text,
+        contains('Process crashed on turn 2'),
+      );
+    });
+
+    test('loadingHistory replay ignores historical errors and wakes on subsequent real failure', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+      wKernel.setLoadingHistory(true);
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Resume API',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      // Replay old error notice and interrupted turn while loadingHistory=true.
+      wKernel.emitError('HTTP 500: stale history error');
+      wKernel.send(const KernelTurn(id: 'hist-turn', text: 'old'));
+      wKernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, isEmpty);
+
+      // History finishes loading -> historical errors remain silently seeded.
+      wKernel.setLoadingHistory(false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, isEmpty);
+      expect(
+        runtime.snapshot.messages.where(
+          (m) => isOrchestratorSystemName(m.from),
+        ),
+        isEmpty,
+      );
+
+      // Subsequent real failure after history load DOES wake coordinator.
+      wThread.session.send(const ComposerMessage(text: 'new turn'));
+      await Future<void>.delayed(Duration.zero);
+      wKernel.emitError('HTTP 503: fresh failure');
+      wKernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, hasLength(1));
+      expect(
+        coordKernel.receivedTurns.single.text,
+        contains('HTTP 503: fresh failure'),
+      );
+    });
+
+    test('stop() immediately followed by next turn error re-arms wakeup, '
+        'interrupted=false with NoticeItem still wakes, and coordinatorPaused suppresses wake', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      // 1. User stop() suppresses wakeup.
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+      await Future<void>.delayed(Duration.zero);
+      wKernel.emitError('Cancelled');
+      wThread.session.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, isEmpty);
+
+      // 2. Immediately starting next turn and emitting error with
+      //    interrupted=false MUST re-arm and wake coordinator.
+      wThread.session.send(const ComposerMessage(text: 'turn 2'));
+      await Future<void>.delayed(Duration.zero);
+      wKernel.emitError('HTTP 500: after stop');
+      wKernel.finishLastTurn(interrupted: false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, hasLength(1));
+      expect(
+        coordKernel.receivedTurns.single.text,
+        contains('HTTP 500: after stop'),
+      );
+      coordKernel.finishLastTurn(reply: 'Ack');
+      await Future<void>.delayed(Duration.zero);
+
+      // 3. coordinatorPaused == true suppresses error wakeup.
+      await runtime.pauseMember(orchestratorCoordinatorName);
+      wThread.session.send(const ComposerMessage(text: 'turn 3'));
+      await Future<void>.delayed(Duration.zero);
+      wKernel.emitError('HTTP 500 while coord paused');
+      wKernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, hasLength(1));
+    });
+
+    test(
+      'successful rate-limit handover emits no spurious system error post',
+      () async {
+        setupWorkspace(stallDelay: const Duration(seconds: 60));
+        final project = workspace.projectAt('/repo');
+        final wThread = workspace.startAgent(project, hideFromSidebar: true);
+        wThread.session;
+        final wKernel = spawnedKernels.last;
+
+        await runtime.recordSpawn(
+          name: '后端',
+          sessionId: wKernel.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Build API',
+        );
+        host.attachWorkerThread('后端', wThread);
+
+        wThread.session.send(const ComposerMessage(text: 'turn 1'));
+        await Future<void>.delayed(Duration.zero);
+        wKernel.emitError('429 rate limit exceeded');
+        wKernel.finishLastTurn(interrupted: true);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(
+          runtime.snapshot.messages.where(
+            (m) => isOrchestratorSystemName(m.from),
+          ),
+          isEmpty,
+        );
+        expect(coordKernel.receivedTurns, isEmpty);
+      },
+    );
+
+    test('wakeCoordinator delivers system post even when legacy board has killed member named system', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60));
+      final boardKey = runtime.boardKey;
+      final now = DateTime.utc(2026, 12, 28, 10, 0);
+      await runtime.boardStore.appendRawEvent(
+        boardKey,
+        OrchestratorEvent(
+          seq: 1,
+          ts: now,
+          type: OrchestratorEventType.spawn,
+          name: orchestratorSystemName,
+          sessionId: 'legacy-sys',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Legacy',
+        ),
+      );
+      await runtime.boardStore.appendRawEvent(
+        boardKey,
+        OrchestratorEvent(
+          seq: 2,
+          ts: now,
+          type: OrchestratorEventType.kill,
+          name: orchestratorSystemName,
+        ),
+      );
+      await runtime.loadFromDisk(boardKey);
+
+      await host.wakeCoordinator(
+        from: orchestratorSystemName,
+        message: '[error] Worker failed',
+        seq: 3,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, hasLength(1));
+      expect(coordKernel.receivedTurns.single.text, contains('[error]'));
     });
   });
 }

@@ -849,6 +849,17 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (trimmedName.isEmpty) {
       throw ArgumentError.value(name, 'name', 'Worker name must not be empty');
     }
+    final lowerName = trimmedName.toLowerCase();
+    if (trimmedName == orchestratorCoordinatorName ||
+        lowerName == 'coordinator' ||
+        lowerName == 'all' ||
+        isOrchestratorSystemName(trimmedName)) {
+      throw OrchestratorGateException(
+        code: 'reserved_member_name',
+        message: 'Cannot spawn worker with reserved name "$trimmedName".',
+        nextAction: 'Allocate a unique short name via allocateShortName().',
+      );
+    }
     final trimmedSid = sessionId.trim();
     final canonicalAgent = canonicalOrchestratorAgentId(agent);
     final normalizedFiles = [
@@ -859,7 +870,6 @@ class OrchestratorRuntime extends ChangeNotifier {
 
     // Defense-in-depth: re-verify duplicate active name & files_owned overlap
     // against both snapshot members and other in-flight reservations.
-    final lowerName = trimmedName.toLowerCase();
     for (final active in snapshot.members) {
       if (active.status != OrchestratorLiveStatus.killed &&
           active.name.toLowerCase() == lowerName) {
@@ -1131,25 +1141,27 @@ class OrchestratorRuntime extends ChangeNotifier {
     // Do NOT advance the sender's read cursor across earlier unread peer
     // messages — only advance when no unread messages exist between prevRead
     // and this newly appended seq.
-    final killedBefore = {
-      for (final m in preSnap.members)
-        if (m.status == OrchestratorLiveStatus.killed) m.name,
-    };
-    final prevRead = lastReadSeqFor(canonicalFrom);
-    final hasEarlierUnread = preSnap.messages.any(
-      (m) =>
-          m.seq > prevRead &&
-          m.seq < event.seq &&
-          isOrchestratorMessageUnreadFor(
-            m,
-            canonicalFrom,
-            killedMembers: killedBefore,
-          ),
-    );
-    if (!hasEarlierUnread) {
-      _lastReadSeq[canonicalFrom] = math.max(prevRead, event.seq);
-      _invalidateSnapshot();
-      _schedulePersistReadCursors();
+    if (!isOrchestratorSystemName(canonicalFrom)) {
+      final killedBefore = {
+        for (final m in preSnap.members)
+          if (m.status == OrchestratorLiveStatus.killed) m.name,
+      };
+      final prevRead = lastReadSeqFor(canonicalFrom);
+      final hasEarlierUnread = preSnap.messages.any(
+        (m) =>
+            m.seq > prevRead &&
+            m.seq < event.seq &&
+            isOrchestratorMessageUnreadFor(
+              m,
+              canonicalFrom,
+              killedMembers: killedBefore,
+            ),
+      );
+      if (!hasEarlierUnread) {
+        _lastReadSeq[canonicalFrom] = math.max(prevRead, event.seq);
+        _invalidateSnapshot();
+        _schedulePersistReadCursors();
+      }
     }
 
     if (canonicalFrom == orchestratorCoordinatorName &&
@@ -2126,7 +2138,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (base.isEmpty ||
         base == orchestratorCoordinatorName ||
         lowerBase == 'coordinator' ||
-        lowerBase == orchestratorSystemName ||
+        isOrchestratorSystemName(base) ||
         lowerBase == 'all') {
       base = '成员';
     }
@@ -2434,6 +2446,9 @@ class OrchestratorRuntime extends ChangeNotifier {
         trimmed.toLowerCase() == 'coordinator' ||
         trimmed == orchestratorCoordinatorName) {
       return orchestratorCoordinatorName;
+    }
+    if (isOrchestratorSystemName(trimmed)) {
+      return orchestratorSystemName;
     }
     final member = snapshot.memberByNameOrSession(trimmed);
     return member?.name ?? trimmed;

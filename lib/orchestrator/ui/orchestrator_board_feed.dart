@@ -86,10 +86,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     List<InlineSpan>
   >
   _richSpanCache =
-      <
-        (int, String, int, Brightness, Color, Color, Color),
-        List<InlineSpan>
-      >{};
+      <(int, String, int, Brightness, Color, Color, Color), List<InlineSpan>>{};
 
   Timer? _highlightTimer;
 
@@ -112,8 +109,9 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     _syncMembersIndex(widget.members);
     _syncMessageMeta(widget.messages);
     final initialFiltered = _filteredMessages(widget.messages, _selectedPoster);
-    _lastSeenFilteredSeq =
-        initialFiltered.isEmpty ? 0 : initialFiltered.last.seq;
+    _lastSeenFilteredSeq = initialFiltered.isEmpty
+        ? 0
+        : initialFiltered.last.seq;
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -122,9 +120,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   }
 
   void _syncMembersIndex(List<OrchestratorMemberView> members) {
-    _membersByLower = {
-      for (final m in members) m.name.trim().toLowerCase(): m,
-    };
+    _membersByLower = {for (final m in members) m.name.trim().toLowerCase(): m};
   }
 
   void _syncMessageMeta(List<OrchestratorBoardMessage> messages) {
@@ -133,7 +129,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     final counts = <String, int>{};
     final seqs = <int>{};
     for (final m in messages) {
-      if (seenPosters.add(m.from)) {
+      if (!isOrchestratorSystemName(m.from) && seenPosters.add(m.from)) {
         posters.add(m.from);
       }
       counts[m.from] = (counts[m.from] ?? 0) + 1;
@@ -142,9 +138,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     _posters = posters;
     _posterCounts = counts;
     _existingSeqs = seqs;
-    _existingSeqsHash = Object.hashAll(
-      messages.map((m) => m.seq),
-    );
+    _existingSeqsHash = Object.hashAll(messages.map((m) => m.seq));
     _rowKeys.removeWhere((seq, _) => !seqs.contains(seq));
     _tokenCache.removeWhere((key, _) => !seqs.contains(key.$1));
     _richSpanCache.removeWhere(
@@ -280,8 +274,9 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
       if (needsClearFilter) {
         _selectedPoster = null;
         _unseenNewCount = 0;
-        _lastSeenFilteredSeq =
-            widget.messages.isEmpty ? 0 : widget.messages.last.seq;
+        _lastSeenFilteredSeq = widget.messages.isEmpty
+            ? 0
+            : widget.messages.last.seq;
       }
       _highlightedSeq = seq;
     });
@@ -305,11 +300,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   }
 
   void _revealRowContext(BuildContext ctx) {
-    Scrollable.ensureVisible(
-      ctx,
-      duration: Duration.zero,
-      alignment: 0.25,
-    );
+    Scrollable.ensureVisible(ctx, duration: Duration.zero, alignment: 0.25);
   }
 
   void _scheduleRevealSeq(
@@ -513,9 +504,8 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
                   kernelId: info.kernelId,
                   outbound: isOrchestratorCoordinatorName(poster),
                   selected: _selectedPoster == poster,
-                  onTap: () => _selectPoster(
-                    _selectedPoster == poster ? null : poster,
-                  ),
+                  onTap: () =>
+                      _selectPoster(_selectedPoster == poster ? null : poster),
                 );
               }(),
             ],
@@ -534,6 +524,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     final rowKey = _rowKeys.putIfAbsent(msg.seq, GlobalKey.new);
     final isHighlighted = _highlightedSeq == msg.seq;
     final isCoord = isOrchestratorCoordinatorName(msg.from);
+    final isSystem = isOrchestratorSystemName(msg.from);
     final senderInfo = _senderInfo(msg.from);
     final hasMentions = msg.isAll || msg.mentions.isNotEmpty;
     final mentionSummary = msg.isAll
@@ -580,7 +571,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
                         ? constraints.maxWidth
                         : 320.0;
                     final senderWidget = GestureDetector(
-                      onTap: widget.onOpenSender == null || isCoord
+                      onTap: widget.onOpenSender == null || isCoord || isSystem
                           ? null
                           : () => widget.onOpenSender!(msg.from),
                       child: Text(
@@ -873,11 +864,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
 
     return Text.rich(
       TextSpan(
-        style: TextStyle(
-          color: AppColors.text,
-          fontSize: 12,
-          height: 1.42,
-        ),
+        style: TextStyle(color: AppColors.text, fontSize: 12, height: 1.42),
         children: spans,
       ),
     );

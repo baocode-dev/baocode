@@ -417,7 +417,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       }
     }
     for (final m in messages) {
-      if (m.from != orchestratorSystemName) {
+      if (!isOrchestratorSystemName(m.from)) {
         addNode(m.from);
       }
       for (final target in m.mentions) {
@@ -425,7 +425,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       }
     }
     for (final e in snapshot.edges) {
-      if (e.from != orchestratorSystemName) {
+      if (!isOrchestratorSystemName(e.from)) {
         addNode(e.from);
       }
       addNode(e.to);

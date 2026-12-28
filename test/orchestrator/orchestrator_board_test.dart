@@ -736,6 +736,17 @@ Also cc @typo.
           isFalse,
         );
         expect(snap.messages, hasLength(2));
+        expect(
+          isOrchestratorMessageUnreadFor(
+            snap.messages.last,
+            orchestratorCoordinatorName,
+          ),
+          isTrue,
+        );
+        expect(
+          isOrchestratorMessageUnreadFor(snap.messages.last, 'worker-a'),
+          isFalse,
+        );
       },
     );
   });

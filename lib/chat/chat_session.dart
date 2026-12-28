@@ -1849,6 +1849,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     // history edit box immediately rather than on a later unrelated event.
     final countsAsUserSend = fromUser && !isAgentMessage;
     if (countsAsUserSend) _userSendSeq++;
+    if (!wasBusy) _lastTurnUserStopped = false;
     if (wasBusy && now) _userStoppedTurnId = _transcript.activeTurn;
     _kernel.send(turn);
     if (wasBusy && kernelIndex != null) {
