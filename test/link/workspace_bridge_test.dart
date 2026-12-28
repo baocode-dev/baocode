@@ -2032,24 +2032,153 @@ void main() {
       '/private/etc/master.passwd',
       r'\\?\C:\Users\alice\AppData\Roaming\baocode\state\mobile.json',
       r'C:\Users\alice\.ssh\id_rsa::$DATA',
+      r'\\server\share\state\mobile.json::$DATA',
+      r'C:.ssh\id_rsa',
+      r'C:foo\.ssh\id_rsa',
+      r'C:state\mobile.json::$DATA',
+      r'C:baocode\state\mobile.json::$DATA',
+      '/Users/alice/dir:2026/.ssh/id_rsa',
     ]) {
       expect(
-        WorkspaceBridge.isSensitiveExternalPath(blocked),
+        WorkspaceBridge.isSensitiveExternalPath(blocked, isWindows: false),
         isTrue,
         reason: 'expected blocked: $blocked',
       );
     }
+    expect(
+      WorkspaceBridge.isSensitiveExternalPath(
+        r'.baocode/state/mobile.json::$DATA',
+        isWindows: true,
+      ),
+      isTrue,
+    );
     for (final allowed in [
       '/tmp/a.log',
       '/Users/alice/Documents/notes.md',
       '/var/log/system.log',
+      // POSIX directory and file names may legitimately contain `:`.
+      '/Users/alice/project:2026/notes.md',
+      '/tmp/build:1/output.log',
     ]) {
       expect(
-        WorkspaceBridge.isSensitiveExternalPath(allowed),
+        WorkspaceBridge.isSensitiveExternalPath(allowed, isWindows: false),
         isFalse,
         reason: 'expected allowed: $allowed',
       );
     }
+  });
+
+  test('LinkMethods.ping returns ok and timestamp', () async {
+    final ws = Workspace.mock();
+    final (client, server) = await peers();
+    final b = WorkspaceBridge(
+      workspace: ws,
+      peer: server,
+      device: () => const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+    )..start();
+    addTearDown(() async {
+      b.dispose();
+      ws.dispose();
+      await client.close();
+      await server.close();
+    });
+
+    final reply =
+        await b.handle(LinkMethods.ping, const {}) as Map<String, Object?>;
+    expect(reply['ok'], isTrue);
+    expect(reply['ts'], isA<int>());
+  });
+
+  test('urgent interaction during deferred away reload emits clean full '
+      'snapshot without slimmer race', () async {
+    FakeCli? activeCli;
+    late final KernelDescriptor desc;
+    desc = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: _KeptCatalog(),
+      create: (context) => ClaudeCodeKernel(
+        desc,
+        KernelContext(
+          cwd: '/p',
+          resume: SessionRecord(
+            id: 's-urgent',
+            title: 'urgent',
+            updatedAt: DateTime(2026),
+            cwd: '/p',
+          ),
+        ),
+        start: (_) async => activeCli = FakeCli(),
+        readHistoryPage: (session, {required turns, before}) async =>
+            page(['u1', 'u2']),
+      ),
+    );
+    final ws = Workspace(projects: const [Project('p', '/p')], kernels: [desc]);
+    await ws.refresh();
+    final thread = ws.threads.firstWhere((t) => t.record?.id == 'k');
+    final (client, server) = await peers();
+    final events = <LinkEvent>[];
+    final sub = client.events.listen(events.add);
+    final b = WorkspaceBridge(
+      workspace: ws,
+      peer: server,
+      device: () => const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+      hasPushToken: () => false,
+      throttle: const Duration(milliseconds: 10),
+    )..start();
+    addTearDown(() async {
+      await sub.cancel();
+      b.dispose();
+      ws.dispose();
+      await client.close();
+      await server.close();
+    });
+
+    final sid = WorkspaceBridge.idOf(thread);
+    await b.handle(LinkMethods.open, {'session': sid});
+    await b.handle(LinkMethods.choose, {
+      'session': sid,
+      'kind': 'mode',
+      'option': 'default',
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    events.clear();
+
+    // Reload while away creates a deferred `_pendingFull` follow.
+    b.setAway(true);
+    ws.reload(thread);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(events.where((e) => e.name == LinkEvents.session), isEmpty);
+    expect(activeCli, isNotNull);
+
+    // An urgent permission prompt arrives without a push token: must bypass
+    // away suppression as a clean full snapshot (`start == 0`) with the
+    // interaction included.
+    activeCli!.push({
+      'type': 'control_request',
+      'request_id': 'req-1',
+      'request': {
+        'subtype': 'can_use_tool',
+        'tool_name': 'Bash',
+        'input': {'command': 'ls', 'description': 'List'},
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(thread.session.pendingInteraction, isNotNull);
+
+    b.setAway(false);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    final updates = events
+        .where((e) => e.name == LinkEvents.session)
+        .map((e) => LinkSessionUpdate.fromJson(e.data! as Map<String, Object?>))
+        .toList();
+    expect(updates, isNotEmpty);
+    expect(updates.first.start, 0);
+    expect(updates.first.interaction, isNotNull);
+    await pumpEventQueue();
   });
 
   test(

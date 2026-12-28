@@ -244,12 +244,19 @@ class LinkHost extends ChangeNotifier {
     this.relayFailover = const Duration(seconds: 5),
     this.relayRecheck = const Duration(minutes: 2),
     this.relayHeal = const Duration(seconds: 30),
+    this.wakeCheckInterval = const Duration(seconds: 15),
+    this.wakeJumpThreshold = const Duration(seconds: 45),
+    DateTime Function()? clock,
   }) : platform = platform ?? LinkPlatform.current(),
        screenHost = screenHost ?? ScreenHostService(),
-       _ownsScreenHost = screenHost == null {
+       _ownsScreenHost = screenHost == null,
+       _clock = clock ?? DateTime.now {
     this.screenHost.addListener(_onScreenHostChanged);
     if (this.platform case final LinkBranchUpdates updates) {
       updates.onBranchUpdated = _onBranchUpdated;
+    }
+    if (this.platform case final LinkProxyUpdates updates) {
+      updates.onProxyChanged = _onProxyChanged;
     }
   }
 
@@ -309,6 +316,18 @@ class LinkHost extends ChangeNotifier {
   /// pinned relay to fail over to) before probing and rebinding a wedged
   /// endpoint (e.g. after sleep/wake or VPN/TUN changes).
   final Duration relayHeal;
+
+  /// How often the wall clock is checked for sleep/wake jumps.
+  final Duration wakeCheckInterval;
+
+  /// Minimum wall-clock jump between wake ticks treated as a system wake.
+  final Duration wakeJumpThreshold;
+
+  final DateTime Function() _clock;
+  Timer? _wakeTimer;
+  DateTime? _lastWakeTick;
+  bool _rebindingForProxy = false;
+  bool _proxyRebindPending = false;
 
   bool get supported => platform != null;
 
@@ -370,11 +389,15 @@ class LinkHost extends ChangeNotifier {
   /// [_recheck] is for the relay kept to being out of reach.
   bool _recheckDown = false;
   bool _rechecking = false;
+  bool _recheckPending = false;
+  int _recheckGen = 0;
 
   /// Self-healing timer for auto mode or single-relay pinned mode when the
   /// endpoint loses its relay connection while the relay itself is reachable.
   Timer? _healTimer;
   bool _healing = false;
+  bool _healPending = false;
+  int _healGen = 0;
   int _healStep = 0;
 
   int _linkPort = defaultLinkPort;
@@ -619,6 +642,7 @@ class LinkHost extends ChangeNotifier {
     final json = _toJson();
     return _saving = _saving.then(
       (_) => platform.write(json).catchError((Object error) {
+        appEvent('link', 'save mobile.json failed: $error');
         debugPrint('mobile.json not kept: $error');
       }),
     );
@@ -779,6 +803,97 @@ class LinkHost extends ChangeNotifier {
     for (final connection in _connections) {
       connection.bridge?.refreshState();
     }
+  }
+
+  void _onProxyChanged() {
+    if (_disposed || !_enabled) return;
+    if (_rebindingForProxy) {
+      _proxyRebindPending = true;
+      return;
+    }
+    if (_status != LinkHostStatus.listening &&
+        _status != LinkHostStatus.failed) {
+      return;
+    }
+    _rebindingForProxy = true;
+    unawaited(() async {
+      try {
+        do {
+          _proxyRebindPending = false;
+          appEvent('link', 'proxy route changed; rebinding endpoint');
+          await _stop();
+          if (_enabled && !_disposed) await _start();
+        } while (_proxyRebindPending &&
+            _enabled &&
+            !_disposed &&
+            (_status == LinkHostStatus.listening ||
+                _status == LinkHostStatus.failed));
+      } finally {
+        _proxyRebindPending = false;
+        _rebindingForProxy = false;
+      }
+    }());
+  }
+
+  void _startWakeMonitor() {
+    _cancelWakeMonitor();
+    if (wakeCheckInterval <= Duration.zero) return;
+    _lastWakeTick = _clock();
+    _wakeTimer = Timer.periodic(wakeCheckInterval, (_) => _checkWakeJump());
+  }
+
+  void _cancelWakeMonitor() {
+    _wakeTimer?.cancel();
+    _wakeTimer = null;
+    _lastWakeTick = null;
+  }
+
+  void _checkWakeJump() {
+    final now = _clock();
+    final last = _lastWakeTick;
+    _lastWakeTick = now;
+    if (_disposed || !_enabled || _status != LinkHostStatus.listening) return;
+    if (last == null) return;
+    final gap = now.difference(last);
+    if (gap >= wakeJumpThreshold) {
+      appEvent(
+        'link',
+        'clock jump detected (${gap.inSeconds}s); refreshing network',
+      );
+      notifyNetworkChanged();
+    }
+  }
+
+  /// Notifies the active node that network routes or power state changed so
+  /// relays and paths refresh immediately instead of waiting for backoff.
+  void notifyNetworkChanged() {
+    final node = _node;
+    if (node == null || _disposed || !_enabled) return;
+    _healStep = 0;
+    node.networkChanged();
+    if (_status != LinkHostStatus.listening ||
+        _relayMode == LinkRelayMode.direct ||
+        _info?.online == true ||
+        _info?.denied != null) {
+      return;
+    }
+    if (activeRelay != null && relays.length >= 2) {
+      _cancelRecheck();
+      if (_rechecking) {
+        _recheckPending = true;
+        _recheckGen++;
+        return;
+      }
+      unawaited(_fallBack());
+      return;
+    }
+    _cancelHeal();
+    if (_healing) {
+      _healPending = true;
+      _healGen++;
+      return;
+    }
+    unawaited(_healRelay());
   }
 
   Future<void> setRelayMode(LinkRelayMode mode) async {
@@ -942,7 +1057,8 @@ class LinkHost extends ChangeNotifier {
         _disposed ||
         !_enabled ||
         _status != LinkHostStatus.listening ||
-        _relayMode == LinkRelayMode.direct) {
+        _relayMode == LinkRelayMode.direct ||
+        _info?.denied != null) {
       return;
     }
     if (_info?.online == true) {
@@ -951,7 +1067,9 @@ class LinkHost extends ChangeNotifier {
     }
     final list = relays;
     if (list.isEmpty) return;
+    final gen = _healGen;
     _healing = true;
+    var shouldReschedule = false;
     try {
       var reachable = false;
       for (final url in list) {
@@ -959,11 +1077,14 @@ class LinkHost extends ChangeNotifier {
           reachable = true;
           break;
         }
+        if (gen != _healGen) break;
       }
+      if (gen != _healGen) return;
       if (_disposed ||
           !_enabled ||
           _status != LinkHostStatus.listening ||
-          _info?.online == true) {
+          _info?.online == true ||
+          _info?.denied != null) {
         return;
       }
       _healStep = (_healStep + 1).clamp(0, 2);
@@ -974,10 +1095,24 @@ class LinkHost extends ChangeNotifier {
         if (_enabled && !_disposed) await _start();
         return;
       }
+      shouldReschedule = true;
     } finally {
       _healing = false;
+      if (_healPending) {
+        _healPending = false;
+        final rerun =
+            !_disposed &&
+            _enabled &&
+            _status == LinkHostStatus.listening &&
+            _relayMode != LinkRelayMode.direct &&
+            _info?.online != true &&
+            _info?.denied == null &&
+            (activeRelay == null || relays.length < 2);
+        if (rerun) unawaited(_healRelay());
+      } else if (shouldReschedule) {
+        _scheduleHeal();
+      }
     }
-    _scheduleHeal();
   }
 
   /// [relay], the one kept to, cannot be kept to now.
@@ -1007,12 +1142,18 @@ class LinkHost extends ChangeNotifier {
     if (platform == null || relay == null || _rechecking) return;
     final down = _down(relay);
     final list = relays;
+    final gen = _recheckGen;
     _rechecking = true;
+    var reran = false;
     try {
       for (var i = 0; i < list.length; i++) {
         if (i == _active || (!down && i > _active)) continue;
         if (_turnedAway.contains(list[i])) continue;
-        if (!await platform.probeRelay(list[i])) continue;
+        if (!await platform.probeRelay(list[i])) {
+          if (gen != _recheckGen) return;
+          continue;
+        }
+        if (gen != _recheckGen) return;
         // The settings, or the link, changed meanwhile.
         if (!listEquals(list, relays) ||
             activeRelay != relay ||
@@ -1030,7 +1171,20 @@ class LinkHost extends ChangeNotifier {
       }
     } finally {
       _rechecking = false;
+      if (_recheckPending) {
+        _recheckPending = false;
+        reran =
+            !_disposed &&
+            _enabled &&
+            _status == LinkHostStatus.listening &&
+            activeRelay != null &&
+            relays.length >= 2 &&
+            _info?.online != true &&
+            _info?.denied == null;
+        if (reran) unawaited(_fallBack());
+      }
     }
+    if (reran) return;
     // Still where it was: looked at again later.
     if (activeRelay == relay &&
         _status == LinkHostStatus.listening &&
@@ -1079,6 +1233,7 @@ class LinkHost extends ChangeNotifier {
         notifyListeners();
       });
       _status = LinkHostStatus.listening;
+      _startWakeMonitor();
     } on Object catch (error) {
       _status = LinkHostStatus.failed;
       _error = '$error';
@@ -1091,7 +1246,12 @@ class LinkHost extends ChangeNotifier {
     final node = _node;
     _node = null;
     _cancelRecheck();
+    _recheckPending = false;
+    _recheckGen++;
     _cancelHeal();
+    _healPending = false;
+    _healGen++;
+    _cancelWakeMonitor();
     await _accepting?.cancel();
     _accepting = null;
     await _watching?.cancel();
@@ -1334,7 +1494,7 @@ class LinkHost extends ChangeNotifier {
     } on Object {
       return;
     }
-    final connection = _Connection(peer, key);
+    final connection = _Connection(peer, key, link);
     connection.authTimer = Timer(authTimeout, () {
       if (_disposed ||
           connection.bridge != null ||
@@ -1378,6 +1538,9 @@ class LinkHost extends ChangeNotifier {
       throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
     }
     if (connection.bridge case final bridge?) {
+      if (method == LinkMethods.ping) {
+        return linkPingReply();
+      }
       if (method == LinkMethods.push) {
         if (connection.phone case final phone?) _setPush(phone, params);
         return null;
@@ -1549,6 +1712,9 @@ class LinkHost extends ChangeNotifier {
         unawaited(other.peer.close());
       }
     }
+    if (connection.link case final LinkConnectionHoldOpen holdOpen) {
+      holdOpen.setHoldOpen(true);
+    }
     connection.peer.onChannel = (method, params, channel) {
       if (connection.revoked) {
         throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
@@ -1693,6 +1859,10 @@ class LinkHost extends ChangeNotifier {
     if (platform case final LinkBranchUpdates updates) {
       updates.onBranchUpdated = null;
     }
+    if (platform case final LinkProxyUpdates updates) {
+      updates.onProxyChanged = null;
+    }
+    _cancelWakeMonitor();
     _expiry?.cancel();
     _syncPush();
     unawaited(_stop());
@@ -1705,9 +1875,10 @@ class LinkHost extends ChangeNotifier {
 }
 
 class _Connection {
-  _Connection(this.peer, this.key) : id = deviceIdOf(key);
+  _Connection(this.peer, this.key, this.link) : id = deviceIdOf(key);
 
   final LinkPeer peer;
+  final LinkConnection link;
 
   /// The phone's key, and its id from it.
   final Uint8List key;

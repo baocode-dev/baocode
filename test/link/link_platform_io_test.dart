@@ -1,6 +1,9 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/link/link_platform_io.dart';
+import 'package:baocode/network/network_proxy_io.dart';
+import 'package:baocode/network/proxy_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -67,4 +70,215 @@ void main() {
     }
     expect(platform.branchOf(worktree.path), '0123456');
   });
+
+  test('resolveRelayProxyUrl forwards HTTP(S) proxy, honors NO_PROXY, and '
+      'filters non-HTTP schemes', () {
+    const proxy = ProxyServer('127.0.0.1', 7890);
+    const route = ProxyRoute(
+      source: ProxySource.manual,
+      http: proxy,
+      https: proxy,
+      bypass: ['corp.internal', '.local.relay', '10.0.0.0/8'],
+    );
+
+    expect(
+      IoLinkPlatform.resolveRelayProxyUrl(route, ['https://relay.example.com']),
+      'http://127.0.0.1:7890',
+    );
+    expect(
+      IoLinkPlatform.resolveRelayProxyUrl(route, ['https://corp.internal']),
+      isNull,
+    );
+    expect(
+      IoLinkPlatform.resolveRelayProxyUrl(route, ['https://node.local.relay']),
+      isNull,
+    );
+    expect(
+      IoLinkPlatform.resolveRelayProxyUrl(route, ['https://10.1.2.3']),
+      isNull,
+    );
+    expect(
+      IoLinkPlatform.resolveRelayProxyUrl(route, ['http://127.0.0.1:8080']),
+      isNull,
+    );
+    expect(
+      IoLinkPlatform.resolveRelayProxyUrl(const ProxyRoute.direct(), [
+        'https://relay.example.com',
+      ]),
+      isNull,
+    );
+    expect(IoLinkPlatform.resolveRelayProxyUrl(route, const []), isNull);
+
+    expect(
+      IoLinkPlatform.sanitizeHttpProxyUrl('http://127.0.0.1:7890'),
+      'http://127.0.0.1:7890',
+    );
+    expect(
+      IoLinkPlatform.sanitizeHttpProxyUrl('https://proxy.example.com:8443'),
+      'https://proxy.example.com:8443',
+    );
+    expect(
+      IoLinkPlatform.sanitizeHttpProxyUrl('socks5://127.0.0.1:1080'),
+      isNull,
+    );
+    expect(
+      IoLinkPlatform.sanitizeHttpProxyUrl('socks5h://127.0.0.1:1080'),
+      isNull,
+    );
+    expect(IoLinkPlatform.sanitizeHttpProxyUrl('ftp://proxy:21'), isNull);
+    expect(IoLinkPlatform.sanitizeHttpProxyUrl(''), isNull);
+    expect(IoLinkPlatform.sanitizeHttpProxyUrl(null), isNull);
+  });
+
+  test('isUnsupportedPermissionError recognizes exFAT/FAT/vfat errors without '
+      'swallowing real permission denials', () {
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'chmod: Unable to change file mode: Operation not supported',
+        isWindows: false,
+      ),
+      isTrue,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'chmod: changing permissions: Invalid argument',
+        isWindows: false,
+      ),
+      isFalse,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'chmod: changing permissions: Function not implemented',
+        isWindows: false,
+      ),
+      isTrue,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'chmod: Operation not permitted',
+        isWindows: false,
+      ),
+      isFalse,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'chmod: Permission denied',
+        isWindows: false,
+      ),
+      isFalse,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'Incorrect function.',
+        isWindows: true,
+      ),
+      isTrue,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'The parameter is incorrect.',
+        isWindows: true,
+      ),
+      isFalse,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'Invalid parameter',
+        isWindows: true,
+      ),
+      isFalse,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'Access is denied.',
+        isWindows: true,
+      ),
+      isFalse,
+    );
+  });
+
+  test('resolveProbeUri normalizes relay /ping without double slashes', () {
+    expect(
+      IoLinkPlatform.resolveProbeUri('https://relay.example.com')?.toString(),
+      'https://relay.example.com/ping',
+    );
+    expect(
+      IoLinkPlatform.resolveProbeUri('https://relay.example.com/')?.toString(),
+      'https://relay.example.com/ping',
+    );
+    expect(
+      IoLinkPlatform.resolveProbeUri('https://relay.example.com/custom/')
+          ?.toString(),
+      'https://relay.example.com/ping',
+    );
+    expect(IoLinkPlatform.resolveProbeUri('not-a-url'), isNull);
+  });
+
+  test('probeRelay sends Basic proxy credentials on 407 challenge', () async {
+    final seenAuth = <String>[];
+    final proxyServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => proxyServer.close(force: true));
+    proxyServer.listen((req) {
+      final auth = req.headers.value(HttpHeaders.proxyAuthorizationHeader);
+      if (auth == null) {
+        req.response.statusCode = HttpStatus.proxyAuthenticationRequired;
+        req.response.headers.set(
+          HttpHeaders.proxyAuthenticateHeader,
+          'Basic realm="test"',
+        );
+      } else {
+        seenAuth.add(auth);
+        req.response.statusCode = req.uri.path == '/ping' ? 200 : 404;
+      }
+      req.response.close();
+    });
+
+    final proxy = NetworkProxy(
+      system: () async => ProxyRoute.manual(
+        ProxyServer(
+          '127.0.0.1',
+          proxyServer.port,
+          username: 'alice',
+          password: 'secret',
+        ),
+      ),
+      environment: () async => const {},
+    );
+    await proxy.resolve();
+    final platform = IoLinkPlatform(proxy: proxy);
+    await HttpOverrides.runWithHttpOverrides(() async {
+      expect(await platform.probeRelay('http://relay.invalid/'), isTrue);
+    }, _RealHttpOverrides());
+    final expected = 'Basic ${base64Encode(utf8.encode('alice:secret'))}';
+    expect(seenAuth, [expected]);
+  });
+
+  test(
+    'probeRelay honors proxy bypass consistently with relay URL resolution',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) {
+        req.response.statusCode = req.uri.path == '/ping' ? 200 : 404;
+        req.response.close();
+      });
+
+      // Configure a dead proxy: loopback must still bypass it and succeed.
+      final proxy = NetworkProxy(
+        system: () async =>
+            ProxyRoute.manual(const ProxyServer('127.0.0.1', 1)),
+        environment: () async => const {},
+      );
+      await proxy.resolve();
+      final platform = IoLinkPlatform(proxy: proxy);
+      await HttpOverrides.runWithHttpOverrides(() async {
+        expect(
+          await platform.probeRelay('http://127.0.0.1:${server.port}'),
+          isTrue,
+        );
+      }, _RealHttpOverrides());
+    },
+  );
 }
+
+class _RealHttpOverrides extends HttpOverrides {}
