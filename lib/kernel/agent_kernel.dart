@@ -365,6 +365,11 @@ abstract interface class RunsBackgroundTasks {
 
 /// Takes messages while busy, and runs them in turn.
 abstract interface class QueuesMessages {
+  /// Whether this kernel itself transitions queued prompts into composer hold
+  /// (via [ItemRemoved.hold]) when a turn ends abnormally, so [ChatSession]
+  /// does not race it with a duplicate cancellation pass.
+  bool get holdsQueuedOnError;
+
   /// Takes back a queued message not yet started; completes with whether
   /// it was (it may have started meanwhile).
   Future<bool> cancelQueued(String turnId);

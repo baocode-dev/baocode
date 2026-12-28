@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths, SessionStore;
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/widgets/kernel_switch_block.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
@@ -15,6 +16,7 @@ import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/plugins/plugin_claude_transport.dart';
+import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
 import 'package:baocode/remote/remote_plugin_setup_card.dart';
@@ -1441,6 +1443,90 @@ void main() {
       expect(
         ((cancelResp['response'] as Map)['response'] as Map)['cancelled'],
         isTrue,
+      );
+    });
+
+    test('does not auto-dequeue on non-error abnormal interruption and drains stale queue before immediate retry in duringTurn mode (#1780)', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-int-queue-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final store = SessionStore(sessionId: 'sess-int', cwd: temp.path);
+      final startedTurns = <String>[];
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
+          cwd: temp.path,
+          pluginId: 'demo',
+          permissionMode: 'default',
+        ),
+        pluginId: 'demo',
+        label: 'Demo Agent',
+        store: store,
+        environment: {
+          'HOME': temp.path,
+          'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+        },
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            startedTurns.add(turn.id);
+            if (turn.text == 'abort') {
+              // Abnormal interruption with error == null and !turn.cancelled.
+              Future<void>.microtask(() {
+                k.push(TurnEnded(k.nextSeq, turn.id, interrupted: true));
+              });
+            } else {
+              Future<void>.microtask(() {
+                k.push(
+                  ItemUpserted(
+                    k.nextSeq,
+                    'reply:${turn.id}',
+                    AssistantTextItem('done ${turn.text}'),
+                  ),
+                );
+                k.push(TurnEnded(k.nextSeq, turn.id));
+              });
+            }
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      QueuedMessages.current = () => QueuedMessages.duringTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (ctx) =>
+            ClaudeCodeKernel(descriptor, ctx, start: (_) async => transport),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(cwd: temp.path),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      final t1 = session.send(const ComposerMessage(text: 'abort'))!;
+      final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
+      final q2 = session.send(const ComposerMessage(text: 'queued 2'))!;
+      // Wait for t1 to finish abnormally; q1 and q2 must NOT auto-start.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(startedTurns, [t1]);
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(q1, 'queued 1', true), (q2, 'queued 2', true)],
+      );
+
+      // Immediate retry must run cleanly without stale q1/q2 cutting in line.
+      final retry = session.send(const ComposerMessage(text: 'retry'))!;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(startedTurns, [t1, retry]);
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(q1, 'queued 1', true), (q2, 'queued 2', true)],
       );
     });
   });

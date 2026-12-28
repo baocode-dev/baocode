@@ -279,7 +279,14 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         case TurnEnded(:final turnId, :final interrupted):
           final wasUserStop = _userStoppedTurnId == turnId;
           if (wasUserStop) _userStoppedTurnId = null;
-          if (interrupted && !wasUserStop && _transcript.queued.isNotEmpty) {
+          final kernelHandlesErrorHold = switch (_kernel) {
+            final QueuesMessages q => q.holdsQueuedOnError,
+            _ => false,
+          };
+          if (interrupted &&
+              !wasUserStop &&
+              !kernelHandlesErrorHold &&
+              _transcript.queued.isNotEmpty) {
             final liveIds = [for (final (id, _) in _transcript.queued) id];
             scheduleMicrotask(() {
               if (_disposed || isStreaming) return;
@@ -2110,7 +2117,17 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       return true;
     }
     if (_kernel case final QueuesMessages kernel) {
-      return kernel.cancelQueued(id);
+      final cancelled = await kernel.cancelQueued(id);
+      if (cancelled && !_disposed) {
+        final resolved = _resolveQueuedId(id);
+        if (_heldQueued.remove(resolved) != null) {
+          _queueOrder.remove(resolved);
+          _queuedMeta.remove(resolved);
+          _cache.clear();
+          notifyListeners();
+        }
+      }
+      return cancelled;
     }
     return false;
   }
@@ -2152,6 +2169,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     if (_kernel case final QueuesMessages kernel
         when await kernel.cancelQueued(id) && !_disposed) {
+      final resolved = _resolveQueuedId(id);
+      if (_heldQueued.remove(resolved) != null) {
+        _queueOrder.remove(resolved);
+        _queuedMeta.remove(resolved);
+        _cache.clear();
+        notifyListeners();
+      }
       _editBeforeIds = afterIds;
       draft.restore(message.text, message.images);
     }

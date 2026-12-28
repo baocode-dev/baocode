@@ -1370,9 +1370,9 @@ class ClaudeCodeKernel
   }
 
   /// Moves queued prompts into the composer's held state after a failed
-  /// startup or abnormal turn end (429/rate-limit, API error, execution
-  /// failure, or unexpected exit) so they do not cut ahead of letting the user
-  /// inspect or retry the interrupted turn (#1780, #1801).
+  /// startup, explicit stop, or abnormal turn end (429/rate-limit, API error,
+  /// execution failure, or unexpected exit) so they do not cut ahead of
+  /// letting the user inspect or retry the interrupted turn (#1780, #1801).
   void _holdQueuedAfterError() {
     final inFlight = <String>[];
     for (final id in _queued.toList()) {
@@ -1390,63 +1390,54 @@ class ClaudeCodeKernel
             },
           ),
         );
-      } else {
+      } else if (!_holdingOnError.containsKey(id)) {
         inFlight.add(id);
       }
     }
     if (inFlight.isEmpty || !_running) return;
+    final control = _control;
+    if (control == null) return;
+    final cancellations = <Future<bool>>[];
     for (final id in inFlight) {
-      _holdingOnError.add(id);
+      final done = Completer<bool>();
+      _holdingOnError[id] = done.future;
+      cancellations.add(done.future);
+      // Dispatch all cancel_async_message requests upfront so an immediate
+      // retry cannot enqueue behind stale prompts in the backend queue.
+      unawaited(
+        control
+            .request('cancel_async_message', {'message_uuid': id})
+            .then<bool>(
+              (response) => response['cancelled'] == true,
+              onError: (Object _) => false,
+            )
+            .then((cancelled) {
+              var held = cancelled;
+              if (!_disposed && _queued.contains(id)) {
+                if (cancelled || !_running) {
+                  _queued.remove(id);
+                  _held.remove(id);
+                  emit(
+                    ItemRemoved(
+                      nextSeq,
+                      id,
+                      hold: switch (_sent[id]) {
+                        final turn? => _sentItem(turn),
+                        null => null,
+                      },
+                    ),
+                  );
+                  held = true;
+                }
+              }
+              _holdingOnError.remove(id);
+              if (!done.isCompleted) done.complete(held);
+            }),
+      );
     }
-    unawaited(() async {
-      for (final id in inFlight) {
-        if (_disposed || !_queued.contains(id)) {
-          _holdingOnError.remove(id);
-          continue;
-        }
-        if (!_running) {
-          _holdingOnError.remove(id);
-          if (_queued.remove(id)) {
-            emit(
-              ItemRemoved(
-                nextSeq,
-                id,
-                hold: switch (_sent[id]) {
-                  final turn? => _sentItem(turn),
-                  null => null,
-                },
-              ),
-            );
-          }
-          continue;
-        }
-        var cancelled = false;
-        try {
-          final response = await _control!.request('cancel_async_message', {
-            'message_uuid': id,
-          });
-          cancelled = response['cancelled'] == true;
-        } on Object {
-          cancelled = false;
-        }
-        final stillHolding = _holdingOnError.remove(id);
-        if (_disposed) return;
-        if (cancelled && _queued.remove(id)) {
-          emit(
-            ItemRemoved(
-              nextSeq,
-              id,
-              hold: stillHolding
-                  ? switch (_sent[id]) {
-                      final turn? => _sentItem(turn),
-                      null => null,
-                    }
-                  : null,
-            ),
-          );
-        }
-      }
-    }());
+    // Serialize subsequent writes (e.g. immediate Retry) behind these
+    // cancellations so stale backend queue entries are drained first.
+    _writes = _writes.then((_) => Future.wait(cancellations).then((_) {}));
   }
 
   /// A failed launch will never report command_lifecycle for unsent prompts.
@@ -1634,7 +1625,7 @@ class ClaudeCodeKernel
       // with it (as the switch's confirmation says it restarts); the
       // messages queued go again after, on the new one.
       final queued = [..._queued];
-      cancel();
+      _cancelTurn();
       _queued.clear();
       _held.clear();
       _teardown();
@@ -1715,11 +1706,12 @@ class ClaudeCodeKernel
   final Set<String> _deferredRemovals = {};
 
   /// In-flight queued ids being cancelled to move into composer hold after an
-  /// abnormal/error turn end.
-  final Set<String> _holdingOnError = {};
+  /// abnormal/error turn end or explicit stop, mapped to their pending cancel
+  /// future so concurrent [cancelQueued] calls await rather than duplicate it.
+  final Map<String, Future<bool>> _holdingOnError = {};
 
   void _emitRemovedOrDefer(String turnId) {
-    if (_holdingOnError.remove(turnId)) {
+    if (_holdingOnError.containsKey(turnId)) {
       emit(
         ItemRemoved(
           nextSeq,
@@ -1833,7 +1825,9 @@ class ClaudeCodeKernel
       });
       // Queued behind the turn running: stopped once it is sent, so it is
       // taken up next, as when the user stops the turn.
-      if (turn.now && _queued.contains(turn.id) && !spareBackground) cancel();
+      if (turn.now && _queued.contains(turn.id) && !spareBackground) {
+        _cancelTurn();
+      }
     });
   }
 
@@ -1997,13 +1991,21 @@ class ClaudeCodeKernel
     );
   }
 
-  @override
-  void cancel() {
+  void _cancelTurn() {
     final turn = _turn;
     if (turn == null) return;
     _stoppedTurns.add(turn);
     _endTurn(interrupted: true);
     _interruptAndRecover();
+  }
+
+  @override
+  void cancel() {
+    if (_turn == null) return;
+    _cancelTurn();
+    // Explicit user stop: move any remaining queued prompts into composer hold
+    // so they are neither auto-run nor stranded while idle (#1780).
+    if (_queued.isNotEmpty) _holdQueuedAfterError();
   }
 
   /// Sends `interrupt` with a bounded timeout and tears down the underlying
@@ -2083,8 +2085,13 @@ class ClaudeCodeKernel
   }
 
   @override
+  bool get holdsQueuedOnError => true;
+
+  @override
   Future<bool> cancelQueued(String turnId) async {
-    _holdingOnError.remove(turnId);
+    if (_holdingOnError[turnId] case final pending?) {
+      return pending;
+    }
     if (!_queued.contains(turnId)) return false;
     if (_held.remove(turnId) != null || _pendingWrites.remove(turnId) != null) {
       _queued.remove(turnId);
@@ -2167,7 +2174,7 @@ class ClaudeCodeKernel
     if (!_translator.workingInBackground &&
         !_held.containsKey(turnId) &&
         others.every(_held.containsKey)) {
-      cancel();
+      _cancelTurn();
       return;
     }
     // Given the CLI, none before it there: the CLI makes way for it itself,
@@ -3382,7 +3389,7 @@ class ClaudeCodeKernel
         }
         _release();
       case 'cancelled':
-        final holdingOnError = _holdingOnError.contains(id);
+        final holdingOnError = _holdingOnError.containsKey(id);
         _held.remove(id);
         if (_queued.remove(id)) _emitRemovedOrDefer(id);
         if (!holdingOnError) _release();
