@@ -612,12 +612,25 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         showsIde: _showsIde,
       );
 
+  void _holdSidebarGivingWay() {
+    _sidebarGivingWay = true;
+    _givingWayTimer?.cancel();
+    _givingWayTimer = Timer(_duration, () {
+      if (mounted) setState(() => _sidebarGivingWay = false);
+    });
+  }
+
   /// Keeps the cached transition state aligned when the active session
   /// changes without firing [_sidePanelChanged].
   void _syncSidePanelState() {
+    final wasShown = _sidePanelShown;
+    final sidebarDocked =
+        _docked &&
+        !(!_narrow && _docked && wasShown && !_roomForSides && _sidePanelLast);
     _sidePanelShown = _sidePanel.isShown;
     _sidePanelAsks = _sidePanel.asks;
     _sidePanelGaveWay = _sidePanel.gaveWay();
+    if (sidebarDocked && !_sidebarDocked) _holdSidebarGivingWay();
   }
 
   /// The title bars' toggles follow it (not its width, as it is dragged).
@@ -648,13 +661,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (!shown && _sidesClash) _docked = false;
     }
     _sidePanelShown = _sidePanel.isShown;
-    if (sidebarDocked && !_sidebarDocked) {
-      _sidebarGivingWay = true;
-      _givingWayTimer?.cancel();
-      _givingWayTimer = Timer(_duration, () {
-        if (mounted) setState(() => _sidebarGivingWay = false);
-      });
-    }
+    if (sidebarDocked && !_sidebarDocked) _holdSidebarGivingWay();
     if (mounted) setState(() {});
   }
 

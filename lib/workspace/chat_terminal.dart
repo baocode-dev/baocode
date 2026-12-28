@@ -257,7 +257,7 @@ class ChatTerminals extends ChangeNotifier {
       for (final each in shared(target)) {
         if (_clearShownFor(target, each)) changed = true;
       }
-    } else if (this.session case final current?) {
+    } else if (this.session case final current? when target == this.root) {
       changed = _clearShownFor(target, current);
     }
     if (!changed) return false;

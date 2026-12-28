@@ -387,14 +387,18 @@ class AgentSidePanel extends ChangeNotifier {
   bool shownIn(Object conversation) => _shownIn[conversation] ?? false;
 
   /// Shown, or hidden, for [conversation].
-  void setShownIn(Object conversation, bool shown) {
+  void setShownIn(
+    Object conversation,
+    bool shown, {
+    bool resetListAway = true,
+  }) {
     final isActive = identical(conversation, _pane);
     if (isActive) _restoreShownPending = false;
     final keeps = isActive && (singlePane?.call() ?? false);
     if (shown) {
       _asks += 1;
       _asksIn[conversation] = asksIn(conversation) + 1;
-      _listAway = false;
+      if (resetListAway) _listAway = false;
     }
     if (shownIn(conversation) == shown && !shown) return;
     _shownIn[conversation] = shown;
@@ -767,7 +771,9 @@ class AgentSidePanel extends ChangeNotifier {
   /// Shown, as a page or tab asked for in it: for [conversation], beside
   /// its pane where it is one of agents side by side.
   void _showAsked(Object conversation) {
-    if (_pane != null) return setShownIn(conversation, true);
+    if (_pane != null) {
+      return setShownIn(conversation, true, resetListAway: false);
+    }
     _asks += 1;
     if (!_shown) {
       _shown = true;

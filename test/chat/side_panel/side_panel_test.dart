@@ -3665,6 +3665,33 @@ void main() {
     expect(panel.toJson()['shown'], isFalse);
     expect(saves, 0);
   });
+
+  test('single-pane open with listAway keeps the list hidden until shown '
+      'or switched explicitly', () {
+    final first = Object();
+    final panel = AgentSidePanel()
+      ..pane = (() => first)
+      ..singlePane = (() => true);
+    addTearDown(panel.dispose);
+
+    expect(panel.listShown, isTrue);
+
+    panel.open(first, const FileOpenRequest('/p/a.dart'), listAway: true);
+    expect(panel.shown, isTrue);
+    expect(panel.isShown, isTrue);
+    expect(panel.shownIn(first), isTrue);
+    expect(panel.listShown, isFalse);
+
+    panel.hide();
+    panel.show();
+    expect(panel.listShown, isTrue);
+
+    panel.open(first, const FileOpenRequest('/p/a.dart'), listAway: true);
+    expect(panel.listShown, isFalse);
+
+    panel.showSection(first, SidePanelSection.changes);
+    expect(panel.listShown, isTrue);
+  });
 }
 
 /// A conversation the kernel has given its id.
