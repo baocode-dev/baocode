@@ -107,9 +107,12 @@ final class ItemCompleted extends KernelEvent {
 
 /// The item [id] is gone (e.g. a queued message taken back).
 final class ItemRemoved extends KernelEvent {
-  const ItemRemoved(super.seq, this.id);
+  const ItemRemoved(super.seq, this.id, {this.hold});
 
   final String id;
+
+  /// A queued prompt to keep on hold in the composer for manual retry.
+  final UserMessageItem? hold;
 }
 
 /// The queued messages, in the order [ids] gives: the next first. Those
