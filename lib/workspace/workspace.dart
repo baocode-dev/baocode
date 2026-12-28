@@ -1829,11 +1829,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// again once opened, or asked something since (see [_unhide]).
   final Map<String, DateTime> _hiddenProjects = {};
 
-  bool isHidden(Project project) =>
+  bool _isNonAppHidden(Project project) =>
       _hiddenProjects.containsKey(project.path) ||
       _hiding.contains(project.path) ||
-      isAppFolder(project.path) ||
       _isUnopenedTemp(project.path);
+
+  bool isHidden(Project project) =>
+      _isNonAppHidden(project) || isAppFolder(project.path);
+
+  /// Whether [thread] is both listed in the sidebar and belongs to a visible
+  /// (non-hidden) project, evaluating [isAppFolder] at most once.
+  bool isVisibleInSidebar(AgentThread thread) =>
+      !_isNonAppHidden(thread.project) && listsInSidebar(thread);
 
   /// Whether [path] is in the system's temporary folder and was never
   /// opened here, nor sent anything from here: an agent's clone to run
@@ -1903,22 +1910,143 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   String? _appFolderRoot;
   String? _appFolderRootTrimmed;
+  String? _appFolderRootWindowsNorm;
+  final Map<String, bool> _appFolderRootCache = {};
+
+  static String _trimTrailingSeparators(String value) {
+    var trimmed = value;
+    while (trimmed.length > 1 &&
+        (trimmed.endsWith('/') || trimmed.endsWith('\\'))) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  /// Normalizes a Windows absolute path (drive-letter `X:\...` / `X:/...` or
+  /// UNC `\\server\share...` / `//server/share...`) to lowercase forward-slash
+  /// form without calling `Directory.current`. Returns null for relative,
+  /// drive-relative (`C:foo`), root-relative (`\foo`), device (`\\?\`, `\\.\`),
+  /// or paths containing `.` / `..` segments so callers fall back to
+  /// [p.Context].
+  @visibleForTesting
+  static String? normalizeWindowsAbsolutePath(String path) {
+    if (path.length < 3) return null;
+    final c0 = path.codeUnitAt(0);
+    final c1 = path.codeUnitAt(1);
+    final c2 = path.codeUnitAt(2);
+    bool isSep(int unit) => unit == 0x2F || unit == 0x5C;
+
+    final StringBuffer out;
+    int start;
+    var minSegments = 0;
+
+    if (((c0 >= 0x41 && c0 <= 0x5A) || (c0 >= 0x61 && c0 <= 0x7A)) &&
+        c1 == 0x3A &&
+        isSep(c2)) {
+      out = StringBuffer()
+        ..writeCharCode(c0 | 0x20)
+        ..write(':/');
+      start = 3;
+    } else if (isSep(c0) && isSep(c1)) {
+      if (isSep(c2) || c2 == 0x3F || c2 == 0x2E) return null;
+      out = StringBuffer('//');
+      start = 2;
+      minSegments = 2;
+    } else {
+      return null;
+    }
+
+    var segments = 0;
+    var i = start;
+    while (i < path.length) {
+      final sepStart = i;
+      while (i < path.length && isSep(path.codeUnitAt(i))) {
+        i++;
+      }
+      if (minSegments == 2 && segments == 1 && i - sepStart > 1) return null;
+      if (i >= path.length) break;
+      final segStart = i;
+      while (i < path.length && !isSep(path.codeUnitAt(i))) {
+        i++;
+      }
+      final segLen = i - segStart;
+      if (segLen == 1 && path.codeUnitAt(segStart) == 0x2E) return null;
+      if (segLen == 2 &&
+          path.codeUnitAt(segStart) == 0x2E &&
+          path.codeUnitAt(segStart + 1) == 0x2E) {
+        return null;
+      }
+      if (segments > 0) out.write('/');
+      out.write(path.substring(segStart, i).toLowerCase());
+      segments++;
+    }
+
+    if (segments < minSegments) return null;
+    return out.toString();
+  }
+
+  /// Whether [path] equals or is within [root], using zero-syscall fast paths
+  /// for POSIX and Windows absolute paths before falling back to [context].
+  @visibleForTesting
+  static bool isPathWithinOrEqual(
+    String root,
+    String path, {
+    p.Context? context,
+    String? preTrimmedRoot,
+    String? preNormalizedWindowsRoot,
+  }) {
+    if (root.isEmpty) return false;
+    if (path == root) return true;
+    final ctx = context ?? p.context;
+    if (!RemoteLocation.isRemote(root) && RemoteLocation.isRemote(path)) {
+      return false;
+    }
+    if (ctx.style == p.Style.posix) {
+      final trimmed = preTrimmedRoot ?? _trimTrailingSeparators(root);
+      if (trimmed.length > 1 &&
+          trimmed.startsWith('/') &&
+          path.startsWith('/') &&
+          !trimmed.contains('..') &&
+          !trimmed.contains('//') &&
+          !path.contains('..') &&
+          !path.contains('//')) {
+        if (path == trimmed) return true;
+        return path.length > trimmed.length &&
+            path.startsWith(trimmed) &&
+            path.codeUnitAt(trimmed.length) == 0x2F;
+      }
+    } else if (ctx.style == p.Style.windows) {
+      final normRoot =
+          preNormalizedWindowsRoot ?? normalizeWindowsAbsolutePath(root);
+      if (normRoot != null) {
+        final normPath = normalizeWindowsAbsolutePath(path);
+        if (normPath != null) {
+          if (normPath == normRoot) return true;
+          if (normRoot.endsWith('/')) {
+            return normPath.startsWith(normRoot);
+          }
+          return normPath.length > normRoot.length &&
+              normPath.startsWith(normRoot) &&
+              normPath.codeUnitAt(normRoot.length) == 0x2F;
+        }
+      }
+    }
+    return ctx.isWithin(root, path);
+  }
 
   /// The folder the app keeps its own things in (the bots'), whose every
   /// folder is its own: never listed, even one whose bot is gone.
   String? get appFolderRoot => _appFolderRoot;
   set appFolderRoot(String? value) {
     _appFolderRoot = value;
+    _appFolderRootCache.clear();
     if (value == null || value.isEmpty) {
       _appFolderRootTrimmed = null;
+      _appFolderRootWindowsNorm = null;
       return;
     }
-    var trimmed = value;
-    while (trimmed.length > 1 &&
-        (trimmed.endsWith('/') || trimmed.endsWith('\\'))) {
-      trimmed = trimmed.substring(0, trimmed.length - 1);
-    }
-    _appFolderRootTrimmed = trimmed;
+    _appFolderRootTrimmed = _trimTrailingSeparators(value);
+    _appFolderRootWindowsNorm = normalizeWindowsAbsolutePath(value);
   }
 
   /// Whether [path] is a folder the app keeps for itself: never listed.
@@ -1927,24 +2055,22 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final root = _appFolderRoot;
     if (root == null) return false;
     if (path == root) return true;
-    final trimmed = _appFolderRootTrimmed;
-    // Fast path for normalized POSIX absolute paths: avoids `p.isWithin`,
-    // which invokes `Directory.current` (`getcwd` syscall) on every check.
-    if (trimmed != null &&
-        trimmed.length > 1 &&
-        p.style == p.Style.posix &&
-        trimmed.startsWith('/') &&
-        path.startsWith('/') &&
-        !trimmed.contains('..') &&
-        !trimmed.contains('//') &&
-        !path.contains('..') &&
-        !path.contains('//')) {
-      if (path == trimmed) return true;
-      return path.length > trimmed.length &&
-          path.startsWith(trimmed) &&
-          path.codeUnitAt(trimmed.length) == 0x2F;
+    final cached = _appFolderRootCache[path];
+    if (cached != null) return cached;
+    final result = isPathWithinOrEqual(
+      root,
+      path,
+      preTrimmedRoot: _appFolderRootTrimmed,
+      preNormalizedWindowsRoot: _appFolderRootWindowsNorm,
+    );
+    if (_appFolderRootCache.length < 1024 &&
+        (RemoteLocation.isRemote(path) ||
+            (p.style == p.Style.posix && path.startsWith('/')) ||
+            (p.style == p.Style.windows &&
+                normalizeWindowsAbsolutePath(path) != null))) {
+      _appFolderRootCache[path] = result;
     }
-    return p.isWithin(root, path);
+    return result;
   }
 
   /// [settings] with those of the app's folder [cwd] over them.
@@ -3900,9 +4026,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     var changed = false;
     for (final thread in _threads) {
       if (thread.archived ||
-          isHidden(thread.project) ||
-          !listsInSidebar(thread) ||
-          thread.shownStatus != ThreadStatus.unread) {
+          thread.shownStatus != ThreadStatus.unread ||
+          !isVisibleInSidebar(thread)) {
         continue;
       }
       thread._markSeen();

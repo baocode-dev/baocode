@@ -6,6 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:meta/meta.dart';
 
 import '../platform/process_isolate.dart';
 import '../protocol.dart';
@@ -249,6 +250,13 @@ class SshConnection {
   /// The last lines `ssh` and the server said on stderr.
   String get log => _keeper?.stderr.join('\n') ?? '';
 
+  /// Active subscriber count on the underlying channel's `linkChanges`
+  /// broadcast stream, for listener-leak regression tests.
+  @visibleForTesting
+  int get debugLinkListenerCount =>
+      // ignore: invalid_use_of_visible_for_testing_member
+      _keeper?.channel.debugLinkListenerCount ?? 0;
+
   /// Ends the server (and all it runs), then `ssh`.
   Future<void> close() async {
     _keeper?.closing = true;
@@ -382,16 +390,24 @@ class _SessionKeeper {
             '-W',
             '127.0.0.1:${windows.port}',
           ], interactive: interactive);
-    if (windows != null) process.stdin.add(utf8.encode('${windows.token}\n'));
-    final said = <String>[];
-    listenStderr(process, said);
-    final gone = attachProcess(
-      process,
-      windows == null ? process.stdout : _windowsInput(process, said),
-      askpass,
-      said: said,
-    );
-    return (process, askpass, said, gone);
+    try {
+      if (windows != null) {
+        process.stdin.add(utf8.encode('${windows.token}\n'));
+      }
+      final said = <String>[];
+      listenStderr(process, said);
+      final gone = attachProcess(
+        process,
+        windows == null ? process.stdout : _windowsInput(process, said),
+        askpass,
+        said: said,
+      );
+      return (process, askpass, said, gone);
+    } on Object {
+      await askpass?.close();
+      _launcher._killProcessTree(process);
+      rethrow;
+    }
   }
 
   /// Collects [process]'s stderr into [said] (this attempt) and [stderr]
@@ -581,8 +597,30 @@ class _SessionKeeper {
     );
     retryAt = null;
     _changed();
-    if (windows == null) {
-      if (await _tryReuseTcpTunnel(started)) return;
+    try {
+      if (windows == null) {
+        if (await _tryReuseTcpTunnel(started)) return;
+        if (!interactive &&
+            !_usesControlMaster &&
+            (_launcher.requiresInteractiveAuth?.call(target) ?? false)) {
+          _launcher._log(
+            target,
+            'redial deferred (session=$_shortId, reason=otp_host, '
+            'elapsed=${started.elapsedMilliseconds}ms)',
+          );
+          _failed(
+            const SshConnectException(
+              SshFailure.authentication,
+              SshLauncher.interactionRequiredMessage,
+              prompted: true,
+              needsInteraction: true,
+            ),
+          );
+          return;
+        }
+        await _redialPosix(started, interactive: interactive);
+        return;
+      }
       if (!interactive &&
           !_usesControlMaster &&
           (_launcher.requiresInteractiveAuth?.call(target) ?? false)) {
@@ -601,29 +639,61 @@ class _SessionKeeper {
         );
         return;
       }
-      await _redialPosix(started, interactive: interactive);
-      return;
-    }
-    if (!interactive &&
-        !_usesControlMaster &&
-        (_launcher.requiresInteractiveAuth?.call(target) ?? false)) {
+      await _redialWindows(started, interactive: interactive);
+    } on Object catch (error, stack) {
+      final dialAskpass = _dialAskpass;
+      _dialAskpass = null;
+      if (dialAskpass != null) {
+        try {
+          await dialAskpass.close();
+        } on Object {
+          // Best-effort cleanup.
+        }
+      }
+      final dialProcess = _dialProcess;
+      _dialProcess = null;
+      if (dialProcess != null) _launcher._killProcessTree(dialProcess);
+      if (closing || channel.isClosed) return;
+      final connectError = error is SshConnectException
+          ? error
+          : SshConnectException(
+              SshFailure.server,
+              'The connection could not be made again.',
+              detail: '$error',
+            );
+      try {
+        await _launcher.onRedialFailed?.call(
+          target,
+          connectError.needsInteraction ? null : connectError.failure,
+        );
+      } on Object {
+        // Keep _failed() guaranteed even if callback throws.
+      }
+      _failed(connectError);
+      final frame = stack.toString().split('\n').first.trim();
       _launcher._log(
         target,
-        'redial deferred (session=$_shortId, reason=otp_host, '
-        'elapsed=${started.elapsedMilliseconds}ms)',
+        'redial error (session=$_shortId, '
+        'error=${_safeErrorSummary(error)}, '
+        'failure=${connectError.failure.name}, '
+        'attempt=$_failures, stalled=$stalled, '
+        'elapsed=${started.elapsedMilliseconds}ms'
+        '${frame.isEmpty ? '' : ', at=$frame'})',
       );
-      _failed(
-        const SshConnectException(
-          SshFailure.authentication,
-          SshLauncher.interactionRequiredMessage,
-          prompted: true,
-          needsInteraction: true,
-        ),
-      );
-      return;
     }
-    await _redialWindows(started, interactive: interactive);
   }
+
+  static String _safeErrorSummary(Object error) => switch (error) {
+    FileSystemException(:final osError) =>
+      '${error.runtimeType}(osError=${osError?.errorCode ?? 'none'})',
+    SocketException(:final osError) =>
+      '${error.runtimeType}(osError=${osError?.errorCode ?? 'none'})',
+    ProcessException(:final errorCode) =>
+      '${error.runtimeType}(code=$errorCode)',
+    SshConnectException(:final failure) =>
+      'SshConnectException(${failure.name})',
+    _ => '${error.runtimeType}',
+  };
 
   /// If the existing `ssh -D` tunnel process is still alive, tries reconnecting
   /// to the remote loopback daemon through it before spawning a new `ssh`
@@ -652,18 +722,20 @@ class _SessionKeeper {
         return true;
       }
       socket.add(utf8.encode('${tcpTarget.token}\n'));
-      final linked = channel.linkChanges
-          .firstWhere((up) => up, orElse: () => false)
-          .catchError((Object _) => false);
-      final gone = attachTcpSocket(
-        tunnel,
-        socksPort,
-        tcpTarget,
-        socket,
-        stream,
-        said: _linkStderr,
-      );
-      await Future.any([linked, gone]);
+      final waiter = _LinkWaiter(channel);
+      try {
+        final gone = attachTcpSocket(
+          tunnel,
+          socksPort,
+          tcpTarget,
+          socket,
+          stream,
+          said: _linkStderr,
+        );
+        await waiter.waitWith(gone);
+      } finally {
+        waiter.dispose();
+      }
       if (channel.linked) {
         _launcher._log(
           target,
@@ -686,9 +758,7 @@ class _SessionKeeper {
     Stopwatch started, {
     required bool interactive,
   }) async {
-    final linked = channel.linkChanges
-        .firstWhere((up) => up, orElse: () => false)
-        .catchError((Object _) => false);
+    final waiter = _LinkWaiter(channel);
     final Process process;
     final AskpassRun? askpass;
     final List<String> said;
@@ -698,6 +768,8 @@ class _SessionKeeper {
         resume: true,
         interactive: interactive,
       );
+      _dialAskpass = askpass;
+      await waiter.waitWith(gone);
     } on SshConnectException catch (error) {
       _launcher._log(
         target,
@@ -710,12 +782,14 @@ class _SessionKeeper {
       );
       _failed(error);
       return;
+    } finally {
+      waiter.dispose();
     }
-    await Future.any([linked, gone]);
     final waiting = askpass?.waiting ?? false;
     final prompted = askpass?.prompted ?? false;
     final cancelled = askpass?.cancelled ?? false;
     final needsInteraction = askpass?.needsInteraction ?? false;
+    _dialAskpass = null;
     await askpass?.close();
     if (channel.linked) {
       await _launcher.onRedialSignedIn?.call(target);
@@ -956,18 +1030,23 @@ class _SessionKeeper {
         _dialProcess = null;
         _dialAskpass = null;
         await askpass?.close();
-        final linked = channel.linkChanges
-            .firstWhere((up) => up, orElse: () => false)
-            .catchError((Object _) => false);
-        final (:gone, :transport) = await _launcher._connectTcpTargetOrFallback(
-          this,
-          process,
-          stream,
-          said,
-          socksPort: socksPort,
-          tcpTarget: tcpTarget,
-        );
-        await Future.any([linked, gone]);
+        final waiter = _LinkWaiter(channel);
+        final String transport;
+        try {
+          final (:gone, transport: resolvedTransport) = await _launcher
+              ._connectTcpTargetOrFallback(
+                this,
+                process,
+                stream,
+                said,
+                socksPort: socksPort,
+                tcpTarget: tcpTarget,
+              );
+          transport = resolvedTransport;
+          await waiter.waitWith(gone);
+        } finally {
+          waiter.dispose();
+        }
         if (channel.linked) {
           await _launcher.onRedialSignedIn?.call(target);
           _launcher._log(
@@ -999,11 +1078,13 @@ class _SessionKeeper {
         await askpass?.close();
         stream.unread(line);
         stream.handoff();
-        final linked = channel.linkChanges
-            .firstWhere((up) => up, orElse: () => false)
-            .catchError((Object _) => false);
-        final gone = attachProcess(process, stream.rest, null, said: said);
-        await Future.any([linked, gone]);
+        final waiter = _LinkWaiter(channel);
+        try {
+          final gone = attachProcess(process, stream.rest, null, said: said);
+          await waiter.waitWith(gone);
+        } finally {
+          waiter.dispose();
+        }
         if (channel.linked) {
           await _launcher.onRedialSignedIn?.call(target);
           _launcher._log(
@@ -1160,6 +1241,45 @@ class _SessionKeeper {
       );
     }
     await changes.close();
+  }
+}
+
+/// Subscribes to [ResumableChannel.linkChanges] for a single redial attempt
+/// and cancels the subscription unconditionally in [dispose] so failed dials
+/// and `gone`-wins races never leak broadcast listeners.
+class _LinkWaiter {
+  _LinkWaiter(ResumableChannel channel) {
+    if (channel.linked || channel.isClosed) {
+      _done.complete();
+      return;
+    }
+    _sub = channel.linkChanges.listen(
+      (up) {
+        if (up) _finish();
+      },
+      onError: (Object _) => _finish(),
+      onDone: _finish,
+    );
+  }
+
+  final Completer<void> _done = Completer<void>.sync();
+  StreamSubscription<bool>? _sub;
+
+  void _finish() {
+    dispose();
+    if (!_done.isCompleted) _done.complete();
+  }
+
+  Future<void> waitWith(Future<void> gone) {
+    if (_done.isCompleted) return _done.future;
+    unawaited(gone.then((_) => _finish(), onError: (Object _) => _finish()));
+    return _done.future;
+  }
+
+  void dispose() {
+    final sub = _sub;
+    _sub = null;
+    if (sub != null) unawaited(sub.cancel());
   }
 }
 
@@ -1752,6 +1872,9 @@ class SshLauncher {
         '${executable == null ? 'ssh' : 'sftp'} could not be started',
         detail: error.message,
       );
+    } on Object {
+      await askpass?.close();
+      rethrow;
     }
   }
 
