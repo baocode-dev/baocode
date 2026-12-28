@@ -11,6 +11,19 @@ abstract interface class LinkBranchUpdates {
   set onBranchUpdated(void Function()? callback);
 }
 
+/// Optional capability implemented by platforms whose proxy configuration
+/// changes at runtime and should trigger a gentle endpoint rebind.
+abstract interface class LinkProxyUpdates {
+  set onProxyChanged(void Function()? callback);
+}
+
+/// Optional capability implemented by inbound transport connections that keep
+/// NAT `hold_open` keepalive probes disabled until peer authentication
+/// succeeds.
+abstract interface class LinkConnectionHoldOpen {
+  void setHoldOpen(bool enabled);
+}
+
 /// This desktop made known on the LAN, until stopped.
 abstract interface class LinkAdvertising {
   Future<void> stop();

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:io' show Directory, File;
+import 'dart:io' show Directory, File, Platform;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -701,6 +701,8 @@ class WorkspaceBridge {
 
   Future<Object?> handle(String method, Map<String, Object?> params) async {
     switch (method) {
+      case LinkMethods.ping:
+        return linkPingReply();
       case LinkMethods.state:
         final sw = Stopwatch()..start();
         final linkState = state();
@@ -1723,19 +1725,33 @@ class WorkspaceBridge {
   /// Normalizes slashes, case, Windows extended-length prefixes (`\\?\`,
   /// `\\?\UNC\`, `\\.\`), and NTFS alternate data streams (`::$DATA`) before
   /// policy evaluation.
-  static String _normalizeForPolicy(String value) {
+  static String _normalizeForPolicy(String value, {bool? isWindows}) {
     var out = value.replaceAll(r'\', '/').toLowerCase();
+    final lowerValue = value.toLowerCase();
+    final hasExtendedPrefix =
+        lowerValue.startsWith(r'\\?\') ||
+        lowerValue.startsWith(r'\\.\') ||
+        lowerValue.startsWith('//?/') ||
+        lowerValue.startsWith('//./');
+    final hasUncBackslash = value.startsWith(r'\\');
     if (out.startsWith('//?/unc/')) {
       out = '//${out.substring(8)}';
     } else if (out.startsWith('//?/') || out.startsWith('//./')) {
       out = out.substring(4);
     }
-    // Strip NTFS alternate data streams such as `file.json::$DATA` while
-    // preserving a leading Windows drive colon (`c:/...`).
-    final colonBase = RegExp(r'^[a-z]:/').hasMatch(out) ? 2 : 0;
-    final streamColon = out.indexOf(':', colonBase);
-    if (streamColon != -1) {
-      out = out.substring(0, streamColon);
+    final hasWindowsDrive = RegExp(r'^[a-z]:/').hasMatch(out);
+    // Strip NTFS alternate data streams such as `file.json::$DATA` only for
+    // Windows paths (or when running on Windows), preserving POSIX directory
+    // and file names that legitimately contain `:`.
+    if ((isWindows ?? Platform.isWindows) ||
+        hasWindowsDrive ||
+        hasExtendedPrefix ||
+        hasUncBackslash) {
+      final colonBase = hasWindowsDrive ? 2 : 0;
+      final streamColon = out.indexOf(':', colonBase);
+      if (streamColon != -1) {
+        out = out.substring(0, streamColon);
+      }
     }
     final isUnc = out.startsWith('//');
     out = out.replaceAll(RegExp(r'/+'), '/');
@@ -1768,8 +1784,8 @@ class WorkspaceBridge {
   /// BaoCode internal state location that must never be served through the
   /// phone link file endpoints.
   @visibleForTesting
-  static bool isSensitiveExternalPath(String path) {
-    final candidate = _normalizeForPolicy(path);
+  static bool isSensitiveExternalPath(String path, {bool? isWindows}) {
+    final candidate = _normalizeForPolicy(path, isWindows: isWindows);
 
     // Block BaoCode's own state/secrets directories (e.g. mobile.json key),
     // including resolved realpath variants.
@@ -2326,6 +2342,12 @@ class _Follow {
       }
       return;
     }
+    _timer?.cancel();
+    _timer = null;
+    if (_sending) {
+      _dirty = true;
+      return;
+    }
     if (_pendingFull) {
       _pendingFull = false;
       _dirty = false;
@@ -2704,9 +2726,21 @@ class _Follow {
         await _base64Cache.warm(uncached);
         if (_disposed) return;
       }
-      final update = _update();
+      final isPendingFull = _pendingFull;
+      if (isPendingFull) {
+        _pendingFull = false;
+        _sent = const [];
+        _sentEncoded = const [];
+        _restSent = null;
+        _slimmer = LinkSessionSlimmer();
+        _prependedSeen = session.prependedCount;
+        if (window case final window?) {
+          _from = math.max(0, session.itemCount - window);
+        }
+      }
+      final update = _update(full: isPendingFull);
       if (update == null) return;
-      final full = update.start == 0 && _wasFull;
+      final full = isPendingFull || (update.start == 0 && _wasFull);
       final wire = await _slimEncode(
         update,
         full: full,

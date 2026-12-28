@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -10,9 +11,11 @@ import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
 import 'package:baocode/link/chat_codec.dart';
 import 'package:baocode/link/link_host.dart';
+import 'package:baocode/link/link_platform.dart';
 import 'package:baocode/link/phone_push.dart';
 import 'package:baocode/link/screen_host_service.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/platform/event_log.dart';
 import 'package:baocode/workspace/project_workspace.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1557,6 +1560,157 @@ void main() {
     // LAN addresses remain first.
     expect(isLanAddress(offer.addrs.first), isTrue);
   });
+
+  test(
+    'LinkMethods.ping is rejected before auth and replies after auth',
+    () async {
+      await host.setEnabled(true);
+      final offer = (await host.beginPairing())!;
+      final client = await connect(phone);
+      addTearDown(client.close);
+
+      // Unauthenticated peer cannot ping.
+      await expectLater(
+        client.call(LinkMethods.ping),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unpaired,
+          ),
+        ),
+      );
+
+      // Pair the phone and verify ping succeeds with canonical payload.
+      await client.call(LinkMethods.hello, {
+        'name': 'iPhone',
+        'system': 'iOS 26',
+        'token': encodeKey(offer.token),
+      });
+      await client.call(LinkMethods.confirm);
+      await _until(() => host.isConnected(phone.id));
+
+      final reply = await client.call(LinkMethods.ping) as Map<String, Object?>;
+      expect(reply['ok'], isTrue);
+      expect(reply['ts'], isA<int>());
+      final rtt = await client.ping();
+      expect(rtt, isA<Duration>());
+    },
+  );
+
+  test('holdOpen is only enabled after authentication completes', () async {
+    final holdPlatform = _HoldOpenPlatform();
+    final holdHost = LinkHost(
+      workspace: workspace,
+      platform: holdPlatform,
+      pathSettle: const Duration(hours: 1),
+    );
+    addTearDown(holdHost.dispose);
+    await holdHost.load();
+    await holdHost.setEnabled(true);
+    final offer = (await holdHost.beginPairing())!;
+
+    // During nearby pairing request, holdOpen must remain untouched.
+    final nearbyPhone = LinkIdentity.generate();
+    final nearbyClient = await LinkPeer.connect(
+      await holdPlatform.phone(nearbyPhone).connect(offer.address),
+    );
+    addTearDown(nearbyClient.close);
+    await nearbyClient.call(LinkMethods.hello, {
+      'name': 'Nearby',
+      'system': 'iOS 26',
+      'request': true,
+    });
+    expect(holdPlatform.holdOpenCalls, isEmpty);
+
+    // Once approved and paired, holdOpen must be enabled.
+    final confirmFuture = nearbyClient.call(LinkMethods.confirm);
+    await _until(() => holdHost.pending != null);
+    holdHost.approvePending();
+    await confirmFuture;
+    expect(holdPlatform.holdOpenCalls, [true]);
+
+    // A returning paired phone gets holdOpen enabled after hello.
+    holdPlatform.holdOpenCalls.clear();
+    await nearbyClient.close();
+    await _until(() => !holdHost.isConnected(nearbyPhone.id));
+    final returningClient = await LinkPeer.connect(
+      await holdPlatform.phone(nearbyPhone).connect(offer.address),
+    );
+    addTearDown(returningClient.close);
+    await returningClient.call(LinkMethods.hello, {
+      'name': 'Nearby',
+      'system': 'iOS 26',
+    });
+    expect(holdPlatform.holdOpenCalls, [true]);
+  });
+
+  test('proxy change callback triggers gentle rebind', () async {
+    final proxyPlatform = _ProxyAwarePlatform();
+    final proxyHost = LinkHost(
+      workspace: workspace,
+      platform: proxyPlatform,
+      pathSettle: const Duration(hours: 1),
+    );
+    addTearDown(proxyHost.dispose);
+    await proxyHost.load();
+    await proxyHost.setEnabled(true);
+    final before = proxyPlatform.binds;
+    proxyPlatform.triggerProxyChange();
+    await _until(() => proxyPlatform.binds == before + 1);
+  });
+
+  test(
+    'clock jump triggers networkChanged and immediate offline probe',
+    () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final wakePlatform = _ProbeOverridePlatform();
+      wakePlatform.network.relaysDown.add(defaultLinkRelays.first);
+      final wakeHost = LinkHost(
+        workspace: workspace,
+        platform: wakePlatform,
+        relayHeal: const Duration(hours: 1),
+        wakeCheckInterval: const Duration(milliseconds: 20),
+        wakeJumpThreshold: const Duration(seconds: 45),
+        clock: () => now,
+      );
+      addTearDown(wakeHost.dispose);
+      await wakeHost.load();
+      await wakeHost.setEnabled(true);
+      await wakeHost.setPinnedRelays([defaultLinkRelays.first]);
+      expect(wakePlatform.node!.networkChanges, 0);
+
+      // Simulate a 2-minute system sleep jump.
+      now = now.add(const Duration(minutes: 2));
+      await _until(() => wakePlatform.node!.networkChanges >= 1);
+      await _until(() => wakePlatform.probed.isNotEmpty);
+    },
+  );
+
+  test('save failure records a structured link event', () async {
+    final logDir = await Directory.systemTemp.createTemp('link_event_test');
+    addTearDown(() => logDir.delete(recursive: true));
+    final previous = EventLog.current;
+    final log = EventLog(logDir.path);
+    EventLog.current = log;
+    addTearDown(() {
+      EventLog.current = previous;
+      log.close();
+    });
+
+    final failingPlatform = _FailingWritePlatform();
+    final failingHost = LinkHost(
+      workspace: workspace,
+      platform: failingPlatform,
+    );
+    addTearDown(failingHost.dispose);
+    await failingHost.load();
+    log.flush();
+
+    final events = await File(log.path).readAsString();
+    expect(events, contains('[link] save mobile.json failed:'));
+    expect(events, contains('disk full'));
+  });
 }
 
 class _ProbeOverridePlatform extends FakeLinkPlatform {
@@ -1643,4 +1797,111 @@ class _WorkspaceDirectories extends ProjectWorkspaceDirectories {
 
   @override
   void write(ProjectWorkspace workspace) {}
+}
+
+class _ProxyAwarePlatform extends FakeLinkPlatform implements LinkProxyUpdates {
+  void Function()? _onProxyChanged;
+
+  @override
+  set onProxyChanged(void Function()? callback) => _onProxyChanged = callback;
+
+  void triggerProxyChange() => _onProxyChanged?.call();
+}
+
+class _FailingWritePlatform extends FakeLinkPlatform {
+  @override
+  Future<void> write(Map<String, Object?> json) async {
+    throw const FileSystemException('disk full');
+  }
+}
+
+class _HoldOpenPlatform extends FakeLinkPlatform {
+  final List<bool> holdOpenCalls = [];
+
+  @override
+  Future<LinkNode> bind(
+    LinkIdentity identity, {
+    required List<String> relays,
+    required int port,
+    bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
+  }) async {
+    final inner = await super.bind(
+      identity,
+      relays: relays,
+      port: port,
+      strictPort: strictPort,
+      portmap: portmap,
+      externalAddrs: externalAddrs,
+    );
+    return _HoldOpenNode(inner, holdOpenCalls);
+  }
+}
+
+class _HoldOpenNode implements LinkNode {
+  _HoldOpenNode(this._inner, this.calls);
+
+  final LinkNode _inner;
+  final List<bool> calls;
+
+  @override
+  String get id => _inner.id;
+
+  @override
+  late final Stream<LinkConnection> incoming = _inner.incoming.map(
+    (conn) => _HoldOpenConnection(conn, calls),
+  );
+
+  @override
+  Future<LinkConnection> connect(
+    LinkAddress address, {
+    Duration timeout = const Duration(seconds: 15),
+  }) => _inner.connect(address, timeout: timeout);
+
+  @override
+  Future<LinkNodeInfo> info() => _inner.info();
+
+  @override
+  Stream<LinkNodeInfo> get changes => _inner.changes;
+
+  @override
+  void networkChanged() => _inner.networkChanged();
+
+  @override
+  Future<void> close() => _inner.close();
+}
+
+class _HoldOpenConnection implements LinkConnection, LinkConnectionHoldOpen {
+  _HoldOpenConnection(this._inner, this.calls);
+
+  final LinkConnection _inner;
+  final List<bool> calls;
+
+  @override
+  void setHoldOpen(bool enabled) => calls.add(enabled);
+
+  @override
+  String get remote => _inner.remote;
+
+  @override
+  Future<LinkStream> open() => _inner.open();
+
+  @override
+  Stream<LinkStream> get incoming => _inner.incoming;
+
+  @override
+  Future<String> get closed => _inner.closed;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<LinkPath> path() => _inner.path();
+
+  @override
+  Stream<LinkPath> get paths => _inner.paths;
+
+  @override
+  void close([int code = 0]) => _inner.close(code);
 }

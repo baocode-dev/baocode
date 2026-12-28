@@ -244,12 +244,19 @@ class LinkHost extends ChangeNotifier {
     this.relayFailover = const Duration(seconds: 5),
     this.relayRecheck = const Duration(minutes: 2),
     this.relayHeal = const Duration(seconds: 30),
+    this.wakeCheckInterval = const Duration(seconds: 15),
+    this.wakeJumpThreshold = const Duration(seconds: 45),
+    DateTime Function()? clock,
   }) : platform = platform ?? LinkPlatform.current(),
        screenHost = screenHost ?? ScreenHostService(),
-       _ownsScreenHost = screenHost == null {
+       _ownsScreenHost = screenHost == null,
+       _clock = clock ?? DateTime.now {
     this.screenHost.addListener(_onScreenHostChanged);
     if (this.platform case final LinkBranchUpdates updates) {
       updates.onBranchUpdated = _onBranchUpdated;
+    }
+    if (this.platform case final LinkProxyUpdates updates) {
+      updates.onProxyChanged = _onProxyChanged;
     }
   }
 
@@ -309,6 +316,17 @@ class LinkHost extends ChangeNotifier {
   /// pinned relay to fail over to) before probing and rebinding a wedged
   /// endpoint (e.g. after sleep/wake or VPN/TUN changes).
   final Duration relayHeal;
+
+  /// How often the wall clock is checked for sleep/wake jumps.
+  final Duration wakeCheckInterval;
+
+  /// Minimum wall-clock jump between wake ticks treated as a system wake.
+  final Duration wakeJumpThreshold;
+
+  final DateTime Function() _clock;
+  Timer? _wakeTimer;
+  DateTime? _lastWakeTick;
+  bool _rebindingForProxy = false;
 
   bool get supported => platform != null;
 
@@ -619,6 +637,7 @@ class LinkHost extends ChangeNotifier {
     final json = _toJson();
     return _saving = _saving.then(
       (_) => platform.write(json).catchError((Object error) {
+        appEvent('link', 'save mobile.json failed: $error');
         debugPrint('mobile.json not kept: $error');
       }),
     );
@@ -778,6 +797,66 @@ class LinkHost extends ChangeNotifier {
     if (_disposed) return;
     for (final connection in _connections) {
       connection.bridge?.refreshState();
+    }
+  }
+
+  void _onProxyChanged() {
+    if (_disposed || !_enabled || _status != LinkHostStatus.listening) return;
+    if (_rebindingForProxy) return;
+    _rebindingForProxy = true;
+    unawaited(() async {
+      try {
+        appEvent('link', 'proxy route changed; rebinding endpoint');
+        await _stop();
+        if (_enabled && !_disposed) await _start();
+      } finally {
+        _rebindingForProxy = false;
+      }
+    }());
+  }
+
+  void _startWakeMonitor() {
+    _cancelWakeMonitor();
+    if (wakeCheckInterval <= Duration.zero) return;
+    _lastWakeTick = _clock();
+    _wakeTimer = Timer.periodic(wakeCheckInterval, (_) => _checkWakeJump());
+  }
+
+  void _cancelWakeMonitor() {
+    _wakeTimer?.cancel();
+    _wakeTimer = null;
+    _lastWakeTick = null;
+  }
+
+  void _checkWakeJump() {
+    final now = _clock();
+    final last = _lastWakeTick;
+    _lastWakeTick = now;
+    if (_disposed || !_enabled || _status != LinkHostStatus.listening) return;
+    if (last == null) return;
+    final gap = now.difference(last);
+    if (gap >= wakeJumpThreshold) {
+      appEvent(
+        'link',
+        'clock jump detected (${gap.inSeconds}s); refreshing network',
+      );
+      notifyNetworkChanged();
+    }
+  }
+
+  /// Notifies the active node that network routes or power state changed so
+  /// relays and paths refresh immediately instead of waiting for backoff.
+  void notifyNetworkChanged() {
+    final node = _node;
+    if (node == null || _disposed || !_enabled) return;
+    _healStep = 0;
+    node.networkChanged();
+    if (_status == LinkHostStatus.listening &&
+        _relayMode != LinkRelayMode.direct &&
+        _info?.online != true &&
+        !_healing) {
+      _cancelHeal();
+      unawaited(_healRelay());
     }
   }
 
@@ -1079,6 +1158,7 @@ class LinkHost extends ChangeNotifier {
         notifyListeners();
       });
       _status = LinkHostStatus.listening;
+      _startWakeMonitor();
     } on Object catch (error) {
       _status = LinkHostStatus.failed;
       _error = '$error';
@@ -1092,6 +1172,7 @@ class LinkHost extends ChangeNotifier {
     _node = null;
     _cancelRecheck();
     _cancelHeal();
+    _cancelWakeMonitor();
     await _accepting?.cancel();
     _accepting = null;
     await _watching?.cancel();
@@ -1334,7 +1415,7 @@ class LinkHost extends ChangeNotifier {
     } on Object {
       return;
     }
-    final connection = _Connection(peer, key);
+    final connection = _Connection(peer, key, link);
     connection.authTimer = Timer(authTimeout, () {
       if (_disposed ||
           connection.bridge != null ||
@@ -1378,6 +1459,9 @@ class LinkHost extends ChangeNotifier {
       throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
     }
     if (connection.bridge case final bridge?) {
+      if (method == LinkMethods.ping) {
+        return linkPingReply();
+      }
       if (method == LinkMethods.push) {
         if (connection.phone case final phone?) _setPush(phone, params);
         return null;
@@ -1549,6 +1633,9 @@ class LinkHost extends ChangeNotifier {
         unawaited(other.peer.close());
       }
     }
+    if (connection.link case final LinkConnectionHoldOpen holdOpen) {
+      holdOpen.setHoldOpen(true);
+    }
     connection.peer.onChannel = (method, params, channel) {
       if (connection.revoked) {
         throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
@@ -1693,6 +1780,10 @@ class LinkHost extends ChangeNotifier {
     if (platform case final LinkBranchUpdates updates) {
       updates.onBranchUpdated = null;
     }
+    if (platform case final LinkProxyUpdates updates) {
+      updates.onProxyChanged = null;
+    }
+    _cancelWakeMonitor();
     _expiry?.cancel();
     _syncPush();
     unawaited(_stop());
@@ -1705,9 +1796,10 @@ class LinkHost extends ChangeNotifier {
 }
 
 class _Connection {
-  _Connection(this.peer, this.key) : id = deviceIdOf(key);
+  _Connection(this.peer, this.key, this.link) : id = deviceIdOf(key);
 
   final LinkPeer peer;
+  final LinkConnection link;
 
   /// The phone's key, and its id from it.
   final Uint8List key;
