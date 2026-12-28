@@ -231,6 +231,7 @@ class MeshNode {
     this.scopeResolver,
     this.onProtocolError,
     this.ownsLinkNode = false,
+    this.inboundHandshakeTimeout = const Duration(seconds: 5),
     int Function()? nowMs,
   }) : roster = roster ?? RosterLog(),
        policyStore = policyStore ?? MeshPolicyStore(),
@@ -274,6 +275,7 @@ class MeshNode {
     MeshCapabilityApprovalHandler? onCapabilityRequest,
     MeshRpcScopeResolver? scopeResolver,
     V3ProtocolErrorHandler? onProtocolError,
+    Duration inboundHandshakeTimeout = const Duration(seconds: 5),
     int Function()? nowMs,
   }) async {
     final effectiveRelays = relays.isNotEmpty
@@ -313,6 +315,7 @@ class MeshNode {
       scopeResolver: scopeResolver,
       onProtocolError: onProtocolError,
       ownsLinkNode: true,
+      inboundHandshakeTimeout: inboundHandshakeTimeout,
       nowMs: nowMs,
     );
   }
@@ -339,6 +342,11 @@ class MeshNode {
   final MeshRpcScopeResolver? scopeResolver;
   final V3ProtocolErrorHandler? onProtocolError;
   final bool ownsLinkNode;
+
+  /// Bounded timeout for authenticating unconfirmed inbound 0-RTT handshakes
+  /// (`docs/protocol-v3.md` section 8.1.2).
+  final Duration inboundHandshakeTimeout;
+
   final int Function() _nowMs;
 
   final Map<String, MeshPeerSession> _peers = {};
@@ -397,6 +405,12 @@ class MeshNode {
     final peerId = normalizeDeviceId(address.id);
     if (peerId == deviceId) {
       throw ArgumentError('MeshNode cannot dial itself: $peerId');
+    }
+    if (_isPeerRevoked(peerId)) {
+      throw V3ProtocolException(
+        ErrorCode.ERROR_CODE_REVOKED,
+        'Peer $peerId is revoked',
+      );
     }
     final existing = _peers[peerId];
     if (existing != null && !existing.isClosed) {
@@ -473,6 +487,40 @@ class MeshNode {
     return session;
   }
 
+  bool _isPeerRevoked(String peerId) {
+    final normalized = peerId.toLowerCase();
+    return roster.isRevoked(normalized) ||
+        (policyStore.policyFor(normalized)?.revoked ?? false);
+  }
+
+  /// Synchronizes `RosterLog` revocations into `MeshPolicyStore` and
+  /// immediately disconnects any active revoked peer sessions (`Revoke-Wins`).
+  void _enforceRevocations() {
+    final toDisconnect = <String>{
+      ...roster.revokedDeviceIds,
+      for (final peerId in _peers.keys)
+        if (_isPeerRevoked(peerId)) peerId,
+    };
+    for (final rawId in toDisconnect) {
+      final peerId = rawId.toLowerCase();
+      if (roster.isRevoked(peerId) &&
+          !(policyStore.policyFor(peerId)?.revoked ?? false)) {
+        policyStore.revoke(peerId, reason: 'roster_revoked');
+      }
+      final session = _peers.remove(peerId);
+      if (session != null) {
+        policyStore.endSession(peerId);
+        unawaited(session.close());
+        _emit(
+          MeshPeerDisconnectedEvent(
+            peerId: peerId,
+            direction: session.direction,
+          ),
+        );
+      }
+    }
+  }
+
   void _handleIncomingConnection(NegotiatedLinkConnection negotiated) {
     if (_closed) {
       negotiated.close();
@@ -487,10 +535,11 @@ class MeshNode {
     if (rawRemote.isEmpty) {
       // Incoming connection accepted under `enable0Rtt: true` has an empty
       // `remote` until TLS 1.3 handshake confirmation supplies the verified
-      // EndpointId. Wait for confirmation before authenticating or running
-      // glare resolution.
+      // EndpointId. Wait up to `inboundHandshakeTimeout` before authenticating
+      // or running glare resolution.
       unawaited(
         v3Conn.handshakeConfirmedFuture
+            .timeout(inboundHandshakeTimeout)
             .then((conf) {
               if (_closed || v3Conn.isClosed || !conf.confirmed) {
                 v3Conn.close();
@@ -502,7 +551,11 @@ class MeshNode {
                 return;
               }
               final peerId = normalizeDeviceId(confirmedRemote);
-              if (peerId == deviceId) {
+              if (peerId == deviceId || _isPeerRevoked(peerId)) {
+                if (roster.isRevoked(peerId) &&
+                    !(policyStore.policyFor(peerId)?.revoked ?? false)) {
+                  policyStore.revoke(peerId, reason: 'roster_revoked');
+                }
                 v3Conn.close();
                 return;
               }
@@ -523,7 +576,11 @@ class MeshNode {
       return;
     }
     final peerId = normalizeDeviceId(rawRemote);
-    if (peerId == deviceId) {
+    if (peerId == deviceId || _isPeerRevoked(peerId)) {
+      if (roster.isRevoked(peerId) &&
+          !(policyStore.policyFor(peerId)?.revoked ?? false)) {
+        policyStore.revoke(peerId, reason: 'roster_revoked');
+      }
       v3Conn.close();
       return;
     }
@@ -541,6 +598,14 @@ class MeshNode {
     required IrohV3Connection connection,
     required MeshPeerDirection direction,
   }) {
+    if (_isPeerRevoked(peerId)) {
+      if (roster.isRevoked(peerId) &&
+          !(policyStore.policyFor(peerId)?.revoked ?? false)) {
+        policyStore.revoke(peerId, reason: 'roster_revoked');
+      }
+      connection.close();
+      return null;
+    }
     final existing = _peers[peerId];
     if (existing != null && !existing.isClosed) {
       if (existing.direction == direction) {
@@ -609,9 +674,12 @@ class MeshNode {
       connection.closed.then((_) {
         if (identical(_peers[peerId], session)) {
           _peers.remove(peerId);
+          policyStore.endSession(peerId);
           _emit(
             MeshPeerDisconnectedEvent(peerId: peerId, direction: direction),
           );
+        } else if (!_peers.containsKey(peerId)) {
+          policyStore.endSession(peerId);
         }
       }),
     );
@@ -663,6 +731,7 @@ class MeshNode {
         final remoteEvents = _decodeRosterEvents(payload['events']);
         if (remoteEvents.isNotEmpty) {
           final merged = roster.merge(remoteEvents);
+          _enforceRevocations();
           if (merged.applied.isNotEmpty) {
             _emit(
               MeshRosterUpdatedEvent(
@@ -685,6 +754,7 @@ class MeshNode {
         final payload = _decodeJsonMap(request.payload);
         final incoming = _decodeRosterEvents(payload['events']);
         final merged = roster.merge(incoming);
+        _enforceRevocations();
         if (merged.applied.isNotEmpty) {
           _emit(
             MeshRosterUpdatedEvent(
@@ -752,6 +822,12 @@ class MeshNode {
         });
 
       case MeshRpcMethods.capRequest:
+        if (_isPeerRevoked(peerId)) {
+          throw const V3ProtocolException(
+            ErrorCode.ERROR_CODE_REVOKED,
+            'Revoked peer cannot request capabilities',
+          );
+        }
         final payload = _decodeJsonMap(request.payload);
         final scope = payload['scope'] as String? ?? '';
         if (scope.isEmpty) {
@@ -777,6 +853,12 @@ class MeshNode {
             detail: payload['detail'],
           ),
         );
+        if (_isPeerRevoked(peerId)) {
+          throw const V3ProtocolException(
+            ErrorCode.ERROR_CODE_REVOKED,
+            'Peer was revoked while awaiting capability approval',
+          );
+        }
         if (!decision.approved) {
           return _encodeJson({
             'approved': false,
@@ -852,6 +934,7 @@ class MeshNode {
     final remoteHeads = _readStringList(decoded['heads']);
     final remoteEvents = _decodeRosterEvents(decoded['events']);
     final merged = roster.merge(remoteEvents);
+    _enforceRevocations();
     if (merged.applied.isNotEmpty) {
       _emit(
         MeshRosterUpdatedEvent(
@@ -883,6 +966,7 @@ class MeshNode {
     Duration timeout = const Duration(seconds: 5),
   }) async {
     final local = roster.applyEvent(event);
+    _enforceRevocations();
     if (local.status == RosterApplyStatus.applied) {
       _emit(
         MeshRosterUpdatedEvent(

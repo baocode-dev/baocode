@@ -139,9 +139,9 @@ class RelayEntry {
       }
       masqueUdpUrl = rawMasqueUrl.trim();
     }
-    final rawCaps = json['capabilities'];
     final caps = <String>[];
-    if (rawCaps != null) {
+    if (json.containsKey('capabilities')) {
+      final rawCaps = json['capabilities'];
       if (rawCaps is! List) {
         throw RelayDirectoryException(
           RelayDirectoryErrorKind.malformed,
@@ -368,7 +368,15 @@ class SignedRelayDirectory {
     final version = decoded['version'];
     final issuedAt = decoded['issued_at'];
     final expiresAt = decoded['expires_at'];
-    final keyId = decoded['key_id'] ?? '';
+    if (decoded.containsKey('key_id') && decoded['key_id'] is! String) {
+      throw const RelayDirectoryException(
+        RelayDirectoryErrorKind.malformed,
+        'Relay directory key_id must be a string',
+      );
+    }
+    final keyId = decoded.containsKey('key_id')
+        ? decoded['key_id']! as String
+        : '';
     final rawRelays = decoded['relays'];
     final signature = decoded['signature'];
     if (version is! int ||
@@ -377,7 +385,6 @@ class SignedRelayDirectory {
         issuedAt < 0 ||
         expiresAt is! int ||
         expiresAt < 0 ||
-        keyId is! String ||
         rawRelays is! List ||
         signature is! String) {
       throw const RelayDirectoryException(
@@ -476,6 +483,8 @@ class RelayDirectoryVerifier {
     );
   }
 
+  static final RegExp _base64UrlNoPadPattern = RegExp(r'^[A-Za-z0-9_-]+$');
+
   final Map<String, Uint8List> _keys;
   int _highestVersion;
   final int clockSkewSeconds;
@@ -534,9 +543,20 @@ class RelayDirectoryVerifier {
     }
 
     final publicKey = _lookupKey(payload.keyId);
+    final rawSig = directory.signature;
+    if (rawSig.isEmpty ||
+        rawSig.contains('=') ||
+        rawSig.contains('+') ||
+        rawSig.contains('/') ||
+        !_base64UrlNoPadPattern.hasMatch(rawSig)) {
+      throw const RelayDirectoryException(
+        RelayDirectoryErrorKind.badSignature,
+        'Signature must be unpadded base64url (URL_SAFE_NO_PAD)',
+      );
+    }
     final Uint8List sigBytes;
     try {
-      sigBytes = decodeKey(directory.signature);
+      sigBytes = decodeKey(rawSig);
     } on FormatException {
       throw const RelayDirectoryException(
         RelayDirectoryErrorKind.badSignature,
@@ -550,8 +570,16 @@ class RelayDirectoryVerifier {
       );
     }
     final msg = _relayDirectorySigningMessage(payload);
-    final verifier = VerifyKey(publicKey);
-    final valid = verifier.verify(signature: Signature(sigBytes), message: msg);
+    final bool valid;
+    try {
+      final verifier = VerifyKey(publicKey);
+      valid = verifier.verify(signature: Signature(sigBytes), message: msg);
+    } on Object {
+      throw const RelayDirectoryException(
+        RelayDirectoryErrorKind.badSignature,
+        'Ed25519 signature verification failed',
+      );
+    }
     if (!valid) {
       throw const RelayDirectoryException(
         RelayDirectoryErrorKind.badSignature,
@@ -758,14 +786,30 @@ class RelayDirectoryState {
     this.cachedAtEpochSeconds,
   });
 
-  factory RelayDirectoryState.fromJson(Map<String, Object?> json) =>
-      RelayDirectoryState(
-        lastGoodHomeRelay: json['last_good_home_relay'] as String?,
-        highestVersion: (json['highest_version'] as num?)?.toInt() ?? 0,
-        cachedManifestJson: json['cached_manifest_json'] as String?,
-        cachedAtEpochSeconds: (json['cached_at_epoch_seconds'] as num?)
-            ?.toInt(),
-      );
+  factory RelayDirectoryState.fromJson(Map<String, Object?> json) {
+    final rawRelay = json['last_good_home_relay'];
+    final rawVersion = json['highest_version'];
+    final rawManifest = json['cached_manifest_json'];
+    final rawCachedAt = json['cached_at_epoch_seconds'];
+    if (rawRelay != null && rawRelay is! String) {
+      throw const FormatException('last_good_home_relay must be a string');
+    }
+    if (rawVersion != null && rawVersion is! num) {
+      throw const FormatException('highest_version must be a number');
+    }
+    if (rawManifest != null && rawManifest is! String) {
+      throw const FormatException('cached_manifest_json must be a string');
+    }
+    if (rawCachedAt != null && rawCachedAt is! num) {
+      throw const FormatException('cached_at_epoch_seconds must be a number');
+    }
+    return RelayDirectoryState(
+      lastGoodHomeRelay: rawRelay as String?,
+      highestVersion: (rawVersion as num?)?.toInt() ?? 0,
+      cachedManifestJson: rawManifest as String?,
+      cachedAtEpochSeconds: (rawCachedAt as num?)?.toInt(),
+    );
+  }
 
   final String? lastGoodHomeRelay;
   final int highestVersion;
@@ -858,6 +902,21 @@ class RelayDirectoryClient {
   String? _lastGoodHomeRelay;
   final Map<String, Duration> _lastRttByUrl = {};
   Future<String?>? _backgroundProbeFuture;
+  bool _closed = false;
+
+  /// Whether [close] has been called on this client.
+  bool get isClosed => _closed;
+
+  /// Stops dispatching further probes, skips subsequent persistence writes, and
+  /// clears in-memory directory/RTT/token caches.
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _currentDirectory = null;
+    _lastFetchedAt = null;
+    _lastRttByUrl.clear();
+    _tokenManager?.clear();
+  }
 
   /// Latest verified signed directory, if loaded.
   SignedRelayDirectory? get currentDirectory => _currentDirectory;
@@ -896,9 +955,19 @@ class RelayDirectoryClient {
   /// Loads cached directory state and `last_good_home_relay` from [cacheStore]
   /// with zero network probes.
   Future<String?> loadInitialHomeRelay() async {
+    if (_closed) return _lastGoodHomeRelay ?? activeRelayUrls.firstOrNull;
     final store = cacheStore;
     if (store != null) {
-      final state = await store.load();
+      RelayDirectoryState? state;
+      try {
+        state = await store.load();
+      } on FormatException {
+        state = null;
+      } on TypeError {
+        state = null;
+      } on RelayDirectoryException {
+        state = null;
+      }
       if (state != null) {
         verifier.raiseMinimumVersion(state.highestVersion);
         if (state.lastGoodHomeRelay != null &&
@@ -919,6 +988,10 @@ class RelayDirectoryClient {
             }
           } on RelayDirectoryException {
             // Keep persisted `lastGoodHomeRelay` and ignore stale/invalid cache.
+          } on FormatException {
+            // Keep persisted `lastGoodHomeRelay` and ignore malformed cache.
+          } on TypeError {
+            // Keep persisted `lastGoodHomeRelay` and ignore mistyped cache.
           }
         }
       }
@@ -954,6 +1027,7 @@ class RelayDirectoryClient {
   /// [force] is `true`). Preserves the last valid snapshot on fetch or
   /// verification failure.
   Future<SignedRelayDirectory?> refresh({bool force = false}) async {
+    if (_closed) return null;
     final now = _clock().toUtc();
     if (!force &&
         _currentDirectory != null &&
@@ -967,8 +1041,10 @@ class RelayDirectoryClient {
       return _currentDirectory;
     }
     final raw = await fetchFn(url);
+    if (_closed) return null;
     final parsed = SignedRelayDirectory.parseStrict(raw);
     verifier.verifyAndAccept(parsed, nowSeconds: _nowSeconds());
+    if (_closed) return null;
     _currentDirectory = parsed;
     _lastFetchedAt = now;
 
@@ -987,6 +1063,7 @@ class RelayDirectoryClient {
   /// [maxConcurrentProbes] (default `3`), updates [lastGoodHomeRelay] to the
   /// lowest-RTT healthy relay, and persists it.
   Future<String?> probeAndSelectBest() async {
+    if (_closed) return null;
     final probeFn = probe;
     final candidates = activeRelayUrls;
     if (probeFn == null || candidates.isEmpty) {
@@ -999,12 +1076,13 @@ class RelayDirectoryClient {
         : candidates.length;
 
     Future<void> worker() async {
-      while (true) {
+      while (!_closed) {
         final idx = nextIndex++;
         if (idx >= candidates.length) return;
         final url = candidates[idx];
         try {
           final rtt = await probeFn(url);
+          if (_closed) return;
           if (rtt != null) {
             results[url] = rtt;
           }
@@ -1015,16 +1093,19 @@ class RelayDirectoryClient {
     }
 
     await Future.wait([for (var i = 0; i < workers; i++) worker()]);
+    if (_closed) return null;
     _lastRttByUrl
       ..clear()
       ..addAll(results);
 
+    final stillActive = activeRelayUrls.toSet();
     if (results.isEmpty) {
       return _lastGoodHomeRelay ?? candidates.firstOrNull;
     }
     String? bestUrl;
     Duration? bestRtt;
     for (final entry in results.entries) {
+      if (!stillActive.contains(entry.key)) continue;
       if (bestRtt == null || entry.value < bestRtt) {
         bestUrl = entry.key;
         bestRtt = entry.value;
@@ -1067,6 +1148,7 @@ class RelayDirectoryClient {
   int _nowSeconds() => _clock().toUtc().millisecondsSinceEpoch ~/ 1000;
 
   Future<void> _persist() async {
+    if (_closed) return;
     final store = cacheStore;
     if (store == null) return;
     await store.save(

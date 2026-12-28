@@ -1121,4 +1121,378 @@ void main() {
       'savings=${(savingsRatio * 100).toStringAsFixed(1)}%',
     );
   }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('relay directory strictly rejects bad signatures, non-URL_SAFE_NO_PAD, null defaults, corrupted cache, and honors close()', () async {
+    final key1 = LinkIdentity.generate();
+    final key2 = LinkIdentity.generate();
+    final nowSec = 1766900500;
+    final verifier = RelayDirectoryVerifier(publicKeys: {'k1': key1.publicKey});
+    final validDir = SignedRelayDirectory.sign(
+      RelayDirectoryPayload(
+        version: 10,
+        issuedAt: nowSec - 10,
+        expiresAt: nowSec + 3600,
+        keyId: 'k1',
+        relays: [
+          RelayEntry(
+            id: 'r1',
+            url: 'https://relay-1.example.com',
+            region: 'ap-east',
+            status: RelayNodeStatus.active,
+            weight: 100,
+            capabilities: const ['wss'],
+          ),
+          RelayEntry(
+            id: 'r2',
+            url: 'https://relay-2.example.com',
+            region: 'ap-southeast',
+            status: RelayNodeStatus.active,
+            weight: 100,
+          ),
+        ],
+      ),
+      key1,
+    );
+
+    // 1. Tampered signature throws RelayDirectoryException(badSignature), not raw pinenacl error.
+    final tampered = SignedRelayDirectory(
+      payload: validDir.payload,
+      signature:
+          '${validDir.signature.substring(0, 80)}'
+          '${validDir.signature[80] == 'A' ? 'B' : 'A'}'
+          '${validDir.signature.substring(81)}',
+    );
+    expect(
+      () => verifier.verify(tampered, nowSeconds: nowSec),
+      throwsA(
+        predicate<RelayDirectoryException>(
+          (e) => e.kind == RelayDirectoryErrorKind.badSignature,
+        ),
+      ),
+    );
+
+    // 2. Wrong signing key throws badSignature.
+    final wrongKey = SignedRelayDirectory.sign(validDir.payload, key2);
+    expect(
+      () => verifier.verify(wrongKey, nowSeconds: nowSec),
+      throwsA(
+        predicate<RelayDirectoryException>(
+          (e) => e.kind == RelayDirectoryErrorKind.badSignature,
+        ),
+      ),
+    );
+
+    // 3. Padded or standard base64 signatures (+, /, =) are rejected.
+    for (final badSig in ['${validDir.signature}=', 'abc+def', 'abc/def']) {
+      expect(
+        () => verifier.verify(
+          SignedRelayDirectory(payload: validDir.payload, signature: badSig),
+          nowSeconds: nowSec,
+        ),
+        throwsA(
+          predicate<RelayDirectoryException>(
+            (e) => e.kind == RelayDirectoryErrorKind.badSignature,
+          ),
+        ),
+      );
+    }
+
+    // 4. Explicit null for key_id or capabilities is rejected by strict parser.
+    final nullKeyId = validDir.toJson()..['key_id'] = null;
+    expect(
+      () => SignedRelayDirectory.parseStrict(jsonEncode(nullKeyId)),
+      throwsA(isA<RelayDirectoryException>()),
+    );
+    final nullCaps = validDir.toJson();
+    ((nullCaps['relays']! as List).first
+            as Map<String, Object?>)['capabilities'] =
+        null;
+    expect(
+      () => SignedRelayDirectory.parseStrict(jsonEncode(nullCaps)),
+      throwsA(isA<RelayDirectoryException>()),
+    );
+
+    // 5. Corrupted persisted cache falls back gracefully instead of crashing.
+    final throwingStore = _ThrowingCacheStore();
+    final fallbackClient = RelayDirectoryClient(
+      verifier: RelayDirectoryVerifier(publicKeys: {'k1': key1.publicKey}),
+      fallbackRelays: const ['https://fallback.example.com'],
+      cacheStore: throwingStore,
+    );
+    expect(
+      await fallbackClient.loadInitialHomeRelay(),
+      'https://fallback.example.com',
+    );
+    expect(
+      () => RelayDirectoryState.fromJson(const {'highest_version': 'oops'}),
+      throwsFormatException,
+    );
+
+    // 6. Directory refresh retiring bestUrl during in-flight probe prevents persisting stale relay.
+    final retiringDir = SignedRelayDirectory.sign(
+      RelayDirectoryPayload(
+        version: 11,
+        issuedAt: nowSec,
+        expiresAt: nowSec + 3600,
+        keyId: 'k1',
+        relays: [
+          RelayEntry(
+            id: 'r1',
+            url: 'https://relay-1.example.com',
+            region: 'ap-east',
+            status: RelayNodeStatus.retired,
+            weight: 0,
+          ),
+          RelayEntry(
+            id: 'r2',
+            url: 'https://relay-2.example.com',
+            region: 'ap-southeast',
+            status: RelayNodeStatus.active,
+            weight: 100,
+          ),
+        ],
+      ),
+      key1,
+    );
+    final raceStore = InMemoryRelayDirectoryCacheStore();
+    var currentManifest = validDir.toJsonString();
+    late final RelayDirectoryClient raceClient;
+    raceClient = RelayDirectoryClient(
+      verifier: RelayDirectoryVerifier(publicKeys: {'k1': key1.publicKey}),
+      directoryUrl: Uri.parse('https://dir.example.com/v1/relays'),
+      cacheStore: raceStore,
+      clock: () =>
+          DateTime.fromMillisecondsSinceEpoch(nowSec * 1000, isUtc: true),
+      fetcher: (_) async => currentManifest,
+      probe: (url) async {
+        if (url == 'https://relay-1.example.com') {
+          currentManifest = retiringDir.toJsonString();
+          await raceClient.refresh(force: true);
+          return const Duration(milliseconds: 5);
+        }
+        return const Duration(milliseconds: 50);
+      },
+    );
+    await raceClient.refresh(force: true);
+    final chosen = await raceClient.probeAndSelectBest();
+    expect(chosen, 'https://relay-2.example.com');
+    expect(raceStore.current?.lastGoodHomeRelay, 'https://relay-2.example.com');
+
+    // 7. close() clears in-memory state and suppresses further probes & persistence.
+    raceClient.close();
+    expect(raceClient.isClosed, isTrue);
+    expect(raceClient.currentDirectory, isNull);
+    expect(await raceClient.probeAndSelectBest(), isNull);
+    expect(await raceClient.refresh(force: true), isNull);
+  });
+
+  test('MeshNode enforces Revoke-Wins, rejects cap.request from revoked peers, and clears session grants on disconnect', () async {
+    final idA = LinkIdentity.generate();
+    final idB = LinkIdentity.generate();
+    final nowMs = 1766900500 * 1000;
+    var capPromptCalls = 0;
+
+    final rosterA = RosterLog();
+    final rosterB = RosterLog();
+    final groupId = 'grp-revoke-${idA.id.substring(0, 6)}';
+    final genesis = RosterEvent.sign(
+      identity: idA,
+      body: RosterEventBody(
+        groupId: groupId,
+        seq: 1,
+        actorId: idA.id,
+        tsMs: nowMs,
+        opType: RosterOpType.groupCreate,
+        groupCreate: GroupCreateOp(
+          groupName: 'Revoke Test',
+          creator: DeviceRecord(
+            deviceId: idA.id,
+            role: DeviceRole.desktop,
+            governance: GovernanceRole.admin,
+            name: 'A',
+          ),
+        ),
+      ),
+    );
+    rosterA.applyEvent(genesis);
+
+    final nodeA = await MeshNode.bind(
+      identity: idA,
+      roster: rosterA,
+      portmap: false,
+      nowMs: () => nowMs,
+      onCapabilityRequest: (_) async {
+        capPromptCalls++;
+        return const MeshCapabilityApproval(
+          approved: true,
+          duration: CapabilityGrantDuration.session,
+        );
+      },
+    );
+    final nodeB = await MeshNode.bind(
+      identity: idB,
+      roster: rosterB,
+      portmap: false,
+      nowMs: () => nowMs,
+    );
+    addTearDown(nodeA.close);
+    addTearDown(nodeB.close);
+
+    final addrA = LinkAddress(
+      nodeA.deviceId,
+      addrs: _loopback(await nodeA.linkNode.info()),
+    );
+    await nodeB.connectPeer(addrA);
+    await _waitFor(() => nodeA.peerOf(idB.id) != null);
+    await nodeA.approveAndAddMember(
+      member: DeviceRecord(
+        deviceId: idB.id,
+        role: DeviceRole.desktop,
+        name: 'B',
+      ),
+      ticketId: 'tkt-r1',
+      sasCode: '123-456',
+      seq: 2,
+    );
+
+    // Grant session-scoped capability and verify it clears on disconnect.
+    final granted = await nodeB.requestCapability(
+      idA.id,
+      MeshScope.filesProject,
+    );
+    expect(granted['approved'], isTrue);
+    expect(
+      nodeA.policyStore.policyFor(idB.id)?.grants[MeshScope.filesProject],
+      isNotNull,
+    );
+    await nodeB.peerOf(idA.id)!.close();
+    await _waitFor(
+      () =>
+          nodeA.policyStore.policyFor(idB.id)?.grants[MeshScope.filesProject] ==
+          null,
+      reason: 'session grant cleared on disconnect',
+    );
+
+    // Reconnect and verify merging member_revoke kicks active session immediately.
+    await nodeB.connectPeer(addrA);
+    await _waitFor(() => nodeA.peerOf(idB.id) != null);
+    final revokeEvent = RosterEvent.sign(
+      identity: idA,
+      body: RosterEventBody(
+        groupId: groupId,
+        seq: 3,
+        prevEventIds: rosterA.headEventIds,
+        actorId: idA.id,
+        tsMs: nowMs + 10,
+        opType: RosterOpType.memberRevoke,
+        memberRevoke: MemberRevokeOp(
+          targetDeviceId: idB.id,
+          reason: 'compromised',
+        ),
+      ),
+    );
+    await nodeA.gossipRosterEvent(revokeEvent);
+    await _waitFor(
+      () => nodeA.peerOf(idB.id) == null,
+      reason: 'revoked peer disconnected immediately',
+    );
+    expect(nodeA.policyStore.policyFor(idB.id)?.revoked, isTrue);
+
+    // Revoked peer cannot reconnect or invoke cap.request to resurrect itself.
+    final promptsBefore = capPromptCalls;
+    final addrB = LinkAddress(
+      nodeB.deviceId,
+      addrs: _loopback(await nodeB.linkNode.info()),
+    );
+    await expectLater(
+      () => nodeA.connectPeer(addrB),
+      throwsA(
+        predicate<V3ProtocolException>(
+          (e) => e.code == ErrorCode.ERROR_CODE_REVOKED,
+        ),
+      ),
+    );
+    final rawB = await nodeB.linkNode.connectV3(addrA);
+    final closedReason = await rawB.closed;
+    expect(closedReason, isNotEmpty);
+    expect(nodeA.peerOf(idB.id), isNull);
+    expect(capPromptCalls, promptsBefore);
+  });
+
+  test('IrohV3Connection slices >1 MiB raw writes and connectNegotiated honors single timeout budget', () async {
+    final serverId = LinkIdentity.generate();
+    final clientId = LinkIdentity.generate();
+    final serverNode = await IrohLinkNode.bindDual(
+      identity: serverId,
+      relays: const [],
+      portmap: false,
+    );
+    final clientNode = await IrohLinkNode.bindDual(
+      identity: clientId,
+      relays: const [],
+      portmap: false,
+    );
+    addTearDown(serverNode.close);
+    addTearDown(clientNode.close);
+
+    final serverConnFut = serverNode.incomingNegotiated.first;
+    final cConn = await clientNode.connectV3(
+      LinkAddress(serverNode.id, addrs: _loopback(await serverNode.info())),
+    );
+    final sConn = (await serverConnFut as NegotiatedV3Connection).connection;
+    addTearDown(cConn.close);
+    addTearDown(sConn.close);
+
+    // 2.5 MiB raw write is sliced into <=1 MiB RAW_PAYLOAD frames and reassembled verbatim.
+    final bigPayload = Uint8List.fromList(
+      List<int>.generate((2 * 1024 * 1024) + 512 * 1024, (i) => i & 0xFF),
+    );
+    final recvDone = Completer<Uint8List>();
+    sConn.incomingStreams.listen((incoming) async {
+      final raw = (incoming as V3IncomingRawStream).stream;
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in raw.bytes) {
+        builder.add(chunk);
+      }
+      await raw.finish();
+      if (!recvDone.isCompleted) {
+        recvDone.complete(builder.takeBytes());
+      }
+    });
+
+    final txRaw = await cConn.openRaw(
+      StreamKind.STREAM_KIND_BLOB,
+      QuicPriority.QUIC_PRIORITY_LOW,
+    );
+    await txRaw.write(bigPayload);
+    await txRaw.finish();
+    expect(await recvDone.future, bigPayload);
+
+    // connectNegotiated shares one timeout budget across offered ALPNs (no 2x/3x blowup).
+    final blackhole = await RawDatagramSocket.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    addTearDown(blackhole.close);
+    final ghostId = LinkIdentity.generate();
+    final watch = Stopwatch()..start();
+    await expectLater(
+      () => clientNode.connectNegotiated(
+        LinkAddress(ghostId.id, addrs: ['127.0.0.1:${blackhole.port}']),
+        timeout: const Duration(milliseconds: 400),
+      ),
+      throwsA(isA<Object>()),
+    );
+    watch.stop();
+    expect(watch.elapsed, lessThan(const Duration(milliseconds: 1200)));
+  });
+}
+
+final class _ThrowingCacheStore implements RelayDirectoryCacheStore {
+  @override
+  Future<RelayDirectoryState?> load() async =>
+      throw const FormatException('corrupted disk cache');
+
+  @override
+  Future<void> save(RelayDirectoryState state) async {}
 }

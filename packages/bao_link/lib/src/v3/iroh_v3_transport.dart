@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:bao_iroh/bao_iroh.dart';
@@ -100,38 +101,58 @@ class IrohV3FramedStream implements V3FramedStream {
   }
 
   @override
-  late final Stream<V3Frame> frames = _stream.frames
-      .map((frame) {
-        _lastFrameEarlyData = frame.isEarlyData;
-        return V3Frame(
-          flags: frame.flags,
-          dictId: frame.dictId,
-          body: frame.payload,
-        );
-      })
-      .handleError((Object error) {
-        _received = true;
-        _releaseIfDone();
-        if (error is IrohClosedException) {
-          throw V3ClosedException(error.reason);
-        }
-        if (error is IrohException) {
-          throw V3ProtocolException(
-            ErrorCode.ERROR_CODE_INTERNAL,
-            error.message,
-          );
-        }
-        throw error;
-      })
-      .transform(
-        StreamTransformer<V3Frame, V3Frame>.fromHandlers(
-          handleDone: (sink) {
+  late final Stream<V3Frame> frames = () {
+    StreamSubscription<IrohV3Frame>? upstream;
+    late final StreamController<V3Frame> controller;
+    controller = StreamController<V3Frame>(
+      onListen: () {
+        upstream = _stream.frames.listen(
+          (frame) {
+            _lastFrameEarlyData = frame.isEarlyData;
+            controller.add(
+              V3Frame(
+                flags: frame.flags,
+                dictId: frame.dictId,
+                body: frame.payload,
+              ),
+            );
+          },
+          onError: (Object error, StackTrace stack) {
             _received = true;
             _releaseIfDone();
-            sink.close();
+            if (error is IrohClosedException) {
+              controller.addError(V3ClosedException(error.reason), stack);
+            } else if (error is IrohException) {
+              controller.addError(
+                V3ProtocolException(
+                  ErrorCode.ERROR_CODE_INTERNAL,
+                  error.message,
+                ),
+                stack,
+              );
+            } else {
+              controller.addError(error, stack);
+            }
           },
-        ),
-      );
+          onDone: () {
+            _received = true;
+            _releaseIfDone();
+            unawaited(controller.close());
+          },
+        );
+      },
+      onPause: () => upstream?.pause(),
+      onResume: () => upstream?.resume(),
+      onCancel: () {
+        _received = true;
+        _releaseIfDone();
+        final sub = upstream;
+        upstream = null;
+        return sub?.cancel();
+      },
+    );
+    return controller.stream;
+  }();
 
   @override
   Future<void> finish() async {
@@ -323,13 +344,29 @@ final class _IrohV3FramedByteStream implements V3RawStream {
     _stream.setPriority(mapV3PriorityToIroh(priority));
   }
 
+  /// Maximum uncompressed raw-payload frame chunk written per `sendRaw` call
+  /// so arbitrarily large writes never exceed `frame_v3.rs`'s 32 MiB ceiling.
+  static const int maxChunkBytes = 1024 * 1024;
+
   @override
   Future<void> write(Uint8List bytes) async {
     if (_sent || _reset || _released) {
       throw const V3ClosedException('stream closed');
     }
+    if (bytes.isEmpty) return;
     try {
-      await _stream.sendRaw(bytes, flags: IrohFrameV3Flags.rawPayload);
+      for (var offset = 0; offset < bytes.length; offset += maxChunkBytes) {
+        if (_sent || _reset || _released) {
+          throw const V3ClosedException('stream closed');
+        }
+        final end = offset + maxChunkBytes < bytes.length
+            ? offset + maxChunkBytes
+            : bytes.length;
+        final chunk = (offset == 0 && end == bytes.length)
+            ? bytes
+            : Uint8List.sublistView(bytes, offset, end);
+        await _stream.sendRaw(chunk, flags: IrohFrameV3Flags.rawPayload);
+      }
     } on IrohClosedException catch (error) {
       _sent = true;
       _releaseIfDone();
@@ -340,25 +377,41 @@ final class _IrohV3FramedByteStream implements V3RawStream {
   }
 
   @override
-  late final Stream<Uint8List> bytes = _stream.frames
-      .map((frame) => frame.payload)
-      .handleError((Object error) {
-        _received = true;
-        _releaseIfDone();
-        if (error is IrohClosedException) {
-          throw V3ClosedException(error.reason);
-        }
-        throw V3ClosedException('$error');
-      })
-      .transform(
-        StreamTransformer<Uint8List, Uint8List>.fromHandlers(
-          handleDone: (sink) {
+  late final Stream<Uint8List> bytes = () {
+    StreamSubscription<IrohV3Frame>? upstream;
+    late final StreamController<Uint8List> controller;
+    controller = StreamController<Uint8List>(
+      onListen: () {
+        upstream = _stream.frames.listen(
+          (frame) => controller.add(frame.payload),
+          onError: (Object error, StackTrace stack) {
             _received = true;
             _releaseIfDone();
-            sink.close();
+            if (error is IrohClosedException) {
+              controller.addError(V3ClosedException(error.reason), stack);
+            } else {
+              controller.addError(V3ClosedException('$error'), stack);
+            }
           },
-        ),
-      );
+          onDone: () {
+            _received = true;
+            _releaseIfDone();
+            unawaited(controller.close());
+          },
+        );
+      },
+      onPause: () => upstream?.pause(),
+      onResume: () => upstream?.resume(),
+      onCancel: () {
+        _received = true;
+        _releaseIfDone();
+        final sub = upstream;
+        upstream = null;
+        return sub?.cancel();
+      },
+    );
+    return controller.stream;
+  }();
 
   @override
   Future<void> finish() async {
@@ -407,7 +460,13 @@ class IrohV3Connection implements V3Connection {
   IrohV3Connection(
     this._connection, {
     this.prefixReadTimeout = const Duration(seconds: 5),
-  }) : _handshakeConfirmed = !_connection.isEarlyData {
+    this.maxBufferedIncomingStreams = 64,
+  }) : assert(maxBufferedIncomingStreams >= 1),
+       _handshakeConfirmed = !_connection.isEarlyData {
+    _incomingController = StreamController<V3IncomingStream>(
+      onListen: _flushBufferedIncoming,
+      onCancel: _drainBufferedIncoming,
+    );
     if (!_handshakeConfirmed || _connection.remote.isEmpty) {
       _connection.handshakeConfirmed
           .then((result) {
@@ -420,6 +479,8 @@ class IrohV3Connection implements V3Connection {
     }
     _connection.closed
         .then((_) {
+          _stopping = true;
+          _drainBufferedIncoming();
           if (!_incomingController.isClosed) {
             unawaited(_incomingController.close());
           }
@@ -433,11 +494,46 @@ class IrohV3Connection implements V3Connection {
   /// Bounded timeout while awaiting a peer's 1-byte `StreamKind` prefix frame.
   final Duration prefixReadTimeout;
 
+  /// Maximum incoming streams buffered before a listener attaches (excess
+  /// streams are immediately reset to prevent 0-RTT queue flooding).
+  final int maxBufferedIncomingStreams;
+
   bool _handshakeConfirmed;
   String? _confirmedRemote;
   bool _stopping = false;
-  final StreamController<V3IncomingStream> _incomingController =
-      StreamController<V3IncomingStream>();
+  final Queue<V3IncomingStream> _bufferedIncoming = Queue<V3IncomingStream>();
+  late final StreamController<V3IncomingStream> _incomingController;
+
+  void _emitIncoming(V3IncomingStream incoming) {
+    if (_stopping || _incomingController.isClosed) {
+      incoming.reset();
+      return;
+    }
+    if (_incomingController.hasListener) {
+      _incomingController.add(incoming);
+      return;
+    }
+    if (_bufferedIncoming.length >= maxBufferedIncomingStreams) {
+      incoming.reset();
+      return;
+    }
+    _bufferedIncoming.addLast(incoming);
+  }
+
+  void _flushBufferedIncoming() {
+    while (_bufferedIncoming.isNotEmpty &&
+        !_stopping &&
+        !_incomingController.isClosed &&
+        _incomingController.hasListener) {
+      _incomingController.add(_bufferedIncoming.removeFirst());
+    }
+  }
+
+  void _drainBufferedIncoming() {
+    while (_bufferedIncoming.isNotEmpty) {
+      _bufferedIncoming.removeFirst().reset();
+    }
+  }
 
   /// Underlying native [IrohConnection].
   IrohConnection get rawConnection => _connection;
@@ -599,7 +695,7 @@ class IrohV3Connection implements V3Connection {
     }
     final isEarly = stream.isEarlyData || prefixFrame.isEarlyData;
     if (prefixFrame.payload.length != 1) {
-      _incomingController.add(
+      _emitIncoming(
         V3IncomingFramedStream(
           prefixByte: 0xFF,
           stream: IrohV3FramedStream(stream, isEarlyDataOverride: isEarly),
@@ -611,14 +707,14 @@ class IrohV3Connection implements V3Connection {
     final isRaw = (wireByte & irohV3RawStreamMarker) != 0;
     final kindByte = wireByte & 0x7F;
     if (isRaw) {
-      _incomingController.add(
+      _emitIncoming(
         V3IncomingRawStream(
           prefixByte: kindByte,
           stream: _IrohV3FramedByteStream(stream, isEarlyDataOverride: isEarly),
         ),
       );
     } else {
-      _incomingController.add(
+      _emitIncoming(
         V3IncomingFramedStream(
           prefixByte: kindByte,
           stream: IrohV3FramedStream(stream, isEarlyDataOverride: isEarly),
@@ -630,6 +726,7 @@ class IrohV3Connection implements V3Connection {
   @override
   void close([int code = 0]) {
     _stopping = true;
+    _drainBufferedIncoming();
     if (!_incomingController.isClosed) {
       unawaited(_incomingController.close());
     }
