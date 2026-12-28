@@ -646,7 +646,8 @@ class IdeGitService {
   /// Commits [paths] as they are in the working tree, whatever is staged
   /// (`git commit --only -- <paths>`, as JetBrains IDEs commit the files
   /// checked); [amend] replaces the last commit, its message kept when
-  /// [message] is empty.
+  /// [message] is empty. With no [paths], [amend] only rewrites the last
+  /// commit's message and leaves the index alone.
   Future<void> commitPaths(
     String message,
     Iterable<String> paths, {
@@ -655,12 +656,14 @@ class IdeGitService {
   }) async {
     final top = await _requireRoot();
     final relative = _relative(top, paths);
+    final amendOnly = amend && relative.isEmpty;
     _check(
       await _git([
         'commit',
         '--quiet',
         ...options.arguments,
         if (amend) '--amend',
+        if (amendOnly) ...['--only', '--allow-empty'],
         if (message.isEmpty && amend) '--no-edit' else ...['-m', message],
         if (relative.isNotEmpty) ...['--only', '--', ...relative],
       ]),

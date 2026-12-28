@@ -1157,10 +1157,11 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
         whole.add(file);
         continue;
       }
-      final (original, modified) = await (
-        git.service.show('HEAD', file.path),
-        widget.host.files.read(file.path, force: true),
-      ).wait;
+      final modified = await ideGitPartialModifiedText(
+        widget.host.files,
+        file.path,
+      );
+      final original = await git.service.show('HEAD', file.path);
       final text = await ideGitPartialText(
         original,
         modified,
@@ -1401,10 +1402,11 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
     );
     final parts = StringBuffer();
     for (final file in partial) {
-      final (original, modified) = await (
-        git.service.show('HEAD', file.path),
-        widget.host.files.read(file.path, force: true),
-      ).wait;
+      final modified = await ideGitPartialModifiedText(
+        widget.host.files,
+        file.path,
+      );
+      final original = await git.service.show('HEAD', file.path);
       final text = await ideGitPartialText(
         original,
         modified,
