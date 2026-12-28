@@ -2,7 +2,7 @@
 
 DioCode is a desktop fork of [BaoCode](https://github.com/baocode-dev/baocode) with scheduled prompts, a sidebar inbox, custom conversation groups and an optional [Swarm plugin](docs/swarm-plugin.md).
 
-[Download DioCode](https://github.com/wangbingnan136/diocode/releases/latest) · [Release notes](release-notes/diocode/0.9.0.en.md)
+[Download DioCode](https://github.com/wangbingnan136/diocode/releases/latest) · [Release notes](release-notes/diocode/0.10.0.en.md)
 
 ## Original BaoCode documentation
 

@@ -2,7 +2,7 @@
 
 DioCode 基于 [BaoCode](https://github.com/baocode-dev/baocode) 开发，增加了定时任务、侧栏收件箱、自定义对话分组和可选的[蜂群插件](docs/swarm-plugin.md)。
 
-[下载 DioCode](https://github.com/wangbingnan136/diocode/releases/latest) · [版本说明](release-notes/diocode/0.9.0.zh.md)
+[下载 DioCode](https://github.com/wangbingnan136/diocode/releases/latest) · [版本说明](release-notes/diocode/0.10.0.zh.md)
 
 ## BaoCode 原项目说明
 
