@@ -237,19 +237,21 @@ abstract final class ChatKeys {
     if (targets.isEmpty || isComposing) return null;
     // A dialog over the chat keeps its keys.
     if (!(ModalRoute.isCurrentOf(focus!) ?? true)) return null;
-    final commands = commandsOf(targets);
+    Map<String, VoidCallback>? commands;
+    Map<String, VoidCallback> resolveCommands() =>
+        commands ??= commandsOf(targets);
     final pending = _pending;
     final result = KeybindingService.instance.resolveEvent(
       event,
       pending: pending ?? const [],
       context: lookupOf(targets, ChatKeyScope.maybeOf(focus)),
-      canRun: (item) => commands.containsKey(item.command),
+      canRun: (item) => resolveCommands().containsKey(item.command),
     );
     _leaveChord();
     switch (result) {
       case KeybindingFound(:final command):
         markHandled(event);
-        commands[command]!();
+        resolveCommands()[command]!();
         return KeyEventResult.handled;
       case MoreChordsNeeded(:final chords):
         markHandled(event);
