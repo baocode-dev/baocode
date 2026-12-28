@@ -285,6 +285,7 @@ class BackgroundHostController extends ChangeNotifier {
   bool _renderPaused;
   int _transitionSeq = 0;
   Future<void>? _pendingSleep;
+  Future<void>? _pendingQuit;
   bool _disposed = false;
   late BackgroundTraySnapshot _lastSnapshot;
 
@@ -343,10 +344,12 @@ class BackgroundHostController extends ChangeNotifier {
   /// [HostRunState.onlineHeadless] (pausing UI rendering) when
   /// [keepAliveInBackground] is enabled and the tray icon is available.
   Future<CloseLastWindowAction> handleCloseLastWindow() async {
-    if (_runState == HostRunState.offline || !_keepAliveInBackground) {
+    if (_runState == HostRunState.offline ||
+        _pendingQuit != null ||
+        !_keepAliveInBackground) {
       return CloseLastWindowAction.quit;
     }
-    if (_runState == HostRunState.onlineHeadless) {
+    if (_runState == HostRunState.onlineHeadless && _pendingSleep == null) {
       return CloseLastWindowAction.hideToTray;
     }
     final trayReady = await _checkTrayAvailable();
@@ -354,10 +357,12 @@ class BackgroundHostController extends ChangeNotifier {
       appEvent('tray', 'keep-alive close without tray icon: minimizing');
       return CloseLastWindowAction.minimizeFallback;
     }
-    if (_runState == HostRunState.offline) {
+    if (_runState == HostRunState.offline ||
+        _pendingQuit != null ||
+        !_keepAliveInBackground) {
       return CloseLastWindowAction.quit;
     }
-    if (_runState == HostRunState.sleeping) {
+    if (_runState == HostRunState.sleeping || _pendingSleep != null) {
       _stateBeforeSleep = HostRunState.onlineHeadless;
       return CloseLastWindowAction.hideToTray;
     }
@@ -371,8 +376,8 @@ class BackgroundHostController extends ChangeNotifier {
   /// Handles clicking "Open Window" in the tray menu or clicking the system
   /// icon. Restores [HostRunState.onlineInteractive] and resumes rendering.
   void handleOpenWindow() {
-    if (_runState == HostRunState.offline) return;
-    if (_runState == HostRunState.sleeping) {
+    if (_runState == HostRunState.offline || _pendingQuit != null) return;
+    if (_runState == HostRunState.sleeping || _pendingSleep != null) {
       _stateBeforeSleep = HostRunState.onlineInteractive;
       return;
     }
@@ -403,7 +408,8 @@ class BackgroundHostController extends ChangeNotifier {
   /// [goingOfflineTimeout], then transitions to [HostRunState.sleeping].
   Future<void> notifySystemWillSleep() {
     if (_runState == HostRunState.offline ||
-        _runState == HostRunState.sleeping) {
+        _runState == HostRunState.sleeping ||
+        _pendingQuit != null) {
       return Future<void>.value();
     }
     final inFlight = _pendingSleep;
@@ -424,7 +430,11 @@ class BackgroundHostController extends ChangeNotifier {
   Future<void> _completeSleep(int seq) async {
     await _runGoingOffline(GoingOfflineReason.sleep);
     // Wake or quit may have superseded this sleep transition while awaiting.
-    if (seq != _transitionSeq || _runState == HostRunState.offline) return;
+    if (seq != _transitionSeq ||
+        _runState == HostRunState.offline ||
+        _pendingQuit != null) {
+      return;
+    }
     _runState = HostRunState.sleeping;
     _emitChange();
   }
@@ -435,7 +445,7 @@ class BackgroundHostController extends ChangeNotifier {
   /// [HostRunState.onlineInteractive] if visible) and invokes [onDidWake].
   /// Safe and idempotent against duplicate wake notifications.
   Future<void> notifySystemDidWake() async {
-    if (_runState == HostRunState.offline) return;
+    if (_runState == HostRunState.offline || _pendingQuit != null) return;
     final wasSleepInFlight = _pendingSleep != null;
     if (_runState != HostRunState.sleeping && !wasSleepInFlight) return;
 
@@ -459,11 +469,25 @@ class BackgroundHostController extends ChangeNotifier {
   /// Invokes [onGoingOffline] with [GoingOfflineReason.quit] bounded by
   /// [goingOfflineTimeout], transitions to [HostRunState.offline], and returns
   /// so the caller can proceed with termination.
-  Future<void> notifyAppWillQuit() async {
-    if (_runState == HostRunState.offline) return;
+  Future<void> notifyAppWillQuit() {
+    if (_runState == HostRunState.offline) return Future<void>.value();
+    final inFlight = _pendingQuit;
+    if (inFlight != null) return inFlight;
+
     _transitionSeq++;
     _pendingSleep = null;
     _stateBeforeSleep = null;
+    late final Future<void> operation;
+    operation = _completeQuit().whenComplete(() {
+      if (identical(_pendingQuit, operation)) {
+        _pendingQuit = null;
+      }
+    });
+    _pendingQuit = operation;
+    return operation;
+  }
+
+  Future<void> _completeQuit() async {
     await _runGoingOffline(GoingOfflineReason.quit);
     _runState = HostRunState.offline;
     _emitChange();

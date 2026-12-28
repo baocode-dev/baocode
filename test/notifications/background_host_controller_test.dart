@@ -308,6 +308,87 @@ void main() {
         expect(renderChanges, [true, false]);
       },
     );
+
+    test('open/close window during in-flight willSleep does not cancel sleep '
+        'or drop didWake', () async {
+      // Case A: started headless -> sleep in flight -> openWindow -> sleep
+      // completes -> didWake restores onlineInteractive and fires onDidWake.
+      final gateA = Completer<void>();
+      final renderA = <bool>[];
+      var wakeA = 0;
+      final controllerA = BackgroundHostController(
+        keepAliveInBackground: true,
+        onRenderPaused: renderA.add,
+        onGoingOffline: (_) => gateA.future,
+        onDidWake: () => wakeA++,
+      );
+
+      await controllerA.handleCloseLastWindow();
+      expect(controllerA.runState, HostRunState.onlineHeadless);
+      final sleepA = controllerA.notifySystemWillSleep();
+      controllerA.handleOpenWindow();
+      gateA.complete();
+      await sleepA;
+      expect(controllerA.runState, HostRunState.sleeping);
+
+      await controllerA.notifySystemDidWake();
+      expect(controllerA.runState, HostRunState.onlineInteractive);
+      expect(controllerA.isRenderPaused, isFalse);
+      expect(wakeA, 1);
+      expect(renderA, [true, false]);
+
+      // Case B: started interactive -> sleep in flight -> closeWindow -> sleep
+      // completes -> didWake restores onlineHeadless and fires onDidWake.
+      final gateB = Completer<void>();
+      final renderB = <bool>[];
+      var wakeB = 0;
+      final controllerB = BackgroundHostController(
+        keepAliveInBackground: true,
+        onRenderPaused: renderB.add,
+        onGoingOffline: (_) => gateB.future,
+        onDidWake: () => wakeB++,
+      );
+
+      final sleepB = controllerB.notifySystemWillSleep();
+      expect(
+        await controllerB.handleCloseLastWindow(),
+        CloseLastWindowAction.hideToTray,
+      );
+      gateB.complete();
+      await sleepB;
+      expect(controllerB.runState, HostRunState.sleeping);
+
+      await controllerB.notifySystemDidWake();
+      expect(controllerB.runState, HostRunState.onlineHeadless);
+      expect(controllerB.isRenderPaused, isTrue);
+      expect(wakeB, 1);
+      expect(renderB, [true]);
+
+      // Case C: started headless -> sleep in flight -> openWindow -> close
+      // again -> sleep completes -> didWake restores onlineHeadless.
+      final gateC = Completer<void>();
+      var wakeC = 0;
+      final controllerC = BackgroundHostController(
+        keepAliveInBackground: true,
+        onGoingOffline: (_) => gateC.future,
+        onDidWake: () => wakeC++,
+      );
+
+      await controllerC.handleCloseLastWindow();
+      final sleepC = controllerC.notifySystemWillSleep();
+      controllerC.handleOpenWindow();
+      expect(
+        await controllerC.handleCloseLastWindow(),
+        CloseLastWindowAction.hideToTray,
+      );
+      gateC.complete();
+      await sleepC;
+      expect(controllerC.runState, HostRunState.sleeping);
+
+      await controllerC.notifySystemDidWake();
+      expect(controllerC.runState, HostRunState.onlineHeadless);
+      expect(wakeC, 1);
+    });
   });
 
   group('explicit quit lifecycle', () {
@@ -363,6 +444,70 @@ void main() {
 
       expect(controller.runState, HostRunState.offline);
       expect(reasons, [GoingOfflineReason.sleep, GoingOfflineReason.quit]);
+    });
+
+    test('concurrent notifyAppWillQuit shares one offline hook and blocks '
+        'in-flight willSleep', () async {
+      final quitGate = Completer<void>();
+      final reasons = <GoingOfflineReason>[];
+      var wakeCount = 0;
+      final controller = BackgroundHostController(
+        keepAliveInBackground: true,
+        onGoingOffline: (reason) {
+          reasons.add(reason);
+          return quitGate.future;
+        },
+        onDidWake: () => wakeCount++,
+      );
+
+      final q1 = controller.notifyAppWillQuit();
+      final q2 = controller.notifyAppWillQuit();
+      // Sleep or wake arriving while quit is in flight must be ignored.
+      await controller.notifySystemWillSleep();
+      await controller.notifySystemDidWake();
+      controller.handleOpenWindow();
+      expect(
+        await controller.handleCloseLastWindow(),
+        CloseLastWindowAction.quit,
+      );
+
+      quitGate.complete();
+      await Future.wait([q1, q2]);
+
+      expect(reasons, [GoingOfflineReason.quit]);
+      expect(wakeCount, 0);
+      expect(controller.runState, HostRunState.offline);
+    });
+
+    test('handleCloseLastWindow re-checks keepAliveInBackground and quit '
+        'after ensureTray completes', () async {
+      final trayGate = Completer<bool>();
+      final controller = BackgroundHostController(
+        keepAliveInBackground: true,
+        ensureTray: () => trayGate.future,
+      );
+
+      final closeWhileToggledOff = controller.handleCloseLastWindow();
+      controller.setKeepAliveInBackground(false);
+      trayGate.complete(true);
+      expect(await closeWhileToggledOff, CloseLastWindowAction.quit);
+      expect(controller.runState, HostRunState.onlineInteractive);
+
+      final trayGate2 = Completer<bool>();
+      final quitGate = Completer<void>();
+      final controller2 = BackgroundHostController(
+        keepAliveInBackground: true,
+        ensureTray: () => trayGate2.future,
+        onGoingOffline: (_) => quitGate.future,
+      );
+
+      final closeWhileQuitting = controller2.handleCloseLastWindow();
+      final quitFuture = controller2.notifyAppWillQuit();
+      trayGate2.complete(true);
+      expect(await closeWhileQuitting, CloseLastWindowAction.quit);
+      quitGate.complete();
+      await quitFuture;
+      expect(controller2.runState, HostRunState.offline);
     });
   });
 
