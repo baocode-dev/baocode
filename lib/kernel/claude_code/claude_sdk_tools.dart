@@ -197,6 +197,12 @@ abstract final class ClaudeSdkTools {
   /// The servers to launch Claude Code with: this one, if it has tools.
   static List<String> get servers => any ? const [server] : const [];
 
+  /// The names of tools currently offered to an agent working in [cwd].
+  static Set<String> offeredToolNamesFor(String cwd) => {
+    for (final name in _tools.keys)
+      if (_offers(cwd, name)) name,
+  };
+
   /// The servers to launch an agent working in [cwd] with: this one, if it
   /// offers that agent a tool.
   static List<String> serversFor(String cwd) =>

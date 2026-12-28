@@ -822,6 +822,12 @@ class ClaudeCodeKernel
   /// at start, so another is taken up by a restart (see [_applyWindow]).
   int? _launchedWindow;
 
+  /// The SDK MCP tool names offered to [_cwd] when the process was started:
+  /// agents cache `tools/list` at launch, so drift restarts while idle.
+  Set<String>? _launchedSdkTools;
+
+  static const _maxSdkToolsLaunchRetries = 2;
+
   /// What the process was started with, its flag settings' permission
   /// rules sent again with the [ExtensionSwitches] as they change.
   ClaudeLaunch? _launched;
@@ -969,7 +975,7 @@ class ClaudeCodeKernel
     );
   }
 
-  Future<void> _launch() async {
+  Future<void> _launch({int sdkToolsRetries = 0}) async {
     await _history;
     // One process at a time on a session: the last one, if restarted.
     await _stopped;
@@ -1052,7 +1058,11 @@ class ClaudeCodeKernel
       // Counted again by the CLI it starts: until then, the window it has.
       _contextReported = false;
       _appliedSwitches = ExtensionSwitches.current();
-      final sdkServers = ClaudeSdkTools.serversFor(_cwd);
+      final launchedSdkTools = _launchedSdkTools =
+          ClaudeSdkTools.offeredToolNamesFor(_cwd);
+      final sdkServers = launchedSdkTools.isNotEmpty
+          ? const [ClaudeSdkTools.server]
+          : const <String>[];
       _launchEnv = env;
       final launchDirs = <String>[
         ...?workspace?.folders,
@@ -1213,11 +1223,22 @@ class ClaudeCodeKernel
         _cliMode = _mode;
         await control.request('set_permission_mode', {'mode': _mode});
       }
-      // Another model picked as it started (back in view, say), which it
-      // was not told: nothing was said to it yet, so it starts again on it.
-      if (_launchTarget != target) {
+      // Another model picked or SDK MCP tools changed as it started (back in
+      // view, or entering Orchestrator mode during prepare): nothing was said
+      // to it yet, so it starts again on the new setup.
+      final sdkToolsChanged = !setEquals(
+        ClaudeSdkTools.offeredToolNamesFor(_cwd),
+        launchedSdkTools,
+      );
+      final sdkToolsDrifted =
+          sdkToolsRetries < _maxSdkToolsLaunchRetries && sdkToolsChanged;
+      if (_launchTarget != target || sdkToolsDrifted) {
         _teardown();
-        return await _launch();
+        return await _launch(
+          sdkToolsRetries: sdkToolsDrifted
+              ? sdkToolsRetries + 1
+              : sdkToolsRetries,
+        );
       }
       _setHealth(KernelHealth.ready);
       // Switched since it was started.
@@ -1321,6 +1342,7 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _launchedSdkTools = null;
     _sendsNow = false;
     _interruptSparesBackground = false;
     _cliWorking = false;
@@ -1525,11 +1547,11 @@ class ClaudeCodeKernel
     _setHealth(KernelHealth.idle);
   }
 
-  /// Stops the process if another [_window], provider, or setup was picked
-  /// since it started, for the next message to start it again on the same
-  /// session: the CLI compacts where it was told at start, whatever it is
-  /// told after. Done only as a message is sent while idle, so a pick leaves
-  /// the conversation be.
+  /// Stops the process if another [_window], provider, SDK MCP tool set, or
+  /// setup was picked since it started, for the next message to start it again
+  /// on the same session: the CLI compacts where it was told at start and
+  /// caches SDK MCP `tools/list`, whatever changes after. Done only as a
+  /// message is sent while idle, so a pick leaves the conversation be.
   ///
   /// That even with tasks at work in the background (a server it started),
   /// which end with the process, or the CLI still saying it is at work past
@@ -1539,7 +1561,12 @@ class ClaudeCodeKernel
   void _applyWindow() {
     if (!_running) return;
     final otherModel = _providerKey != _launchedProvider || _modelRefused;
-    if (!otherModel && _autocompact == _launchedWindow) return;
+    final otherSdkTools =
+        _launchedSdkTools != null &&
+        !setEquals(ClaudeSdkTools.offeredToolNamesFor(_cwd), _launchedSdkTools);
+    if (!otherModel && !otherSdkTools && _autocompact == _launchedWindow) {
+      return;
+    }
     _teardown();
     _translator.endTasks();
     _setHealth(KernelHealth.idle);

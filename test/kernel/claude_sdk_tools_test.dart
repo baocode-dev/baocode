@@ -6,7 +6,40 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   const call = ClaudeSdkCall(cwd: '/p', sessionId: 's');
 
-  tearDown(() => ClaudeSdkTools.unregister('echo'));
+  tearDown(() {
+    ClaudeSdkTools.gate = null;
+    ClaudeSdkTools.unregister('echo');
+    ClaudeSdkTools.unregister('session_new');
+  });
+
+  test('offeredToolNamesFor reflects offeredIn and gate', () {
+    var orchestrator = false;
+    ClaudeSdkTools.register(
+      ClaudeSdkTool(
+        name: 'echo',
+        description: 'Always offered.',
+        inputSchema: const {'type': 'object'},
+        run: (input, call) async => '',
+      ),
+    );
+    ClaudeSdkTools.register(
+      ClaudeSdkTool(
+        name: 'session_new',
+        description: 'Orchestrator only.',
+        inputSchema: const {'type': 'object'},
+        offeredIn: (cwd) => orchestrator && cwd == '/p',
+        run: (input, call) async => '',
+      ),
+    );
+
+    expect(ClaudeSdkTools.offeredToolNamesFor('/p'), {'echo'});
+    orchestrator = true;
+    expect(ClaudeSdkTools.offeredToolNamesFor('/p'), {'echo', 'session_new'});
+    expect(ClaudeSdkTools.offeredToolNamesFor('/other'), {'echo'});
+
+    ClaudeSdkTools.gate = _OnlyGate('session_new');
+    expect(ClaudeSdkTools.offeredToolNamesFor('/p'), {'session_new'});
+  });
 
   test('no tools, no server', () {
     expect(ClaudeSdkTools.any, isFalse);
@@ -154,4 +187,21 @@ void main() {
       expect(await answered(stopped), 'given up');
     },
   );
+}
+
+class _OnlyGate implements ClaudeSdkGate {
+  const _OnlyGate(this.allowed);
+  final String allowed;
+
+  @override
+  bool asksUser(String cwd) => true;
+
+  @override
+  bool loadsTool(String cwd, String tool) => false;
+
+  @override
+  bool offersTool(String cwd, String tool) => tool == allowed;
+
+  @override
+  bool tellsFeature(String cwd, String feature) => true;
 }
