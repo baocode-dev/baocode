@@ -1671,7 +1671,7 @@ SwarmSnapshot buildSwarmSnapshotFromParsed({
       final phase = m['phase'] as String?;
       if (allowUnwrittenWorking && wake == 'working') {
         status = SwarmMemberStatus.working;
-      } else if (wake == 'mentions' || wake == 'any') {
+      } else if (wake == 'mentions' || wake == 'any' || wake == 'anything') {
         status = SwarmMemberStatus.waiting;
       } else if (allowUnwrittenWorking && phase == 'RUNNING') {
         status = SwarmMemberStatus.working;
