@@ -2522,5 +2522,94 @@ void main() {
         expect(runtime.snapshot.stallAlert, isNull);
       },
     );
+
+    test('silently disposed reviving thread is pruned and re-revived on next wakeMember', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      await runtime.recordSpawn(
+        name: 'd1',
+        sessionId: 'disp-sid-1',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'D1',
+      );
+      final before = spawnedKernels.length;
+
+      // First wake revives d1.
+      await runtime.postMessage(from: '指挥官', text: '@d1 first wake');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, 1);
+
+      // Silently delete/dispose d1's backing thread while its revive slot is held.
+      final firstThread = host.threadForMember('d1')!;
+      workspace.deleteAll([firstThread]);
+
+      // Next explicit wake MUST prune the dead slot and spawn a fresh thread.
+      await runtime.postMessage(from: '指挥官', text: '@d1 second wake');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, 2);
+      expect(spawnedKernels.last.receivedTurns, hasLength(1));
+      expect(
+        spawnedKernels.last.receivedTurns.first.text,
+        contains('second wake'),
+      );
+    });
+
+    test('replacing a reviving thread releases its slot even after old thread removal and closing board clears pending revives immediately', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      for (var i = 1; i <= 4; i++) {
+        await runtime.recordSpawn(
+          name: 'r$i',
+          sessionId: 'rep-sid-$i',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'R$i',
+        );
+      }
+      final before = spawnedKernels.length;
+
+      // Revive r1..r3 (slots full); r4 is queued.
+      await runtime.postMessage(from: '指挥官', text: '@r1 @r2 @r3 @r4 start');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, 3);
+
+      // Replace r1 via cross-kernel switchMemberModel -> _spawnReplacementWorker
+      // removes r1 from _workerThreads before calling attachWorkerThread.
+      // Without the unconditional _activeReviveThread check, r1's slot leaks
+      // and r4 stays stuck forever.
+      await host.switchMemberModel(
+        member: runtime.snapshot.memberByNameOrSession('r1')!,
+        agentId: 'codex',
+        modelId: 'gpt-5.4-codex',
+      );
+      await Future<void>.delayed(Duration.zero);
+      // 3 original revives + 1 replacement for r1 + 1 drained r4 = 5.
+      expect(spawnedKernels.length - before, 5);
+
+      // Closing the board immediately clears any newly queued pending revives
+      // so reopening the board later does not run stale revives.
+      await runtime.recordSpawn(
+        name: 'r5',
+        sessionId: 'rep-sid-5',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'R5',
+      );
+      await runtime.recordSpawn(
+        name: 'r6',
+        sessionId: 'rep-sid-6',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'R6',
+      );
+      final beforeCloseQueue = spawnedKernels.length;
+      await runtime.postMessage(from: '指挥官', text: '@r5 @r6 queued');
+      await Future<void>.delayed(Duration.zero);
+      // Close board immediately, then reopen via a non-done post -> stale
+      // queued revives must stay cleared and never fire.
+      await runtime.postMessage(from: '指挥官', text: '[done] close now');
+      await runtime.postMessage(from: '指挥官', text: 'reopen without mentions');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(spawnedKernels.length, beforeCloseQueue);
+    });
   });
 }

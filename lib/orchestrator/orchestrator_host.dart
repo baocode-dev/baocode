@@ -905,9 +905,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (prevThread != null && prevListener != null && prevThread.isOpen) {
       prevThread.session.removeListener(prevListener);
     }
-    if (prevThread != null &&
-        !identical(prevThread, thread) &&
-        identical(_activeReviveThread[memberName], prevThread)) {
+    if (_activeReviveThread[memberName] case final active?
+        when !identical(active, thread)) {
       _releaseReviveSlot(memberName);
     }
 
@@ -1546,6 +1545,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (_disposed) return;
     final runtime = _runtime;
     if (runtime == null) return;
+    if (runtime.snapshot.closed) {
+      _pendingRevives.clear();
+    }
     final head = runtime.snapshot.head;
     if (head != _stallAlertHead) {
       _stallAlertHead = head;
@@ -2083,6 +2085,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final runtime = _runtime;
     if (runtime == null || runtime.snapshot.closed) return;
 
+    _pruneDeadReviveSlots();
     if (_revivingWorkers.contains(member.name)) {
       if (isResume) {
         _deferredWorkerResumes[member.name] = (text: resumeText);
@@ -2109,7 +2112,6 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       return;
     }
 
-    _pruneDeadReviveSlots();
     if (_revivingWorkers.length >= maxConcurrentRevives ||
         _pendingRevives.isNotEmpty) {
       _enqueueRevive(
