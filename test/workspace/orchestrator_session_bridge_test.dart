@@ -12,6 +12,7 @@ import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/plugin_model_ref.dart';
+import 'package:baocode/orchestrator/orchestrator_host.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/orchestrator_tools.dart';
 import 'package:baocode/usage/usage_ledger.dart';
@@ -145,239 +146,221 @@ void main() {
         (from, text),
   ];
 
-  test(
-    'orchestrator session_new accepts name, hides worker from sidebar, '
-    'applies silent full permissions, wires parentSessionId, suppresses '
-    '_Reports auto-report echo, and defaults to inherit cwd',
-    () async {
-      final coord = await startCoordinator();
-      final userDefaultKernelBefore = workspace.preferredKernel.id;
+  test('orchestrator session_new accepts name, hides worker from sidebar, '
+      'applies silent full permissions, wires parentSessionId, suppresses '
+      '_Reports auto-report echo, and defaults to inherit cwd', () async {
+    final coord = await startCoordinator();
+    final userDefaultKernelBefore = workspace.preferredKernel.id;
 
-      final answer = await callTool('session_new', {
-        'name': 'backend',
-        'text': 'build api (quick)',
-        'files_owned': ['lib/api/'],
-      }, from: coord.id);
+    final answer = await callTool('session_new', {
+      'name': 'backend',
+      'text': 'build api (quick)',
+      'files_owned': ['lib/api/'],
+    }, from: coord.id);
 
-      // Readable short name in Started: output (no new-xxx or UUID).
-      expect(answer, startsWith('Started: 后端 in app'));
-      expect(answer, contains('board_post'));
-      expect(answer, isNot(contains('new-')));
-      expect(bridge.spawnedThreads, hasLength(1));
+    // Readable short name in Started: output (no new-xxx or UUID).
+    expect(answer, startsWith('Started: 后端 in app'));
+    expect(answer, contains('board_post'));
+    expect(answer, isNot(contains('new-')));
+    expect(bridge.spawnedThreads, hasLength(1));
 
-      final worker = bridge.spawnedThreads.single;
-      // Inherited cwd (no worktree created when worktree is omitted).
-      expect(bridge.worktreePathOf(worker), isNull);
-      // Stays in workspace.threads, hidden from sidebar, NOT attached under coord.
-      expect(workspace.threads, contains(same(worker)));
-      expect(workspace.listsInSidebar(worker), isFalse);
-      expect(workspace.parentOf(worker), isNull);
-      expect(workspace.asidesOf(coord), isEmpty);
-      expect(worker.title, '后端');
+    final worker = bridge.spawnedThreads.single;
+    // Inherited cwd (no worktree created when worktree is omitted).
+    expect(bridge.worktreePathOf(worker), isNull);
+    // Stays in workspace.threads, hidden from sidebar, NOT attached under coord.
+    expect(workspace.threads, contains(same(worker)));
+    expect(workspace.listsInSidebar(worker), isFalse);
+    expect(workspace.parentOf(worker), isNull);
+    expect(workspace.asidesOf(coord), isEmpty);
+    expect(worker.title, '后端');
 
-      // Opening the worker in a pane STILL keeps it hidden from the sidebar.
-      workspace.select(worker);
-      expect(workspace.listsInSidebar(worker), isFalse);
+    // Opening the worker in a pane STILL keeps it hidden from the sidebar.
+    workspace.select(worker);
+    expect(workspace.listsInSidebar(worker), isFalse);
 
-      // Silent full permissions + disallowed user-facing tools.
-      await until(() => worker.id != null);
-      expect(workspace.threads, contains(same(worker)));
-      expect(workspace.isOrchestratorWorkerSessionId(worker.id!), isTrue);
-      expect(
-        worker.session.selected(KernelChoiceKind.permission),
-        'bypassPermissions',
-      );
-      final workerLaunch = launches.last;
-      expect(workerLaunch.approvesAll, isTrue);
-      expect(workerLaunch.noQuestions, isTrue);
-      expect(
-        workerLaunch.disallowedTools,
-        containsAll(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']),
-      );
-      expect(workspace.preferredKernel.id, userDefaultKernelBefore);
+    // Silent full permissions + disallowed user-facing tools.
+    await until(() => worker.id != null);
+    expect(workspace.threads, contains(same(worker)));
+    expect(workspace.isOrchestratorWorkerSessionId(worker.id!), isTrue);
+    expect(
+      worker.session.selected(KernelChoiceKind.permission),
+      'bypassPermissions',
+    );
+    final workerLaunch = launches.last;
+    expect(workerLaunch.approvesAll, isTrue);
+    expect(workerLaunch.noQuestions, isTrue);
+    expect(
+      workerLaunch.disallowedTools,
+      containsAll(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']),
+    );
+    expect(workspace.preferredKernel.id, userDefaultKernelBefore);
 
-      // Usage roll-up parentSessionId wired automatically.
-      expect(workspace.orchestratorParentSessionIdOf(worker.id!), coord.id);
-      expect(UsageLedger.resolveParentSession(worker.id!), coord.id);
+    // Usage roll-up parentSessionId wired automatically.
+    expect(workspace.orchestratorParentSessionIdOf(worker.id!), coord.id);
+    expect(UsageLedger.resolveParentSession(worker.id!), coord.id);
 
-      // Worker received <agent-message from="指挥官"> and workerSystemNote.
-      await until(() => fromAgents(worker).isNotEmpty);
-      expect(fromAgents(worker).single.$1, '指挥官');
-      final firstSentRaw = writtenMessages[worker.id!]!
-          .where((m) => m['type'] == 'user')
-          .first
-          .toString();
-      expect(firstSentRaw, contains('WORKER_SYSTEM_NOTE_BACKEND'));
-      expect(firstSentRaw, contains('<agent-message from="指挥官"'));
+    // Worker received <agent-message from="指挥官"> and workerSystemNote.
+    await until(() => fromAgents(worker).isNotEmpty);
+    expect(fromAgents(worker).single.$1, '指挥官');
+    final firstSentRaw = writtenMessages[worker.id!]!
+        .where((m) => m['type'] == 'user')
+        .first
+        .toString();
+    expect(firstSentRaw, contains('WORKER_SYSTEM_NOTE_BACKEND'));
+    expect(firstSentRaw, contains('<agent-message from="指挥官"'));
 
-      // Orchestrator suppresses _Reports auto-report echo (board_post is used).
-      await until(() => !worker.session.isStreaming);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(fromAgents(coord), isEmpty);
-    },
-  );
+    // Orchestrator suppresses _Reports auto-report echo (board_post is used).
+    await until(() => !worker.session.isStreaming);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(fromAgents(coord), isEmpty);
+  });
 
-  test(
-    'session_new with fork: true forks caller conversation when supported '
-    'and falls back cleanly when unavailable',
-    () async {
-      final coord = await startCoordinator();
+  test('session_new with fork: true forks caller conversation when supported '
+      'and falls back cleanly when unavailable', () async {
+    final coord = await startCoordinator();
 
-      final forkedAnswer = await callTool('session_new', {
-        'name': 'backend',
-        'text': 'continue from context (quick)',
-        'fork': true,
-      }, from: coord.id);
-      expect(forkedAnswer, contains('Started: 后端 in app'));
-      expect(forkedAnswer, contains('Forked context from caller conversation.'));
-      expect(forkedCalls, hasLength(1));
-      expect(forkedCalls.single.$2, coord.id);
-      expect(forkedCalls.single.$4, '后端');
+    final forkedAnswer = await callTool('session_new', {
+      'name': 'backend',
+      'text': 'continue from context (quick)',
+      'fork': true,
+    }, from: coord.id);
+    expect(forkedAnswer, contains('Started: 后端 in app'));
+    expect(forkedAnswer, contains('Forked context from caller conversation.'));
+    expect(forkedCalls, hasLength(1));
+    expect(forkedCalls.single.$2, coord.id);
+    expect(forkedCalls.single.$4, '后端');
 
-      final forkedWorker = bridge.spawnedThreads.single;
-      await until(() => !forkedWorker.session.isStreaming);
+    final forkedWorker = bridge.spawnedThreads.single;
+    await until(() => !forkedWorker.session.isStreaming);
 
-      // Cross-kernel spawn with fork: true falls back cleanly without failing.
-      final fallbackAnswer = await callTool('session_new', {
-        'name': 'frontend',
-        'agent': 'codex',
-        'text': 'build ui (quick)',
-        'fork': true,
-      }, from: coord.id);
-      expect(fallbackAnswer, contains('Started: 前端 in app'));
-      expect(fallbackAnswer, isNot(contains('Forked context')));
-      expect(forkedCalls, hasLength(1));
-      final feWorker = bridge.spawnedThreads.last;
-      expect(feWorker.kernel.id, 'codex');
-      await until(() => !feWorker.session.isStreaming);
-    },
-  );
+    // Cross-kernel spawn with fork: true falls back cleanly without failing.
+    final fallbackAnswer = await callTool('session_new', {
+      'name': 'frontend',
+      'agent': 'codex',
+      'text': 'build ui (quick)',
+      'fork': true,
+    }, from: coord.id);
+    expect(fallbackAnswer, contains('Started: 前端 in app'));
+    expect(fallbackAnswer, isNot(contains('Forked context')));
+    expect(forkedCalls, hasLength(1));
+    final feWorker = bridge.spawnedThreads.last;
+    expect(feWorker.kernel.id, 'codex');
+    await until(() => !feWorker.session.isStreaming);
+  });
 
-  test(
-    'scoped visibility, short-name addressing, session_stop kernel-agnostic '
-    'pause/resume, and cross-kernel <agent-message> parity',
-    () async {
-      final coord = await startCoordinator();
+  test('scoped visibility, short-name addressing, session_stop kernel-agnostic '
+      'pause/resume, and cross-kernel <agent-message> parity', () async {
+    final coord = await startCoordinator();
 
-      // An unrelated formal user conversation outside the orchestration.
-      final unrelated = workspace.startAgent(workspace.projectAt(app));
-      workspace.rename(unrelated, 'Private Chat');
-      unrelated.session.send(const ComposerMessage(text: 'secret'));
-      await settle(unrelated);
-      expect(workspace.listsInSidebar(unrelated), isTrue);
+    // An unrelated formal user conversation outside the orchestration.
+    final unrelated = workspace.startAgent(workspace.projectAt(app));
+    workspace.rename(unrelated, 'Private Chat');
+    unrelated.session.send(const ComposerMessage(text: 'secret'));
+    await settle(unrelated);
+    expect(workspace.listsInSidebar(unrelated), isTrue);
 
-      // Spawn two workers: 后端 (claude-code) and 前端 (codex).
-      await callTool('session_new', {
-        'name': 'backend',
-        'text': 'be task (quick)',
-      }, from: coord.id);
-      await callTool('session_new', {
-        'name': 'frontend',
-        'agent': 'codex',
-        'text': 'fe task (quick)',
-      }, from: coord.id);
+    // Spawn two workers: 后端 (claude-code) and 前端 (codex).
+    await callTool('session_new', {
+      'name': 'backend',
+      'text': 'be task (quick)',
+    }, from: coord.id);
+    await callTool('session_new', {
+      'name': 'frontend',
+      'agent': 'codex',
+      'text': 'fe task (quick)',
+    }, from: coord.id);
 
-      final backend = bridge.spawnedThreads[0];
-      final frontend = bridge.spawnedThreads[1];
-      await until(() => backend.id != null && frontend.id != null);
-      await until(
-        () => !backend.session.isStreaming && !frontend.session.isStreaming,
-      );
-      expect(frontend.kernel.id, 'codex');
+    final backend = bridge.spawnedThreads[0];
+    final frontend = bridge.spawnedThreads[1];
+    await until(() => backend.id != null && frontend.id != null);
+    await until(
+      () => !backend.session.isStreaming && !frontend.session.isStreaming,
+    );
+    expect(frontend.kernel.id, 'codex');
 
-      // Cross-kernel <agent-message> parity: codex worker receives <agent-message>.
-      final feRaw = writtenMessages[frontend.id!]!
-          .where((m) => m['type'] == 'user')
-          .first
-          .toString();
-      expect(feRaw, contains('<agent-message from="指挥官"'));
+    // Cross-kernel <agent-message> parity: codex worker receives <agent-message>.
+    final feRaw = writtenMessages[frontend.id!]!
+        .where((m) => m['type'] == 'user')
+        .first
+        .toString();
+    expect(feRaw, contains('<agent-message from="指挥官"'));
 
-      // Scoped session_list for worker shows peers & coordinator by short name,
-      // and hides unrelated Private Chat.
-      final beList = await callTool('session_list', {}, from: backend.id);
-      expect(beList, contains('前端'));
-      expect(beList, contains('指挥官'));
-      expect(beList, isNot(contains('Private Chat')));
-      expect(beList, isNot(contains(unrelated.id!)));
+    // Scoped session_list for worker shows peers & coordinator by short name,
+    // and hides unrelated Private Chat.
+    final beList = await callTool('session_list', {}, from: backend.id);
+    expect(beList, contains('前端'));
+    expect(beList, contains('指挥官'));
+    expect(beList, isNot(contains('Private Chat')));
+    expect(beList, isNot(contains(unrelated.id!)));
 
-      // Worker CANNOT read/send unrelated user chat outside orchestration.
-      expect(
-        await callTool(
-          'session_read',
-          {'session': unrelated.id},
-          from: backend.id,
-        ),
-        contains('outside this orchestration'),
-      );
-      expect(
-        await callTool(
-          'session_send',
-          {'session': unrelated.id, 'text': 'peek'},
-          from: backend.id,
-        ),
-        contains('outside this orchestration'),
-      );
+    // Worker CANNOT read/send unrelated user chat outside orchestration.
+    expect(
+      await callTool('session_read', {
+        'session': unrelated.id,
+      }, from: backend.id),
+      contains('outside this orchestration'),
+    );
+    expect(
+      await callTool('session_send', {
+        'session': unrelated.id,
+        'text': 'peek',
+      }, from: backend.id),
+      contains('outside this orchestration'),
+    );
 
-      // Unrelated user chat CANNOT list or read hidden orchestrator workers.
-      final unrelatedList = await callTool(
-        'session_list',
-        {},
-        from: unrelated.id,
-      );
-      expect(unrelatedList, isNot(contains('后端')));
-      expect(unrelatedList, isNot(contains(backend.id!)));
-      expect(
-        await callTool(
-          'session_read',
-          {'session': backend.id},
-          from: unrelated.id,
-        ),
-        contains('No session'),
-      );
+    // Unrelated user chat CANNOT list or read hidden orchestrator workers.
+    final unrelatedList = await callTool(
+      'session_list',
+      {},
+      from: unrelated.id,
+    );
+    expect(unrelatedList, isNot(contains('后端')));
+    expect(unrelatedList, isNot(contains(backend.id!)));
+    expect(
+      await callTool('session_read', {
+        'session': backend.id,
+      }, from: unrelated.id),
+      contains('No session'),
+    );
 
-      // P2P session_send works without triggering _Reports echo.
-      final beMessagesBefore = fromAgents(backend).length;
-      final p2p = await callTool(
-        'session_send',
-        {'session': '前端', 'text': 'schema ready (quick)'},
-        from: backend.id,
-      );
-      expect(p2p, 'Sent: it is on it.');
-      await until(
-        () => fromAgents(frontend).any(
-          (m) => m.$1 == '后端' && m.$2 == 'schema ready (quick)',
-        ),
-      );
-      await until(() => !frontend.session.isStreaming);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(fromAgents(backend), hasLength(beMessagesBefore));
+    // P2P session_send works without triggering _Reports echo.
+    final beMessagesBefore = fromAgents(backend).length;
+    final p2p = await callTool('session_send', {
+      'session': '前端',
+      'text': 'schema ready (quick)',
+    }, from: backend.id);
+    expect(p2p, 'Sent: it is on it.');
+    await until(
+      () =>
+          fromAgents(frontend)
+              .any((m) => m.$1 == '后端' && m.$2 == 'schema ready (quick)'),
+    );
+    await until(() => !frontend.session.isStreaming);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(fromAgents(backend), hasLength(beMessagesBefore));
 
-      // session_stop stops a running worker cleanly WITHOUT destroying its
-      // thread so it can be resumed via session_send afterwards.
-      frontend.session.send(const ComposerMessage(text: 'long running task'));
-      await until(() => frontend.session.isStreaming);
-      final stopped = await callTool(
-        'session_stop',
-        {'session': '前端'},
-        from: coord.id,
-      );
-      expect(stopped, 'Stopped.');
-      await until(() => !frontend.session.isStreaming);
-      expect(workspace.threads, contains(same(frontend)));
-      final resumed = await callTool(
-        'session_send',
-        {'session': '前端', 'text': 'resume with steering (quick)'},
-        from: coord.id,
-      );
-      expect(resumed, 'Sent: it is on it.');
-      await until(
-        () => fromAgents(frontend).any(
-          (m) => m.$2 == 'resume with steering (quick)',
-        ),
-      );
-      await until(() => !frontend.session.isStreaming);
-    },
-  );
+    // session_stop stops a running worker cleanly WITHOUT destroying its
+    // thread so it can be resumed via session_send afterwards.
+    frontend.session.send(const ComposerMessage(text: 'long running task'));
+    await until(() => frontend.session.isStreaming);
+    final stopped = await callTool('session_stop', {
+      'session': '前端',
+    }, from: coord.id);
+    expect(stopped, 'Stopped.');
+    await until(() => !frontend.session.isStreaming);
+    expect(workspace.threads, contains(same(frontend)));
+    final resumed = await callTool('session_send', {
+      'session': '前端',
+      'text': 'resume with steering (quick)',
+    }, from: coord.id);
+    expect(resumed, 'Sent: it is on it.');
+    await until(
+      () =>
+          fromAgents(frontend)
+              .any((m) => m.$2 == 'resume with steering (quick)'),
+    );
+    await until(() => !frontend.session.isStreaming);
+  });
 
   test(
     'session_models returns full multi-agent catalog grouped by agent/plugin '
@@ -449,76 +432,71 @@ void main() {
     },
   );
 
-  test(
-    'session_merge enforces coordinator-only (no confirmation/review gate), '
-    'merges clean worktree branch, cleans up worktree, and calls onWorkerMerged',
-    () async {
-      Future<void> git(List<String> args, {String? cwd}) async {
-        final result = await Process.run(
-          'git',
-          args,
-          workingDirectory: cwd ?? app,
-        );
-        expect(result.exitCode, 0, reason: '${result.stderr}');
+  test('session_merge enforces coordinator-only (no confirmation/review gate), '
+      'merges clean worktree branch, cleans up worktree, and calls onWorkerMerged', () async {
+    Future<void> git(List<String> args, {String? cwd}) async {
+      final result = await Process.run(
+        'git',
+        args,
+        workingDirectory: cwd ?? app,
+      );
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+
+    await git(['init', '-q']);
+    await git(['config', 'user.name', 'tester']);
+    await git(['config', 'user.email', 'tester@example.com']);
+    File(p.join(app, 'README.md')).writeAsStringSync('init\n');
+    await git(['add', '.']);
+    await git(['commit', '-q', '-m', 'init']);
+
+    final coord = await startCoordinator();
+    await callTool('session_new', {
+      'name': 'backend',
+      'worktree': 'orch/backend',
+      'text': 'implement backend (quick)',
+    }, from: coord.id);
+
+    final worker = bridge.spawnedThreads.single;
+    await until(() => worker.id != null);
+    await until(() => !worker.session.isStreaming);
+
+    final wtPath = bridge.worktreePathOf(worker)!;
+    addTearDown(() {
+      if (Directory(wtPath).existsSync()) {
+        Directory(wtPath).deleteSync(recursive: true);
       }
+    });
+    expect(Directory(wtPath).existsSync(), isTrue);
 
-      await git(['init', '-q']);
-      await git(['config', 'user.name', 'tester']);
-      await git(['config', 'user.email', 'tester@example.com']);
-      File(p.join(app, 'README.md')).writeAsStringSync('init\n');
-      await git(['add', '.']);
-      await git(['commit', '-q', '-m', 'init']);
+    // Worker creates a file and leaves it dirty first.
+    File(p.join(wtPath, 'api.dart')).writeAsStringSync('void api() {}\n');
 
-      final coord = await startCoordinator();
-      await callTool('session_new', {
-        'name': 'backend',
-        'worktree': 'orch/backend',
-        'text': 'implement backend (quick)',
-      }, from: coord.id);
+    // Worker itself cannot call session_merge.
+    expect(
+      await callTool('session_merge', {'session': '后端'}, from: worker.id),
+      contains('Only the main coordinator can merge branches'),
+    );
 
-      final worker = bridge.spawnedThreads.single;
-      await until(() => worker.id != null);
-      await until(() => !worker.session.isStreaming);
+    // Dirty worktree is blocked unless force: true.
+    expect(
+      await callTool('session_merge', {'session': '后端'}, from: coord.id),
+      contains('uncommitted change'),
+    );
 
-      final wtPath = bridge.worktreePathOf(worker)!;
-      addTearDown(() {
-        if (Directory(wtPath).existsSync()) {
-          Directory(wtPath).deleteSync(recursive: true);
-        }
-      });
-      expect(Directory(wtPath).existsSync(), isTrue);
+    // Commit the worktree change, then merge cleanly (no review gate!).
+    await git(['add', 'api.dart'], cwd: wtPath);
+    await git(['commit', '-q', '-m', 'add api'], cwd: wtPath);
 
-      // Worker creates a file and leaves it dirty first.
-      File(p.join(wtPath, 'api.dart')).writeAsStringSync('void api() {}\n');
-
-      // Worker itself cannot call session_merge.
-      expect(
-        await callTool('session_merge', {'session': '后端'}, from: worker.id),
-        contains('Only the main coordinator can merge branches'),
-      );
-
-      // Dirty worktree is blocked unless force: true.
-      expect(
-        await callTool('session_merge', {'session': '后端'}, from: coord.id),
-        contains('uncommitted change'),
-      );
-
-      // Commit the worktree change, then merge cleanly (no review gate!).
-      await git(['add', 'api.dart'], cwd: wtPath);
-      await git(['commit', '-q', '-m', 'add api'], cwd: wtPath);
-
-      final merged = await callTool(
-        'session_merge',
-        {'session': '后端'},
-        from: coord.id,
-      );
-      expect(merged, contains('Merged 后端 (branch orch/backend) into app.'));
-      expect(merged, contains('Removed worktree'));
-      expect(File(p.join(app, 'api.dart')).existsSync(), isTrue);
-      expect(Directory(wtPath).existsSync(), isFalse);
-      expect(bridge.mergedTargets, [(worker.id!, 'orch/backend')]);
-    },
-  );
+    final merged = await callTool('session_merge', {
+      'session': '后端',
+    }, from: coord.id);
+    expect(merged, contains('Merged 后端 (branch orch/backend) into app.'));
+    expect(merged, contains('Removed worktree'));
+    expect(File(p.join(app, 'api.dart')).existsSync(), isTrue);
+    expect(Directory(wtPath).existsSync(), isFalse);
+    expect(bridge.mergedTargets, [(worker.id!, 'orch/backend')]);
+  });
 
   test(
     'WorkspaceSessionLinks resolves sidebar-hidden workers, filters them from '
@@ -559,10 +537,9 @@ void main() {
       await until(() => bridge.directUserMessages.isNotEmpty);
       await until(() => !worker.session.isStreaming);
       await settle(worker);
-      expect(
-        bridge.directUserMessages,
-        [(worker.id!, 'please adjust timeout (quick)')],
-      );
+      expect(bridge.directUserMessages, [
+        (worker.id!, 'please adjust timeout (quick)'),
+      ]);
 
       // Cold-start restoration via WorkspaceSessionLinks.open(persistedId),
       // including kernel alias resolution ('claude' -> 'claude-code'):
@@ -601,76 +578,73 @@ void main() {
     },
   );
 
-  test(
-    'SessionTools remains offered and _Reports stays intact when '
-    'chat.sessionTools is false for active orchestrator folders, while '
-    'plain folders stay blocked and unwatchReports suppresses retired threads',
-    () async {
-      SessionToolsSetting.current = () => false;
+  test('SessionTools remains offered and _Reports stays intact when '
+      'chat.sessionTools is false for active orchestrator folders, while '
+      'plain folders stay blocked and unwatchReports suppresses retired threads', () async {
+    SessionToolsSetting.current = () => false;
 
-      Future<List<String>> listedTools(String cwd) async {
-        final res = await ClaudeSdkTools.handle({
-          'jsonrpc': '2.0',
-          'id': 1,
-          'method': 'tools/list',
-          'params': const <String, Object?>{},
-        }, ClaudeSdkCall(cwd: cwd));
-        final result = res['result'] as Map<String, Object?>;
-        final tools = result['tools'] as List<Object?>;
-        return [
-          for (final t in tools) (t as Map<String, Object?>)['name'] as String,
-        ];
-      }
+    Future<List<String>> listedTools(String cwd) async {
+      final res = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/list',
+        'params': const <String, Object?>{},
+      }, ClaudeSdkCall(cwd: cwd));
+      final result = res['result'] as Map<String, Object?>;
+      final tools = result['tools'] as List<Object?>;
+      return [
+        for (final t in tools) (t as Map<String, Object?>)['name'] as String,
+      ];
+    }
 
-      // Without an active orchestrator in `app`, tools/list withholds session_*.
-      expect(await listedTools(app), isNot(contains('session_new')));
+    // Without an active orchestrator in `app`, tools/list withholds session_*.
+    expect(await listedTools(app), isNot(contains('session_new')));
 
-      // Registering the folder as an active orchestrator unlocks session_*
-      // even while `chat.sessionTools` is false!
-      bridge.orchestratorCwds.add(app);
-      final offered = await listedTools(app);
-      expect(
-        offered,
-        containsAll([
-          'session_new',
-          'session_send',
-          'session_models',
-          'session_merge',
-        ]),
-      );
+    // Registering the folder as an active orchestrator unlocks session_*
+    // even while `chat.sessionTools` is false!
+    bridge.orchestratorCwds.add(app);
+    final offered = await listedTools(app);
+    expect(
+      offered,
+      containsAll([
+        'session_new',
+        'session_send',
+        'session_models',
+        'session_merge',
+      ]),
+    );
 
-      // Idempotent re-register (e.g. Bots.start attaching later) keeps reports intact.
-      SessionTools.register(workspace);
+    // Idempotent re-register (e.g. Bots.start attaching later) keeps reports intact.
+    SessionTools.register(workspace);
 
-      final coord = await startCoordinator();
+    final coord = await startCoordinator();
 
-      // When suppressAutoReports is false (non-suppressed follow), _Reports
-      // still delivers even while SessionToolsSetting.current() == false.
-      bridge.suppressAutoReports = false;
-      await callTool('session_new', {
-        'name': 'backend',
-        'text': 'build feature (quick)',
-      }, from: coord.id);
-      final worker = bridge.spawnedThreads.single;
-      await until(() => worker.id != null);
+    // When suppressAutoReports is false (non-suppressed follow), _Reports
+    // still delivers even while SessionToolsSetting.current() == false.
+    bridge.suppressAutoReports = false;
+    await callTool('session_new', {
+      'name': 'backend',
+      'text': 'build feature (quick)',
+    }, from: coord.id);
+    final worker = bridge.spawnedThreads.single;
+    await until(() => worker.id != null);
 
-      await until(() => fromAgents(coord).isNotEmpty);
-      expect(fromAgents(coord).single.$1, '后端');
-      await settle(coord);
+    await until(() => fromAgents(coord).isNotEmpty);
+    expect(fromAgents(coord).single.$1, '后端');
+    await settle(coord);
 
-      // unwatchReports suppresses delivery for a retired worker.
-      await callTool('session_new', {
-        'name': 'frontend',
-        'text': 'build ui (quick)',
-      }, from: coord.id);
-      final feWorker = bridge.spawnedThreads.last;
-      SessionTools.unwatchReports(feWorker);
-      await until(() => feWorker.id != null);
-      await settle(feWorker);
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      expect(fromAgents(coord), hasLength(1));
-    },
-  );
+    // unwatchReports suppresses delivery for a retired worker.
+    await callTool('session_new', {
+      'name': 'frontend',
+      'text': 'build ui (quick)',
+    }, from: coord.id);
+    final feWorker = bridge.spawnedThreads.last;
+    SessionTools.unwatchReports(feWorker);
+    await until(() => feWorker.id != null);
+    await settle(feWorker);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(fromAgents(coord), hasLength(1));
+  });
 
   test(
     'ChatSession.selectModelAndEffort strictly scopes @plugin:<agent>/<model> '
@@ -777,113 +751,255 @@ void main() {
     },
   );
 
-  test(
-    'parallel session_new TOCTOU prevents duplicate names & overlapping '
-    'files_owned and releases reservation on failed spawn, while orchestrator '
-    'mode suppresses auto-report instructions',
-    () async {
-      final coord = await startCoordinator();
+  test('parallel session_new TOCTOU prevents duplicate names & overlapping '
+      'files_owned and releases reservation on failed spawn, while orchestrator '
+      'mode suppresses auto-report instructions', () async {
+    final coord = await startCoordinator();
 
-      // Switch to real RuntimeOrchestratorSessionBridge + OrchestratorRuntime.
+    // Switch to real RuntimeOrchestratorSessionBridge + OrchestratorRuntime.
+    OrchestratorRuntimeRegistry.clear();
+    final runtime = OrchestratorRuntime(
+      host: NoopOrchestratorHostDelegate(),
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+      sessionId: coord.id,
+      cwd: app,
+    );
+    runtime.enter();
+    addTearDown(() {
+      runtime.dispose();
       OrchestratorRuntimeRegistry.clear();
-      final runtime = OrchestratorRuntime(
-        host: NoopOrchestratorHostDelegate(),
+    });
+    SessionTools.orchestratorBridge = RuntimeOrchestratorSessionBridge(
+      workspace: workspace,
+      runtimeResolver: (sid, cwd) =>
+          (sid == coord.id || cwd == app) ? runtime : null,
+    );
+
+    // Verify MCP initialize instructions in orchestrator mode do NOT
+    // advertise automatic full-reply `_Reports` on worker completion.
+    final init = await ClaudeSdkTools.handle({
+      'jsonrpc': '2.0',
+      'id': 99,
+      'method': 'initialize',
+      'params': const <String, Object?>{},
+    }, ClaudeSdkCall(cwd: app, sessionId: coord.id));
+    final instructions = (init['result'] as Map)['instructions'] as String;
+    expect(instructions, contains('BaoCode Orchestrator Mode is active'));
+    expect(instructions, contains('do NOT send automatic full-reply'));
+    expect(instructions, contains('end your turn'));
+    expect(instructions, isNot(contains('reports back by itself')));
+
+    // 1. Concurrent session_new with identical name + disjoint files_owned
+    //    allocates distinct short names (`frontend`, `frontend-2`).
+    final results = await Future.wait([
+      callTool('session_new', {
+        'name': 'frontend',
+        'files_owned': ['lib/ui/a.dart'],
+        'text': 'slice A (quick)',
+      }, from: coord.id),
+      callTool('session_new', {
+        'name': 'frontend',
+        'files_owned': ['lib/ui/b.dart'],
+        'text': 'slice B (quick)',
+      }, from: coord.id),
+    ]);
+    expect(results[0], startsWith('Started: frontend in app'));
+    expect(results[1], startsWith('Started: frontend-2 in app'));
+    expect(runtime.snapshot.members.map((m) => m.name).toList(), [
+      'frontend',
+      'frontend-2',
+    ]);
+
+    // 2. Concurrent session_new with overlapping files_owned: only one
+    //    succeeds and the racing caller fails with ownership conflict.
+    final raceResults = await Future.wait([
+      callTool('session_new', {
+        'name': 'api-a',
+        'files_owned': ['lib/api/'],
+        'text': 'api 1 (quick)',
+      }, from: coord.id),
+      callTool('session_new', {
+        'name': 'api-b',
+        'files_owned': ['lib/api/auth.dart'],
+        'text': 'api 2 (quick)',
+      }, from: coord.id),
+    ]);
+    expect(raceResults[0], startsWith('Started: api-a in app'));
+    expect(raceResults[1], contains('Ownership conflict'));
+    expect(runtime.snapshot.memberByNameOrSession('api-b'), isNull);
+
+    // 3. Failed session_new (async _newWorktree failure in non-git folder
+    //    before onWorkerSpawned) releases its reservation in finally so a
+    //    subsequent retry reuses the exact name and files_owned!
+    final failed = await callTool('session_new', {
+      'name': 'retry-worker',
+      'files_owned': ['lib/retry/'],
+      'worktree': 'orch/retry',
+      'text': 'should fail worktree (quick)',
+    }, from: coord.id);
+    expect(failed, contains('Not a Git repository'));
+    expect(runtime.snapshot.memberByNameOrSession('retry-worker'), isNull);
+
+    final retried = await callTool('session_new', {
+      'name': 'retry-worker',
+      'files_owned': ['lib/retry/'],
+      'text': 'retry succeeds (quick)',
+    }, from: coord.id);
+    expect(retried, startsWith('Started: retry-worker in app'));
+    expect(runtime.snapshot.memberByNameOrSession('retry-worker'), isNotNull);
+
+    // Let spawned quick workers finish before teardown deletes temp dir.
+    for (final thread in workspace.threads) {
+      if (thread.isOpen && thread.session.isStreaming) {
+        await until(() => !thread.session.isStreaming);
+      }
+    }
+  });
+
+  test(
+    'external callers listing multiple orchestrator coordinators receive '
+    'canonical session IDs that round-trip into session_read while '
+    'in-orchestration callers and WorkspaceSessionLinks keep short names',
+    () async {
+      final coord1 = workspace.startAgent(workspace.projectAt(app));
+      workspace.rename(coord1, 'Orchestrator Alpha');
+      coord1.session.send(const ComposerMessage(text: 'alpha plan'));
+      await settle(coord1);
+
+      final coord2 = workspace.startAgent(workspace.projectAt(app));
+      workspace.rename(coord2, 'Orchestrator Beta');
+      coord2.session.send(const ComposerMessage(text: 'beta plan'));
+      await settle(coord2);
+
+      final external = workspace.startAgent(workspace.projectAt(app));
+      workspace.rename(external, 'External Assistant');
+      external.session.send(const ComposerMessage(text: 'inspect chats'));
+      await settle(external);
+
+      OrchestratorRuntimeRegistry.clear();
+      final runtime1 = OrchestratorRuntime(
+        host: WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coord1.id,
+          cwd: app,
+        ),
         boardStore: OrchestratorBoardStore(
           storage: MemoryOrchestratorBoardStorage(),
         ),
-        sessionId: coord.id,
+        sessionId: coord1.id,
         cwd: app,
       );
-      runtime.enter();
+      final runtime2 = OrchestratorRuntime(
+        host: WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coord2.id,
+          cwd: app,
+        ),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: coord2.id,
+        cwd: app,
+      );
+      runtime1.enter();
+      runtime2.enter();
       addTearDown(() {
-        runtime.dispose();
+        runtime1.dispose();
+        runtime2.dispose();
         OrchestratorRuntimeRegistry.clear();
       });
+
       SessionTools.orchestratorBridge = RuntimeOrchestratorSessionBridge(
         workspace: workspace,
-        runtimeResolver: (sid, cwd) =>
-            (sid == coord.id || cwd == app) ? runtime : null,
+        runtimeResolver: (sid, cwd) {
+          if (sid == coord1.id ||
+              (sid != null && runtime1.isWorkerSessionId(sid))) {
+            return runtime1;
+          }
+          if (sid == coord2.id ||
+              (sid != null && runtime2.isWorkerSessionId(sid))) {
+            return runtime2;
+          }
+          return null;
+        },
       );
 
-      // Verify MCP initialize instructions in orchestrator mode do NOT
-      // advertise automatic full-reply `_Reports` on worker completion.
-      final init = await ClaudeSdkTools.handle({
-        'jsonrpc': '2.0',
-        'id': 99,
-        'method': 'initialize',
-        'params': const <String, Object?>{},
-      }, ClaudeSdkCall(cwd: app, sessionId: coord.id));
-      final instructions = (init['result'] as Map)['instructions'] as String;
-      expect(instructions, contains('BaoCode Orchestrator Mode is active'));
-      expect(instructions, contains('do NOT send automatic full-reply'));
-      expect(instructions, contains('end your turn'));
-      expect(instructions, isNot(contains('reports back by itself')));
+      // Spawn a worker under coord1 so we can verify in-orchestration listing
+      // and WorkspaceSessionLinks.titleOf alongside external callers.
+      final spawnOut = await callTool('session_new', {
+        'name': 'api-worker',
+        'text': 'build endpoint (quick)',
+      }, from: coord1.id);
+      expect(spawnOut, startsWith('Started: api-worker in app'));
+      final worker1 = workspace.threads.firstWhere(
+        (t) => t.title == 'api-worker',
+      );
+      await until(() => worker1.id != null && !worker1.session.isStreaming);
 
-      // 1. Concurrent session_new with identical name + disjoint files_owned
-      //    allocates distinct short names (`frontend`, `frontend-2`).
-      final results = await Future.wait([
-        callTool('session_new', {
-          'name': 'frontend',
-          'files_owned': ['lib/ui/a.dart'],
-          'text': 'slice A (quick)',
-        }, from: coord.id),
-        callTool('session_new', {
-          'name': 'frontend',
-          'files_owned': ['lib/ui/b.dart'],
-          'text': 'slice B (quick)',
-        }, from: coord.id),
-      ]);
-      expect(results[0], startsWith('Started: frontend in app'));
-      expect(results[1], startsWith('Started: frontend-2 in app'));
+      // 1. External caller with non-null sessionId sees canonical IDs for both
+      //    coordinators (never orchestratorCoordinatorName) and can session_read them.
+      final extListed = await callTool('session_list', {}, from: external.id);
+      final extLines = extListed.split('\n');
+      final alphaLine = extLines.singleWhere(
+        (line) => line.contains('Orchestrator Alpha'),
+      );
+      final betaLine = extLines.singleWhere(
+        (line) => line.contains('Orchestrator Beta'),
+      );
+      final alphaCol1 = alphaLine.split(' | ').first;
+      final betaCol1 = betaLine.split(' | ').first;
+      expect(alphaCol1, coord1.id);
+      expect(betaCol1, coord2.id);
+      expect(alphaCol1, isNot(orchestratorCoordinatorName));
+      expect(betaCol1, isNot(orchestratorCoordinatorName));
+      expect(extListed, isNot(contains('api-worker')));
+
+      final readAlpha = await callTool('session_read', {
+        'session': alphaCol1,
+      }, from: external.id);
+      expect(readAlpha, startsWith('"Orchestrator Alpha" in app'));
+      final readBeta = await callTool('session_read', {
+        'session': betaCol1,
+      }, from: external.id);
+      expect(readBeta, startsWith('"Orchestrator Beta" in app'));
+
+      // 2. External caller with null sessionId (e.g. before first persistence)
+      //    also sees canonical IDs rather than orchestratorCoordinatorName.
+      final nullCallerList = await callTool('session_list', {}, from: null);
+      final nullLines = nullCallerList.split('\n');
       expect(
-        runtime.snapshot.members.map((m) => m.name).toList(),
-        ['frontend', 'frontend-2'],
+        nullLines
+            .singleWhere((line) => line.contains('Orchestrator Alpha'))
+            .split(' | ')
+            .first,
+        coord1.id,
+      );
+      expect(
+        nullLines
+            .singleWhere((line) => line.contains('Orchestrator Beta'))
+            .split(' | ')
+            .first,
+        coord2.id,
       );
 
-      // 2. Concurrent session_new with overlapping files_owned: only one
-      //    succeeds and the racing caller fails with ownership conflict.
-      final raceResults = await Future.wait([
-        callTool('session_new', {
-          'name': 'api-a',
-          'files_owned': ['lib/api/'],
-          'text': 'api 1 (quick)',
-        }, from: coord.id),
-        callTool('session_new', {
-          'name': 'api-b',
-          'files_owned': ['lib/api/auth.dart'],
-          'text': 'api 2 (quick)',
-        }, from: coord.id),
-      ]);
-      expect(raceResults[0], startsWith('Started: api-a in app'));
-      expect(raceResults[1], contains('Ownership conflict'));
-      expect(runtime.snapshot.memberByNameOrSession('api-b'), isNull);
+      // 3. In-orchestration worker still sees coordinator short name and can
+      //    round-trip it into session_read.
+      final workerList = await callTool('session_list', {}, from: worker1.id);
+      expect(
+        workerList.split('\n').single.split(' | ').first,
+        orchestratorCoordinatorName,
+      );
+      final workerReadCoord = await callTool('session_read', {
+        'session': orchestratorCoordinatorName,
+      }, from: worker1.id);
+      expect(workerReadCoord, startsWith('"Orchestrator Alpha" in app'));
 
-      // 3. Failed session_new (async _newWorktree failure in non-git folder
-      //    before onWorkerSpawned) releases its reservation in finally so a
-      //    subsequent retry reuses the exact name and files_owned!
-      final failed = await callTool('session_new', {
-        'name': 'retry-worker',
-        'files_owned': ['lib/retry/'],
-        'worktree': 'orch/retry',
-        'text': 'should fail worktree (quick)',
-      }, from: coord.id);
-      expect(failed, contains('Not a Git repository'));
-      expect(runtime.snapshot.memberByNameOrSession('retry-worker'), isNull);
-
-      final retried = await callTool('session_new', {
-        'name': 'retry-worker',
-        'files_owned': ['lib/retry/'],
-        'text': 'retry succeeds (quick)',
-      }, from: coord.id);
-      expect(retried, startsWith('Started: retry-worker in app'));
-      expect(runtime.snapshot.memberByNameOrSession('retry-worker'), isNotNull);
-
-      // Let spawned quick workers finish before teardown deletes temp dir.
-      for (final thread in workspace.threads) {
-        if (thread.isOpen && thread.session.isStreaming) {
-          await until(() => !thread.session.isStreaming);
-        }
-      }
+      // 4. WorkspaceSessionLinks.titleOf still resolves worker labels via null fallback.
+      final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+      addTearDown(links.dispose);
+      expect(links.titleOf(worker1.id!), 'api-worker');
     },
   );
 }
@@ -931,8 +1047,7 @@ class _PluginRoutingEffort extends ChangeNotifier implements ModelSetting {
   }
 }
 
-class _PluginRoutingKernel
-    implements AgentKernel, SelectsModel, SelectsEffort {
+class _PluginRoutingKernel implements AgentKernel, SelectsModel, SelectsEffort {
   _PluginRoutingKernel(
     this.descriptor, {
     required List<KernelOption> options,

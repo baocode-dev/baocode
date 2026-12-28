@@ -1355,16 +1355,29 @@ abstract final class SessionTools {
     return '<system-reminder>$trimmed</system-reminder>';
   }
 
-  static String _displayIdOf(String? callerSessionId, AgentThread thread) {
-    final raw = idOf(thread);
+  static String? _sameOrchestrationDisplayName(
+    String? callerSessionId,
+    AgentThread thread,
+  ) {
     final bridge = orchestratorBridge;
-    if (bridge == null) return raw;
-    return bridge.displayNameForSession(callerSessionId, raw) ??
-        (thread.id != null && thread.id != raw
-            ? bridge.displayNameForSession(callerSessionId, thread.id!)
-            : null) ??
-        raw;
+    if (bridge == null || callerSessionId == null || callerSessionId.isEmpty) {
+      return null;
+    }
+    final raw = idOf(thread);
+    if (bridge.isSameOrchestration(callerSessionId, raw)) {
+      return bridge.displayNameForSession(callerSessionId, raw);
+    }
+    final tid = thread.id;
+    if (tid != null &&
+        tid != raw &&
+        bridge.isSameOrchestration(callerSessionId, tid)) {
+      return bridge.displayNameForSession(callerSessionId, tid);
+    }
+    return null;
   }
+
+  static String _displayIdOf(String? callerSessionId, AgentThread thread) =>
+      _sameOrchestrationDisplayName(callerSessionId, thread) ?? idOf(thread);
 
   /// [text] to [thread] from the agent asking: as another agent's message,
   /// shown as such, with what the agent there should know of it. The one
@@ -1400,7 +1413,7 @@ abstract final class SessionTools {
     final targetId = idOf(thread);
     final fromLabel =
         bot ??
-        (callerInOrch
+        (callerInOrch && bridge.isSameOrchestration(targetId, callerId)
             ? bridge.displayNameForSession(targetId, callerId)
             : null) ??
         from?.title ??
@@ -1651,10 +1664,7 @@ abstract final class SessionTools {
     ChatSession session, {
     String? callerSessionId,
   }) {
-    final shortName = orchestratorBridge?.displayNameForSession(
-      callerSessionId,
-      idOf(thread),
-    );
+    final shortName = _sameOrchestrationDisplayName(callerSessionId, thread);
     final name = shortName ?? '${idOf(thread)} ("${thread.title}")';
     String reply() => switch (session.lastTurnReply) {
       final reply? => '\nIts reply:\n\n${_clip(reply, _whole)}',
@@ -1680,10 +1690,7 @@ abstract final class SessionTools {
     ChatSession session, {
     String? recipientSessionId,
   }) {
-    final shortName = orchestratorBridge?.displayNameForSession(
-      recipientSessionId,
-      idOf(thread),
-    );
+    final shortName = _sameOrchestrationDisplayName(recipientSessionId, thread);
     final name = shortName ?? '${idOf(thread)} ("${thread.title}")';
     final reply = switch (session.lastTurnReply) {
       final reply? => _clip(reply, _whole),
@@ -1961,9 +1968,8 @@ class _Reports {
       }
       _undelivered.remove(report);
       final fromId = SessionTools.idOf(from);
-      final bridge = SessionTools.orchestratorBridge;
       final displayName =
-          bridge?.displayNameForSession(to, fromId) ?? from.title;
+          SessionTools._sameOrchestrationDisplayName(to, from) ?? from.title;
       session.send(
         ComposerMessage(
           text: SessionTools.agentMessage(displayName, text, session: fromId),
