@@ -165,6 +165,7 @@ class IoLinkPlatform
   @override
   Future<void> write(Map<String, Object?> json) async {
     final file = _file;
+    await rejectSymlinkPath(file.path);
     await file.parent.create(recursive: true);
     final bytes = utf8.encode(const JsonEncoder.withIndent('  ').convert(json));
     await writePrivateFileAtomically(file, bytes);
@@ -174,24 +175,41 @@ class IoLinkPlatform
   static String? _windowsUserSid;
   static bool _windowsUserSidLookedUp = false;
 
-  /// Rejects paths whose target or parent directory is a symbolic link.
+  /// Wraps an [IrohLinkConnection] with [LinkConnectionHoldOpen] so
+  /// `LinkHost` enables NAT `hold_open` keepalives after legacy v2 auth.
+  static LinkConnection wrapLegacyHoldOpen(LinkConnection connection) =>
+      connection is IrohLinkConnection
+      ? _DesktopIrohLinkConnection._(connection)
+      : connection;
+
+  static const Set<String> _macOsSystemSymlinks = {'/var', '/tmp', '/etc'};
+
+  /// Rejects paths where the target or any existing ancestor directory is a
+  /// symbolic link (checked before creating directories to block dangling
+  /// symlink traversal). Allows macOS's immutable root system symlinks
+  /// (`/var`, `/tmp`, `/etc`).
   static Future<void> rejectSymlinkPath(String path) async {
-    final parentPath = p.dirname(path);
-    if (parentPath != path) {
-      final parentType = await FileSystemEntity.type(
-        parentPath,
-        followLinks: false,
-      );
-      if (parentType == FileSystemEntityType.link) {
-        throw FileSystemException(
-          'Refusing symlink parent directory for private file',
-          parentPath,
-        );
+    final normalized = p.normalize(p.absolute(path));
+    var current = normalized;
+    while (true) {
+      final isMacOsSystemAlias =
+          Platform.isMacOS &&
+          current != normalized &&
+          _macOsSystemSymlinks.contains(current);
+      if (!isMacOsSystemAlias) {
+        final type = await FileSystemEntity.type(current, followLinks: false);
+        if (type == FileSystemEntityType.link) {
+          throw FileSystemException(
+            current == normalized
+                ? 'Refusing symlink private file'
+                : 'Refusing symlink ancestor directory for private file',
+            current,
+          );
+        }
       }
-    }
-    final type = await FileSystemEntity.type(path, followLinks: false);
-    if (type == FileSystemEntityType.link) {
-      throw FileSystemException('Refusing symlink private file', path);
+      final parent = p.dirname(current);
+      if (parent == current) break;
+      current = parent;
     }
   }
 
@@ -698,14 +716,33 @@ class _DesktopIrohLinkNode implements LinkNode, LinkForceNetworkChange {
   late final Stream<LinkConnection> incoming = externalAcceptManaged
       ? const Stream<LinkConnection>.empty()
       : linkNode.incomingNegotiated
-            .where((conn) {
-              if (conn is NegotiatedV2Connection) return true;
-              // No v3 runtime attached: close unowned v3 inbound cleanly.
-              conn.close();
-              return false;
+            .asyncMap((conn) async {
+              if (conn is! NegotiatedV2Connection) {
+                // No v3 runtime attached: close unowned v3 inbound cleanly.
+                conn.close();
+                return null;
+              }
+              final v2Conn = conn.connection;
+              if (v2Conn.remote.isEmpty) {
+                try {
+                  final conf = await v2Conn.rawConnection.handshakeConfirmed
+                      .timeout(const Duration(seconds: 5));
+                  if (v2Conn.isClosed ||
+                      !conf.confirmed ||
+                      conf.remote.isEmpty) {
+                    v2Conn.close();
+                    return null;
+                  }
+                  v2Conn.setConfirmedRemote(conf.remote);
+                } on Object {
+                  v2Conn.close();
+                  return null;
+                }
+              }
+              return _DesktopIrohLinkConnection._(v2Conn);
             })
-            .cast<NegotiatedV2Connection>()
-            .map((conn) => _DesktopIrohLinkConnection._(conn.connection));
+            .where((conn) => conn != null)
+            .cast<LinkConnection>();
 
   @override
   Future<LinkConnection> connect(

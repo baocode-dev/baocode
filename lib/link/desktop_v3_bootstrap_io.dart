@@ -24,7 +24,10 @@ void attachDesktopV3Runtime({
     policyDiskStore: MeshPolicyDiskStore(MeshPolicyDiskStore.defaultPath()),
   );
   linkHost.meshSettings = runtime;
-  platform.onIrohNodeBound = runtime.attachLinkNode;
+  platform.onIrohNodeBound = (identity, node) {
+    if (runtime.isDisposed) return;
+    runtime.attachLinkNode(identity, node);
+  };
   platform.onIrohNodeClosed = (node) => unawaited(runtime.detachLinkNode(node));
   runtime.bindAttentionHost(ChannelAttentionHost.instance);
   unawaited(runtime.initialize());

@@ -516,10 +516,13 @@ class IrohLinkConnection implements LinkConnection {
   /// Underlying native [IrohConnection] (e.g. for post-auth `setHoldOpen`).
   IrohConnection get rawConnection => _connection;
 
-  /// Records the verified remote device ID after TLS handshake confirmation
-  /// when an inbound connection arrived with an empty pre-confirmation ID.
+  /// Records the verified remote device ID exactly once after TLS handshake
+  /// confirmation when an inbound connection arrived with an empty
+  /// pre-confirmation ID.
   void setConfirmedRemote(String remoteId) {
-    if (remoteId.isNotEmpty) {
+    if (remoteId.isNotEmpty &&
+        _confirmedRemote == null &&
+        _connection.remote.isEmpty) {
       _confirmedRemote = remoteId;
     }
   }

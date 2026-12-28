@@ -556,8 +556,34 @@ class MeshNode {
     }
     if (negotiated is NegotiatedV2Connection) {
       final v2Conn = negotiated.connection;
+      final legacyHandler = onLegacyPeer;
+      if (legacyHandler == null) {
+        v2Conn.close();
+        return;
+      }
+      void admitLegacy(String rawId) {
+        if (_closed || v2Conn.isClosed) {
+          v2Conn.close();
+          return;
+        }
+        if (!isValidDeviceId(rawId.toLowerCase())) {
+          v2Conn.close();
+          return;
+        }
+        final peerId = normalizeDeviceId(rawId);
+        if (peerId == deviceId || _isPeerRevoked(peerId)) {
+          if (roster.isRevoked(peerId) &&
+              !(policyStore.policyFor(peerId)?.revoked ?? false)) {
+            policyStore.revoke(peerId, reason: 'roster_revoked');
+          }
+          v2Conn.close();
+          return;
+        }
+        legacyHandler(negotiated);
+      }
+
       if (v2Conn.remote.isNotEmpty) {
-        onLegacyPeer?.call(negotiated);
+        admitLegacy(v2Conn.remote);
         return;
       }
       // Dual-ALPN endpoints with `enable0Rtt: true` accept inbound connections
@@ -575,7 +601,7 @@ class MeshNode {
                 return;
               }
               v2Conn.setConfirmedRemote(conf.remote);
-              onLegacyPeer?.call(negotiated);
+              admitLegacy(conf.remote);
             })
             .catchError((_) {
               v2Conn.close();

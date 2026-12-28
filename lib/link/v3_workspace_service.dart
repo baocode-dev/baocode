@@ -193,6 +193,14 @@ typedef V3StaticResourceLoader = FutureOr<Object?> Function(
   StaticResourceKind kind,
 );
 
+/// Callback invoked for non-v3-native workspace JSON-RPC methods forwarded
+/// from [V3WorkspaceService] (for example to `WorkspaceBridge.handle`).
+typedef V3WorkspaceRpcFallback = Future<Object?> Function(
+  String peerId,
+  String method,
+  Map<String, Object?> params,
+);
+
 /// Desktop Protocol v3 unified service wiring [Workspace] projections,
 /// [SyncHub], [CasBlobStore], [AuthGuard], and [V3Peer] sessions together.
 ///
@@ -224,6 +232,7 @@ class V3WorkspaceService {
     this.onSendMessage,
     this.onResolveInteraction,
     this.staticResourceLoader,
+    this.fallbackRpcHandler,
     this.throttle = const Duration(milliseconds: 100),
     int Function()? nowMs,
   }) : blobAuthorizer = _resolveAuthorizer(blobStore, blobAuthorizer),
@@ -284,6 +293,7 @@ class V3WorkspaceService {
   final V3SendMessageHandler? onSendMessage;
   final V3ResolveInteractionHandler? onResolveInteraction;
   final V3StaticResourceLoader? staticResourceLoader;
+  final V3WorkspaceRpcFallback? fallbackRpcHandler;
   final Duration throttle;
   final int Function() _nowMs;
   final BlobTransferSession _blobTransfer;
@@ -1289,12 +1299,62 @@ class V3WorkspaceService {
         _requireScope(authGuard, peerId, MeshScope.sessionRead);
         return _rpcBlobStat(peerId, request);
       default:
+        final fallback = fallbackRpcHandler;
+        if (fallback != null) {
+          _rejectIfEarlyData(request, request.method);
+          _requireScope(
+            authGuard,
+            peerId,
+            requiredScopeForLegacyMethod(request.method),
+          );
+          final params = _decodeJsonMap(request.payload);
+          final result = await fallback(peerId, request.method, params);
+          return _encodeJson(
+            result is Map<String, Object?>
+                ? result
+                : <String, Object?>{'result': result},
+          );
+        }
         throw V3ProtocolException(
           proto.ErrorCode.ERROR_CODE_UNKNOWN_METHOD,
           'Unknown RPC method: ${request.method}',
         );
     }
   }
+
+  /// Resolves the minimum `AuthGuard` capability scope required to forward a
+  /// legacy `WorkspaceBridge` JSON-RPC method over Protocol v3.
+  static String requiredScopeForLegacyMethod(String method) => switch (method) {
+    LinkMethods.ping ||
+    LinkMethods.state ||
+    LinkMethods.open ||
+    LinkMethods.earlier ||
+    LinkMethods.quota ||
+    LinkMethods.close ||
+    LinkMethods.rewindPlan ||
+    LinkMethods.output ||
+    LinkMethods.watchOutput ||
+    LinkMethods.unwatchOutput ||
+    LinkMethods.files ||
+    LinkMethods.folder ||
+    LinkMethods.read ||
+    LinkMethods.image ||
+    LinkMethods.download ||
+    LinkMethods.extensions ||
+    LinkMethods.botAvatar ||
+    LinkMethods.botMemory ||
+    LinkMethods.openGroup ||
+    LinkMethods.earlierGroup ||
+    LinkMethods.closeGroup ||
+    LinkMethods.groupImage ||
+    LinkMethods.icon => MeshScope.sessionRead,
+    LinkMethods.screenStatus ||
+    LinkMethods.screenListModes => MeshScope.screenView,
+    LinkMethods.screenClipboardRead ||
+    LinkMethods.screenClipboardWrite ||
+    LinkMethods.screenSetResolution => MeshScope.screenControl,
+    _ => MeshScope.sessionInteract,
+  };
 
   void _rejectIfEarlyData(V3RpcRequest request, String method) {
     if (request.isEarlyData) {
@@ -1932,7 +1992,7 @@ class V3WorkspaceService {
             ) is AuthAllowed);
     final transfer = canUpload ? _blobTransfer : _blobTransferReadOnly;
 
-    final _ManagedBlobChannel channel = switch (stream) {
+    final ManagedBlobChannel channel = switch (stream) {
       V3IncomingRawStream(:final prefixByte, stream: final raw) =>
         V3RawBlobByteChannel.inbound(raw, prefixByte: prefixByte),
       V3IncomingFramedStream(:final prefixByte, stream: final framed) =>
@@ -2114,7 +2174,8 @@ class V3WorkspaceService {
       connection.negotiatedAlpn == proto.alpnV3;
 }
 
-abstract interface class _ManagedBlobChannel implements BlobByteChannel {
+/// Managed [BlobByteChannel] supporting explicit subscription/buffer disposal.
+abstract interface class ManagedBlobChannel implements BlobByteChannel {
   void dispose();
 }
 
@@ -2135,13 +2196,13 @@ final class _AttachedV3Peer {
   bool away;
   final void Function()? unsubscribeRevocation;
 
-  final Set<_ManagedBlobChannel> _activeBlobChannels = {};
+  final Set<ManagedBlobChannel> _activeBlobChannels = {};
   V3RoutedFramedStream? _pushStream;
   Future<V3RoutedFramedStream>? _openingPush;
   Future<void> _sendChain = Future<void>.value();
   bool _disposed = false;
 
-  void addBlobChannel(_ManagedBlobChannel channel) {
+  void addBlobChannel(ManagedBlobChannel channel) {
     if (_disposed) {
       channel.reset();
       return;
@@ -2149,7 +2210,7 @@ final class _AttachedV3Peer {
     _activeBlobChannels.add(channel);
   }
 
-  void removeBlobChannel(_ManagedBlobChannel channel) {
+  void removeBlobChannel(ManagedBlobChannel channel) {
     _activeBlobChannels.remove(channel);
   }
 
@@ -2206,7 +2267,7 @@ final class _AttachedV3Peer {
     if (_disposed) return;
     _disposed = true;
     unsubscribeRevocation?.call();
-    final blobs = List<_ManagedBlobChannel>.of(_activeBlobChannels);
+    final blobs = List<ManagedBlobChannel>.of(_activeBlobChannels);
     _activeBlobChannels.clear();
     for (final blob in blobs) {
       blob.reset();
@@ -2232,7 +2293,7 @@ const int _blobReadLowWatermarkBytes = 128 * 1024;
 /// prefix consumed by `V3Router`) and [outbound] on the client side (strips
 /// the leading `0x04` prefix written by `BlobTransferSession`, because
 /// `V3Router.openBlob` already prefixes it).
-class V3RawBlobByteChannel implements _ManagedBlobChannel {
+class V3RawBlobByteChannel implements ManagedBlobChannel {
   V3RawBlobByteChannel._(
     this._stream, {
     int? prependPrefixByte,
@@ -2375,7 +2436,7 @@ class V3RawBlobByteChannel implements _ManagedBlobChannel {
 }
 
 /// Adapts a [V3FramedStream] into a [BlobByteChannel] for [BlobTransferSession].
-class V3FramedBlobByteChannel implements _ManagedBlobChannel {
+class V3FramedBlobByteChannel implements ManagedBlobChannel {
   V3FramedBlobByteChannel._(
     this._stream, {
     int? prependPrefixByte,

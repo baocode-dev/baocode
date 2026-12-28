@@ -376,8 +376,10 @@ final class BlobUploadPolicy {
     this.allowedPools = const {BlobPool.avatarsIcons, BlobPool.chatMedia},
     this.defaultPool = BlobPool.chatMedia,
     this.allowExecutable = false,
+    this.executablePools,
     this.allowUnboundedPool = false,
     this.maxBlobSizeBytes,
+    this.maxBlobSizeBytesByPool,
   });
 
   /// Pools a remote peer is permitted to upload into.
@@ -389,11 +391,28 @@ final class BlobUploadPolicy {
   /// Whether the host permits `0755` executable mode on remote uploads.
   final bool allowExecutable;
 
+  /// Pools eligible for `0755` executable mode when [allowExecutable] is true.
+  /// Defaults to `{BlobPool.remoteServer}` when omitted so executable bits are
+  /// never granted to `avatarsIcons` or `chatMedia` accidentally.
+  final Set<BlobPool>? executablePools;
+
   /// Whether the host permits remote uploads into pools with `null` quota.
   final bool allowUnboundedPool;
 
   /// Optional per-policy upload size ceiling in bytes.
   final int? maxBlobSizeBytes;
+
+  /// Optional per-pool upload size ceilings overriding [maxBlobSizeBytes].
+  final Map<BlobPool, int>? maxBlobSizeBytesByPool;
+
+  /// Whether `0755` executable mode is permitted for uploads into [pool].
+  bool allowExecutableFor(BlobPool pool) =>
+      allowExecutable &&
+      (executablePools?.contains(pool) ?? pool == BlobPool.remoteServer);
+
+  /// Effective upload size ceiling in bytes for [pool], if configured.
+  int? maxSizeFor(BlobPool pool) =>
+      maxBlobSizeBytesByPool?[pool] ?? maxBlobSizeBytes;
 }
 
 /// Client and server protocol state machine for `blob.stat`, `blob.get`, and
@@ -989,7 +1008,7 @@ final class BlobTransferSession {
         'Pool ${pool.name} has no quota configured for remote uploads',
       );
     }
-    final policyMax = policy.maxBlobSizeBytes;
+    final policyMax = policy.maxSizeFor(pool);
     if (policyMax != null && totalSize > policyMax) {
       throw BlobSizeLimitException(
         'totalSize $totalSize exceeds upload policy limit $policyMax',
@@ -997,7 +1016,14 @@ final class BlobTransferSession {
     }
 
     final requestedMode = _optionalInt(json, 'posixMode');
-    final effectiveMode = policy.allowExecutable
+    final canExec = policy.allowExecutableFor(pool);
+    final requestsExec = requestedMode != null && (requestedMode & 0x111) != 0;
+    if (requestsExec && !canExec) {
+      throw BlobInvalidArgumentException(
+        'Executable mode is not permitted for pool ${pool.name}',
+      );
+    }
+    final effectiveMode = canExec
         ? clampPosixMode(requestedMode, allowExecutable: true)
         : blobModeData;
 
@@ -1011,7 +1037,7 @@ final class BlobTransferSession {
         mime: mime,
         pool: pool,
         posixMode: effectiveMode,
-        allowExecutable: policy.allowExecutable,
+        allowExecutable: canExec,
       );
     } on BlobOffsetMismatchException catch (e) {
       await channel.write(

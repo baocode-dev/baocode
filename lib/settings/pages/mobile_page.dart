@@ -13,6 +13,7 @@ import '../../link/link_host.dart';
 import '../../link/phone_downloads.dart';
 import '../../link/qr_view.dart';
 import '../../platform/app_platform.dart';
+import '../../platform/event_log.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
@@ -56,13 +57,22 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
   Timer? _ticker;
 
   LinkHost get _host => widget.host;
+  MeshSettingsBridge? _attachedMesh;
+
+  void _syncMeshListener() {
+    final next = _host.meshSettings;
+    if (identical(_attachedMesh, next)) return;
+    _attachedMesh?.removeListener(_changed);
+    _attachedMesh = next;
+    _attachedMesh?.addListener(_changed);
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _host.addListener(_changed);
-    _host.meshSettings?.addListener(_changed);
+    _syncMeshListener();
     unawaited(_host.refresh());
     if (AppPlatform.isMacOS) {
       unawaited(_host.screenHost.refreshPermissions());
@@ -98,16 +108,28 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
   }
 
   @override
+  void didUpdateWidget(MobileSettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.host, widget.host)) {
+      oldWidget.host.removeListener(_changed);
+      widget.host.addListener(_changed);
+    }
+    _syncMeshListener();
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _host.removeListener(_changed);
-    _host.meshSettings?.removeListener(_changed);
+    _attachedMesh?.removeListener(_changed);
+    _attachedMesh = null;
     _copiedTimer?.cancel();
     _ticker?.cancel();
     super.dispose();
   }
 
   void _changed() {
+    _syncMeshListener();
     if (mounted) setState(() {});
   }
 
@@ -854,7 +876,12 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
               IdeButton(
                 label: code == null ? 'Generate code' : 'New code',
                 icon: Codicons.key,
-                onPressed: () => unawaited(mesh.generatePairingCode()),
+                onPressed: () => unawaited(
+                  mesh.generatePairingCode().catchError((Object error) {
+                    appEvent('mesh', 'generatePairingCode failed: $error');
+                    return null;
+                  }),
+                ),
               ),
             ],
           ),
@@ -877,8 +904,13 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
                       label: 'Revoke',
                       icon: Codicons.circleSlash,
                       secondary: true,
-                      onPressed: () =>
-                          unawaited(mesh.revokeMeshPeer(entry.peerId)),
+                      onPressed: () => unawaited(
+                        mesh.revokeMeshPeer(entry.peerId).catchError((
+                          Object error,
+                        ) {
+                          appEvent('mesh', 'revokeMeshPeer failed: $error');
+                        }),
+                      ),
                     ),
                   ),
           ),

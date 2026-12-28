@@ -13,7 +13,7 @@ import '../theme/workbench_theme.dart' show themeColors;
 /// (`#520`).
 ///
 /// Built strictly with `package:flutter/widgets.dart` and Bao components
-/// ([IdeHover], [IdeButton], [Codicons]) — no stock Material or Cupertino
+/// ([IdeHover], [IdeButton], [Codicons]) - no stock Material or Cupertino
 /// controls.
 class RemoteActiveSessionBanner extends StatefulWidget {
   const RemoteActiveSessionBanner({

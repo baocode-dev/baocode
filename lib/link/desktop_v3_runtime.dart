@@ -24,12 +24,13 @@ import '../workspace/workspace.dart';
 import 'link_host.dart';
 import 'link_platform_io.dart';
 import 'screen_host_service.dart';
-import 'v3_workspace_service.dart' hide V3RawBlobByteChannel;
+import 'v3_workspace_service.dart';
+import 'workspace_bridge.dart';
 
 /// Persists [MeshPolicyStore] permanent grants atomically to
 /// `state/mesh_policy.json` with strict owner-only permissions (`0600` on POSIX,
 /// user-only SID ACL on Windows) and symlink rejection.
-final class MeshPolicyDiskStore {
+class MeshPolicyDiskStore {
   MeshPolicyDiskStore(this.path);
 
   final String path;
@@ -61,8 +62,8 @@ final class MeshPolicyDiskStore {
   /// atomic temp-file replacement and strict owner-only permissions.
   Future<void> save(MeshPolicyStore store) async {
     final file = File(path);
-    await file.parent.create(recursive: true);
     await IoLinkPlatform.rejectSymlinkPath(file.path);
+    await file.parent.create(recursive: true);
     final json = store.toJson(permanentOnly: true);
     final bytes = utf8.encode(const JsonEncoder.withIndent('  ').convert(json));
     await IoLinkPlatform.writePrivateFileAtomically(file, bytes);
@@ -97,8 +98,8 @@ final class RelayDirectoryDiskCache implements RelayDirectoryCacheStore {
   @override
   Future<void> save(RelayDirectoryState state) async {
     final file = File(path);
-    await file.parent.create(recursive: true);
     await IoLinkPlatform.rejectSymlinkPath(file.path);
+    await file.parent.create(recursive: true);
     final bytes = utf8.encode(
       const JsonEncoder.withIndent('  ').convert(state.toJson()),
     );
@@ -158,6 +159,9 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     this.onSendMessage,
     this.onResolveInteraction,
     this.staticResourceLoader,
+    this.onLegacyWorkspaceRpc,
+    this.maxChatMediaUploadBytes = 64 * 1024 * 1024,
+    this.maxAvatarUploadBytes = 32 * 1024 * 1024,
     this.maxServerUploadBytes = 256 * 1024 * 1024,
     this.peerServerVersion = '1.0.0',
     this.peerServerBinaryProvider,
@@ -237,6 +241,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       onSendMessage: onSendMessage,
       onResolveInteraction: onResolveInteraction,
       staticResourceLoader: staticResourceLoader,
+      fallbackRpcHandler: onLegacyWorkspaceRpc ?? _handleLegacyWorkspaceRpc,
       nowMs: nowMs,
     );
 
@@ -302,6 +307,9 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   final V3SendMessageHandler? onSendMessage;
   final V3ResolveInteractionHandler? onResolveInteraction;
   final V3StaticResourceLoader? staticResourceLoader;
+  final V3WorkspaceRpcFallback? onLegacyWorkspaceRpc;
+  final int maxChatMediaUploadBytes;
+  final int maxAvatarUploadBytes;
   final int maxServerUploadBytes;
   final String peerServerVersion;
   final LocalServerBinaryProvider? peerServerBinaryProvider;
@@ -322,14 +330,24 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   late final void Function() _unsubscribePolicyRevoke;
 
   final Map<String, Set<void Function()>> _blobTeardownHooks = {};
+  final Map<
+    String,
+    ({WorkspaceBridge bridge, LinkPeer client, MemoryLinkNetwork net})
+  >
+  _legacyBridges = {};
   MeshNode? _meshNode;
   StreamSubscription<MeshNodeEvent>? _meshEventsSub;
   ChannelAttentionHost? _attentionHost;
   MeshPairingSession? _currentPairingSession;
   Future<void> _savingPolicy = Future<void>.value();
+  Future<void>? _policyLoadFuture;
+  bool _loadingPolicy = false;
   bool _initialized = false;
   bool _disposed = false;
   int _forceNetworkChangeCount = 0;
+
+  /// Whether [shutdown] or [dispose] has been called on this runtime.
+  bool get isDisposed => _disposed;
 
   /// Active unified [MeshNode], if a dual-ALPN [IrohLinkNode] is currently
   /// attached.
@@ -373,13 +391,13 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   int get forceNetworkChangeCount => _forceNetworkChangeCount;
 
   /// Initializes disk-backed CAS storage, relay directory fast-path cache,
-  /// persisted `mesh_policy.json` (copied into [policyStore]), and starts
-  /// [V3WorkspaceService] projections.
+  /// persisted `mesh_policy.json` (copied into [policyStore] without triggering
+  /// startup write storms), and starts [V3WorkspaceService] projections.
   Future<void> initialize() async {
     if (_initialized || _disposed) return;
     _initialized = true;
     await blobStore.init();
-    await _loadPersistedPolicy();
+    await ensurePolicyLoaded();
     await relayDirectory.loadInitialHomeRelay();
     if (linkHost case final host?) {
       host.autoRelays ??= orderedAutoRelays;
@@ -391,6 +409,11 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       }),
     );
   }
+
+  /// Ensures `mesh_policy.json` has been loaded into [policyStore] before
+  /// admitting inbound connections or evaluating peer authorization.
+  Future<void> ensurePolicyLoaded() =>
+      _policyLoadFuture ??= _loadPersistedPolicy();
 
   /// Ordered relay list promoting `last_good_home_relay` first for zero-probe
   /// cold start, followed by active verified directory relays (or fallbacks).
@@ -409,17 +432,29 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     final json = loaded.toJson();
     final peers = json['peers'];
     if (peers is! Map<String, Object?>) return;
-    for (final entry in peers.entries) {
-      final rawPolicy = entry.value;
-      if (rawPolicy is! Map<String, Object?>) continue;
-      final policy = CapabilityPolicy.fromJson(rawPolicy);
-      if (policy.revoked) {
-        policyStore.revoke(policy.peerDeviceId, reason: 'persisted_revocation');
-        continue;
+    _loadingPolicy = true;
+    try {
+      for (final entry in peers.entries) {
+        final rawPolicy = entry.value;
+        if (rawPolicy is! Map<String, Object?>) continue;
+        final policy = CapabilityPolicy.fromJson(rawPolicy);
+        if (policy.revoked) {
+          policyStore.revoke(
+            policy.peerDeviceId,
+            reason: 'persisted_revocation',
+          );
+          continue;
+        }
+        // Strictly admit only non-expiring permanent grants from disk.
+        for (final grant in policy.grants.values) {
+          if (grant.duration == CapabilityGrantDuration.permanent &&
+              grant.expiresAtMs == 0) {
+            policyStore.grant(policy.peerDeviceId, grant);
+          }
+        }
       }
-      for (final grant in policy.grants.values) {
-        policyStore.grant(policy.peerDeviceId, grant);
-      }
+    } finally {
+      _loadingPolicy = false;
     }
   }
 
@@ -434,12 +469,22 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     bool ownsLinkNode = false,
     void Function(NegotiatedV2Connection legacy)? onLegacyPeer,
   }) {
+    if (_disposed) {
+      throw StateError('Cannot attach link node to disposed DesktopV3Runtime');
+    }
     final existing = _meshNode;
     if (existing != null && identical(existing.linkNode, node)) {
       return existing;
     }
     if (existing != null) {
-      unawaited(detachLinkNode(existing.linkNode));
+      // Synchronously detach references before replacing so async teardown
+      // cannot clear the new node's event subscription or kick reconnected
+      // peers.
+      final oldSub = _meshEventsSub;
+      _meshNode = null;
+      _meshEventsSub = null;
+      unawaited(oldSub?.cancel());
+      unawaited(_closeReplacedMesh(existing));
     }
 
     final mesh = MeshNode(
@@ -461,13 +506,33 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       onPeerBlobStream: _handleUnifiedBlobStream,
       onPeerRawTunnelStream: remoteBroker.handleRawTunnelStream,
       onLegacyPeer: (legacy) {
-        if (onLegacyPeer != null) {
-          onLegacyPeer(legacy);
-        } else if (linkHost != null) {
-          linkHost!.acceptLegacyConnection(legacy.connection);
-        } else {
-          legacy.close();
-        }
+        unawaited(() async {
+          await ensurePolicyLoaded();
+          if (_disposed || legacy.connection.isClosed) {
+            legacy.close();
+            return;
+          }
+          final rawId = legacy.remote;
+          if (!isValidDeviceId(rawId.toLowerCase())) {
+            legacy.close();
+            return;
+          }
+          final peerId = normalizeDeviceId(rawId);
+          if (peerId == identity.id ||
+              (policyStore.policyFor(peerId)?.revoked ?? false)) {
+            legacy.close();
+            return;
+          }
+          if (onLegacyPeer != null) {
+            onLegacyPeer(legacy);
+          } else if (linkHost != null) {
+            linkHost!.acceptLegacyConnection(
+              IoLinkPlatform.wrapLegacyHoldOpen(legacy.connection),
+            );
+          } else {
+            legacy.close();
+          }
+        }());
       },
       onCapabilityRequest: onCapabilityRequest,
       ownsLinkNode: ownsLinkNode,
@@ -483,16 +548,38 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     return mesh;
   }
 
+  Future<void> _closeReplacedMesh(MeshNode oldMesh) async {
+    for (final peerId in oldMesh.peerIds.toList()) {
+      final stillConnected = _meshNode?.peerIds.contains(peerId) ?? false;
+      if (!stillConnected) {
+        await workspaceService.detachPeer(peerId);
+        await remoteBroker.detachPeer(peerId);
+        _disposeLegacyBridge(peerId);
+        _killBlobHooks(peerId);
+      }
+    }
+    await oldMesh.close(sendOfflineNotice: false);
+  }
+
   /// Detaches the active [MeshNode] associated with [node] and cleans up peer
   /// subscriptions without tearing down unrelated local stores.
   Future<void> detachLinkNode(IrohLinkNode node) async {
     final active = _meshNode;
     if (active == null || !identical(active.linkNode, node)) return;
+    final sub = _meshEventsSub;
     _meshNode = null;
-    await _meshEventsSub?.cancel();
-    _meshEventsSub = null;
+    if (identical(_meshEventsSub, sub)) {
+      _meshEventsSub = null;
+    }
+    await sub?.cancel();
     for (final peerId in active.peerIds.toList()) {
-      await workspaceService.detachPeer(peerId);
+      final stillConnected = _meshNode?.peerIds.contains(peerId) ?? false;
+      if (!stillConnected) {
+        await workspaceService.detachPeer(peerId);
+        await remoteBroker.detachPeer(peerId);
+        _disposeLegacyBridge(peerId);
+        _killBlobHooks(peerId);
+      }
     }
     await active.close(sendOfflineNotice: false);
     _syncConnectedDeviceCount();
@@ -580,8 +667,11 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   }
 
   void _onMeshPeerDetached(String peerId) {
-    unawaited(workspaceService.detachPeer(peerId));
-    _killBlobHooks(peerId);
+    final normalized = peerId.toLowerCase();
+    unawaited(workspaceService.detachPeer(normalized));
+    unawaited(remoteBroker.detachPeer(normalized));
+    _disposeLegacyBridge(normalized);
+    _killBlobHooks(normalized);
     _syncConnectedDeviceCount();
   }
 
@@ -590,6 +680,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     pb.SyncHello hello,
     V3HandshakeContext ctx,
   ) async {
+    await ensurePolicyLoaded();
     final callbacks = workspaceService.callbacksForPeer(
       peerId,
       authGuard: authGuard,
@@ -599,6 +690,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   }
 
   Future<Uint8List> _handleRpc(String peerId, V3RpcRequest request) async {
+    await ensurePolicyLoaded();
     switch (request.method) {
       case RemoteBrokerMethods.openSession:
       case RemoteBrokerMethods.closeSession:
@@ -614,51 +706,109 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     }
   }
 
+  Future<Object?> _handleLegacyWorkspaceRpc(
+    String peerId,
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    final normalized = peerId.toLowerCase();
+    var entry = _legacyBridges[normalized];
+    if (entry == null) {
+      final net = MemoryLinkNetwork();
+      final serverNode = net.node('server-$normalized');
+      final clientNode = net.node('client-$normalized');
+      final serverConnFut = serverNode.incoming.first;
+      final clientConn = await clientNode.connect(
+        LinkAddress('server-$normalized'),
+      );
+      final serverConn = await serverConnFut;
+      final peers = await Future.wait<LinkPeer>([
+        LinkPeer.accept(serverConn),
+        LinkPeer.connect(clientConn),
+      ]);
+      final serverPeer = peers[0];
+      final clientPeer = peers[1];
+      final bridge = WorkspaceBridge(
+        workspace: workspace,
+        peer: serverPeer,
+        device: _currentDeviceInfo,
+        filesOf: linkHost?.filesOf ?? hostFilesOf,
+        reachHost: linkHost?.reachHost ?? reachProjectHost,
+        customizations: customizations,
+        bots: bots,
+        quota: linkHost?.quota,
+        screenHost: screenHost,
+      )..start();
+      entry = (bridge: bridge, client: clientPeer, net: net);
+      _legacyBridges[normalized] = entry;
+    }
+    return entry.bridge.handle(method, params);
+  }
+
+  void _disposeLegacyBridge(String peerId) {
+    final entry = _legacyBridges.remove(peerId.toLowerCase());
+    if (entry == null) return;
+    entry.bridge.dispose();
+    unawaited(entry.client.close());
+  }
+
   /// Unified `STREAM_KIND_BLOB` handler serving both workspace CAS pools
   /// (`avatarsIcons`, `chatMedia`) and `#1130` `remoteServer` uploads under
   /// least-privilege [AuthGuard] checks and immediate revocation teardown.
+  /// Supports both raw and framed `STREAM_KIND_BLOB` streams with backpressure
+  /// and guaranteed subscription cleanup.
   void _handleUnifiedBlobStream(String peerId, V3IncomingStream incoming) {
-    if (_disposed) {
-      incoming.reset();
-      return;
-    }
-    final normalized = peerId.toLowerCase();
-    final canRead =
-        _isScopeAllowed(normalized, MeshScope.sessionRead) ||
-        _isScopeAllowed(normalized, MeshScope.remoteHost);
-    if (!canRead || incoming is! V3IncomingRawStream) {
-      incoming.reset();
-      return;
-    }
+    unawaited(() async {
+      if (_disposed) {
+        incoming.reset();
+        return;
+      }
+      await ensurePolicyLoaded();
+      if (_disposed) {
+        incoming.reset();
+        return;
+      }
+      final normalized = peerId.toLowerCase();
+      final canRead =
+          _isScopeAllowed(normalized, MeshScope.sessionRead) ||
+          _isScopeAllowed(normalized, MeshScope.remoteHost);
+      if (!canRead) {
+        incoming.reset();
+        return;
+      }
 
-    final stream = incoming.stream;
-    void kill() => stream.reset();
-    _blobTeardownHooks.putIfAbsent(normalized, () => {}).add(kill);
+      final ManagedBlobChannel channel = switch (incoming) {
+        V3IncomingRawStream(:final prefixByte, stream: final raw) =>
+          V3RawBlobByteChannel.inbound(raw, prefixByte: prefixByte),
+        V3IncomingFramedStream(:final prefixByte, stream: final framed) =>
+          V3FramedBlobByteChannel.inbound(framed, prefixByte: prefixByte),
+      };
+      void kill() => channel.reset();
+      _blobTeardownHooks.putIfAbsent(normalized, () => {}).add(kill);
 
-    final channel = V3RawBlobByteChannel(stream, prependStreamKind: true);
-    final session = incoming.isEarlyData
-        ? _readOnlyBlobSession
-        : _sharedBlobSession;
-    unawaited(
-      session
-          .serve(channel, peerId: normalized)
-          .catchError((Object error) {
-            appEvent('mesh', 'blob stream error for $normalized: $error');
-            stream.reset();
-          })
-          .whenComplete(() {
-            final hooks = _blobTeardownHooks[normalized];
-            if (hooks != null) {
-              hooks.remove(kill);
-              if (hooks.isEmpty) _blobTeardownHooks.remove(normalized);
-            }
-          }),
-    );
+      final session = incoming.isEarlyData
+          ? _readOnlyBlobSession
+          : _sharedBlobSession;
+      try {
+        await session.serve(channel, peerId: normalized);
+      } on Object catch (error) {
+        appEvent('mesh', 'blob stream error for $normalized: $error');
+        channel.reset();
+      } finally {
+        channel.dispose();
+        final hooks = _blobTeardownHooks[normalized];
+        if (hooks != null) {
+          hooks.remove(kill);
+          if (hooks.isEmpty) _blobTeardownHooks.remove(normalized);
+        }
+      }
+    }());
   }
 
   static const BlobUploadPolicy _denyUploadPolicy = BlobUploadPolicy(
     allowedPools: {},
     allowExecutable: false,
+    executablePools: {},
     allowUnboundedPool: false,
     maxBlobSizeBytes: 0,
   );
@@ -686,8 +836,16 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
           ? BlobPool.chatMedia
           : BlobPool.remoteServer,
       allowExecutable: canRemoteHost,
+      executablePools: canRemoteHost ? const {BlobPool.remoteServer} : const {},
       allowUnboundedPool: canRemoteHost,
-      maxBlobSizeBytes: canRemoteHost ? maxServerUploadBytes : null,
+      maxBlobSizeBytes: canRemoteHost
+          ? maxServerUploadBytes
+          : maxChatMediaUploadBytes,
+      maxBlobSizeBytesByPool: {
+        BlobPool.avatarsIcons: maxAvatarUploadBytes,
+        BlobPool.chatMedia: maxChatMediaUploadBytes,
+        if (canRemoteHost) BlobPool.remoteServer: maxServerUploadBytes,
+      },
     );
   }
 
@@ -719,6 +877,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     final peerId = event.peerDeviceId.toLowerCase();
     if (event.peerRevoked) {
       _killBlobHooks(peerId);
+      _disposeLegacyBridge(peerId);
       unawaited(workspaceService.detachPeer(peerId, closePeer: true));
       unawaited(remoteBroker.revokePeer(peerId, reason: event.reason));
     } else {
@@ -736,6 +895,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   }
 
   void _persistPolicySoon() {
+    if (_loadingPolicy) return;
     final disk = policyDiskStore;
     if (disk == null) return;
     _savingPolicy = _savingPolicy.then(
@@ -752,6 +912,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     final normalized = peerId.toLowerCase();
     policyStore.revoke(normalized, reason: reason ?? 'user_revoked');
     _killBlobHooks(normalized);
+    _disposeLegacyBridge(normalized);
     await Future.wait([
       workspaceService.detachPeer(normalized, closePeer: true),
       remoteBroker.revokePeer(normalized, reason: reason ?? 'user_revoked'),
@@ -902,13 +1063,18 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     for (final peerId in _blobTeardownHooks.keys.toList()) {
       _killBlobHooks(peerId);
     }
+    for (final peerId in _legacyBridges.keys.toList()) {
+      _disposeLegacyBridge(peerId);
+    }
     await backgroundHost.notifyAppWillQuit();
     await remoteBroker.dispose();
     await workspaceService.dispose();
     final mesh = _meshNode;
     _meshNode = null;
     if (mesh != null) {
-      await mesh.close(sendOfflineNotice: true);
+      // OfflineReason.quit was already broadcast by notifyAppWillQuit() above
+      // within its bounded 300ms timeout; skip duplicate 5s broadcast here.
+      await mesh.close(sendOfflineNotice: false);
     }
     relayDirectory.close();
     if (_ownsBlobStore) {

@@ -16,6 +16,8 @@ import 'package:bao_remote/client.dart' show RemoteProtocol, RemoteTarget;
 import 'package:bao_remote/server.dart' show RemoteServer, RpcPeer;
 import 'package:baocode/link/desktop_v3_runtime.dart';
 import 'package:baocode/link/link_host.dart';
+import 'package:baocode/link/link_platform.dart';
+import 'package:baocode/link/link_platform_io.dart';
 import 'package:baocode/link/remote_active_banner.dart';
 import 'package:baocode/notifications/background_host_controller.dart';
 import 'package:baocode/remote/iroh_peer_backend.dart';
@@ -464,14 +466,14 @@ void main() {
 
     // Verify STREAM_KIND_BLOB download via shared CasBlobStore.
     final blobIncoming = await clientSession.v3Peer.openBlobStream(raw: true);
-    final blobChannel = V3RawBlobByteChannel(
+    final blobChannel = V3RawBlobByteChannel.outbound(
       (blobIncoming as V3IncomingRawStream).stream,
-      stripOutgoingStreamKind: true,
     );
     final gotBlob = await const BlobTransferSession().getBytes(
       blobChannel,
       sha256: blobSha,
     );
+    blobChannel.dispose();
     expect(gotBlob, equals(mediaBytes));
 
     // Simultaneously use RemoteHostBroker + IrohPeerConnector via RemoteHosts
@@ -564,6 +566,16 @@ void main() {
     expect(results[0], 'hello from peer A');
     expect(results[1], 'tunnel-echo-ok');
     expect(results[2], contains('PTY_E2E_OK'));
+
+    // Verify non-native legacy workspace RPC forwarding (P1).
+    final pingReply = _decodeJson(
+      (await clientSession.v3Peer.callRpc('ping', _encodeJson({}))).payload,
+    );
+    expect(pingReply['ok'], isTrue);
+    final stateReply = _decodeJson(
+      (await clientSession.v3Peer.callRpc('state', _encodeJson({}))).payload,
+    );
+    expect(stateReply['projects'], isA<List<Object?>>());
 
     // Verify V3WorkspaceService RPC remains responsive alongside RemoteHostBroker.
     final statReply = _decodeJson(
@@ -970,4 +982,369 @@ void main() {
       );
     },
   );
+
+  group('Blind review H1-H4 & P1 regressions', () {
+    test('H1: non-remoteHost peer cannot upload remoteServer/0755 and dual-grant peer cannot upload 0755 to chatMedia', () async {
+      final fx = await startDualIrohPair(
+        grantWorkspace: true,
+        grantRemoteHost: false,
+        grantTunnel: false,
+      );
+      final serverInfo = await fx.serverLink.info();
+      final session = await fx.clientMesh.connectPeer(
+        LinkAddress(fx.serverId.id, addrs: _loopback(serverInfo)),
+      );
+      expect(session, isNotNull);
+
+      final payload = Uint8List.fromList(utf8.encode('#!/bin/sh\necho hi\n'));
+      final digest = sha256Hex(payload);
+
+      // 1. Peer without remoteHost is rejected on BlobPool.remoteServer.
+      final s1 = await session!.v3Peer.openBlobStream(raw: true);
+      final ch1 = V3RawBlobByteChannel.outbound(
+        (s1 as V3IncomingRawStream).stream,
+      );
+      try {
+        await expectLater(
+          const BlobTransferSession().put(
+            ch1,
+            sha256: digest,
+            totalSize: payload.length,
+            openFromOffset: (o) => Stream.value(payload.sublist(o)),
+            pool: BlobPool.remoteServer,
+            posixMode: blobModeExecutable,
+          ),
+          throwsA(isA<BlobException>()),
+        );
+      } finally {
+        ch1.dispose();
+      }
+
+      // 2. Grant remoteHost (now dual-grant: sessionInteract + remoteHost).
+      fx.runtime.policyStore.grant(
+        fx.clientId.id,
+        CapabilityGrant(
+          scope: MeshScope.remoteHost,
+          duration: CapabilityGrantDuration.permanent,
+        ),
+      );
+
+      // Executable 0755 into chatMedia MUST still be rejected!
+      final s2 = await session.v3Peer.openBlobStream(raw: true);
+      final ch2 = V3RawBlobByteChannel.outbound(
+        (s2 as V3IncomingRawStream).stream,
+      );
+      try {
+        await expectLater(
+          const BlobTransferSession().put(
+            ch2,
+            sha256: digest,
+            totalSize: payload.length,
+            openFromOffset: (o) => Stream.value(payload.sublist(o)),
+            pool: BlobPool.chatMedia,
+            posixMode: blobModeExecutable,
+          ),
+          throwsA(isA<BlobException>()),
+        );
+      } finally {
+        ch2.dispose();
+      }
+
+      // Executable 0755 into remoteServer IS allowed for remoteHost peer.
+      final s3 = await session.v3Peer.openBlobStream(raw: true);
+      final ch3 = V3RawBlobByteChannel.outbound(
+        (s3 as V3IncomingRawStream).stream,
+      );
+      try {
+        final ack = await const BlobTransferSession().put(
+          ch3,
+          sha256: digest,
+          totalSize: payload.length,
+          openFromOffset: (o) => Stream.value(payload.sublist(o)),
+          pool: BlobPool.remoteServer,
+          posixMode: blobModeExecutable,
+        );
+        expect(ack.ok, isTrue);
+      } finally {
+        ch3.dispose();
+      }
+    }, timeout: const Timeout(Duration(seconds: 25)));
+
+    test(
+      'H1: unified blob stream accepts framed V3IncomingFramedStream',
+      () async {
+        final fx = await startDualIrohPair();
+        const sessionId = 'sess-framed-blob';
+        fx.runtime.workspaceService.registerSession(sessionId);
+        final bytes = Uint8List.fromList(
+          List<int>.generate(2048, (i) => i % 251),
+        );
+        final commit = await fx.runtime.blobStore.putLocal(
+          bytes,
+          mime: 'application/octet-stream',
+          pool: BlobPool.chatMedia,
+        );
+        fx.runtime.blobAuthorizer.grantPeer(fx.clientId.id);
+        fx.runtime.blobAuthorizer.registerSessionBlob(sessionId, commit.sha256);
+
+        final serverInfo = await fx.serverLink.info();
+        final session = await fx.clientMesh.connectPeer(
+          LinkAddress(fx.serverId.id, addrs: _loopback(serverInfo)),
+        );
+        final incoming = await session!.v3Peer.openBlobStream(raw: false);
+        final channel = V3FramedBlobByteChannel.outbound(
+          (incoming as V3IncomingFramedStream).stream,
+        );
+        try {
+          final got = await const BlobTransferSession().getBytes(
+            channel,
+            sha256: commit.sha256,
+          );
+          expect(got, equals(bytes));
+        } finally {
+          channel.dispose();
+        }
+      },
+      timeout: const Timeout(Duration(seconds: 20)),
+    );
+
+    test('H2: revoked peer downgrading ALPN to baocode/link/2 is rejected and valid legacy v2 wraps LinkConnectionHoldOpen', () async {
+      final serverId = LinkIdentity.generate();
+      final revokedPhoneId = LinkIdentity.generate();
+      final allowedPhoneId = LinkIdentity.generate();
+      final serverLink = await IrohLinkNode.bindDual(
+        identity: serverId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final revokedClient = await IrohLinkNode.bind(
+        identity: revokedPhoneId,
+        relays: const [],
+        accept: false,
+        portmap: false,
+      );
+      final allowedClient = await IrohLinkNode.bind(
+        identity: allowedPhoneId,
+        relays: const [],
+        accept: false,
+        portmap: false,
+      );
+      final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+      final linkHost = LinkHost(
+        workspace: workspace,
+        platform: FakeLinkPlatform(),
+      );
+      await linkHost.load();
+      await linkHost.setEnabled(true);
+
+      var revokedSawLegacy = false;
+      LinkConnection? wrappedLegacy;
+      final runtime = DesktopV3Runtime(
+        workspace: workspace,
+        linkHost: linkHost,
+        blobRootDir: Directory(p.join(tempDir.path, 'h2_cas')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'h2_srv')),
+      );
+      await runtime.initialize();
+      runtime.policyStore.revoke(revokedPhoneId.id, reason: 'revoked');
+      runtime.attachLinkNode(
+        serverId,
+        serverLink,
+        onLegacyPeer: (legacy) {
+          if (legacy.remote.toLowerCase() == revokedPhoneId.id) {
+            revokedSawLegacy = true;
+          }
+          wrappedLegacy = IoLinkPlatform.wrapLegacyHoldOpen(legacy.connection);
+          linkHost.acceptLegacyConnection(wrappedLegacy!);
+        },
+      );
+      addTearDown(() async {
+        await runtime.shutdown();
+        await revokedClient.close();
+        await allowedClient.close();
+        await serverLink.close();
+        linkHost.dispose();
+        workspace.dispose();
+      });
+
+      final serverInfo = await serverLink.info();
+      final revokedConn = await revokedClient.connect(
+        LinkAddress(serverId.id, addrs: _loopback(serverInfo)),
+      );
+      await revokedConn.closed.timeout(const Duration(seconds: 5));
+      expect(revokedSawLegacy, isFalse);
+
+      final allowedConn = await allowedClient.connect(
+        LinkAddress(serverId.id, addrs: _loopback(serverInfo)),
+      );
+      await _waitUntil(() => wrappedLegacy != null);
+      expect(wrappedLegacy, isA<LinkConnectionHoldOpen>());
+      (wrappedLegacy! as LinkConnectionHoldOpen).setHoldOpen(true);
+      allowedConn.close();
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('H3: dangling ancestor symlink is rejected before create() and startup policy load avoids write storm & expiring grants', () async {
+      // 1. Dangling ancestor symlink must throw BEFORE creating subdirectories.
+      final danglingTarget = p.join(tempDir.path, 'does_not_exist_target');
+      final symlinkParent = p.join(tempDir.path, 'symlink_parent');
+      await Link(symlinkParent).create(danglingTarget);
+      final nestedPolicy = p.join(symlinkParent, 'nested', 'mesh_policy.json');
+      final nestedRelay = p.join(symlinkParent, 'nested', 'relay_dir.json');
+
+      await expectLater(
+        () => MeshPolicyDiskStore(nestedPolicy).save(MeshPolicyStore()),
+        throwsA(isA<FileSystemException>()),
+      );
+      await expectLater(
+        () => RelayDirectoryDiskCache(nestedRelay).save(
+          const RelayDirectoryState(
+            lastGoodHomeRelay: 'https://relay.example.com',
+          ),
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(Directory(danglingTarget).existsSync(), isFalse);
+
+      // 2. Startup policy load triggers 0 disk writes and drops non-permanent/expiring grants.
+      final policyPath = p.join(tempDir.path, 'h3_state', 'mesh_policy.json');
+      await Directory(p.dirname(policyPath)).create(recursive: true);
+      final peerId = LinkIdentity.generate().id;
+      final rawFile = File(policyPath);
+      await rawFile.writeAsString(
+        jsonEncode({
+          'schema_version': 1,
+          'policy_revision': 3,
+          'peers': {
+            peerId: {
+              'peer_device_id': peerId,
+              'policy_revision': 3,
+              'grants': [
+                {
+                  'scope': MeshScope.sessionRead,
+                  'enabled': true,
+                  'duration': 'permanent',
+                  'granted_at_ms': 1000,
+                  'expires_at_ms': 0,
+                },
+                {
+                  'scope': MeshScope.remoteHost,
+                  'enabled': true,
+                  'duration': 'permanent',
+                  'granted_at_ms': 1000,
+                  'expires_at_ms': 9999999999999,
+                },
+                {
+                  'scope': MeshScope.sessionInteract,
+                  'enabled': true,
+                  'duration': 'session',
+                  'granted_at_ms': 1000,
+                },
+              ],
+            },
+          },
+        }),
+      );
+      final modifiedBefore = (await rawFile.stat()).modified;
+      final countingDisk = _CountingPolicyDiskStore(policyPath);
+      final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+      final runtime = DesktopV3Runtime(
+        workspace: workspace,
+        policyDiskStore: countingDisk,
+        blobRootDir: Directory(p.join(tempDir.path, 'h3_cas')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'h3_srv')),
+      );
+      await runtime.initialize();
+      await runtime.flushPolicy();
+
+      expect(countingDisk.saveCalls, 0);
+      expect((await rawFile.stat()).modified, modifiedBefore);
+      final loaded = runtime.policyStore.policyFor(peerId);
+      expect(loaded, isNotNull);
+      expect(loaded!.grants.containsKey(MeshScope.sessionRead), isTrue);
+      expect(loaded.grants.containsKey(MeshScope.remoteHost), isFalse);
+      expect(loaded.grants.containsKey(MeshScope.sessionInteract), isFalse);
+
+      await runtime.shutdown();
+      workspace.dispose();
+    });
+
+    test('H4: peer disconnect cleans up RemoteHostBroker tunnels and #520 tracker without revoking peer', () async {
+      final fx = await startDualIrohPair();
+      final serverInfo = await fx.serverLink.info();
+      final clientSession = await fx.clientMesh.connectPeer(
+        LinkAddress(fx.serverId.id, addrs: _loopback(serverInfo)),
+      );
+      final echoServer = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(echoServer.close);
+      echoServer.listen((sock) {
+        sock.listen(sock.add, onDone: sock.close);
+      });
+
+      final peerHost = RemoteTarget.peerHost(fx.serverId.id);
+      final connector = IrohPeerConnector(
+        peerFactory: (_, {onProgress}) async => clientSession!.v3Peer,
+        serverVersion: '1.0.0',
+      );
+      final backend = await connector.connectPeer(
+        peerHost,
+        sessionId: 'detach-tun-1',
+      );
+      final tun = await backend.openRawTunnel(
+        pb.RawTunnelOpen(
+          tunnel: pb.RawTunnelHeader(
+            sessionId: backend.sessionId,
+            mode: pb.RawTunnelHeader_Mode.MODE_CONNECT,
+            targetHost: '127.0.0.1',
+            targetPort: echoServer.port,
+          ),
+        ),
+      );
+      expect(fx.runtime.activeTracker.snapshot, isNotEmpty);
+
+      // Simulate peer network drop / disconnect (NOT revoke).
+      tun.stream.reset();
+      await backend.close();
+      await _waitUntil(() => fx.runtime.activeTracker.snapshot.isEmpty);
+      expect(
+        fx.runtime.policyStore.policyFor(fx.clientId.id)?.revoked,
+        isFalse,
+      );
+      expect(fx.runtime.activeTracker.snapshot, isEmpty);
+    }, timeout: const Timeout(Duration(seconds: 25)));
+
+    test('H4: shutdown completes quickly without duplicate 5s GoingOfflineNotice and attachLinkNode guards disposed state', () async {
+      final fx = await startDualIrohPair(
+        goingOfflineTimeout: const Duration(milliseconds: 300),
+      );
+      final serverInfo = await fx.serverLink.info();
+      await fx.clientMesh.connectPeer(
+        LinkAddress(fx.serverId.id, addrs: _loopback(serverInfo)),
+      );
+
+      final sw = Stopwatch()..start();
+      await fx.runtime.shutdown();
+      sw.stop();
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+      expect(
+        () => fx.runtime.attachLinkNode(fx.serverId, fx.serverLink),
+        throwsStateError,
+      );
+    }, timeout: const Timeout(Duration(seconds: 15)));
+  });
+}
+
+final class _CountingPolicyDiskStore extends MeshPolicyDiskStore {
+  _CountingPolicyDiskStore(super.path);
+
+  int saveCalls = 0;
+
+  @override
+  Future<void> save(MeshPolicyStore store) {
+    saveCalls++;
+    return super.save(store);
+  }
 }
