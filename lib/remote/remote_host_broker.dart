@@ -7,8 +7,6 @@ import 'dart:typed_data';
 import 'package:bao_link/blob.dart';
 import 'package:bao_link/mesh.dart';
 import 'package:bao_link/v3.dart';
-// `bao_proto` is a workspace package transitively referenced through `bao_link`.
-// ignore: depend_on_referenced_packages
 import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/client.dart'
     show MuxProtocol, RemoteProtocol, RemoteTarget, TcpMuxClient;

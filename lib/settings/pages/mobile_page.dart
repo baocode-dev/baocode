@@ -62,6 +62,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _host.addListener(_changed);
+    _host.meshSettings?.addListener(_changed);
     unawaited(_host.refresh());
     if (AppPlatform.isMacOS) {
       unawaited(_host.screenHost.refreshPermissions());
@@ -100,6 +101,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _host.removeListener(_changed);
+    _host.meshSettings?.removeListener(_changed);
     _copiedTimer?.cancel();
     _ticker?.cancel();
     super.dispose();
@@ -221,6 +223,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
           children: _remoteScreenRows(l10n),
         ),
         SettingsGroup(title: l10n.mobilePair, children: [_pairing(context)]),
+        if (host.meshSettings case final mesh?) _meshGroup(context, mesh),
         SettingsGroup(
           title: l10n.mobilePhones,
           children: [
@@ -810,6 +813,76 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
           ),
         ],
       ),
+    );
+  }
+
+  Widget _meshGroup(BuildContext context, MeshSettingsBridge mesh) {
+    final code = mesh.activePairingCode;
+    final entries = mesh.meshPolicyEntries;
+    return SettingsGroup(
+      title: 'Mesh Devices & Pairing (v3)',
+      description:
+          'Generate an 8-character pairing code for another computer or '
+          'revoke granted Mesh device permissions immediately.',
+      children: [
+        SettingsRow(
+          label: code == null ? 'Pairing code' : 'Code: $code',
+          description: code == null
+              ? '${mesh.connectedMeshPeerCount} Mesh peer(s) connected'
+              : 'Share this code with the other device to verify SAS pairing',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (code != null) ...[
+                IdeHover(
+                  message: 'Copy pairing code',
+                  child: IdeButton(
+                    label: 'Copy',
+                    icon: Codicons.copy,
+                    secondary: true,
+                    onPressed: () => _copy(code),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IdeButton(
+                  label: 'Clear',
+                  secondary: true,
+                  onPressed: mesh.clearPairingCode,
+                ),
+                const SizedBox(width: 6),
+              ],
+              IdeButton(
+                label: code == null ? 'Generate code' : 'New code',
+                icon: Codicons.key,
+                onPressed: () => unawaited(mesh.generatePairingCode()),
+              ),
+            ],
+          ),
+        ),
+        for (final entry in entries)
+          SettingsRow(
+            label: entry.peerId.length > 16
+                ? '${entry.peerId.substring(0, 8)}...${entry.peerId.substring(entry.peerId.length - 8)}'
+                : entry.peerId,
+            description: entry.revoked
+                ? 'Revoked'
+                : entry.capabilities.isEmpty
+                ? 'No active capabilities'
+                : entry.capabilities.join(', '),
+            trailing: entry.revoked
+                ? null
+                : IdeHover(
+                    message: 'Revoke access and disconnect active streams immediately',
+                    child: IdeButton(
+                      label: 'Revoke',
+                      icon: Codicons.circleSlash,
+                      secondary: true,
+                      onPressed: () =>
+                          unawaited(mesh.revokeMeshPeer(entry.peerId)),
+                    ),
+                  ),
+          ),
+      ],
     );
   }
 

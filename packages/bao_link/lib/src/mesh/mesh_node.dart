@@ -222,10 +222,17 @@ class MeshNode {
     this.relayDirectory,
     this.handshakeGuard = const V3HandshakeGuard(),
     this.onRpc,
+    this.onPeerSyncHello,
+    this.onPeerRpc,
     this.onPush,
     this.onBlobStream,
+    this.onPeerBlobStream,
     this.onRawTunnelStream,
+    this.onPeerRawTunnelStream,
     this.onMediaStream,
+    this.onPeerMediaStream,
+    this.onPeerAttached,
+    this.onPeerDetached,
     this.onLegacyPeer,
     this.onCapabilityRequest,
     this.scopeResolver,
@@ -239,6 +246,11 @@ class MeshNode {
     this.presenceTracker =
         presenceTracker ?? PresenceTracker(roster: this.roster);
     this.authGuard = authGuard ?? AuthGuard(store: this.policyStore);
+    _unsubscribeRevocation = this.policyStore.addRevocationListener((event) {
+      if (event.peerRevoked) {
+        _enforceRevocations();
+      }
+    });
     _incomingSub = linkNode.incomingNegotiated.listen(
       _handleIncomingConnection,
       onError: (_) {},
@@ -333,10 +345,25 @@ class MeshNode {
   final RelayDirectoryClient? relayDirectory;
   final V3HandshakeGuard handshakeGuard;
   final V3RpcHandler? onRpc;
+  final Future<SyncHelloAck> Function(
+    String peerId,
+    SyncHello hello,
+    V3HandshakeContext ctx,
+  )?
+  onPeerSyncHello;
+  final Future<Uint8List> Function(String peerId, V3RpcRequest request)?
+  onPeerRpc;
   final V3PushHandler? onPush;
   final void Function(V3IncomingStream stream)? onBlobStream;
+  final void Function(String peerId, V3IncomingStream stream)? onPeerBlobStream;
   final void Function(V3IncomingStream stream)? onRawTunnelStream;
+  final void Function(String peerId, V3IncomingStream stream)?
+  onPeerRawTunnelStream;
   final void Function(V3IncomingStream stream)? onMediaStream;
+  final void Function(String peerId, V3IncomingStream stream)?
+  onPeerMediaStream;
+  final void Function(MeshPeerSession session)? onPeerAttached;
+  final void Function(String peerId)? onPeerDetached;
   final void Function(NegotiatedV2Connection legacy)? onLegacyPeer;
   final MeshCapabilityApprovalHandler? onCapabilityRequest;
   final MeshRpcScopeResolver? scopeResolver;
@@ -353,6 +380,7 @@ class MeshNode {
   final Set<String> _dialingPeers = {};
   final _eventController = StreamController<MeshNodeEvent>.broadcast();
   StreamSubscription<NegotiatedLinkConnection>? _incomingSub;
+  void Function()? _unsubscribeRevocation;
 
   int _presenceSeq = 0;
   int _glareClosedCount = 0;
@@ -527,7 +555,32 @@ class MeshNode {
       return;
     }
     if (negotiated is NegotiatedV2Connection) {
-      onLegacyPeer?.call(negotiated);
+      final v2Conn = negotiated.connection;
+      if (v2Conn.remote.isNotEmpty) {
+        onLegacyPeer?.call(negotiated);
+        return;
+      }
+      // Dual-ALPN endpoints with `enable0Rtt: true` accept inbound connections
+      // (including legacy `baocode/link/2`) with an empty `remote` until TLS
+      // confirmation supplies the verified EndpointId.
+      unawaited(
+        v2Conn.rawConnection.handshakeConfirmed
+            .timeout(inboundHandshakeTimeout)
+            .then((conf) {
+              if (_closed ||
+                  v2Conn.isClosed ||
+                  !conf.confirmed ||
+                  conf.remote.isEmpty) {
+                v2Conn.close();
+                return;
+              }
+              v2Conn.setConfirmedRemote(conf.remote);
+              onLegacyPeer?.call(negotiated);
+            })
+            .catchError((_) {
+              v2Conn.close();
+            }),
+      );
       return;
     }
     final v3Conn = (negotiated as NegotiatedV3Connection).connection;
@@ -648,6 +701,9 @@ class MeshNode {
     }
 
     late final MeshPeerSession session;
+    final peerBlobHandler = onPeerBlobStream;
+    final peerRawTunnelHandler = onPeerRawTunnelStream;
+    final peerMediaHandler = onPeerMediaStream;
     final peer = V3Peer(
       connection: connection,
       handshakeGuard: handshakeGuard,
@@ -655,9 +711,15 @@ class MeshNode {
           _handleSyncHello(peerId, direction, hello, ctx),
       onRpc: (request) => _handleRpc(peerId, request),
       onPush: onPush,
-      onBlobStream: onBlobStream,
-      onRawTunnelStream: onRawTunnelStream,
-      onMediaStream: onMediaStream,
+      onBlobStream: peerBlobHandler != null
+          ? (stream) => peerBlobHandler(peerId, stream)
+          : onBlobStream,
+      onRawTunnelStream: peerRawTunnelHandler != null
+          ? (stream) => peerRawTunnelHandler(peerId, stream)
+          : onRawTunnelStream,
+      onMediaStream: peerMediaHandler != null
+          ? (stream) => peerMediaHandler(peerId, stream)
+          : onMediaStream,
       onProtocolError: onProtocolError,
     );
     session = MeshPeerSession(
@@ -668,6 +730,7 @@ class MeshNode {
       connectedAt: DateTime.now().toUtc(),
     );
     _peers[peerId] = session;
+    onPeerAttached?.call(session);
     _emit(MeshPeerConnectedEvent(peerId: peerId, direction: direction));
 
     unawaited(
@@ -675,11 +738,13 @@ class MeshNode {
         if (identical(_peers[peerId], session)) {
           _peers.remove(peerId);
           policyStore.endSession(peerId);
+          onPeerDetached?.call(peerId);
           _emit(
             MeshPeerDisconnectedEvent(peerId: peerId, direction: direction),
           );
         } else if (!_peers.containsKey(peerId)) {
           policyStore.endSession(peerId);
+          onPeerDetached?.call(peerId);
         }
       }),
     );
@@ -710,6 +775,17 @@ class MeshNode {
           controlMaxFrameBytes: controlMaxFrameBytes,
         );
       }
+    }
+
+    final delegated = onPeerSyncHello;
+    if (delegated != null) {
+      final ack = await delegated(peerId, hello, ctx);
+      if (ack.rosterHeadIds.isEmpty && roster.headEventIds.isNotEmpty) {
+        for (final headHex in roster.headEventIds) {
+          ack.rosterHeadIds.add(hexToBytes(headHex));
+        }
+      }
+      return ack;
     }
 
     return SyncHelloAck(
@@ -901,6 +977,10 @@ class MeshNode {
               details: {'scope': auth.scope, 'canPrompt': '${auth.canPrompt}'},
             );
           }
+        }
+        final peerFallback = onPeerRpc;
+        if (peerFallback != null) {
+          return peerFallback(peerId, request);
         }
         final fallback = onRpc;
         if (fallback == null) {
@@ -1304,6 +1384,8 @@ class MeshNode {
       }
     }
     _closed = true;
+    _unsubscribeRevocation?.call();
+    _unsubscribeRevocation = null;
     await _incomingSub?.cancel();
     _incomingSub = null;
     final sessions = _peers.values.toList();

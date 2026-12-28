@@ -6,8 +6,6 @@ import 'dart:typed_data';
 
 import 'package:bao_link/blob.dart' hide hexToBytes;
 import 'package:bao_link/v3.dart';
-// `bao_proto` is a workspace package transitively referenced through `bao_link`.
-// ignore: depend_on_referenced_packages
 import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/client.dart';
 

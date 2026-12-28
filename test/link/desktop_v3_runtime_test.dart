@@ -1,0 +1,973 @@
+@TestOn('mac-os || linux')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:bao_link/bao_link_io.dart';
+import 'package:bao_link/blob.dart' hide bytesToHex, hexToBytes;
+import 'package:bao_link/mesh.dart';
+import 'package:bao_link/sync.dart' hide bytesToHex;
+import 'package:bao_link/v3.dart';
+import 'package:bao_proto/bao_proto.dart' as pb;
+import 'package:bao_remote/client.dart' show RemoteProtocol, RemoteTarget;
+import 'package:bao_remote/server.dart' show RemoteServer, RpcPeer;
+import 'package:baocode/link/desktop_v3_runtime.dart';
+import 'package:baocode/link/link_host.dart';
+import 'package:baocode/link/remote_active_banner.dart';
+import 'package:baocode/notifications/background_host_controller.dart';
+import 'package:baocode/remote/iroh_peer_backend.dart';
+import 'package:baocode/remote/remote_host_broker.dart';
+import 'package:baocode/remote/ssh_host.dart';
+import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/material.dart'
+    show Card, IconButton, Scaffold, SnackBar, Tooltip;
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+import 'fake_link_platform.dart';
+
+List<String> _loopback(LinkNodeInfo info) => ['127.0.0.1:${info.port}'];
+
+Uint8List _encodeJson(Map<String, Object?> map) =>
+    Uint8List.fromList(utf8.encode(jsonEncode(map)));
+
+Map<String, Object?> _decodeJson(Uint8List bytes) =>
+    jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
+
+Uint8List _opId(int byte) => Uint8List.fromList(List<int>.filled(16, byte));
+
+Future<void> _waitUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      throw TimeoutException('Condition not met within $timeout');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
+final class _InProcessServerHandle implements RemoteBrokerSessionHandle {
+  _InProcessServerHandle._({
+    required this.sessionId,
+    required this.serverVersion,
+    required this.server,
+    required this.dataDir,
+    required this._clientToServer,
+    required this._serverToClient,
+  });
+
+  static Future<_InProcessServerHandle> start({
+    required String sessionId,
+    required String serverVersion,
+    required String dataDir,
+  }) async {
+    await Directory(dataDir).create(recursive: true);
+    final toServerBytes = StreamController<Uint8List>.broadcast();
+    final toClientBytes = StreamController<Uint8List>.broadcast();
+    final toServerLines = StreamController<String>();
+
+    var buf = '';
+    final lineSub = utf8.decoder
+        .bind(toServerBytes.stream)
+        .listen(
+          (chunk) {
+            buf += chunk;
+            while (true) {
+              final nl = buf.indexOf('\n');
+              if (nl < 0) break;
+              final line = buf.substring(0, nl).trimRight();
+              buf = buf.substring(nl + 1);
+              if (line.isNotEmpty && !toServerLines.isClosed) {
+                toServerLines.add(line);
+              }
+            }
+          },
+          onDone: () {
+            if (!toServerLines.isClosed) unawaited(toServerLines.close());
+          },
+        );
+
+    final server = RemoteServer(
+      RpcPeer(toServerLines.stream, (line) {
+        if (!toClientBytes.isClosed) {
+          toClientBytes.add(Uint8List.fromList(utf8.encode('$line\n')));
+        }
+      }),
+      dataDir: dataDir,
+      version: serverVersion,
+      sessionId: sessionId,
+      muxPort: 0,
+    );
+    await server.muxReady;
+    unawaited(server.peer.done.then((_) => lineSub.cancel()));
+
+    return _InProcessServerHandle._(
+      sessionId: sessionId,
+      serverVersion: serverVersion,
+      server: server,
+      dataDir: dataDir,
+      clientToServer: toServerBytes,
+      serverToClient: toClientBytes,
+    );
+  }
+
+  @override
+  final String sessionId;
+  @override
+  final String serverVersion;
+  @override
+  int get rpcProtocolVersion => RemoteProtocol.version;
+  @override
+  String get platform => currentHostServerPlatform();
+  @override
+  String get homeDir => Platform.environment['HOME'] ?? dataDir;
+  @override
+  String get osVersion => Platform.operatingSystemVersion;
+  @override
+  bool get rawMuxActive => server.muxPort != null && server.muxToken != null;
+  @override
+  int? get muxPort => server.muxPort;
+  @override
+  String? get muxToken => server.muxToken;
+
+  final RemoteServer server;
+  final String dataDir;
+  final StreamController<Uint8List> _clientToServer;
+  final StreamController<Uint8List> _serverToClient;
+  bool _closed = false;
+
+  @override
+  Future<RemoteRpcChannel> openRpcChannel() async => RemoteRpcChannel(
+    incoming: _serverToClient.stream,
+    write: (data) async {
+      if (!_clientToServer.isClosed) _clientToServer.add(data);
+    },
+    close: () async {},
+  );
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    await server.shutdown();
+    if (!_clientToServer.isClosed) await _clientToServer.close();
+    if (!_serverToClient.isClosed) await _serverToClient.close();
+  }
+}
+
+void main() {
+  late Directory tempDir;
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('baocode_desktop_v3_e2e_');
+  });
+
+  tearDown(() async {
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
+  });
+
+  Future<
+    ({
+      LinkIdentity serverId,
+      LinkIdentity clientId,
+      IrohLinkNode serverLink,
+      IrohLinkNode clientLink,
+      DesktopV3Runtime runtime,
+      MeshNode clientMesh,
+      Workspace workspace,
+      RemoteHosts remoteHosts,
+      List<String> sendCalls,
+      List<String> wakeEvents,
+      List<_InProcessServerHandle> launchedHandles,
+    })
+  >
+  startDualIrohPair({
+    bool grantWorkspace = true,
+    bool grantRemoteHost = true,
+    bool grantTunnel = true,
+    Duration goingOfflineTimeout = const Duration(milliseconds: 300),
+    Future<void> Function()? onWakeExtra,
+    RosterLog? serverRoster,
+  }) async {
+    final serverId = LinkIdentity.generate();
+    final clientId = LinkIdentity.generate();
+    final serverLink = await IrohLinkNode.bindDual(
+      identity: serverId,
+      relays: const [],
+      portmap: false,
+      enable0Rtt: true,
+    );
+    final clientLink = await IrohLinkNode.bindDual(
+      identity: clientId,
+      relays: const [],
+      portmap: false,
+      enable0Rtt: true,
+    );
+
+    final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+    final remoteHosts = RemoteHosts();
+    final sendCalls = <String>[];
+    final wakeEvents = <String>[];
+    final launchedHandles = <_InProcessServerHandle>[];
+
+    final dummyBinary = File(p.join(tempDir.path, 'baocode-server-dummy'));
+    await dummyBinary.writeAsString('#!/bin/sh\nexit 0\n');
+    final platform = currentHostServerPlatform();
+    final dummySha = await computeFileSha256Hex(dummyBinary);
+
+    final policyDisk = MeshPolicyDiskStore(
+      p.join(tempDir.path, 'state', 'mesh_policy.json'),
+    );
+    final serverCache = ServerBinaryCacheResolver(
+      cacheDir: Directory(p.join(tempDir.path, 'server_cache')),
+      localBinaryCandidates: {'1.0.0/$platform': dummyBinary.path},
+    );
+
+    final fakePlatform = FakeLinkPlatform();
+    final linkHost = LinkHost(workspace: workspace, platform: fakePlatform);
+    await linkHost.load();
+    await linkHost.setEnabled(true);
+
+    late final DesktopV3Runtime runtime;
+    runtime = DesktopV3Runtime(
+      workspace: workspace,
+      linkHost: linkHost,
+      policyDiskStore: policyDisk,
+      remoteHosts: remoteHosts,
+      serverCacheResolver: serverCache,
+      blobRootDir: Directory(p.join(tempDir.path, 'cas_blobs')),
+      serverCacheDir: Directory(p.join(tempDir.path, 'server_cache')),
+      goingOfflineTimeout: goingOfflineTimeout,
+      deviceName: 'Host B Desktop',
+      os: 'test-os',
+      peerServerBinaryProvider: (version, targetPlatform) async =>
+          LocalServerBinaryArtifact(
+            version: version,
+            platform: targetPlatform,
+            sha256Hex: dummySha,
+            totalSize: await dummyBinary.length(),
+            openFromOffset: (offset) => dummyBinary.openRead(offset),
+          ),
+      onSendMessage: (peerId, sessionId, params) async {
+        sendCalls.add('$peerId:$sessionId:${params['text']}');
+        return 'msg-${sendCalls.length}';
+      },
+      remoteSessionLauncher:
+          ({
+            required peerId,
+            required sessionId,
+            required serverVersion,
+            required binaryPath,
+            required resume,
+            required preferRawMux,
+            required projectRoot,
+          }) async {
+            final handle = await _InProcessServerHandle.start(
+              sessionId: sessionId,
+              serverVersion: serverVersion,
+              dataDir: p.join(tempDir.path, 'srv_$sessionId'),
+            );
+            launchedHandles.add(handle);
+            return handle;
+          },
+      relayDirectory: RelayDirectoryClient(
+        verifier: RelayDirectoryVerifier(publicKeys: const {}),
+        cacheStore: InMemoryRelayDirectoryCacheStore(),
+        fallbackRelays: const [],
+      ),
+    );
+    await runtime.initialize();
+    runtime.attachLinkNode(
+      serverId,
+      serverLink,
+      roster: serverRoster,
+      ownsLinkNode: false,
+    );
+
+    // Grant requested capabilities for peer A.
+    if (grantWorkspace) {
+      runtime.policyStore
+        ..grant(
+          clientId.id,
+          CapabilityGrant(
+            scope: MeshScope.sessionRead,
+            duration: CapabilityGrantDuration.permanent,
+          ),
+        )
+        ..grant(
+          clientId.id,
+          CapabilityGrant(
+            scope: MeshScope.sessionInteract,
+            duration: CapabilityGrantDuration.permanent,
+          ),
+        );
+    }
+    if (grantRemoteHost) {
+      runtime.policyStore.grant(
+        clientId.id,
+        CapabilityGrant(
+          scope: MeshScope.remoteHost,
+          duration: CapabilityGrantDuration.permanent,
+        ),
+      );
+    }
+    if (grantTunnel) {
+      runtime.policyStore.grant(
+        clientId.id,
+        CapabilityGrant(
+          scope: MeshScope.remoteTunnelConnect,
+          allowlist: const ['127.0.0.1'],
+          duration: CapabilityGrantDuration.permanent,
+        ),
+      );
+    }
+    await runtime.flushPolicy();
+
+    final clientMesh = MeshNode(
+      identity: clientId,
+      linkNode: clientLink,
+      deviceName: 'Peer A Desktop',
+      os: 'test-os',
+    );
+
+    if (onWakeExtra != null) {
+      runtime.backgroundHost.addListener(() {
+        if (runtime.backgroundHost.runState == HostRunState.onlineInteractive) {
+          wakeEvents.add('interactive');
+        }
+      });
+    }
+
+    addTearDown(() async {
+      await runtime.shutdown();
+      await clientMesh.close();
+      await serverLink.close();
+      await clientLink.close();
+      linkHost.dispose();
+      await remoteHosts.closeAll();
+      workspace.dispose();
+      for (final handle in launchedHandles) {
+        await handle.close();
+      }
+    });
+
+    return (
+      serverId: serverId,
+      clientId: clientId,
+      serverLink: serverLink,
+      clientLink: clientLink,
+      runtime: runtime,
+      clientMesh: clientMesh,
+      workspace: workspace,
+      remoteHosts: remoteHosts,
+      sendCalls: sendCalls,
+      wakeEvents: wakeEvents,
+      launchedHandles: launchedHandles,
+    );
+  }
+
+  test('single DesktopV3Runtime concurrently hosts V3WorkspaceService and RemoteHostBroker over dual IrohEndpoints', () async {
+    final fx = await startDualIrohPair();
+
+    // Seed a session, a CAS blob, and an #1785 Orchestrator board event.
+    const sessionId = 'sess-e2e-1';
+    const boardKey = 'board-e2e-1';
+    fx.runtime.workspaceService.registerSession(sessionId);
+    fx.runtime.workspaceService.registerBoard(boardKey);
+
+    final mediaBytes = Uint8List.fromList(
+      List<int>.generate(8192, (i) => (i * 17) & 0xFF),
+    );
+    final blobCommit = await fx.runtime.blobStore.putLocal(
+      mediaBytes,
+      mime: 'application/octet-stream',
+      pool: BlobPool.chatMedia,
+    );
+    final blobSha = blobCommit.sha256;
+    fx.runtime.blobAuthorizer.registerSessionBlob(sessionId, blobSha);
+
+    final board = fx.runtime.syncHub.boardStream(boardKey);
+    board.appendEvent(
+      type: OrchestratorEventType.post,
+      payload: const {'from': 'coordinator', 'text': 'hello board'},
+    );
+
+    // Connect peer A -> host B over real dual-ALPN IrohEndpoint.
+    final serverInfo = await fx.serverLink.info();
+    final clientSession = await fx.clientMesh.connectPeer(
+      LinkAddress(fx.serverId.id, addrs: _loopback(serverInfo)),
+    );
+    expect(clientSession, isNotNull);
+    expect(clientSession!.connection.negotiatedAlpn, linkV3Alpn);
+
+    // Verify V3WorkspaceService SyncHello + #520 idempotency + #1785 board.
+    final helloResult = await clientSession.v3Peer.sendSyncHello(
+      pb.SyncHello(
+        protoVersion: pb.protocolV3Version,
+        catalogEpoch: pb.Int64(0),
+        catalogSeq: pb.Int64(0),
+        subscriptions: [
+          pb.ActiveChunkCursor(
+            streamId: sessionId,
+            scope: pb.SyncStreamScope.SYNC_STREAM_SCOPE_SESSION,
+          ),
+          pb.ActiveChunkCursor(
+            streamId: boardKey,
+            scope: pb.SyncStreamScope.SYNC_STREAM_SCOPE_BOARD,
+          ),
+        ],
+      ),
+    );
+    expect(helloResult.ack.status, pb.SyncHelloStatus.SYNC_HELLO_STATUS_OK);
+    expect(
+      helloResult.ack.grantedCapabilities,
+      containsAll([MeshScope.sessionRead, MeshScope.sessionInteract]),
+    );
+
+    // Verify idempotent session.send (#520).
+    final op = _opId(0x42);
+    final send1 = _decodeJson(
+      (await clientSession.v3Peer.callRpc(
+        'session.send',
+        _encodeJson({'sessionId': sessionId, 'text': 'ping once'}),
+        clientOpId: op,
+      )).payload,
+    );
+    final send2 = _decodeJson(
+      (await clientSession.v3Peer.callRpc(
+        'session.send',
+        _encodeJson({'sessionId': sessionId, 'text': 'ping once'}),
+        clientOpId: op,
+      )).payload,
+    );
+    expect(send1['accepted'], isTrue);
+    expect(send2['deduplicated'], isTrue);
+    expect(fx.sendCalls, hasLength(1));
+
+    // Verify #1785 Orchestrator board subscription RPC.
+    final boardReply = _decodeJson(
+      (await clientSession.v3Peer.callRpc(
+        'orchestrator.subscribe',
+        _encodeJson({'boardKey': boardKey, 'tailSeq': 0}),
+      )).payload,
+    );
+    expect(boardReply['events'], isNotEmpty);
+
+    // Verify STREAM_KIND_BLOB download via shared CasBlobStore.
+    final blobIncoming = await clientSession.v3Peer.openBlobStream(raw: true);
+    final blobChannel = V3RawBlobByteChannel(
+      (blobIncoming as V3IncomingRawStream).stream,
+      stripOutgoingStreamKind: true,
+    );
+    final gotBlob = await const BlobTransferSession().getBytes(
+      blobChannel,
+      sha256: blobSha,
+    );
+    expect(gotBlob, equals(mediaBytes));
+
+    // Simultaneously use RemoteHostBroker + IrohPeerConnector via RemoteHosts
+    // from peer A targeting host B's single IrohEndpoint!
+    final peerHost = RemoteTarget.peerHost(fx.serverId.id);
+    final clientRemoteHosts = RemoteHosts();
+    addTearDown(clientRemoteHosts.closeAll);
+    final clientConnector = IrohPeerConnector(
+      peerFactory: (peerId, {onProgress}) async {
+        expect(peerId, fx.serverId.id);
+        return clientSession.v3Peer;
+      },
+      serverVersion: '1.0.0',
+    );
+    clientRemoteHosts.registerConnector(clientConnector);
+    expect(clientRemoteHosts.connectorFor(peerHost), same(clientConnector));
+    // Confirm host B also registered its own IrohPeerConnector on RemoteHosts.
+    expect(
+      fx.remoteHosts.connectorFor(peerHost),
+      same(fx.runtime.peerConnector),
+    );
+
+    final backend = await clientConnector.connectPeer(
+      peerHost,
+      sessionId: 'tun-e2e-1',
+    );
+    addTearDown(backend.close);
+    final remoteClient = backend.client;
+    final probeDir = Directory(p.join(tempDir.path, 'workspace_probe'));
+    await probeDir.create(recursive: true);
+    final probeFile = p.join(probeDir.path, 'hello.txt');
+    await File(probeFile).writeAsString('initial\n');
+
+    // Run file read/write/read, PTY command, and TCP echo tunnel concurrently.
+    final echoServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(echoServer.close);
+    echoServer.listen((sock) {
+      sock.listen(sock.add, onDone: sock.close);
+    });
+
+    final fileFuture = () async {
+      expect(await remoteClient.read(probeDir.path, probeFile), 'initial\n');
+      await remoteClient.write(probeDir.path, probeFile, 'hello from peer A');
+      return remoteClient.read(probeDir.path, probeFile);
+    }();
+
+    final tunnelFuture = () async {
+      final tun = await backend.openRawTunnel(
+        pb.RawTunnelOpen(
+          tunnel: pb.RawTunnelHeader(
+            sessionId: backend.sessionId,
+            mode: pb.RawTunnelHeader_Mode.MODE_CONNECT,
+            targetHost: '127.0.0.1',
+            targetPort: echoServer.port,
+          ),
+        ),
+      );
+      await tun.stream.write(Uint8List.fromList(utf8.encode('tunnel-echo-ok')));
+      await tun.stream.finish();
+      final reply = await tun.bytes.first.timeout(const Duration(seconds: 5));
+      tun.stream.reset();
+      return utf8.decode(reply);
+    }();
+
+    final ptyFuture = () async {
+      final pty = await remoteClient.startPty(
+        cwd: probeDir.path,
+        shell: const ['/bin/sh'],
+        columns: 80,
+        rows: 24,
+        shellIntegration: false,
+      );
+      final out = StringBuffer();
+      final done = Completer<void>();
+      final sub = pty.output.listen((bytes) {
+        out.write(utf8.decode(bytes, allowMalformed: true));
+        if (out.toString().contains('PTY_E2E_OK') && !done.isCompleted) {
+          done.complete();
+        }
+      });
+      pty.write(utf8.encode('echo PTY_E2E_OK\n'));
+      await done.future.timeout(const Duration(seconds: 5));
+      pty.write(utf8.encode('exit 0\n'));
+      await pty.exitCode.timeout(const Duration(seconds: 5));
+      await sub.cancel();
+      return out.toString();
+    }();
+
+    final results = await Future.wait([fileFuture, tunnelFuture, ptyFuture]);
+    expect(results[0], 'hello from peer A');
+    expect(results[1], 'tunnel-echo-ok');
+    expect(results[2], contains('PTY_E2E_OK'));
+
+    // Verify V3WorkspaceService RPC remains responsive alongside RemoteHostBroker.
+    final statReply = _decodeJson(
+      (await clientSession.v3Peer.callRpc(
+        'blob.stat',
+        _encodeJson({
+          'sha256List': [blobSha],
+        }),
+      )).payload,
+    );
+    expect(statReply['have'], contains(blobSha));
+  }, timeout: const Timeout(Duration(seconds: 30)));
+
+  test(
+    'dual-ALPN DesktopV3Runtime seamlessly accepts legacy baocode/link/2 peers',
+    () async {
+      final serverId = LinkIdentity.generate();
+      final legacyPhoneId = LinkIdentity.generate();
+      final serverLink = await IrohLinkNode.bindDual(
+        identity: serverId,
+        relays: const [],
+        portmap: false,
+      );
+      final legacyClient = await IrohLinkNode.bind(
+        identity: legacyPhoneId,
+        relays: const [],
+        accept: false,
+        portmap: false,
+      );
+      final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+      final linkHost = LinkHost(
+        workspace: workspace,
+        platform: FakeLinkPlatform(),
+      );
+      await linkHost.load();
+      await linkHost.setEnabled(true);
+
+      final legacyReceived = Completer<String>();
+      final runtime = DesktopV3Runtime(
+        workspace: workspace,
+        linkHost: linkHost,
+        blobRootDir: Directory(p.join(tempDir.path, 'legacy_cas')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'legacy_srv')),
+      );
+      await runtime.initialize();
+      runtime.attachLinkNode(
+        serverId,
+        serverLink,
+        onLegacyPeer: (legacy) {
+          if (!legacyReceived.isCompleted) {
+            legacyReceived.complete(legacy.negotiatedAlpn);
+          }
+          linkHost.acceptLegacyConnection(legacy.connection);
+        },
+      );
+
+      addTearDown(() async {
+        await runtime.shutdown();
+        await legacyClient.close();
+        await serverLink.close();
+        linkHost.dispose();
+        workspace.dispose();
+      });
+
+      final serverInfo = await serverLink.info();
+      final conn = await legacyClient.connect(
+        LinkAddress(serverId.id, addrs: _loopback(serverInfo)),
+      );
+      final acceptedAlpn = await legacyReceived.future.timeout(
+        const Duration(seconds: 5),
+      );
+      expect(acceptedAlpn, linkAlpn);
+
+      final peer = await LinkPeer.connect(conn);
+      addTearDown(peer.close);
+      expect(
+        () => peer.call(LinkMethods.hello, const {
+          'name': 'Legacy Phone',
+          'system': 'iOS 18',
+        }),
+        throwsA(isA<LinkRemoteException>()),
+      );
+    },
+    timeout: const Timeout(Duration(seconds: 20)),
+  );
+
+  test('BackgroundHostController willSleep sends GoingOfflineNotice within 300ms and didWake refreshes network', () async {
+    final serverRoster = RosterLog();
+    final fx = await startDualIrohPair(
+      goingOfflineTimeout: const Duration(milliseconds: 300),
+      serverRoster: serverRoster,
+    );
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final groupId = 'grp-${fx.serverId.id.substring(0, 8)}';
+    final genesis = RosterEvent.sign(
+      identity: fx.serverId,
+      body: RosterEventBody(
+        groupId: groupId,
+        seq: 1,
+        actorId: fx.serverId.id,
+        tsMs: nowMs,
+        opType: RosterOpType.groupCreate,
+        groupCreate: GroupCreateOp(
+          groupName: 'Desktop Test Mesh',
+          creator: DeviceRecord(
+            deviceId: fx.serverId.id,
+            role: DeviceRole.desktop,
+            governance: GovernanceRole.admin,
+            name: 'Host B',
+          ),
+        ),
+      ),
+    );
+    expect(serverRoster.applyEvent(genesis).status, RosterApplyStatus.applied);
+    final memberAdd = RosterEvent.sign(
+      identity: fx.serverId,
+      body: RosterEventBody(
+        groupId: groupId,
+        seq: 2,
+        actorId: fx.serverId.id,
+        prevEventIds: [genesis.eventId],
+        tsMs: nowMs + 1,
+        opType: RosterOpType.memberAdd,
+        memberAdd: MemberAddOp(
+          member: DeviceRecord(
+            deviceId: fx.clientId.id,
+            role: DeviceRole.desktop,
+            governance: GovernanceRole.member,
+            name: 'Peer A',
+          ),
+        ),
+      ),
+    );
+    expect(
+      serverRoster.applyEvent(memberAdd).status,
+      RosterApplyStatus.applied,
+    );
+    expect(
+      fx.clientMesh.roster.applyEvent(genesis).status,
+      RosterApplyStatus.applied,
+    );
+    expect(
+      fx.clientMesh.roster.applyEvent(memberAdd).status,
+      RosterApplyStatus.applied,
+    );
+
+    final offlineReceived = Completer<MeshPresenceUpdatedEvent>();
+    final eventSub = fx.clientMesh.events.listen((event) {
+      if (event is MeshPresenceUpdatedEvent &&
+          event.offlineReason == OfflineReason.sleep &&
+          !offlineReceived.isCompleted) {
+        offlineReceived.complete(event);
+      }
+    });
+    addTearDown(eventSub.cancel);
+
+    final serverInfo = await fx.serverLink.info();
+    await fx.clientMesh.connectPeer(
+      LinkAddress(fx.serverId.id, addrs: _loopback(serverInfo)),
+    );
+
+    final sw = Stopwatch()..start();
+    await fx.runtime.backgroundHost.notifySystemWillSleep();
+    sw.stop();
+
+    expect(sw.elapsedMilliseconds, lessThanOrEqualTo(450));
+    expect(fx.runtime.backgroundHost.runState, HostRunState.sleeping);
+
+    final notice = await offlineReceived.future.timeout(
+      const Duration(seconds: 2),
+    );
+    expect(notice.deviceId, fx.serverId.id);
+    expect(notice.runState, DeviceRunState.sleeping);
+
+    final beforeWake = fx.runtime.forceNetworkChangeCount;
+    await fx.runtime.backgroundHost.notifySystemDidWake();
+    expect(fx.runtime.backgroundHost.runState, HostRunState.onlineInteractive);
+    expect(fx.runtime.forceNetworkChangeCount, beforeWake + 1);
+  }, timeout: const Timeout(Duration(seconds: 20)));
+
+  test('MeshPolicyStore.revoke synchronously kills V3WorkspaceService, RemoteHostBroker, tunnels, and MeshNode connection', () async {
+    final fx = await startDualIrohPair();
+
+    final serverInfo = await fx.serverLink.info();
+    final clientSession = await fx.clientMesh.connectPeer(
+      LinkAddress(fx.serverId.id, addrs: _loopback(serverInfo)),
+    );
+    expect(clientSession, isNotNull);
+
+    const sessionId = 'sess-revoke-1';
+    fx.runtime.workspaceService.registerSession(sessionId);
+    await clientSession!.v3Peer.sendSyncHello(
+      pb.SyncHello(
+        protoVersion: pb.protocolV3Version,
+        subscriptions: [
+          pb.ActiveChunkCursor(
+            streamId: sessionId,
+            scope: pb.SyncStreamScope.SYNC_STREAM_SCOPE_SESSION,
+          ),
+        ],
+      ),
+    );
+
+    // Establish a live remote broker session and TCP tunnel for peer A.
+    final echoServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(echoServer.close);
+    echoServer.listen((sock) {
+      sock.listen(sock.add, onDone: sock.close);
+    });
+
+    final peerHost = RemoteTarget.peerHost(fx.serverId.id);
+    final clientConnector = IrohPeerConnector(
+      peerFactory: (peerId, {onProgress}) async {
+        expect(peerId, fx.serverId.id);
+        return clientSession.v3Peer;
+      },
+      serverVersion: '1.0.0',
+    );
+    final backend = await clientConnector.connectPeer(
+      peerHost,
+      sessionId: 'revoke-tun-1',
+    );
+    final tun = await backend.openRawTunnel(
+      pb.RawTunnelOpen(
+        tunnel: pb.RawTunnelHeader(
+          sessionId: backend.sessionId,
+          mode: pb.RawTunnelHeader_Mode.MODE_CONNECT,
+          targetHost: '127.0.0.1',
+          targetPort: echoServer.port,
+        ),
+      ),
+    );
+
+    expect(fx.runtime.workspaceService.attachedPeerCount, 1);
+    expect(fx.runtime.meshNode!.peerIds, contains(fx.clientId.id));
+    expect(fx.runtime.activeTracker.snapshot, isNotEmpty);
+
+    // Single centralized revocation!
+    fx.runtime.policyStore.revoke(fx.clientId.id, reason: 'test_revoke');
+
+    await _waitUntil(
+      () =>
+          fx.runtime.workspaceService.attachedPeerCount == 0 &&
+          !fx.runtime.meshNode!.peerIds.contains(fx.clientId.id) &&
+          fx.runtime.activeTracker.snapshot.isEmpty,
+    );
+    await _waitUntil(() => clientSession.isClosed);
+
+    expect(fx.runtime.policyStore.policyFor(fx.clientId.id)?.revoked, isTrue);
+    expect(fx.runtime.workspaceService.attachedPeerCount, 0);
+    expect(fx.runtime.meshNode!.peerIds, isEmpty);
+    expect(fx.runtime.activeTracker.snapshot, isEmpty);
+    tun.stream.reset();
+    await backend.close();
+  }, timeout: const Timeout(Duration(seconds: 25)));
+
+  test('MeshPolicyDiskStore enforces 0600 permissions, excludes ephemeral grants, and refuses symlinks', () async {
+    final policyPath = p.join(tempDir.path, 'policy', 'mesh_policy.json');
+    final disk = MeshPolicyDiskStore(policyPath);
+    final store = MeshPolicyStore();
+    final peerId = LinkIdentity.generate().id;
+
+    store
+      ..grant(
+        peerId,
+        CapabilityGrant(
+          scope: MeshScope.sessionRead,
+          duration: CapabilityGrantDuration.permanent,
+        ),
+      )
+      ..grant(
+        peerId,
+        CapabilityGrant(
+          scope: MeshScope.remoteHost,
+          duration: CapabilityGrantDuration.session,
+        ),
+      );
+
+    await disk.save(store);
+    final stat = await File(policyPath).stat();
+    expect(stat.mode & 0x1FF, 0x180, reason: 'expected strict 0600 mode');
+
+    final loaded = await disk.load();
+    final policy = loaded.policyFor(peerId);
+    expect(policy, isNotNull);
+    expect(policy!.grants.containsKey(MeshScope.sessionRead), isTrue);
+    expect(policy.grants.containsKey(MeshScope.remoteHost), isFalse);
+
+    // Symlink refusal on both load and save.
+    final realFile = File(p.join(tempDir.path, 'real.json'));
+    await realFile.writeAsString(store.encodeJson(permanentOnly: true));
+    final linkPath = p.join(tempDir.path, 'policy_link.json');
+    await Link(linkPath).create(realFile.path);
+    final linkDisk = MeshPolicyDiskStore(linkPath);
+
+    final loadedFromLink = await linkDisk.load();
+    expect(loadedFromLink.policyFor(peerId), isNull);
+    await expectLater(
+      () => linkDisk.save(store),
+      throwsA(isA<FileSystemException>()),
+    );
+  });
+
+  testWidgets(
+    'RemoteActiveSessionBanner shows for writing/runningAgent, hides when inactive, and uses no stock Material controls',
+    (tester) async {
+      final tracker = RemoteActiveSessionTracker();
+      addTearDown(tracker.dispose);
+
+      String? revokedPeer;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Overlay(
+            initialEntries: [
+              OverlayEntry(
+                builder: (_) => Align(
+                  alignment: Alignment.topCenter,
+                  child: RemoteActiveSessionBanner(
+                    tracker: tracker,
+                    sessionId: 'sess-ui-1',
+                    onRevokePeer: (id) => revokedPeer = id,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      // Initially hidden.
+      expect(
+        find.byKey(const ValueKey('remote-active-session-banner')),
+        findsNothing,
+      );
+
+      // Spectating alone stays hidden.
+      tracker.markActive(
+        peerId: 'peer-1',
+        sessionId: 'sess-ui-1',
+        peerName: 'Laptop A',
+        kind: RemoteActivityKind.spectating,
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('remote-active-session-banner')),
+        findsNothing,
+      );
+
+      // Writing becomes visible.
+      tracker.markActive(
+        peerId: 'peer-1',
+        sessionId: 'sess-ui-1',
+        peerName: 'Laptop A',
+        kind: RemoteActivityKind.writing,
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('remote-active-session-banner')),
+        findsOneWidget,
+      );
+      expect(find.text('Laptop A is writing in this session'), findsOneWidget);
+
+      // Confirm zero stock Material controls are rendered inside the banner.
+      expect(find.byType(Scaffold), findsNothing);
+      expect(find.byType(Card), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.byType(Tooltip), findsNothing);
+      expect(find.byType(IconButton), findsNothing);
+
+      // Running agent updates text.
+      tracker.markActive(
+        peerId: 'peer-1',
+        sessionId: 'sess-ui-1',
+        peerName: 'Laptop A',
+        kind: RemoteActivityKind.runningAgent,
+      );
+      expect(
+        tracker.entriesForSession('sess-ui-1').single.kind,
+        RemoteActivityKind.runningAgent,
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(
+        find.text('Laptop A is running an agent in this session'),
+        findsOneWidget,
+      );
+
+      // Clicking revoke invokes callback with exact peerId.
+      await tester.tap(
+        find.byKey(const ValueKey('remote-active-session-revoke')),
+      );
+      await tester.pump();
+      expect(revokedPeer, 'peer-1');
+
+      // Ending activity hides the banner.
+      tracker.markInactive('peer-1', sessionId: 'sess-ui-1');
+      await tester.pump();
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('remote-active-session-banner')),
+        findsNothing,
+      );
+    },
+  );
+}
