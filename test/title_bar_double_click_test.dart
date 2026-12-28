@@ -4,8 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/widgets/inline_rename_field.dart';
+import 'package:baocode/ide/ide_command_center.dart';
 import 'package:baocode/main.dart';
-import 'package:baocode/sidebar/sidebar.dart';
+import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/workspace/open_in_editor_button.dart';
 import 'package:baocode/workspace/pin_window_button.dart';
 import 'package:baocode/workspace/title_bar_double_click.dart';
@@ -366,25 +367,28 @@ void main() {
     }),
   );
 
-  testWidgets('the sidebar\'s and the chat\'s title bars zoom the window '
+  testWidgets('the window\'s and the chat\'s title bars zoom the window '
       'where they are empty', (tester) async {
     final calls = recordWindowCalls(tester);
     await pumpApp(tester);
 
-    // Right of the traffic lights, over the sidebar.
-    final sidebar = tester.getTopLeft(find.byType(Sidebar));
-    await doubleClickAt(tester, sidebar + const Offset(120, 15));
+    // Empty area of the unified macOS title bar, left of the command center.
+    final center = tester.getRect(find.byType(IdeCommandCenter));
+    await doubleClickAt(
+      tester,
+      Offset((AppMetrics.trafficLightsWidth + 32 + center.left) / 2, 15),
+    );
     expect(titleDoubleClicks(calls), 1);
 
-    // Between the chat's title and its buttons.
+    // Between the chat card's title and its right edge (away from controls).
     final chat = find.byType(ChatScreen);
     final title = find.descendant(
       of: chat,
       matching: find.text(tester.widget<ChatScreen>(chat).title),
     );
-    final pin = tester.getRect(find.byType(PinWindowButton));
+    final chatRect = tester.getRect(chat);
     final empty = Offset(
-      (tester.getTopRight(title).dx + pin.left) / 2,
+      (tester.getTopRight(title).dx + chatRect.right - 80) / 2,
       tester.getCenter(title).dy,
     );
     await doubleClickAt(tester, empty);
@@ -393,6 +397,7 @@ void main() {
     // Its title renames the agent; the gap between its buttons is theirs.
     await doubleClickAt(tester, tester.getCenter(title));
     expect(find.byType(InlineRenameField), findsOneWidget);
+    final pin = tester.getRect(find.byType(PinWindowButton));
     final editor = tester.getRect(find.byType(OpenInEditorButton));
     await doubleClickAt(
       tester,
@@ -412,7 +417,11 @@ void main() {
     await tester.pump();
     expect(find.text('Open a project folder'), findsOneWidget);
 
-    await doubleClickAt(tester, const Offset(300, 15));
+    final center = tester.getRect(find.byType(IdeCommandCenter));
+    await doubleClickAt(
+      tester,
+      Offset((AppMetrics.trafficLightsWidth + 32 + center.left) / 2, 15),
+    );
     expect(titleDoubleClicks(calls), 1);
   }, variant: _macOS);
 }

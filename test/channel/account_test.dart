@@ -566,7 +566,7 @@ void main() {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 50)),
     );
-    await tester.pump();
+    await tester.pumpAndSettle();
     final create = site.sent.lastWhere(
       (s) => s.method == 'POST' && s.url.path == '/api/token/',
     );

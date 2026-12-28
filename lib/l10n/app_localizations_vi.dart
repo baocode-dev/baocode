@@ -4626,42 +4626,43 @@ class AppLocalizationsVi extends AppLocalizations {
   String get commonRefresh => 'Làm mới';
 
   @override
-  String get scmRefreshCurrentRepository => 'Refresh Current Repository Status';
+  String get scmRefreshCurrentRepository =>
+      'Làm mới trạng thái kho lưu trữ hiện tại';
 
   @override
-  String get scmRescanProjectRepositories => 'Rescan Project Repositories';
+  String get scmRescanProjectRepositories => 'Quét lại kho lưu trữ dự án';
 
   @override
-  String get scmRescanningProjectRepositories =>
-      'Scanning project repositories…';
+  String get scmRescanningProjectRepositories => 'Đang quét kho lưu trữ dự án…';
 
   @override
   String get scmRescanProjectRepositoriesTooltip =>
-      'Find Git repositories in the open project folders and update the repository list.';
+      'Tìm các kho lưu trữ Git trong thư mục dự án đang mở và cập nhật danh sách kho lưu trữ.';
 
   @override
   String scmRescanRepositoriesFound(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: 'Found $count new repositories.',
-      one: 'Found 1 new repository.',
+      other: 'Đã tìm thấy $count kho lưu trữ mới.',
     );
     return '$_temp0';
   }
 
   @override
-  String get scmRescanRepositoriesUpToDate => 'Repository list is up to date.';
+  String get scmRescanRepositoriesUpToDate =>
+      'Danh sách kho lưu trữ đã được cập nhật.';
 
   @override
-  String get scmRescanRepositoriesUpdated => 'Repository list updated.';
+  String get scmRescanRepositoriesUpdated =>
+      'Đã cập nhật danh sách kho lưu trữ.';
 
   @override
-  String get scmRescanRepositoriesNone => 'No Git repositories found.';
+  String get scmRescanRepositoriesNone => 'Không tìm thấy kho lưu trữ Git nào.';
 
   @override
   String scmRescanRepositoriesFailed(String error) {
-    return 'Could not rescan project repositories: $error';
+    return 'Không thể quét lại kho lưu trữ dự án: $error';
   }
 
   @override

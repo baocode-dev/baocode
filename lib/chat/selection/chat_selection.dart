@@ -18,6 +18,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../base/smooth_scroll.dart';
+import '../widgets/inline_code.dart' show InlineCodeSpan, inlineCodePad;
 
 /// A place in the conversation's text: item [item], its piece of text
 /// [leaf] (in reading order, see [chatTextLeaves]), character [offset] in
@@ -133,9 +134,44 @@ class AtomicChatTextLeaf implements ChatTextLeaf {
 /// A [RenderParagraph] (any [Text] or [RichText]) as a piece of the text.
 class _ParagraphLeaf implements ChatTextLeaf {
   _ParagraphLeaf(this.paragraph)
-    : text = paragraph.text.toPlainText(includeSemanticsLabels: false);
+    : text = paragraph.text.toPlainText(includeSemanticsLabels: false),
+      _ignoredOffsets = _collectIgnoredOffsets(paragraph.text);
 
   final RenderParagraph paragraph;
+  final Set<int> _ignoredOffsets;
+
+  /// Character offsets occupied by [inlineCodePad] spacers inside
+  /// [InlineCodeSpan]s: kept in [text] so offsets stay aligned with
+  /// [paragraph], omitted when copying so copied text has no extra spaces.
+  static Set<int> _collectIgnoredOffsets(InlineSpan root) {
+    final ignored = <int>{};
+    var at = 0;
+    void walk(InlineSpan span, {required bool inCode}) {
+      switch (span) {
+        case TextSpan(:final text, :final children):
+          final isCode = inCode || span is InlineCodeSpan;
+          final len = text?.length ?? 0;
+          if (isCode &&
+              children == null &&
+              len == 1 &&
+              text == inlineCodePad.text &&
+              span.style == inlineCodePad.style) {
+            ignored.add(at);
+          }
+          at += len;
+          if (children != null) {
+            for (final child in children) {
+              walk(child, inCode: isCode);
+            }
+          }
+        case PlaceholderSpan():
+          at += 1;
+      }
+    }
+
+    walk(root, inCode: false);
+    return ignored;
+  }
 
   @override
   RenderBox get box => paragraph;
@@ -156,17 +192,26 @@ class _ParagraphLeaf implements ChatTextLeaf {
     start = start.clamp(0, text.length);
     end = end.clamp(start, text.length);
     final part = text.substring(start, end);
-    if (!part.contains('￼')) return part;
+    final hasIgnored = _ignoredOffsets.isNotEmpty;
+    if (!part.contains('￼') && !hasIgnored) return part;
     // Each placeholder's own text, in order: what is in its widget.
+    final hasPlaceholder = part.contains('￼');
     final shown = <String>[];
-    var child = paragraph.firstChild;
-    while (child != null) {
-      shown.add(_copiedIn(child, rich: rich));
-      child = paragraph.childAfter(child);
+    if (hasPlaceholder) {
+      var child = paragraph.firstChild;
+      while (child != null) {
+        shown.add(_copiedIn(child, rich: rich));
+        child = paragraph.childAfter(child);
+      }
     }
-    var placeholder = '￼'.allMatches(text.substring(0, start)).length;
+    var placeholder = hasPlaceholder
+        ? '￼'.allMatches(text.substring(0, start)).length
+        : 0;
     final buffer = StringBuffer();
-    for (final unit in part.split('')) {
+    for (var i = 0; i < part.length; i++) {
+      final offset = start + i;
+      if (hasIgnored && _ignoredOffsets.contains(offset)) continue;
+      final unit = part[i];
       if (unit == '￼') {
         buffer.write(placeholder < shown.length ? shown[placeholder] : '');
         placeholder++;
@@ -456,8 +501,10 @@ class ChatItemText {
 
   /// Rich copy from [start] to [end] for BaoCode's composer, and whether any
   /// rich token was included in the copied range.
-  ({String text, bool hasRich}) copyRich(ChatTextPos? start, ChatTextPos? end) =>
-      _copy(start, end, rich: true);
+  ({String text, bool hasRich}) copyRich(
+    ChatTextPos? start,
+    ChatTextPos? end,
+  ) => _copy(start, end, rich: true);
 
   ({String text, bool hasRich}) _copy(
     ChatTextPos? start,
@@ -1406,7 +1453,9 @@ class RenderChatSelectionItem extends RenderProxyBox {
           ({String text, String copied, String join, List<String> placeholders})
         >[];
     final rich =
-        <({String Function()? copied, List<String Function()?> placeholders})>[];
+        <
+          ({String Function()? copied, List<String Function()?> placeholders})
+        >[];
     Rect? previous;
     List<RenderChatTextRow> previousGroups = const [];
     for (final (:leaf, :groups) in found) {

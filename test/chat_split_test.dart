@@ -197,10 +197,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(preview(), findsNothing);
     expect(paneTitles(tester), unorderedEquals([first, second]));
-    // Under the window's one row over them all, as the one conversation's
-    // card was; no row under their cards, a gap from the window's foot.
+    // The window's title bar now sits above the whole chat layout (macOS and
+    // Windows alike), so panes fill the grid from its top edge with no extra
+    // strip above each card.
     final panes = gridRect(tester);
-    expect(panes.top, grid.top + AppMetrics.titleBarHeight);
+    expect(panes.top, grid.top);
     expect(panes.bottom, grid.bottom - Islands.gap);
     final left = tester.getRect(pane(first));
     final right = tester.getRect(pane(second));
@@ -1615,15 +1616,14 @@ void main() {
             .dx,
         tester.getRect(pane(title)).right -
             // The side panel's toggle with its padding (2), on the card.
-            // Alone, the window's: as far from its edge as the IDE's.
-            (close ? ChatScreen.cardHeaderEnd + 2 : 8 - Islands.gap),
+            (ChatScreen.cardHeaderEnd + 2),
       );
     }
 
     // A wide window: the column in the middle, well in from the sides.
     final composer = tester.getRect(find.byType(ChatComposer));
     expect(composer.left - gridRect(tester).left, greaterThan(100));
-    expectPlaced(first, find.byType(OpenInEditorButton));
+    expectPlaced(first, find.byType(SidePanelToggle));
     final editor = tester.getRect(find.byType(OpenInEditorButton));
 
     await dropAgent(tester, second, near(gridRect(tester), PaneSide.right));

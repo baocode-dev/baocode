@@ -5708,7 +5708,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 ),
               ),
         cardButtonsAtStart: atStart,
-        windowTitleBar: false,
+        windowTitleBar: place.alone,
         titleBar: !(place.alone && _titleInHeader),
         focused: place.alone || identical(thread, _workspace.current),
         // On a card of its own, but in the IDE; of several side by side,

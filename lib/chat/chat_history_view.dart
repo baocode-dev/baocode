@@ -5597,7 +5597,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       _bubble,
                       _bubbleLink,
                     ]),
-                    child: _buildBubble(),
+                    child: Listener(
+                      onPointerSignal: _wheelList,
+                      child: _buildBubble(),
+                    ),
                   ),
                 ),
                 // Over the history's top right, as the editor's; over the

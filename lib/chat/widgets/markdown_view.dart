@@ -86,9 +86,11 @@ class MarkdownView extends StatefulWidget {
     return _imageSources(document(tags: true).parse(markdown));
   }
 
+  static final _trailingNewlines = RegExp(r'\n+$');
+
   /// [markdown]'s text as a copy of it shown takes it, for what of it is
   /// not built: each block on a line of its own, a list's markers, a
-  /// table's cells apart by tabs, inline code a space each side.
+  /// table's cells apart by tabs, inline code without padding spaces.
   static String copyText(String markdown) {
     final lines = <String>[];
     final line = StringBuffer();
@@ -111,10 +113,12 @@ class MarkdownView extends StatefulWidget {
     void visit(md.Node node) {
       switch (node) {
         case md.Text(:final text):
-          write(text.replaceAll(_htmlComment, ''));
+          write(
+            text.contains('<!--') ? text.replaceAll(_htmlComment, '') : text,
+          );
         case md.Element(tag: 'pre'):
           end();
-          write(_unescape(node.textContent).replaceAll(RegExp(r'\n+$'), ''));
+          write(_unescape(node.textContent).replaceAll(_trailingNewlines, ''));
           end();
         case md.Element(tag: 'code'):
           write(_unescape(node.textContent));
@@ -1548,35 +1552,35 @@ class _FastImageSyntax extends md.ImageSyntax {
 }) {
   final len = source.length;
   final openBracket = isImage ? pos + 1 : pos;
-  if (openBracket >= len || source.codeUnitAt(openBracket) != 0x5B /* [ */) {
+  if (openBracket >= len || source.codeUnitAt(openBracket) != 0x5B /* [ */ ) {
     return null;
   }
 
   var i = openBracket + 1;
   while (i < len) {
     final c = source.codeUnitAt(i);
-    if (c == 0x5D /* ] */) break;
-    if (c == 0x0A /* \n */) return null;
-    if (!isImage && c == 0x5B /* [ */) return null;
+    if (c == 0x5D /* ] */ ) break;
+    if (c == 0x0A /* \n */ ) return null;
+    if (!isImage && c == 0x5B /* [ */ ) return null;
     if (isImage &&
         c == 0x21 /* ! */ &&
         i + 1 < len &&
-        source.codeUnitAt(i + 1) == 0x5B /* [ */) {
+        source.codeUnitAt(i + 1) == 0x5B /* [ */ ) {
       return null;
     }
     i++;
   }
-  if (i >= len || source.codeUnitAt(i) != 0x5D /* ] */) return null;
+  if (i >= len || source.codeUnitAt(i) != 0x5D /* ] */ ) return null;
   final closeBracket = i;
   if (!isImage && closeBracket == openBracket + 1) return null;
 
   final openParen = closeBracket + 1;
-  if (openParen >= len || source.codeUnitAt(openParen) != 0x28 /* ( */) {
+  if (openParen >= len || source.codeUnitAt(openParen) != 0x28 /* ( */ ) {
     return null;
   }
 
   var destStart = openParen + 1;
-  if (destStart < len && source.codeUnitAt(destStart) == 0x3C /* < */) {
+  if (destStart < len && source.codeUnitAt(destStart) == 0x3C /* < */ ) {
     destStart++;
   }
   var destEnd = destStart;
@@ -1584,13 +1588,13 @@ class _FastImageSyntax extends md.ImageSyntax {
   var closeParen = -1;
   for (var j = destStart; j < len; j++) {
     final c = source.codeUnitAt(j);
-    if (c == 0x29 /* ) */) {
+    if (c == 0x29 /* ) */ ) {
       destEnd = j;
       closeParen = j;
       break;
     }
-    if (c == 0x3E /* > */) {
-      if (j + 1 < len && source.codeUnitAt(j + 1) == 0x29 /* ) */) {
+    if (c == 0x3E /* > */ ) {
+      if (j + 1 < len && source.codeUnitAt(j + 1) == 0x29 /* ) */ ) {
         destEnd = j;
         closeParen = j + 1;
         break;
@@ -1600,10 +1604,10 @@ class _FastImageSyntax extends md.ImageSyntax {
     if (c == 0x28 /* ( */ ||
         c == 0x3C /* < */ ||
         c == 0x22 /* " */ ||
-        c == 0x0A /* \n */) {
+        c == 0x0A /* \n */ ) {
       return null;
     }
-    if (c == 0x20 /* space */) hasSpace = true;
+    if (c == 0x20 /* space */ ) hasSpace = true;
   }
   if (closeParen < 0 || !hasSpace || destEnd <= destStart) return null;
 
