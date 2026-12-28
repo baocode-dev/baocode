@@ -323,7 +323,7 @@ void main() {
       // A folder renamed is followed where it went, not where it was; the
       // one beside it, its name a prefix of it, still is.
       Directory(at('a2')).createSync();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await until(() => events.any((e) => e.path == at('a2')));
       Directory(at('a')).renameSync(at('z'));
       await until(() => events.any((e) => e.path == at('z')));
       await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -404,10 +404,9 @@ void main() {
       final subscription = client().watchRepository(root).listen(heard.add);
       await Future<void>.delayed(const Duration(milliseconds: 300));
       File(at('y.txt')).writeAsStringSync('y');
-      await until(() => heard.isNotEmpty);
+      // git init may still deliver .git events after the watch starts.
+      await until(() => heard.any((path) => path == at('y.txt')));
       await subscription.cancel();
-      // Where: the app skips what is ignored.
-      expect(heard, contains(endsWith('y.txt')));
     });
 
     test('git that cannot run fails as a Git error', () async {

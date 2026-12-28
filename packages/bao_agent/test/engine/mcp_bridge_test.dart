@@ -961,7 +961,10 @@ done
         void setUpServer(String command) =>
             writeJson(p.join(home, '.claude.json'), {
               'mcpServers': {
-                'slow': {'command': command},
+                'slow': {
+                  'command': command,
+                  'env': {'KEY': r'${TOOL_KEY}'},
+                },
               },
             });
         setUpServer('fake');
@@ -970,10 +973,10 @@ done
         var tools = ['old', 'hidden'];
         final asked = <Object?>[];
         late _FakeTransport transport;
-        McpBridge open() {
+        McpBridge open({String? project, String token = 'old-key'}) {
           final bridge = McpBridge.discover(
-            environment: env,
-            cwd: cwd,
+            environment: {...env, 'TOOL_KEY': token},
+            cwd: project ?? cwd,
             memoryDir: memory.path,
             disabledTools: const {
               'slow': {'hidden'},
@@ -1049,11 +1052,14 @@ done
         Future<void> kept(String tool) async {
           for (var i = 0; i < 200; i++) {
             if (memory.existsSync() &&
-                memory.listSync().whereType<File>().any(
-                  (f) =>
-                      f.path.endsWith('slow.json') &&
-                      f.readAsStringSync().contains('"$tool"'),
-                )) {
+                memory
+                    .listSync(recursive: true)
+                    .whereType<File>()
+                    .any(
+                      (f) =>
+                          f.path.endsWith('slow.json') &&
+                          f.readAsStringSync().contains('"$tool"'),
+                    )) {
               return;
             }
             await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -1066,6 +1072,8 @@ done
         final first = open();
         await greet(first);
         await kept('hidden');
+        final cache = memory.listSync(recursive: true).whereType<File>().single;
+        expect(cache.readAsStringSync(), isNot(contains('old-key')));
         expect(await toolsOf(first, 'more'), isEmpty);
 
         // The next conversation has it at once, though it is not up yet.
@@ -1112,22 +1120,28 @@ done
         });
         await Future<void>.delayed(Duration.zero);
         expect(await toolsOf(second), ['newest']);
+        await kept('newest');
 
         // In a protocol it was not asked in, or set up another way, it is new.
         ready = Completer<void>();
         final other = ask(open(), 'initialize', {
           'protocolVersion': '2024-11-05',
         });
+        final differentProject = greet(
+          open(project: p.join(root.path, 'other')),
+        );
+        final differentKey = greet(open(token: 'new-key'));
         setUpServer('another');
         final another = greet(open());
         var answered = 0;
-        for (final reply in [other, another]) {
+        final pending = [other, another, differentProject, differentKey];
+        for (final reply in pending) {
           unawaited(reply.then((_) => answered++));
         }
         await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(answered, 0);
         ready.complete();
-        await Future.wait([other, another]);
+        await Future.wait(pending);
       },
     );
 

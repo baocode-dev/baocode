@@ -387,6 +387,24 @@ void main() {
       expect(agentOf(monitor).heard, hasLength(1));
     });
 
+    test('the monitor respects a worker paused on its own', () async {
+      final (_, it) = await roster({'swarm_monitor'}, confirm: false);
+      final reader = await running(it, 'reader');
+      final monitor = await running(it, 'monitor');
+      await finish(monitor);
+      runtime.pause(it, 'reader');
+      await until(() => !reader.session.isStreaming);
+      runtime.checkMonitor(it);
+      await while_();
+      expect(agentOf(monitor).heard, hasLength(1));
+      expect(it.board.readyForMonitor, isFalse);
+      runtime.goOn(it, only: 'reader');
+      await until(() => agentOf(reader).heard.length == 2);
+      await finish(reader);
+      runtime.checkMonitor(it);
+      await until(() => agentOf(monitor).heard.length == 2);
+    });
+
     test('the monitor can re-ping one worker and caps checks on an unchanged board', () async {
       final (lead, it) = await roster({'swarm_monitor'}, confirm: false);
       final reader = await running(it, 'reader');

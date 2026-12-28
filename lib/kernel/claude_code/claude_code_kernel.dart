@@ -1295,9 +1295,11 @@ class ClaudeCodeKernel
         .then((_) async {
           if (leftOut()) return;
           await _ensureStarted();
-          await _updatingSwitches;
-        })
-        .then((_) {
+          while (!leftOut() && _updatingSwitches != null) {
+            final pending = _updatingSwitches;
+            await pending;
+            if (pending == _updatingSwitches) break;
+          }
           if (leftOut()) return;
           if (_transport case final transport?) write(transport);
         })

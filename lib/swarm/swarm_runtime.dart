@@ -1042,7 +1042,7 @@ class SwarmRuntime extends ChangeNotifier {
 
   /// One local timer per monitored swarm. Busy teams cost no monitor turns.
   void _syncMonitor(Swarm swarm) {
-    if (_disposed || !_hasMonitor(swarm.board)) {
+    if (_disposed || !_hasMonitor(swarm.board) || swarm.board.monitorPaused) {
       swarm._monitorTimer?.cancel();
       swarm._monitorTimer = null;
       return;

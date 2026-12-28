@@ -71,7 +71,6 @@ class McpBridge {
        _disabledServers = Set<String>.of(disabledServers),
        _disabledTools = _copyToolSets(disabledTools),
        _deniedRules = Set<String>.of(deniedRules),
-       _memory = memoryDir == null ? null : McpMemory(memoryDir),
        _connectTimeout =
            connectTimeout ??
            _envTimeout(
@@ -87,6 +86,9 @@ class McpBridge {
              defaultToolTimeoutMs,
            ),
        _transportFactory = transportFactory ?? _defaultTransportFactory {
+    _memory = memoryDir == null
+        ? null
+        : McpMemory(memoryDir, cwd, _roots, _environment);
     for (final MapEntry(:key, :value) in servers.entries) {
       if (value.type == 'sdk') continue;
       final entry = _BridgedServer(value);
@@ -220,7 +222,7 @@ class McpBridge {
   final List<String> _roots;
   final McpOAuth? _oauth;
   final Set<String> _projectDisabledServers;
-  final McpMemory? _memory;
+  late final McpMemory? _memory;
   final Duration _connectTimeout;
   final Duration _toolTimeout;
   final McpTransportFactory _transportFactory;
@@ -567,14 +569,20 @@ class McpBridge {
     final memory = _memory;
     if (memory == null || entry.toolsChanged) return null;
     if (method != 'initialize' && method != 'tools/list') return null;
-    final said = await (entry.said ??= memory.read(entry.server));
+    final reading = entry.said ??= memory.read(entry.server);
+    final said = await reading;
+    if (_closed ||
+        isServerDisabled(entry.server.name) ||
+        reading != entry.said) {
+      return null;
+    }
     final Map<String, Object?>? result;
     if (method == 'initialize') {
       final greeting = asMap(said['greetings'])[params['protocolVersion']];
-      result = greeting == null ? null : asMap(greeting);
+      result = greeting is Map ? asMap(greeting) : null;
     } else {
       final tools = params['cursor'] == null ? said['tools'] : null;
-      result = tools == null
+      result = tools is! List
           ? null
           : _filterToolsList(entry, params, {'tools': tools});
     }
@@ -610,12 +618,16 @@ class McpBridge {
         cursor = asString(result['nextCursor']);
         if (cursor == null) break;
       }
+      if (cursor != null) return; // Never cache an incomplete list.
     } on Object catch (error) {
       // One without tools does not know the question. Of another, what was
       // known stays.
-      if (error is! JsonRpcError || error.code != -32601) return;
+      if (error is! JsonRpcError || error.code != -32601 || tools.isNotEmpty) {
+        return;
+      }
     }
     final before = await (entry.said ??= memory.read(entry.server));
+    if (entry.peer != peer || entry.toolsChanged) return;
     final said = {
       'greetings': {...asMap(before['greetings']), protocolVersion: greeting},
       'tools': tools,
@@ -669,12 +681,41 @@ class McpBridge {
         cwd: cwd,
         oauth: _oauth,
       );
-      final peer = entry.peer = JsonRpcPeer(
+      final protocolVersion =
+          asString(clientInitParams?['protocolVersion']) ?? mcpProtocolVersion;
+      late final JsonRpcPeer peer;
+      var learning = false;
+      Future<void> refreshTools() async {
+        final init = entry.initResult;
+        if (_memory == null || init == null || learning) return;
+        learning = true;
+        try {
+          // Coalesce changes during discovery without polling a noisy server forever.
+          for (var attempt = 0; attempt < 2; attempt++) {
+            final invalidated = entry.toolsChanged;
+            entry.toolsChanged = false;
+            if (invalidated) {
+              await _memory.write(entry.server, const {});
+              if (entry.peer != peer) break;
+            }
+            await _learn(entry, peer, protocolVersion, init);
+            if (entry.peer != peer || !entry.toolsChanged) break;
+          }
+        } finally {
+          learning = false;
+        }
+      }
+
+      peer = entry.peer = JsonRpcPeer(
         transport.send,
         onRequest: (method, params) => _handleServerRequest(method, params),
         onNotification: (method, _) {
-          if (method == 'notifications/tools/list_changed') {
+          if (_memory != null &&
+              method == 'notifications/tools/list_changed' &&
+              entry.peer == peer) {
             entry.toolsChanged = true;
+            entry.said = Future.value(const {});
+            unawaited(refreshTools());
           }
         },
       );
@@ -719,8 +760,6 @@ class McpBridge {
           code: -32000,
         );
       }
-      final protocolVersion =
-          asString(clientInitParams?['protocolVersion']) ?? mcpProtocolVersion;
       final clientInfo = asMap(clientInitParams?['clientInfo']);
       final init = await peer.request('initialize', {
         'protocolVersion': protocolVersion,
@@ -756,7 +795,7 @@ class McpBridge {
         ..status = 'connected'
         ..error = null;
       await peer.notify('notifications/initialized').catchError((_) {});
-      unawaited(_learn(entry, peer, protocolVersion, init));
+      unawaited(refreshTools());
       return peer;
     } on McpUnauthorized catch (error) {
       server

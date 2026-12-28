@@ -199,6 +199,21 @@ class FakeCli implements ClaudeCodeTransport {
   Future<void> get exited async {}
 }
 
+class _GatedSettingsCli extends FakeCli {
+  final _pending = <Map<String, Object?>>[];
+
+  @override
+  void write(Map<String, Object?> message) {
+    if ((message['request'] as Map?)?['subtype'] == 'apply_flag_settings') {
+      _pending.add(message);
+      return;
+    }
+    super.write(message);
+  }
+
+  void answerSettings() => super.write(_pending.removeAt(0));
+}
+
 /// A CLI that delays the response to `rewind_conversation` until [gate] fires.
 class _GatedRewindCli extends FakeCli {
   _GatedRewindCli(this.gate);
@@ -4046,6 +4061,50 @@ void main() {
       expect(transcript.queued, isEmpty);
       expect(cli.users, isEmpty);
     });
+
+    test(
+      'a stopped message stays cancelled while live settings change twice',
+      () async {
+        final changes = ChangeNotifier();
+        var switches = ExtensionSwitches.none;
+        final old = ExtensionSwitches.current;
+        final oldChanges = ExtensionSwitches.changes;
+        ExtensionSwitches.current = () => switches;
+        ExtensionSwitches.changes = changes;
+        addTearDown(() {
+          ExtensionSwitches.current = old;
+          ExtensionSwitches.changes = oldChanges;
+          changes.dispose();
+        });
+        final cli = _GatedSettingsCli();
+        final kernel = claude(cli).kernel;
+        addTearDown(kernel.dispose);
+        kernel.prepare();
+        await pumpEventQueue();
+        switches = switches.withTool('git', 'push', false);
+        changes.notifyListeners();
+        kernel.send(const KernelTurn(id: 'a', text: 'cancel this'));
+        await pumpEventQueue();
+        expect(cli.users, isEmpty);
+        kernel
+          ..cancel()
+          ..send(const KernelTurn(id: 'b', text: 'send this'));
+        switches = switches.withTool('git', 'pull', false);
+        changes.notifyListeners();
+        await pumpEventQueue();
+        cli.answerSettings();
+        await pumpEventQueue();
+        expect(cli.users, isEmpty);
+        switches = switches.withTool('git', 'commit', false);
+        changes.notifyListeners();
+        cli.answerSettings();
+        await pumpEventQueue();
+        expect(cli.users, isEmpty);
+        cli.answerSettings();
+        await pumpEventQueue();
+        expect(cli.users.map((m) => m['uuid']), ['b']);
+      },
+    );
 
     test('a message stopped while the CLI starts is not sent', () async {
       final cli = FakeCli();

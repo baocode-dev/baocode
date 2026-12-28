@@ -284,8 +284,10 @@ class SwarmBoard {
   Iterable<SwarmBoardMember> get authors =>
       liveWorkers.where((m) => m.support == null);
 
+  bool get monitorPaused => held || authors.any((member) => member.held);
+
   bool get readyForMonitor =>
-      !held &&
+      !monitorPaused &&
       !finished &&
       authors.isNotEmpty &&
       members[coordinator]?.cutOff == false &&
