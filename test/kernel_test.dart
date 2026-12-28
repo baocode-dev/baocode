@@ -4769,6 +4769,65 @@ void main() {
       kernel.dispose();
     });
 
+    test('restarting clears running background tasks so release can close the '
+        'new process (#1792)', () async {
+      final clis = <FakeCli>[];
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) async {
+          final next = FakeCli();
+          clis.add(next);
+          return next;
+        },
+      );
+      addTearDown(kernel.dispose);
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'start server'));
+      await pumpEventQueue();
+      expect(clis, hasLength(1));
+      clis.first
+        ..push({
+          'type': 'system',
+          'subtype': 'task_started',
+          'task_id': 'bg-1',
+          'task_type': 'local_bash',
+          'description': 'Run dev server',
+          'is_backgrounded': true,
+        })
+        ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+      expect(transcript.activeTurn, isNull);
+      expect(
+        transcript.tasks.single,
+        isA<KernelTask>()
+            .having((t) => t.id, 'id', 'bg-1')
+            .having((t) => t.status, 'status', CommandStatus.running),
+      );
+
+      // Background task keeps the old process alive on release().
+      kernel.release();
+      expect(clis.first.closed, isFalse);
+
+      // Restarting tears down the old process and must end stale tasks.
+      kernel.restart();
+      await pumpEventQueue();
+      expect(clis, hasLength(2));
+      expect(clis.first.closed, isTrue);
+      expect(
+        transcript.tasks.single,
+        isA<KernelTask>()
+            .having((t) => t.id, 'id', 'bg-1')
+            .having((t) => t.status, 'status', CommandStatus.failed),
+      );
+
+      // With stale background tasks cleared, release() closes the new process.
+      kernel.release();
+      expect(clis.last.closed, isTrue);
+    });
+
     test('out of view, a process with jobs scheduled is kept until they are '
         'deleted, a loop\'s round until it comes (#994)', () async {
       final cli = FakeCli();

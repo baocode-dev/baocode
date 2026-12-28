@@ -910,4 +910,35 @@ void main() {
     await tester.pump();
     expect(find.byType(IdeFindWidget), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('table cells render <br> variants as line breaks alongside '
+      'inline code and TeX math while keeping `<br>` literal in code', (
+    tester,
+  ) async {
+    const markdown =
+        '| 指标 | 说明 |\n'
+        '| --- | --- |\n'
+        '| 可靠性 | `pass^k` （生产可靠性）<br>`pass@k` （能力上限） |\n'
+        '| 成本 | `CPST` （每成功任务成本）<br>P95 延迟 / Prefix Cache 命中率 |\n'
+        '| 公式 | \$x^2\$<br/>\$y^2\$<br />\$z^2\$<BR>\$w^2\$ |\n'
+        '| 字面 | `<br>` |\n';
+    await pumpPreview(tester, EditorDocumentModel(markdown));
+
+    expect(
+      find.text('pass^k （生产可靠性）\npass@k （能力上限）', findRichText: true),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'CPST （每成功任务成本）\nP95 延迟 / Prefix Cache 命中率',
+        findRichText: true,
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(MathView), findsNWidgets(4));
+    expect(find.text('<br>', findRichText: true), findsOneWidget);
+    expect(find.textContaining('<br/>', findRichText: true), findsNothing);
+    expect(find.textContaining('<br />', findRichText: true), findsNothing);
+    expect(find.textContaining('<BR>', findRichText: true), findsNothing);
+  });
 }

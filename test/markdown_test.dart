@@ -409,6 +409,26 @@ void main() {
       expect(find.textContaining(r'\frac{1}{'), findsOneWidget);
     });
 
+    testWidgets(
+      r'\operatorname followed by \left or \bigl parses and renders',
+      (tester) async {
+        await pumpMarkdown(
+          tester,
+          r'$$'
+          '\n'
+          r'\operatorname{Attention}(Q,K,V) = \operatorname{Softmax}\left(\frac{QK^\mathrm T}{\sqrt{d_k}}\right)V'
+          '\n'
+          r'$$'
+          '\n\n'
+          r'Inline $\argmax_{x \in X}\left(f(x)\right)$ and $\operatorname{ReLU}\bigl(x\bigr)$.',
+        );
+        final formulas = tester.widgetList<Math>(find.byType(Math)).toList();
+        expect(formulas, hasLength(3));
+        expect(formulas.map((math) => math.parseError), everyElement(isNull));
+        expect(find.textContaining(r'\operatorname'), findsNothing);
+      },
+    );
+
     group('selected', () {
       /// What a drag from [from]'s start to [to]'s end selects, [data]
       /// shown in a selection area.
@@ -878,6 +898,32 @@ void main() {
         ),
         'Cmd + K，下标 与 上标，高亮',
       );
+    });
+
+    testWidgets('table cells render <br> variants as line breaks alongside '
+        'inline code and TeX math while keeping `<br>` literal in code', (
+      tester,
+    ) async {
+      await pumpMarkdown(
+        tester,
+        '| 指标 | 说明 |\n'
+        '| --- | --- |\n'
+        '| 可靠性 | `pass^k` （生产可靠性）<br>`pass@k` （能力上限） |\n'
+        '| 成本 | `CPST` （每成功任务成本）<br>P95 延迟 / Prefix Cache 命中率 |\n'
+        '| 变体 | a<br/>b<br />c<BR>d |\n'
+        '| 公式 | \$x^2\$<br>\$y^2\$ |\n'
+        '| 字面 | `<br>` |\n',
+      );
+
+      expect(find.textContaining('<br/>', findRichText: true), findsNothing);
+      expect(find.textContaining('<br />', findRichText: true), findsNothing);
+      expect(find.textContaining('<BR>', findRichText: true), findsNothing);
+      expect(find.text('a\nb\nc\nd', findRichText: true), findsOneWidget);
+      expect(find.textContaining('pass^k', findRichText: true), findsOneWidget);
+      expect(find.textContaining('pass@k', findRichText: true), findsOneWidget);
+      expect(find.textContaining('\n', findRichText: true), findsWidgets);
+      expect(find.textContaining('<br>', findRichText: true), findsOneWidget);
+      expect(find.byType(Math), findsNWidgets(2));
     });
   });
 }

@@ -962,15 +962,30 @@ class _ChatScreenState extends State<ChatScreen>
               original: original,
             ),
           );
+    final sessionLinks = SessionLinks.of(context);
+    final sessionActions = switch (sessionLinks) {
+      final SessionLinkActions actions => actions,
+      _ => null,
+    };
     return ActivityStrip(
       stateKey: _session,
       tasks: tasks,
       changes: changes,
       handed: handed,
-      onOpenHanded: switch (SessionLinks.of(context)) {
-        final links? => (conversation) => links.open(conversation.id),
-        null => null,
-      },
+      onOpenHanded: sessionLinks == null
+          ? null
+          : (conversation) => sessionLinks.open(conversation.id),
+      onArchiveHanded: sessionActions == null
+          ? null
+          : (conversation) => sessionActions.archive(conversation.id),
+      onArchiveManyHanded: sessionActions == null
+          ? null
+          : (conversations) => sessionActions.archiveAll([
+              for (final c in conversations) c.id,
+            ]),
+      onDeleteHanded: sessionActions == null
+          ? null
+          : (conversation) => sessionActions.delete(conversation.id),
       root: _session.root ?? '.',
       paths: _session.paths,
       onKeep: _session.keepAllChanges,

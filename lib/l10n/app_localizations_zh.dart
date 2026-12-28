@@ -3184,6 +3184,29 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个子对话',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count 等你回答';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count 进行中';
+  }
+
+  @override
+  String get stripArchiveFinished => '归档已结束项';
+
+  @override
   String get stripUndoAll => '全部撤销';
 
   @override
@@ -6144,6 +6167,13 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get explorerCompactFoldersSettingDescription =>
       '以紧凑形式显示文件夹，将仅包含单个子文件夹的层级合并为一行（例如 java/com/example）。（explorer.compactFolders）';
+
+  @override
+  String get editorPreviewSetting => '预览标签';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      '在资源管理器中单击文件时以预览标签打开，再次打开其他文件会替换它；双击标签或编辑后固定。（workbench.editor.enablePreview）';
 
   @override
   String get gitAutoFetchSetting => 'Git 自动获取';

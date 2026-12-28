@@ -5654,6 +5654,30 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 background task running} other{{count} background tasks running}}'**
   String stripTasksRunning(int count);
 
+  /// Collapsible header for the sub-conversations strip above the composer.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 sub-conversation} other{{count} sub-conversations}}'**
+  String stripHandedCount(int count);
+
+  /// Count of sub-conversations waiting on the user, shown on the right of the collapsible header.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} waiting'**
+  String stripHandedWaiting(int count);
+
+  /// Count of running sub-conversations, shown on the right of the collapsible header.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} working'**
+  String stripHandedRunning(int count);
+
+  /// Context menu item on the sub-conversations strip: archives all completed or failed sub-conversations.
+  ///
+  /// In en, this message translates to:
+  /// **'Archive Finished'**
+  String get stripArchiveFinished;
+
   /// No description provided for @stripUndoAll.
   ///
   /// In en, this message translates to:
@@ -10550,6 +10574,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)'**
   String get explorerCompactFoldersSettingDescription;
+
+  /// No description provided for @editorPreviewSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview editors'**
+  String get editorPreviewSetting;
+
+  /// No description provided for @editorPreviewSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)'**
+  String get editorPreviewSettingDescription;
 
   /// No description provided for @gitAutoFetchSetting.
   ///

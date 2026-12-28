@@ -536,6 +536,10 @@ class _InlineParser {
         return MdInline(MdInlineKind.rawHtml, i, end, i, end, tag: '!--');
       }
     }
+    if (_br.matchAsPrefix(rest) case final br?) {
+      final end = i + br[0]!.length;
+      return MdInline(MdInlineKind.rawHtml, i, end, i, end, tag: 'br');
+    }
     if (_anyTag.matchAsPrefix(rest) case final tag?) {
       final end = i + tag[0]!.length;
       return MdInline(MdInlineKind.rawHtml, i, end, i, end);
@@ -630,6 +634,7 @@ class _InlineParser {
   );
   static final _img = RegExp(r'<img\s[^>]*>', caseSensitive: false);
   static final _openTag = RegExp(r'<([a-zA-Z]+)((?:\s[^>]*)?)>');
+  static final _br = RegExp(r'<br(?:\s[^<>]*)?/?>', caseSensitive: false);
   static final _anyTag = RegExp(
     r'<(?:/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?/?|!--.*?--)>',
   );

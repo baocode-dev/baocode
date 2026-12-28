@@ -142,6 +142,80 @@ void main() {
       expect(await SshPasswords(secrets: secrets).answer(password()), isNull);
     });
 
+    test('multi-window ask handler stack restores the previous live window '
+        'in either close order', () async {
+      final store = SshPasswords(secrets: secrets);
+      final code = SshPrompt(host, 'Verification code: ');
+      var callsA = 0;
+      var callsB = 0;
+      Future<SshPasswordAnswer?> handlerA(
+        SshPrompt prompt, {
+        required bool keepable,
+      }) async {
+        callsA++;
+        expect(keepable, isFalse);
+        return (answer: 'code-from-a', remember: false);
+      }
+
+      Future<SshPasswordAnswer?> handlerB(
+        SshPrompt prompt, {
+        required bool keepable,
+      }) async {
+        callsB++;
+        expect(keepable, isFalse);
+        return (answer: 'code-from-b', remember: false);
+      }
+
+      // Mount A, then B: closing B restores A.
+      store.addAskHandler(handlerA);
+      store.addAskHandler(handlerB);
+      expect(await store.answer(code), 'code-from-b');
+      expect((callsA, callsB), (0, 1));
+
+      store.removeAskHandler(handlerB);
+      expect(await store.answer(code), 'code-from-a');
+      expect((callsA, callsB), (1, 1));
+
+      // Non-interactive prompts stay silent even with a live handler.
+      expect(
+        await store.answer(
+          SshPrompt(host, 'Verification code: ', interactive: false),
+        ),
+        isNull,
+      );
+      expect((callsA, callsB), (1, 1));
+
+      // Opposite order: mount B over A, closing A keeps B active.
+      store.addAskHandler(handlerB);
+      store.removeAskHandler(handlerA);
+      expect(await store.answer(code), 'code-from-b');
+      expect((callsA, callsB), (1, 2));
+
+      // Closing the last window leaves no handler.
+      store.removeAskHandler(handlerB);
+      expect(store.ask, isNull);
+      expect(await store.answer(code), isNull);
+      expect((callsA, callsB), (1, 2));
+
+      // Re-registering an existing handler moves it to the top without
+      // duplicating its slot.
+      store.addAskHandler(handlerA);
+      store.addAskHandler(handlerB);
+      store.addAskHandler(handlerA);
+      expect(await store.answer(code), 'code-from-a');
+      expect((callsA, callsB), (2, 2));
+      store.removeAskHandler(handlerA);
+      expect(await store.answer(code), 'code-from-b');
+      expect((callsA, callsB), (2, 3));
+
+      // Direct setter replaces/clears the stack for backward compatibility.
+      store.ask = handlerA;
+      expect(await store.answer(code), 'code-from-a');
+      store.ask = null;
+      expect(store.ask, isNull);
+      expect(await store.answer(code), isNull);
+    });
+
     test('kept by host and prompt', () {
       expect(
         SshPasswords.idOf(password()),

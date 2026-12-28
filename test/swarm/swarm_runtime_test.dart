@@ -1328,6 +1328,25 @@ void main() {
     expect(agentOf(lead).heard, hasLength(3));
   });
 
+  test('one asleep is on call, not finished, until it is ended or the lead '
+      'says all is done', () async {
+    final (lead, [parser, docs]) = await swarmOf(['parser', 'docs']);
+    bool onCall(AgentThread thread) => workspace.onCall!(thread);
+    await post(parser.id, '@coordinator [done] it');
+    agentOf(parser).reply('Done.');
+    await until(() => !parser.session.isStreaming, 'parser is done');
+    expect(onCall(parser), isTrue);
+
+    await swarm(lead.id, {'action': 'kill', 'name': 'parser'});
+    expect(onCall(parser), isFalse);
+    expect(onCall(docs), isTrue);
+
+    await call(lead.id, 'read_board');
+    await post(lead.id, '[done] all of it');
+    expect(onCall(docs), isFalse);
+    expect(onCall(await asked('something else')), isFalse);
+  });
+
   test('its workers ended, the lead rests once its turn is over', () async {
     final (lead, [parser]) = await swarmOf(['parser']);
     await post(parser.id, '@coordinator [done] it');

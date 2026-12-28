@@ -230,7 +230,7 @@ class PushWatcher {
       if (!asking &&
           (status != ThreadStatus.idle ||
               was != ThreadStatus.running ||
-              (workspace.endsQuietly?.call(thread) ?? false))) {
+              !workspace.endIsNews(thread))) {
         continue;
       }
       final title = thread.localizedTitle(l10n);

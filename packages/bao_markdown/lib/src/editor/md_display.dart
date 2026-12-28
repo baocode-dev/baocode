@@ -276,6 +276,15 @@ class _Builder {
     _pieces.add(MdPiece(kind, from, to, _shown, _shown));
   }
 
+  /// A line break tag (`<br>`) shown as `\n`, its source range mapped to
+  /// that one character so caret offsets stay exact.
+  void _break(int from, int to, TextStyle textStyle) {
+    _spans.add(TextSpan(text: '\n', style: textStyle));
+    _pieces.add(MdPiece(MdPieceKind.atomic, from, to, _shown, _shown + 1));
+    _shown += 1;
+    _endsInWidget = false;
+  }
+
   /// [from] to [to] shown as [spans] (their text the same).
   void spans(int from, int to, List<InlineSpan> spans) {
     if (from >= to) return;
@@ -328,6 +337,8 @@ class _Builder {
     if (run.kind == MdInlineKind.rawHtml) {
       if (hideHtmlComments && run.tag == '!--' && !revealed) {
         hide(run.start, run.end, MdPieceKind.closer);
+      } else if (run.tag == 'br' && !revealed) {
+        _break(run.start, run.end, parent);
       } else {
         show(run.start, run.end, marks);
       }

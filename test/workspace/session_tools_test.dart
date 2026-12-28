@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/panels/activity_strip.dart';
+import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
@@ -10,6 +12,7 @@ import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/workspace/session_tools.dart';
+import 'package:baocode/workspace/session_links_host.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -458,6 +461,171 @@ void main() {
     await settle(tests);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(fromAgents(boss), isEmpty);
+  });
+
+  test('WorkspaceSessionLinks filters archived children, prioritizes '
+      'waiting/running, and reuses workspace archive and delete', () async {
+    final opened = <AgentThread>[];
+    final deleted = <AgentThread>[];
+    final links = WorkspaceSessionLinks(
+      workspace,
+      onOpen: opened.add,
+      onDelete: deleted.add,
+    );
+    addTearDown(links.dispose);
+
+    final boss = await lead(permission: 'default');
+    final handed = links.handedFrom(boss.session);
+
+    // 1. Done child created first.
+    final doneChild = started(
+      await call('session_new', {
+        'text': 'finish fast (quick)',
+        'title': 'DoneChild',
+      }, from: boss.id),
+    );
+    await until(() => fromAgents(boss).length == 1);
+    await settle(doneChild);
+    await settle(boss);
+
+    // 2. Running child created second: finishes an initial turn so boss sees
+    // it in its feed, then starts a second turn that stays running.
+    final runningChild = started(
+      await call('session_new', {
+        'text': 'first step (quick)',
+        'title': 'RunningChild',
+      }, from: boss.id),
+    );
+    await until(() => fromAgents(boss).length == 2);
+    await settle(runningChild);
+    await settle(boss);
+    await call('session_send', {
+      'session': SessionTools.idOf(runningChild),
+      'text': 'keep working',
+    }, from: boss.id);
+    await until(() => runningChild.status == ThreadStatus.running);
+
+    // 3. Waiting child created third.
+    final waitingChild = started(
+      await call('session_new', {
+        'text': 'need answer (ask)',
+        'title': 'WaitingChild',
+      }, from: boss.id),
+    );
+    await until(() => fromAgents(boss).length == 3);
+    await until(() => waitingChild.status == ThreadStatus.needsInput);
+    await settle(boss);
+
+    // Waiting comes first, then running, then done/failed.
+    await until(() => handed.value.length == 3);
+    expect(handed.value.map((c) => (c.title, c.status)), [
+      ('WaitingChild', HandedStatus.waiting),
+      ('RunningChild', HandedStatus.running),
+      ('DoneChild', HandedStatus.done),
+    ]);
+
+    // Archiving reuses thread.archived and removes it from the strip, while
+    // links in the conversation feed still resolve and open it.
+    final doneId = SessionTools.idOf(doneChild);
+    links.archive(doneId);
+    expect(doneChild.archived, isTrue);
+    expect(handed.value.map((c) => c.title), ['WaitingChild', 'RunningChild']);
+    expect(links.titleOf(doneId), 'DoneChild');
+    links.open(doneId);
+    expect(opened.last, same(doneChild));
+
+    // Unarchiving brings it back in priority order.
+    workspace.setArchived(doneChild, false);
+    expect(handed.value.map((c) => c.title), [
+      'WaitingChild',
+      'RunningChild',
+      'DoneChild',
+    ]);
+
+    // Archiving all active (waiting/running) children hides the strip at once
+    // even if a finished child remains unarchived.
+    final waitingId = SessionTools.idOf(waitingChild);
+    final runningId = SessionTools.idOf(runningChild);
+    links.archiveAll([waitingId, runningId]);
+    expect(handed.value.map((c) => c.title), ['DoneChild']);
+    expect(ActivityStrip.showsHanded(handed.value), isFalse);
+    expect(
+      ActivityStrip.hasContent(const [], const [], handed: handed.value),
+      isFalse,
+    );
+    workspace.setArchivedAll([waitingChild, runningChild], false);
+    expect(ActivityStrip.showsHanded(handed.value), isTrue);
+
+    // Batch archiving archives multiple threads together via workspace.
+    links.archiveAll([doneId, runningId]);
+    expect(doneChild.archived, isTrue);
+    expect(runningChild.archived, isTrue);
+    expect(handed.value.map((c) => c.title), ['WaitingChild']);
+
+    // deleteLater hides the child immediately; undo restores it in priority order.
+    final undoDelete = workspace.deleteLater([waitingChild]);
+    expect(handed.value, isEmpty);
+    undoDelete();
+    expect(handed.value.map((c) => c.title), ['WaitingChild']);
+
+    // Delete delegates to onDelete when supplied, or deletes directly when null.
+    links.delete(waitingId);
+    expect(deleted, [same(waitingChild)]);
+
+    final directLinks = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(directLinks.dispose);
+    directLinks.delete(waitingId);
+    expect(workspace.threads, isNot(contains(waitingChild)));
+    expect(handed.value, isEmpty);
+
+    await settle(runningChild);
+  });
+
+  test('the strip knows which of them another may wake yet', () async {
+    final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(links.dispose);
+    final boss = await lead();
+    final child = started(
+      await call('session_new', {'text': 'a look (quick)'}, from: boss.id),
+    );
+    await until(() => fromAgents(boss).isNotEmpty);
+    final handed = links.handedFrom(boss.session);
+    expect(handed.value.single.onCall, isFalse);
+    workspace.onCall = (thread) => identical(thread, child);
+    workspace.rename(child, 'Tests');
+    expect(handed.value.single.onCall, isTrue);
+    await settle(boss);
+  });
+
+  test('how one started from another ends is no news to the user, who hears of '
+      'it from that one: but for what they asked in it', () async {
+    final boss = await lead();
+    final child = started(
+      await call('session_new', {
+        'text': 'a look (quick)',
+        'title': 'Child',
+      }, from: boss.id),
+    );
+    // Told of it, the lead goes on.
+    await until(() => fromAgents(boss).isNotEmpty);
+    await settle(boss);
+    expect(workspace.endIsNews(child), isFalse);
+    expect(workspace.endIsNews(boss), isTrue);
+
+    child.session.send(const ComposerMessage(text: 'and the docs? (quick)'));
+    await until(() => child.session.isStreaming);
+    await until(() => !child.session.isStreaming);
+    expect(workspace.endIsNews(child), isTrue);
+
+    await call('session_send', {
+      'session': SessionTools.idOf(child),
+      'text': 'the tests again (quick)',
+    }, from: boss.id);
+    await until(() => fromAgents(boss).length == 2);
+    await settle(boss);
+    expect(workspace.endIsNews(child), isFalse);
+    workspace.detach(child);
+    expect(workspace.endIsNews(child), isTrue);
   });
 
   test('session_rename updates another conversation without waking or interrupting it', () async {

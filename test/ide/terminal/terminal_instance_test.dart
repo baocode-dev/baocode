@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:baocode/ide/terminal/links/terminal_link_parsing.dart';
+import 'package:baocode/ide/terminal/links/terminal_links.dart';
 import 'package:baocode/ide/terminal/pty.dart';
 import 'package:baocode/ide/terminal/terminal_instance.dart';
 import 'package:baocode/ide/terminal/terminal_keyboard.dart';
@@ -12,6 +14,7 @@ import 'fake_terminal.dart';
 
 /// A terminal on a fake, and what it was told of its exit.
 ({TerminalInstance terminal, List<FakePty> started, List<int?> exits}) _start({
+  String root = '/project',
   TerminalBackend? backend,
   List<FakePty>? started,
   TerminalLaunchConfig? config,
@@ -20,7 +23,7 @@ import 'fake_terminal.dart';
   final exits = <int?>[];
   final terminal = TerminalInstance(
     id: 1,
-    root: '/project',
+    root: root,
     backend: backend ?? fakeTerminalBackend(ptys),
     columns: 100,
     rows: 30,
@@ -316,5 +319,78 @@ void main() {
     expect(terminal.xterm.options.fontSize, interfaceSize);
     CodeFont.families.value = ['Iosevka', 'Menlo'];
     expect(terminal.xterm.options.fontFamily, startsWith('Iosevka, Menlo, '));
+  });
+
+  test('a remote terminal\'s links use its host\'s POSIX paths, not this '
+      'machine\'s', () async {
+    const root = '/root/RustProject/demo';
+    const file = '$root/src/bin/dev_producer.rs';
+    final ptys = <FakePty>[];
+    final (:terminal, started: _, exits: _) = _start(
+      root: root,
+      started: ptys,
+      backend: TerminalBackend(
+        launch: fakeTerminalLaunch,
+        start: FakePty.starter(ptys),
+        linkStat: (path) async => path == file ? false : null,
+        os: () => OperatingSystem.linux,
+        userHome: () => '/root',
+        supported: true,
+      ),
+    );
+    await pumpEventQueue();
+    ptys.single.emitText(
+      'error[E0425]: cannot find value\r\n'
+      ' --> src/bin/dev_producer.rs:5:9\r\n',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final link = (await terminal.links.linkAt(10, 1))!;
+    expect(link.type, TerminalLinkType.localFile);
+    expect(link.path, file);
+    expect((link.line, link.column), (5, 9));
+  });
+
+  test('a remote terminal\'s links pick up host os and home after hello '
+      'completes', () async {
+    const winFile = r'C:\Users\dev\notes.txt';
+    const posixHomeFile = '/Users/dev/notes.txt';
+    OperatingSystem? hostOs;
+    String? hostHome;
+    final ptys = <FakePty>[];
+    final (:terminal, started: _, exits: _) = _start(
+      root: '',
+      started: ptys,
+      backend: TerminalBackend(
+        launch: fakeTerminalLaunch,
+        start: FakePty.starter(ptys),
+        linkStat: (path) async =>
+            path == winFile || path == posixHomeFile ? false : null,
+        os: () => hostOs,
+        userHome: () => hostHome,
+        supported: true,
+      ),
+    );
+    await pumpEventQueue();
+    // Touch `links` before the connection knows the host's OS or home.
+    ptys.single.emitText('~/notes.txt\r\n');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(
+      (await terminal.links.linkAt(2, 0))?.type,
+      isNot(TerminalLinkType.localFile),
+    );
+
+    // Once hello completes with a macOS host, `~` resolves against its home.
+    hostOs = OperatingSystem.macintosh;
+    hostHome = '/Users/dev';
+    final macLink = (await terminal.links.linkAt(2, 0))!;
+    expect(macLink.type, TerminalLinkType.localFile);
+    expect(macLink.path, posixHomeFile);
+
+    // Switching to a Windows host re-resolves `~` with Windows rules.
+    hostOs = OperatingSystem.windows;
+    hostHome = r'C:\Users\dev';
+    final winLink = (await terminal.links.linkAt(2, 0))!;
+    expect(winLink.type, TerminalLinkType.localFile);
+    expect(winLink.path, winFile);
   });
 }

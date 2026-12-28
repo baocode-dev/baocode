@@ -21,6 +21,7 @@ class HandedConversation {
     required this.title,
     required this.status,
     this.model,
+    this.onCall = false,
   });
 
   final String id;
@@ -30,16 +31,60 @@ class HandedConversation {
   /// The model it is on, by its name; null where not known.
   final String? model;
 
+  /// Its turn over, another may wake it yet (a swarm's worker): not one that
+  /// is finished.
+  final bool onCall;
+
   @override
   bool operator ==(Object other) =>
       other is HandedConversation &&
       other.id == id &&
       other.title == title &&
       other.status == status &&
-      other.model == model;
+      other.model == model &&
+      other.onCall == onCall;
 
   @override
-  int get hashCode => Object.hash(id, title, status, model);
+  int get hashCode => Object.hash(id, title, status, model, onCall);
+}
+
+int _handedRank(HandedStatus status) => switch (status) {
+  HandedStatus.waiting => 0,
+  HandedStatus.running => 1,
+  HandedStatus.done || HandedStatus.failed => 2,
+};
+
+/// Orders [handed] so conversations waiting on the user come first, then
+/// running ones, then finished/failed ones, keeping their original relative
+/// order within each group. Returns [handed] unchanged when already ordered.
+List<HandedConversation> prioritizeHanded(Iterable<HandedConversation> handed) {
+  if (handed is List<HandedConversation>) {
+    var maxRank = -1;
+    var ordered = true;
+    for (final conversation in handed) {
+      final rank = _handedRank(conversation.status);
+      if (rank < maxRank) {
+        ordered = false;
+        break;
+      }
+      maxRank = rank;
+    }
+    if (ordered) return handed;
+  }
+  final waiting = <HandedConversation>[];
+  final running = <HandedConversation>[];
+  final settled = <HandedConversation>[];
+  for (final conversation in handed) {
+    switch (conversation.status) {
+      case HandedStatus.waiting:
+        waiting.add(conversation);
+      case HandedStatus.running:
+        running.add(conversation);
+      case HandedStatus.done || HandedStatus.failed:
+        settled.add(conversation);
+    }
+  }
+  return [...waiting, ...running, ...settled];
 }
 
 /// The user's conversations, by their ids as the `session_*` tools give
@@ -63,6 +108,18 @@ abstract interface class SessionLinkHost {
 
   /// Those [session] handed work to, as they stand: told as that changes.
   ValueListenable<List<HandedConversation>> handedFrom(ChatSession session);
+}
+
+/// Optional lifecycle actions on a [SessionLinkHost] backed by a workspace.
+abstract interface class SessionLinkActions {
+  /// Archives it (reusing the workspace's archived state).
+  void archive(String id);
+
+  /// Archives all of [ids] together.
+  void archiveAll(Iterable<String> ids);
+
+  /// Deletes it (same as deleting it in the sidebar).
+  void delete(String id);
 }
 
 /// The [SessionLinkHost] for what is under it.

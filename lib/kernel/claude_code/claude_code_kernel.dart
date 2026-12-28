@@ -1350,6 +1350,7 @@ class ClaudeCodeKernel
   @override
   void restart() {
     _teardown();
+    _translator.endTasks();
     _setHealth(KernelHealth.idle);
     prepare();
   }

@@ -1942,11 +1942,10 @@ class _SidebarState extends State<Sidebar>
   List<AgentThread> _needingYou({required bool Function(String?) where}) => [
     for (final thread in _workspace.threads)
       if (!thread.archived &&
-          !_workspace.isHidden(thread.project) &&
-          _workspace.listsInSidebar(thread) &&
-          where(thread.project.host) &&
           (thread.status == ThreadStatus.needsInput ||
-              thread.status == ThreadStatus.unread))
+              thread.status == ThreadStatus.unread) &&
+          where(thread.project.host) &&
+          _workspace.isVisibleInSidebar(thread))
         thread,
   ];
 

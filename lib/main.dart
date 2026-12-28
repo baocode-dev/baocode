@@ -46,6 +46,7 @@ import 'diagnostics/diagnostics_upload.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
+import 'ide/editor_preview.dart';
 import 'ide/explorer_compact_folders.dart';
 import 'ide/file_encoding.dart';
 import 'ide/git/commit_message.dart' show CommitMessagePromptSetting;
@@ -861,6 +862,8 @@ void followSettingsFiles(SettingsFiles files) {
   EditorMinimap.follow(files.settings);
   // Whether the explorer compresses single-child folders into one row.
   ExplorerCompactFolders.follow(files.settings);
+  // Whether a file opened from the explorer is a preview tab.
+  EditorPreview.follow(files.settings);
   // Default file character encoding (`files.encoding`) and auto-guessing.
   FileEncodingSettings.follow(files.settings);
   // Whether selecting text in a terminal copies it to the clipboard.

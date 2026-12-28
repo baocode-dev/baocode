@@ -3281,6 +3281,30 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count sub-conversations',
+      one: '1 sub-conversation',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count waiting';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count working';
+  }
+
+  @override
+  String get stripArchiveFinished => 'Archive Finished';
+
+  @override
   String get stripUndoAll => 'Undo all';
 
   @override
@@ -6531,6 +6555,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get explorerCompactFoldersSettingDescription =>
       'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)';
+
+  @override
+  String get editorPreviewSetting => 'Preview editors';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      'Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)';
 
   @override
   String get gitAutoFetchSetting => 'Git auto-fetch';

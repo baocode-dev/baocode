@@ -195,6 +195,8 @@ printf '%s\n' "$*" >> "$FAKE_LOG.keygen"
     }
   });
   tearDown(() async {
+    // The detached server of a test outlives it, for hours.
+    await Process.run('pkill', ['-9', '-f', '--', RegExp.escape(sandbox.path)]);
     final deadline = DateTime.now().add(const Duration(seconds: 5));
     while (sandbox.existsSync()) {
       try {
@@ -819,6 +821,24 @@ exec '$dartExecutable' '$serverKernel' --data "\$HOME/server-data" "\$@"
     expect(asks, asksWhenStalled);
     await connection.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('retryDelay preserves sub-second/fractional maxBackoff and avoids '
+      'overflow', () {
+    const halfSecond = Duration(milliseconds: 500);
+    const oneAndHalf = Duration(milliseconds: 1500);
+    const oneMinute = Duration(minutes: 1);
+
+    expect(SshLauncher.retryDelay(0, halfSecond), Duration.zero);
+    expect(SshLauncher.retryDelay(-1, halfSecond), Duration.zero);
+    expect(SshLauncher.retryDelay(1, halfSecond), halfSecond);
+    expect(SshLauncher.retryDelay(1, oneAndHalf), const Duration(seconds: 1));
+    expect(SshLauncher.retryDelay(2, oneAndHalf), oneAndHalf);
+    for (final failures in [31, 45, 64, 100]) {
+      expect(SshLauncher.retryDelay(failures, halfSecond), halfSecond);
+      expect(SshLauncher.retryDelay(failures, oneAndHalf), oneAndHalf);
+      expect(SshLauncher.retryDelay(failures, oneMinute), oneMinute);
+    }
+  });
 
   test('isMuxFailure matches mux errors without matching target refused', () {
     expect(

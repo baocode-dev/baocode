@@ -859,6 +859,17 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return texts.isEmpty ? null : texts.reversed.join('\n\n');
   }
 
+  /// Whether the last turn was on what the user wrote here, not on what
+  /// another agent did.
+  bool get askedByUser {
+    for (var i = itemCount - 1; i >= 0; i--) {
+      if (itemAt(i) case UserMessageItem(:final fromAgent)) {
+        return fromAgent == null;
+      }
+    }
+    return false;
+  }
+
   /// Whether the last turn to end was stopped rather than done.
   bool get lastTurnInterrupted => _transcript.lastTurnInterrupted;
 

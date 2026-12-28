@@ -208,7 +208,51 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   ClaudeInstallProgress? get installingClaude => _installingClaude;
   ClaudeInstallProgress? _installingClaude;
   set installingClaude(ClaudeInstallProgress? progress) {
+    if (_installingClaude == progress) return;
     _installingClaude = progress;
+    notifyListeners();
+  }
+
+  ({
+    SshHostState state,
+    bool down,
+    RemoteClient? client,
+    Object? error,
+    String? progress,
+    int? retrySecond,
+  })
+  _lastNotified = (
+    state: SshHostState.idle,
+    down: false,
+    client: null,
+    error: null,
+    progress: null,
+    retrySecond: null,
+  );
+
+  static int? _retrySecond(DateTime? at) =>
+      at == null ? null : at.millisecondsSinceEpoch ~/ 1000;
+
+  static Object? _errorKey(Object? error) => switch (error) {
+    SshConnectException(:final failure, :final message, :final detail) => (
+      failure,
+      message,
+      detail,
+    ),
+    _ => error,
+  };
+
+  void _notifyIfChanged() {
+    final snapshot = (
+      state: _state,
+      down: down,
+      client: client,
+      error: _errorKey(_error),
+      progress: _progress,
+      retrySecond: _retrySecond(_retryAt),
+    );
+    if (_lastNotified == snapshot) return;
+    _lastNotified = snapshot;
     notifyListeners();
   }
 
@@ -279,8 +323,8 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     final wasLost = _connection != null || _state == SshHostState.reconnecting;
     final allowInteractive =
         interactive ?? (!wasLost && (_interactiveByDefault?.call() ?? true));
-    _set(wasLost ? SshHostState.reconnecting : SshHostState.connecting);
     _retryAt = null;
+    _set(wasLost ? SshHostState.reconnecting : SshHostState.connecting);
     try {
       final connection = await _connectPatiently(
         wasLost,
@@ -333,7 +377,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
         final target = SshTarget.parse(host);
         void progress(String message) {
           _progress = message;
-          notifyListeners();
+          _notifyIfChanged();
         }
 
         if (_connectWithMode case final connectWithMode?) {
@@ -354,7 +398,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
         }
         _progress = null;
         _error = error;
-        notifyListeners();
+        _notifyIfChanged();
         await Future<void>.delayed(Duration(seconds: attempt));
         if (_closed) rethrow;
       }
@@ -408,11 +452,21 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     _scheduleRetry(immediately: true);
   }
 
+  @visibleForTesting
+  static Duration retryDelay(
+    int failures,
+    Duration maxBackoff, {
+    bool immediately = false,
+  }) {
+    if (immediately || failures <= 0) return Duration.zero;
+    final exp = failures - 1;
+    if (exp >= 30) return maxBackoff;
+    final candidate = Duration(seconds: 1 << exp);
+    return candidate > maxBackoff ? maxBackoff : candidate;
+  }
+
   void _scheduleRetry({bool immediately = false}) {
-    final seconds = immediately ? 0 : math.pow(2, _failures - 1).toInt();
-    final delay = Duration(seconds: seconds) > maxBackoff
-        ? maxBackoff
-        : Duration(seconds: seconds);
+    final delay = retryDelay(_failures, maxBackoff, immediately: immediately);
     _retryAt = DateTime.now().add(delay);
     _set(SshHostState.reconnecting);
     _retry?.cancel();
@@ -436,7 +490,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
         _losing = true;
         _downTimer = Timer(downAfter, () {
           _downTimer = null;
-          notifyListeners();
+          _notifyIfChanged();
         });
       }
     } else {
@@ -445,7 +499,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
       _downTimer = null;
     }
     _state = state;
-    notifyListeners();
+    _notifyIfChanged();
   }
 
   /// Ends the server there (and all it runs) and the connection.

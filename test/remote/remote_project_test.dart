@@ -14,6 +14,7 @@ import 'package:bao_remote/server.dart' show ServerClaude;
 import 'package:baocode/chat/panels/health_banner.dart';
 import 'package:baocode/ide/git/git_model.dart' show IdeGitGroup;
 import 'package:baocode/ide/ide_status_bar.dart';
+import 'package:baocode/ide/terminal/links/terminal_link_parsing.dart';
 import 'package:baocode/ide/lsp/lsp_manager.dart';
 import 'package:baocode/ide/lsp/language_features.dart';
 import 'package:baocode/ide/lsp/lsp_server_definition.dart';
@@ -243,6 +244,105 @@ void main() {
       await until(() => host.state == SshHostState.connected);
       expect(host.down, isFalse);
     });
+
+    test('retryDelay preserves sub-second/fractional maxBackoff and avoids '
+        'overflow', () {
+      const halfSecond = Duration(milliseconds: 500);
+      const oneAndHalf = Duration(milliseconds: 1500);
+      const oneMinute = Duration(minutes: 1);
+
+      expect(SshHost.retryDelay(0, halfSecond), Duration.zero);
+      expect(
+        SshHost.retryDelay(5, oneMinute, immediately: true),
+        Duration.zero,
+      );
+      expect(SshHost.retryDelay(1, halfSecond), halfSecond);
+      expect(SshHost.retryDelay(1, oneAndHalf), const Duration(seconds: 1));
+      expect(SshHost.retryDelay(2, oneAndHalf), oneAndHalf);
+      for (final failures in [31, 45, 64, 100]) {
+        expect(SshHost.retryDelay(failures, halfSecond), halfSecond);
+        expect(SshHost.retryDelay(failures, oneAndHalf), oneAndHalf);
+        expect(SshHost.retryDelay(failures, oneMinute), oneMinute);
+      }
+    });
+
+    test(
+      'deduplicates SshHost and SshHosts notifyListeners when observable state '
+      'is unchanged',
+      () async {
+        final link = await MemoryLink.open(dataDir.path);
+        final fake = _ObservableConnection(SshTarget.parse('dev'), link);
+        addTearDown(fake.dispose);
+
+        final localHosts = SshHosts(connect: (_, {onProgress}) async => fake);
+        addTearDown(localHosts.closeAll);
+
+        final host = localHosts['dev'];
+        await host.ready;
+
+        var hostNotifications = 0;
+        var hostsNotifications = 0;
+        host.addListener(() => hostNotifications++);
+        localHosts.addListener(() => hostsNotifications++);
+
+        // Repeated connected events with no state change emit 0 notifications.
+        for (var i = 0; i < 20; i++) {
+          fake.emitChange();
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(hostNotifications, 0);
+        expect(hostsNotifications, 0);
+
+        // Transition to reconnecting with an error + retryAt: emits once.
+        final baseTime = DateTime.utc(2026, 12, 28, 12, 0, 10, 100);
+        fake
+          ..linked = false
+          ..lastError = const SshConnectException(
+            SshFailure.unreachable,
+            'Lost link',
+            detail: 'timeout',
+          )
+          ..retryAt = baseTime;
+        fake.emitChange();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(hostNotifications, 1);
+        expect(hostsNotifications, 1);
+
+        // 50 redundant link changes within the same second with an equivalent
+        // SshConnectException instance must not fire redundant notifications.
+        for (var i = 0; i < 50; i++) {
+          fake
+            ..lastError = SshConnectException(
+              SshFailure.unreachable,
+              'Lost link',
+              detail: 'timeout',
+            )
+            ..retryAt = baseTime.add(Duration(milliseconds: i * 10));
+          fake.emitChange();
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(hostNotifications, 1);
+        expect(hostsNotifications, 1);
+
+        // Moving retryAt to the next second notifies once.
+        fake.retryAt = baseTime.add(const Duration(seconds: 1));
+        fake.emitChange();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(hostNotifications, 2);
+        expect(hostsNotifications, 2);
+
+        // Transitioning to stalled/failed notifies once; repeats stay quiet.
+        fake
+          ..stalled = true
+          ..retryAt = null;
+        fake.emitChange();
+        fake.emitChange();
+        fake.emitChange();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(hostNotifications, 3);
+        expect(hostsNotifications, 3);
+      },
+    );
 
     test('a project\'s sessions are listed once its host is reached', () async {
       final mock = MockKernels.claudeCode;
@@ -499,6 +599,27 @@ void main() {
       await git.stage(null);
       final staged = (await git.status())!;
       expect(staged.resources.single.group, IdeGitGroup.staged);
+    });
+
+    test('a terminal there: its links use the host\'s paths; stat tells a '
+        'file from a folder', () async {
+      final host = hosts['dev'];
+      await host.ready;
+      final backend = remoteTerminalBackend(host);
+      expect(
+        backend.os!(),
+        Platform.isWindows
+            ? OperatingSystem.windows
+            : Platform.isMacOS
+            ? OperatingSystem.macintosh
+            : OperatingSystem.linux,
+      );
+      expect(backend.userHome!(), host.home);
+      File(at('a.txt')).writeAsStringSync('x');
+      Directory(at('src')).createSync();
+      expect(await backend.linkStat!(at('a.txt')), isFalse);
+      expect(await backend.linkStat!(at('src')), isTrue);
+      expect(await backend.linkStat!(at('missing')), isNull);
     });
 
     test('a terminal there: its shell, its size, its nonce', () async {
@@ -1642,4 +1763,67 @@ class _Browser {
   }
 
   void answer(String? path) => _answers.last.complete(path);
+}
+
+class _ObservableConnection implements SshConnection {
+  _ObservableConnection(this.target, this._link);
+
+  @override
+  final SshTarget target;
+  final MemoryLink _link;
+  final StreamController<void> _changes = StreamController.broadcast();
+
+  @override
+  RemoteClient get client => _link.client;
+
+  @override
+  RemoteHello get hello => _link.client.hello!;
+
+  @override
+  Future<void> get done => _link.client.peer.done;
+
+  @override
+  bool linked = true;
+
+  @override
+  bool stalled = false;
+
+  @override
+  DateTime? retryAt;
+
+  @override
+  SshConnectException? lastError;
+
+  @override
+  SshConnection? get replacement => null;
+
+  @override
+  SshConnection? takeReplacement() => null;
+
+  @override
+  Stream<void> get changes => _changes.stream;
+
+  @override
+  int get debugLinkListenerCount => 0;
+
+  @override
+  String get log => '';
+
+  @override
+  Future<void> retryNow() async {}
+
+  void emitChange() {
+    if (!_changes.isClosed) _changes.add(null);
+  }
+
+  @override
+  Future<void> close() async {
+    await _link.server.shutdown();
+    await _link.drop();
+    await dispose();
+  }
+
+  Future<void> dispose() async {
+    if (!_changes.isClosed) await _changes.close();
+  }
 }

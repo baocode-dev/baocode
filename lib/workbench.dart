@@ -416,6 +416,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   late final _sessionLinks = WorkspaceSessionLinks(
     _workspace,
     onOpen: _openLinkedAgent,
+    onDelete: _deleteThread,
   );
 
   /// A conversation named in another's steps or cards, opened as the
@@ -721,7 +722,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     WindowControls.handleEditCommands(_viewId);
     WindowControls.handleWindowEvents(_viewId);
     // What signing in to a host asks, asked here.
-    SshHosts.instance.passwords.ask = _askSshPassword;
+    SshHosts.instance.passwords.addAskHandler(_askSshPassword);
     KernelPluginManager.currentChanges.addListener(_syncPluginPromptHandler);
     _syncPluginPromptHandler();
     // The servers saved with the host picker's form.
@@ -1161,9 +1162,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     for (final edits in _ideAgentEdits.values) {
       edits.dispose();
     }
-    if (SshHosts.instance.passwords.ask == _askSshPassword) {
-      SshHosts.instance.passwords.ask = null;
-    }
+    SshHosts.instance.passwords.removeAskHandler(_askSshPassword);
     if (SshHosts.instance.activeHost == _activeSshHost) {
       SshHosts.instance.activeHost = null;
     }
@@ -2323,8 +2322,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             ),
             null => const <ChatKeyTarget>[],
           };
-    final window = _chatCommands();
-    final chatCommands = ChatKeys.commandsOf(chat);
+    Map<String, VoidCallback>? window;
+    Map<String, VoidCallback> resolveWindow() => window ??= _chatCommands();
+    Map<String, VoidCallback>? chatCommands;
+    Map<String, VoidCallback> resolveChatCommands() =>
+        chatCommands ??= ChatKeys.commandsOf(chat);
     final pending = _pendingChords;
     KeybindingResolution resolve(bool Function(String command) canRun) =>
         KeybindingService.instance.resolveEvent(
@@ -2342,22 +2344,22 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ? resolve(
             (command) =>
                 command.startsWith('workbench.action.terminal.') &&
-                window.containsKey(command) &&
-                skipsShell(command),
+                skipsShell(command) &&
+                resolveWindow().containsKey(command),
           )
         : const NoKeybinding();
     if (result is NoKeybinding) {
       result = resolve(
         (command) =>
-            (window.containsKey(command) &&
-                (!inTerminal || skipsShell(command))) ||
-            chatCommands.containsKey(command),
+            ((!inTerminal || skipsShell(command)) &&
+                resolveWindow().containsKey(command)) ||
+            (chat.isNotEmpty && resolveChatCommands().containsKey(command)),
       );
     }
     _leaveChord();
     switch (result) {
       case KeybindingFound(:final command):
-        if (window[command] case final run?) {
+        if (resolveWindow()[command] case final run?) {
           ChatKeys.markHandled(event);
           run();
           return true;
@@ -2365,7 +2367,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         // The focused chat's own, after its open menu (see ChatKeys).
         if (focused.isNotEmpty && pending == null) return false;
         ChatKeys.markHandled(event);
-        chatCommands[command]!();
+        resolveChatCommands()[command]!();
         return true;
       case MoreChordsNeeded(:final chords):
         ChatKeys.markHandled(event);
