@@ -503,4 +503,191 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.text, 'a\n\nb');
   });
+
+  group('<br> in table cells', () {
+    test('buildInlineSpan turns <br> variants into line breaks while keeping '
+        'inline code and surrounding formatting intact', () {
+      const style = MarkdownEditorStyle(
+        text: TextStyle(fontSize: 14, height: 1.5, color: Color(0xFF000000)),
+        bold: TextStyle(fontWeight: FontWeight.w700),
+        italic: TextStyle(fontStyle: FontStyle.italic),
+        code: TextStyle(fontFamily: 'monospace'),
+        codeBackground: Color(0xFFEEEEEE),
+      );
+      final userCell = buildInlineSpan(
+        '`pass^k` （生产可靠性）<br>`pass@k` （能力上限）',
+        style: style,
+        textStyle: style.text,
+      );
+      expect(
+        userCell.toPlainText(includeSemanticsLabels: false),
+        'pass^k （生产可靠性）\npass@k （能力上限）',
+      );
+      final codeRuns = <TextSpan>[];
+      userCell.visitChildren((span) {
+        if (span is TextSpan && span.style?.backgroundColor != null) {
+          codeRuns.add(span);
+        }
+        return true;
+      });
+      expect(codeRuns.map((s) => s.text).toList(), ['pass^k', 'pass@k']);
+
+      final costCell = buildInlineSpan(
+        '`CPST` （每成功任务成本）<br>P95 延迟 / Prefix Cache 命中率',
+        style: style,
+        textStyle: style.text,
+      );
+      expect(
+        costCell.toPlainText(includeSemanticsLabels: false),
+        'CPST （每成功任务成本）\nP95 延迟 / Prefix Cache 命中率',
+      );
+
+      final variants = buildInlineSpan(
+        'a<br>b<br/>c<br />d<BR>e<Br />f',
+        style: style,
+        textStyle: style.text,
+      );
+      expect(
+        variants.toPlainText(includeSemanticsLabels: false),
+        'a\nb\nc\nd\ne\nf',
+      );
+
+      final literalCode = buildInlineSpan(
+        '`<br>` `<br/>` `<br />` <broken> <brx>',
+        style: style,
+        textStyle: style.text,
+      );
+      expect(
+        literalCode.toPlainText(includeSemanticsLabels: false),
+        '<br> <br/> <br /> <broken> <brx>',
+      );
+
+      final formatted = buildInlineSpan(
+        '**bold**<br>*italic*<br/>[link](https://example.com)',
+        style: style,
+        textStyle: style.text,
+      );
+      expect(
+        formatted.toPlainText(includeSemanticsLabels: false),
+        'bold\nitalic\nlink',
+      );
+    });
+
+    test('round-trips <br> variants cleanly on table operations without raw '
+        'newlines', () {
+      const source =
+          '| Metric | Description |\n'
+          '| --- | --- |\n'
+          '| Rel | `pass^k` （生产可靠性）<br>`pass@k` （能力上限） |\n'
+          '| Cost | `CPST` （每成功任务成本）<br/>P95<br />Cache<BR>Hit |\n';
+      final controller = MarkdownController(text: source);
+      final head = controller.lines.idOf(0);
+      controller.insertTableRow(head, 2);
+      controller.alignTableColumn(head, 1, TextAlign.center);
+      controller.duplicateTableRow(head, 1);
+      controller.moveTableColumn(head, 0, 1);
+      final lines = controller.text.split('\n');
+      expect(lines[0], '| Description | Metric |');
+      expect(lines[1], '| :---: | --- |');
+      expect(lines[2], '| `pass^k` （生产可靠性）<br>`pass@k` （能力上限） | Rel |');
+      expect(lines[3], '| `pass^k` （生产可靠性）<br>`pass@k` （能力上限） | Rel |');
+      expect(lines[4], '|  |  |');
+      expect(lines[5], '| `CPST` （每成功任务成本）<br/>P95<br />Cache<BR>Hit | Cost |');
+      // Every non-empty table line starts and ends with a pipe.
+      for (final line in lines.where((l) => l.isNotEmpty)) {
+        expect(line.startsWith('|'), isTrue, reason: line);
+        expect(line.endsWith('|'), isTrue, reason: line);
+      }
+    });
+
+    test('pasteTableCells encodes embedded newlines as <br>', () {
+      final controller = MarkdownController(
+        text: '| A | B |\n| --- | --- |\n| 1 | 2 |',
+      );
+      controller.pasteTableCells(controller.lines.idOf(0), 1, 0, [
+        ['line1\nline2', 'r1\r\nr2|x\n'],
+      ]);
+      expect(
+        controller.text,
+        '| A | B |\n| --- | --- |\n| line1<br>line2 | r1<br>r2\\|x |',
+      );
+    });
+
+    testWidgets('Shift+Enter inserts <br> in a cell and newlines pasted into '
+        'a cell serialize as <br> without corrupting the table', (
+      tester,
+    ) async {
+      final controller = MarkdownController(
+        text: 'a\n| h1 | h2 |\n| --- | --- |\n| foo | bar |\n\nb',
+      );
+      final state = await _pump(tester, controller);
+      state.requestFocus();
+      controller.selection = TextSelection.collapsed(
+        offset: controller.lineStart(3) + 5, // after "foo"
+      );
+      await tester.pumpAndSettle();
+      final cell = _cell(tester)!;
+      expect(cell.controller.text, 'foo');
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(cell.controller.text, 'foo<br>');
+      expect(controller.lines.content(3), '| foo<br> | bar |');
+
+      await _type(tester, 'baz');
+      expect(controller.lines.content(3), '| foo<br>baz | bar |');
+
+      // Raw newline typed/pasted into the cell converts to <br> with caret at end.
+      await _type(tester, 'x\ny');
+      expect(cell.controller.text, 'foo<br>bazx<br>y');
+      expect(controller.lines.content(3), '| foo<br>bazx<br>y | bar |');
+      expect(
+        cell.controller.selection,
+        TextSelection.collapsed(offset: cell.controller.text.length),
+      );
+      // Typing right after places text at the end, not inside "<br>".
+      await _type(tester, '!');
+      expect(controller.lines.content(3), '| foo<br>bazx<br>y! | bar |');
+
+      // Undo steps back cleanly.
+      controller.breakUndo();
+      controller.undo();
+      expect(controller.lines.content(3), '| foo<br>bazx<br>y | bar |');
+      controller.undo();
+      expect(controller.lines.content(3), '| foo<br>baz | bar |');
+      controller.undo();
+      expect(controller.lines.content(3), '| foo<br> | bar |');
+      controller.undo();
+      expect(controller.lines.content(3), '| foo | bar |');
+
+      // The entire document still parses as a valid 2-row table.
+      expect(controller.infoOf(1).kind, MdLineKind.tableHead);
+      expect(controller.infoOf(2).kind, MdLineKind.tableDelimiter);
+      expect(controller.infoOf(3).kind, MdLineKind.tableRow);
+    });
+
+    testWidgets('renders <br> as line breaks in MdTable and reveals it only '
+        'when the caret touches it', (tester) async {
+      final controller = MarkdownController(
+        text:
+            'a\n'
+            '| 指标 | 说明 |\n'
+            '| --- | --- |\n'
+            '| 可靠性 | `pass^k` （生产可靠性）<br>`pass@k` （能力上限） |\n'
+            '| 字面量 | `<br>` 和 <br/> 后 |\n\n'
+            'b',
+      );
+      await _pump(tester, controller);
+      expect(
+        find.text('pass^k （生产可靠性）\npass@k （能力上限）', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('<br> 和 \n 后', findRichText: true), findsOneWidget);
+      // The row height of the <br> cell is taller than a single-line header.
+      final table = tester.renderObject<RenderTable>(find.byType(Table));
+      expect(table.getRowBox(1).height, greaterThan(table.getRowBox(0).height));
+    });
+  });
 }
