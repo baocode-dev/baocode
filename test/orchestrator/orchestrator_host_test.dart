@@ -1247,32 +1247,115 @@ void main() {
         ),
         isNull,
       );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Resets in 99999999999999999999999d',
+          now: now,
+        ),
+        isNull,
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Resets in 99999999d',
+          now: now,
+        ),
+        isNull,
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Resets at 3:00 PM UTC',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 28, 15, 0),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Resets at 12:30 AM UTC',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 29, 0, 30),
+      );
+      final localNow = DateTime(2026, 12, 28, 10, 0);
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          "You've hit your session limit · resets 11pm",
+          now: localNow,
+        ),
+        DateTime(2026, 12, 28, 23, 0).toUtc(),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Resets at 3:00 PM',
+          now: localNow,
+        ),
+        DateTime(2026, 12, 28, 15, 0).toUtc(),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Resets at 12:30 AM',
+          now: localNow,
+        ),
+        DateTime(2026, 12, 29, 0, 30).toUtc(),
+      );
     });
 
-    test('authFailurePattern matches common login and auth failure errors', () {
-      expect(
-        WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
-          '401 Unauthorized: invalid API key',
-        ),
-        isTrue,
-      );
-      expect(
-        WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
-          'Session expired, please sign in again',
-        ),
-        isTrue,
-      );
-      expect(
-        WorkspaceOrchestratorHost.authFailurePattern.hasMatch('登录已过期，请先登录'),
-        isTrue,
-      );
-      expect(
-        WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
-          'SyntaxError: unexpected token',
-        ),
-        isFalse,
-      );
-    });
+    test(
+      'rateLimitPattern and authFailurePattern match Claude Code wording',
+      () {
+        expect(
+          WorkspaceOrchestratorHost.rateLimitPattern.hasMatch(
+            "You've hit your session limit · resets 11pm",
+          ),
+          isTrue,
+        );
+        expect(
+          WorkspaceOrchestratorHost.rateLimitPattern.hasMatch(
+            "You've hit your weekly limit · resets Jan 5 at 3pm",
+          ),
+          isTrue,
+        );
+        expect(
+          WorkspaceOrchestratorHost.rateLimitPattern.hasMatch(
+            'Daily limit exceeded',
+          ),
+          isTrue,
+        );
+        expect(
+          WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
+            '401 Unauthorized: invalid API key',
+          ),
+          isTrue,
+        );
+        expect(
+          WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
+            'Authentication required',
+          ),
+          isTrue,
+        );
+        expect(
+          WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
+            'User is not authenticated',
+          ),
+          isTrue,
+        );
+        expect(
+          WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
+            'Session expired, please sign in again',
+          ),
+          isTrue,
+        );
+        expect(
+          WorkspaceOrchestratorHost.authFailurePattern.hasMatch('登录已过期，请先登录'),
+          isTrue,
+        );
+        expect(
+          WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
+            'SyntaxError: unexpected token',
+          ),
+          isFalse,
+        );
+      },
+    );
 
     test(
       'coordinator quota block suppresses watchdog wakes, defers peer wakes, '
@@ -1345,19 +1428,20 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 80));
         expect(coordKernel.receivedTurns, hasLength(1));
 
-        // Switching the coordinator's model clears the block automatically
-        // without resurrecting the previous error notice while idle.
+        // Switching the coordinator's model clears the block automatically,
+        // flushes deferred wakes cleanly without resurrecting the old error,
+        // and restarts stall checking.
         coordKernel.model.select('@provider/gpt-6.3-astra');
         // Real kernels notify listeners on model switch via StateChanged.
         coordKernel.emitTextDelta('noop-check', '');
         await Future<void>.delayed(const Duration(milliseconds: 10));
         expect(runtime.snapshot.coordinatorBlock, isNull);
-
-        // Sending a fresh coordinator turn that succeeds keeps block cleared.
-        await runtime.resumeMember(orchestratorCoordinatorName);
-        await Future<void>.delayed(const Duration(milliseconds: 10));
         expect(coordKernel.receivedTurns, hasLength(2));
-        expect(runtime.snapshot.coordinatorBlock, isNull);
+        expect(
+          coordKernel.receivedTurns.last.text,
+          contains('finished backend'),
+        );
+
         coordKernel.finishLastTurn(reply: 'All caught up');
         await Future<void>.delayed(const Duration(milliseconds: 10));
         expect(runtime.snapshot.coordinatorBlock, isNull);
@@ -1403,5 +1487,100 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(runtime.snapshot.coordinatorBlock, isNull);
     });
+
+    test(
+      'wired coordThread.session.orchestrator handles Retry and Model Switch '
+      'without re-entrancy, stale re-detection, or pre-flushed wakes',
+      () async {
+        final prevBuilder = OrchestratorRuntime.defaultHostBuilder;
+        addTearDown(() {
+          OrchestratorRuntime.defaultHostBuilder = prevBuilder;
+        });
+
+        final fixedLocalNow = DateTime(2026, 12, 28, 10, 0);
+        setupWorkspace(stallDelay: const Duration(milliseconds: 40));
+        OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) =>
+            WorkspaceOrchestratorHost(
+              workspace: workspace,
+              coordinatorSessionId: sessionId,
+              cwd: cwd,
+              stallDelay: const Duration(milliseconds: 40),
+              clock: () => fixedLocalNow,
+            );
+
+        coordThread.session.enterOrchestratorMode();
+        final wiredRuntime = coordThread.session.orchestrator;
+        final project = workspace.projectAt('/repo');
+        final wThread = workspace.startAgent(
+          project,
+          hideFromSidebar: true,
+          parentSessionId: coordKernel.sessionId,
+        );
+        wThread.session;
+        final wKernel = spawnedKernels.last;
+
+        await wiredRuntime.recordSpawn(
+          name: 'worker-w',
+          sessionId: wKernel.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Build feature',
+        );
+        final wiredHost = wiredRuntime.host as WorkspaceOrchestratorHost;
+        wiredHost.attachWorkerThread('worker-w', wThread);
+
+        // Start a coordinator turn that fails with exact Claude Code wording.
+        coordThread.session.send(const ComposerMessage(text: 'coordinate'));
+        await Future<void>.delayed(Duration.zero);
+        coordKernel.emitError("You've hit your session limit · resets 11pm");
+        coordKernel.finishLastTurn();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final quotaBlock = wiredRuntime.snapshot.coordinatorBlock;
+        expect(quotaBlock, isNotNull);
+        expect(quotaBlock!.isQuota, isTrue);
+        expect(quotaBlock.resetsAt, DateTime(2026, 12, 28, 23, 0).toUtc());
+        expect(coordKernel.receivedTurns, hasLength(1));
+
+        // Queue a deferred peer wake while blocked.
+        await wiredRuntime.postMessage(
+          from: 'worker-w',
+          text: '@指挥官 [done] ready for review',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(coordKernel.receivedTurns, hasLength(1));
+
+        // 1. Retry through wired runtime: MUST send ONLY the retry prompt
+        //    (no pre-flushed deferred wake before retry turn starts, and no
+        //    synchronous re-detection of the old error notice).
+        await wiredRuntime.resumeMember(orchestratorCoordinatorName);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(wiredRuntime.snapshot.coordinatorBlock, isNull);
+        expect(coordKernel.receivedTurns, hasLength(2));
+        expect(
+          coordKernel.receivedTurns.last.text,
+          contains('Orchestration resumed'),
+        );
+
+        // Fail retry with Claude Code auth-required wording.
+        coordKernel.emitError('Authentication required');
+        coordKernel.finishLastTurn();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(wiredRuntime.snapshot.coordinatorBlock?.isAuth, isTrue);
+
+        // 2. Model switch through wired runtime: MUST clear block once without
+        //    re-entrancy, flush the deferred peer wake on the new model, and
+        //    avoid resurrecting the old auth error.
+        coordKernel.model.select('@provider/gpt-6.3-astra');
+        coordKernel.emitTextDelta('model-switched-ping', '');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(wiredRuntime.snapshot.coordinatorBlock, isNull);
+        expect(coordKernel.receivedTurns, hasLength(3));
+        expect(
+          coordKernel.receivedTurns.last.text,
+          contains('ready for review'),
+        );
+      },
+    );
   });
 }

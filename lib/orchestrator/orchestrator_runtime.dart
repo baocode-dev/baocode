@@ -1735,8 +1735,11 @@ class OrchestratorRuntime extends ChangeNotifier {
           text: cleanText,
         ),
       );
-      _notify();
-      await host.resumeCoordinator(text: cleanText);
+      try {
+        await host.resumeCoordinator(text: cleanText);
+      } finally {
+        _notify();
+      }
       host.notifyBoardChanged();
       return event;
     }
@@ -1872,6 +1875,9 @@ class OrchestratorRuntime extends ChangeNotifier {
         if (m.status != OrchestratorLiveStatus.killed && m.paused) m.name,
     ];
 
+    if (resumeCoord) {
+      _coordinatorBlock = null;
+    }
     _stallAlert = null;
     final event = await _append(
       (seq) => OrchestratorEvent(
@@ -1882,12 +1888,15 @@ class OrchestratorRuntime extends ChangeNotifier {
         text: cleanText,
       ),
     );
-    _notify();
+    try {
+      if (resumeCoord) {
+        await host.resumeCoordinator(text: cleanText);
+      }
+    } finally {
+      _notify();
+    }
 
     final postSnap = snapshot;
-    if (resumeCoord) {
-      await host.resumeCoordinator(text: cleanText);
-    }
     for (final name in targetWorkerNames) {
       final member = postSnap.memberByNameOrSession(name);
       if (member != null && member.status != OrchestratorLiveStatus.killed) {
