@@ -127,7 +127,6 @@ final class H264VideoDecoder: NSObject, FlutterTexture {
     private struct PendingFrame {
         let annexBData: Data
         let tsMs: UInt32
-        let isIdr: Bool
     }
 
     private weak var textureRegistry: FlutterTextureRegistry?
@@ -234,7 +233,7 @@ final class H264VideoDecoder: NSObject, FlutterTexture {
             // A fresh keyframe supersedes stale queued frames and resets drop gating.
             pendingFrames.removeAll(keepingCapacity: true)
             droppedSinceKeyFrame = false
-            pendingFrames.append(PendingFrame(annexBData: annexBData, tsMs: tsMs, isIdr: true))
+            pendingFrames.append(PendingFrame(annexBData: annexBData, tsMs: tsMs))
         } else if droppedSinceKeyFrame {
             queueLock.unlock()
             return
@@ -245,7 +244,7 @@ final class H264VideoDecoder: NSObject, FlutterTexture {
             onNeedIdr?()
             return
         } else {
-            pendingFrames.append(PendingFrame(annexBData: annexBData, tsMs: tsMs, isIdr: false))
+            pendingFrames.append(PendingFrame(annexBData: annexBData, tsMs: tsMs))
         }
 
         if !drainScheduled && !pendingFrames.isEmpty {

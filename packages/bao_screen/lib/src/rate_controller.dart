@@ -415,6 +415,11 @@ class ScreenRateController {
 
   /// Checks whether unacknowledged frames have stalled past the adaptive ACK
   /// timeout. Always returns `null` for legacy clients that never sent an ACK.
+  ///
+  /// Uses `max(lastAckAtMs, oldestSentAtMs)` as the timeout anchor so an idle
+  /// desktop that resumes sending frames does not trigger a false timeout. When
+  /// a timeout does occur, expired in-flight entries are reclaimed to prevent
+  /// permanent full-window deadlock while waiting for a recovery IDR.
   RateAdjustment? checkAckTimeout() {
     if (!_ackObserved || _inFlightAckTimestampsMs.isEmpty) {
       return null;
@@ -424,10 +429,16 @@ class ScreenRateController {
       return null;
     }
     final nowMs = _clockMs();
+    final oldestSentAtMs = _inFlightAckTimestampsMs.values.first;
+    final timeoutBaseMs = math.max(lastAckAtMs, oldestSentAtMs);
     final timeoutMs = _adaptiveAckTimeoutMs();
-    if (nowMs - lastAckAtMs < timeoutMs) {
+    if (nowMs - timeoutBaseMs < timeoutMs) {
       return null;
     }
+    _inFlightAckTimestampsMs.removeWhere(
+      (_, sentAtMs) => nowMs - sentAtMs >= timeoutMs,
+    );
+    _markDrop();
     _smoothStreak = 0;
     if (!_canStepDown(nowMs)) {
       return null;
@@ -484,7 +495,7 @@ class ScreenRateController {
   /// preserve any active congestion step-down and obey the IDR cooldown and
   /// safe in-flight watermark.
   RateAdjustment applyClientConfig(ScreenStreamConfig config) {
-    final modeChanged = config.mode != null;
+    final modeChanged = config.mode != null && config.mode != _mode;
     if (config.forceIdr && !modeChanged && !config.hasProfileOverride) {
       final recovery = requestIdr();
       return recovery ??
@@ -693,6 +704,7 @@ class ScreenRateController {
     }
     _smoothStreak = 0;
     if (forceIdr) {
+      _inFlightAckTimestampsMs.clear();
       _awaitingIdr = false;
       _idrRequestPending = false;
       _idrRequestedSinceDrop = true;

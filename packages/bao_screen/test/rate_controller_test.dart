@@ -465,6 +465,158 @@ void main() {
       expect(controller.droppedFrames, 0);
     });
 
+    test('idle desktop gap (>ackTimeout) before sending new frame does not false-timeout', () {
+      final clock = _FakeClock();
+      final controller = ScreenRateController(
+        mode: ScreenMode.control,
+        path: ScreenLinkPath.direct,
+        ackTimeout: const Duration(milliseconds: 600),
+        clockMs: clock.call,
+      );
+      final initial = controller.currentProfile;
+
+      // Baseline healthy frame and ACK at t=30ms.
+      controller.tryAcquireSendSlot(isIdr: true);
+      controller.onFrameSent(1);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+      clock.advance(30);
+      controller.onAck(lastDecodedSeq: 1, rttMs: 30);
+
+      // Desktop stays idle for 1 second (exceeds 600ms ackTimeout).
+      clock.advance(1000);
+      expect(controller.checkAckTimeout(), isNull);
+
+      // Resume sending frames -> checkAckTimeout must measure from new frame
+      // send time, not the 1s-old lastAckAtMs.
+      controller.tryAcquireSendSlot(isIdr: false);
+      controller.onFrameSent(2);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+      clock.advance(16);
+      expect(controller.checkAckTimeout(), isNull);
+      expect(controller.currentProfile, initial);
+
+      // Subsequent ACK arrives cleanly without triggering false congestion.
+      clock.advance(14);
+      expect(controller.onAck(lastDecodedSeq: 2), isNull);
+      expect(controller.currentProfile, initial);
+    });
+
+    test('full window ACK timeout reclaims stale entries and breaks deadlock for recovery IDR', () {
+      final clock = _FakeClock();
+      final controller = ScreenRateController(
+        mode: ScreenMode.control,
+        path: ScreenLinkPath.direct,
+        maxInFlightFrames: 2,
+        idrSafeInFlight: 1,
+        ackTimeout: const Duration(milliseconds: 600),
+        idrCooldown: const Duration(milliseconds: 1500),
+        clockMs: clock.call,
+      );
+      final initialBitrate = controller.currentProfile.bitrateKbps;
+
+      // Enable ACK mode.
+      controller.tryAcquireSendSlot(isIdr: true);
+      controller.onFrameSent(1);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+      clock.advance(30);
+      controller.onAck(lastDecodedSeq: 1, rttMs: 30);
+
+      // Fill window with 2 frames; client stalls and sends no ACKs.
+      controller.tryAcquireSendSlot(isIdr: false);
+      controller.onFrameSent(2);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+      clock.advance(16);
+      controller.tryAcquireSendSlot(isIdr: false);
+      controller.onFrameSent(3);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+      expect(controller.inFlightFrames, 2);
+
+      // Frame 4 is dropped while window is full.
+      expect(
+        controller.tryAcquireSendSlot(isIdr: false),
+        FrameSendDecision.dropInFlightLimit,
+      );
+
+      // Timeout fires -> steps down without IDR and reclaims stale entries.
+      clock.advance(600);
+      final timedOut = controller.checkAckTimeout();
+      expect(timedOut, isNotNull);
+      expect(timedOut!.reason, RateAdjustmentReason.congestion);
+      expect(timedOut.forceIdr, isFalse);
+      final loweredBitrate = timedOut.profile.bitrateKbps;
+      expect(loweredBitrate, lessThan(initialBitrate));
+      expect(controller.inFlightFrames, 0);
+
+      // Still suppressed inside 1.5s post-congestion cooldown.
+      clock.advance(500);
+      expect(controller.pollPendingIdr(), isNull);
+
+      // Once cooldown elapses, recovery IDR emits at lowered bitrate and is
+      // accepted immediately by tryAcquireSendSlot.
+      clock.advance(1050);
+      final recovery = controller.pollPendingIdr();
+      expect(recovery, isNotNull);
+      expect(recovery!.reason, RateAdjustmentReason.idrRecovery);
+      expect(recovery.forceIdr, isTrue);
+      expect(recovery.profile.bitrateKbps, loweredBitrate);
+      expect(
+        controller.tryAcquireSendSlot(isIdr: true),
+        FrameSendDecision.send,
+      );
+    });
+
+    test('mode or dimension reconfigure clears stale in-flight window so IDR is not self-dropped', () {
+      final clock = _FakeClock();
+      final controller = ScreenRateController(
+        mode: ScreenMode.preview,
+        path: ScreenLinkPath.direct,
+        maxInFlightFrames: 2,
+        clockMs: clock.call,
+      );
+
+      controller.tryAcquireSendSlot(isIdr: true);
+      controller.onFrameSent(1);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+      clock.advance(20);
+      controller.onAck(lastDecodedSeq: 1, rttMs: 20);
+
+      // Saturate window at maxInFlightFrames = 2.
+      controller.tryAcquireSendSlot(isIdr: false);
+      controller.onFrameSent(2);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+      controller.tryAcquireSendSlot(isIdr: false);
+      controller.onFrameSent(3);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+      expect(controller.inFlightFrames, 2);
+
+      // Switching mode clears stale window so the reconfigure IDR sends.
+      final reconfig = controller.updateMode(ScreenMode.control);
+      expect(reconfig.forceIdr, isTrue);
+      expect(controller.inFlightFrames, 0);
+      expect(
+        controller.tryAcquireSendSlot(isIdr: true),
+        FrameSendDecision.send,
+      );
+      controller.onFrameSent(4);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+
+      // Redundant same-mode forceIdr during congestion stays gated and
+      // preserves lowered bitrate (legacy client compatibility).
+      clock.advance(40);
+      controller.tryAcquireSendSlot(isIdr: false);
+      controller.onFrameSent(5);
+      controller.onSendComplete(const Duration(milliseconds: 1));
+      final down = controller.onAck(lastDecodedSeq: 5, rttMs: 260);
+      expect(down, isNotNull);
+      final lowered = down!.profile.bitrateKbps;
+
+      final redundantMode = controller.applyClientConfig(
+        const ScreenStreamConfig(mode: ScreenMode.control, forceIdr: true),
+      );
+      expect(redundantMode.forceIdr, isFalse);
+      expect(redundantMode.profile.bitrateKbps, lowered);
+    });
+
     test('clamps step-down to minBitrateKbps and minFps', () {
       final clock = _FakeClock();
       final controller = ScreenRateController(

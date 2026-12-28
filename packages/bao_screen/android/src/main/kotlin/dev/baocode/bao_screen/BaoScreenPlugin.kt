@@ -54,6 +54,7 @@ class BaoScreenPlugin : FlutterPlugin, MethodCallHandler {
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         controlChannel?.setMethodCallHandler(null)
         controlChannel = null
+        mainHandler.removeCallbacksAndMessages(null)
 
         decodeChannel?.setMessageHandler(null)
         decodeChannel = null
