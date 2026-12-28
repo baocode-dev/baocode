@@ -56,11 +56,41 @@ class FakeGzippedBinaries implements GzippedRemoteServerBinaries {
 /// home folder of its own, with a `uname` that says Linux: the probe, the
 /// upload and the server's start, without a network.
 void main() {
+  late Directory kernelDir;
+  late String serverKernel;
   late Directory sandbox;
   late Directory home;
   late File log;
   late String fakeSsh;
   late String fakeBin;
+
+  setUpAll(() async {
+    kernelDir = Directory.systemTemp.createTempSync('baocode-ssh-kernel-');
+    serverKernel = p.join(kernelDir.path, 'baocode_server.dill');
+    // Compile baocode_server.dart to a Dart kernel snapshot once for the whole
+    // file so every fake SSH bridge/daemon launch starts in ~100ms instead of
+    // running a full CFE source compilation (~3-12s per process on CI, where
+    // session reborn spawns 3 server processes in series).
+    final result = await Process.run(dartExecutable, [
+      'compile',
+      'kernel',
+      p.absolute('packages', 'bao_remote', 'bin', 'baocode_server.dart'),
+      '-o',
+      serverKernel,
+    ]);
+    if (result.exitCode != 0) {
+      throw StateError(
+        'Failed to compile baocode_server.dart kernel snapshot '
+        '(exit ${result.exitCode}):\n${result.stdout}\n${result.stderr}',
+      );
+    }
+  });
+
+  tearDownAll(() {
+    if (kernelDir.existsSync()) {
+      kernelDir.deleteSync(recursive: true);
+    }
+  });
 
   setUp(() {
     sandbox = Directory.systemTemp.createTempSync('baocode-ssh-');
@@ -217,10 +247,10 @@ printf '%s\n' "$*" >> "$FAKE_LOG.keygen"
         includeParentEnvironment: false,
       );
 
-  /// A "server build" that runs the real server from source.
+  /// A "server build" that runs the precompiled server kernel snapshot.
   List<int> serverScript() => utf8.encode('''#!/bin/sh
 printf '%s\\n' "\$*" >> "\$FAKE_LOG.server"
-exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_server.dart')}' --data "\$HOME/server-data" "\$@"
+exec '$dartExecutable' '$serverKernel' --data "\$HOME/server-data" "\$@"
 ''');
 
   List<String> commands() => log.existsSync()
@@ -925,11 +955,8 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     final reconnectedNext = host.reconnected.first;
     await Process.run('pkill', ['-f', firstId]);
 
-    // Reconnect runs baocode_server.dart from source (JIT) for --resume,
-    // the fresh bridge, and the new detached daemon, which can exceed 20s on
-    // loaded CI runners.
     final nextClient = await reconnectedNext.timeout(
-      const Duration(seconds: 45),
+      const Duration(seconds: 20),
     );
     expect(identical(nextClient, firstClient), isFalse);
     expect(host.state, SshHostState.connected);

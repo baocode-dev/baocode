@@ -25,10 +25,15 @@ import 'package:path/path.dart' as p;
 const _version = String.fromEnvironment('baocode.version');
 
 /// The binary the `code` command runs: this one, compiled; none when run
-/// from its sources (`dart bin/baocode_server.dart`).
-final String? _cliExecutable = Platform.script.path.endsWith('.dart')
+/// from its sources (`dart bin/baocode_server.dart`) or a VM kernel/snapshot.
+final String? _cliExecutable = _isVmScript(Platform.script.path)
     ? null
     : Platform.resolvedExecutable;
+
+bool _isVmScript(String path) =>
+    path.endsWith('.dart') ||
+    path.endsWith('.dill') ||
+    path.endsWith('.snapshot');
 
 Future<void> main(List<String> arguments) async {
   // `agent <claude's arguments>`: BaoCode's own core, run here as the CLI
