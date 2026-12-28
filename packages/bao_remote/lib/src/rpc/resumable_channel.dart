@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 /// One transport under a [ResumableChannel]: an SSH connection's stdin and
 /// stdout, a socket. Ends when [input] does, or when [close]d.
 class ChannelLink {
@@ -101,6 +103,8 @@ class ResumableChannel {
 
   final StreamController<String> _messages = StreamController();
   final StreamController<bool> _links = StreamController.broadcast();
+  late final _CountingBroadcastStream<bool> _linkStream =
+      _CountingBroadcastStream(_links.stream);
   final Completer<ChannelEnd> _ended = Completer();
   final Set<void Function()> _drainListeners = {};
 
@@ -144,7 +148,11 @@ class ResumableChannel {
   bool get linked => _link?.live ?? false;
 
   /// [linked] as it changes.
-  Stream<bool> get linkChanges => _links.stream;
+  Stream<bool> get linkChanges => _linkStream;
+
+  /// Active subscriber count on [linkChanges], for leak regression tests.
+  @visibleForTesting
+  int get debugLinkListenerCount => _linkStream.listenerCount;
 
   /// Completes, with why, once the channel has ended for good.
   Future<ChannelEnd> get ended => _ended.future;
@@ -415,4 +423,80 @@ class _Link {
     }
     gone.complete();
   }
+}
+
+/// Wraps a broadcast stream to track active subscriptions without altering
+/// delivery semantics.
+class _CountingBroadcastStream<T> extends Stream<T> {
+  _CountingBroadcastStream(this._inner);
+
+  final Stream<T> _inner;
+  int listenerCount = 0;
+
+  @override
+  bool get isBroadcast => true;
+
+  @override
+  StreamSubscription<T> listen(
+    void Function(T event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    listenerCount++;
+    var released = false;
+    void release() {
+      if (released) return;
+      released = true;
+      listenerCount--;
+    }
+
+    final inner = _inner.listen(
+      onData,
+      onError: onError,
+      onDone: () {
+        release();
+        onDone?.call();
+      },
+      cancelOnError: cancelOnError,
+    );
+    return _CountingSubscription(inner, release);
+  }
+}
+
+class _CountingSubscription<T> implements StreamSubscription<T> {
+  _CountingSubscription(this._inner, this._onRelease);
+
+  final StreamSubscription<T> _inner;
+  final void Function() _onRelease;
+
+  @override
+  Future<void> cancel() {
+    _onRelease();
+    return _inner.cancel();
+  }
+
+  @override
+  void onData(void Function(T data)? handleData) => _inner.onData(handleData);
+
+  @override
+  void onError(Function? handleError) => _inner.onError(handleError);
+
+  @override
+  void onDone(void Function()? handleDone) => _inner.onDone(() {
+    _onRelease();
+    handleDone?.call();
+  });
+
+  @override
+  void pause([Future<void>? resumeSignal]) => _inner.pause(resumeSignal);
+
+  @override
+  void resume() => _inner.resume();
+
+  @override
+  bool get isPaused => _inner.isPaused;
+
+  @override
+  Future<E> asFuture<E>([E? futureValue]) => _inner.asFuture(futureValue);
 }
