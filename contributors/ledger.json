@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "repo": "baocode-dev/baocode",
+  "coreMaintainers": [
+    "leookun",
+    "kun6687"
+  ],
+  "updatedAt": "2026-12-28T04:21:00.731Z",
+  "summary": {
+    "totalContributors": 0,
+    "totalContributions": 0,
+    "totalPrs": 0,
+    "totalMergedPrs": 0,
+    "totalIssues": 0,
+    "totalRootCauseIssues": 0,
+    "totalPoints": 0,
+    "tiers": {
+      "S": 0,
+      "A": 0,
+      "B": 0,
+      "C": 0
+    }
+  },
+  "contributors": [],
+  "contributions": []
+}
