@@ -45,7 +45,10 @@ class _WheelLatchState extends State<WheelLatch> {
     if (event is! PointerScrollEvent) return;
     if (event.scrollDelta == Offset.zero) return;
     final last = _lastWheel;
-    final starts = last == null || event.timeStamp - last >= WheelLatch.gap;
+    final starts =
+        last == null ||
+        event.timeStamp < last ||
+        event.timeStamp - last >= WheelLatch.gap;
     if (starts && _latchedAt != event.timeStamp) _latched = null;
     _lastWheel = event.timeStamp;
   }
@@ -77,7 +80,9 @@ class _WheelLatchState extends State<WheelLatch> {
     if (inner == null) return;
     final delta = _deltaIn(inner, event);
     final last = _lastWheel;
-    if (last == null || event.timeStamp - last >= WheelLatch.gap) {
+    if (last == null ||
+        event.timeStamp < last ||
+        event.timeStamp - last >= WheelLatch.gap) {
       final position = inner.position;
       final moves = widget.keep
           ? position.maxScrollExtent > position.minScrollExtent

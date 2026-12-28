@@ -472,13 +472,22 @@ class IdeModal extends StatelessWidget {
             customFooter ??
             Row(
               children: [
-                ?footerLeading,
-                const Spacer(),
+                if (footerLeading case final leading?) ...[
+                  leading,
+                  const SizedBox(width: 12),
+                ],
                 if (actions case final actionList?)
-                  for (final (i, action) in actionList.indexed) ...[
-                    if (i > 0) const SizedBox(width: 8),
-                    action,
-                  ],
+                  Expanded(
+                    child: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: actionList,
+                      ),
+                    ),
+                  ),
               ],
             ),
       ),

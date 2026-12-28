@@ -963,6 +963,9 @@ class _LiveLeaf implements ChatTextLeaf {
   String get text => _render._text;
 
   @override
+  Set<int> get ignoredOffsets => const {};
+
+  @override
   String copyOf(int start, int end) {
     final text = _render._text;
     start = start.clamp(0, text.length);

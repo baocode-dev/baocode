@@ -222,11 +222,9 @@ String chatItemPlainText(
 }) {
   final strings = l10n ?? englishLocalizations;
   String inline(String text) {
+    if (!text.contains('`')) return text;
     final parts = text.split('`');
-    return [
-      for (var i = 0; i < parts.length; i++)
-        if (parts[i].isNotEmpty) i.isOdd ? ' ${parts[i]} ' : parts[i],
-    ].join();
+    return parts.join();
   }
 
   return switch (item) {

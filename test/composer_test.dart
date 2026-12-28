@@ -469,6 +469,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 800));
       session.stop();
       await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(ShimmerText), findsNothing);
+      // Single-step stopped work is folded (#1766); expand it to inspect the
+      // settled thought section.
+      final workLine = find.textContaining('Stopped after', findRichText: true);
+      if (workLine.evaluate().isNotEmpty) {
+        await tester.tap(workLine.last);
+        await tester.pump();
+      }
       expect(section(tester).seconds, isNotNull);
       expect(find.byType(ShimmerText), findsNothing);
     });
@@ -556,21 +564,22 @@ void main() {
       final caretBox = tester.renderObject<RenderBox>(
         find.byType(ComposerCaret),
       );
-      // Its line's box, as high as its highest glyph; an empty one's, the
-      // caret's.
+      // Its line's box, as high as its highest glyph (matching MdText._lineBox,
+      // which also measures the zero-width space on empty lines).
       var line = paragraph.getFullHeightForCaret(TextPosition(offset: offset));
       var top = paragraph
           .getOffsetForCaret(TextPosition(offset: offset), Rect.zero)
           .dy;
-      if (offset > 0) {
-        final box = paragraph
-            .getBoxesForSelection(
-              TextSelection(baseOffset: 0, extentOffset: offset),
-              boxHeightStyle: ui.BoxHeightStyle.max,
-            )
-            .first;
-        line = box.bottom - box.top;
-        top = box.top;
+      final plainLen = paragraph.text.toPlainText().length;
+      if (plainLen > 0) {
+        final boxes = paragraph.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: plainLen),
+          boxHeightStyle: ui.BoxHeightStyle.max,
+        );
+        if (boxes.isNotEmpty) {
+          top = boxes.first.top;
+          line = boxes.first.bottom - boxes.first.top;
+        }
       }
       final lineTop = caretBox
           .globalToLocal(paragraph.localToGlobal(Offset(0, top)))
@@ -1352,7 +1361,14 @@ void main() {
     expect(menuRow, findsOneWidget);
     final focus = tester.widget<MarkdownEditor>(composerEditor()).focusNode!;
     expect(focus.hasFocus, isTrue);
-    await pressKey(tester, LogicalKeyboardKey.arrowDown); // Plan -> Agent
+    await pressKey(
+      tester,
+      LogicalKeyboardKey.arrowDown,
+    ); // Plan -> Orchestrator
+    await pressKey(
+      tester,
+      LogicalKeyboardKey.arrowDown,
+    ); // Orchestrator -> Agent
     await pressKey(tester, LogicalKeyboardKey.enter);
     await settleAnimations(tester);
     expect(menuRow, findsNothing);
@@ -1396,8 +1412,8 @@ void main() {
     }
 
     expect(
-      [await next(), await next(), await next()],
-      ['Ask', 'Plan', 'Agent'],
+      [await next(), await next(), await next(), await next()],
+      ['Ask', 'Plan', 'Orchestrator', 'Agent'],
     );
     // The input keeps its focus and its text.
     expect(focus.hasFocus, isTrue);
@@ -1810,6 +1826,7 @@ void main() {
       await tester.tap(bubble('第 2 轮'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
       // Not in the history's selection, whose gestures, keys (⌘C with
       // nothing selected in the editor) and menu would be the editor's too.
       expect(
@@ -1876,7 +1893,7 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         await tester.pump();
-        expect(copied, original.replaceAll('`', ' '));
+        expect(copied, original.replaceAll('`', ''));
         await tester.pump(const Duration(milliseconds: 500));
       }
     });

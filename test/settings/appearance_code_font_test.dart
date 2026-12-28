@@ -59,14 +59,21 @@ void main() {
     return settings;
   }
 
+  Finder dropdownFor(String rowLabel) => find.descendant(
+    of: find.ancestor(
+      of: find.text(rowLabel),
+      matching: find.byType(SettingsRow),
+    ),
+    matching: find.byType(SettingsDropdown),
+  );
+
   testWidgets('a code font preset is kept in settings.json; the default is '
       'removed from it', (tester) async {
     final settings = await pumpPage(tester);
-    // The color theme's dropdown comes first, then the user messages', the
-    // edits', the reply's scroll, the minimap's side, the two loaders', then
-    // the code font's.
-    final dropdown = find.byType(SettingsDropdown).at(7);
+    final dropdown = dropdownFor('Code Font');
     Future<void> choose(String label) async {
+      await tester.ensureVisible(dropdown);
+      await tester.pump();
       await tester.tap(dropdown);
       await tester.pumpAndSettle();
       await tester.tap(find.text(label).last);
@@ -218,15 +225,18 @@ void main() {
     final settings = await pumpPage(tester);
     // After the color theme's, the user messages', the edits', the reply's
     // scroll and the minimap's side: the agent's, then the subagent's.
-    Future<void> choose(int dropdown, String label) async {
-      await tester.tap(find.byType(SettingsDropdown).at(dropdown));
+    Future<void> choose(String rowLabel, String label) async {
+      final dropdown = dropdownFor(rowLabel);
+      await tester.ensureVisible(dropdown);
+      await tester.pump();
+      await tester.tap(dropdown);
       await tester.pumpAndSettle();
       await tester.tap(find.text(label).last);
       await tester.pumpAndSettle();
     }
 
     expect(find.text('Fill and empty'), findsNWidgets(2));
-    await choose(5, 'Pixel rain');
+    await choose('Agent Working', 'Pixel rain');
     expect(PixelLoaderRole.agent.style.value, PixelLoaderStyle.rain);
     expect(PixelLoaderRole.subagent.style.value, PixelLoaderStyle.fill);
     expect(settings.written['chat.agentLoadingStyle'], 'rain');
@@ -250,7 +260,7 @@ void main() {
     expect(settings.written['chat.subagentLoadingSpeed'], isNull);
 
     // The ring keeps its own pace: no slider for it.
-    await choose(5, 'Ring (classic)');
+    await choose('Agent Working', 'Ring (classic)');
     expect(settings.written['chat.agentLoadingStyle'], 'circle');
     expect(
       find.byWidgetPredicate(
@@ -260,7 +270,7 @@ void main() {
       ),
       findsNothing,
     );
-    await choose(5, 'Fill and empty');
+    await choose('Agent Working', 'Fill and empty');
     expect(settings.written.containsKey('chat.agentLoadingStyle'), isTrue);
     expect(settings.written['chat.agentLoadingStyle'], isNull);
     await leave(tester);
@@ -342,12 +352,15 @@ void main() {
   testWidgets('ligatures are switched in settings.json; on is removed from '
       'it', (tester) async {
     final settings = await pumpPage(tester);
-    await tester.tap(find.text('Font Ligatures'));
+    final ligatures = find.text('Font Ligatures');
+    await tester.ensureVisible(ligatures);
+    await tester.pump();
+    await tester.tap(ligatures);
     await tester.pump();
     expect(CodeFont.ligatures.value, isFalse);
     expect(settings.written[CodeFont.ligaturesSettingKey], isFalse);
 
-    await tester.tap(find.text('Font Ligatures'));
+    await tester.tap(ligatures);
     await tester.pump();
     expect(CodeFont.ligatures.value, isTrue);
     expect(settings.written.containsKey(CodeFont.ligaturesSettingKey), isTrue);

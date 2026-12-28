@@ -1147,6 +1147,8 @@ void main() {
       ),
       findsOneWidget,
     );
+    // Let UsageLedger's debounce timer flush before tearing down.
+    await tester.pump(const Duration(milliseconds: 300));
   });
 
   testWidgets(
@@ -2016,7 +2018,7 @@ void main() {
 
   testWidgets('the model menu lists models only; context and effort are '
       'picked at their side', (tester) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final session = await pumpSession(tester, MockKernels.claudeCode);
@@ -2072,9 +2074,9 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await settle();
-    // Its own window is 200K: no more to pick, nor to show.
-    expect(picker('Sonnet 5 · Low'), findsOneWidget);
-    expect(session.context?.window, 200000);
+    // Claude Code's own models all keep the active context window (1M, #1270).
+    expect(picker('Sonnet 5 · 1M · Low'), findsOneWidget);
+    expect(session.context?.window, 1000000);
   });
 
   testWidgets('a model\'s settings open to the left when the right has no '
@@ -2116,7 +2118,7 @@ void main() {
 
   testWidgets('one settings menu moves between models: crossing a model on '
       'the way to it keeps it, resting there switches', (tester) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await pumpSession(tester, MockKernels.claudeCode);

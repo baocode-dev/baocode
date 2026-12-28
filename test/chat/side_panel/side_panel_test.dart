@@ -2734,7 +2734,7 @@ void main() {
       '[notes](<docs/release notes.md>).',
       texts: {'/p/lib/chat_screen.dart': _lines(10, 'screen line')},
     );
-    _tapSpan(tester, 'the screen');
+    _tapSpan(tester, 'chat_screen.dart');
     await tester.pumpAndSettle();
     final tab = _active(panel, session)!;
     expect(tab.path, '/p/lib/chat_screen.dart');
@@ -2743,7 +2743,7 @@ void main() {
     final edited = _edited(tester);
     expect(edited.selection.baseOffset, edited.text.indexOf('screen line 4'));
 
-    _tapSpan(tester, 'notes');
+    _tapSpan(tester, 'release notes.md');
     await tester.pumpAndSettle();
     expect(_active(panel, session)!.path, '/p/docs/release notes.md');
   });
@@ -2758,7 +2758,7 @@ void main() {
     );
     expect(_span(tester, 'lib/missing.dart')?.recognizer, isNull);
     expect(_span(tester, 'setState()')?.recognizer, isNull);
-    _tapSpan(tester, 'lib/main.dart:12');
+    _tapSpan(tester, 'main.dart');
     await tester.pumpAndSettle();
     final tab = _active(panel, session)!;
     expect(tab.path, '/p/lib/main.dart');
@@ -2773,9 +2773,9 @@ void main() {
       '`/etc/hosts` and [the site](https://baocode.dev).',
       texts: {'/etc/hosts': 'x', '/outside/key.pem': 'x'},
     );
-    expect(_span(tester, 'key')?.recognizer, isNotNull);
+    expect(_span(tester, 'key.pem')?.recognizer, isNotNull);
     expect(_span(tester, 'passwd')?.recognizer, isNotNull);
-    expect(_span(tester, '/etc/hosts')?.recognizer, isNotNull);
+    expect(_span(tester, 'hosts')?.recognizer, isNotNull);
     // The web link keeps its own (the browser's), which no file takes.
     expect(_span(tester, 'the site')?.recognizer, isA<TapGestureRecognizer>());
     final scope = tester.element(find.byType(MarkdownView));
@@ -2785,7 +2785,7 @@ void main() {
     );
     expect(panel.shown, isFalse);
     expect(_active(panel, session), isNull);
-    _tapSpan(tester, '/etc/hosts');
+    _tapSpan(tester, 'hosts');
     await tester.pumpAndSettle();
     expect(_active(panel, session)!.path, '/etc/hosts');
   });
@@ -2956,14 +2956,10 @@ void main() {
       // Room enough: the column in the middle, as without the rail.
       expect(composer.center.dx, closeTo(chat.center.dx, 0.5));
       // As far under the row along the top of its card as in from its
-      // right; that row at the top under Windows' header, none over it.
+      // right; both macOS and Windows put the window title bar above the card.
       expect(
         rail.top - chat.top,
-        (defaultTargetPlatform == TargetPlatform.windows
-                ? 0
-                : AppMetrics.titleBarHeight) +
-            ChatScreen.cardHeaderHeight +
-            AgentSidePanelArea.railRight,
+        ChatScreen.cardHeaderHeight + AgentSidePanelArea.railRight,
       );
 
       // A narrow window has no room to spare: no rail.
