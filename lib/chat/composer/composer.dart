@@ -493,6 +493,9 @@ class ChatComposerState extends State<ChatComposer>
 
   void focus() => _focusNode.requestFocus();
 
+  /// Opens or closes the composer's model picker popup.
+  void openModelPicker() => _modelPickerKey.currentState?.toggle();
+
   /// Inserts `@<name> ` at the start of the composer (without duplicating if
   /// already present) and focuses the editor.
   void insertMention(String name) {

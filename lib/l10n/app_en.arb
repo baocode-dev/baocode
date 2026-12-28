@@ -10199,6 +10199,18 @@
   },
   "swarmStallResume": "Resume",
   "swarmStallDismiss": "Dismiss",
+  "orchestratorCoordinatorBlockedQuota": "Coordinator stopped: quota reached",
+  "orchestratorCoordinatorBlockedQuotaWithReset": "Coordinator stopped: quota reached (resets {time})",
+  "@orchestratorCoordinatorBlockedQuotaWithReset": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "orchestratorCoordinatorBlockedAuth": "Coordinator stopped: sign-in required",
+  "orchestratorCoordinatorSwitchModel": "Switch model",
+  "orchestratorCoordinatorRetry": "Retry",
   "modelsDisplayNames": "Model Display Names",
   "modelsDisplayNamesDescription": "Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.",
   "modelsDisplayNamesEdit": "Edit",

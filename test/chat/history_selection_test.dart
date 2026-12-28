@@ -1318,6 +1318,7 @@ void main() {
         copied: 'see [Image #1] and [Pasted text] here',
         join: '\n',
         placeholders: ['[Image #1]', '[Pasted text]'],
+        ignored: {},
       ),
     ]);
     expect(
@@ -2163,6 +2164,9 @@ class _Piece implements ChatTextLeaf {
 
   @override
   final String text;
+
+  @override
+  Set<int> get ignoredOffsets => const {};
 
   @override
   String copyOf(int start, int end) => text.substring(start, end);

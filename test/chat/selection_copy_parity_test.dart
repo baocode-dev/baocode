@@ -154,4 +154,157 @@ void main() {
     ]);
     expect(mismatches, isEmpty, reason: mismatches.join('\n'));
   });
+
+  testWidgets('partial selection inside and around inline code omits padding '
+      'spaces on-screen and off-screen', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(1000, 600);
+    addTearDown(tester.view.reset);
+    final feed = _Feed([
+      const AssistantTextItem('Use `calculateRange` carefully.'),
+      const UserMessageItem(text: 'See @lib/main.dart and `foo` here'),
+    ]);
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: ChatHistoryView(feed: feed)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final controller = tester
+        .renderObject<RenderChatSelectionItem>(
+          find.byType(ChatSelectionItem).first,
+        )
+        .controller;
+
+    final replyText = controller.builtItems[0]!.text();
+    final raw = replyText.pieces[0].text;
+    final codeStart = raw.indexOf('calculateRange');
+    final codeEnd = codeStart + 'calculateRange'.length;
+    // Partial selection inside the code span (including leading/trailing pads).
+    expect(
+      replyText.copy(
+        ChatTextPos(0, 0, codeStart - 1),
+        ChatTextPos(0, 0, codeEnd + 1),
+      ),
+      'calculateRange',
+    );
+    // Partial selection spanning prose into and past the code span.
+    expect(
+      replyText.copy(
+        const ChatTextPos(0, 0, 0),
+        ChatTextPos(0, 0, codeEnd + 1),
+      ),
+      'Use calculateRange',
+    );
+    // Cached copyRich with a placeholder alongside inline code.
+    final userItem = controller.builtItems[1]!.text();
+    expect(userItem.pieces[0].ignored, isNotEmpty);
+    final userRaw = userItem.pieces[0].text;
+    final richResult = userItem.copyRich(
+      const ChatTextPos(1, 0, 0),
+      ChatTextPos(1, 0, userRaw.length),
+    );
+    expect(richResult.text, isNot(contains('  foo  ')));
+    expect(richResult.text, contains('foo'));
+    // Off-screen cached partial ChatItemText omits ignored spacer offsets.
+    const cached = ChatItemText(
+      [
+        (
+          text: 'a  foo  b ￼ c',
+          copied: 'a foo b [Image #1] c',
+          join: '\n',
+          placeholders: ['[Image #1]'],
+          ignored: {2, 6},
+        ),
+      ],
+      rich: [
+        (copied: null, placeholders: [null]),
+      ],
+    );
+    expect(
+      cached.copy(const ChatTextPos(0, 0, 0), const ChatTextPos(0, 0, 9)),
+      'a foo b',
+    );
+    expect(
+      cached.copy(const ChatTextPos(0, 0, 2), const ChatTextPos(0, 0, 12)),
+      'foo b [Image #1] ',
+    );
+  });
+
+  testWidgets('multiline mid-paragraph selection across inline code omits '
+      'padding spaces', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(1000, 600);
+    addTearDown(tester.view.reset);
+    final feed = _Feed([
+      const AssistantTextItem(
+        'First line `alpha` end\n\nSecond line `beta` end',
+      ),
+    ]);
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: ChatHistoryView(feed: feed)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final controller = tester
+        .renderObject<RenderChatSelectionItem>(
+          find.byType(ChatSelectionItem).first,
+        )
+        .controller;
+
+    final built = controller.builtItems[0]!.text();
+    expect(built.pieces.length, greaterThanOrEqualTo(1));
+    final firstIdx = 0;
+    final lastIdx = built.pieces.length - 1;
+    final startOffset = built.pieces[firstIdx].text.indexOf('line');
+    final endOffset =
+        built.pieces[lastIdx].text.indexOf('beta') + 'beta'.length + 1;
+    final copied = built.copy(
+      ChatTextPos(0, firstIdx, startOffset),
+      ChatTextPos(0, lastIdx, endOffset),
+    );
+    expect(copied, 'line alpha end\nSecond line beta');
+  });
+
+  testWidgets('linked inline code copies without padding spaces', (
+    tester,
+  ) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(1000, 600);
+    addTearDown(tester.view.reset);
+    final feed = _Feed([
+      const AssistantTextItem(
+        'Check [`foo`](https://example.com) and `bar` now.',
+      ),
+    ]);
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: ChatHistoryView(feed: feed)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final controller = tester
+        .renderObject<RenderChatSelectionItem>(
+          find.byType(ChatSelectionItem).first,
+        )
+        .controller;
+
+    final built = controller.builtItems[0]!.text();
+    expect(built.copy(null, null), 'Check foo and bar now.');
+    expect(controller.plainTextOf(0), 'Check foo and bar now.');
+    final raw = built.pieces[0].text;
+    final start = raw.indexOf('foo') - 1;
+    final end = raw.indexOf('foo') + 'foo'.length + 1;
+    expect(built.copy(ChatTextPos(0, 0, start), ChatTextPos(0, 0, end)), 'foo');
+  });
 }
