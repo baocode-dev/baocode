@@ -13706,6 +13706,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get ustatByConversation => 'By conversation';
 
   @override
+  String get ustatWithWorkers => 'With its workers';
+
+  @override
+  String ustatWithWorkersDetail(String tokens, int count) {
+    return '$tokens tokens · $count conversations';
+  }
+
+  @override
   String get ustatByTurn => 'By turn';
 
   @override

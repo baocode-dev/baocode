@@ -13,6 +13,7 @@ import '../kernel/edit_refusals.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/plugins/plugin_model_ref.dart';
 import '../remote/remote_location.dart';
+import '../usage/usage_ledger.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'swarm_board.dart';
@@ -153,6 +154,7 @@ class SwarmRuntime extends ChangeNotifier {
     TurnNotes.register(feature, _noteFor);
     ClaudeSdkTools.refuse(feature, _refuses);
     EditRefusals.register(feature, _keepsFrom);
+    UsageLedger.workersOf[feature] = _workersOf;
     if (_confirmBeforeLaunch &&
         await (files?.readAutoLaunch() ?? Future.value(false))) {
       _confirmBeforeLaunch = false;
@@ -176,6 +178,7 @@ class SwarmRuntime extends ChangeNotifier {
     TurnNotes.unregister(feature);
     ClaudeSdkTools.refuse(feature, null);
     EditRefusals.unregister(feature);
+    UsageLedger.workersOf.remove(feature);
     for (final swarm in swarms.values) {
       for (final member in swarm.board.liveWorkers) {
         final thread = threadOf(swarm, member.name);
@@ -217,6 +220,14 @@ class SwarmRuntime extends ChangeNotifier {
     }
     return null;
   }
+
+  /// The sessions of the workers [lead] leads, those ended or deleted since
+  /// too: what they took was for its task.
+  Iterable<String> _workersOf(String lead) => [
+    for (final member
+        in swarms[lead]?.board.members.values ?? const <SwarmBoardMember>[])
+      if (!member.isCoordinator) ?member.conversation,
+  ];
 
   static bool _streams(AgentThread? thread) =>
       thread != null && thread.isOpen && thread.session.isStreaming;

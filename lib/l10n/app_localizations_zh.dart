@@ -12991,6 +12991,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatByConversation => '按对话';
 
   @override
+  String get ustatWithWorkers => '连同工人合计';
+
+  @override
+  String ustatWithWorkersDetail(String tokens, int count) {
+    return '$tokens token · $count 个对话';
+  }
+
+  @override
   String get ustatByTurn => '按轮次';
 
   @override

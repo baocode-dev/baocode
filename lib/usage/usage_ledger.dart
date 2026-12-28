@@ -183,6 +183,18 @@ class UsageLedger extends ChangeNotifier {
   static String? Function(String session)? titleOf;
   static String? Function(String session)? projectOf;
 
+  /// The conversations that work for a session's, by the feature that has
+  /// them do so: what they take is counted together with its own
+  /// ([withWorkers]).
+  static final Map<String, Iterable<String> Function(String session)>
+  workersOf = {};
+
+  /// [session] and those that work for it.
+  static Set<String> withWorkers(String session) => {
+    session,
+    for (final of in workersOf.values) ...of(session),
+  };
+
   final UsageStorage storage;
   final DateTime Function() _clock;
 
@@ -584,12 +596,16 @@ class UsageLedger extends ChangeNotifier {
   }
 
   /// [session]'s calls.
-  Future<List<UsageCall>> ofSession(String session) async {
-    final days = (await _sessions())[session]?.toList() ?? <String>[];
+  Future<List<UsageCall>> ofSession(String session) => ofSessions({session});
+
+  /// The calls of all of [sessions].
+  Future<List<UsageCall>> ofSessions(Set<String> sessions) async {
+    final index = await _sessions();
+    final days = {for (final session in sessions) ...?index[session]}.toList();
     final calls = await _readDays(days..sort());
     return [
       for (final call in calls)
-        if (call.session == session) call,
+        if (sessions.contains(call.session)) call,
     ]..sort((a, b) => a.at.compareTo(b.at));
   }
 

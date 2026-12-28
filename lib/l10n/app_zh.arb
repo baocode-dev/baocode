@@ -3719,6 +3719,8 @@
   "ustatByUpstream": "按上游",
   "ustatByModel": "按模型",
   "ustatByConversation": "按对话",
+  "ustatWithWorkers": "连同工人合计",
+  "ustatWithWorkersDetail": "{tokens} token · {count} 个对话",
   "ustatByTurn": "按轮次",
   "ustatByTurnDetail": "你的每条消息及回答它的全部请求",
   "ustatTurnDetail": "{duration} · 上下文最高 {peak}",

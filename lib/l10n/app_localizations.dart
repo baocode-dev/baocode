@@ -22375,6 +22375,18 @@ abstract class AppLocalizations {
   /// **'By conversation'**
   String get ustatByConversation;
 
+  /// No description provided for @ustatWithWorkers.
+  ///
+  /// In en, this message translates to:
+  /// **'With its workers'**
+  String get ustatWithWorkers;
+
+  /// No description provided for @ustatWithWorkersDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'{tokens} tokens · {count} conversations'**
+  String ustatWithWorkersDetail(String tokens, int count);
+
   /// No description provided for @ustatByTurn.
   ///
   /// In en, this message translates to:

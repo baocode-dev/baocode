@@ -21,6 +21,7 @@ import 'usage_context.dart';
 import 'usage_filters.dart';
 import 'usage_sections.dart';
 import 'usage_style.dart';
+import 'usage_workers_card.dart';
 import '../../theme/svg_icons.dart';
 
 /// The side panel's Usage page: what [session]'s conversation took of
@@ -389,6 +390,12 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
                   controller: controller,
                   padding: EdgeInsets.fromLTRB(16, hasCalls ? 12 : 14, 16, 32),
                   children: [
+                    if (_sessionId case final id?)
+                      UsageWorkersCard(
+                        key: ValueKey(id),
+                        session: id,
+                        ledger: _ledger,
+                      ),
                     // Its first call, under way.
                     if (!hasCalls && !_loading && _anyUnderway)
                       _callsCard(const [])

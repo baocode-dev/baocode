@@ -19,6 +19,7 @@ import 'package:baocode/swarm/swarm_panel.dart';
 import 'package:baocode/swarm/swarm_policy.dart';
 import 'package:baocode/swarm/swarm_runtime.dart';
 import 'package:baocode/swarm/swarm_tools.dart';
+import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -760,6 +761,20 @@ void main() {
       expect(agentOf(worker).heard, hasLength(1));
     }
     expect(it.board.members['parser']!.held, isTrue);
+  });
+
+  test('what its workers take is counted with the lead\'s, those ended or '
+      'deleted since too', () async {
+    final (lead, [parser, docs]) = await swarmOf(['parser', 'docs']);
+    expect(UsageLedger.withWorkers(lead.id!), {lead.id, parser.id, docs.id});
+    expect(UsageLedger.withWorkers(parser.id!), {parser.id});
+    final gone = docs.id;
+    await swarm(lead.id, {'action': 'kill', 'name': 'docs'});
+    workspace.delete(docs);
+    expect(UsageLedger.withWorkers(lead.id!), contains(gone));
+    runtime.dispose();
+    expect(UsageLedger.withWorkers(lead.id!), {lead.id});
+    await begin();
   });
 
   test('ended: its turn stopped, not written to again; its helpers are the '
