@@ -1770,6 +1770,10 @@ class _ObservableConnection implements SshConnection {
 
   @override
   final SshTarget target;
+
+  @override
+  String get host => target.text;
+
   final MemoryLink _link;
   final StreamController<void> _changes = StreamController.broadcast();
 
