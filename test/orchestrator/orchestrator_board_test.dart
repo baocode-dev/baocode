@@ -223,6 +223,30 @@ void main() {
       );
       expect(emailIgnored.mentions, isEmpty);
       expect(emailIgnored.isAll, isFalse);
+
+      // Slash-delimited examples must NOT trigger broadcasts or partial backtracks.
+      final slashExamples = OrchestratorMentions.parseDetailed(
+        'Never send @all/@worker or foo/@all or @all/foo or @all/＠worker or @scope/pkg',
+        roster,
+      );
+      expect(slashExamples.isAll, isFalse);
+      expect(slashExamples.mentions, isEmpty);
+      expect(slashExamples.unknown, isEmpty);
+
+      // Standalone @all surrounded by normal punctuation / CJK still broadcasts.
+      for (final valid in [
+        '@all freeze schema',
+        '(@all) freeze',
+        'Thanks @all.',
+        '@all，先停一下',
+        '@all请暂停',
+      ]) {
+        expect(
+          OrchestratorMentions.parse(valid, roster).isAll,
+          isTrue,
+          reason: 'Expected broadcast for "$valid"',
+        );
+      }
     });
 
     test('strips fenced code blocks and inline backticks before extracting mentions', () {
@@ -407,9 +431,9 @@ Also cc @typo.
       expect(beToCoord.totalCount, 2);
     });
 
-    test('@all resets taskDone for woken non-paused non-killed members, keeping paused and killed untouched', () {
+    test('foldOrchestratorBoard replays broadcastTargets deterministically without depending on live probes', () {
       final t0 = DateTime.utc(2026, 12, 25, 12, 0, 0);
-      final events = [
+      final baseEvents = [
         OrchestratorEvent(
           seq: 1,
           ts: t0,
@@ -467,7 +491,32 @@ Also cc @typo.
           type: OrchestratorEventType.kill,
           name: 'w3',
         ),
-        // @all broadcast wakes w1 (not paused, not killed), skips w2 (paused) and w3 (killed).
+      ];
+
+      // 1. Legacy event without broadcastTargets NEVER reopens taskDone.
+      final legacyEvents = [
+        ...baseEvents,
+        OrchestratorEvent(
+          seq: 8,
+          ts: t0.add(const Duration(seconds: 7)),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '@all legacy broadcast',
+          isAll: true,
+        ),
+      ];
+      final legacySnap = foldOrchestratorBoard(
+        legacyEvents,
+        probeMember: (name, sid) =>
+            const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+      );
+      expect(legacySnap.memberByNameOrSession('w1')!.taskDone, isTrue);
+      expect(legacySnap.memberByNameOrSession('w1')!.holdsWriteLock, isFalse);
+
+      // 2. Persisted broadcastTargets: ['w1'] replays identically offline
+      //    (probeMember == null) and with live probes!
+      final targetedEvents = [
+        ...baseEvents,
         OrchestratorEvent(
           seq: 8,
           ts: t0.add(const Duration(seconds: 7)),
@@ -475,21 +524,60 @@ Also cc @typo.
           from: orchestratorCoordinatorName,
           text: '@all please rebase on main',
           isAll: true,
+          broadcastTargets: const ['w1'],
         ),
       ];
+      final offlineSnap = foldOrchestratorBoard(targetedEvents);
+      final liveSnap = foldOrchestratorBoard(
+        targetedEvents,
+        probeMember: (name, sid) =>
+            const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+      );
+      for (final snap in [offlineSnap, liveSnap]) {
+        expect(snap.memberByNameOrSession('w1')!.taskDone, isFalse);
+        expect(snap.memberByNameOrSession('w1')!.holdsWriteLock, isTrue);
+        expect(snap.memberByNameOrSession('w2')!.paused, isTrue);
+        expect(snap.memberByNameOrSession('w2')!.taskDone, isTrue);
+        expect(
+          snap.memberByNameOrSession('w3')!.status,
+          OrchestratorLiveStatus.killed,
+        );
+      }
 
-      final snap = foldOrchestratorBoard(events);
-      final w1 = snap.memberByNameOrSession('w1')!;
-      final w2 = snap.memberByNameOrSession('w2')!;
-      final w3 = snap.memberByNameOrSession('w3')!;
+      // 3. Round-trip empty broadcastTargets: [] distinguishes rejected/suppressed
+      //    broadcast from legacy null.
+      final rejectedEvent = OrchestratorEvent(
+        seq: 9,
+        ts: t0.add(const Duration(seconds: 8)),
+        type: OrchestratorEventType.post,
+        from: orchestratorCoordinatorName,
+        text: '@all blocked',
+        isAll: true,
+        broadcastTargets: const [],
+      );
+      final decoded = OrchestratorEvent.tryParseJsonLine(
+        rejectedEvent.toJsonLine(),
+      )!;
+      expect(decoded.broadcastTargets, isNotNull);
+      expect(decoded.broadcastTargets, isEmpty);
 
-      expect(w1.taskDone, isFalse);
-      expect(w1.holdsWriteLock, isTrue);
-      expect(w2.paused, isTrue);
-      expect(w2.taskDone, isTrue);
-      expect(w2.holdsWriteLock, isFalse);
-      expect(w3.status, OrchestratorLiveStatus.killed);
-      expect(w3.holdsWriteLock, isFalse);
+      // 4. [done] post containing isAll: true emits ZERO viaAll edges and never
+      //    reopens taskDone even if broadcastTargets were populated.
+      final doneBcastSnap = foldOrchestratorBoard([
+        ...baseEvents,
+        OrchestratorEvent(
+          seq: 8,
+          ts: t0.add(const Duration(seconds: 7)),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '[done] wrapped up @all',
+          isAll: true,
+          isDone: true,
+          broadcastTargets: const ['w1'],
+        ),
+      ]);
+      expect(doneBcastSnap.memberByNameOrSession('w1')!.taskDone, isTrue);
+      expect(doneBcastSnap.edges.where((e) => e.viaAllCount > 0), isEmpty);
     });
 
     test('unread excludes killed members, peer spawn briefs, own posts, and does not inflate lastReadSeq by lastPostSeq', () {
@@ -549,15 +637,46 @@ Also cc @typo.
 
       final snap = foldOrchestratorBoard(
         events,
+        probeMember: (name, sid) => name == 'w1'
+            ? const OrchestratorLiveProbe(isOpen: true, isStreaming: false)
+            : OrchestratorLiveProbe.empty,
         lastReadSeq: const {'w1': 1, 'w2': 2},
       );
       final w1 = snap.memberByNameOrSession('w1')!;
       final w2 = snap.memberByNameOrSession('w2')!;
 
-      // w1's real lastReadSeq stays 1 (not 4), unread counts #3 and #6 (NOT #2 spawn brief, NOT #4 own post).
+      // Live w1's real lastReadSeq stays 1 (not 4), unread counts #3 and #6 (NOT #2 spawn brief, NOT #4 own post).
       expect(w1.lastReadSeq, 1);
       expect(w1.lastPostSeq, 4);
       expect(w1.unreadCount, 2);
+
+      // Stopped w1 ignores legacy non-targeted @all (#6), counting only direct @w1 (#3).
+      final stoppedSnap = foldOrchestratorBoard(
+        events,
+        lastReadSeq: const {'w1': 1, 'w2': 2},
+      );
+      expect(stoppedSnap.memberByNameOrSession('w1')!.unreadCount, 1);
+
+      // Persisted broadcastTargets excluding w1 never count as unread even while live.
+      final excludedSnap = foldOrchestratorBoard(
+        [
+          ...events.take(5),
+          OrchestratorEvent(
+            seq: 6,
+            ts: t0.add(const Duration(seconds: 5)),
+            type: OrchestratorEventType.post,
+            from: orchestratorCoordinatorName,
+            text: '@all wrap up',
+            isAll: true,
+            broadcastTargets: const [],
+          ),
+        ],
+        probeMember: (name, sid) => name == 'w1'
+            ? const OrchestratorLiveProbe(isOpen: true, isStreaming: false)
+            : OrchestratorLiveProbe.empty,
+        lastReadSeq: const {'w1': 1, 'w2': 2},
+      );
+      expect(excludedSnap.memberByNameOrSession('w1')!.unreadCount, 1);
 
       // Killed member ALWAYS has unreadCount == 0.
       expect(w2.status, OrchestratorLiveStatus.killed);
