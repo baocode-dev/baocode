@@ -1,13 +1,32 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/ide/editor_preview.dart';
 import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/ide/ide_tab_bar.dart';
+import 'package:baocode/ide/ide_workspace.dart';
 import 'package:baocode/ide/services/editors.dart';
 import 'package:baocode/ide/workbench/services.dart';
+import 'package:baocode/settings/pages/general_page.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart'
+    show SettingsSwitchRow;
 
 import 'workbench/fake_files.dart';
+
+class _DelayedReadFiles extends TreeFiles {
+  _DelayedReadFiles(super.contents);
+
+  final Map<String, Completer<String>> pending = {};
+
+  @override
+  Future<String> read(String path, {bool force = false}) {
+    final completer = pending[path];
+    if (completer != null) return completer.future;
+    return super.read(path, force: force);
+  }
+}
 
 Finder _file(String name) =>
     find.descendant(of: find.byType(IdeExplorer), matching: find.text(name));
@@ -186,5 +205,97 @@ void main() {
     expect(_tabNames(tester), ['a.dart', 'c.dart']);
     expect(workspace.documents.map((doc) => doc.preview), [false, true]);
     expect(workspace.documents.first.path, preview.path);
+  });
+
+  testWidgets('double-clicking a slow file pins that file, not the prior tab', (
+    tester,
+  ) async {
+    final delayed = _DelayedReadFiles({
+      for (final MapEntry(:key, :value) in files.entries) inRoot(key): value,
+    });
+    final slowB = Completer<String>();
+    delayed.pending[inRoot('b.dart')] = slowB;
+    final workspace = await pumpWorkbench(tester, files, fileService: delayed);
+    await tester.pumpAndSettle();
+
+    await _open(tester, 'a.dart');
+    expect(workspace.documents.single.path, inRoot('a.dart'));
+    expect(workspace.documents.single.preview, isTrue);
+
+    await tester.tap(_file('b.dart'));
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(_file('b.dart'));
+    await tester.pump();
+    // While b.dart's read is still in flight, a.dart must remain a preview.
+    expect(workspace.documents.single.path, inRoot('a.dart'));
+    expect(workspace.documents.single.preview, isTrue);
+
+    slowB.complete('b');
+    await tester.pumpAndSettle();
+    expect(workspace.documents.map((doc) => doc.path), [
+      inRoot('a.dart'),
+      inRoot('b.dart'),
+    ]);
+    expect(workspace.documents[0].preview, isTrue);
+    expect(workspace.documents[1].preview, isFalse);
+    expect(workspace.active!.path, inRoot('b.dart'));
+  });
+
+  test('a superseded async preview open does not leak a second tab', () async {
+    final delayed = _DelayedReadFiles({
+      for (final MapEntry(:key, :value) in files.entries) inRoot(key): value,
+    });
+    final slowA = Completer<String>();
+    delayed.pending[inRoot('a.dart')] = slowA;
+    final workspace = IdeWorkspace(testRoot, files: delayed);
+    addTearDown(workspace.dispose);
+
+    final openA = workspace.open(inRoot('a.dart'), preview: true);
+    final openB = workspace.open(inRoot('b.dart'), preview: true);
+    await openB;
+    expect(workspace.documents.map((doc) => doc.path), [inRoot('b.dart')]);
+    expect(workspace.documents.single.preview, isTrue);
+
+    slowA.complete('a');
+    await openA;
+    expect(workspace.documents.map((doc) => doc.path), [inRoot('b.dart')]);
+    expect(workspace.documents.single.preview, isTrue);
+    expect(workspace.active!.path, inRoot('b.dart'));
+  });
+
+  testWidgets('GeneralSettingsPage rebuilds when EditorPreview.on changes', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    EditorPreview.on.value = true;
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: GeneralSettingsPage())),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Preview editors'),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    bool switchValue() => tester
+        .widget<SettingsSwitchRow>(
+          find.byWidgetPredicate(
+            (w) => w is SettingsSwitchRow && w.label == 'Preview editors',
+          ),
+        )
+        .value;
+
+    expect(switchValue(), isTrue);
+    EditorPreview.on.value = false;
+    await tester.pumpAndSettle();
+    expect(switchValue(), isFalse);
+    EditorPreview.on.value = true;
+    await tester.pumpAndSettle();
+    expect(switchValue(), isTrue);
   });
 }

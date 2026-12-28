@@ -191,7 +191,8 @@ class ExplorerViewPart extends StatelessWidget {
                                   preview: EditorPreview.on.value,
                                 ),
                               ),
-                              onPin: () => services.get<EditorService>().pin(),
+                              onPin: (path) =>
+                                  services.get<EditorService>().pinPath(path),
                               onMoved: workspace.moved,
                               onDeleted: workspace.deleted,
                               unsavedIn: (path) => workspace

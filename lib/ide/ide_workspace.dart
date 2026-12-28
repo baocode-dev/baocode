@@ -892,6 +892,7 @@ class IdeWorkspace extends ChangeNotifier
   final Map<IdeDocument, StreamSubscription<EditorContentChangeEvent>>
   _previewWatches = {};
   final Map<String, Future<DecodedFileText>> _reads = {};
+  final Set<String> _pendingPins = {};
 
   Future<DecodedFileText> _readFile(
     String path, {
@@ -978,6 +979,14 @@ class IdeWorkspace extends ChangeNotifier
           .where((d) => d.path == path && !d.readOnly && d.isLocal == local)
           .firstOrNull;
 
+  /// The normalized tab key for [path].
+  String documentKey(String path, {bool local = false}) {
+    final isLocal = local && files is IdeHostFiles;
+    final pathContext = isLocal ? p.context : paths;
+    final normalized = pathContext.normalize(pathContext.absolute(path));
+    return isLocal ? '${IdeDocument.localPrefix}$normalized' : normalized;
+  }
+
   /// Makes [doc] a normal tab, the active one when [doc] is omitted.
   /// One that is not a preview is left as it is.
   void pin([IdeDocument? doc]) {
@@ -986,6 +995,18 @@ class IdeWorkspace extends ChangeNotifier
     target.preview = false;
     _dropPreview(target);
     notifyListeners();
+  }
+
+  /// Pins the tab for [path] when it is already open, or marks its in-flight
+  /// read to open pinned so a double-click never pins another tab.
+  void pinPath(String path, {bool local = false}) {
+    if (_disposed) return;
+    final key = documentKey(path, local: local);
+    if (_documents.where((d) => d.key == key).firstOrNull case final open?) {
+      pin(open);
+      return;
+    }
+    if (_reads.containsKey(key)) _pendingPins.add(key);
   }
 
   /// The preview an opening preview replaces: the clean one. A dirty
@@ -1065,7 +1086,7 @@ class IdeWorkspace extends ChangeNotifier
     final isLocal = local && files is IdeHostFiles;
     final pathContext = isLocal ? p.context : paths;
     path = pathContext.normalize(pathContext.absolute(path));
-    final key = isLocal ? '${IdeDocument.localPrefix}$path' : path;
+    final key = documentKey(path, local: local);
     _dropReveal(key);
     final request = ++_selection;
     if (_documents.where((d) => d.key == key).firstOrNull
@@ -1102,6 +1123,8 @@ class IdeWorkspace extends ChangeNotifier
         if (identical(_reads[key], read)) _reads.remove(key);
       }
     }
+    final pinned = _pendingPins.remove(key);
+    final effectivePreview = preview && !pinned;
     if (_disposed) {
       _release(doc);
       return;
@@ -1109,12 +1132,16 @@ class IdeWorkspace extends ChangeNotifier
     if (_documents.where((d) => d.key == doc.key).firstOrNull
         case final open?) {
       _release(doc);
-      if (!preview) pin(open);
+      if (!effectivePreview) pin(open);
       if (request == _selection) select(open.key);
       return;
     }
-    if (preview) doc.preview = true;
-    final previous = preview ? _replaceablePreview() : null;
+    if (effectivePreview && request != _selection) {
+      _release(doc);
+      return;
+    }
+    if (effectivePreview) doc.preview = true;
+    final previous = effectivePreview ? _replaceablePreview() : null;
     if (previous != null && request == _selection) {
       _replacePreview(previous, doc);
     } else {
@@ -2224,6 +2251,7 @@ class IdeWorkspace extends ChangeNotifier
       unawaited(watch.cancel());
     }
     _previewWatches.clear();
+    _pendingPins.clear();
     _deferredSync.clear();
     unawaited(_virtualChanges?.cancel());
     _changesTimer?.cancel();

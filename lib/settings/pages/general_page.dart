@@ -343,6 +343,7 @@ class GeneralSettingsPage extends StatelessWidget {
         ?settings,
         TerminalCopyOnSelection.on,
         ExplorerCompactFolders.on,
+        EditorPreview.on,
         FileEncodingSettings.defaultEncoding,
         FileEncodingSettings.autoGuess,
       ]),

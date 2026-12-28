@@ -819,8 +819,8 @@ class IdeExplorer extends StatefulWidget {
   final void Function(String path, bool focusEditor) onOpen;
 
   /// A double click on a file, after the click that opened it: pins that
-  /// preview. None: the second click is another click.
-  final VoidCallback? onPin;
+  /// preview by path. None: the second click is another click.
+  final ValueChanged<String>? onPin;
   final FocusNode? focusNode;
 
   /// For the rows' colors and letters.
@@ -2508,7 +2508,9 @@ class IdeExplorerState extends State<IdeExplorer>
                     _focusNode.requestFocus();
                     _click(row, segment: segment);
                   },
-                  onDoubleTap: row.isDirectory ? null : widget.onPin,
+                  onDoubleTap: row.isDirectory || widget.onPin == null
+                      ? null
+                      : () => widget.onPin!(row.path),
                   onContextMenu: (position, segment) {
                     _focusNode.requestFocus();
                     unawaited(_showMenu(position, row, segment: segment));
