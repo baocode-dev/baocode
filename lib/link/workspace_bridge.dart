@@ -257,6 +257,13 @@ class WorkspaceBridge {
   static String idOf(AgentThread thread) =>
       _ids[thread] ??= thread.id ?? 'new-$_run-${_nextId++}';
 
+  /// The initial synthetic `new-*` handle assigned to [thread] before its
+  /// persistent kernel session id arrived, if any.
+  static String? syntheticAliasOf(AgentThread thread) => switch (_ids[thread]) {
+    final id? when id.startsWith('new-') => id,
+    _ => null,
+  };
+
   /// [thread]'s session's own id, when the phones know it by another
   /// ([idOf]: given before it had a session, and kept for the run). That
   /// is what the agents' tools call it ([SessionTools.idOf]), and so what

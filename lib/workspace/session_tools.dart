@@ -336,7 +336,21 @@ abstract final class SessionTools {
         found = findThreadById(raw);
       }
       if (found == null && raw != null && raw.isNotEmpty) {
-        if (_matchesCallerQuery(workspace, call, raw)) {
+        final callerMatch = _matchesCallerQuery(workspace, call, raw);
+        if (callerMatch == _CallerMatch.exact) {
+          throw ArgumentError('That is this conversation.');
+        }
+        if (callerMatch == _CallerMatch.prefix) {
+          final prefixMatches = _prefixMatches(chats(call), raw);
+          if (prefixMatches.isNotEmpty) {
+            final caller = _callerOf(workspace, call);
+            throw StateError(
+              _formatAmbiguous(raw, [
+                ?caller,
+                ...prefixMatches,
+              ], extraId: caller == null ? call.sessionId : null),
+            );
+          }
           throw ArgumentError('That is this conversation.');
         }
         return resolveThread(chats(call), raw);
@@ -1512,7 +1526,7 @@ abstract final class SessionTools {
     }
   }
 
-  /// Resolves [rawQuery] against [candidates] using a 4-tier deterministic
+  /// Resolves [rawQuery] against [candidates] using a 3-tier deterministic
   /// lookup shared by `session_*` and `bot_*` tools:
   /// 1. Exact ID match (`thread.id`, `BotTools.idOf(thread)`, or synthetic
   ///    `new-*` alias).
@@ -1521,9 +1535,8 @@ abstract final class SessionTools {
   ///    (never Tier 2 prefix match) so an archived/deleted `new-<run>-1` cannot
   ///    prefix-match a live `new-<run>-10`.
   /// 3. Unique case-insensitive exact title match.
-  /// 4. Unique case-insensitive title substring match.
   ///
-  /// Throws a [StateError] listing matching candidates whenever tiers 2–4 are
+  /// Throws a [StateError] listing matching candidates whenever tiers 2–3 are
   /// ambiguous so callers never act on the wrong conversation.
   static AgentThread resolveThread(
     Iterable<AgentThread> candidates,
@@ -1532,7 +1545,9 @@ abstract final class SessionTools {
   }) {
     final query = rawQuery.trim();
     if (query.isEmpty) {
-      throw StateError('$notFoundLabel $rawQuery. List them with session_list.');
+      throw StateError(
+        '$notFoundLabel $rawQuery. List them with session_list.',
+      );
     }
     final list = candidates is List<AgentThread>
         ? candidates
@@ -1548,19 +1563,10 @@ abstract final class SessionTools {
     // Tier 2: Unique case-insensitive ID prefix match (8+ characters).
     // Synthetic new-* handles are excluded from prefix matching so an archived
     // or deleted new-<run>-1 never prefix-matches a live new-<run>-10.
-    if (lower.length >= minShortPrefixLength && !lower.startsWith('new-')) {
-      final prefixMatches = [
-        for (final thread in list)
-          if (_idsOf(thread).any((id) {
-            final idLower = id.toLowerCase();
-            return !idLower.startsWith('new-') && idLower.startsWith(lower);
-          }))
-            thread,
-      ];
-      if (prefixMatches.length == 1) return prefixMatches.single;
-      if (prefixMatches.length > 1) {
-        throw StateError(_formatAmbiguous(query, prefixMatches));
-      }
+    final prefixMatches = _prefixMatches(list, query);
+    if (prefixMatches.length == 1) return prefixMatches.single;
+    if (prefixMatches.length > 1) {
+      throw StateError(_formatAmbiguous(query, prefixMatches));
     }
 
     // Tier 3: Unique case-insensitive exact title match.
@@ -1573,24 +1579,38 @@ abstract final class SessionTools {
       throw StateError(_formatAmbiguous(query, exactTitleMatches));
     }
 
-    // Tier 4: Unique case-insensitive title substring match.
-    final substringTitleMatches = [
-      for (final thread in list)
-        if (thread.title.toLowerCase().contains(lower)) thread,
-    ];
-    if (substringTitleMatches.length == 1) return substringTitleMatches.single;
-    if (substringTitleMatches.length > 1) {
-      throw StateError(_formatAmbiguous(query, substringTitleMatches));
-    }
-
     throw StateError('$notFoundLabel $rawQuery. List them with session_list.');
   }
 
-  static String _formatAmbiguous(String query, List<AgentThread> matches) {
+  static List<AgentThread> _prefixMatches(
+    Iterable<AgentThread> candidates,
+    String rawQuery,
+  ) {
+    final lower = rawQuery.trim().toLowerCase();
+    if (lower.length < minShortPrefixLength || lower.startsWith('new-')) {
+      return const [];
+    }
+    return [
+      for (final thread in candidates)
+        if (_idsOf(thread).any((id) {
+          final idLower = id.toLowerCase();
+          return !idLower.startsWith('new-') && idLower.startsWith(lower);
+        }))
+          thread,
+    ];
+  }
+
+  static String _formatAmbiguous(
+    String query,
+    List<AgentThread> matches, {
+    String? extraId,
+  }) {
     const maxListed = 10;
+    final total = matches.length + (extraId == null ? 0 : 1);
     final lines = [
-      'Ambiguous session "$query" matches ${matches.length} conversations. '
+      'Ambiguous session "$query" matches $total conversations. '
           'Specify a full or longer session id:',
+      if (extraId != null) '  $extraId | (this conversation)',
       for (final thread in matches.take(maxListed))
         '  ${idOf(thread)} | ${thread.project.name} | ${thread.title}',
       if (matches.length > maxListed)
@@ -1599,31 +1619,29 @@ abstract final class SessionTools {
     return lines.join('\n');
   }
 
-  static bool _matchesCallerQuery(
+  static _CallerMatch _matchesCallerQuery(
     Workspace workspace,
     ClaudeSdkCall call,
     String rawQuery,
   ) {
     final query = rawQuery.trim();
-    if (query.isEmpty) return false;
+    if (query.isEmpty) return _CallerMatch.none;
     final lower = query.toLowerCase();
     final caller = _callerOf(workspace, call);
     final ids = <String>{
       if (call.sessionId case final sid? when sid.isNotEmpty) sid,
       if (caller != null) ..._idsOf(caller),
     };
-    final allowPrefix =
-        lower.length >= minShortPrefixLength && !lower.startsWith('new-');
-    for (final id in ids) {
-      if (id == query) return true;
-      if (allowPrefix) {
+    if (ids.contains(query)) return _CallerMatch.exact;
+    if (lower.length >= minShortPrefixLength && !lower.startsWith('new-')) {
+      for (final id in ids) {
         final idLower = id.toLowerCase();
         if (!idLower.startsWith('new-') && idLower.startsWith(lower)) {
-          return true;
+          return _CallerMatch.prefix;
         }
       }
     }
-    return false;
+    return _CallerMatch.none;
   }
 
   /// The conversation [id] names ([idOf], the one it went by before its
@@ -2117,3 +2135,5 @@ class _Reports {
 
   void dispose() => workspace.removeListener(_changed);
 }
+
+enum _CallerMatch { none, exact, prefix }

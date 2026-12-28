@@ -50,23 +50,13 @@ abstract final class BotTools {
   /// Who [tool] is for, if a bot's.
   static BotToolAccess? abilityOf(String tool) => _access[tool];
 
-  static final Expando<String> _syntheticAliases = Expando<String>(
-    'bot synthetic alias',
-  );
-
   /// [thread]'s id, as the phones have it.
-  static String idOf(AgentThread thread) {
-    final id = WorkspaceBridge.idOf(thread);
-    if (id.startsWith('new-')) {
-      _syntheticAliases[thread] ??= id;
-    }
-    return id;
-  }
+  static String idOf(AgentThread thread) => WorkspaceBridge.idOf(thread);
 
   /// The initial synthetic `new-*` handle assigned to [thread] before its
   /// persistent kernel session id arrived, if any.
   static String? syntheticAliasOf(AgentThread thread) =>
-      _syntheticAliases[thread];
+      WorkspaceBridge.syntheticAliasOf(thread);
 
   static void register(Bots bots) {
     unregister();
@@ -111,11 +101,7 @@ abstract final class BotTools {
       if (id is! String || id.trim().isEmpty) {
         throw StateError('No chat $id. List them with session_list.');
       }
-      return SessionTools.resolveThread(
-        chats(),
-        id,
-        notFoundLabel: 'No chat',
-      );
+      return SessionTools.resolveThread(chats(), id, notFoundLabel: 'No chat');
     }
 
     String text(Map<String, Object?> input, String key) {
