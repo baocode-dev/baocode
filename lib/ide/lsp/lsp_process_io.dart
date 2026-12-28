@@ -31,6 +31,7 @@ class _IoLspProcess implements LspProcess {
   final Process _process;
   bool _stopRequested = false;
   bool _stdinClosed = false;
+  Future<void>? _closeStdinFuture;
 
   @override
   int get pid => _process.pid;
@@ -54,9 +55,12 @@ class _IoLspProcess implements LspProcess {
   }
 
   @override
-  Future<void> closeStdin() async {
-    if (_stdinClosed) return;
+  Future<void> closeStdin() {
     _stdinClosed = true;
+    return _closeStdinFuture ??= _doCloseStdin();
+  }
+
+  Future<void> _doCloseStdin() async {
     try {
       await _process.stdin.close();
     } on Object {
@@ -67,25 +71,28 @@ class _IoLspProcess implements LspProcess {
   @override
   void kill({bool force = false}) {
     _stopRequested = true;
-    unawaited(closeStdin());
+    // Signal the process tree before closing stdin so EOF-triggered self-exit
+    // cannot race ahead of descendant discovery or SIGTERM delivery.
     unawaited(
       stopProcessTree(
         _process.pid,
         exited: _process.exitCode.then<void>((_) {}),
         timeout: const Duration(milliseconds: 1500),
         force: force,
-      ),
+        onSignaled: () => unawaited(closeStdin()),
+      ).whenComplete(closeStdin),
     );
   }
 
   Future<void> _stop(Duration timeout) async {
     _stopRequested = true;
-    await closeStdin();
     await stopProcessTree(
       _process.pid,
       exited: _process.exitCode.then<void>((_) {}),
       timeout: timeout,
+      onSignaled: () => unawaited(closeStdin()),
     );
+    await closeStdin();
   }
 }
 
@@ -154,11 +161,8 @@ abstract final class LspProcesses {
       // artifacts, caches and dependency trees before attaching watches.
       return watchRecursively(
         root,
-        skip: (dir) => shouldSkipWatchDirectory(
-          dir,
-          paths: p.context,
-          existsSync: exists,
-        ),
+        skip: (dir) =>
+            shouldSkipWatchDirectory(dir, paths: p.context, existsSync: exists),
       ).map(
         (event) => LspFileEvent(event.path, switch (event.change) {
           WatchChange.created => LspFileChangeType.created,

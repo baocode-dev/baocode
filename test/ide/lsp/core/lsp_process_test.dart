@@ -1,6 +1,7 @@
 @TestOn('mac-os || linux')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -50,11 +51,34 @@ void main() {
       expect(entry['parent'], pid);
       expect(entry['command'], contains('fake_lsp_server.dart --as-a-test'));
 
-      await stopLspProcesses();
-      expect(process.stopRequested, isTrue);
-      expect(await process.exitCode, isNot(0));
-      expect(processRunning(process.pid), isFalse);
-      await until(() => listed().isEmpty);
+      // Wait until the fake server is actively reading stdin so stopAll
+      // exercises the signal-before-EOF path deterministically instead of
+      // racing Dart VM startup.
+      final ready = Completer<void>();
+      final outSub = process.stdout.listen((_) {
+        if (!ready.isCompleted) ready.complete();
+      });
+      try {
+        final probe = utf8.encode(
+          jsonEncode({
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'fake/state',
+            'params': {},
+          }),
+        );
+        process.write(ascii.encode('Content-Length: ${probe.length}\r\n\r\n'));
+        process.write(probe);
+        await ready.future.timeout(const Duration(seconds: 5));
+
+        await stopLspProcesses();
+        expect(process.stopRequested, isTrue);
+        expect(await process.exitCode, isNot(0));
+        expect(processRunning(process.pid), isFalse);
+        await until(() => listed().isEmpty);
+      } finally {
+        await outSub.cancel();
+      }
     },
   );
 

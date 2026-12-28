@@ -56,11 +56,10 @@ List<int> descendantPidsSync(int rootPid) {
 Future<List<int>> descendantPids(int rootPid) async {
   if (Platform.isWindows || rootPid <= 1) return const [];
   try {
-    final result = await runCommandOnProcessIsolate(
-      'ps',
-      const ['-eo', 'pid=,ppid='],
-      timeout: const Duration(seconds: 3),
-    );
+    final result = await runCommandOnProcessIsolate('ps', const [
+      '-eo',
+      'pid=,ppid=',
+    ], timeout: const Duration(seconds: 3));
     if (result.exitCode != 0) return const [];
     return parseDescendantPids(rootPid, '${result.stdout}');
   } on Object {
@@ -76,25 +75,23 @@ Future<bool> isProcessAlive(int targetPid, {bool useIsolate = true}) async {
   if (Platform.isWindows) {
     try {
       final result = useIsolate
-          ? await runCommandOnProcessIsolate(
-              'tasklist',
-              ['/FI', 'PID eq $targetPid', '/NH'],
-              timeout: const Duration(seconds: 3),
-            )
+          ? await runCommandOnProcessIsolate('tasklist', [
+              '/FI',
+              'PID eq $targetPid',
+              '/NH',
+            ], timeout: const Duration(seconds: 3))
           : await Process.run('tasklist', ['/FI', 'PID eq $targetPid', '/NH']);
-      return result.exitCode == 0 &&
-          '${result.stdout}'.contains('$targetPid');
+      return result.exitCode == 0 && '${result.stdout}'.contains('$targetPid');
     } on Object {
       return false;
     }
   }
   try {
     final result = useIsolate
-        ? await runCommandOnProcessIsolate(
-            'kill',
-            ['-0', '$targetPid'],
-            timeout: const Duration(seconds: 2),
-          )
+        ? await runCommandOnProcessIsolate('kill', [
+            '-0',
+            '$targetPid',
+          ], timeout: const Duration(seconds: 2))
         : await Process.run('kill', ['-0', '$targetPid']);
     return result.exitCode == 0;
   } on Object {
@@ -110,11 +107,12 @@ Future<String?> processCommandLine(
   if (Platform.isWindows || targetPid <= 1) return null;
   try {
     final result = useIsolate
-        ? await runCommandOnProcessIsolate(
-            'ps',
-            ['-o', 'command=', '-p', '$targetPid'],
-            timeout: const Duration(seconds: 2),
-          )
+        ? await runCommandOnProcessIsolate('ps', [
+            '-o',
+            'command=',
+            '-p',
+            '$targetPid',
+          ], timeout: const Duration(seconds: 2))
         : await Process.run('ps', ['-o', 'command=', '-p', '$targetPid']);
     if (result.exitCode != 0) return null;
     final line = '${result.stdout}'.trim();
@@ -154,28 +152,36 @@ void killProcessTree(
 /// Asynchronously terminates [targetPid] and its entire descendant tree
 /// without blocking the isolate: polite SIGTERM first (when not [force]),
 /// escalating to SIGKILL after [timeout] if any process in the tree survives.
+///
+/// If [onSignaled] is given, it runs right after descendants are snapshotted
+/// and the initial signal is sent (before waiting for exit), so callers can
+/// close stdin without racing EOF-triggered self-exit against descendant
+/// discovery or signal delivery.
 Future<void> stopProcessTree(
   int targetPid, {
   Future<void>? exited,
   Duration timeout = const Duration(seconds: 2),
   bool force = false,
   bool useIsolate = true,
+  void Function()? onSignaled,
 }) async {
   if (targetPid <= 1 || targetPid == pid) return;
   if (Platform.isWindows) {
     try {
       if (useIsolate) {
-        await runCommandOnProcessIsolate(
-          'taskkill',
-          ['/T', '/F', '/PID', '$targetPid'],
-          timeout: const Duration(seconds: 5),
-        );
+        await runCommandOnProcessIsolate('taskkill', [
+          '/T',
+          '/F',
+          '/PID',
+          '$targetPid',
+        ], timeout: const Duration(seconds: 5));
       } else {
         await Process.run('taskkill', ['/T', '/F', '/PID', '$targetPid']);
       }
     } on Object {
       Process.killPid(targetPid);
     }
+    onSignaled?.call();
     if (exited != null) {
       await exited.timeout(timeout, onTimeout: () {});
     }
@@ -190,6 +196,7 @@ Future<void> stopProcessTree(
   for (var i = initialDescendants.length - 1; i >= 0; i--) {
     Process.killPid(initialDescendants[i], signal);
   }
+  onSignaled?.call();
 
   if (force) {
     if (exited != null) {
