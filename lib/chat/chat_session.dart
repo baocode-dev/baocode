@@ -274,10 +274,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
           _holdQueued(id, item);
         case TurnStarted(:final turnId):
           _userStoppedTurnId = null;
+          _lastTurnUserStopped = false;
           _pendingQueuedIds.remove(turnId);
           _queueOrder.remove(turnId);
         case TurnEnded(:final turnId, :final interrupted):
           final wasUserStop = _userStoppedTurnId == turnId;
+          _lastTurnUserStopped = wasUserStop;
           if (wasUserStop) _userStoppedTurnId = null;
           final kernelHandlesErrorHold = switch (_kernel) {
             final QueuesMessages q => q.holdsQueuedOnError,
@@ -1207,6 +1209,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Whether the last turn to end was stopped rather than done.
   bool get lastTurnInterrupted => _transcript.lastTurnInterrupted;
 
+  /// Whether the last turn to end was stopped explicitly by [stop] or
+  /// preempted via `send(now: true)` / [sendQueuedNow].
+  bool get lastTurnUserStopped => _lastTurnUserStopped;
+
   /// Whether the last turn to end was one the agent took up on its own,
   /// e.g. about a background subagent's report.
   bool get lastTurnUnprompted => _transcript.lastTurnUnprompted;
@@ -1843,6 +1849,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     // history edit box immediately rather than on a later unrelated event.
     final countsAsUserSend = fromUser && !isAgentMessage;
     if (countsAsUserSend) _userSendSeq++;
+    if (!wasBusy) _lastTurnUserStopped = false;
     if (wasBusy && now) _userStoppedTurnId = _transcript.activeTurn;
     _kernel.send(turn);
     if (wasBusy && kernelIndex != null) {
@@ -1912,6 +1919,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// [sendQueuedNow] / `send(now: true)`, so [TurnEnded] distinguishes an
   /// explicit user stop from an unexpected/error interruption.
   String? _userStoppedTurnId;
+
+  bool _lastTurnUserStopped = false;
 
   /// Turn ids currently being cancelled from the kernel to move into
   /// [_heldQueued], kept in [_queueOrder] so their slot is preserved.

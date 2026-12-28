@@ -849,6 +849,14 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (trimmedName.isEmpty) {
       throw ArgumentError.value(name, 'name', 'Worker name must not be empty');
     }
+    if (_isReservedMemberName(trimmedName)) {
+      throw OrchestratorGateException(
+        code: 'reserved_member_name',
+        message: 'Cannot spawn worker with reserved name "$trimmedName".',
+        nextAction: 'Allocate a unique short name via allocateShortName().',
+      );
+    }
+    final lowerName = trimmedName.toLowerCase();
     final trimmedSid = sessionId.trim();
     final canonicalAgent = canonicalOrchestratorAgentId(agent);
     final normalizedFiles = [
@@ -859,7 +867,6 @@ class OrchestratorRuntime extends ChangeNotifier {
 
     // Defense-in-depth: re-verify duplicate active name & files_owned overlap
     // against both snapshot members and other in-flight reservations.
-    final lowerName = trimmedName.toLowerCase();
     for (final active in snapshot.members) {
       if (active.status != OrchestratorLiveStatus.killed &&
           active.name.toLowerCase() == lowerName) {
@@ -1131,25 +1138,27 @@ class OrchestratorRuntime extends ChangeNotifier {
     // Do NOT advance the sender's read cursor across earlier unread peer
     // messages — only advance when no unread messages exist between prevRead
     // and this newly appended seq.
-    final killedBefore = {
-      for (final m in preSnap.members)
-        if (m.status == OrchestratorLiveStatus.killed) m.name,
-    };
-    final prevRead = lastReadSeqFor(canonicalFrom);
-    final hasEarlierUnread = preSnap.messages.any(
-      (m) =>
-          m.seq > prevRead &&
-          m.seq < event.seq &&
-          isOrchestratorMessageUnreadFor(
-            m,
-            canonicalFrom,
-            killedMembers: killedBefore,
-          ),
-    );
-    if (!hasEarlierUnread) {
-      _lastReadSeq[canonicalFrom] = math.max(prevRead, event.seq);
-      _invalidateSnapshot();
-      _schedulePersistReadCursors();
+    if (!isOrchestratorSystemName(canonicalFrom)) {
+      final killedBefore = {
+        for (final m in preSnap.members)
+          if (m.status == OrchestratorLiveStatus.killed) m.name,
+      };
+      final prevRead = lastReadSeqFor(canonicalFrom);
+      final hasEarlierUnread = preSnap.messages.any(
+        (m) =>
+            m.seq > prevRead &&
+            m.seq < event.seq &&
+            isOrchestratorMessageUnreadFor(
+              m,
+              canonicalFrom,
+              killedMembers: killedBefore,
+            ),
+      );
+      if (!hasEarlierUnread) {
+        _lastReadSeq[canonicalFrom] = math.max(prevRead, event.seq);
+        _invalidateSnapshot();
+        _schedulePersistReadCursors();
+      }
     }
 
     if (canonicalFrom == orchestratorCoordinatorName &&
@@ -2120,13 +2129,20 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Allocates a unique readable short name (e.g. `前端`, `前端-2`) derived from
   /// [rawName], accounting for both current board members and active in-flight
   /// spawn reservations.
+  static bool _isReservedMemberName(String name) {
+    final trimmed = name.trim();
+    final lower = trimmed.toLowerCase();
+    return trimmed == orchestratorCoordinatorName ||
+        lower == 'coordinator' ||
+        lower == 'all' ||
+        trimmed == '所有人' ||
+        trimmed == '全体' ||
+        isOrchestratorSystemName(trimmed);
+  }
+
   String allocateShortName(String rawName) {
     var base = rawName.trim().replaceAll(RegExp(r'\s+'), '-');
-    final lowerBase = base.toLowerCase();
-    if (base.isEmpty ||
-        base == orchestratorCoordinatorName ||
-        lowerBase == 'coordinator' ||
-        lowerBase == 'all') {
+    if (base.isEmpty || _isReservedMemberName(base)) {
       base = '成员';
     }
     final taken = {
@@ -2433,6 +2449,9 @@ class OrchestratorRuntime extends ChangeNotifier {
         trimmed.toLowerCase() == 'coordinator' ||
         trimmed == orchestratorCoordinatorName) {
       return orchestratorCoordinatorName;
+    }
+    if (isOrchestratorSystemName(trimmed)) {
+      return orchestratorSystemName;
     }
     final member = snapshot.memberByNameOrSession(trimmed);
     return member?.name ?? trimmed;

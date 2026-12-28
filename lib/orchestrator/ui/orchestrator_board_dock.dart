@@ -496,7 +496,8 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
       _openMember(context, match);
       return;
     }
-    if (!isOrchestratorCoordinatorName(name)) {
+    if (!isOrchestratorCoordinatorName(name) &&
+        !isOrchestratorSystemName(name)) {
       SessionLinks.of(context)?.open(name);
     }
   }
