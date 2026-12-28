@@ -69,38 +69,35 @@ void main() {
     );
   });
 
-  test(
-    'safetyCodeV3 is symmetric regardless of argument order and binds nonces',
-    () {
-      final nA = Uint8List.fromList([1, 2, 3, 4]);
-      final nB = Uint8List.fromList([9, 8, 7, 6]);
-      final ab = safetyCodeV3(desktop.publicKey, phone.publicKey, nA, nB);
-      final ba = safetyCodeV3(phone.publicKey, desktop.publicKey, nB, nA);
-      expect(ab, hasLength(4));
-      expect(ab.every((group) => RegExp(r'^\d{3}$').hasMatch(group)), isTrue);
-      expect(ab, ba);
-      // Changing either nonce changes the code.
-      final nB2 = Uint8List.fromList([9, 8, 7, 5]);
-      expect(
-        safetyCodeV3(desktop.publicKey, phone.publicKey, nA, nB2),
-        isNot(ab),
-      );
-      // Equal keys still order deterministically by nonce.
-      final sameKey1 = safetyCodeV3(
+  test('safetyCodeV3 matches canonical baocode-sas-v3 format, is symmetric, and binds nonces', () {
+    final nA = Uint8List.fromList(List.generate(16, (i) => i + 1));
+    final nB = Uint8List.fromList(List.generate(16, (i) => 100 + i));
+    final ab = safetyCodeV3(desktop.publicKey, phone.publicKey, nA, nB);
+    final ba = safetyCodeV3(phone.publicKey, desktop.publicKey, nB, nA);
+    expect(ab, hasLength(2));
+    expect(ab.every((group) => RegExp(r'^\d{3}$').hasMatch(group)), isTrue);
+    expect(ab, ba);
+    // Changing either nonce changes the code.
+    final nB2 = Uint8List.fromList(nB)..[15] ^= 0x01;
+    expect(
+      safetyCodeV3(desktop.publicKey, phone.publicKey, nA, nB2),
+      isNot(ab),
+    );
+    // Equal keys still order deterministically by nonce.
+    final sameKey1 = safetyCodeV3(desktop.publicKey, desktop.publicKey, nA, nB);
+    final sameKey2 = safetyCodeV3(desktop.publicKey, desktop.publicKey, nB, nA);
+    expect(sameKey1, sameKey2);
+    // Non-16-byte nonces are strictly rejected.
+    expect(
+      () => safetyCodeV3(
         desktop.publicKey,
-        desktop.publicKey,
-        nA,
-        nB,
-      );
-      final sameKey2 = safetyCodeV3(
-        desktop.publicKey,
-        desktop.publicKey,
-        nB,
-        nA,
-      );
-      expect(sameKey1, sameKey2);
-    },
-  );
+        phone.publicKey,
+        Uint8List(4),
+        Uint8List(4),
+      ),
+      throwsArgumentError,
+    );
+  });
 
   test('identities go through JSON; one of before is none', () {
     final again = LinkIdentity.fromJson(desktop.toJson())!;

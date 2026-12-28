@@ -3,12 +3,15 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:bao_iroh/bao_iroh.dart';
+import 'package:bao_proto/bao_proto.dart';
 
 import 'connection.dart';
 import 'identity.dart';
 import 'node.dart';
 import 'pairing.dart';
 import 'public_address.dart';
+import 'v3/iroh_v3_transport.dart';
+import 'v3/v3_handshake.dart';
 
 /// Looks up a hostname to its IP addresses (defaults to [InternetAddress.lookup]).
 typedef HostLookup = Future<List<InternetAddress>> Function(
@@ -87,13 +90,77 @@ Future<List<String>> resolveDialAddrs(
   return out.toList();
 }
 
-/// The link's ALPN: what both ends speak.
+/// The legacy link v2 ALPN.
 const linkAlpn = 'baocode/link/2';
+
+/// Protocol v3 ALPN (`baocode/v3`).
+const linkV3Alpn = alpnV3;
+
+/// Default dual-ALPN offer list preferring Protocol v3 with seamless fallback
+/// to legacy `baocode/link/2`.
+const linkDualAlpns = [alpnV3, linkAlpn];
+
+/// Result of dual-ALPN negotiation on an [IrohLinkNode].
+sealed class NegotiatedLinkConnection {
+  const NegotiatedLinkConnection();
+
+  String get remote;
+  String get negotiatedAlpn;
+  bool get isV3;
+  void close([int code = 0]);
+}
+
+/// Negotiated `baocode/v3` connection backed by [IrohV3Connection].
+final class NegotiatedV3Connection extends NegotiatedLinkConnection {
+  const NegotiatedV3Connection(this.connection);
+
+  final IrohV3Connection connection;
+
+  @override
+  String get remote => connection.remote;
+
+  @override
+  String get negotiatedAlpn => connection.negotiatedAlpn;
+
+  @override
+  bool get isV3 => true;
+
+  @override
+  void close([int code = 0]) => connection.close(code);
+}
+
+/// Negotiated legacy `baocode/link/2` fallback connection.
+final class NegotiatedV2Connection extends NegotiatedLinkConnection {
+  const NegotiatedV2Connection(this.connection);
+
+  final IrohLinkConnection connection;
+
+  @override
+  String get remote => connection.remote;
+
+  @override
+  String get negotiatedAlpn => linkAlpn;
+
+  @override
+  bool get isV3 => false;
+
+  @override
+  void close([int code = 0]) => connection.close(code);
+}
 
 /// A [LinkNode] over iroh: QUIC, straight to the other end when the
 /// network lets it, through a relay when not.
+///
+/// Supports both legacy `baocode/link/2` and dual-ALPN
+/// `['baocode/v3', 'baocode/link/2']` operation with TLS 0-RTT and automatic
+/// downgrade via [V3AlpnNegotiator].
 class IrohLinkNode implements LinkNode {
-  IrohLinkNode._(this._endpoint, this._lookupHost);
+  IrohLinkNode._(
+    this._endpoint,
+    this._lookupHost, {
+    required this.supportsV3,
+    required this._alpnNegotiator,
+  });
 
   /// iroh's warnings and errors, forwarded from native code (deduplicated
   /// once a minute per distinct line).
@@ -108,20 +175,37 @@ class IrohLinkNode implements LinkNode {
   /// [portmap] false: disables automatic UPnP / NAT-PMP / PCP port mapping.
   /// [externalAddrs]: static external socket addresses (`ip:port`, `[ip6]:port`)
   /// advertised directly by the endpoint.
+  ///
+  /// Defaults to legacy [linkAlpn] so existing v2 callers remain unchanged;
+  /// pass `alpns: linkDualAlpns` (or use [bindDual]) to enable dual-ALPN
+  /// `['baocode/v3', 'baocode/link/2']`.
   static Future<IrohLinkNode> bind({
     required LinkIdentity identity,
     required List<String> relays,
+    String alpn = linkAlpn,
+    List<String>? alpns,
+    bool enable0Rtt = false,
+    String? sessionCachePath,
+    bool holdOpen = true,
     int port = 0,
     bool strictPort = false,
     bool accept = false,
     bool direct = true,
     bool portmap = true,
     List<String> externalAddrs = const [],
+    List<String> allowedDirectAddrs = const [],
+    V3AlpnNegotiator? alpnNegotiator,
     HostLookup lookupHost = InternetAddress.lookup,
-  }) async => IrohLinkNode._(
-    await IrohEndpoint.bind(
+  }) async {
+    final effectiveSupportsV3 =
+        alpn == linkV3Alpn || (alpns?.contains(linkV3Alpn) ?? false);
+    final endpoint = await IrohEndpoint.bind(
       secret: identity.privateKey,
-      alpn: linkAlpn,
+      alpn: alpn,
+      alpns: alpns,
+      enable0Rtt: enable0Rtt,
+      sessionCachePath: sessionCachePath,
+      holdOpen: holdOpen,
       relays: relays,
       port: port,
       strictPort: strictPort,
@@ -129,12 +213,64 @@ class IrohLinkNode implements LinkNode {
       ip: direct,
       portmap: portmap,
       externalAddrs: externalAddrs,
-    ),
-    lookupHost,
+      allowedDirectAddrs: allowedDirectAddrs,
+    );
+    return IrohLinkNode._(
+      endpoint,
+      lookupHost,
+      supportsV3: effectiveSupportsV3,
+      alpnNegotiator: alpnNegotiator ?? V3AlpnNegotiator(),
+    );
+  }
+
+  /// Convenience binder enabling dual-ALPN `['baocode/v3', 'baocode/link/2']`
+  /// and TLS 0-RTT ticket acceptance.
+  static Future<IrohLinkNode> bindDual({
+    required LinkIdentity identity,
+    required List<String> relays,
+    bool enable0Rtt = true,
+    String? sessionCachePath,
+    bool holdOpen = true,
+    int port = 0,
+    bool strictPort = false,
+    bool accept = true,
+    bool direct = true,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
+    List<String> allowedDirectAddrs = const [],
+    V3AlpnNegotiator? alpnNegotiator,
+    HostLookup lookupHost = InternetAddress.lookup,
+  }) => bind(
+    identity: identity,
+    relays: relays,
+    alpn: linkV3Alpn,
+    alpns: linkDualAlpns,
+    enable0Rtt: enable0Rtt,
+    sessionCachePath: sessionCachePath,
+    holdOpen: holdOpen,
+    port: port,
+    strictPort: strictPort,
+    accept: accept,
+    direct: direct,
+    portmap: portmap,
+    externalAddrs: externalAddrs,
+    allowedDirectAddrs: allowedDirectAddrs,
+    alpnNegotiator: alpnNegotiator,
+    lookupHost: lookupHost,
   );
 
   final IrohEndpoint _endpoint;
   final HostLookup _lookupHost;
+  final V3AlpnNegotiator _alpnNegotiator;
+
+  /// Whether this endpoint is configured to speak `baocode/v3`.
+  final bool supportsV3;
+
+  /// Underlying native [IrohEndpoint].
+  IrohEndpoint get endpoint => _endpoint;
+
+  /// Dual-ALPN downgrade and TTL recovery cache used by [connectNegotiated].
+  V3AlpnNegotiator get alpnNegotiator => _alpnNegotiator;
 
   @override
   String get id => _endpoint.id;
@@ -144,11 +280,22 @@ class IrohLinkNode implements LinkNode {
     IrohLinkConnection._,
   );
 
-  @override
-  Future<LinkConnection> connect(
-    LinkAddress address, {
-    Duration timeout = const Duration(seconds: 15),
-  }) async {
+  /// Accepts inbound connections classified by the TLS-negotiated ALPN
+  /// (`baocode/v3` -> [NegotiatedV3Connection], `baocode/link/2` ->
+  /// [NegotiatedV2Connection]). Shares the single underlying accept queue with
+  /// [incoming]; do not listen to both on the same node.
+  late final Stream<NegotiatedLinkConnection> incomingNegotiated = _endpoint
+      .incoming
+      .map(
+        (connection) => connection.isV3
+            ? NegotiatedV3Connection(IrohV3Connection(connection))
+            : NegotiatedV2Connection(IrohLinkConnection._(connection)),
+      );
+
+  Future<(IrohAddr, Duration)> _resolveAddr(
+    LinkAddress address,
+    Duration timeout,
+  ) async {
     final watch = Stopwatch()..start();
     final addrs = await resolveDialAddrs(
       address.addrs,
@@ -163,10 +310,23 @@ class IrohLinkNode implements LinkNode {
     final connectTimeout = remaining > const Duration(milliseconds: 1)
         ? remaining
         : const Duration(milliseconds: 1);
+    return (
+      IrohAddr(address.id, relays: address.relays, addrs: addrs),
+      connectTimeout,
+    );
+  }
+
+  @override
+  Future<LinkConnection> connect(
+    LinkAddress address, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final (irohAddr, connectTimeout) = await _resolveAddr(address, timeout);
     try {
       return IrohLinkConnection._(
         await _endpoint.connect(
-          IrohAddr(address.id, relays: address.relays, addrs: addrs),
+          irohAddr,
+          alpn: linkAlpn,
           timeout: connectTimeout,
         ),
       );
@@ -176,6 +336,123 @@ class IrohLinkNode implements LinkNode {
       throw LinkClosedException(error.reason);
     }
   }
+
+  /// Dials [address] directly using `baocode/v3`.
+  Future<IrohV3Connection> connectV3(
+    LinkAddress address, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final (irohAddr, connectTimeout) = await _resolveAddr(address, timeout);
+    try {
+      final raw = await _endpoint.connect(
+        irohAddr,
+        alpn: linkV3Alpn,
+        timeout: connectTimeout,
+      );
+      if (!raw.isV3) {
+        raw.close();
+        throw LinkClosedException(
+          'Peer negotiated unexpected ALPN: ${raw.alpn}',
+        );
+      }
+      _alpnNegotiator.recordNegotiated(address.id, raw.alpn);
+      return IrohV3Connection(raw);
+    } on IrohException catch (error) {
+      throw LinkClosedException(error.message);
+    } on IrohClosedException catch (error) {
+      throw LinkClosedException(error.reason);
+    }
+  }
+
+  /// Dials [address] attempting TLS 0-RTT on `baocode/v3`, sending an initial
+  /// 1-byte `StreamKind` prefix frame (or caller-supplied [initialPayload])
+  /// inside the 0-RTT flight when a cached TLS ticket is available.
+  Future<(IrohV3Connection, IrohV3FramedStream?)> connect0RttV3(
+    LinkAddress address, {
+    StreamKind initialKind = StreamKind.STREAM_KIND_CONTROL,
+    QuicPriority initialPriority = QuicPriority.QUIC_PRIORITY_CRITICAL,
+    List<int>? initialPayload,
+    int initialFlags = IrohFrameV3Flags.rawPayload,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final (irohAddr, connectTimeout) = await _resolveAddr(address, timeout);
+    final payload = initialPayload ?? Uint8List.fromList([initialKind.value]);
+    try {
+      final (rawConn, rawStream) = await _endpoint.connect0RttV3(
+        irohAddr,
+        alpn: linkV3Alpn,
+        initialV3Payload: payload,
+        initialV3Flags: initialFlags,
+        timeout: connectTimeout,
+      );
+      _alpnNegotiator.recordNegotiated(address.id, rawConn.alpn);
+      final v3Conn = IrohV3Connection(rawConn);
+      final v3Stream = rawStream == null
+          ? null
+          : v3Conn.wrapInitial0RttFramed(rawStream, priority: initialPriority);
+      return (v3Conn, v3Stream);
+    } on IrohException catch (error) {
+      throw LinkClosedException(error.message);
+    } on IrohClosedException catch (error) {
+      throw LinkClosedException(error.reason);
+    }
+  }
+
+  /// Dials [address] using dual-ALPN negotiation (`['baocode/v3',
+  /// 'baocode/link/2']`), automatically downgrading to `baocode/link/2` when
+  /// the remote peer does not support Protocol v3 and caching the fallback TTL.
+  Future<NegotiatedLinkConnection> connectNegotiated(
+    LinkAddress address, {
+    Duration timeout = const Duration(seconds: 15),
+    bool use0Rtt = false,
+  }) async {
+    final (irohAddr, connectTimeout) = await _resolveAddr(address, timeout);
+    IrohConnection? accepted;
+    final result = await _alpnNegotiator.negotiate(address.id, (offered) async {
+      Object? lastError;
+      for (final alpn in offered) {
+        try {
+          final conn = (use0Rtt && alpn == linkV3Alpn)
+              ? await _endpoint.connect0Rtt(
+                  irohAddr,
+                  alpn: alpn,
+                  timeout: connectTimeout,
+                )
+              : await _endpoint.connect(
+                  irohAddr,
+                  alpn: alpn,
+                  timeout: connectTimeout,
+                );
+          accepted = conn;
+          return conn.alpn.isEmpty ? alpn : conn.alpn;
+        } on Object catch (error) {
+          lastError = error;
+        }
+      }
+      if (lastError != null) throw lastError;
+      throw const LinkClosedException('no ALPN succeeded');
+    });
+
+    final conn = accepted;
+    if (conn == null) {
+      throw const LinkClosedException('ALPN negotiation returned no link');
+    }
+    if (result.isV3 && conn.isV3) {
+      return NegotiatedV3Connection(IrohV3Connection(conn));
+    }
+    if (result.isV2 || conn.alpn == linkAlpn) {
+      return NegotiatedV2Connection(IrohLinkConnection._(conn));
+    }
+    conn.close();
+    throw LinkClosedException(
+      'Incompatible ALPN negotiated: ${result.negotiatedAlpn}',
+    );
+  }
+
+  /// Forces native path re-evaluation, clears stale blackhole penalties, and
+  /// refreshes relays immediately even when the OS IP address looks unchanged.
+  Future<IrohForceNetworkChangeResult> forceNetworkChange() =>
+      _endpoint.forceNetworkChange();
 
   @override
   Future<LinkNodeInfo> info() async => _info(await _endpoint.info());

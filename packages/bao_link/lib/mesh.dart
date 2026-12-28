@@ -4,6 +4,7 @@ library;
 
 export 'src/mesh/auth_guard.dart';
 export 'src/mesh/device_record.dart';
+export 'src/mesh/mesh_node.dart';
 export 'src/mesh/pairing_v3.dart';
 export 'src/mesh/rendezvous_http_io.dart';
 export 'src/mesh/roster_log.dart';
