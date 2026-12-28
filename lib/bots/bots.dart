@@ -693,6 +693,115 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     }
   }
 
+  /// A single-pass summary of [bot]'s chat state, avoiding repeated scans of
+  /// its session transcript when serializing [LinkState].
+  ({
+    AgentThread? thread,
+    String? model,
+    bool typing,
+    int unread,
+    String? lastLine,
+    DateTime? chattedAt,
+  })
+  summary(Bot bot) {
+    final thread = threadOf(bot);
+    if (thread == null || !thread.isOpen) {
+      return (
+        thread: thread,
+        model: bot.model,
+        typing: thread?.status == ThreadStatus.running,
+        unread: 0,
+        lastLine: null,
+        chattedAt: null,
+      );
+    }
+    final session = thread.session;
+    final model = session.models?.selected.label ?? bot.model;
+    final count = session.itemCount;
+    final loadingHistory = session.loadingHistory;
+    final (at, before) = loadingHistory
+        ? (0, 0)
+        : (_seen[bot.id] ??= (count, session.prependedCount));
+    final seen = loadingHistory
+        ? count
+        : (at + session.prependedCount - before).clamp(0, count);
+
+    String? place;
+    String? lastPlace;
+    DateTime? lastSentAt;
+    var unread = 0;
+    String? lastLine;
+    DateTime? chattedAt;
+
+    for (var i = 0; i < count; i++) {
+      final item = session.itemAt(i);
+      final String? itemPlace;
+      if (item is UserMessageItem) {
+        place = ChatCodec.botGroupOf(item);
+        itemPlace = place;
+        if (item.sentAt != null) lastSentAt = item.sentAt;
+      } else if (ChatCodec.botSentToUser(item) != null) {
+        itemPlace = null;
+      } else {
+        itemPlace = place;
+      }
+      lastPlace = itemPlace;
+      if (itemPlace != null) continue;
+
+      if (!loadingHistory && i >= seen) {
+        unread += _shown(item);
+      }
+
+      var said = false;
+      switch (item) {
+        case AssistantTextItem(:final text):
+          final says = ChatCodec.botSays(text);
+          if (says.isNotEmpty) {
+            said = true;
+            if (_firstLine(says.last) case final line?) {
+              lastLine = line;
+            }
+          }
+        case final ToolCallItem tool when ChatCodec.botSentToUser(tool) != null:
+          said = true;
+          lastLine =
+              _firstLine(ChatCodec.botSentToUser(tool)!) ??
+              (chinese ? '[图片]' : '[Picture]');
+        case final ToolCallItem tool
+            when tool.status != ToolStatus.failed &&
+                (tool.images.isNotEmpty || ChatCodec.botImageUrl(tool) != null):
+          said = true;
+          lastLine = chinese ? '[图片]' : '[Picture]';
+        case final UserMessageItem user:
+          said = !user.queued && ChatCodec.botEvent(user) == null;
+        default:
+      }
+      if (said) {
+        chattedAt = lastSentAt ?? thread.updatedAt;
+      }
+    }
+
+    return (
+      thread: thread,
+      model: model,
+      typing:
+          thread.status == ThreadStatus.running &&
+          (count == 0 || lastPlace == null),
+      unread: unread,
+      lastLine: lastLine,
+      chattedAt: chattedAt,
+    );
+  }
+
+  static String? _firstLine(String text) {
+    final line = text
+        .split('\n')
+        .map((l) => l.trim())
+        .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+    if (line.isEmpty) return null;
+    return line.length > 120 ? '${line.substring(0, 120)}…' : line;
+  }
+
   /// How many messages [bot] sent since the user last read it: each of
   /// its messages, stickers, cards and pictures, as a chat app counts; in
   /// its chat with them, not its groups'.

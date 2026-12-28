@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -41,16 +42,71 @@ class IoLinkPlatform implements LinkPlatform {
   Future<void> write(Map<String, Object?> json) async {
     final file = _file;
     await file.parent.create(recursive: true);
-    await writeFileAtomically(
-      file,
-      const JsonEncoder.withIndent('  ').convert(json),
-    );
-    if (!Platform.isWindows) {
-      // The desktop's private key: the user's only.
-      await Process.run('chmod', [
-        '600',
-        file.path,
-      ]).catchError((Object _) => ProcessResult(0, 1, '', ''));
+    final bytes = utf8.encode(const JsonEncoder.withIndent('  ').convert(json));
+    await _writePrivateFileAtomically(file, bytes);
+  }
+
+  static int _privateTmpSeq = 0;
+
+  /// Writes private key material atomically with owner-only permissions set
+  /// on the temp file before any secret bytes are written (avoiding the
+  /// plaintext-then-chmod TOCTOU window on Unix) and applies a user-only ACL
+  /// on Windows.
+  static Future<void> _writePrivateFileAtomically(
+    File file,
+    List<int> bytes,
+  ) async {
+    final aside = File('${file.path}.$pid.${_privateTmpSeq++}.tmp');
+    try {
+      await aside.create(exclusive: true);
+      await _protectPrivateFile(aside.path);
+      await aside.writeAsBytes(bytes, flush: true);
+      try {
+        await aside.rename(file.path);
+      } on FileSystemException {
+        if (!await file.exists()) await file.create();
+        await _protectPrivateFile(file.path);
+        await file.writeAsBytes(bytes, flush: true);
+      }
+    } finally {
+      try {
+        if (await aside.exists()) await aside.delete();
+      } on FileSystemException {
+        // Gone already, or a later sweep finds it.
+      }
+    }
+  }
+
+  static Future<void> _protectPrivateFile(String path) async {
+    if (Platform.isWindows) {
+      final user = Platform.environment['USERNAME'];
+      if (user == null || user.isEmpty) return;
+      final domain = Platform.environment['USERDOMAIN'];
+      final account = (domain != null && domain.isNotEmpty)
+          ? '$domain\\$user'
+          : user;
+      try {
+        final result = await Process.run('icacls', [
+          path,
+          '/inheritance:r',
+          '/grant:r',
+          '$account:F',
+        ]);
+        if (result.exitCode != 0) {
+          appEvent('link', 'private file acl exit=${result.exitCode}');
+        }
+      } on Object {
+        appEvent('link', 'private file acl failed');
+      }
+      return;
+    }
+    try {
+      final result = await Process.run('chmod', ['600', path]);
+      if (result.exitCode != 0) {
+        appEvent('link', 'private file chmod exit=${result.exitCode}');
+      }
+    } on Object {
+      appEvent('link', 'private file chmod failed');
     }
   }
 
@@ -174,6 +230,7 @@ class IoLinkPlatform implements LinkPlatform {
   }
 
   final Map<String, (DateTime, String?)> _branches = {};
+  final Set<String> _branchRefreshing = {};
 
   @override
   Future<(int, Object?)> postJson(Uri url, Map<String, Object?> body) async {
@@ -219,30 +276,40 @@ class IoLinkPlatform implements LinkPlatform {
   @override
   String? branchOf(String folder) {
     final now = DateTime.now();
-    if (_branches[folder] case (final at, final branch)
-        when now.difference(at) < const Duration(seconds: 20)) {
-      return branch;
+    final cached = _branches[folder];
+    final stale =
+        cached == null ||
+        now.difference(cached.$1) >= const Duration(seconds: 20);
+    if (stale && _branchRefreshing.add(folder)) {
+      unawaited(_refreshBranch(folder));
     }
-    final branch = _readBranch(folder);
-    _branches[folder] = (now, branch);
-    return branch;
+    return cached?.$2;
+  }
+
+  Future<void> _refreshBranch(String folder) async {
+    try {
+      final branch = await _readBranchAsync(folder);
+      _branches[folder] = (DateTime.now(), branch);
+    } finally {
+      _branchRefreshing.remove(folder);
+    }
   }
 
   /// What `.git/HEAD` says: the branch, or the commit when detached. A
   /// worktree's `.git` is a file saying where its own folder is.
-  static String? _readBranch(String folder) {
+  static Future<String?> _readBranchAsync(String folder) async {
     try {
       var git = p.join(folder, '.git');
-      if (FileSystemEntity.isFileSync(git)) {
-        final line = File(git).readAsStringSync().trim();
+      if (await FileSystemEntity.isFile(git)) {
+        final line = (await File(git).readAsString()).trim();
         if (!line.startsWith('gitdir:')) return null;
         git = p.normalize(
           p.join(folder, line.substring('gitdir:'.length).trim()),
         );
       }
       final head = File(p.join(git, 'HEAD'));
-      if (!head.existsSync()) return null;
-      final text = head.readAsStringSync().trim();
+      if (!await head.exists()) return null;
+      final text = (await head.readAsString()).trim();
       const prefix = 'ref: refs/heads/';
       if (text.startsWith(prefix)) return text.substring(prefix.length);
       return text.length >= 7 ? text.substring(0, 7) : null;

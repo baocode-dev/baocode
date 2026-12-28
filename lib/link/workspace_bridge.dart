@@ -29,6 +29,8 @@ import '../ide/file_service.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import '../kernel/kernel_types.dart';
+import '../platform/data_dir.dart';
+import '../platform/event_log.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
@@ -96,6 +98,7 @@ class WorkspaceBridge {
     this.screenHost,
     this.throttle = const Duration(milliseconds: 150),
     this.outputEvery = const Duration(milliseconds: 500),
+    this.historyWaitTimeout = const Duration(seconds: 15),
     this.acks = false,
     this.maxInFlight = 2,
   });
@@ -147,6 +150,10 @@ class WorkspaceBridge {
   /// How often a watched task's output is looked at.
   final Duration outputEvery;
 
+  /// Maximum time [LinkMethods.open] waits for a cold session's initial
+  /// history replay ([ChatSession.loadingHistory]) before responding.
+  final Duration historyWaitTimeout;
+
   /// Whether the phone acknowledges [LinkEvents.session] updates
   /// ([LinkEvents.ack]), letting the desktop cap in-flight updates.
   final bool acks;
@@ -185,7 +192,45 @@ class WorkspaceBridge {
   Map<String, Object?>? _stateSent;
   bool _stateSending = false;
   bool _stateDirty = false;
+  bool _groupDirty = false;
+  bool _away = false;
   bool _disposed = false;
+
+  /// Pauses real-time push events ([LinkEvents.state], [LinkEvents.session],
+  /// [LinkEvents.group], [LinkEvents.output]) while the phone is in the
+  /// background, marking changes dirty and catching up once when it returns.
+  void setAway(bool away) {
+    if (_disposed || _away == away) return;
+    _away = away;
+    if (away) {
+      if (_stateTimer != null) {
+        _stateTimer?.cancel();
+        _stateTimer = null;
+        _stateDirty = true;
+      }
+      for (final follow in _follows.values) {
+        follow.setAway(true);
+      }
+      for (final watch in _watches.values) {
+        watch.setAway(true);
+      }
+      return;
+    }
+    if (_groupDirty) {
+      _groupDirty = false;
+      _flushGroups();
+    }
+    for (final follow in _follows.values) {
+      follow.setAway(false);
+    }
+    for (final watch in _watches.values) {
+      watch.setAway(false);
+    }
+    if (_stateDirty) {
+      _stateDirty = false;
+      _stateChanged();
+    }
+  }
 
   /// Starts telling the phone of changes; what it asks goes to [handle].
   void start() {
@@ -421,23 +466,31 @@ class WorkspaceBridge {
   /// the state told.
   void _groupsChanged() {
     if (_disposed) return;
-    final groups = bots?.groups;
-    if (groups != null) {
-      for (final MapEntry(key: id, value: sent) in [..._groupsOpen.entries]) {
-        final fresh = [
-          for (final message in groups.messages(id))
-            if (message.seq > sent) message,
-        ];
-        if (fresh.isEmpty) continue;
-        _groupsOpen[id] = fresh.last.seq;
-        groups.seen(id);
-        peer.emit(LinkEvents.group, {
-          'group': id,
-          'messages': [for (final message in fresh) message.toJson()],
-        });
-      }
+    if (_away) {
+      _groupDirty = true;
+      _stateDirty = true;
+      return;
     }
+    _flushGroups();
     _stateChanged();
+  }
+
+  void _flushGroups() {
+    final groups = bots?.groups;
+    if (groups == null) return;
+    for (final MapEntry(key: id, value: sent) in [..._groupsOpen.entries]) {
+      final fresh = [
+        for (final message in groups.messages(id))
+          if (message.seq > sent) message,
+      ];
+      if (fresh.isEmpty) continue;
+      _groupsOpen[id] = fresh.last.seq;
+      groups.seen(id);
+      peer.emit(LinkEvents.group, {
+        'group': id,
+        'messages': [for (final message in fresh) message.toJson()],
+      });
+    }
   }
 
   BotGroups _groups() => _bots().groups;
@@ -467,10 +520,14 @@ class WorkspaceBridge {
   }
 
   LinkBot _linkBot(Bots bots, Bot bot) {
-    final thread = bots.threadOf(bot);
-    final session = thread == null ? null : idOf(thread);
+    final existing = bots.threadOf(bot);
+    final existingSession = existing == null ? null : idOf(existing);
     // Read as it comes, while the phone follows it.
-    if (session != null && _follows.containsKey(session)) bots.seen(bot);
+    if (existingSession != null && _follows.containsKey(existingSession)) {
+      bots.seen(bot);
+    }
+    final summary = bots.summary(bot);
+    final session = summary.thread == null ? null : idOf(summary.thread!);
     return LinkBot(
       id: bot.id,
       name: bot.name,
@@ -481,16 +538,16 @@ class WorkspaceBridge {
       style: bot.style,
       abilities: bot.abilities,
       proactive: bot.proactive,
-      model: bots.modelOf(bot),
+      model: summary.model,
       assistant: bot.assistant,
       chatOnly: bot.chatOnly,
       writesFirst: bot.writesFirst,
       session: session,
-      status: bots.typing(bot) ? BotStatus.typing : BotStatus.idle,
-      unread: bots.unread(bot),
-      last: bots.lastLine(bot),
+      status: summary.typing ? BotStatus.typing : BotStatus.idle,
+      unread: summary.unread,
+      last: summary.lastLine,
       // Its chat's, not its groups'.
-      updatedAt: bots.chattedAt(bot),
+      updatedAt: summary.chattedAt,
       notices: bots.notices(bot),
     );
   }
@@ -509,7 +566,7 @@ class WorkspaceBridge {
   void _stateChanged() {
     if (_disposed) return;
     _refollow();
-    if (_stateSending) {
+    if (_away || _stateSending) {
       _stateDirty = true;
       return;
     }
@@ -519,7 +576,10 @@ class WorkspaceBridge {
 
   void _sendState() {
     _stateTimer = null;
-    if (_disposed || _stateSending) return;
+    if (_disposed || _away || _stateSending) {
+      if (_away && !_disposed) _stateDirty = true;
+      return;
+    }
     final json = state().toJson();
     if (_stateSent != null && _jsonEquals(json, _stateSent)) return;
     _stateSent = json;
@@ -528,7 +588,7 @@ class WorkspaceBridge {
     unawaited(
       peer.emit(LinkEvents.state, json).whenComplete(() {
         _stateSending = false;
-        if (_stateDirty && !_disposed) {
+        if (_stateDirty && !_disposed && !_away) {
           _stateDirty = false;
           _stateChanged();
         }
@@ -550,8 +610,13 @@ class WorkspaceBridge {
         continue;
       }
       follow.dispose();
-      final fresh = _follows[id] = follow.over(thread.session);
-      peer.emit(LinkEvents.session, fresh.start());
+      final fresh = _follows[id] = follow.over(thread.session)..setAway(_away);
+      final wire = fresh.start();
+      if (!_away) {
+        peer.emit(LinkEvents.session, wire);
+      } else {
+        fresh._dirty = true;
+      }
     }
   }
 
@@ -596,6 +661,7 @@ class WorkspaceBridge {
     if (!session.canSend) {
       throw const LinkRemoteException('busy', 'The agent is at work');
     }
+    _follows[idOf(thread)]?.activate();
     final turnId = session.send(
       _message(thread, params, images),
       now: params['now'] == true,
@@ -609,35 +675,61 @@ class WorkspaceBridge {
   Future<Object?> handle(String method, Map<String, Object?> params) async {
     switch (method) {
       case LinkMethods.state:
-        final json = state().toJson();
+        final sw = Stopwatch()..start();
+        final linkState = state();
+        final json = linkState.toJson();
         _stateSent = json;
+        final bytes = _estimateJsonSize(json, limit: 64 * 1024 * 1024);
+        appEvent(
+          'link',
+          'rpc state ms=${sw.elapsedMilliseconds} bytes=$bytes '
+              'projects=${linkState.projects.length} '
+              'sessions=${linkState.sessions.length} '
+              'bots=${linkState.bots.length} '
+              'groups=${linkState.groups.length}',
+        );
         return json;
       case LinkMethods.open:
+        final sw = Stopwatch()..start();
         final thread = _thread(params['session']);
         final id = idOf(thread);
         if (bots?.botAt(thread.project.path) case final bot?) {
           bots!.seen(bot);
         }
         _follows.remove(id)?.dispose();
+        final window = params['window'] as int?;
+        final have = [
+          for (final digest in (params['have'] as List?) ?? const [])
+            if (digest is String) digest,
+        ];
         final follow = _follows[id] = _Follow(
           id: id,
           session: thread.session,
           peer: peer,
           throttle: throttle,
-          window: params['window'] as int?,
+          window: window,
           pathOf: (full) => _phonePath(thread.project, full),
           sessionOf: _phoneSession,
           quota: quota,
           acks: acks,
           maxInFlight: maxInFlight,
+          historyWaitTimeout: historyWaitTimeout,
+        )..setAway(_away);
+        final wire = await follow.startAsync(have: have);
+        final bytes = _estimateJsonSize(wire, limit: 64 * 1024 * 1024);
+        final items = switch (wire['items']) {
+          final List list => list.length,
+          _ => 0,
+        };
+        appEvent(
+          'link',
+          'rpc open ms=${sw.elapsedMilliseconds} bytes=$bytes '
+              'window=${window ?? -1} have=${have.length} items=$items '
+              'waitedHistoryMs=${follow.waitedHistoryMs}',
         );
-        return follow.startAsync(
-          have: [
-            for (final digest in (params['have'] as List?) ?? const [])
-              if (digest is String) digest,
-          ],
-        );
+        return wire;
       case LinkMethods.earlier:
+        final sw = Stopwatch()..start();
         final follow = _follows[params['session']];
         if (follow == null) {
           throw LinkRemoteException(
@@ -645,7 +737,19 @@ class WorkspaceBridge {
             'No agent ${params['session']} followed',
           );
         }
-        return follow.earlier(params['count'] as int? ?? 50);
+        final count = params['count'] as int? ?? 50;
+        final result = await follow.earlier(count);
+        final bytes = _estimateJsonSize(result, limit: 64 * 1024 * 1024);
+        final items = switch (result['items']) {
+          final List list => list.length,
+          _ => 0,
+        };
+        appEvent(
+          'link',
+          'rpc earlier ms=${sw.elapsedMilliseconds} bytes=$bytes '
+              'count=$count items=$items',
+        );
+        return result;
       case LinkMethods.quota:
         final thread = _thread(params['session']);
         await quota?.refresh(thread.session);
@@ -679,6 +783,7 @@ class WorkspaceBridge {
         final images = await _compacted(params['images']);
         final message = _message(thread, params, images);
         if (message.isEmpty) return null;
+        _follows[idOf(thread)]?.activate();
         thread.session.editMessage(
           index,
           message,
@@ -746,6 +851,7 @@ class WorkspaceBridge {
         if (answer == null) {
           throw const LinkRemoteException('bad', 'Not an answer');
         }
+        _follows[params['session']]?.activate();
         session.answer(answer);
         return null;
       case LinkMethods.startPlan:
@@ -759,6 +865,7 @@ class WorkspaceBridge {
         if (!session.canStartPlan) {
           throw const LinkRemoteException('busy', 'The agent is at work');
         }
+        _follows[params['session']]?.activate();
         session.startPlan(workspace.l10n().planStartMessage);
         return null;
       case LinkMethods.choose:
@@ -774,6 +881,7 @@ class WorkspaceBridge {
             'A bot works as it does',
           );
         }
+        _follows[idOf(thread)]?.activate();
         _choose(thread.session, kind, option);
         if (kind == 'model') {
           if (bot != null) {
@@ -866,7 +974,7 @@ class WorkspaceBridge {
           read: () => _outputOf(session, task),
           emit: (output) => peer.emit(LinkEvents.output, output.toJson()),
           every: outputEvery,
-        );
+        )..setAway(_away);
         return {'text': _tail(text), 'offset': text.length};
       case LinkMethods.unwatchOutput:
         _watches.remove('${params['session']}\n${params['task']}')?.dispose();
@@ -1523,11 +1631,113 @@ class WorkspaceBridge {
 
   /// [path] anywhere on [project]'s machine, by its full path (a log in
   /// /tmp, what an agent or its subagent read elsewhere): the phone is the
-  /// user's own, and opens what they would here. Null for one not full.
+  /// user's own, and opens what they would here. Null for one not full or
+  /// matching a sensitive credential/key/state location.
   String? _anywhere(Project project, String path) {
     final paths = _filesOf(project).paths;
     path = nativePath(path, paths);
-    return paths.isAbsolute(path) ? paths.normalize(path) : null;
+    if (!paths.isAbsolute(path)) return null;
+    final normalized = paths.normalize(path);
+    if (isSensitiveExternalPath(normalized)) return null;
+    return normalized;
+  }
+
+  /// Whether [path] refers to a high-risk credential, private key, or
+  /// BaoCode internal state location that must never be served through the
+  /// arbitrary absolute-path fallback ([_anywhere]).
+  @visibleForTesting
+  static bool isSensitiveExternalPath(String path) {
+    String norm(String value) => value.replaceAll(r'\', '/').toLowerCase();
+    final candidate = norm(path);
+
+    // Block BaoCode's own state/secrets directories (e.g. mobile.json key).
+    for (final dir in [
+      DataDirectory.current.stateDir,
+      p.join(DataDirectory.current.path, 'secrets'),
+    ]) {
+      final prefix = norm(p.normalize(dir)).replaceFirst(RegExp(r'/+$'), '');
+      if (candidate == prefix || candidate.startsWith('$prefix/')) {
+        return true;
+      }
+    }
+
+    // Check normalized segment-level sensitive directories.
+    const sensitiveSegments = [
+      '/.ssh/',
+      '/.gnupg/',
+      '/.aws/',
+      '/.kube/',
+      '/.azure/',
+      '/.gcloud/',
+      '/.baocode/state/',
+      '/.baocode/secrets/',
+      '/application support/baocode/state/',
+      '/application support/baocode/secrets/',
+      '/appdata/roaming/baocode/state/',
+      '/appdata/roaming/baocode/secrets/',
+      '/appdata/local/baocode/state/',
+      '/appdata/local/baocode/secrets/',
+      '/.config/baocode/state/',
+      '/.config/baocode/secrets/',
+      '/library/keychains/',
+      '/windows/system32/config/',
+      '/appdata/local/microsoft/credentials/',
+      '/appdata/roaming/microsoft/credentials/',
+      '/appdata/roaming/microsoft/protect/',
+    ];
+    final padded = '$candidate/';
+    for (final segment in sensitiveSegments) {
+      if (padded.contains(segment)) return true;
+    }
+
+    // Block BaoCode mobile identity file regardless of custom data dir layout.
+    if (candidate.endsWith('/mobile.json') &&
+        (candidate.contains('/state/') || candidate.contains('baocode'))) {
+      return true;
+    }
+
+    const sensitiveSuffixes = [
+      '/.docker/config.json',
+      '/.netrc',
+      '/.git-credentials',
+      '/.npmrc',
+      '/.pypirc',
+      '/config-dir.json',
+    ];
+    for (final suffix in sensitiveSuffixes) {
+      if (candidate.endsWith(suffix)) return true;
+    }
+
+    const exactSystemFiles = {
+      '/etc/shadow',
+      '/etc/gshadow',
+      '/etc/master.passwd',
+      '/etc/sudoers',
+    };
+    if (exactSystemFiles.contains(candidate)) return true;
+    if (RegExp(r'^/proc/[^/]+/environ$').hasMatch(candidate)) return true;
+
+    const browserDirs = [
+      '/google/chrome/',
+      '/chromium/',
+      '/microsoft/edge/',
+      '/brave-browser/',
+      '/mozilla/firefox/',
+      '/safari/',
+      '/arc/',
+    ];
+    const browserFiles = [
+      '/cookies',
+      '/login data',
+      '/key4.db',
+      '/logins.json',
+      '/web data',
+    ];
+    if (browserDirs.any(candidate.contains) &&
+        browserFiles.any(candidate.endsWith)) {
+      return true;
+    }
+    return false;
   }
 
   /// The folders [project]'s files are in, each with the name the phone
@@ -1807,6 +2017,7 @@ class _Follow {
     this.quota,
     this.acks = false,
     this.maxInFlight = 2,
+    this.historyWaitTimeout = const Duration(seconds: 15),
   });
 
   final String id;
@@ -1815,6 +2026,10 @@ class _Follow {
   final Duration throttle;
   final bool acks;
   final int maxInFlight;
+  final Duration historyWaitTimeout;
+
+  /// Milliseconds spent waiting for [ChatSession.loadingHistory] on open.
+  int waitedHistoryMs = 0;
 
   /// The same following, of [session] (its conversation read anew).
   _Follow over(ChatSession session) => _Follow(
@@ -1828,6 +2043,7 @@ class _Follow {
     quota: quota,
     acks: acks,
     maxInFlight: maxInFlight,
+    historyWaitTimeout: historyWaitTimeout,
   );
 
   /// How many of the last items the phone follows at first, if it pages
@@ -1908,10 +2124,13 @@ class _Follow {
   DateTime? _lastSent;
   bool _attached = false;
   bool _listening = false;
+  bool _away = false;
   bool _disposed = false;
   Future<void>? _preparing;
+  Completer<void>? _historyWaiter;
 
-  bool get _paused => _sending || (acks && _seq - _acked >= maxInFlight);
+  bool get _paused =>
+      _away || _sending || (acks && _seq - _acked >= maxInFlight);
 
   /// Slims what follows the first update against what was sent (see
   /// [LinkSessionWire]).
@@ -1921,10 +2140,57 @@ class _Follow {
   /// [_update] when it was sent.
   Object? _before;
 
-  void _attach() {
-    if (_attached) return;
+  /// Activates the underlying session (starting its kernel process and review
+  /// watcher) once the phone actually interacts with it rather than merely
+  /// browsing history.
+  void activate() {
+    if (_attached || _disposed) return;
     _attached = true;
     session.attach();
+  }
+
+  void setAway(bool away) {
+    if (_disposed || _away == away) return;
+    _away = away;
+    if (away) {
+      if (_timer != null) {
+        _timer?.cancel();
+        _timer = null;
+        _dirty = true;
+      }
+      return;
+    }
+    if (_dirty && !_paused) {
+      _dirty = false;
+      _schedule();
+    }
+  }
+
+  Future<void> _waitForHistory() async {
+    if (!session.loadingHistory || _disposed) return;
+    final sw = Stopwatch()..start();
+    final waiter = Completer<void>();
+    _historyWaiter = waiter;
+    void onSession() {
+      if ((!session.loadingHistory || _disposed) && !waiter.isCompleted) {
+        waiter.complete();
+      }
+    }
+
+    final timer = Timer(historyWaitTimeout, () {
+      if (!waiter.isCompleted) waiter.complete();
+    });
+    session.addListener(onSession);
+    try {
+      if (session.loadingHistory && !_disposed) {
+        await waiter.future;
+      }
+    } finally {
+      timer.cancel();
+      session.removeListener(onSession);
+      if (identical(_historyWaiter, waiter)) _historyWaiter = null;
+      waitedHistoryMs = sw.elapsedMilliseconds;
+    }
   }
 
   void _listen() {
@@ -1947,7 +2213,6 @@ class _Follow {
     if (window case final window?) {
       _from = math.max(0, session.itemCount - window);
     }
-    _attach();
     _listen();
     if (_had(have) case (:final from, :final same)) {
       _from = from;
@@ -1961,10 +2226,12 @@ class _Follow {
     return _slimmer.encode(_update(full: true)!, full: true);
   }
 
-  /// Async [start] for [LinkMethods.open]: pre-warms large uncached image
+  /// Async [start] for [LinkMethods.open]: waits for cold history replay to
+  /// finish before [have] matching, then pre-warms large uncached image
   /// base64 and heavy [have] digests / slimming off the UI isolate while
   /// holding [_sending] and [_preparing], so no delta or [earlier] call can
   /// interleave or race on [_slimmer] before the initial response returns.
+  /// Read-only browsing does not call [ChatSession.attach] (no CLI cold start).
   Future<Map<String, Object?>> startAsync({
     List<String> have = const [],
   }) async {
@@ -1973,7 +2240,8 @@ class _Follow {
     final preparing = Completer<void>();
     _preparing = preparing.future;
     try {
-      _attach();
+      await _waitForHistory();
+      if (_disposed) return const {};
       final total = session.itemCount;
       final cap = window;
       final lowest = have.isNotEmpty
@@ -2536,6 +2804,9 @@ class _Follow {
     if (_disposed) return;
     _disposed = true;
     _timer?.cancel();
+    if (_historyWaiter case final waiter? when !waiter.isCompleted) {
+      waiter.complete();
+    }
     if (_listening) {
       _listening = false;
       session.removeListener(_changed);
@@ -2902,10 +3173,17 @@ class OutputWatch {
   /// The end of what the phone has, to tell more added from it rewritten.
   String _end;
   bool _looking = false;
+  bool _away = false;
   bool _disposed = false;
 
+  void setAway(bool away) {
+    if (_disposed || _away == away) return;
+    _away = away;
+    if (!away) unawaited(_look());
+  }
+
   Future<void> _look() async {
-    if (_looking || _disposed) return;
+    if (_looking || _away || _disposed) return;
     _looking = true;
     try {
       final text = await read();

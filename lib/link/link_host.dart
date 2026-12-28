@@ -1,7 +1,9 @@
-import 'dart:convert';
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../bots/bots.dart';
@@ -129,12 +131,16 @@ class PendingPairing {
     this.name,
     this.system,
     this.code, {
+    this.acks = false,
     this.needsApproval = false,
   });
 
   final _Connection _connection;
   final String name;
   final String system;
+
+  /// Whether the phone requested [LinkEvents.session] ack flow control.
+  final bool acks;
 
   /// What both screens show (see [safetyCode]).
   final List<String> code;
@@ -220,7 +226,8 @@ class LinkHost extends ChangeNotifier {
     required this.workspace,
     LinkPlatform? platform,
     ScreenHostService? screenHost,
-    this.offerLifetime = const Duration(minutes: 10),
+    this.offerLifetime = const Duration(minutes: 2),
+    this.authTimeout = const Duration(seconds: 5),
     this.customizations,
     this.bots,
     this.quota,
@@ -262,6 +269,16 @@ class LinkHost extends ChangeNotifier {
 
   /// How long a QR code is good for.
   final Duration offerLifetime;
+
+  /// How long an unauthenticated inbound connection may stay open before
+  /// completing [LinkMethods.hello].
+  final Duration authTimeout;
+
+  /// Maximum concurrent anonymous nearby pairing requests held in queue.
+  static const maxPendingRequests = 8;
+
+  static const _maxConsumedTokens = 32;
+  static const _pairTokenBytes = 16;
 
   /// How long a connection has to find its way (a hole punched) before
   /// its path is counted.
@@ -447,8 +464,16 @@ class LinkHost extends ChangeNotifier {
   PairingOffer? get offer => _offer;
 
   Timer? _expiry;
-  PendingPairing? _pending;
-  PendingPairing? get pending => _pending;
+  PendingPairing? _tokenPending;
+  final List<PendingPairing> _pendingQueue = [];
+  bool _offerTokenConsumed = false;
+  final LinkedHashSet<String> _consumedTokens = LinkedHashSet<String>();
+
+  PendingPairing? get pending => _tokenPending ?? _pendingQueue.firstOrNull;
+
+  @visibleForTesting
+  int get pendingCount =>
+      (_tokenPending == null ? 0 : 1) + _pendingQueue.length;
 
   PairedPhone? _justPaired;
 
@@ -511,6 +536,9 @@ class LinkHost extends ChangeNotifier {
     if (json['relayMode'] == null && own.isNotEmpty) {
       _pinnedRelays = own;
       _relayMode = LinkRelayMode.pinned;
+    }
+    if (_pinnedRelays.isNotEmpty) {
+      _pinnedRelays = filterActiveRelays(_pinnedRelays);
     }
     _legacy = [
       for (final phone in (json['legacyPhones'] as List?) ?? const [])
@@ -1058,8 +1086,10 @@ class LinkHost extends ChangeNotifier {
     }
     _connections.clear();
     _offer = null;
+    _offerTokenConsumed = false;
     _expiry?.cancel();
-    _pending = null;
+    _tokenPending = null;
+    _pendingQueue.clear();
     _info = null;
     await node?.close();
     _status = LinkHostStatus.off;
@@ -1125,53 +1155,107 @@ class LinkHost extends ChangeNotifier {
     await refresh();
     if (_status != LinkHostStatus.listening) return null;
     _justPaired = null;
+    _offerTokenConsumed = false;
     _offer = PairingOffer(
       name: _device?.name ?? '',
       key: _identity.publicKey,
-      token: randomBytes(16),
+      token: randomBytes(_pairTokenBytes),
       expires: DateTime.now().add(offerLifetime),
       relays: _tellRelays,
       addrs: _tellAddrs,
       direct: _relayMode == LinkRelayMode.direct,
     );
-    // Expired: no longer advertised as pairing.
+    // Expired: invalidate offer and turn away any unconfirmed pairing.
     _expiry?.cancel();
-    _expiry = Timer(offerLifetime, notifyListeners);
+    _expiry = Timer(offerLifetime, () {
+      if (_disposed) return;
+      _offer = null;
+      _offerTokenConsumed = false;
+      _clearAllPending();
+      notifyListeners();
+    });
     notifyListeners();
     return _offer;
   }
 
-  /// No longer shows the code; a phone comparing codes is turned away.
+  /// No longer shows the code; any phones waiting to pair are turned away.
   void endPairing() {
     _offer = null;
+    _offerTokenConsumed = false;
     _expiry?.cancel();
-    if (_pending case final pending?) _turnAway(pending);
-    _pending = null;
+    _clearAllPending();
     notifyListeners();
   }
 
   /// The codes did not match, as the user says here: the phone is turned
-  /// away, and the code shown no longer taken.
+  /// away, and the code shown no longer taken when none remain queued.
   void rejectPending() {
-    final pending = _pending;
-    if (pending == null) return;
-    _pending = null;
-    _offer = null;
-    _expiry?.cancel();
-    _turnAway(pending);
+    final current = pending;
+    if (current == null) return;
+    final wasToken = identical(_tokenPending, current);
+    if (wasToken) {
+      _tokenPending = null;
+    } else {
+      _pendingQueue.remove(current);
+    }
+    if (wasToken || (_tokenPending == null && _pendingQueue.isEmpty)) {
+      _offer = null;
+      _offerTokenConsumed = false;
+      _expiry?.cancel();
+    }
+    _turnAway(current);
     notifyListeners();
   }
 
   /// The codes matched, as the user says here, for a phone that found this
   /// desktop nearby: kept once it says so too (at once if it did).
   void approvePending() {
-    final pending = _pending;
-    if (pending == null || !pending.needsApproval) return;
-    pending.approved = true;
-    if (pending._confirmed case final confirmed?) {
-      confirmed.complete(_finishPairing(pending));
+    final current = pending;
+    if (current == null || !current.needsApproval) return;
+    current.approved = true;
+    if (current._confirmed case final confirmed? when !confirmed.isCompleted) {
+      confirmed.complete(_finishPairing(current));
     }
     notifyListeners();
+  }
+
+  PendingPairing? _pendingFor(_Connection connection) {
+    if (_tokenPending case final tokenPending?
+        when tokenPending._connection == connection) {
+      return tokenPending;
+    }
+    for (final entry in _pendingQueue) {
+      if (entry._connection == connection) return entry;
+    }
+    return null;
+  }
+
+  void _removePending(_Connection connection) {
+    PendingPairing? removed;
+    if (_tokenPending case final tokenPending?
+        when tokenPending._connection == connection) {
+      _tokenPending = null;
+      removed = tokenPending;
+    } else {
+      final index = _pendingQueue.indexWhere(
+        (entry) => entry._connection == connection,
+      );
+      if (index != -1) {
+        removed = _pendingQueue.removeAt(index);
+      }
+    }
+    if (removed?._confirmed case final confirmed? when !confirmed.isCompleted) {
+      confirmed.completeError(const LinkClosedException('gone'));
+    }
+  }
+
+  void _clearAllPending() {
+    final all = <PendingPairing>[?_tokenPending, ..._pendingQueue];
+    _tokenPending = null;
+    _pendingQueue.clear();
+    for (final entry in all) {
+      _turnAway(entry);
+    }
   }
 
   /// Tells a phone waiting for the user here that it was turned down,
@@ -1196,13 +1280,24 @@ class LinkHost extends ChangeNotifier {
     unawaited(screenHost.stopForPeer(phone.id));
     for (final connection in [..._connections]) {
       if (connection.phone?.id == phone.id) {
-        connection.peer.emit(LinkEvents.unpaired);
-        unawaited(connection.peer.close());
+        connection.revoked = true;
+        unawaited(_notifyUnpairedAndClose(connection.peer));
       }
     }
     unawaited(_save());
     _syncPush();
     notifyListeners();
+  }
+
+  Future<void> _notifyUnpairedAndClose(LinkPeer peer) async {
+    try {
+      await peer
+          .emit(LinkEvents.unpaired)
+          .timeout(const Duration(milliseconds: 200));
+    } on Object {
+      // Best-effort flush before closing the peer.
+    }
+    await peer.close();
   }
 
   // --- Phones -----------------------------------------------------------------
@@ -1220,6 +1315,14 @@ class LinkHost extends ChangeNotifier {
       return;
     }
     final connection = _Connection(peer, key);
+    connection.authTimer = Timer(authTimeout, () {
+      if (_disposed ||
+          connection.bridge != null ||
+          _pendingFor(connection) != null) {
+        return;
+      }
+      unawaited(peer.close());
+    });
     peer.onRequest = (method, params) =>
         _request(connection, key, method, params);
     _connections.add(connection);
@@ -1232,15 +1335,7 @@ class LinkHost extends ChangeNotifier {
         _connections.remove(connection);
         connection.dispose();
         connection.bridge?.dispose();
-        if (_pending case final pending?
-            when pending._connection == connection) {
-          _pending = null;
-          // Gone while the user here was asked.
-          if (pending._confirmed case final confirmed?
-              when !confirmed.isCompleted) {
-            confirmed.completeError(const LinkClosedException('gone'));
-          }
-        }
+        _removePending(connection);
         if (connection.phone case final phone?
             when _phones.containsKey(phone.id)) {
           _phones[phone.id] = _phones[phone.id]!.copyWith(
@@ -1259,22 +1354,29 @@ class LinkHost extends ChangeNotifier {
     String method,
     Map<String, Object?> params,
   ) async {
+    if (connection.revoked) {
+      throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
+    }
     if (connection.bridge case final bridge?) {
       if (method == LinkMethods.push) {
         if (connection.phone case final phone?) _setPush(phone, params);
         return null;
       }
       if (method == LinkMethods.away) {
-        connection.away = params['away'] == true;
+        final away = params['away'] == true;
+        connection.away = away;
+        bridge.setAway(away);
         return null;
       }
       if (method == LinkMethods.unpair) {
         if (connection.phone case final phone?) {
+          unawaited(screenHost.stopForPeer(phone.id));
           _phones.remove(phone.id);
           unawaited(_save());
           _syncPush();
           notifyListeners();
         }
+        connection.revoked = true;
         // After the answer has gone.
         Timer(
           const Duration(milliseconds: 200),
@@ -1288,14 +1390,16 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.hello:
         final name = params['name'] as String? ?? '';
         final system = params['system'] as String? ?? '';
+        final acks = params['ack'] == true;
         if (_phones[connection.id] case final phone?) {
+          connection.cancelAuthTimer();
           _phones[phone.id] = phone.copyWith(
             name: name.isEmpty ? null : name,
             system: system.isEmpty ? null : system,
             lastSeen: DateTime.now(),
           );
           unawaited(_save());
-          _connect(connection, _phones[phone.id]!, acks: params['ack'] == true);
+          _connect(connection, _phones[phone.id]!, acks: acks);
           return {'device': _deviceInfo().toJson()};
         }
         final offer = _offer;
@@ -1311,18 +1415,23 @@ class LinkHost extends ChangeNotifier {
               'Not pairing a phone now',
             );
           }
-          if (_pending != null) {
+          if (_pendingQueue.length >= maxPendingRequests ||
+              _pendingQueue.any((p) => p._connection.id == connection.id)) {
             throw const LinkRemoteException(
               LinkErrors.busy,
               'Another phone is pairing',
             );
           }
-          _pending = PendingPairing._(
-            connection,
-            name,
-            system,
-            safetyCode(_identity.publicKey, key),
-            needsApproval: true,
+          connection.cancelAuthTimer();
+          _pendingQueue.add(
+            PendingPairing._(
+              connection,
+              name,
+              system,
+              safetyCode(_identity.publicKey, key),
+              acks: acks,
+              needsApproval: true,
+            ),
           );
           notifyListeners();
           return {
@@ -1334,35 +1443,47 @@ class LinkHost extends ChangeNotifier {
         if (token == null) {
           throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
         }
-        if (offer == null ||
+        final tokenDigest = sha256.convert(token).toString();
+        if (token.length != _pairTokenBytes ||
+            offer == null ||
             offer.expiredAt(DateTime.now()) ||
-            !_same(token, offer.token) ||
-            _pending != null) {
+            _offerTokenConsumed ||
+            _tokenPending != null ||
+            _consumedTokens.contains(tokenDigest) ||
+            !_same(token, offer.token)) {
           throw const LinkRemoteException(
             LinkErrors.badToken,
             'The code is not shown, or has expired',
           );
         }
-        _pending = PendingPairing._(
+        // Burn-on-first-use: a QR token cannot be replayed once accepted.
+        _offerTokenConsumed = true;
+        _consumedTokens.add(tokenDigest);
+        while (_consumedTokens.length > _maxConsumedTokens) {
+          _consumedTokens.remove(_consumedTokens.first);
+        }
+        connection.cancelAuthTimer();
+        _tokenPending = PendingPairing._(
           connection,
           name,
           system,
           safetyCode(_identity.publicKey, key),
+          acks: acks,
         );
         notifyListeners();
         return {'device': _deviceInfo().toJson(), 'pairing': true};
       case LinkMethods.confirm:
-        final pending = _pending;
-        if (pending == null || pending._connection != connection) {
+        final current = _pendingFor(connection);
+        if (current == null) {
           throw const LinkRemoteException(LinkErrors.unpaired, 'Not pairing');
         }
-        if (pending.needsApproval && !pending.approved) {
+        if (current.needsApproval && !current.approved) {
           // Answered once the user here says.
-          final confirmed = pending._confirmed ??= Completer();
+          final confirmed = current._confirmed ??= Completer();
           notifyListeners();
           return confirmed.future;
         }
-        return _finishPairing(pending);
+        return _finishPairing(current);
     }
     throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
   }
@@ -1383,12 +1504,18 @@ class LinkHost extends ChangeNotifier {
       for (final legacy in _legacy)
         if (legacy.name != phone.name) legacy,
     ];
-    _pending = null;
+    if (identical(_tokenPending, pending)) {
+      _tokenPending = null;
+    } else {
+      _pendingQueue.remove(pending);
+    }
+    _clearAllPending();
     _offer = null;
+    _offerTokenConsumed = false;
     _expiry?.cancel();
     _justPaired = phone;
     unawaited(_save());
-    _connect(connection, phone);
+    _connect(connection, phone, acks: pending.acks);
     return {'device': _deviceInfo().toJson()};
   }
 
@@ -1495,7 +1622,11 @@ class LinkHost extends ChangeNotifier {
       key: _identity.publicKey,
       port: port,
       pairing:
-          offer != null && !offer.expiredAt(DateTime.now()) && _pending == null,
+          offer != null &&
+          !offer.expiredAt(DateTime.now()) &&
+          !_offerTokenConsumed &&
+          _tokenPending == null &&
+          _pendingQueue.isEmpty,
     );
   }
 
@@ -1565,6 +1696,18 @@ class _Connection {
   /// Its app in the background ([LinkMethods.away]): pushed to.
   bool away = false;
 
+  /// Set as soon as this phone is unpaired so requests arriving during drain
+  /// are rejected immediately.
+  bool revoked = false;
+
+  /// Closes the connection if [LinkMethods.hello] is not completed in time.
+  Timer? authTimer;
+
+  void cancelAuthTimer() {
+    authTimer?.cancel();
+    authTimer = null;
+  }
+
   /// The path to it now.
   LinkPath path = LinkPath.none;
 
@@ -1610,6 +1753,7 @@ class _Connection {
   };
 
   void dispose() {
+    cancelAuthTimer();
     _countOnce?.call();
     _settle?.cancel();
     unawaited(_paths?.cancel());
