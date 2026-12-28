@@ -837,6 +837,7 @@ class KernelTurn {
   const KernelTurn({
     required this.id,
     required this.text,
+    this.starter,
     this.mentions = const [],
     this.images = const [],
     this.now = false,
@@ -846,6 +847,12 @@ class KernelTurn {
   /// Made by the client: sending the same turn twice runs it once.
   final String id;
   final String text;
+
+  /// What starts the turn, where [text] is another agent's words and not the
+  /// user's: [text] then goes ahead, in a message that starts none, for the
+  /// hooks on what the user says (`UserPromptSubmit`) not to take it for
+  /// theirs. A kernel that cannot sends [text] alone, as any message.
+  final String? starter;
   final List<String> mentions;
 
   /// Told the model after [text], not shown: what the client adds of its

@@ -16,7 +16,7 @@ void main() {
       conversation: 'lead',
     );
     board
-      ..checkNew(names, most: 8)
+      ..checkNew(names)
       ..add(SwarmBoard.coordinator, [
         for (final name in names)
           (
@@ -255,20 +255,18 @@ void main() {
   });
 
   group('members', () {
-    test('names, and how many', () {
-      String add(List<String> names, {int most = 8}) =>
-          refused(() => board.checkNew(names, most: most));
+    test('names, each once', () {
+      String add(List<String> names) => refused(() => board.checkNew(names));
       expect(add(['Parser']), contains('lowercase'));
       expect(add(['a' * 25]), contains('at most 24'));
       expect(add(['all']), contains('reserved'));
       expect(add(['coordinator-2']), contains('reserved'));
       expect(add(['parser']), contains('already'));
       expect(add(['x', 'x']), contains('same name'));
-      expect(add(['x', 'y'], most: 3), contains('at most 3'));
-      expect(add(['x', 'y'], most: 4), 'not refused');
-      // One ended makes room; its name stays taken.
+      // As many as there are parts.
+      expect(add([for (var i = 1; i <= 20; i++) 'x-$i']), 'not refused');
+      // One ended: its name stays taken.
       board.kill('docs');
-      expect(add(['x', 'y'], most: 3), 'not refused');
       expect(add(['docs']), contains('already'));
     });
 

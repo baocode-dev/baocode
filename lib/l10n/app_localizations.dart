@@ -25180,8 +25180,8 @@ abstract class AppLocalizations {
   /// No description provided for @swarmDraftSelectedCount.
   ///
   /// In en, this message translates to:
-  /// **'{count} / max {max}'**
-  String swarmDraftSelectedCount(int count, int max);
+  /// **'{count} selected'**
+  String swarmDraftSelectedCount(int count);
 
   /// No description provided for @swarmDraftSharedDir.
   ///

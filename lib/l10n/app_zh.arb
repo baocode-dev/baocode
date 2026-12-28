@@ -4187,7 +4187,7 @@
   "swarmDraftBatchModel": "一键全员换模型…",
   "swarmDraftAllShared": "全共享目录",
   "swarmDraftAllBranch": "全独立分支",
-  "swarmDraftSelectedCount": "已选 {count} / 上限 {max} 人",
+  "swarmDraftSelectedCount": "已选 {count} 人",
   "swarmDraftSharedDir": "共享目录",
   "swarmDraftWorktree": "独立分支",
   "swarmDraftEditBrief": "改任务",

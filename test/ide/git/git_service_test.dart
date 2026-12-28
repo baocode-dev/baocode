@@ -103,6 +103,86 @@ void main() {
 
   tearDown(() => temp.delete(recursive: true));
 
+  test('a worktree as the folder stands: staged, changed, new, gone and '
+      'linked, as they are here; what is ignored left out', () async {
+    for (final name in ['staged', 'changed', 'gone', 'kind/file']) {
+      await write(name, 'old\n');
+    }
+    await write('run.sh', 'old\n');
+    final outside = await Directory.systemTemp.createTemp('baocode_out_');
+    addTearDown(() => outside.delete(recursive: true));
+    final theirs = File(p.join(outside.path, 'file'))
+      ..writeAsStringSync('theirs\n');
+    if (!Platform.isWindows) {
+      await Process.run('chmod', ['+x', p.join(root, 'run.sh')]);
+      await Link(p.join(root, 'shared')).create(outside.path);
+    }
+    await git(['add', '-A']);
+    await git(['commit', '-q', '-m', 'More']);
+    await write('staged', 'new\n');
+    await git(['add', 'staged']);
+    await write('staged', 'newer\n');
+    await write('changed', 'new\n');
+    await write('run.sh', 'new\n');
+    await File(p.join(root, 'gone')).delete();
+    // A folder that is a file now.
+    await Directory(p.join(root, 'kind')).delete(recursive: true);
+    await write('kind', 'a file\n');
+    await write('new/one 新.txt', 'fresh\n');
+    await write('build/out.js', 'x');
+    if (!Platform.isWindows) {
+      await Link(p.join(root, 'link')).create('changed');
+      // A link that is a folder now: nothing is written where it led.
+      await Link(p.join(root, 'shared')).delete();
+      await write('shared/file', 'ours\n');
+    }
+    // Another repository in it is its own.
+    await write('nested/file', 'x');
+    await Process.run('git', ['init', '-q', p.join(root, 'nested')]);
+
+    Future<String> told(String at) async {
+      final result = await Process.run('git', [
+        '-c',
+        'core.quotePath=false',
+        'status',
+        '--porcelain',
+        '--untracked-files=all',
+      ], workingDirectory: at);
+      return '${result.stdout}'.replaceAll('?? nested/\n', '');
+    }
+
+    final here = await told(root);
+    final copy = '$root-copy';
+    addTearDown(() => Directory(copy).delete(recursive: true));
+    final service = IdeGitService(root);
+    await service.addWorktree(copy, newBranch: 'copy', asItStands: true);
+    expect(await told(copy), here);
+    expect(await told(root), here, reason: 'nothing changed here');
+    String read(String name) => File(p.join(copy, name)).readAsStringSync();
+    expect(
+      [read('staged'), read('changed'), read('kind'), read('new/one 新.txt')],
+      ['newer\n', 'new\n', 'a file\n', 'fresh\n'],
+    );
+    final index = await Process.run('git', [
+      'show',
+      ':staged',
+    ], workingDirectory: copy);
+    expect(index.stdout, 'new\n');
+    expect(Directory(p.join(copy, 'build')).existsSync(), isFalse);
+    expect(Directory(p.join(copy, 'nested')).existsSync(), isFalse);
+    expect(theirs.readAsStringSync(), 'theirs\n');
+    if (!Platform.isWindows) {
+      expect(Link(p.join(copy, 'link')).targetSync(), 'changed');
+      expect(read('shared/file'), 'ours\n');
+    }
+
+    // As before for the branch bar's: of the last commit.
+    final plain = '$root-plain';
+    addTearDown(() => Directory(plain).delete(recursive: true));
+    await service.addWorktree(plain, newBranch: 'plain');
+    expect(await told(plain), isEmpty);
+  });
+
   test('status, stage, unstage, discard and commit', () async {
     final service = IdeGitService(p.join(root, 'lib'));
     expect(await service.repositoryRoot(), root);

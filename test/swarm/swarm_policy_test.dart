@@ -128,14 +128,12 @@ void main() {
     const own = SwarmPolicy();
     SwarmPolicy of(Map<String, Object?> feature) => SwarmPolicy.of(feature);
     final theirs = of({
-      'api': 1,
-      'maxLiveWorkers': 3,
+      'api': SwarmPolicy.api,
       'denyModels': ['kimi'],
       'workerTools': ['Read'],
       'coordinator': ['# Lead', '', 'Go.'],
       'worker': ['You are {name}.'],
     });
-    expect(theirs.maxLiveWorkers, 3);
     expect(theirs.workerTools, ['Read']);
     expect(theirs.denyModels, ['kimi']);
     expect(theirs.coordinator, '# Lead\n\nGo.');
@@ -143,19 +141,22 @@ void main() {
     // For another engine, or none: the app's own.
     for (final feature in [
       null,
-      const <String, Object?>{'maxLiveWorkers': 3},
-      const <String, Object?>{'api': 2, 'maxLiveWorkers': 3},
+      const <String, Object?>{
+        'denyModels': ['kimi'],
+      },
+      const <String, Object?>{
+        'api': SwarmPolicy.api - 1,
+        'denyModels': ['kimi'],
+      },
     ]) {
-      expect(SwarmPolicy.of(feature).maxLiveWorkers, own.maxLiveWorkers);
+      expect(SwarmPolicy.of(feature).denyModels, own.denyModels);
     }
     // What is wrong in it, too: never no rule at all.
     final wrong = of({
-      'api': 1,
-      'maxLiveWorkers': 0,
+      'api': SwarmPolicy.api,
       'denyModels': <Object?>[],
       'worker': [1],
     });
-    expect(wrong.maxLiveWorkers, own.maxLiveWorkers);
     expect(wrong.denyModels, own.denyModels);
     expect(wrong.worker, own.worker);
   });

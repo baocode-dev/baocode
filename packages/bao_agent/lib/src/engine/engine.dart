@@ -160,6 +160,10 @@ class _Queued {
   /// Written by the agent itself (a background task's notice), not sent.
   bool own = false;
 
+  /// Read with the next one, it starts no turn (`shouldQuery: false`): what
+  /// the host tells, not what the user typed.
+  bool get ahead => message['shouldQuery'] == false;
+
   Map<String, Object?> get body => asMap(message['message']);
 
   List<Map<String, Object?>> get blocks => switch (body['content']) {
@@ -184,7 +188,7 @@ class _Queued {
 
   /// The slash command it is (`/name args`), if it is one.
   ({String name, String args})? get command {
-    if (own) return null;
+    if (own || ahead) return null;
     final typed = text.trimLeft();
     final match = RegExp(r'^/([A-Za-z0-9_:.\-]+)(?:\s+([\s\S]*))?$')
         .firstMatch(typed);
@@ -801,10 +805,11 @@ class AgentEngine {
   /// Starts the next turn, if none runs: the messages waiting, together
   /// (a command alone).
   void _pump() {
-    if (_turn != null || _closed || _queue.isEmpty) return;
+    final next = _queue.indexWhere((queued) => !queued.ahead);
+    if (_turn != null || _closed || next < 0) return;
     final batch = <_Queued>[];
-    if (_queue.first.command != null && options.slashCommands) {
-      batch.add(_queue.removeAt(0));
+    if (_queue[next].command != null && options.slashCommands) {
+      batch.add(_queue.removeAt(next));
     } else {
       while (_queue.isNotEmpty &&
           (_queue.first.command == null || !options.slashCommands)) {
@@ -933,7 +938,10 @@ class AgentEngine {
   }) async {
     final store = session.store;
     final notes = [...context];
-    final typed = batch.where((q) => !q.own).map((q) => q.text).join('\n');
+    final typed = batch
+        .where((q) => !q.own && !q.ahead)
+        .map((q) => q.text)
+        .join('\n');
     if (typed.trim().isNotEmpty) {
       if (session.hooks.has(HookEvent.userPromptSubmit)) {
         final hook = await session.hooks.run(HookEvent.userPromptSubmit, {

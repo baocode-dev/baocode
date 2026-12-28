@@ -403,7 +403,7 @@ class SwarmRuntime extends ChangeNotifier {
     void check() {
       _checkRunning(swarm);
       board.alive(by);
-      board.checkNew(names, most: policy.maxLiveWorkers);
+      board.checkNew(names);
     }
 
     // Before anything is made; and again after, as others may add too.
@@ -417,6 +417,7 @@ class SwarmRuntime extends ChangeNotifier {
                 workspace,
                 from.project,
                 'swarm/${swarm.id.split('-').first}-${worker.name}',
+                asItStands: true,
               )
             : null,
     ];
@@ -461,6 +462,7 @@ class SwarmRuntime extends ChangeNotifier {
         swarm,
         worker.name,
         'Your part, #${briefs[i].seq} on the board:\n\n${worker.brief}',
+        starter: '[swarm] start on your part, #${briefs[i].seq}.',
         from: by,
       );
     }
@@ -490,7 +492,7 @@ class SwarmRuntime extends ChangeNotifier {
     final board = swarm.board;
     board.alive(by);
     final names = [for (final w in workers) w.name];
-    board.checkNew(names, most: policy.maxLiveWorkers);
+    board.checkNew(names);
     final draft = (swarm.draft == null || swarm.draft!.launched)
         ? (swarm.draft = SwarmDraft(by: by))
         : swarm.draft!;
@@ -511,13 +513,6 @@ class SwarmRuntime extends ChangeNotifier {
       } else {
         draft.workers.add(item);
       }
-    }
-    final activeCount = draft.activeWorkers.length;
-    if (board.liveWorkers.length + activeCount > policy.maxLiveWorkers) {
-      throw SwarmRefusal(
-        'Cannot stage $activeCount worker(s): at most '
-        '${policy.maxLiveWorkers} may be alive at once.',
-      );
     }
     draft
       ..error = null
@@ -863,12 +858,14 @@ class SwarmRuntime extends ChangeNotifier {
       }
       if (!changed) continue;
       if (board.stall() case final why?) {
+        const asleep =
+            '[swarm] everyone is asleep, and nobody will go on by itself';
         board.members[SwarmBoard.coordinator]!.wake = SwarmWake.working;
         _tell(
           swarm,
           SwarmBoard.coordinator,
-          '[swarm] everyone is asleep, and nobody will go on by itself:\n'
-          '$why',
+          '$asleep:\n$why',
+          starter: '$asleep.',
         );
       }
       _changed(swarm);
@@ -915,11 +912,36 @@ class SwarmRuntime extends ChangeNotifier {
 
   /// What members are still to be told, in the order it came: one in the
   /// middle of something, or waiting on the user, is not cut short.
-  final List<({Swarm swarm, String name, String text, String? from, int? seq})>
+  final List<
+    ({
+      Swarm swarm,
+      String name,
+      String text,
+      String? starter,
+      String? from,
+      int? seq,
+    })
+  >
   _toTell = [];
 
-  void _tell(Swarm swarm, String name, String text, {String? from, int? seq}) =>
-      _toTell.add((swarm: swarm, name: name, text: text, from: from, seq: seq));
+  /// Has [name] told [text]. With another member's words in it, [starter]
+  /// starts the turn in its place, and says none of them: they are not the
+  /// user's, and no hook on what the user says is to go by them.
+  void _tell(
+    Swarm swarm,
+    String name,
+    String text, {
+    String? starter,
+    String? from,
+    int? seq,
+  }) => _toTell.add((
+    swarm: swarm,
+    name: name,
+    text: text,
+    starter: starter,
+    from: from,
+    seq: seq,
+  ));
 
   /// Wakes [name] for [post]: told its number, no more, once however many
   /// came.
@@ -939,7 +961,7 @@ class SwarmRuntime extends ChangeNotifier {
   void _deliver() {
     if (_disposed) return;
     for (final told in [..._toTell]) {
-      final (:swarm, :name, :text, :from, :seq) = told;
+      final (:swarm, :name, :text, :starter, :from, :seq) = told;
       if (_disposed || swarm.board.held || !_toTell.contains(told)) continue;
       final thread = threadOf(swarm, name);
       if (thread == null || thread.archived) {
@@ -962,14 +984,14 @@ class SwarmRuntime extends ChangeNotifier {
       if (seq != null && swarm.board.members[name]!.lastRead >= seq) continue;
       _follow(swarm, swarm.board.members[name]!, session);
       final sender = from == null ? null : threadOf(swarm, from);
+      String said(String text) => SessionTools.agentMessage(
+        sender?.title ?? _title(swarm),
+        text,
+        session: sender == null ? null : SessionTools.idOf(sender),
+      );
       session.send(
-        ComposerMessage(
-          text: SessionTools.agentMessage(
-            sender?.title ?? _title(swarm),
-            text,
-            session: sender == null ? null : SessionTools.idOf(sender),
-          ),
-        ),
+        ComposerMessage(text: said(text)),
+        starter: starter == null ? null : said(starter),
       );
     }
   }

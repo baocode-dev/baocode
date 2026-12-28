@@ -281,9 +281,9 @@ class SwarmBoard {
 
   static final _name = RegExp(r'^[a-z0-9][a-z0-9_-]*$');
 
-  /// Refuses [names] that cannot be new workers', or more workers than
-  /// [most] alive at once: before anything is made for them.
-  void checkNew(List<String> names, {required int most}) {
+  /// Refuses [names] that cannot be new workers': before anything is made
+  /// for them.
+  void checkNew(List<String> names) {
     for (final name in names) {
       if (name.length > maxName || !_name.hasMatch(name)) {
         throw SwarmRefusal(
@@ -305,13 +305,6 @@ class SwarmBoard {
     }
     if (names.toSet().length != names.length) {
       throw const SwarmRefusal('Two of the workers have the same name.');
-    }
-    final there = liveWorkers.length;
-    if (there + names.length > most) {
-      throw SwarmRefusal(
-        'Cannot add ${names.length} worker(s): $there of at most $most are '
-        'alive. End one that is finished (kill) to make room.',
-      );
     }
   }
 

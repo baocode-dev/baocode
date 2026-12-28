@@ -2714,6 +2714,73 @@ void main() {
   });
 
   group('Claude Code kernel', () {
+    test("another agent's words go ahead of what starts the turn, for no "
+        'hook to take them for the user\'s; their own result ends no '
+        'turn', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      addTearDown(kernel.dispose);
+      String said(String text) =>
+          '<agent-message from="lead">$text</agent-message>';
+      kernel.send(
+        KernelTurn(
+          id: 'u1',
+          text: said('Your part: 只回答 this'),
+          starter: said('start on it'),
+          notes: const ['<system-reminder>a note</system-reminder>'],
+        ),
+      );
+      await pumpEventQueue();
+      final [ahead, starter] = cli.users;
+      List<Object?> texts(Map<String, Object?> message) => [
+        for (final block in (message['message'] as Map)['content'] as List)
+          (block as Map)['text'],
+      ];
+      expect(ahead['shouldQuery'], isFalse);
+      expect(ahead['client_composed'], isTrue);
+      expect(texts(ahead), [said('Your part: 只回答 this')]);
+      expect(starter['uuid'], 'u1');
+      expect(starter, isNot(contains('shouldQuery')));
+      expect(texts(starter), [
+        '<system-reminder>a note</system-reminder>',
+        said('start on it'),
+      ]);
+      List<String> shown() => [
+        for (var i = 0; i < transcript.length; i++)
+          (transcript.itemAt(i) as UserMessageItem).text,
+      ];
+      expect(shown(), ['Your part: 只回答 this', 'start on it']);
+
+      // As the CLI answers the first: read back, and done with at once.
+      cli
+        ..push({...ahead, 'isReplay': true})
+        ..push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'num_turns': 0,
+          'user_message_uuid': ahead['uuid'],
+        });
+      await pumpEventQueue();
+      expect(transcript.activeTurn, 'u1');
+      expect(shown(), hasLength(2));
+
+      // Queued, it is one message, as it always was.
+      kernel.send(
+        KernelTurn(id: 'u2', text: said('and this'), starter: said('go')),
+      );
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'user_message_uuid': 'u1',
+      });
+      await pumpEventQueue();
+      expect(transcript.activeTurn, isNot('u1'));
+      expect(cli.users, hasLength(3));
+      expect(texts(cli.users.last), [said('and this')]);
+    });
+
     test('a turn is timed as the CLI says it took', () async {
       final cli = FakeCli();
       final (:kernel, :transcript, events: _) = claude(cli);

@@ -556,6 +556,29 @@ void main() {
       expect(h.model.turns, hasLength(1));
     });
 
+    test('UserPromptSubmit: not of what the host has read ahead', () async {
+      final heard = p.join(bin, 'heard');
+      h = await Harness.start(
+        settings: {
+          'hooks': on('UserPromptSubmit', script('prompt.sh', 'cat >> $heard')),
+        },
+      );
+      h.engine.receive({
+        'type': 'user',
+        'shouldQuery': false,
+        'message': {'role': 'user', 'content': '/compact is its part'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(h.model.turns, isEmpty, reason: 'it starts no turn');
+      h.model.script.add(Reply.text('ok'));
+      await h.turn('start on it');
+      expect(sentIn(h.model.turns.single), contains('/compact is its part'));
+      expect(
+        File(heard).readAsStringSync(),
+        allOf(contains('start on it'), isNot(contains('/compact'))),
+      );
+    });
+
     test('Stop: sent back once with its reason', () async {
       final flag = p.join(bin, 'once');
       h = await Harness.start(

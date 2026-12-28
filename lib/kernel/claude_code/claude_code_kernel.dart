@@ -1439,6 +1439,7 @@ class ClaudeCodeKernel
         turn = KernelTurn(
           id: sent.id,
           text: sent.text,
+          starter: sent.starter,
           mentions: sent.mentions,
           images: sent.images,
           now: sent.now,
@@ -1492,6 +1493,12 @@ class ClaudeCodeKernel
       }
       _turnKernels.add((promptId: turn.id, kernelId: nextKernel));
       _beginTurn(turn.id);
+      // Queued, it goes as one message: as it does to a plugin's agent.
+      if (turn.starter != null && !_onPlugin) {
+        final ahead = _ahead[turn.id] = _newSessionId();
+        final given = KernelTurn(id: ahead, text: turn.text);
+        emit(ItemUpserted(nextSeq, ahead, _sentItem(given)));
+      }
     }
     emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: busy)));
     // Taken now, as the message was sent.
@@ -1502,6 +1509,10 @@ class ClaudeCodeKernel
       _write(turn, ask: ask);
     }
   }
+
+  /// The messages given ahead of a turn ([KernelTurn.starter]), by its id:
+  /// their own. The CLI ends each with a result of its own, and no turn.
+  final Map<String, String> _ahead = {};
 
   /// Queued messages not given to the CLI yet, with whether each was sent
   /// to be answered only ([_askNote]). The CLI takes up all it queued as one
@@ -1541,6 +1552,23 @@ class ClaudeCodeKernel
           _queued.contains(turn.id) &&
           _translator.workingInBackground;
       _results.mark(turn.id);
+      if (_ahead[turn.id] case final ahead?) {
+        transport.write({
+          'type': 'user',
+          'uuid': ahead,
+          'session_id': _sessionId ?? '',
+          'parent_tool_use_id': null,
+          'shouldQuery': false,
+          // As written: an `@name` in it is no file, nor `/name` a command.
+          'client_composed': true,
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': turn.text},
+            ],
+          },
+        });
+      }
       transport.write({
         'type': 'user',
         'uuid': turn.id,
@@ -1579,7 +1607,8 @@ class ClaudeCodeKernel
               {'type': 'text', 'text': _askEndedNote},
             // Last: the CLI takes a message for a command (`/compact`)
             // only by its last block.
-            if (turn.text.isNotEmpty) {'type': 'text', 'text': turn.text},
+            if (_startOf(turn) case final text when text.isNotEmpty)
+              {'type': 'text', 'text': text},
           ],
         },
       });
@@ -1589,12 +1618,17 @@ class ClaudeCodeKernel
     });
   }
 
+  /// What [turn] starts with: its text, but where that was given ahead.
+  String _startOf(KernelTurn turn) =>
+      _ahead.containsKey(turn.id) ? turn.starter! : turn.text;
+
   /// [turn] as it shows once sent, until the CLI reads it back: a message
   /// another agent sent (`<agent-message>`), as its card, as read back.
-  static UserMessageItem _sentItem(KernelTurn turn, {bool queued = false}) {
-    final fromAgent = ClaudeTranslator.agentMessage(turn.text);
+  UserMessageItem _sentItem(KernelTurn turn, {bool queued = false}) {
+    final text = _startOf(turn);
+    final fromAgent = ClaudeTranslator.agentMessage(text);
     return UserMessageItem(
-      text: fromAgent?.text ?? turn.text,
+      text: fromAgent?.text ?? text,
       queued: queued,
       images: turn.images,
       sentAt: DateTime.now(),
@@ -2567,6 +2601,11 @@ class ClaudeCodeKernel
 
   void _receive(Map<String, Object?> message) {
     if (_control?.receive(message) ?? false) return;
+    // Of a message given ahead: the turn it is for goes on.
+    if (message['type'] == 'result' &&
+        _ahead.containsValue(message['user_message_uuid'])) {
+      return;
+    }
     _usage?.receive(message);
     if (message['type'] == 'stream_event') {
       final told = _toldContext;

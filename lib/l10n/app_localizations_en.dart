@@ -15525,8 +15525,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get swarmDraftAllBranch => 'All branches';
 
   @override
-  String swarmDraftSelectedCount(int count, int max) {
-    return '$count / max $max';
+  String swarmDraftSelectedCount(int count) {
+    return '$count selected';
   }
 
   @override

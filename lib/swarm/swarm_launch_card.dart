@@ -270,10 +270,6 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
     final board = widget.swarm.board;
     final title = board.title.isEmpty ? l10n.swarmUntitled : board.title;
     final active = draft.activeWorkers;
-    final maxAllowed =
-        widget.runtime.policy.maxLiveWorkers - board.liveWorkers.length;
-    final canAddMore = draft.workers.length < maxAllowed;
-
     final workerRows = draft.workers.isEmpty
         ? Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
@@ -352,7 +348,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                   label: l10n.swarmDraftAddWorker,
                   icon: Codicons.add,
                   secondary: true,
-                  onPressed: canAddMore && !draft.launching
+                  onPressed: !draft.launching
                       ? _addCustomWorker
                       : null,
                 ),
@@ -427,7 +423,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                     ],
                   ),
                   Text(
-                    l10n.swarmDraftSelectedCount(active.length, maxAllowed),
+                    l10n.swarmDraftSelectedCount(active.length),
                     style: TextStyle(
                       color: AppColors.textFaint,
                       fontSize: 11,

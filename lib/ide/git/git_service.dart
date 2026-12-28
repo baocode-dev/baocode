@@ -1169,24 +1169,46 @@ class IdeGitService {
 
   /// Adds a working tree at [path] (`git worktree add`): on a new branch
   /// [newBranch] from HEAD, or on [branch], one not checked out elsewhere.
+  /// [asItStands], a new branch's has what is not committed here too, as it
+  /// is here: staged, changed, new, or gone. Not what Git ignores, nor
+  /// another repository's folder.
   Future<void> addWorktree(
     String path, {
     String? newBranch,
     String? branch,
+    bool asItStands = false,
   }) async {
     assert((newBranch == null) != (branch == null));
-    await _requireRoot();
-    _check(
-      await _git([
-        'worktree',
-        'add',
-        if (newBranch != null) ...['-b', newBranch],
-        '--',
-        path,
-        ?branch,
-      ]),
+    assert(!asItStands || newBranch != null);
+    final top = await _requireRoot();
+    Future<String> git(List<String> arguments, {String? cwd}) async => _check(
+      await _git(arguments, cwd: cwd),
       'Cannot add the worktree.',
-    );
+    ).stdout;
+    // Before there is one: in the middle of a merge, this cannot be told.
+    final staged = asItStands ? (await git(['write-tree'])).trim() : null;
+    await git([
+      'worktree',
+      'add',
+      if (newBranch != null) ...['-b', newBranch],
+      '--',
+      path,
+      ?branch,
+    ]);
+    if (staged == null) return;
+    await git(['read-tree', '-m', '-u', 'HEAD', staged], cwd: path);
+    final changed = [
+      await git(['diff', '--name-only', '--no-renames', '-z']),
+      await git(['ls-files', '--others', '--exclude-standard', '-z']),
+    ].join();
+    for (final relative in changed.split('\x00')) {
+      if (relative.isEmpty) continue;
+      final parts = relative.split('/');
+      await platform.mirrorFile(
+        pathContext.joinAll([top, ...parts]),
+        pathContext.joinAll([path, ...parts]),
+      );
+    }
   }
 
   /// The branches, local and remote, that have [commit]

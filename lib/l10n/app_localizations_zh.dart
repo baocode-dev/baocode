@@ -14652,8 +14652,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get swarmDraftAllBranch => '全独立分支';
 
   @override
-  String swarmDraftSelectedCount(int count, int max) {
-    return '已选 $count / 上限 $max 人';
+  String swarmDraftSelectedCount(int count) {
+    return '已选 $count 人';
   }
 
   @override
