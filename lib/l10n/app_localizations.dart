@@ -5812,6 +5812,30 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 background task running} other{{count} background tasks running}}'**
   String stripTasksRunning(int count);
 
+  /// Collapsible header for the sub-conversations strip above the composer.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 sub-conversation} other{{count} sub-conversations}}'**
+  String stripHandedCount(int count);
+
+  /// Count of sub-conversations waiting on the user, shown on the right of the collapsible header.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} waiting'**
+  String stripHandedWaiting(int count);
+
+  /// Count of running sub-conversations, shown on the right of the collapsible header.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} working'**
+  String stripHandedRunning(int count);
+
+  /// Context menu item on the sub-conversations strip: archives all completed or failed sub-conversations.
+  ///
+  /// In en, this message translates to:
+  /// **'Archive Finished'**
+  String get stripArchiveFinished;
+
   /// No description provided for @stripUndoAll.
   ///
   /// In en, this message translates to:

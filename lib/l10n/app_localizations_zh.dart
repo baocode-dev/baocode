@@ -3269,6 +3269,29 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个子对话',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count 等你回答';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count 进行中';
+  }
+
+  @override
+  String get stripArchiveFinished => '归档已结束项';
+
+  @override
   String get stripUndoAll => '全部撤销';
 
   @override

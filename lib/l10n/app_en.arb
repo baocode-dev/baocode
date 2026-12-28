@@ -2083,6 +2083,37 @@
       }
     }
   },
+  "stripHandedCount": "{count, plural, =1{1 sub-conversation} other{{count} sub-conversations}}",
+  "@stripHandedCount": {
+    "description": "Collapsible header for the sub-conversations strip above the composer.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripHandedWaiting": "{count} waiting",
+  "@stripHandedWaiting": {
+    "description": "Count of sub-conversations waiting on the user, shown on the right of the collapsible header.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripHandedRunning": "{count} working",
+  "@stripHandedRunning": {
+    "description": "Count of running sub-conversations, shown on the right of the collapsible header.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripArchiveFinished": "Archive Finished",
+  "@stripArchiveFinished": {
+    "description": "Context menu item on the sub-conversations strip: archives all completed or failed sub-conversations."
+  },
   "stripUndoAll": "Undo all",
   "stripKeepAll": "Keep all",
   "stripAlwaysAccept": "Always accept",

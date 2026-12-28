@@ -3367,6 +3367,30 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count sub-conversations',
+      one: '1 sub-conversation',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count waiting';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count working';
+  }
+
+  @override
+  String get stripArchiveFinished => 'Archive Finished';
+
+  @override
   String get stripUndoAll => 'Undo all';
 
   @override

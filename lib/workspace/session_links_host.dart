@@ -7,14 +7,17 @@ import 'session_tools.dart';
 import 'workspace.dart';
 
 /// The workspace's conversations, for a conversation's steps, cards and
-/// strip to name and open ([SessionLinkHost]); [onOpen] shows one.
-class WorkspaceSessionLinks extends ChangeNotifier implements SessionLinkHost {
-  WorkspaceSessionLinks(this.workspace, {required this.onOpen}) {
+/// strip to name and open ([SessionLinkHost]); [onOpen] shows one and
+/// [onDelete] deletes one (falling back to [Workspace.delete]).
+class WorkspaceSessionLinks extends ChangeNotifier
+    implements SessionLinkHost, SessionLinkActions {
+  WorkspaceSessionLinks(this.workspace, {required this.onOpen, this.onDelete}) {
     workspace.addListener(_changed);
   }
 
   final Workspace workspace;
   final ValueChanged<AgentThread> onOpen;
+  final ValueChanged<AgentThread>? onDelete;
 
   /// What each conversation's strip shows, by conversation.
   final Map<ChatSession, _Handed> _handed = Map.identity();
@@ -99,6 +102,33 @@ class WorkspaceSessionLinks extends ChangeNotifier implements SessionLinkHost {
   }
 
   @override
+  void archive(String id) {
+    if (_threadFor(id) case final thread? when !thread.archived) {
+      workspace.setArchived(thread, true);
+    }
+  }
+
+  @override
+  void archiveAll(Iterable<String> ids) {
+    final threads = [
+      for (final id in ids)
+        if (_threadFor(id) case final thread? when !thread.archived) thread,
+    ];
+    if (threads.isNotEmpty) workspace.setArchivedAll(threads, true);
+  }
+
+  @override
+  void delete(String id) {
+    final thread = _threadFor(id);
+    if (thread == null) return;
+    if (onDelete case final onDelete?) {
+      onDelete(thread);
+    } else {
+      workspace.delete(thread);
+    }
+  }
+
+  @override
   ValueListenable<List<HandedConversation>> handedFrom(ChatSession session) =>
       _handed[session] ??= _Handed(this, session);
 
@@ -180,16 +210,16 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
   void refresh() {
     _count = session.itemCount;
     _streaming = session.isStreaming;
-    final now = [
+    final now = prioritizeHanded([
       for (final thread in SessionTools.handedFrom(session, links.workspace))
-        if (!_isOrchestratorWorker(thread))
+        if (!thread.archived && !_isOrchestratorWorker(thread))
           HandedConversation(
             id: SessionTools.idOf(thread),
             title: thread.title,
             status: WorkspaceSessionLinks._status(thread),
             model: SessionTools.modelOf(thread)?.label,
           ),
-    ];
+    ]);
     if (!listEquals(now, value)) value = now;
   }
 

@@ -42,6 +42,26 @@ class HandedConversation {
   int get hashCode => Object.hash(id, title, status, model);
 }
 
+/// Orders [handed] so conversations waiting on the user come first, then
+/// running ones, then finished/failed ones, keeping their original relative
+/// order within each group.
+List<HandedConversation> prioritizeHanded(Iterable<HandedConversation> handed) {
+  final waiting = <HandedConversation>[];
+  final running = <HandedConversation>[];
+  final settled = <HandedConversation>[];
+  for (final conversation in handed) {
+    switch (conversation.status) {
+      case HandedStatus.waiting:
+        waiting.add(conversation);
+      case HandedStatus.running:
+        running.add(conversation);
+      case HandedStatus.done || HandedStatus.failed:
+        settled.add(conversation);
+    }
+  }
+  return [...waiting, ...running, ...settled];
+}
+
 /// The user's conversations, by their ids as the `session_*` tools give
 /// them.
 abstract interface class SessionLinkHost {
@@ -63,6 +83,18 @@ abstract interface class SessionLinkHost {
 
   /// Those [session] handed work to, as they stand: told as that changes.
   ValueListenable<List<HandedConversation>> handedFrom(ChatSession session);
+}
+
+/// Optional lifecycle actions on a [SessionLinkHost] backed by a workspace.
+abstract interface class SessionLinkActions {
+  /// Archives it (reusing the workspace's archived state).
+  void archive(String id);
+
+  /// Archives all of [ids] together.
+  void archiveAll(Iterable<String> ids);
+
+  /// Deletes it (same as deleting it in the sidebar).
+  void delete(String id);
 }
 
 /// The [SessionLinkHost] for what is under it.
