@@ -244,14 +244,7 @@ class SwarmRuntime extends ChangeNotifier {
 
   /// Whether [session]'s last turn was on what the user wrote there, not on
   /// what another agent did.
-  static bool _askedByUser(ChatSession session) {
-    for (var i = session.itemCount - 1; i >= 0; i--) {
-      if (session.itemAt(i) case UserMessageItem(:final fromAgent)) {
-        return fromAgent == null;
-      }
-    }
-    return false;
-  }
+  static bool _askedByUser(ChatSession session) => session.askedByUser;
 
   /// A worker's conversation, as it is started again.
   KernelWorkspace? _setupOf(String session, KernelWorkspace? folder) =>

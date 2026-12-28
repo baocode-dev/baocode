@@ -1,8 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/notifications/attention_host.dart';
@@ -54,6 +59,87 @@ class _FakeHost implements AttentionHost {
 
   @override
   set onOpen(void Function(String? id)? handler) => openHandler = handler;
+}
+
+/// Says what a test has it say: its turns, and what it runs in the
+/// background.
+class _FakeKernel implements AgentKernel, RunsBackgroundTasks {
+  _FakeKernel(this.descriptor, this.sessionId);
+
+  @override
+  final KernelDescriptor descriptor;
+
+  @override
+  final String sessionId;
+
+  final _events = StreamController<KernelEvent>.broadcast();
+  int _seq = 0;
+  String? _turn;
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) => _begin(turn.id);
+
+  void _begin(String turn, {bool unprompted = false}) =>
+      _events.add(TurnStarted(++_seq, _turn = turn, unprompted: unprompted));
+
+  /// It takes up a background task's notice.
+  void goOn() => _begin('own-$_seq', unprompted: true);
+
+  void finish(String reply, {bool interrupted = false}) => _events
+    ..add(ItemUpserted(++_seq, 'reply-$_seq', AssistantTextItem(reply)))
+    ..add(TurnEnded(++_seq, _turn!, interrupted: interrupted));
+
+  /// Those still running in the background: subagents, but `$ ` a command.
+  void runs(List<String> tasks) => _events.add(
+    TasksReported(++_seq, [
+      for (final task in tasks)
+        KernelTask(
+          id: task,
+          description: task,
+          kind: task.startsWith(r'$ ')
+              ? KernelTaskKind.command
+              : KernelTaskKind.agent,
+          status: CommandStatus.running,
+          startedAt: DateTime(2026),
+        ),
+    ]),
+  );
+
+  @override
+  void cancel() => finish('Stopped.', interrupted: true);
+
+  @override
+  bool get interruptStopsBackgroundTasks => false;
+
+  @override
+  void stopTask(String taskId) {}
+
+  @override
+  void moveToBackground(String toolUseId) {}
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release() {}
+
+  @override
+  void dispose() => unawaited(_events.close());
+
+  @override
+  Future<void> get stopped async {}
 }
 
 AgentThread _thread(Workspace workspace, String title) =>
@@ -304,6 +390,148 @@ void main() {
     service.refresh();
     await tester.pump();
     expect(host.trays, hasLength(2));
+  });
+
+  group('with subagents in the background', () {
+    late AgentThread agent;
+    late _FakeKernel kernel;
+
+    /// [agent] in a turn, out of view.
+    Future<void> begin(WidgetTester tester) async {
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'fake',
+        label: 'Fake',
+        icon: Icons.smart_toy_rounded,
+        description: '',
+        create: (_) => kernel = _FakeKernel(descriptor, 'session'),
+      );
+      workspace = Workspace(
+        kernels: [descriptor],
+        projects: [const Project('repo', '/repo')],
+      );
+      addTearDown(workspace.dispose);
+      host = _FakeHost();
+      service = AttentionService(
+        workspace: workspace,
+        host: host,
+        settings: () => settings,
+        l10n: () => englishLocalizations,
+        onOpen: opened.add,
+        focused: () => false,
+      )..start();
+      addTearDown(service.dispose);
+      agent = workspace.startAgent(workspace.projectAt('/repo'));
+      agent.session.send(const ComposerMessage(text: 'review it'));
+      await tester.pump();
+    }
+
+    List<String> told() => [
+      for (final notification in host.notifications) notification.body,
+    ];
+
+    testWidgets('it is finished once they are, and it has answered what they '
+        'said: told of once, with a sound', (tester) async {
+      await begin(tester);
+      kernel.runs(['tests', 'docs']);
+      kernel.finish('Two are on it.');
+      await tester.pump(const Duration(minutes: 5));
+      expect(told(), isEmpty);
+      expect(host.badge, 0);
+      expect(host.trays.last!.labels['running'], '1 running');
+
+      // One done, the other not: what it says of the first is no end yet.
+      kernel.runs(['docs']);
+      await tester.pump(const Duration(milliseconds: 50));
+      kernel.goOn();
+      await tester.pump();
+      kernel.finish('The tests pass.');
+      await tester.pump(const Duration(minutes: 5));
+      expect(told(), isEmpty);
+
+      kernel.runs([]);
+      await tester.pump(AttentionService.takeUp ~/ 2);
+      expect(told(), isEmpty, reason: 'it may go on yet');
+      kernel.goOn();
+      await tester.pump(const Duration(minutes: 5));
+      expect(told(), isEmpty, reason: 'it does');
+      kernel.finish('All of it is fine.');
+      await tester.pump();
+      expect(told(), ['Finished · All of it is fine.']);
+      expect(host.sounds, hasLength(1));
+      expect(host.badge, 1);
+
+      // What it does on its own after that is told of without one.
+      kernel.goOn();
+      await tester.pump();
+      kernel.finish('The server stopped.');
+      await tester.pump();
+      expect(told(), hasLength(2));
+      expect(host.sounds, hasLength(1));
+    });
+
+    testWidgets('it is, too, where it does not go on by itself', (
+      tester,
+    ) async {
+      await begin(tester);
+      kernel.runs(['docs']);
+      kernel.finish('One is on it.');
+      await tester.pump();
+      kernel.runs([]);
+      await tester.pump();
+      expect(told(), isEmpty);
+      await tester.pump(AttentionService.takeUp);
+      expect(told(), ['Finished · One is on it.']);
+      expect(host.sounds, hasLength(1));
+      await tester.pump(const Duration(minutes: 5));
+      expect(told(), hasLength(1));
+    });
+
+    testWidgets('one done just before its turn is: what it says is taken up '
+        'after it', (tester) async {
+      await begin(tester);
+      kernel.runs(['docs']);
+      await tester.pump();
+      kernel.runs([]);
+      await tester.pump();
+      kernel.finish('The docs are still being read.');
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(told(), isEmpty);
+      kernel.goOn();
+      await tester.pump();
+      kernel.finish('The docs are fine.');
+      await tester.pump();
+      expect(told(), ['Finished · The docs are fine.']);
+    });
+
+    testWidgets('a command that runs on holds nothing back', (tester) async {
+      await begin(tester);
+      kernel.runs([r'$ serve']);
+      kernel.finish('It serves.');
+      await tester.pump();
+      expect(told(), ['Finished · It serves.']);
+
+      agent.session.send(const ComposerMessage(text: 'and the docs?'));
+      await tester.pump();
+      kernel.runs([r'$ serve', 'docs']);
+      kernel.finish('One is on it.');
+      await tester.pump(const Duration(minutes: 5));
+      expect(told(), hasLength(1));
+      kernel.runs([r'$ serve']);
+      await tester.pump(AttentionService.takeUp);
+      expect(told().last, 'Finished · One is on it.');
+    });
+
+    testWidgets('stopped by the user: they know', (tester) async {
+      await begin(tester);
+      kernel.runs(['docs']);
+      await tester.pump();
+      agent.session.stop();
+      kernel.runs([]);
+      await tester.pump(AttentionService.takeUp);
+      expect(agent.status, isNot(ThreadStatus.running));
+      expect(told(), isEmpty);
+    });
   });
 
   test('settings from settings.json', () {

@@ -574,6 +574,37 @@ void main() {
     await settle(boss);
   });
 
+  test('how one started from another ends is no news to the user, who hears of '
+      'it from that one: but for what they asked in it', () async {
+    final boss = await lead();
+    final child = started(
+      await call('session_new', {
+        'text': 'a look (quick)',
+        'title': 'Child',
+      }, from: boss.id),
+    );
+    // Told of it, the lead goes on.
+    await until(() => fromAgents(boss).isNotEmpty);
+    await settle(boss);
+    expect(workspace.endIsNews(child), isFalse);
+    expect(workspace.endIsNews(boss), isTrue);
+
+    child.session.send(const ComposerMessage(text: 'and the docs? (quick)'));
+    await until(() => child.session.isStreaming);
+    await until(() => !child.session.isStreaming);
+    expect(workspace.endIsNews(child), isTrue);
+
+    await call('session_send', {
+      'session': SessionTools.idOf(child),
+      'text': 'the tests again (quick)',
+    }, from: boss.id);
+    await until(() => fromAgents(boss).length == 2);
+    await settle(boss);
+    expect(workspace.endIsNews(child), isFalse);
+    workspace.detach(child);
+    expect(workspace.endIsNews(child), isTrue);
+  });
+
   test('session_rename updates another conversation without waking or interrupting it', () async {
     final boss = await lead();
     final worker = started(

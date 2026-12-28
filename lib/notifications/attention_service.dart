@@ -11,11 +11,12 @@ import 'attention_settings.dart';
 import 'notification_sound.dart';
 
 /// Tells the user when an agent wants them: it stopped on a question or
-/// put a plan to them ([AttentionEvent.needsInput]) or ended its turn
-/// ([AttentionEvent.finished]) — a notification of the system's and a
-/// sound, unless they are looking at it; the Dock's bounce (taskbar's
-/// flash) for a question. Keeps the count on the app's icon (agents
-/// waiting or unread) and the tray icon's menu current.
+/// put a plan to them ([AttentionEvent.needsInput]) or ended its turn, the
+/// subagents it started done too ([AttentionEvent.finished]) — a
+/// notification of the system's and a sound, unless they are looking at it;
+/// the Dock's bounce (taskbar's flash) for a question. Keeps the count on
+/// the app's icon (agents waiting or unread) and the tray icon's menu
+/// current.
 class AttentionService {
   AttentionService({
     required this.workspace,
@@ -60,6 +61,18 @@ class AttentionService {
   /// What each agent was at the last look, to tell what changed.
   final Map<AgentThread, ThreadStatus> _statuses = {};
 
+  /// How long an agent has, its last subagent done, to begin the turn in
+  /// which it takes up what that one said: Claude Code does so at once.
+  static const takeUp = Duration(seconds: 3);
+
+  /// The agents with subagents at work in the background (null), or just
+  /// done: until when they have to go on by themselves ([takeUp]).
+  final Map<AgentThread, Timer?> _awaited = {};
+
+  /// Those whose turn's end the user was not told of, as it was not all over
+  /// ([_awaited]): they are, with a sound, once it is.
+  final Set<AgentThread> _heldBack = {};
+
   /// Ids the host knows agents by.
   final Expando<String> _ids = Expando();
   int _nextId = 0;
@@ -86,6 +99,10 @@ class AttentionService {
     settingsChanges?.removeListener(_update);
     _lifecycle?.dispose();
     _lifecycle = null;
+    for (final timer in _awaited.values) {
+      timer?.cancel();
+    }
+    _awaited.clear();
   }
 
   /// Brings the badge and the tray up to date, e.g. in a new language.
@@ -112,13 +129,38 @@ class AttentionService {
     }
   }
 
+  /// How [thread] stands: still running, its turn over, until the subagents
+  /// it started are done and it has taken up what they said. Told of at each
+  /// turn's end on the way, the user would hear that it is finished again and
+  /// again.
+  ThreadStatus _standing(AgentThread thread) {
+    final status = thread.status;
+    final over = status == ThreadStatus.unread || status == ThreadStatus.idle;
+    if (thread.hasRunningSubagents) {
+      _awaited[thread]?.cancel();
+      _awaited[thread] = null;
+    } else if (over && _awaited.containsKey(thread)) {
+      _awaited[thread] ??= Timer(takeUp, () {
+        _awaited.remove(thread);
+        _update();
+      });
+    } else if (_awaited[thread] case final timer?) {
+      // The turn it was waited for.
+      timer.cancel();
+      _awaited.remove(thread);
+    }
+    if (!over || !_awaited.containsKey(thread)) return status;
+    _heldBack.add(thread);
+    return ThreadStatus.running;
+  }
+
   void _update() {
     var badge = 0;
     var running = 0;
     final waiting = <AgentThread>[];
     final threads = workspace.threads;
     for (final thread in threads) {
-      final status = thread.status;
+      final status = _standing(thread);
       final before = _statuses[thread];
       _statuses[thread] = status;
       // A bot's conversation (see Bots) is the phone's, never shown here:
@@ -140,20 +182,29 @@ class AttentionService {
       if (status == ThreadStatus.needsInput) {
         _notify(thread, AttentionEvent.needsInput);
       } else if (before == ThreadStatus.running &&
-          (status == ThreadStatus.unread || status == ThreadStatus.idle) &&
-          !thread.session.lastTurnInterrupted &&
-          !(workspace.endsQuietly?.call(thread) ?? false)) {
-        // What the agent did about a background subagent's report (a
-        // turn it took up on its own): shown, but without a sound.
+          (status == ThreadStatus.unread || status == ThreadStatus.idle)) {
+        final heldBack = _heldBack.remove(thread);
+        if (thread.session.lastTurnInterrupted ||
+            !workspace.endIsNews(thread)) {
+          continue;
+        }
+        // What the agent did on its own (about a background command's end,
+        // say), the user told already of what they asked: shown, but
+        // without a sound.
         _notify(
           thread,
           AttentionEvent.finished,
-          sound: !thread.session.lastTurnUnprompted,
+          sound: heldBack || !thread.session.lastTurnUnprompted,
         );
       }
     }
     if (_statuses.length > threads.length) {
-      _statuses.removeWhere((thread, _) => !threads.contains(thread));
+      bool gone(AgentThread thread) => !threads.contains(thread);
+      _statuses.removeWhere((thread, _) => gone(thread));
+      _heldBack.removeWhere(gone);
+      for (final thread in [..._awaited.keys.where(gone)]) {
+        _awaited.remove(thread)?.cancel();
+      }
     }
     if (badge != _badge) {
       _badge = badge;

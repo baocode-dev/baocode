@@ -268,6 +268,13 @@ class AgentThread {
   /// that started it over or not.
   bool get runsInBackground => _session?.tasks?.isNotEmpty ?? false;
 
+  /// Whether a subagent is among those ([runsInBackground]): the agent takes
+  /// up what it says once it is done. A command may run on for good (a dev
+  /// server).
+  bool get hasRunningSubagents =>
+      _session?.tasks?.any((task) => task.kind == KernelTaskKind.agent) ??
+      false;
+
   /// [status] as the lists show it: running too while something it started
   /// runs on in the background. What tells the user a turn ended (a
   /// notification, the window's attention) goes by [status].
@@ -291,6 +298,7 @@ class AgentThread {
   _Snapshot get _snapshot => (
     status: status,
     background: runsInBackground,
+    subagents: hasRunningSubagents,
     lastCompletedSeq: _completedSeq,
     title: title,
     diff: diff,
@@ -307,6 +315,7 @@ class AgentThread {
 typedef _Snapshot = ({
   ThreadStatus status,
   bool background,
+  bool subagents,
   int lastCompletedSeq,
   String title,
   ({int added, int removed})? diff,
@@ -4558,6 +4567,20 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'agent may still be working in the same folder meanwhile: read a file '
       'again before changing it, and do not undo or overwrite what it is '
       'changing.</system-reminder>';
+
+  /// Whether [thread] was started from another conversation (`session_new`)
+  /// and is still under it: not one asked beside it (`/btw`), which has where
+  /// it was asked.
+  bool isDelegatedChildThread(AgentThread thread) =>
+      parentOf(thread) != null && _asides[thread.id]?.at == null;
+
+  /// Whether the end of [thread]'s last turn is news to the user, to notify
+  /// them of. It is not where another conversation is told of it, and tells
+  /// them what came of it: a feature's own ([endsQuietly]), and one started
+  /// from another, but for what the user asked in it themselves.
+  bool endIsNews(AgentThread thread) =>
+      !(endsQuietly?.call(thread) ?? false) &&
+      (!isDelegatedChildThread(thread) || thread.session.askedByUser);
 
   /// The conversation [thread] is listed under (asked beside via [askBeside],
   /// or started from via [attachChild]); null for one that is not, or once
