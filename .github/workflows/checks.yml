@@ -18,6 +18,7 @@ on:
   pull_request:
     paths-ignore: &docs
       - '**.md'
+      - contributors/**
       - docs/**
       - release-notes/**
       - site/**

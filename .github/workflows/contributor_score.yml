@@ -1,0 +1,130 @@
+# Real-time AI Contributor Scoring (docs/contributor-scoring.md).
+#
+# Runs strictly on main (never checks out untrusted PR code):
+#   - Merged community PRs (`pull_request_target` closed + merged)
+#   - Accepted community issues (`issues` labeled `accepted`)
+#   - Manual backfill / recompute (`workflow_dispatch`)
+#
+# Optional repository secrets:
+#   CONTRIBUTOR_SCORER_API_KEY   Enables OpenAI-compatible AI scoring;
+#                                falls back cleanly to deterministic
+#                                heuristic baseline when unset.
+#   CONTRIBUTOR_SCORER_BASE_URL  Optional OpenAI-compatible base URL.
+#   CONTRIBUTOR_SCORER_MODEL     Optional model name.
+name: Contributor Score
+
+on:
+  pull_request_target:
+    types: [closed]
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'PR number to score (optional)'
+        required: false
+        type: string
+      issue_number:
+        description: 'Accepted issue number to score (optional)'
+        required: false
+        type: string
+      recompute_only:
+        description: 'Only validate & recompute ledger + CONTRIBUTORS.md'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: contributor-score
+  cancel-in-progress: false
+
+jobs:
+  score:
+    name: Score contribution
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true) ||
+      (github.event_name == 'issues' && github.event.label.name == 'accepted') ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      # Security: always check out trusted main branch, NEVER untrusted PR head.
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Score contribution and update ledger
+        id: score
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          RECOMPUTE_ONLY: ${{ inputs.recompute_only }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONTRIBUTOR_SCORER_API_KEY: ${{ secrets.CONTRIBUTOR_SCORER_API_KEY }}
+          CONTRIBUTOR_SCORER_BASE_URL: ${{ secrets.CONTRIBUTOR_SCORER_BASE_URL }}
+          CONTRIBUTOR_SCORER_MODEL: ${{ secrets.CONTRIBUTOR_SCORER_MODEL }}
+        run: |
+          set -euo pipefail
+          target="recompute"
+          if [ "$EVENT_NAME" = "pull_request_target" ]; then
+            [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::Invalid PR number"; exit 1; }
+            node tool/score_contributors.mjs score-pr --pr "$PR_NUMBER" --write
+            target="PR #${PR_NUMBER}"
+          elif [ "$EVENT_NAME" = "issues" ]; then
+            [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::Invalid issue number"; exit 1; }
+            node tool/score_contributors.mjs score-issue --issue "$ISSUE_NUMBER" --write
+            target="issue #${ISSUE_NUMBER}"
+          else
+            if [ "$RECOMPUTE_ONLY" = "true" ] || { [ -z "$PR_NUMBER" ] && [ -z "$ISSUE_NUMBER" ]; }; then
+              node tool/score_contributors.mjs recompute
+              target="recompute"
+            else
+              targets=""
+              if [ -n "$PR_NUMBER" ]; then
+                [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::Invalid PR number"; exit 1; }
+                node tool/score_contributors.mjs score-pr --pr "$PR_NUMBER" --write
+                targets="PR #${PR_NUMBER}"
+              fi
+              if [ -n "$ISSUE_NUMBER" ]; then
+                [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::Invalid issue number"; exit 1; }
+                node tool/score_contributors.mjs score-issue --issue "$ISSUE_NUMBER" --write
+                targets="${targets:+${targets}, }issue #${ISSUE_NUMBER}"
+              fi
+              target="$targets"
+            fi
+          fi
+          echo "target=${target}" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push ledger updates
+        env:
+          TARGET: ${{ steps.score.outputs.target }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain -- contributors/ledger.json CONTRIBUTORS.md)" ]; then
+            echo "No ledger or CONTRIBUTORS.md changes to commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add contributors/ledger.json CONTRIBUTORS.md
+          git commit -m "chore(contributors): update ledger (${TARGET}) [skip ci]"
+
+          if git pull --rebase origin main && git push origin HEAD:main; then
+            echo "Pushed contributor ledger update (${TARGET}) to main."
+          else
+            echo "::warning::Could not push contributor ledger commit to main (likely branch protection or concurrent push). Ledger update was computed cleanly; sync via maintainer or workflow_dispatch."
+            exit 0
+          fi
