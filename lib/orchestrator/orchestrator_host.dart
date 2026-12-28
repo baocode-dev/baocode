@@ -375,6 +375,162 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     caseSensitive: false,
   );
 
+  /// Pattern matching authentication / login / credential failure notices
+  /// emitted by Claude Code, Codex, Antigravity, or custom providers.
+  static final RegExp authFailurePattern = RegExp(
+    r'(?:\b401\b|unauthorized|unauthenticated|authentication[\s_-]?fail(?:ed|ure)?|'
+    r'auth[\s_-]?fail(?:ed|ure)?|invalid[\s_-]?api[\s_-]?key|api[\s_-]?key.*invalid|'
+    r'token\s+expired|session\s+expired|oauth.*expired|credential(?:s)?\s+(?:expired|invalid|missing)|'
+    r'not\s+logged\s+in|not\s+signed\s+in|login\s+required|sign[\s_-]?in\s+required|'
+    r'please\s+(?:log|sign)\s*in|re-?authenticate|logged\s+out|signed\s+out|'
+    r'未登录|登录已?过期|登录失效|请先登录|重新登录|认证失败|鉴权失败)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _relativeResetPattern = RegExp(
+    r'(?:resets?\s+in|try\s+again\s+in|retry\s+(?:in|after)|available\s+in)\s+'
+    r'((?:\d+\s*(?:d(?:ays?)?|h(?:r|rs|ours?)?|m(?:in|ins|inutes?)?|s(?:ec|ecs|econds?)?)\s*)+)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _durationUnitPattern = RegExp(
+    r'(\d+)\s*(d(?:ays?)?|h(?:r|rs|ours?)?|m(?:in|ins|inutes?)?|s(?:ec|ecs|econds?)?)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _isoResetPattern = RegExp(
+    r'(?:resets?\s+at|until)\s+(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _clockResetPattern = RegExp(
+    r'resets?\s+at\s+(\d{1,2}):(\d{2})(?:\s*(UTC|Z))?\b',
+    caseSensitive: false,
+  );
+
+  /// Extracts a future UTC reset timestamp from a quota/rate-limit error text
+  /// when present (supports relative durations like `Resets in 54m` or
+  /// `Resets in 2h 15m`, ISO-8601 timestamps, and `Resets at HH:MM`).
+  static DateTime? parseResetTime(String text, {DateTime? now}) {
+    final base = (now ?? DateTime.now()).toUtc();
+    if (_relativeResetPattern.firstMatch(text) case final match?) {
+      final raw = match.group(1) ?? '';
+      var total = Duration.zero;
+      for (final unit in _durationUnitPattern.allMatches(raw)) {
+        final value = int.tryParse(unit.group(1) ?? '');
+        final label = (unit.group(2) ?? '').toLowerCase();
+        if (value == null || value <= 0) continue;
+        if (label.startsWith('d')) {
+          total += Duration(days: value);
+        } else if (label.startsWith('h')) {
+          total += Duration(hours: value);
+        } else if (label.startsWith('m')) {
+          total += Duration(minutes: value);
+        } else if (label.startsWith('s')) {
+          total += Duration(seconds: value);
+        }
+      }
+      if (total > Duration.zero) return base.add(total);
+    }
+    if (_isoResetPattern.firstMatch(text) case final match?) {
+      final parsed = DateTime.tryParse(match.group(1) ?? '');
+      if (parsed != null) return parsed.toUtc();
+    }
+    if (_clockResetPattern.firstMatch(text) case final match?) {
+      final hour = int.tryParse(match.group(1) ?? '');
+      final minute = int.tryParse(match.group(2) ?? '');
+      if (hour != null &&
+          minute != null &&
+          hour >= 0 &&
+          hour < 24 &&
+          minute >= 0 &&
+          minute < 60) {
+        final isUtc = match.group(3) != null;
+        DateTime candidate;
+        if (isUtc) {
+          candidate = DateTime.utc(
+            base.year,
+            base.month,
+            base.day,
+            hour,
+            minute,
+          );
+          if (!candidate.isAfter(base)) {
+            candidate = candidate.add(const Duration(days: 1));
+          }
+        } else {
+          final localBase = base.toLocal();
+          var localCandidate = DateTime(
+            localBase.year,
+            localBase.month,
+            localBase.day,
+            hour,
+            minute,
+          );
+          if (!localCandidate.isAfter(localBase)) {
+            localCandidate = localCandidate.add(const Duration(days: 1));
+          }
+          candidate = localCandidate.toUtc();
+        }
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  /// Inspects the tail of the coordinator's latest turn for a quota/rate-limit
+  /// or authentication/login failure notice. Returns `null` when the latest
+  /// turn succeeded, is not blocked, or matches [suppressedErrorId].
+  static ({OrchestratorCoordinatorBlock block, String errorId})?
+  detectCoordinatorBlock(
+    ChatSession session, {
+    required DateTime now,
+    String? suppressedErrorId,
+  }) {
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      final item = session.itemAt(i);
+      if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
+        final isQuota = rateLimitPattern.hasMatch(text);
+        final isAuth = !isQuota && authFailurePattern.hasMatch(text);
+        if (!isQuota && !isAuth) continue;
+        final errorId = session.itemIdAt(i) ?? 'idx:$i:${text.hashCode}';
+        if (suppressedErrorId != null && errorId == suppressedErrorId) {
+          return null;
+        }
+        final firstLine = text.split('\n').first.trim();
+        final reason = firstLine.length > 240
+            ? '${firstLine.substring(0, 240)}…'
+            : firstLine;
+        DateTime? resetsAt;
+        if (isQuota) {
+          final structured = session.usageLimitResetsAt?.toUtc();
+          final parsed = parseResetTime(text, now: now);
+          if (structured != null && structured.isAfter(now.toUtc())) {
+            resetsAt = structured;
+          } else {
+            resetsAt = parsed ?? structured;
+          }
+        }
+        return (
+          block: OrchestratorCoordinatorBlock(
+            kind: isQuota
+                ? OrchestratorCoordinatorBlockKind.quota
+                : OrchestratorCoordinatorBlockKind.auth,
+            reason: reason,
+            resetsAt: resetsAt,
+            modelId: session.models?.selected.id,
+            detectedAt: now,
+          ),
+          errorId: errorId,
+        );
+      }
+      if (item is UserMessageItem || item is AssistantTextItem) {
+        break;
+      }
+    }
+    return null;
+  }
+
   OrchestratorRuntime? _runtime;
   bool _disposed = false;
 
@@ -393,6 +549,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   AgentThread? _coordinatorBoundThread;
   VoidCallback? _coordinatorListener;
   bool _coordinatorWasStreaming = false;
+  String? _suppressedCoordinatorErrorId;
   final List<({String from, String message, int? seq})>
   _pendingCoordinatorWakes = [];
 
@@ -714,6 +871,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _pendingCoordinatorWakes.clear();
     _coordinatorBoundThread = null;
     _coordinatorListener = null;
+    _coordinatorWasStreaming = false;
+    _suppressedCoordinatorErrorId = null;
     _runtime = null;
   }
 
@@ -859,6 +1018,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     int? seq,
   }) async {
     if (_disposed || (_runtime?.snapshot.coordinatorPaused ?? false)) return;
+    if (_runtime?.coordinatorBlock != null) {
+      // Never wake a blocked coordinator from the stall watchdog; defer peer
+      // wakes so they deliver cleanly after the user switches model / retries.
+      if (from == 'watchdog') return;
+    }
     final sender = _runtime?.snapshot.memberByNameOrSession(from);
     if (sender != null && sender.status == OrchestratorLiveStatus.killed) {
       return;
@@ -874,7 +1038,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _ensureCoordinatorListener(coord);
     final payload = (from: from, message: message, seq: seq);
 
-    if (coord.isOpen &&
+    if (_runtime?.coordinatorBlock == null &&
+        coord.isOpen &&
         !coord.session.isStreaming &&
         _pendingCoordinatorWakes.isEmpty &&
         _canDeliverNow(coord.session)) {
@@ -886,7 +1051,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       return;
     }
     _pendingCoordinatorWakes.add(payload);
-    if (coord.isOpen &&
+    if (_runtime?.coordinatorBlock == null &&
+        coord.isOpen &&
         !coord.session.isStreaming &&
         _canDeliverNow(coord.session)) {
       scheduleMicrotask(_flushCoordinatorWakes);
@@ -1144,6 +1310,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       return;
     }
     _ensureCoordinatorListener(coord);
+    final detected = detectCoordinatorBlock(coord.session, now: _clock());
+    if (detected != null) {
+      _suppressedCoordinatorErrorId = detected.errorId;
+    }
+    _runtime?.clearCoordinatorBlock();
     final trimmed = text?.trim() ?? '';
     final head = _runtime?.snapshot.head ?? 0;
     final prompt = trimmed.isNotEmpty
@@ -1610,24 +1781,95 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _coordinatorWasStreaming =
         coordinator.isOpen && coordinator.session.isStreaming;
 
+    if (coordinator.isOpen &&
+        !coordinator.session.isDisposed &&
+        !_coordinatorWasStreaming) {
+      final detected = detectCoordinatorBlock(
+        coordinator.session,
+        now: _clock(),
+        suppressedErrorId: _suppressedCoordinatorErrorId,
+      );
+      if (detected != null) {
+        _runtime?.setCoordinatorBlock(detected.block);
+        _stallTimer?.cancel();
+        _stallTimer = null;
+      }
+    }
+
     void listener() {
       if (_disposed || !coordinator.isOpen || coordinator.session.isDisposed) {
         return;
       }
-      final isStreaming = coordinator.session.isStreaming;
+      final session = coordinator.session;
+      final isStreaming = session.isStreaming;
       final wasStreaming = _coordinatorWasStreaming;
       _coordinatorWasStreaming = isStreaming;
 
-      if (!isStreaming) {
-        if (_pendingCoordinatorWakes.isNotEmpty) {
-          scheduleMicrotask(_flushCoordinatorWakes);
-        }
-        if (wasStreaming || _stallTimer == null) {
-          _scheduleStallCheck();
-        }
-      } else {
+      if (isStreaming) {
         _stallTimer?.cancel();
         _stallTimer = null;
+        if (!wasStreaming) {
+          _suppressedCoordinatorErrorId = null;
+          _runtime?.clearCoordinatorBlock();
+        }
+        return;
+      }
+
+      if (wasStreaming) {
+        final detected = detectCoordinatorBlock(session, now: _clock());
+        if (detected != null) {
+          _runtime?.setCoordinatorBlock(detected.block);
+          _stallTimer?.cancel();
+          _stallTimer = null;
+          return;
+        }
+        _suppressedCoordinatorErrorId = null;
+        _runtime?.clearCoordinatorBlock();
+      } else {
+        final existingBlock = _runtime?.coordinatorBlock;
+        if (existingBlock != null) {
+          final currentModel = session.models?.selected.id;
+          final modelSwitched =
+              currentModel != null &&
+              existingBlock.modelId != null &&
+              currentModel != existingBlock.modelId;
+          final userSentMessage =
+              session.itemCount > 0 &&
+              session.itemAt(session.itemCount - 1) is UserMessageItem;
+          if (modelSwitched || userSentMessage) {
+            final detected = detectCoordinatorBlock(session, now: _clock());
+            if (detected != null) {
+              _suppressedCoordinatorErrorId = detected.errorId;
+            }
+            _runtime?.clearCoordinatorBlock();
+            if (modelSwitched && !userSentMessage) {
+              return;
+            }
+          } else {
+            _stallTimer?.cancel();
+            _stallTimer = null;
+            return;
+          }
+        } else {
+          final detected = detectCoordinatorBlock(
+            session,
+            now: _clock(),
+            suppressedErrorId: _suppressedCoordinatorErrorId,
+          );
+          if (detected != null) {
+            _runtime?.setCoordinatorBlock(detected.block);
+            _stallTimer?.cancel();
+            _stallTimer = null;
+            return;
+          }
+        }
+      }
+
+      if (_pendingCoordinatorWakes.isNotEmpty) {
+        scheduleMicrotask(_flushCoordinatorWakes);
+      }
+      if (wasStreaming || _stallTimer == null) {
+        _scheduleStallCheck();
       }
     }
 
@@ -1709,6 +1951,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       _pendingCoordinatorWakes.clear();
       return;
     }
+    if (_runtime?.coordinatorBlock != null) return;
     final coord = _coordinatorBoundThread ?? _coordinatorThread();
     if (coord == null || coord.archived) {
       _pendingCoordinatorWakes.clear();
@@ -1755,6 +1998,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final snap = runtime.snapshot;
     if (snap.closed ||
         snap.coordinatorPaused ||
+        snap.coordinatorBlock != null ||
         snap.members.isEmpty ||
         snap.activeMemberCount == 0) {
       return;
@@ -1777,6 +2021,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final snap = runtime.snapshot;
     if (snap.closed ||
         snap.coordinatorPaused ||
+        snap.coordinatorBlock != null ||
         snap.members.isEmpty ||
         snap.activeMemberCount == 0) {
       return;

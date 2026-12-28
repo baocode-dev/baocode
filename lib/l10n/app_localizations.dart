@@ -26496,6 +26496,36 @@ abstract class AppLocalizations {
   /// **'Dismiss'**
   String get swarmStallDismiss;
 
+  /// No description provided for @orchestratorCoordinatorBlockedQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator stopped: quota reached'**
+  String get orchestratorCoordinatorBlockedQuota;
+
+  /// No description provided for @orchestratorCoordinatorBlockedQuotaWithReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator stopped: quota reached (resets {time})'**
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time);
+
+  /// No description provided for @orchestratorCoordinatorBlockedAuth.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator stopped: sign-in required'**
+  String get orchestratorCoordinatorBlockedAuth;
+
+  /// No description provided for @orchestratorCoordinatorSwitchModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch model'**
+  String get orchestratorCoordinatorSwitchModel;
+
+  /// No description provided for @orchestratorCoordinatorRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get orchestratorCoordinatorRetry;
+
   /// No description provided for @modelsDisplayNames.
   ///
   /// In en, this message translates to:

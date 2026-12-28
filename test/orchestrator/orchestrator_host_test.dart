@@ -1195,5 +1195,213 @@ void main() {
         expect(coordThread.shownStatus, ThreadStatus.unread);
       },
     );
+
+    test('parseResetTime extracts relative durations, ISO timestamps, and clock times', () {
+      final now = DateTime.utc(2026, 12, 28, 10, 0);
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Individual quota reached. Resets in 54m',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 28, 10, 54),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Usage limit reached; resets in 2h 15m',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 28, 12, 15),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Try again in 1d 3h 10m',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 29, 13, 10),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Rate limit exceeded. Retry after 45s',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 28, 10, 0, 45),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Quota reached. Resets at 2026-12-28T11:30:00Z',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 28, 11, 30),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Resets at 09:30 UTC',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 29, 9, 30),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Individual quota reached without ETA',
+          now: now,
+        ),
+        isNull,
+      );
+    });
+
+    test('authFailurePattern matches common login and auth failure errors', () {
+      expect(
+        WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
+          '401 Unauthorized: invalid API key',
+        ),
+        isTrue,
+      );
+      expect(
+        WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
+          'Session expired, please sign in again',
+        ),
+        isTrue,
+      );
+      expect(
+        WorkspaceOrchestratorHost.authFailurePattern.hasMatch('登录已过期，请先登录'),
+        isTrue,
+      );
+      expect(
+        WorkspaceOrchestratorHost.authFailurePattern.hasMatch(
+          'SyntaxError: unexpected token',
+        ),
+        isFalse,
+      );
+    });
+
+    test(
+      'coordinator quota block suppresses watchdog wakes, defers peer wakes, '
+      'and clears on model switch, retry, or recovery',
+      () async {
+        final fixedNow = DateTime.utc(2026, 12, 28, 10, 0);
+        setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+        host = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coordKernel.sessionId,
+          cwd: '/repo',
+          stallDelay: const Duration(milliseconds: 25),
+          clock: () => fixedNow,
+        );
+        runtime = OrchestratorRuntime(
+          host: host,
+          sessionId: coordKernel.sessionId,
+          cwd: '/repo',
+          clock: () => fixedNow,
+        )..enter();
+
+        final project = workspace.projectAt('/repo');
+        final wThread = workspace.startAgent(project, hideFromSidebar: true);
+        wThread.session;
+        final wKernel = spawnedKernels.last;
+
+        await runtime.recordSpawn(
+          name: '后端',
+          sessionId: wKernel.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Build feature',
+        );
+        host.attachWorkerThread('后端', wThread);
+
+        // First stall check wakes coordinator once.
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(coordKernel.receivedTurns, hasLength(1));
+
+        // Coordinator hits quota and turn ends -> block recorded with ETA.
+        coordKernel.emitError('Individual quota reached ... Resets in 54m');
+        coordKernel.finishLastTurn();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final block = runtime.snapshot.coordinatorBlock;
+        expect(block, isNotNull);
+        expect(block!.isQuota, isTrue);
+        expect(block.reason, contains('Individual quota reached'));
+        expect(block.resetsAt, DateTime.utc(2026, 12, 28, 10, 54));
+        expect(block.modelId, 'claude-opus-4-6');
+
+        // Watchdog MUST NOT wake coordinator again (no 2nd or 3rd error turn).
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(coordKernel.receivedTurns, hasLength(1));
+
+        // Direct watchdog wake call is also suppressed.
+        await host.wakeCoordinator(
+          from: 'watchdog',
+          message: '[Stall Watchdog] retry',
+          seq: runtime.snapshot.head,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(coordKernel.receivedTurns, hasLength(1));
+
+        // Worker @mention while blocked is deferred instead of burning a turn.
+        await runtime.postMessage(
+          from: '后端',
+          text: '@指挥官 [done] finished backend',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(coordKernel.receivedTurns, hasLength(1));
+
+        // Switching the coordinator's model clears the block automatically
+        // without resurrecting the previous error notice while idle.
+        coordKernel.model.select('@provider/gpt-6.3-astra');
+        // Real kernels notify listeners on model switch via StateChanged.
+        coordKernel.emitTextDelta('noop-check', '');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(runtime.snapshot.coordinatorBlock, isNull);
+
+        // Sending a fresh coordinator turn that succeeds keeps block cleared.
+        await runtime.resumeMember(orchestratorCoordinatorName);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(coordKernel.receivedTurns, hasLength(2));
+        expect(runtime.snapshot.coordinatorBlock, isNull);
+        coordKernel.finishLastTurn(reply: 'All caught up');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(runtime.snapshot.coordinatorBlock, isNull);
+      },
+    );
+
+    test('coordinator auth failure after TurnEnded sets auth block, suppresses '
+        'watchdog, and clears on manual retry or new user turn', () async {
+      setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '前端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build UI',
+      );
+      host.attachWorkerThread('前端', wThread);
+
+      // Kick off a coordinator turn, finish it, then deliver out-of-order auth
+      // error notice while idle.
+      coordThread.session.send(const ComposerMessage(text: 'start'));
+      await Future<void>.delayed(Duration.zero);
+      coordKernel.finishLastTurn();
+      coordKernel.emitError('401 Unauthorized: token expired');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      final block = runtime.snapshot.coordinatorBlock;
+      expect(block, isNotNull);
+      expect(block!.isAuth, isTrue);
+      expect(block.resetsAt, isNull);
+      expect(coordKernel.receivedTurns, hasLength(1));
+
+      // User sends a new message -> block clears immediately.
+      coordThread.session.send(const ComposerMessage(text: 'logged back in'));
+      await Future<void>.delayed(Duration.zero);
+      expect(runtime.snapshot.coordinatorBlock, isNull);
+      coordKernel.finishLastTurn(reply: 'Resuming now');
+      await Future<void>.delayed(Duration.zero);
+      expect(runtime.snapshot.coordinatorBlock, isNull);
+    });
   });
 }
