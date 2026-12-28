@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_link/sync.dart' show CatalogScreenCapability;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
@@ -319,6 +320,41 @@ class WorkspaceBridge {
     final id? when id.startsWith('new-') => id,
     _ => null,
   };
+
+  /// Read-only alias exposed for Protocol v3 catalog projection.
+  static String? aliasOf(AgentThread thread) => _aliasOf(thread);
+
+  /// Maps a [ThreadStatus] to its [LinkSessionStatus] representation without
+  /// mutating bridge state.
+  static LinkSessionStatus sessionStatusOf(AgentThread thread) =>
+      switch (thread.shownStatus) {
+        ThreadStatus.needsInput => LinkSessionStatus.needsInput,
+        ThreadStatus.running => LinkSessionStatus.running,
+        ThreadStatus.unread || ThreadStatus.idle => LinkSessionStatus.idle,
+      };
+
+  /// Maps a [ScreenHostService] capability snapshot to its v3 catalog summary.
+  static CatalogScreenCapability? catalogScreenCapabilityOf(
+    ScreenHostService? screenHost,
+  ) {
+    final cap = screenHost?.capability();
+    if (cap == null) return null;
+    return CatalogScreenCapability(
+      enabled: cap.enabled,
+      canControl: cap.canControl,
+      permissionScreen: cap.permissionScreen,
+      permissionInput: cap.permissionInput,
+      viewing: cap.viewing,
+    );
+  }
+
+  /// Resolves a tool-level session identifier to the stable handle exposed to
+  /// paired clients ([idOf]).
+  static String phoneSessionOf(Workspace workspace, String id) =>
+      switch (SessionTools.threadOf(workspace, id)) {
+        final thread? => idOf(thread),
+        null => id,
+      };
 
   /// [thread]'s session's own id, when the phones know it by another
   /// ([idOf]: given before it had a session, and kept for the run). That

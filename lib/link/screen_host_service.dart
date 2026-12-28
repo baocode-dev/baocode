@@ -61,6 +61,9 @@ abstract final class ScreenStreamPriority {
   static const int control = 100;
   static const int interactive = 50;
   static const int video = -50;
+
+  /// Alias matching Protocol v3 media priority (`QUIC_PRIORITY_LOW` = `-50`).
+  static const int media = video;
 }
 
 /// Optional transport hook allowing the host to apply a send-stream priority
@@ -68,6 +71,14 @@ abstract final class ScreenStreamPriority {
 typedef ScreenStreamPrioritySetter = void Function(
   LinkChannel channel,
   int priority,
+);
+
+/// Optional transport hook invoked when a screen session starts with a
+/// separate high-priority control/input channel so mouse/keyboard events and
+/// status packets are never head-of-line blocked by video frames.
+typedef ScreenInputChannelOpener = Future<LinkChannel?> Function(
+  LinkPeer peer,
+  LinkChannel videoChannel,
 );
 
 /// Manages the desktop end of remote screen preview and control sessions over
@@ -88,6 +99,7 @@ class ScreenHostService extends ChangeNotifier {
     this.idrSafeInFlight = 1,
     this.idrCooldown = const Duration(milliseconds: 1500),
     this.onApplyStreamPriority,
+    this.onOpenInputChannel,
     this.rateClockMs,
   }) : _host = host,
        _ownsHost = host == null,
@@ -119,6 +131,20 @@ class ScreenHostService extends ChangeNotifier {
   /// Optional callback invoked when a screen session starts so the transport
   /// layer can lower the video channel below control/interactive traffic.
   final ScreenStreamPrioritySetter? onApplyStreamPriority;
+
+  /// Optional callback returning a dedicated high-priority input/control
+  /// channel separated from the low-priority video stream.
+  final ScreenInputChannelOpener? onOpenInputChannel;
+
+  /// Applies Protocol v3 QUIC stream priorities for separated video (`-50`)
+  /// and interactive control/input (`+50`) streams.
+  static void applyV3StreamPriorities({
+    required void Function(int priority) setVideoPriority,
+    void Function(int priority)? setInputPriority,
+  }) {
+    setVideoPriority(ScreenStreamPriority.media);
+    setInputPriority?.call(ScreenStreamPriority.interactive);
+  }
 
   /// Optional monotonic millisecond clock for deterministic rate-controller
   /// tests.
@@ -630,12 +656,17 @@ class ScreenHostService extends ChangeNotifier {
 
   /// Handles an incoming [LinkMethods.screenStream] duplex binary channel from
   /// a paired phone.
+  ///
+  /// Optionally accepts a dedicated high-priority [inputChannel] carrying
+  /// mouse/keyboard input, stream configuration, `FrameAck`, and status
+  /// packets so they never queue behind low-priority video frames.
   Future<Map<String, Object?>> handleChannel(
     LinkPeer peer,
     String deviceName,
     Map<String, Object?> params,
-    LinkChannel channel,
-  ) async {
+    LinkChannel channel, {
+    LinkChannel? inputChannel,
+  }) async {
     if (_disposed || !_allowView) {
       throw const LinkRemoteException(
         'disabled',
@@ -790,12 +821,40 @@ class ScreenHostService extends ChangeNotifier {
       );
     }
 
+    LinkChannel? resolvedInput = inputChannel;
+    if (resolvedInput == null && onOpenInputChannel != null) {
+      try {
+        resolvedInput = await onOpenInputChannel!(peer, channel);
+      } on Object {
+        resolvedInput = null;
+      }
+    }
+
+    if (_disposed ||
+        myGeneration != _generation ||
+        channel.isClosed ||
+        peer.isClosed ||
+        !_allowView) {
+      if (resolvedInput != null && !identical(resolvedInput, channel)) {
+        unawaited(resolvedInput.close());
+      }
+      await host.stopCapture();
+      if (activatedVddThisCall && _activeSession == null) {
+        await _disableOwnedVirtualDisplayNow(host);
+      }
+      throw const LinkRemoteException(
+        'cancelled',
+        'Remote screen session was superseded',
+      );
+    }
+
     final session = _ActiveScreenSession(
       service: this,
       host: host,
       peer: peer,
       deviceName: deviceName,
       channel: channel,
+      inputChannel: identical(resolvedInput, channel) ? null : resolvedInput,
       displays: displays,
       activeDisplay: selected,
       rateController: rateController,
@@ -1054,6 +1113,7 @@ class _ActiveScreenSession {
     required this.peer,
     required this.deviceName,
     required this.channel,
+    this.inputChannel,
     required List<ScreenDisplay> displays,
     required this.activeDisplay,
     required this.rateController,
@@ -1064,6 +1124,7 @@ class _ActiveScreenSession {
   final LinkPeer peer;
   final String deviceName;
   final LinkChannel channel;
+  final LinkChannel? inputChannel;
   final ScreenRateController rateController;
 
   List<ScreenDisplay> _displays;
@@ -1071,6 +1132,7 @@ class _ActiveScreenSession {
 
   StreamSubscription<EncodedVideoFrame>? _framesSub;
   StreamSubscription<Uint8List>? _incomingSub;
+  StreamSubscription<Uint8List>? _inputIncomingSub;
   StreamSubscription<LinkPath>? _pathsSub;
   StreamSubscription<bool>? _localInputSub;
 
@@ -1096,7 +1158,20 @@ class _ActiveScreenSession {
       rateController.mode == ScreenMode.control && canControlNow;
 
   void start() {
-    service.onApplyStreamPriority?.call(channel, ScreenStreamPriority.video);
+    service.onApplyStreamPriority?.call(channel, ScreenStreamPriority.media);
+    final dedicatedInput = inputChannel;
+    if (dedicatedInput != null) {
+      service.onApplyStreamPriority?.call(
+        dedicatedInput,
+        ScreenStreamPriority.interactive,
+      );
+      _inputIncomingSub = dedicatedInput.incoming.listen(
+        _onIncoming,
+        onError: (Object _) => unawaited(close()),
+        onDone: () => unawaited(close()),
+      );
+      unawaited(dedicatedInput.done.then((_) => close()));
+    }
     _framesSub = host.frames.listen(_onFrame, onError: (Object _) {});
     _incomingSub = channel.incoming.listen(
       _onIncoming,
@@ -1356,7 +1431,8 @@ class _ActiveScreenSession {
   }
 
   void sendStatus({bool locked = false}) {
-    if (_closed || channel.isClosed) return;
+    final controlChannel = inputChannel ?? channel;
+    if (_closed || controlChannel.isClosed) return;
     final status = ScreenHostStatus(
       displays: _displays,
       activeDisplay: activeDisplay.id,
@@ -1376,7 +1452,7 @@ class _ActiveScreenSession {
       ),
     );
     final bytes = ScreenProtocol.encode(StatusJsonPacket(status: status));
-    unawaited(channel.sendRaw(bytes).catchError((Object _) {}));
+    unawaited(controlChannel.sendRaw(bytes).catchError((Object _) {}));
   }
 
   Future<void> close() {
@@ -1385,18 +1461,25 @@ class _ActiveScreenSession {
     final future = () async {
       final framesSub = _framesSub;
       final incomingSub = _incomingSub;
+      final inputIncomingSub = _inputIncomingSub;
       final pathsSub = _pathsSub;
       final localInputSub = _localInputSub;
       _framesSub = null;
       _incomingSub = null;
+      _inputIncomingSub = null;
       _pathsSub = null;
       _localInputSub = null;
       _localInputActive = false;
       unawaited(framesSub?.cancel());
       unawaited(incomingSub?.cancel());
+      unawaited(inputIncomingSub?.cancel());
       unawaited(pathsSub?.cancel());
       unawaited(localInputSub?.cancel());
       unawaited(channel.close());
+      final dedicatedInput = inputChannel;
+      if (dedicatedInput != null) {
+        unawaited(dedicatedInput.close());
+      }
       try {
         await host.stopCapture();
       } on Object {
