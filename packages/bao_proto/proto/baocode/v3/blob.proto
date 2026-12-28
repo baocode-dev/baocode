@@ -1,0 +1,261 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+// BlobVariant selects the server-side representation served by BlobGet.
+enum BlobVariant {
+  BLOB_VARIANT_UNSPECIFIED = 0;
+
+  // Small thumbnail (e.g. <= 320px WebP/JPEG, ~15 KiB) for fast list/chat
+  // rendering before full image fetch.
+  BLOB_VARIANT_THUMB = 1;
+
+  // Bounded preview excerpt (e.g. first/last 1 KiB of text output or first 20
+  // lines of a diff) for instant skeleton expansion.
+  BLOB_VARIANT_PREVIEW = 2;
+
+  // Original byte-exact content matching BlobRef.sha256.
+  BLOB_VARIANT_ORIG = 3;
+}
+
+// BlobPool categorizes client-side CAS LRU eviction budgets.
+enum BlobPool {
+  BLOB_POOL_UNSPECIFIED = 0;
+
+  // Avatars, project icons, and thumbnails (e.g. 50 MiB LRU cap).
+  BLOB_POOL_THUMB_AND_ICON = 1;
+
+  // Chat images, expanded diffs, and large tool outputs (e.g. 150 MiB LRU cap).
+  BLOB_POOL_MEDIA_AND_OUTPUT = 2;
+
+  // User-initiated file downloads (managed separately from automatic LRU).
+  BLOB_POOL_DOWNLOAD = 3;
+
+  // Remote server binaries and offline bundles (version-pruned, keep latest 3).
+  BLOB_POOL_SERVER_BINARY = 4;
+}
+
+// BlobCompression specifies the outer-header encoding applied to the chunk
+// payload stream on STREAM_KIND_BLOB.
+//
+// Wire framing invariant: individual chunk frames that follow the opening
+// header ALWAYS carry 6B frame header flags with
+//   codec = COMPRESSION_CODEC_RAW (00), FRAME_FLAG_RAW_PAYLOAD = 1, dict_id = 0.
+// Compression or zstd_patch decoding is governed solely by this outer field so
+// chunks are never double-compressed.
+enum BlobCompression {
+  BLOB_COMPRESSION_UNSPECIFIED = 0;
+  BLOB_COMPRESSION_RAW = 1;
+  BLOB_COMPRESSION_ZSTD = 2;
+
+  // Cross-version delta generated with `zstd --patch-from <base_blob>`.
+  // Target integrity is always verified against the target SHA-256.
+  BLOB_COMPRESSION_ZSTD_PATCH = 3;
+}
+
+// RemoteServerCodec identifies compression used when streaming a remote server
+// binary archive (#1130 / #1732).
+enum RemoteServerCodec {
+  REMOTE_SERVER_CODEC_UNSPECIFIED = 0;
+  REMOTE_SERVER_CODEC_ZST = 1;
+  REMOTE_SERVER_CODEC_GZ = 2;
+  REMOTE_SERVER_CODEC_ZST_PATCH = 3;
+}
+
+// BlobRef is the ~120-byte content-addressed placeholder that replaces all
+// inline large payloads inside control/push/session messages:
+//   - images & attachments
+//   - tool/terminal outputs > 4 KiB
+//   - diffs > 80 lines
+//   - deep nested sub-agent trees
+//   - avatars, project icons, group images
+//
+// SECURITY: Holding a BlobRef hash does NOT grant access by itself. Hosts MUST
+// verify the requested sha256 is reachable from an AuthGuard scope granted to
+// the requesting peer on every blob.stat and blob.get call.
+message BlobRef {
+  // Raw 32-byte SHA-256 digest of the canonical original content.
+  bytes sha256 = 1;
+
+  // Exact uncompressed byte length of the original content.
+  uint64 size = 2;
+
+  // MIME content type (e.g. "image/webp", "image/jpeg", "text/plain",
+  // "text/x-diff", "application/octet-stream").
+  string mime = 3;
+
+  // Image/video pixel dimensions (0 when non-visual).
+  uint32 width = 4;
+  uint32 height = 5;
+
+  // Optional tiny inline placeholder (e.g. ~25-byte ThumbHash or <= 2 KiB
+  // blurred preview) rendered immediately with zero extra network RTT.
+  bytes thumb = 6;
+
+  // Optional short inline preview text (e.g. head/tail snippet or first lines
+  // of a diff) for skeleton display before full blob fetch.
+  string preview = 7;
+
+  // Display-only filename hint. Hosts MUST NEVER use this as a filesystem path.
+  string filename = 8;
+
+  // Optional suggested cache pool for client storage accounting.
+  BlobPool pool = 9;
+
+  // Optional line count for text/diff blobs.
+  uint32 line_count = 10;
+
+  // Advisory executable intent only. Hosts MUST clamp mode bits strictly
+  // (e.g. 0644 data / 0755 verified executable binary), stripping setuid,
+  // setgid, sticky, and world-writable bits.
+  uint32 posix_mode = 11;
+
+  // Optional flag indicating preview text was truncated from the full blob.
+  bool truncated = 12;
+}
+
+// BlobStatRequest checks which blobs the peer already holds completely or
+// partially (batch instant-dedup & resumable upload negotiation).
+//
+// SECURITY / ISOLATION:
+//   - `have` MUST only include hashes reachable from scopes currently granted
+//     to the requesting peer (unreachable hashes MUST be reported as `missing`
+//     to prevent cross-peer/cross-project existence probing).
+//   - `partial` MUST be strictly scoped to the requesting peer's own
+//     `(peer_device_id, sha256)` `.part` staging files.
+message BlobStatRequest {
+  repeated bytes sha256_list = 1;
+}
+
+// BlobPartialInfo reports bytes durably persisted for an incomplete upload
+// owned strictly by the requesting peer.
+message BlobPartialInfo {
+  bytes sha256 = 1;
+  uint64 received_offset = 2;
+  uint64 expected_size = 3;
+}
+
+// BlobStatResponse classifies requested hashes into present, partial, or
+// missing relative to the requesting peer's authorized scope and staging area.
+message BlobStatResponse {
+  repeated bytes have = 1;
+  repeated BlobPartialInfo partial = 2;
+  repeated bytes missing = 3;
+}
+
+// BlobGetRequest initiates a streaming download over STREAM_KIND_BLOB (LOW -> -50).
+//
+// SECURITY: Host MUST verify the requested sha256 is reachable from a scope
+// granted to the caller; otherwise return ERROR_CODE_BLOB_NOT_FOUND (do not
+// leak existence).
+message BlobGetRequest {
+  bytes sha256 = 1;
+  BlobVariant variant = 2;
+  uint64 offset = 3;
+  uint64 length = 4;
+  BlobCompression preferred_compression = 5;
+  bytes base_sha256 = 6;
+}
+
+// BlobGetHeader is the first response frame on STREAM_KIND_BLOB, followed by
+// raw chunk frames (flags.codec = RAW, FRAME_FLAG_RAW_PAYLOAD = 1, dict_id = 0).
+message BlobGetHeader {
+  bytes sha256 = 1;
+  BlobVariant variant = 2;
+  uint64 total_size = 3;
+  uint64 offset = 4;
+  string mime = 5;
+
+  // Encoding applied to the chunk byte stream as a whole.
+  BlobCompression compression = 6;
+  bytes base_sha256 = 7;
+
+  // Recommended chunk size (64-128 KiB weak links, 512 KiB-1 MiB LAN).
+  uint32 chunk_size = 8;
+  bytes expected_sha256 = 9;
+}
+
+// BlobPutHeader initiates a resumable upload over STREAM_KIND_BLOB (LOW -> -50).
+// Raw chunk frames follow (flags.codec = RAW, FRAME_FLAG_RAW_PAYLOAD = 1,
+// dict_id = 0), terminated by FIN.
+//
+// ISOLATION: Staging files MUST be isolated per `(peer_device_id, sha256)`
+// until final SHA-256 verification succeeds and the blob is atomically
+// committed. Correlation with a queued mutation uses FrameEnvelope.client_op_id
+// or an explicit follow-up RPC after commit.
+message BlobPutHeader {
+  bytes sha256 = 1;
+  uint64 total_size = 2;
+  uint64 offset = 3;
+  string mime = 4;
+  BlobCompression compression = 5;
+  bytes base_sha256 = 6;
+  BlobPool pool = 7;
+
+  // Clamped by host to 0644/0755; setuid/setgid/sticky/world-writable rejected.
+  uint32 posix_mode = 8;
+
+  // Display-only hint; never interpolated into a filesystem path.
+  string filename = 9;
+
+  // Tag 10 reserved (client_op_id moved exclusively to FrameEnvelope).
+  reserved 10;
+  reserved "client_op_id";
+
+  uint32 chunk_size = 11;
+}
+
+// ServerUploadHeader initiates a resumable or delta-patched remote server
+// binary push over STREAM_KIND_BLOB (LOW -> -50).
+//
+// SECURITY: Host MUST validate `server_version` against
+// `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$` (rejecting `..`, `/`, `\`) and
+// `platform` against strict allowlisted targets before constructing any cache
+// path. Host clamps `posix_mode` to 0755 on Unix.
+message ServerUploadHeader {
+  string server_version = 1;
+  string platform = 2;
+  bytes target_sha256 = 3;
+  uint64 total_size = 4;
+  uint64 offset = 5;
+  RemoteServerCodec codec = 6;
+  string base_version = 7;
+  bytes base_sha256 = 8;
+  uint32 posix_mode = 9;
+}
+
+// RemoteBlobHeader opens a file/artifact transfer scoped to a remote host
+// session over STREAM_KIND_BLOB (subject to files.project / files.host
+// AuthGuard validation on `remote_path`).
+message RemoteBlobHeader {
+  string session_id = 1;
+  string remote_path = 2;
+  bool is_upload = 3;
+  BlobRef blob = 4;
+  uint64 offset = 5;
+}
+
+// BlobStreamOpen is the canonical, self-describing opening header frame
+// written immediately after the 0x04 StreamKind prefix on STREAM_KIND_BLOB.
+message BlobStreamOpen {
+  oneof open {
+    BlobGetRequest get = 1;
+    BlobPutHeader put = 2;
+    ServerUploadHeader server_upload = 3;
+    RemoteBlobHeader remote_blob = 4;
+  }
+}
+
+// BlobPutAck confirms receipt and verification after a BlobPut,
+// ServerUploadHeader, or RemoteBlobHeader upload finishes.
+message BlobPutAck {
+  bool ok = 1;
+  bytes sha256 = 2;
+  uint64 persisted_bytes = 3;
+  bool already_had = 4;
+  string error_message = 5;
+  bool fallback_full_upload = 6;
+}

@@ -1,0 +1,254 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+import "baocode/v3/envelope.proto";
+
+// AlpnProtocol identifies supported application-layer protocol versions
+// negotiated during the QUIC/TLS 1.3 handshake.
+//
+// A v3-capable host MUST listen on ["baocode/v3", "baocode/link/2"]
+// simultaneously so legacy v2 peers remain connected with zero forced upgrade.
+enum AlpnProtocol {
+  ALPN_PROTOCOL_UNSPECIFIED = 0;
+  ALPN_PROTOCOL_LINK_V2 = 1; // wire string: "baocode/link/2"
+  ALPN_PROTOCOL_V3 = 2;      // wire string: "baocode/v3"
+}
+
+// AlpnDowngradeState tracks the peer-facing negotiation state machine across
+// dual-ALPN endpoints.
+enum AlpnDowngradeState {
+  ALPN_DOWNGRADE_STATE_UNSPECIFIED = 0;
+  ALPN_DOWNGRADE_STATE_NEGOTIATING = 1;
+  ALPN_DOWNGRADE_STATE_ACTIVE_V3 = 2;
+  ALPN_DOWNGRADE_STATE_FALLBACK_V2 = 3;
+  ALPN_DOWNGRADE_STATE_INCOMPATIBLE = 4;
+}
+
+// ClientProfile declares the runtime form factor of the connecting peer.
+enum ClientProfile {
+  CLIENT_PROFILE_UNSPECIFIED = 0;
+  CLIENT_PROFILE_MOBILE = 1;
+  CLIENT_PROFILE_DESKTOP = 2;
+  CLIENT_PROFILE_HEADLESS_DAEMON = 3;
+}
+
+// HostRunState describes the availability mode of a remote host peer for UI
+// presentation and approval routing (covers both phase 1 tray keep-alive and
+// phase 2 standalone headless daemon).
+enum HostRunState {
+  HOST_RUN_STATE_UNSPECIFIED = 0;
+  HOST_RUN_STATE_ONLINE_INTERACTIVE = 1;
+  HOST_RUN_STATE_ONLINE_HEADLESS = 2;
+  HOST_RUN_STATE_SLEEPING = 3;
+  HOST_RUN_STATE_OFFLINE = 4;
+}
+
+// CapabilityBit defines wire-level protocol feature BIT INDICES (1..63).
+// Compute the uint64 bitmask exchanged in SyncHello/SyncHelloAck as:
+//   uint64 mask |= (1ULL << bit_index);
+// Bit 0 is reserved as CAPABILITY_BIT_UNSPECIFIED (never set in a bitmask).
+enum CapabilityBit {
+  CAPABILITY_BIT_UNSPECIFIED = 0;
+  CAPABILITY_BIT_PROTOBUF_V3 = 1;       // 1 << 1
+  CAPABILITY_BIT_ZSTD = 2;              // 1 << 2
+  CAPABILITY_BIT_ZSTD_DICT_V1 = 3;      // 1 << 3
+  CAPABILITY_BIT_CANCEL = 4;            // 1 << 4
+  CAPABILITY_BIT_UNI_PUSH = 5;          // 1 << 5
+  CAPABILITY_BIT_BLOB_CAS = 6;          // 1 << 6
+  CAPABILITY_BIT_STREAM_PRIORITY = 7;   // 1 << 7
+  CAPABILITY_BIT_QUIC_0RTT = 8;         // 1 << 8
+  CAPABILITY_BIT_RAW_TUNNEL = 9;        // 1 << 9
+  CAPABILITY_BIT_REMOTE_HOST = 10;      // 1 << 10
+  CAPABILITY_BIT_MESH_ROSTER = 11;      // 1 << 11
+  CAPABILITY_BIT_ORCHESTRATOR_V3 = 12;  // 1 << 12
+  CAPABILITY_BIT_MULTI_CLIENT = 13;     // 1 << 13
+  CAPABILITY_BIT_MEDIA_CLOSED_LOOP = 14;// 1 << 14
+  CAPABILITY_BIT_UDP_RELAY = 15;        // 1 << 15
+  CAPABILITY_BIT_ZSTD_PATCH = 16;       // 1 << 16
+}
+
+// RelayHint lists routing metadata returned during handshake so peers persist
+// fresh home relay and direct address hints without separate RPC round trips.
+//
+// Control 4 KiB budget: limit relays, addrs, and public_hosts to at most 8
+// entries each inside SyncHello (max 128 B per relay/public_host string,
+// max 64 B per addr string).
+message RelayHint {
+  repeated string relays = 1;
+  repeated string addrs = 2;
+  bool direct_only = 3;
+  uint64 relay_dir_version = 4;
+  repeated string public_hosts = 5;
+}
+
+// DeviceSummary carries compact peer identity and runtime metadata exchanged in
+// SyncHello / SyncHelloAck.
+//
+// Control 4 KiB budget inside SyncHello: name <= 64 B, os_kind <= 16 B,
+// os_version <= 32 B, app_version <= 32 B.
+message DeviceSummary {
+  bytes device_id = 1;
+  string name = 2;
+  string os_kind = 3;
+  string os_version = 4;
+  string app_version = 5;
+  ClientProfile profile = 6;
+  HostRunState run_state = 7;
+  bool portable = 8;
+  RelayHint routes = 9;
+}
+
+// EtagCursor carries client-cached ETags for low-churn static resources so
+// unchanged dictionaries consume zero bytes on reconnect.
+//
+// Control 4 KiB budget inside SyncHello: each ETag string <= 64 B.
+message EtagCursor {
+  string models_etag = 1;
+  string bots_persona_etag = 2;
+  string groups_rules_etag = 3;
+  string project_icons_etag = 4;
+  string extensions_etag = 5;
+  string relay_dir_etag = 6;
+}
+
+// ActiveChunkCursor tells the host which immutable history chunk IDs and tail
+// sequence the client already holds for an active session, group, or board
+// reopened inside the merged 1-RTT SyncHello frame.
+//
+// Control 4 KiB budget: at most 16 entries in known_chunk_hashes (512 bytes)
+// and stream_id <= 128 B per cursor inside SyncHello. Deeper history cursors
+// MUST be sent via SessionSyncRequest on STREAM_KIND_RPC.
+message ActiveChunkCursor {
+  // Logical entity scope (renamed from stream_kind to avoid collision with
+  // envelope.StreamKind).
+  SyncStreamScope scope = 1;
+
+  // Entity identifier (session_id, group_id, or board_key).
+  string stream_id = 2;
+
+  uint64 epoch = 3;
+  uint64 tail_seq = 4;
+
+  // Opaque 32-byte chunk IDs generated by the host (newest-first, max 16 inside
+  // SyncHello). Clients MUST NOT recompute these hashes from decoded items.
+  repeated bytes known_chunk_hashes = 5;
+
+  uint32 viewport_items = 6;
+  bool read_only = 7;
+}
+
+// SyncHello is the client's first framed message on STREAM_KIND_CONTROL.
+//
+// CONTROL 4 KiB HARD BUDGET:
+//   - Encoded wire frame payload MUST NOT exceed 4,096 bytes.
+//   - Max `subscriptions`: 3 cursors.
+//   - Max `known_chunk_hashes` per cursor: 16 entries (512 B).
+//   - Max `roster_head_ids`: 8 entries (256 B).
+//   - Max `routes.{relays,addrs,public_hosts}`: 8 entries each
+//     (<= 128 B per relay/public_host, <= 64 B per addr).
+//   - String caps: DeviceSummary name <= 64 B, os_kind <= 16 B,
+//     os_version <= 32 B, app_version <= 32 B; ETag <= 64 B each;
+//     ActiveChunkCursor.stream_id <= 128 B; attempt_id <= 64 B.
+//   - Additional subscriptions or larger hash lists MUST use STREAM_KIND_RPC.
+//
+// 0-RTT SECURITY INVARIANT:
+//   - Hosts MUST determine early-data status strictly from the TLS/QUIC stack,
+//     NEVER from any client-supplied field or flag.
+//   - Hosts MUST immediately reject (SYNC_HELLO_STATUS_RETRY_1RTT) any 0-RTT
+//     SyncHello containing `pairing_nonce`, `pairing_token`, or
+//     `pairing_request = true`, or requesting any mutating action.
+message SyncHello {
+  uint32 proto_version = 1;
+
+  // Bitmask constructed from CapabilityBit indices: mask |= (1ULL << bit).
+  uint64 capabilities = 2;
+
+  repeated DictionaryId supported_dicts = 3;
+  bytes active_dict_sha256 = 4;
+  DeviceSummary device = 5;
+  uint64 catalog_epoch = 6;
+  uint64 catalog_seq = 7;
+  EtagCursor etags = 8;
+
+  // Max 3 entries inside SyncHello; overflow goes over STREAM_KIND_RPC.
+  repeated ActiveChunkCursor subscriptions = 9;
+
+  bytes push_hash = 10;
+  bytes me_hash = 11;
+
+  // Pairing fields: strictly forbidden in QUIC 0-RTT early data. Hosts MUST
+  // reject with SYNC_HELLO_STATUS_RETRY_1RTT if present during TLS early data.
+  bytes pairing_nonce = 12;
+  bytes pairing_token = 13;
+  bool pairing_request = 14;
+
+  // Max 8 entries inside SyncHello; overflow goes over RosterSyncRequest RPC.
+  repeated bytes roster_head_ids = 15;
+
+  uint64 known_policy_revision = 16;
+  bool away = 17;
+
+  // Tag 18 reserved: removed client-supplied `is_early_data` so hosts always
+  // derive early-data state directly from the TLS/QUIC transport stack.
+  reserved 18;
+  reserved "is_early_data";
+
+  string attempt_id = 19;
+  uint32 initial_catalog_limit = 20;
+  bytes last_acked_op_id = 21;
+}
+
+// SyncHelloStatus reports the authentication and negotiation outcome in
+// SyncHelloAck.
+enum SyncHelloStatus {
+  SYNC_HELLO_STATUS_UNSPECIFIED = 0;
+  SYNC_HELLO_STATUS_OK = 1;
+  SYNC_HELLO_STATUS_PAIRING_PENDING = 2;
+  SYNC_HELLO_STATUS_RETRY_1RTT = 3;
+  SYNC_HELLO_STATUS_GLARE_CLOSED = 4;
+  SYNC_HELLO_STATUS_ERROR = 5;
+}
+
+// SyncHelloAck is the server's Frame 1 response to SyncHello (< 3 KiB target).
+message SyncHelloAck {
+  SyncHelloStatus status = 1;
+  uint32 proto_version = 2;
+
+  // Intersection of client and server CapabilityBit masks.
+  uint64 negotiated_capabilities = 3;
+
+  DictionaryId active_dict_id = 4;
+  bytes active_dict_sha256 = 5;
+  DeviceSummary host = 6;
+  uint64 catalog_epoch = 7;
+  uint64 catalog_seq = 8;
+  bool catalog_delta_available = 9;
+  EtagCursor current_etags = 10;
+  bool need_push_update = 11;
+  bool need_me_update = 12;
+  repeated string granted_capabilities = 13;
+  repeated string requestable_capabilities = 14;
+  uint64 policy_revision = 15;
+  repeated bytes roster_head_ids = 16;
+  bytes pairing_nonce = 17;
+  uint32 suggested_batch_ms = 18;
+  ProtocolError error = 19;
+
+  // Authoritative server-side flag indicating TLS stack accepted 0-RTT.
+  bool early_data_accepted = 20;
+
+  uint32 server_hello_us = 21;
+  uint32 control_max_frame_bytes = 22;
+  uint32 max_concurrent_bidi_streams = 23;
+}
+
+// AwayStateUpdate notifies the host when a client enters or leaves background
+// mode.
+message AwayStateUpdate {
+  bool away = 1;
+  uint64 client_catalog_seq = 2;
+}

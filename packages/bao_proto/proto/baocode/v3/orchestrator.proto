@@ -1,0 +1,204 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+import "baocode/v3/envelope.proto";
+
+// OrchestratorEventType mirrors the append-only event kinds in BaoCode's
+// event-sourced orchestrator board log (Issue #1785).
+enum OrchestratorEventType {
+  ORCHESTRATOR_EVENT_TYPE_UNSPECIFIED = 0;
+  ORCHESTRATOR_EVENT_TYPE_TITLE = 1;
+  ORCHESTRATOR_EVENT_TYPE_SPAWN = 2;
+  ORCHESTRATOR_EVENT_TYPE_POST = 3;
+  ORCHESTRATOR_EVENT_TYPE_MODEL = 4;
+  ORCHESTRATOR_EVENT_TYPE_PAUSE = 5;
+  ORCHESTRATOR_EVENT_TYPE_RESUME = 6;
+  ORCHESTRATOR_EVENT_TYPE_MERGE = 7;
+  ORCHESTRATOR_EVENT_TYPE_KILL = 8;
+  ORCHESTRATOR_EVENT_TYPE_CLOSE = 9;
+}
+
+// OrchestratorLiveStatus represents the ephemeral runtime state of a board
+// member derived from live execution probes (never persisted as mutable state).
+enum OrchestratorLiveStatus {
+  ORCHESTRATOR_LIVE_STATUS_UNSPECIFIED = 0;
+  ORCHESTRATOR_LIVE_STATUS_WORKING = 1;
+  ORCHESTRATOR_LIVE_STATUS_WAITING = 2;
+  ORCHESTRATOR_LIVE_STATUS_STOPPED = 3;
+  ORCHESTRATOR_LIVE_STATUS_KILLED = 4;
+}
+
+message BoardTitlePayload {
+  string title = 1;
+}
+
+message BoardSpawnPayload {
+  string name = 1;
+  string session_id = 2;
+  string agent = 3;
+  string model = 4;
+  string effort = 5;
+  string worktree_branch = 6;
+  string worktree_path = 7;
+  repeated string files_owned = 8;
+  string brief = 9;
+}
+
+message BoardPostPayload {
+  string from = 1;
+  string text = 2;
+  repeated string mentions = 3;
+  bool is_all = 4;
+  bool is_done = 5;
+
+  // Deterministic broadcast targets resolved at post time so replay never
+  // ambiguously wakes completed workers.
+  bool has_broadcast_targets = 6;
+  repeated string broadcast_targets = 7;
+}
+
+message BoardModelPayload {
+  string name = 1;
+  string model = 2;
+  string effort = 3;
+  string reason = 4;
+}
+
+message BoardPausePayload {
+  string name = 1;
+  string reason = 2;
+}
+
+message BoardResumePayload {
+  string name = 1;
+  string reason = 2;
+}
+
+message BoardMergePayload {
+  string name = 1;
+  string worktree_branch = 2;
+  string summary = 3;
+}
+
+message BoardKillPayload {
+  string name = 1;
+  string reason = 2;
+}
+
+message BoardClosePayload {
+  string summary = 1;
+  string reason = 2;
+}
+
+// OrchestratorEvent is one immutable event appended to a board's monotonic
+// event log, discriminated cleanly via `oneof payload`.
+message OrchestratorEvent {
+  uint64 seq = 1;
+  int64 ts_ms = 2;
+  OrchestratorEventType type = 3;
+
+  // Echoed from originating FrameEnvelope.client_op_id for outbox reconcile.
+  bytes client_op_id = 4;
+
+  oneof payload {
+    BoardTitlePayload title = 10;
+    BoardSpawnPayload spawn = 11;
+    BoardPostPayload post = 12;
+    BoardModelPayload model = 13;
+    BoardPausePayload pause = 14;
+    BoardResumePayload resume = 15;
+    BoardMergePayload merge = 16;
+    BoardKillPayload kill = 17;
+    BoardClosePayload close = 18;
+  }
+}
+
+// MemberPresence is an ephemeral, non-persisted live execution status frame
+// pushed over STREAM_KIND_PUSH alongside board events.
+message MemberPresence {
+  string board_key = 1;
+  string member_name = 2;
+  string session_id = 3;
+  OrchestratorLiveStatus status = 4;
+  string active_tool = 5;
+  int64 updated_at_ms = 6;
+}
+
+// BoardPresenceBatch coalesces presence updates across members of a board.
+message BoardPresenceBatch {
+  string board_key = 1;
+  repeated MemberPresence members = 2;
+}
+
+// BoardSubscribeRequest subscribes to an orchestrator board's incremental
+// event-sourced stream.
+message BoardSubscribeRequest {
+  string board_key = 1;
+  uint64 known_epoch = 2;
+  uint64 since_seq = 3;
+  bool include_presence = 4;
+}
+
+// BoardDelta delivers contiguous immutable board events since since_seq.
+message BoardDelta {
+  string board_key = 1;
+  uint64 epoch = 2;
+  uint64 from_seq = 3;
+  uint64 to_seq = 4;
+  repeated OrchestratorEvent events = 5;
+  repeated MemberPresence presence = 6;
+  bool has_more = 7;
+}
+
+// BoardPostRequest posts a message onto an orchestrator board.
+// Idempotency key is carried exclusively in FrameEnvelope.client_op_id.
+message BoardPostRequest {
+  reserved 1;
+  reserved "client_op_id";
+
+  string board_key = 2;
+  string text = 3;
+  repeated string mentions = 4;
+  bool is_all = 5;
+}
+
+// BoardControlAction enumerates controlled orchestrator actions exposed to
+// authorized peers (guarded by AuthGuard scopes).
+enum BoardControlAction {
+  BOARD_CONTROL_ACTION_UNSPECIFIED = 0;
+  BOARD_CONTROL_ACTION_PAUSE = 1;
+  BOARD_CONTROL_ACTION_RESUME = 2;
+  BOARD_CONTROL_ACTION_MODEL = 3;
+  BOARD_CONTROL_ACTION_KILL = 4;
+  BOARD_CONTROL_ACTION_CLOSE = 5;
+  BOARD_CONTROL_ACTION_MERGE = 6;
+  BOARD_CONTROL_ACTION_TITLE = 7;
+}
+
+// BoardControlRequest issues a controlled operation against a board or member.
+// Idempotency key is carried exclusively in FrameEnvelope.client_op_id.
+message BoardControlRequest {
+  reserved 1;
+  reserved "client_op_id";
+
+  string board_key = 2;
+  BoardControlAction action = 3;
+  string target_member = 4;
+  string model = 5;
+  string effort = 6;
+  string title = 7;
+  string reason = 8;
+}
+
+// BoardControlResponse confirms execution or returns a structured error.
+message BoardControlResponse {
+  bytes client_op_id = 1;
+  bool ok = 2;
+  bool deduplicated = 3;
+  uint64 appended_seq = 4;
+  ProtocolError error = 5;
+}

@@ -1,0 +1,342 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+import "baocode/v3/blob.proto";
+import "baocode/v3/envelope.proto";
+
+// SessionStatus represents the live execution state of an agent session.
+enum SessionStatus {
+  SESSION_STATUS_UNSPECIFIED = 0;
+  SESSION_STATUS_IDLE = 1;
+  SESSION_STATUS_RUNNING = 2;
+  SESSION_STATUS_NEEDS_INPUT = 3;
+  SESSION_STATUS_ERROR = 4;
+  SESSION_STATUS_ARCHIVED = 5;
+}
+
+// BotAbility lists optional permissions granted to a user-defined bot.
+enum BotAbility {
+  BOT_ABILITY_UNSPECIFIED = 0;
+  BOT_ABILITY_AGENTS = 1;
+  BOT_ABILITY_BROWSER = 2;
+  BOT_ABILITY_PROACTIVE = 3;
+}
+
+// BotStatus represents a bot's live reply state.
+enum BotStatus {
+  BOT_STATUS_UNSPECIFIED = 0;
+  BOT_STATUS_IDLE = 1;
+  BOT_STATUS_THINKING = 2;
+  BOT_STATUS_TYPING = 3;
+}
+
+// ProjectIcon identifies a project's visual icon without inlining large blobs.
+message ProjectIcon {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_FOLDER = 1;
+    KIND_EMOJI = 2;
+    KIND_CODICON = 3;
+    KIND_BRAND = 4;
+    KIND_IMAGE_BLOB = 5;
+  }
+
+  Kind kind = 1;
+  string value = 2;
+  string color = 3;
+  BlobRef blob = 4;
+}
+
+// ProjectInfo summarizes an open project workspace on the host.
+message ProjectInfo {
+  string id = 1;
+  string name = 2;
+  string path = 3;
+  string branch = 4;
+  ProjectIcon icon = 5;
+  bool pinned = 6;
+  string location_uri = 7;
+  uint64 rev = 8;
+}
+
+// SessionSummary is the compact catalog row for an agent session.
+message SessionSummary {
+  string id = 1;
+  string alias = 2;
+  string project_id = 3;
+  string title = 4;
+  int64 updated_at_ms = 5;
+  SessionStatus status = 6;
+  bool unread = 7;
+  bool pinned = 8;
+  string model_id = 9;
+  string mode_id = 10;
+  string permission_mode = 11;
+  uint64 read_watermark = 12;
+  uint64 head_seq = 13;
+  uint64 rev = 14;
+  string last_preview = 15;
+  bytes active_writer_device_id = 16;
+  string bot_id = 17;
+}
+
+// BotProactiveConfig defines proactive messaging limits and quiet hours.
+message BotProactiveConfig {
+  uint32 per_day = 1;
+  uint32 quiet_from_minute = 2;
+  uint32 quiet_to_minute = 3;
+}
+
+// BotNotice is a lightweight event emitted by a bot without waking its turn.
+message BotNotice {
+  uint64 id = 1;
+  string kind = 2; // "waiting", "failed", "done", "running"
+  string session_id = 3;
+  string title = 4;
+  string project_name = 5;
+  string detail = 6;
+  int64 ts_ms = 7;
+}
+
+// BotSummary carries the mutable runtime fields pushed in CatalogDelta.
+message BotSummary {
+  string id = 1;
+  string name = 2;
+  string avatar_emoji = 3;
+  BlobRef avatar_blob = 4;
+  repeated BotAbility abilities = 5;
+  BotProactiveConfig proactive = 6;
+  string model_id = 7;
+  bool assistant = 8;
+  bool chat_only = 9;
+  bool writes_first = 10;
+  string session_id = 11;
+  BotStatus status = 12;
+  uint32 unread = 13;
+  string last_line = 14;
+  int64 updated_at_ms = 15;
+  repeated BotNotice notices = 16;
+  string persona_etag = 17;
+  uint64 rev = 18;
+}
+
+// BotPersona holds static/rarely-changed prompt fields separated via ETag.
+message BotPersona {
+  string bot_id = 1;
+  string gender = 2;
+  string signature = 3;
+  string identity = 4;
+  string style = 5;
+  string etag = 6;
+}
+
+// GroupMessage is one sequence-numbered message in a multi-bot group chat.
+message GroupMessage {
+  uint64 seq = 1;
+  int64 at_ms = 2;
+  string from = 3;
+  string text = 4;
+  repeated BlobRef images = 5;
+  uint64 ref_seq = 6;
+
+  // Echoed from originating FrameEnvelope.client_op_id for outbox reconcile.
+  bytes client_op_id = 7;
+}
+
+// GroupSummary carries mutable runtime group metadata pushed in CatalogDelta.
+message GroupSummary {
+  string id = 1;
+  string name = 2;
+  repeated string member_bot_ids = 3;
+  repeated string typing_bot_ids = 4;
+  uint32 unread = 5;
+  GroupMessage last_message = 6;
+  int64 updated_at_ms = 7;
+  string holder_bot_id = 8;
+  uint32 passes_left = 9;
+  uint32 max_passes = 10;
+  uint32 gap_seconds = 11;
+  uint64 read_watermark = 12;
+  uint64 head_seq = 13;
+  string rules_etag = 14;
+  uint64 rev = 15;
+}
+
+// GroupRules stores static group rules separated from hot catalog updates.
+message GroupRules {
+  string group_id = 1;
+  string rules = 2;
+  string etag = 3;
+}
+
+// ScreenCapability reports host screen-sharing availability and OS permissions.
+message ScreenCapability {
+  bool enabled = 1;
+  bool can_control = 2;
+  bool permission_screen = 3;
+  bool permission_input = 4;
+  bool viewing = 5;
+}
+
+// ModelChoice describes one selectable model, mode, or effort option.
+message ModelChoice {
+  string id = 1;
+  string label = 2;
+  string description = 3;
+  string group = 4;
+  bool default_option = 5;
+  repeated string tags = 6;
+}
+
+// AgentChoices groups selectable options for a single agent backend.
+message AgentChoices {
+  string agent_id = 1;
+  repeated ModelChoice models = 2;
+  repeated ModelChoice modes = 3;
+  repeated ModelChoice permissions = 4;
+  repeated ModelChoice efforts = 5;
+}
+
+// ModelChoiceCatalog is fetched only when EtagCursor.models_etag changes.
+message ModelChoiceCatalog {
+  string etag = 1;
+  repeated AgentChoices agents = 2;
+  int64 updated_at_ms = 3;
+}
+
+// BotPersonaCatalog is fetched only when EtagCursor.bots_persona_etag changes.
+message BotPersonaCatalog {
+  string etag = 1;
+  repeated BotPersona personas = 2;
+}
+
+// GroupRulesCatalog is fetched only when EtagCursor.groups_rules_etag changes.
+message GroupRulesCatalog {
+  string etag = 1;
+  repeated GroupRules rules = 2;
+}
+
+// ProjectIconCatalog is fetched only when EtagCursor.project_icons_etag changes.
+message ProjectIconCatalog {
+  string etag = 1;
+  map<string, ProjectIcon> icons = 2;
+}
+
+// ExtensionInfo describes an installed extension/plugin visible to peers.
+message ExtensionInfo {
+  string id = 1;
+  string name = 2;
+  string version = 3;
+  bool enabled = 4;
+  string kind = 5;
+  BlobRef icon_blob = 6;
+}
+
+// ExtensionCatalog is fetched only when EtagCursor.extensions_etag changes.
+message ExtensionCatalog {
+  string etag = 1;
+  repeated ExtensionInfo extensions = 2;
+}
+
+// ReadWatermarkUpdate synchronizes read progress across multiple concurrent
+// clients (#520). Convergence rule: host and clients always take max(seq).
+message ReadWatermarkUpdate {
+  // Logical entity scope (renamed from stream_kind to avoid collision with
+  // envelope.StreamKind).
+  SyncStreamScope scope = 1;
+  string stream_id = 2;
+  uint64 watermark_seq = 3;
+}
+
+// CatalogOp encodes a single incremental mutation in the host's (epoch,
+// catalog_seq) change log ring buffer (recommended retention: >= 5,000 ops).
+message CatalogOp {
+  uint64 catalog_seq = 1;
+  int64 ts_ms = 2;
+
+  oneof op {
+    ProjectInfo project_upsert = 10;
+    string project_remove_id = 11;
+    SessionSummary session_upsert = 12;
+    string session_remove_id = 13;
+    BotSummary bot_upsert = 14;
+    string bot_remove_id = 15;
+    GroupSummary group_upsert = 16;
+    string group_remove_id = 17;
+    ScreenCapability screen_capability = 18;
+    ReadWatermarkUpdate read_watermark = 19;
+    string etag_invalidated = 20; // "models", "bots_persona", "groups_rules", "project_icons", "extensions", "relay_dir"
+    string board_upsert_key = 21;
+    string board_remove_key = 22;
+  }
+}
+
+// CatalogDelta delivers contiguous incremental updates after a client's
+// (epoch, catalog_seq) cursor.
+message CatalogDelta {
+  uint64 epoch = 1;
+  uint64 from_seq = 2;
+  uint64 to_seq = 3;
+  repeated CatalogOp ops = 4;
+  bool has_more = 5;
+}
+
+// ViewportRange selects a slice of catalog items for Matrix-style Sliding Sync.
+message ViewportRange {
+  uint32 start_index = 1;
+  uint32 end_index = 2;
+}
+
+// SlidingSyncRequest requests a compact first-screen viewport snapshot or
+// paginates deeper into historical sessions when scrolling.
+message SlidingSyncRequest {
+  uint64 known_epoch = 1;
+  repeated ViewportRange ranges = 2;
+  string project_id_filter = 3;
+  repeated SessionStatus status_filter = 4;
+  bool include_projects = 5;
+  bool include_bots = 6;
+  bool include_groups = 7;
+  bool include_screen_capability = 8;
+  bool include_static_if_stale = 9;
+}
+
+// SlidingSyncWindow returns the requested viewport slice plus total counts.
+message SlidingSyncWindow {
+  uint64 epoch = 1;
+  uint64 catalog_seq = 2;
+  uint32 total_sessions = 3;
+  uint32 unread_sessions = 4;
+  uint32 running_sessions = 5;
+  repeated SessionSummary sessions = 6;
+  repeated ProjectInfo projects = 7;
+  repeated BotSummary bots = 8;
+  repeated GroupSummary groups = 9;
+  ScreenCapability screen_capability = 10;
+  string models_etag = 11;
+  string bots_persona_etag = 12;
+  string groups_rules_etag = 13;
+  string project_icons_etag = 14;
+  string extensions_etag = 15;
+}
+
+// GroupOpenRequest fetches incremental group chat messages since a local seq.
+message GroupOpenRequest {
+  string group_id = 1;
+  uint64 since_seq = 2;
+  uint32 limit = 3;
+  uint64 before_seq = 4;
+}
+
+// GroupOpenResponse returns the requested group chat window.
+message GroupOpenResponse {
+  string group_id = 1;
+  uint64 head_seq = 2;
+  repeated GroupMessage messages = 3;
+  bool has_more_before = 4;
+  GroupSummary summary = 5;
+}

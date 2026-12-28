@@ -1,0 +1,231 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+import "baocode/v3/blob.proto";
+import "baocode/v3/envelope.proto";
+
+// ServerCacheTier identifies which of the 3 short-circuit tiers resolved the
+// matching remote server binary during RemoteOpenSession (#1130 + #1732).
+enum ServerCacheTier {
+  SERVER_CACHE_TIER_UNSPECIFIED = 0;
+  SERVER_CACHE_TIER_CACHE_HIT = 1;
+  SERVER_CACHE_TIER_LOCAL_HARDLINK = 2;
+  SERVER_CACHE_TIER_NEED_UPLOAD = 3;
+}
+
+// ProcFdTag prefixes bytes on a raw process stream (LSP, remote agent, plugin)
+// to distinguish stdout from stderr without base64 or JSON wrapping.
+enum ProcFdTag {
+  PROC_FD_TAG_UNSPECIFIED = 0;
+  PROC_FD_TAG_STDOUT = 1;
+  PROC_FD_TAG_STDERR = 2;
+  PROC_FD_TAG_STDIN = 3;
+  PROC_FD_TAG_EXIT = 4;
+}
+
+// PtyFrameTag prefixes frames on a raw PTY stream to multiplex terminal I/O
+// and in-band control signals cleanly on a single dedicated QUIC stream.
+enum PtyFrameTag {
+  PTY_FRAME_TAG_UNSPECIFIED = 0;
+  PTY_FRAME_TAG_DATA = 1;
+  PTY_FRAME_TAG_RESIZE = 2;
+  PTY_FRAME_TAG_SIGNAL = 3;
+  PTY_FRAME_TAG_EXIT = 4;
+}
+
+// RemoteOpenSessionRequest merges server probe, binary version check, daemon
+// launch, and handshake into a SINGLE 1-RTT broker call (#1130).
+//
+// SECURITY:
+//   - Host B validates AuthGuard capability "remote.host".
+//   - Host B MUST validate `server_version` against
+//     `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$` (rejecting `..`, `/`, `\`) and
+//     `platform` against strict allowlisted target identifiers before building
+//     any cache path.
+//   - Idempotency key is carried exclusively in FrameEnvelope.client_op_id.
+//   - `ServerUploadHeader` and `RemoteBlobHeader` live in blob.proto and are
+//     wrapped by `BlobStreamOpen` on STREAM_KIND_BLOB.
+message RemoteOpenSessionRequest {
+  string server_version = 1;
+  string platform = 2;
+  bytes expected_sha256 = 3;
+  string session_id = 4;
+  bool resume = 5;
+  bool prefer_raw_mux = 6;
+  bool offline_mode = 7;
+  string project_root = 8;
+
+  // Tag 9 reserved (client_op_id carried exclusively in FrameEnvelope).
+  reserved 9;
+  reserved "client_op_id";
+}
+
+// RemoteHello summarizes the live remote server daemon capabilities returned
+// immediately once ready.
+message RemoteHello {
+  string server_version = 1;
+  uint32 rpc_protocol_version = 2;
+  string platform = 3;
+  string home_dir = 4;
+  string os_version = 5;
+  string session_id = 6;
+  bool resumed = 7;
+  repeated string caps = 8;
+  bool raw_mux_active = 9;
+}
+
+// RemoteOpenSessionResponse reports either instant readiness or upload details.
+message RemoteOpenSessionResponse {
+  bool ready = 1;
+  ServerCacheTier cache_tier = 2;
+  RemoteHello hello = 3;
+  string host_platform = 4;
+  uint64 partial_offset = 5;
+  repeated string existing_versions = 6;
+  map<string, bytes> existing_version_sha256 = 7;
+  ProtocolError error = 8;
+  uint32 broker_open_us = 9;
+}
+
+// OfflineBundleEntry describes one platform build inside a #1732 offline
+// distribution bundle (`baocode-remote-bundle-<VERSION>.tar`).
+message OfflineBundleEntry {
+  string platform = 1;
+  string filename = 2;
+  bytes sha256 = 3;
+  uint64 uncompressed_size = 4;
+  uint64 archive_size = 5;
+  RemoteServerCodec codec = 6;
+}
+
+// OfflineBundleManifest indexes all platform server binaries shipped in an
+// offline bundle (#1732).
+message OfflineBundleManifest {
+  string version = 1;
+  int64 built_at_ms = 2;
+  repeated OfflineBundleEntry entries = 3;
+}
+
+// RawPtyHeader opens a dedicated PTY stream inside RawTunnelOpen (HIGH -> +50).
+// Subsequent bytes carry [1B PtyFrameTag][u32_be len][raw bytes or PtyControlFrame].
+message RawPtyHeader {
+  string session_id = 1;
+  string pty_id = 2;
+  string command = 3;
+  repeated string args = 4;
+  string cwd = 5;
+  map<string, string> env = 6;
+  uint32 cols = 7;
+  uint32 rows = 8;
+  bool attach_existing = 9;
+}
+
+// PtyControlFrame carries out-of-data terminal resize, signal, or exit events.
+message PtyControlFrame {
+  PtyFrameTag tag = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+  int32 signal = 4;
+  int32 exit_code = 5;
+}
+
+// RawProcHeader opens a dedicated LSP, remote agent, or plugin process stream
+// inside RawTunnelOpen (NORMAL -> 0).
+// Subsequent bytes carry [1B ProcFdTag][u32_be len][raw bytes].
+message RawProcHeader {
+  string session_id = 1;
+  string proc_id = 2;
+  string kind = 3;
+  string command = 4;
+  repeated string args = 5;
+  string cwd = 6;
+  map<string, string> env = 7;
+  bool attach_existing = 8;
+}
+
+// RawTunnelHeader opens a 1:1 bidirectional TCP port forwarding stream inside
+// RawTunnelOpen (NORMAL -> 0).
+//
+// SECURITY (SSRF & DNS REBINDING DEFENSE):
+//   MODE_CONNECT MUST be gated by AuthGuard scope "remote.tunnel.connect" (not
+//   broad "remote.host"). Default policy allows loopback targets (127.0.0.1 /
+//   ::1) only; non-loopback targets require explicit host:port allowlisting by
+//   the host user. Before dialing, the host MUST resolve any hostname ONCE and
+//   validate the concrete resolved IP address(es) against policy, then dial
+//   that validated IP directly (preventing DNS rebinding). Block link-local
+//   metadata endpoints (e.g. 169.254.169.254) unless explicitly overridden,
+//   and warn/scope sensitive local loopback ports (admin/debug/daemon IPC).
+message RawTunnelHeader {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    MODE_CONNECT = 1;
+    MODE_ACCEPT_LISTENER = 2;
+  }
+
+  string session_id = 1;
+  Mode mode = 2;
+  string listener_id = 3;
+  string target_host = 4;
+  uint32 target_port = 5;
+  string label = 6;
+}
+
+// RawTunnelOpen is the canonical, self-describing opening header frame
+// written immediately after the 0x05 StreamKind prefix on STREAM_KIND_RAW_TUNNEL.
+message RawTunnelOpen {
+  oneof open {
+    RawPtyHeader pty = 1;
+    RawProcHeader proc = 2;
+    RawTunnelHeader tunnel = 3;
+  }
+}
+
+// RawTunnelAck confirms whether the raw tunnel opening succeeded before raw
+// streaming begins.
+message RawTunnelAck {
+  bool ok = 1;
+  string bound_addr = 2;
+  ProtocolError error = 3;
+}
+
+// RemoteSessionLock coordinates concurrent local & remote writers targeting
+// the same conversation log on host B (#520).
+message RemoteSessionLock {
+  string session_id = 1;
+  bytes writer_device_id = 2;
+  string writer_name = 3;
+  bool read_only_spectator = 4;
+  int64 acquired_at_ms = 5;
+}
+
+// SshJumpRequest asks host B to perform a SINGLE-HOP raw TCP SSH relay to an
+// allowlisted legacy non-BaoCode SSH target reachable only from host B (#1130).
+//
+// STRUCTURAL SINGLE-HOP INVARIANT:
+//   Single-hop enforcement does NOT rely on any client-supplied hop counter.
+//   Host B enforces this structurally: it verifies scope "remote.ssh_jump" with
+//   CapabilityGrant.max_hops == 1, checks the target against the local host
+//   allowlist, dials raw TCP directly to the legacy SSH endpoint, and MUST NOT
+//   initiate outbound BaoCode peer connections or forward another SshJumpRequest.
+message SshJumpRequest {
+  string target_alias = 1;
+  string target_host = 2;
+  uint32 target_port = 3;
+
+  // Tag 4 reserved: removed client-supplied `hop_count` in favor of strict
+  // host-side structural single-hop enforcement.
+  reserved 4;
+  reserved "hop_count";
+}
+
+// SshJumpResponse confirms whether the single-hop SSH jump tunnel is allowed
+// and ready (gated by AuthGuard scope "remote.ssh_jump").
+message SshJumpResponse {
+  bool ok = 1;
+  string tunnel_id = 2;
+  ProtocolError error = 3;
+}
