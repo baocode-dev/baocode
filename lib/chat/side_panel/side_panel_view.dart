@@ -282,10 +282,10 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
 
   AgentSidePanel get _panel => widget.panel;
 
-  /// Whether it shows: the pane's, or the window's.
+  /// Whether it shows: the pane's, or the active session's.
   bool get _shownHere => switch (widget.conversation) {
     final conversation? => _panel.shownIn(conversation),
-    null => _panel.shown,
+    null => _panel.isShown,
   };
 
   FocusNode get _focusNode => switch (widget.conversation) {

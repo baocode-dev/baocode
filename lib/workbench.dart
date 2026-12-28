@@ -528,6 +528,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final backend? when backend.supported && !_ideWindow => ChatTerminals(
       backend,
       rootOf: () => (_agentThread ?? _workspace.current)?.project.path,
+      sessionOf: () => (_agentThread ?? _workspace.current)?.session,
+      sharedSessionsOf: _sharedTerminalSessions,
       // A remote project's on its host.
       backendFor: (location) => ProjectHost.of(location).terminals(backend),
       // A workspace's in its first folder (its own is only its settings).
@@ -541,6 +543,26 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     )..onLastClosed = _focusCurrentChat,
     _ => null,
   }?..addListener(_terminalsChanged);
+
+  /// The visible conversations sharing [root]'s terminal panel: the active
+  /// session alone when single-pane, or every split pane of [root].
+  Iterable<Object> _sharedTerminalSessions(String root) sync* {
+    if (_agentThread case final thread?) {
+      if (thread.project.path == root) yield thread.session;
+      return;
+    }
+    final panes = _workspace.grid.panes;
+    if (panes.isEmpty) {
+      if (_workspace.current case final current?
+          when current.project.path == root) {
+        yield current.session;
+      }
+      return;
+    }
+    for (final pane in panes) {
+      if (pane.project.path == root) yield pane.session;
+    }
+  }
 
   /// The title bars' toggles and the window's commands follow them.
   void _terminalsChanged() {
@@ -562,7 +584,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           onSave: () => _workspace.keepSidePanelView(_sidePanel.toJson()),
           settings: widget.settings?.files?.settings,
         )
-        ..pane = (() => _panesSidePanels ? _workspace.current?.session : null)
+        ..pane = (() => (_agentThread ?? _workspace.current)?.session)
+        ..singlePane = (() => !_panesSidePanels)
         ..addListener(_sidePanelChanged);
 
   /// Whether agents side by side each have a side panel of their own,
@@ -580,7 +603,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       Workbench.resolveBackdropArrangement(
         layout: _layout,
         sharedSidePanelVisible:
-            _sidePanelShown &&
+            _sidePanel.isShown &&
             !_sidePanelHidden &&
             !_sidePanelGaveWay &&
             !_replacingChat &&
@@ -588,6 +611,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             !_panesSidePanels,
         showsIde: _showsIde,
       );
+
+  /// Keeps the cached transition state aligned when the active session
+  /// changes without firing [_sidePanelChanged].
+  void _syncSidePanelState() {
+    _sidePanelShown = _sidePanel.isShown;
+    _sidePanelAsks = _sidePanel.asks;
+    _sidePanelGaveWay = _sidePanel.gaveWay();
+  }
 
   /// The title bars' toggles follow it (not its width, as it is dragged).
   /// Asked for where it had given way, or with no room for it and the
@@ -641,7 +672,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ? _sidePanel.shownIn(thread.session) &&
             !_sidePanelHidden &&
             !_sidePanel.gaveWay(thread.session)
-      : _sidePanelShown &&
+      : _sidePanel.shownIn(thread.session) &&
             !_sidePanelHidden &&
             !_sidePanel.gaveWay() &&
             (_agentThread != null || identical(thread, _workspace.current));
@@ -783,10 +814,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     ChannelGate.current?.addListener(_channelGateChanged);
     widget.settings?.files?.changes.addListener(_settingsFilesChanged);
     _settingsFilesChanged();
-    _sidePanelShown = _sidePanel.isShown;
-    _sidePanelAsks = _sidePanel.asks;
     _workspace.addListener(_restoreSidePanel);
     _restoreSidePanel();
+    _syncSidePanelState();
+    _workspace.addListener(_syncSidePanelState);
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
     _workspace.addListener(_syncChatNavigation);
@@ -933,6 +964,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (identical(was, thread.session)) continue;
       _chatSessions[thread] = thread.session;
       _sidePanel.carryOver(was, thread.session);
+      _terminals?.carryOver(was, thread.session);
       // A chat of the conversation before is not shown again: built anew.
       _chatKeys[thread] = GlobalKey();
       _ideChatKeys[thread] = GlobalKey();
@@ -1046,12 +1078,20 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         null => null,
       };
 
+  bool _sidePanelRestored = false;
+
   /// The side panel as the last run left it, once the workspace has read
   /// that (after this is built).
   void _restoreSidePanel() {
     if (_workspace.sidePanelView case final view?) {
-      _workspace.removeListener(_restoreSidePanel);
-      _sidePanel.restore(view);
+      if (!_sidePanelRestored) {
+        _sidePanelRestored = true;
+        _sidePanel.restore(view);
+      }
+      if ((_agentThread ?? _workspace.current) case final thread?) {
+        _sidePanel.applyRestoredShown(thread.session);
+        _workspace.removeListener(_restoreSidePanel);
+      }
     }
   }
 
@@ -1249,6 +1289,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ..dispose();
     _chatCode?.dispose();
     _workspace.removeListener(_restoreSidePanel);
+    _workspace.removeListener(_syncSidePanelState);
     _workspace.removeListener(_syncWorkspaceFolders);
     _workspace.removeListener(_reloadedElsewhere);
     _workspace.removeListener(_syncChatNavigation);
@@ -1494,7 +1535,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final terminals = _terminals;
     if (terminals == null) return;
     final root = thread.project.path;
-    if (!terminals.shownFor(root)) return terminals.show(root: root);
+    if (!terminals.shownFor(root)) {
+      return terminals.show(root: root, session: thread.session);
+    }
     if (terminals.hide(root: root)) _focusCurrentChat();
   }
 
