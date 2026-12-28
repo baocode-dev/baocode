@@ -1,0 +1,408 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option go_package = "github.com/baocode-dev/baocode/proto/baocode/v3;baocodev3";
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+import "baocode/v3/envelope.proto";
+
+// AlpnProtocol identifies the supported application-layer protocol versions
+// negotiated during the QUIC/TLS 1.3 handshake.
+//
+// A v3-capable host MUST listen on ["baocode/v3", "baocode/link/2"]
+// simultaneously so legacy v2 peers remain connected with zero forced upgrade.
+enum AlpnProtocol {
+  ALPN_PROTOCOL_UNSPECIFIED = 0;
+
+  // Legacy JSON + deflate protocol (frozen compatibility path).
+  ALPN_PROTOCOL_LINK_V2 = 1; // wire string: "baocode/link/2"
+
+  // Unified Protocol v3 (Protobuf + Zstd dict + 4-level priority + Mesh +
+  // RemoteHostBroker).
+  ALPN_PROTOCOL_V3 = 2; // wire string: "baocode/v3"
+}
+
+// AlpnDowngradeState tracks the peer-facing negotiation state machine across
+// dual-ALPN endpoints.
+enum AlpnDowngradeState {
+  ALPN_DOWNGRADE_STATE_UNSPECIFIED = 0;
+
+  // Initial state: client offers ["baocode/v3", "baocode/link/2"] or probes v3
+  // first based on cached peer metadata / mDNS TXT pv=3.
+  ALPN_DOWNGRADE_STATE_NEGOTIATING = 1;
+
+  // Peer accepted "baocode/v3"; full v3 framing, Zstd dict, and services active.
+  ALPN_DOWNGRADE_STATE_ACTIVE_V3 = 2;
+
+  // Peer only supports "baocode/link/2" (or rejected v3 ALPN); client fell
+  // back within 1 RTT and cached the peer's max ALPN version with TTL.
+  ALPN_DOWNGRADE_STATE_FALLBACK_V2 = 3;
+
+  // Peer failed both ALPNs or protocol version is below the minimum supported
+  // floor; connection closed with upgrade prompt.
+  ALPN_DOWNGRADE_STATE_INCOMPATIBLE = 4;
+}
+
+// ClientProfile declares the runtime form factor of the connecting peer.
+enum ClientProfile {
+  CLIENT_PROFILE_UNSPECIFIED = 0;
+
+  // Battery/network-constrained phone or tablet client (aggressive caching,
+  // low-bandwidth batching, away suspension support).
+  CLIENT_PROFILE_MOBILE = 1;
+
+  // Full interactive desktop application (bidirectional peer, UI capable of
+  // displaying approval prompts and remote projects).
+  CLIENT_PROFILE_DESKTOP = 2;
+
+  // Headless background daemon (phase 2 baocode-hostd or server node without
+  // interactive GUI; approvals route to paired admin mobile or CLI).
+  CLIENT_PROFILE_HEADLESS_DAEMON = 3;
+}
+
+// HostRunState describes the availability mode of a remote host peer for UI
+// presentation and approval routing (covers both phase 1 tray keep-alive and
+// phase 2 standalone headless daemon).
+enum HostRunState {
+  HOST_RUN_STATE_UNSPECIFIED = 0;
+
+  // GUI window active and interactive; can display local approval dialogs.
+  HOST_RUN_STATE_ONLINE_INTERACTIVE = 1;
+
+  // Window closed / minimized to tray/menu bar (phase 1) or running as
+  // standalone baocode-hostd (phase 2); serves sync and remote host requests
+  // while routing interactive approvals to mobile/CLI/OS notifications.
+  HOST_RUN_STATE_ONLINE_HEADLESS = 2;
+
+  // Host notified peers via going_offline(sleep) prior to OS suspend.
+  HOST_RUN_STATE_SLEEPING = 3;
+
+  // Host quit gracefully or timed out past QUIC idle timeout.
+  HOST_RUN_STATE_OFFLINE = 4;
+}
+
+// CapabilityBit defines wire-level protocol feature flags exchanged in
+// SyncHello and SyncHelloAck as a uint64 bitmask (supports up to 64 flags).
+enum CapabilityBit {
+  CAPABILITY_BIT_UNSPECIFIED = 0;
+
+  // Protobuf v3 envelope framing.
+  CAPABILITY_BIT_PROTOBUF_V3 = 1; // 1 << 0
+
+  // Stateless Zstd frame compression.
+  CAPABILITY_BIT_ZSTD = 2; // 1 << 1
+
+  // Zstd pre-trained dictionary v1 (dict_id = 1).
+  CAPABILITY_BIT_ZSTD_DICT_V1 = 4; // 1 << 2
+
+  // First-class Cancel frames on control stream.
+  CAPABILITY_BIT_CANCEL = 8; // 1 << 3
+
+  // Dedicated QUIC uni-directional push streams.
+  CAPABILITY_BIT_UNI_PUSH = 16; // 1 << 4
+
+  // Content-addressed BlobRef stripping and resumable blob.stat/get/put.
+  CAPABILITY_BIT_BLOB_CAS = 32; // 1 << 5
+
+  // Native 4-level QUIC SendStream priorities.
+  CAPABILITY_BIT_STREAM_PRIORITY = 64; // 1 << 6
+
+  // QUIC 0-RTT early data with persisted TLS session tickets.
+  CAPABILITY_BIT_QUIC_0RTT = 128; // 1 << 7
+
+  // Raw unframed byte streams (Raw PTY, Raw Proc, Raw TCP tunnels).
+  CAPABILITY_BIT_RAW_TUNNEL = 256; // 1 << 8
+
+  // RemoteHostBroker service for #1130 desktop-to-desktop remote projects.
+  CAPABILITY_BIT_REMOTE_HOST = 512; // 1 << 9
+
+  // Symmetric Mesh roster log and fine-grained AuthGuard capabilities.
+  CAPABILITY_BIT_MESH_ROSTER = 1024; // 1 << 10
+
+  // Orchestrator v3 event-sourced board sync (#1785).
+  CAPABILITY_BIT_ORCHESTRATOR_V3 = 2048; // 1 << 11
+
+  // Multi-client concurrent read/write with FWW approval & max watermark (#520).
+  CAPABILITY_BIT_MULTI_CLIENT = 4096; // 1 << 12
+
+  // Remote screen FrameAck closed-loop rate control and split input stream.
+  CAPABILITY_BIT_MEDIA_CLOSED_LOOP = 8192; // 1 << 13
+
+  // UDP/QUIC Datagram relay (MASQUE-style) support when available.
+  CAPABILITY_BIT_UDP_RELAY = 16384; // 1 << 14
+
+  // Cross-version Zstd patch-from delta uploads for blobs/server binaries.
+  CAPABILITY_BIT_ZSTD_PATCH = 32768; // 1 << 15
+}
+
+// RelayHint lists routing metadata returned during handshake so peers persist
+// fresh home relay and direct address hints without separate RPC round trips.
+message RelayHint {
+  // Ordered relay URLs; index 0 is the peer's active home relay.
+  repeated string relays = 1;
+
+  // Observed direct socket addresses ("ip:port" or "[ipv6]:port"), LAN first.
+  repeated string addrs = 2;
+
+  // When true, the peer intentionally operates direct-only with no relays.
+  bool direct_only = 3;
+
+  // Optional Ed25519-signed relay directory version cached by the peer.
+  uint64 relay_dir_version = 4;
+
+  // Optional DDNS or static public hostnames resolved dynamically by dialer.
+  repeated string public_hosts = 5;
+}
+
+// DeviceSummary carries compact peer identity and runtime metadata exchanged in
+// SyncHello / SyncHelloAck.
+message DeviceSummary {
+  // 32-byte raw Ed25519 public key (matching the iroh EndpointId).
+  bytes device_id = 1;
+
+  // Human-readable device label.
+  string name = 2;
+
+  // Operating system family (e.g. "mac", "windows", "linux", "ios", "android").
+  string os_kind = 3;
+
+  // OS version string (e.g. "macOS 26.1", "Windows 11 24H2").
+  string os_version = 4;
+
+  // Application version string (e.g. "1.8.0").
+  string app_version = 5;
+
+  // Client runtime profile.
+  ClientProfile profile = 6;
+
+  // Host availability mode (meaningful when peer accepts inbound connections).
+  HostRunState run_state = 7;
+
+  // True for portable battery-powered devices (laptop/phone/tablet).
+  bool portable = 8;
+
+  // Latest routing hints for reconnect caching.
+  RelayHint routes = 9;
+}
+
+// EtagCursor carries client-cached ETags for low-churn static resources so
+// unchanged dictionaries (model choices, bot personas, group rules, icons,
+// extension catalogs) consume zero bytes on reconnect.
+message EtagCursor {
+  string models_etag = 1;
+  string bots_persona_etag = 2;
+  string groups_rules_etag = 3;
+  string project_icons_etag = 4;
+  string extensions_etag = 5;
+  string relay_dir_etag = 6;
+}
+
+// ActiveChunkCursor tells the host which immutable history chunks and tail
+// sequence the client already holds for an active session, group, or board
+// being reopened inside the merged 1-RTT SyncHello frame.
+message ActiveChunkCursor {
+  // Stream kind identifier: "session", "group", or "board".
+  string stream_kind = 1;
+
+  // Entity identifier (session_id, group_id, or board_key).
+  string stream_id = 2;
+
+  // Epoch under which local sequence numbers were recorded.
+  uint64 epoch = 3;
+
+  // Highest contiguous sequence number applied locally.
+  uint64 tail_seq = 4;
+
+  // SHA-256 hashes (32 bytes each) of sealed immutable chunks cached locally
+  // for this stream, ordered newest-first up to the client's viewport budget.
+  repeated bytes known_chunk_hashes = 5;
+
+  // Desired initial viewport item count if chunks are missing (default 20-80).
+  uint32 viewport_items = 6;
+
+  // When true, the client is only viewing history read-only; the desktop host
+  // MUST NOT eagerly spawn an agent CLI process solely for this open.
+  bool read_only = 7;
+}
+
+// SyncHello is the client's first framed message on STREAM_KIND_CONTROL.
+//
+// Designed to be safe inside QUIC 0-RTT early data when resuming a paired
+// connection (contains zero non-idempotent mutations; pairing requests with a
+// token or SAS confirmation MUST wait for 1-RTT TLS authentication).
+//
+// Merges authentication hint + capability negotiation + catalog cursor +
+// ETag validation + active session/group/board reopen into a SINGLE RTT.
+message SyncHello {
+  // Wire protocol major version (must be 3 for "baocode/v3").
+  uint32 proto_version = 1;
+
+  // Bitmask of CapabilityBit values supported by the client.
+  uint64 capabilities = 2;
+
+  // Pre-trained Zstd dictionary IDs supported by the client (e.g. [1]).
+  repeated DictionaryId supported_dicts = 3;
+
+  // SHA-256 digest of the active dictionary binary (for integrity check).
+  bytes active_dict_sha256 = 4;
+
+  // Connecting device summary and profile.
+  DeviceSummary device = 5;
+
+  // Catalog synchronization cursor (epoch + monotonic catalog_seq).
+  uint64 catalog_epoch = 6;
+  uint64 catalog_seq = 7;
+
+  // Client-cached ETags for static/slow-moving catalog sub-resources.
+  EtagCursor etags = 8;
+
+  // Active streams to reopen immediately inside the same RTT (typically the
+  // currently visible session, plus optional active group or board).
+  repeated ActiveChunkCursor subscriptions = 9;
+
+  // Conditional hashes to avoid re-uploading push token or user profile.
+  bytes push_hash = 10;
+  bytes me_hash = 11;
+
+  // Optional 16-byte random nonce used for symmetric SAS pairing derivation.
+  bytes pairing_nonce = 12;
+
+  // Optional one-time pairing token (16 bytes) when pairing via QR/link/code.
+  // NEVER send inside 0-RTT early data.
+  bytes pairing_token = 13;
+
+  // True when requesting LAN/remote interactive pairing without a QR token.
+  bool pairing_request = 14;
+
+  // Client-known Mesh roster head event IDs (32-byte SHA-256) for delta sync.
+  repeated bytes roster_head_ids = 15;
+
+  // Client's cached policy_revision for this host.
+  uint64 known_policy_revision = 16;
+
+  // True when connecting in background/away mode (host suppresses non-critical
+  // push updates and only tracks dirty revision counters).
+  bool away = 17;
+
+  // True when the message is being transmitted inside QUIC 0-RTT early data.
+  bool is_early_data = 18;
+
+  // Unique attempt identifier for end-to-end cold-start waterfall tracing.
+  string attempt_id = 19;
+
+  // Client's locally generated Sliding Sync viewport limit (0 = host default,
+  // typically 20 top active/unread/running sessions on cold fresh sync).
+  uint32 initial_catalog_limit = 20;
+
+  // Last client_op_id acknowledged by this client (optional diagnostic).
+  bytes last_acked_op_id = 21;
+}
+
+// SyncHelloStatus reports the authentication and negotiation outcome in
+// SyncHelloAck.
+enum SyncHelloStatus {
+  SYNC_HELLO_STATUS_UNSPECIFIED = 0;
+
+  // Authenticated and accepted; catalog delta and subscriptions follow
+  // immediately within the same RTT.
+  SYNC_HELLO_STATUS_OK = 1;
+
+  // First-time pairing initiated; client must verify symmetric 6-digit SAS and
+  // await explicit approval from host or paired admin mobile.
+  SYNC_HELLO_STATUS_PAIRING_PENDING = 2;
+
+  // Host is rejecting v3 early data (e.g. anti-replay window or key rotation);
+  // client must retry SyncHello after 1-RTT handshake completes.
+  SYNC_HELLO_STATUS_RETRY_1RTT = 3;
+
+  // Simultaneous dual-dial glare detected; the losing outbound connection must
+  // close cleanly (tie-breaker: lower lexicographical device_id wins).
+  SYNC_HELLO_STATUS_GLARE_CLOSED = 4;
+
+  // Host rejected connection (see error field for exact ErrorCode).
+  SYNC_HELLO_STATUS_ERROR = 5;
+}
+
+// SyncHelloAck is the server's Frame 1 response to SyncHello (< 3 KiB target).
+// Receiving SYNC_HELLO_STATUS_OK immediately transitions the client to online
+// state before Frame 2 (active session tail delta / catalog window) arrives.
+message SyncHelloAck {
+  SyncHelloStatus status = 1;
+
+  // Negotiated wire protocol major version (3).
+  uint32 proto_version = 2;
+
+  // Intersection of client and server CapabilityBit masks.
+  uint64 negotiated_capabilities = 3;
+
+  // Active Zstd dictionary chosen for subsequent frames on this connection.
+  DictionaryId active_dict_id = 4;
+
+  // SHA-256 digest of the chosen dictionary; if mismatched, client falls back
+  // to COMPRESSION_CODEC_ZSTD (raw, no dict) and requests dictionary refresh.
+  bytes active_dict_sha256 = 5;
+
+  // Host identity, runtime state, and updated routing hints.
+  DeviceSummary host = 6;
+
+  // Current authoritative catalog epoch and monotonic catalog_seq.
+  uint64 catalog_epoch = 7;
+  uint64 catalog_seq = 8;
+
+  // True if the client's (catalog_epoch, catalog_seq) cursor was valid and an
+  // incremental delta follows; false if a Sliding Sync viewport snapshot is
+  // required (first sync or cursor expired outside ring buffer).
+  bool catalog_delta_available = 9;
+
+  // Host's current ETags; client only fetches sub-resources whose ETag differs.
+  EtagCursor current_etags = 10;
+
+  // True when server needs client to upload updated push token or profile.
+  bool need_push_update = 11;
+  bool need_me_update = 12;
+
+  // Granted AuthGuard capability scopes for this peer (e.g. "session.read",
+  // "remote.host", "files.project").
+  repeated string granted_capabilities = 13;
+
+  // Capability scopes this peer may request via CapabilityRequest.
+  repeated string requestable_capabilities = 14;
+
+  // Monotonic local policy revision on the host.
+  uint64 policy_revision = 15;
+
+  // Host's Mesh roster head event IDs for causal delta exchange.
+  repeated bytes roster_head_ids = 16;
+
+  // Optional 16-byte nonce echoed for symmetric SAS pairing derivation.
+  bytes pairing_nonce = 17;
+
+  // Suggested server-assigned initial RTT estimate (ms) or coalescing hint.
+  uint32 suggested_batch_ms = 18;
+
+  // Structured error when status == SYNC_HELLO_STATUS_ERROR.
+  ProtocolError error = 19;
+
+  // Indicates whether 0-RTT early data was accepted by the host.
+  bool early_data_accepted = 20;
+
+  // Server processing time for SyncHelloAck in microseconds (for NetBench).
+  uint32 server_hello_us = 21;
+
+  // Maximum payload bytes allowed per frame on STREAM_KIND_CONTROL (default
+  // 4096 bytes).
+  uint32 control_max_frame_bytes = 22;
+
+  // Maximum concurrent bidi streams permitted by the host (512-1024).
+  uint32 max_concurrent_bidi_streams = 23;
+}
+
+// AwayStateUpdate notifies the host when a client enters or leaves background
+// mode. While away=true, the host pauses background push streams and records
+// only dirty revision counters until the client returns active.
+message AwayStateUpdate {
+  bool away = 1;
+  uint64 client_catalog_seq = 2;
+}

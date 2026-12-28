@@ -1,0 +1,310 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option go_package = "github.com/baocode-dev/baocode/proto/baocode/v3;baocodev3";
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+import "baocode/v3/envelope.proto";
+import "baocode/v3/handshake.proto";
+
+// GovernanceRole separates privileged administrators from non-admin nodes inside
+// a decentralized Mesh group (#1130).
+//
+// Invariant: headless development machines default to GOVERNANCE_ROLE_MEMBER
+// and MUST NOT approve new members or revoke administrators.
+enum GovernanceRole {
+  GOVERNANCE_ROLE_UNSPECIFIED = 0;
+  GOVERNANCE_ROLE_ADMIN = 1;
+  GOVERNANCE_ROLE_MEMBER = 2;
+}
+
+// RosterOpType enumerates operations recorded in the Ed25519-signed causal
+// Mesh group roster log.
+enum RosterOpType {
+  ROSTER_OP_TYPE_UNSPECIFIED = 0;
+  ROSTER_OP_TYPE_GROUP_CREATE = 1;
+  ROSTER_OP_TYPE_MEMBER_ADD = 2;
+  ROSTER_OP_TYPE_MEMBER_REVOKE = 3;
+  ROSTER_OP_TYPE_MEMBER_UPDATE_ROUTES = 4;
+}
+
+// OfflineReason explains why a peer emitted a graceful GoingOfflineNotice.
+enum OfflineReason {
+  OFFLINE_REASON_UNSPECIFIED = 0;
+  OFFLINE_REASON_SLEEP = 1;
+  OFFLINE_REASON_QUIT = 2;
+  OFFLINE_REASON_RESTARTING = 3;
+  OFFLINE_REASON_NETWORK_LOST = 4;
+}
+
+// CapabilityGrantDuration controls how long an approved capability expansion
+// remains effective.
+enum CapabilityGrantDuration {
+  CAPABILITY_GRANT_DURATION_UNSPECIFIED = 0;
+  CAPABILITY_GRANT_DURATION_ONCE = 1;
+  CAPABILITY_GRANT_DURATION_SESSION = 2;
+  CAPABILITY_GRANT_DURATION_PERMANENT = 3;
+}
+
+// DeviceRecord is the symmetric peer identity record replacing legacy
+// master/slave pairing entries (#1130).
+message DeviceRecord {
+  // 32-byte raw Ed25519 public key (matches iroh EndpointId).
+  bytes device_id = 1;
+
+  // Device role / profile (mobile, desktop, headless_daemon).
+  ClientProfile profile = 2;
+
+  // Governance tier inside the Mesh group.
+  GovernanceRole governance = 3;
+
+  string os_kind = 4;
+  string os_version = 5;
+  string name = 6;
+  string app_version = 7;
+  uint32 proto_version = 8;
+  RelayHint routes = 9;
+  repeated string capabilities_offered = 10;
+  HostRunState run_state = 11;
+  int64 last_seen_at_ms = 12;
+  int64 routes_updated_at_ms = 13;
+}
+
+// ApprovalSignature proves an existing group admin explicitly approved adding
+// a new device (locally or remotely via paired mobile).
+message ApprovalSignature {
+  bytes approver_device_id = 1;
+  bytes target_device_id = 2;
+  bytes group_id = 3;
+  bytes ticket_id = 4;
+  int64 approved_at_ms = 5;
+  bytes ed25519_sig = 6;
+}
+
+// RosterEvent is one immutable, Ed25519-signed node in the decentralized
+// causal DAG roster log.
+//
+// Merge invariants:
+//   - Revoke-Wins tombstone: valid ADMIN MEMBER_REVOKE(X) permanently disconnects
+//     X and propagates across all peers.
+//   - Concurrent mutual admin revoke triggers CONFLICT_HOLD for local user
+//     arbitration instead of silently trusting a potentially compromised peer.
+message RosterEvent {
+  // SHA-256 over canonical serialized event body excluding `sig`.
+  bytes event_id = 1;
+
+  // Group identifier (32-byte random/hash created at GROUP_CREATE).
+  bytes group_id = 2;
+
+  // Monotonic causal height (max(prev heights) + 1).
+  uint64 seq = 3;
+
+  // Parent event IDs in the causal DAG (empty only for GROUP_CREATE).
+  repeated bytes prev_event_ids = 4;
+
+  // Unix epoch timestamp in milliseconds UTC.
+  int64 ts_ms = 5;
+
+  // Ed25519 public key of the signer.
+  bytes actor_id = 6;
+
+  RosterOpType op_type = 7;
+
+  oneof op_payload {
+    GroupCreateOp group_create = 10;
+    MemberAddOp member_add = 11;
+    MemberRevokeOp member_revoke = 12;
+    MemberUpdateRoutesOp update_routes = 13;
+  }
+
+  // Ed25519 signature by actor_id over canonical event body.
+  bytes sig = 20;
+}
+
+message GroupCreateOp {
+  string group_name = 1;
+  DeviceRecord creator = 2;
+}
+
+message MemberAddOp {
+  DeviceRecord member = 1;
+  GovernanceRole governance = 2;
+  ApprovalSignature approval_proof = 3;
+}
+
+message MemberRevokeOp {
+  bytes target_device_id = 1;
+  string reason = 2;
+}
+
+// Self-signed by the owning device only (actor_id MUST equal member device_id).
+message MemberUpdateRoutesOp {
+  bytes device_id = 1;
+  RelayHint routes = 2;
+}
+
+// RosterSyncRequest exchanges causal DAG heads on connection setup.
+message RosterSyncRequest {
+  bytes group_id = 1;
+  repeated bytes head_event_ids = 2;
+}
+
+// RosterSyncResponse returns missing signed events for full-chain verification.
+message RosterSyncResponse {
+  bytes group_id = 1;
+  repeated bytes head_event_ids = 2;
+  repeated RosterEvent missing_events = 3;
+  bool conflict_hold = 4;
+  string conflict_detail = 5;
+}
+
+// SasChallenge represents the symmetric Short Authentication String derivation:
+//   pk_low, pk_high = sort_lex(pk_a, pk_b)
+//   nonce_low, nonce_high = sort_lex(nonce_a, nonce_b)
+//   digest = SHA256("baocode-sas-v3" || pk_low || pk_high || nonce_low || nonce_high)
+//   code = format("%03u-%03u", u24(digest[0..3]) % 1000, u24(digest[3..6]) % 1000)
+//
+// EVERY pairing path (QR, LAN, 8-char code, invite link) requires explicit
+// confirmation by the receiving host or a paired admin mobile device.
+message SasChallenge {
+  bytes local_nonce = 1;
+  bytes remote_nonce = 2;
+  string sas_code = 3; // "XXX-XXX"
+  int64 expires_at_ms = 4;
+}
+
+// RendezvousOffer is the plaintext payload encrypted with XChaCha20-Poly1305
+// using HKDF("enc" || short_code) before uploading to the relay's ephemeral
+// in-memory /v1/rendezvous mailbox.
+//
+// The short code is 8 Crockford Base32 characters (TTL 5 min, single-use,
+// burn after 3 failed lookup attempts). The relay cannot read or forge keys.
+message RendezvousOffer {
+  bytes pubkey = 1;
+  string device_name = 2;
+  ClientProfile profile = 3;
+  RelayHint routes = 4;
+  bytes pair_token = 5; // 16-byte one-time token
+  bytes group_id = 6;
+  int64 expires_at_ms = 7;
+}
+
+// RendezvousEnvelope is the opaque AEAD ciphertext stored transiently in relay
+// memory keyed by H("lookup" || short_code).
+message RendezvousEnvelope {
+  bytes lookup_key = 1;
+  bytes nonce = 2;      // 24-byte XChaCha20-Poly1305 nonce
+  bytes ciphertext = 3; // encrypted serialized RendezvousOffer + 16B tag
+  uint32 ttl_seconds = 4;
+}
+
+// ApprovalTicket is emitted by host B (directly over iroh or via push wake)
+// so a paired admin mobile device can remotely approve device A joining B.
+message ApprovalTicket {
+  bytes ticket_id = 1;
+  DeviceRecord requester = 2;
+  bytes target_host_id = 3;
+  bytes group_id = 4;
+  string sas_code = 5;
+  repeated string requested_capabilities = 6;
+  int64 created_at_ms = 7;
+  int64 expires_at_ms = 8;
+}
+
+// PresenceBeacon is a lightweight signed status beacon gossiped strictly as
+// metadata among group members (business traffic NEVER chains through peers).
+message PresenceBeacon {
+  bytes device_id = 1;
+  HostRunState run_state = 2;
+  uint64 seq = 3;
+  uint32 ttl_seconds = 4;
+  RelayHint routes = 5;
+  int64 ts_ms = 6;
+  bytes sig = 7;
+}
+
+// GoingOfflineNotice warns connected peers immediately before OS sleep or
+// graceful shutdown so UI displays "sleeping/offline since HH:MM" instead of
+// waiting for the 20s QUIC idle timeout.
+message GoingOfflineNotice {
+  bytes device_id = 1;
+  OfflineReason reason = 2;
+  int64 at_ms = 3;
+  bytes sig = 4;
+}
+
+// Canonical AuthGuard capability scope strings are defined in docs/protocol-v3.md:
+//   - "session.read"        : read session history and catalogs
+//   - "session.interact"    : send messages, answer approvals, mutate queue
+//   - "files.project"       : read/write strictly inside registered project roots
+//   - "files.host"          : arbitrary absolute host path access (high risk, default off)
+//   - "remote.host"         : launch matching baocode-server (PTY/FS/Git/LSP/TCP)
+//   - "remote.host.readonly": reserved read-only remote host mode
+//   - "remote.local_tools"  : allow remote agents to invoke local tools on peer A
+//   - "remote.ssh_jump"     : single-hop ProxyJump to non-BaoCode SSH hosts (max_hops = 1)
+//   - "agent.cross_invoke"  : cross-machine agent delegation / review (#1658)
+//   - "bot.mesh"            : cross-device bot sharing and messaging (#1760/#1773)
+//   - "screen.view"         : view remote screen (global toggle AND per-peer grant)
+//   - "screen.control"      : inject mouse/keyboard input (global toggle AND per-peer grant)
+//   - "secrets.sync"        : cross-device encrypted config/secret sync (high risk)
+//   - "group.admin"         : approve/revoke members in Mesh group roster
+//
+// CapabilityGrant represents one persisted authorization entry enforced by the
+// host's local AuthGuard (state/mesh_policy.json).
+message CapabilityGrant {
+  string scope = 1;
+  bool enabled = 2;
+  CapabilityGrantDuration duration = 3;
+
+  // Optional allowlist constraints (e.g. allowed SSH jump host aliases for
+  // "remote.ssh_jump", allowed project IDs for "files.project").
+  repeated string allowlist = 4;
+
+  // Hard protocol ceiling for transitive hops (MUST be 1 for "remote.ssh_jump").
+  uint32 max_hops = 5;
+
+  // Optional ceiling role (e.g. "readonly" for "agent.cross_invoke").
+  string max_role = 6;
+
+  int64 granted_at_ms = 7;
+  int64 expires_at_ms = 8;
+}
+
+// CapabilityPolicy summarizes the authoritative per-peer policy on the host.
+message CapabilityPolicy {
+  bytes peer_device_id = 1;
+  uint64 policy_revision = 2;
+  repeated CapabilityGrant grants = 3;
+}
+
+// CapabilityRequest asks the host (or paired admin mobile) to grant an
+// additional capability scope after receiving ERROR_CODE_PERMISSION_REQUIRED.
+message CapabilityRequest {
+  string scope = 1;
+  string scope_detail = 2;
+  CapabilityGrantDuration requested_duration = 3;
+  string reason = 4;
+  repeated string requested_allowlist = 5;
+}
+
+// CapabilityDecision responds to a CapabilityRequest.
+message CapabilityDecision {
+  string scope = 1;
+  bool approved = 2;
+  CapabilityGrant grant = 3;
+  uint64 new_policy_revision = 4;
+  ProtocolError error = 5;
+}
+
+// PolicyChangedEvent notifies a peer immediately whenever any capability is
+// updated or revoked. The host concurrently terminates all active streams
+// bound to revoked scopes within milliseconds.
+message PolicyChangedEvent {
+  uint64 policy_revision = 1;
+  repeated string granted_capabilities = 2;
+  repeated string revoked_capabilities = 3;
+  bool peer_revoked = 4;
+  ProtocolError reason = 5;
+}

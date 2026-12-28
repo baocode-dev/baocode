@@ -1,0 +1,238 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option go_package = "github.com/baocode-dev/baocode/proto/baocode/v3;baocodev3";
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+// BlobVariant selects the server-side representation served by BlobGet.
+enum BlobVariant {
+  BLOB_VARIANT_UNSPECIFIED = 0;
+
+  // Small thumbnail (e.g. <= 320px WebP/JPEG, ~15 KiB) for fast list/chat
+  // rendering before full image fetch.
+  BLOB_VARIANT_THUMB = 1;
+
+  // Bounded preview excerpt (e.g. first/last 1 KiB of text output or first 20
+  // lines of a diff) for instant skeleton expansion.
+  BLOB_VARIANT_PREVIEW = 2;
+
+  // Original byte-exact content matching BlobRef.sha256.
+  BLOB_VARIANT_ORIG = 3;
+}
+
+// BlobPool categorizes client-side CAS LRU eviction budgets.
+enum BlobPool {
+  BLOB_POOL_UNSPECIFIED = 0;
+
+  // Avatars, project icons, and thumbnails (e.g. 50 MiB LRU cap).
+  BLOB_POOL_THUMB_AND_ICON = 1;
+
+  // Chat images, expanded diffs, and large tool outputs (e.g. 150 MiB LRU cap).
+  BLOB_POOL_MEDIA_AND_OUTPUT = 2;
+
+  // User-initiated file downloads (managed separately from automatic LRU).
+  BLOB_POOL_DOWNLOAD = 3;
+
+  // Remote server binaries and offline bundles (version-pruned, keep latest 3).
+  BLOB_POOL_SERVER_BINARY = 4;
+}
+
+// BlobCompression specifies on-the-wire chunk encoding for BlobGet/BlobPut.
+// Binary media and archives MUST use BLOB_COMPRESSION_RAW.
+enum BlobCompression {
+  BLOB_COMPRESSION_UNSPECIFIED = 0;
+  BLOB_COMPRESSION_RAW = 1;
+  BLOB_COMPRESSION_ZSTD = 2;
+
+  // Cross-version delta generated with `zstd --patch-from <base_blob>`.
+  // Target integrity is always verified against the target SHA-256.
+  BLOB_COMPRESSION_ZSTD_PATCH = 3;
+}
+
+// BlobRef is the ~120-byte content-addressed placeholder that replaces all
+// inline large payloads inside control/push/session messages:
+//   - images & attachments
+//   - tool/terminal outputs > 4 KiB
+//   - diffs > 80 lines
+//   - deep nested sub-agent trees
+//   - avatars, project icons, group images
+//
+// Replacing inline bytes with BlobRef eliminates base64 +33% expansion, keeps
+// open(80) payloads at 10-30 KiB, and prevents cache truncation from breaking
+// session history digests.
+message BlobRef {
+  // Raw 32-byte SHA-256 digest of the canonical original content.
+  bytes sha256 = 1;
+
+  // Exact uncompressed byte length of the original content.
+  uint64 size = 2;
+
+  // MIME content type (e.g. "image/webp", "image/jpeg", "text/plain",
+  // "text/x-diff", "application/octet-stream").
+  string mime = 3;
+
+  // Image/video pixel dimensions (0 when non-visual).
+  uint32 width = 4;
+  uint32 height = 5;
+
+  // Optional tiny inline placeholder (e.g. ~25-byte ThumbHash or <= 2 KiB
+  // blurred preview) rendered immediately with zero extra network RTT.
+  bytes thumb = 6;
+
+  // Optional short inline preview text (e.g. head/tail snippet or first lines
+  // of a diff) for skeleton display before full blob fetch.
+  string preview = 7;
+
+  // Optional original filename hint for download UX.
+  string filename = 8;
+
+  // Optional suggested cache pool for client storage accounting.
+  BlobPool pool = 9;
+
+  // Optional line count for text/diff blobs.
+  uint32 line_count = 10;
+
+  // Optional POSIX file mode (e.g. 0755) for executable server distribution.
+  uint32 posix_mode = 11;
+
+  // Optional flag indicating preview text was truncated from the full blob.
+  bool truncated = 12;
+}
+
+// BlobStatRequest checks which blobs the peer already holds completely or
+// partially (batch instant-dedup & resumable upload negotiation).
+message BlobStatRequest {
+  repeated bytes sha256_list = 1;
+}
+
+// BlobPartialInfo reports bytes durably persisted for an incomplete upload.
+message BlobPartialInfo {
+  bytes sha256 = 1;
+  uint64 received_offset = 2;
+  uint64 expected_size = 3;
+}
+
+// BlobStatResponse classifies requested hashes into present, partial, or
+// missing.
+message BlobStatResponse {
+  // Hashes already stored completely and verified on disk.
+  repeated bytes have = 1;
+
+  // Hashes with resumable `.part.<hex>` staging files on disk.
+  repeated BlobPartialInfo partial = 2;
+
+  // Hashes absent from storage that must be transferred.
+  repeated bytes missing = 3;
+}
+
+// BlobGetRequest initiates a streaming download over STREAM_KIND_BLOB (P3 -50).
+message BlobGetRequest {
+  // SHA-256 digest of the canonical original blob.
+  bytes sha256 = 1;
+
+  // Requested representation (thumb / preview / orig).
+  BlobVariant variant = 2;
+
+  // Optional byte offset for range resume (0 = start).
+  uint64 offset = 3;
+
+  // Optional byte length cap (0 = through end of blob).
+  uint64 length = 4;
+
+  // Desired transfer compression; hosts ignore ZSTD for pre-compressed media.
+  BlobCompression preferred_compression = 5;
+
+  // Optional base SHA-256 already held by requester to allow zstd_patch delta.
+  bytes base_sha256 = 6;
+}
+
+// BlobGetHeader is the first response frame on STREAM_KIND_BLOB, followed by
+// raw binary chunk frames (recommended chunk size: 64-128 KiB on weak links,
+// up to 512 KiB-1 MiB on LAN).
+message BlobGetHeader {
+  bytes sha256 = 1;
+  BlobVariant variant = 2;
+
+  // Total size of the served representation (may be smaller than BlobRef.size
+  // when variant is THUMB/PREVIEW or compression is ZSTD/ZSTD_PATCH).
+  uint64 total_size = 3;
+
+  // Starting byte offset echoed from request.
+  uint64 offset = 4;
+
+  // Actual MIME type of the served bytes (e.g. "image/webp" for THUMB).
+  string mime = 5;
+
+  // Encoding applied to the chunk stream that follows.
+  BlobCompression compression = 6;
+
+  // Base SHA-256 used when compression == BLOB_COMPRESSION_ZSTD_PATCH.
+  bytes base_sha256 = 7;
+
+  // Recommended chunk size in bytes chosen by sender for current path RTT.
+  uint32 chunk_size = 8;
+
+  // Uncompressed final SHA-256 to verify after reassembly/decompression/patch.
+  bytes expected_sha256 = 9;
+}
+
+// BlobPutHeader initiates a resumable upload over STREAM_KIND_BLOB (P3 -50).
+// Raw binary chunk frames follow immediately, terminated by FIN.
+// Hosts persist partial state in `.part.<hex>` for at least 24 hours, verify
+// the final SHA-256, and atomically rename into the CAS directory.
+message BlobPutHeader {
+  // Expected SHA-256 digest of the final uncompressed target content.
+  bytes sha256 = 1;
+
+  // Total uncompressed byte length of the final target content.
+  uint64 total_size = 2;
+
+  // Starting byte offset when resuming an incomplete transfer (0 = fresh).
+  uint64 offset = 3;
+
+  // MIME content type.
+  string mime = 4;
+
+  // On-the-wire encoding for incoming chunks.
+  BlobCompression compression = 5;
+
+  // Base blob SHA-256 when compression == BLOB_COMPRESSION_ZSTD_PATCH.
+  bytes base_sha256 = 6;
+
+  // Target cache pool classification.
+  BlobPool pool = 7;
+
+  // Optional executable POSIX permission bits (e.g. 0755 for server binaries).
+  uint32 posix_mode = 8;
+
+  // Optional filename hint (never used as an unchecked filesystem path).
+  string filename = 9;
+
+  // Optional idempotency op ID correlating this upload with a queued outbox
+  // message or server deployment.
+  bytes client_op_id = 10;
+
+  // Optional chunk size hint (64-128 KiB default).
+  uint32 chunk_size = 11;
+}
+
+// BlobPutAck confirms receipt and verification after a BlobPut upload finishes.
+message BlobPutAck {
+  bool ok = 1;
+  bytes sha256 = 2;
+
+  // Total bytes durably written (equals total_size on verified completion, or
+  // the resumable offset if interrupted/partially accepted).
+  uint64 persisted_bytes = 3;
+
+  // True if the blob was already present (deduplicated / instant hit).
+  bool already_had = 4;
+
+  // Optional human-readable error message when ok == false.
+  string error_message = 5;
+
+  // If patch application failed, instructs sender to fall back to full upload.
+  bool fallback_full_upload = 6;
+}

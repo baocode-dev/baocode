@@ -1,0 +1,286 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option go_package = "github.com/baocode-dev/baocode/proto/baocode/v3;baocodev3";
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+import "baocode/v3/blob.proto";
+import "baocode/v3/envelope.proto";
+
+// ServerCacheTier identifies which of the 3 short-circuit tiers resolved the
+// matching remote server binary during RemoteOpenSession (#1130 + #1732).
+enum ServerCacheTier {
+  SERVER_CACHE_TIER_UNSPECIFIED = 0;
+
+  // L1 hit (99% of reconnects): host cache already has the exact version and
+  // SHA-256; daemon launches immediately with zero bytes uploaded.
+  SERVER_CACHE_TIER_CACHE_HIT = 1;
+
+  // L2 hit: host's own installation or local cache holds the identical
+  // (version, platform, sha256) build; hard-linked locally with zero transfer.
+  SERVER_CACHE_TIER_LOCAL_HARDLINK = 2;
+
+  // L3 miss: client must upload the binary over STREAM_KIND_BLOB (optionally
+  // resuming from partial_offset or sending a zstd_patch delta).
+  SERVER_CACHE_TIER_NEED_UPLOAD = 3;
+}
+
+// RemoteServerCodec identifies compression used when streaming a remote server
+// binary archive.
+enum RemoteServerCodec {
+  REMOTE_SERVER_CODEC_UNSPECIFIED = 0;
+  REMOTE_SERVER_CODEC_ZST = 1;
+  REMOTE_SERVER_CODEC_GZ = 2;
+  REMOTE_SERVER_CODEC_ZST_PATCH = 3;
+}
+
+// ProcFdTag prefixes bytes on a raw process stream (LSP, remote agent, plugin)
+// to distinguish stdout from stderr without base64 or JSON wrapping.
+enum ProcFdTag {
+  PROC_FD_TAG_UNSPECIFIED = 0;
+  PROC_FD_TAG_STDOUT = 1;
+  PROC_FD_TAG_STDERR = 2;
+  PROC_FD_TAG_STDIN = 3;
+  PROC_FD_TAG_EXIT = 4;
+}
+
+// PtyFrameTag prefixes frames on a raw PTY stream to multiplex terminal I/O
+// and in-band control signals cleanly on a single dedicated QUIC stream.
+enum PtyFrameTag {
+  PTY_FRAME_TAG_UNSPECIFIED = 0;
+  PTY_FRAME_TAG_DATA = 1;
+  PTY_FRAME_TAG_RESIZE = 2;
+  PTY_FRAME_TAG_SIGNAL = 3;
+  PTY_FRAME_TAG_EXIT = 4;
+}
+
+// RemoteOpenSessionRequest merges server probe, binary version check, daemon
+// launch, and handshake into a SINGLE 1-RTT broker call (#1130).
+//
+// Host B's RemoteHostBroker validates AuthGuard capability "remote.host",
+// keeps the remote server pure Dart with zero native FFI dependencies, and
+// bridges QUIC streams to the local daemon (loopback TCP in P0, --mux-port
+// raw stream multiplexing in P1).
+message RemoteOpenSessionRequest {
+  // Strict version string that must match the connecting desktop build.
+  string server_version = 1;
+
+  // Optional target platform hint (e.g. "linux-x64", "darwin-arm64",
+  // "windows-x64"). Empty lets host report its native platform.
+  string platform = 2;
+
+  // Expected SHA-256 (32 bytes) of the uncompressed server executable.
+  bytes expected_sha256 = 3;
+
+  // Logical remote session identifier for daemon reuse/resume.
+  string session_id = 4;
+
+  // True to resume an existing detached daemon if still alive.
+  bool resume = 5;
+
+  // True if client requests P1 native raw stream multiplexing (--mux-port).
+  bool prefer_raw_mux = 6;
+
+  // True when offline mode is enabled (#1732); host skips remote HTTP downloads.
+  bool offline_mode = 7;
+
+  // Optional project root URI/path hint for upfront authorization scoping.
+  string project_root = 8;
+
+  // Optional client_op_id for idempotent bootstrap.
+  bytes client_op_id = 9;
+}
+
+// RemoteHello summarizes the live remote server daemon capabilities returned
+// immediately once ready.
+message RemoteHello {
+  string server_version = 1;
+  uint32 rpc_protocol_version = 2;
+  string platform = 3;
+  string home_dir = 4;
+  string os_version = 5;
+  string session_id = 6;
+  bool resumed = 7;
+
+  // Advertised broker/server extensions (e.g. "raw_pty", "raw_proc",
+  // "raw_tunnel", "blob_v1", "zstd_patch", "mux_port").
+  repeated string caps = 8;
+
+  // True when the daemon is bridged via P1 native --mux-port instead of P0
+  // single loopback TCP bridge.
+  bool raw_mux_active = 9;
+}
+
+// RemoteOpenSessionResponse reports either instant readiness or upload details.
+message RemoteOpenSessionResponse {
+  bool ready = 1;
+  ServerCacheTier cache_tier = 2;
+
+  // Populated when ready == true.
+  RemoteHello hello = 3;
+
+  // Populated when cache_tier == SERVER_CACHE_TIER_NEED_UPLOAD.
+  string host_platform = 4;
+  uint64 partial_offset = 5;
+  repeated string existing_versions = 6;
+
+  // SHA-256 of existing cached server builds eligible as zstd_patch base.
+  map<string, bytes> existing_version_sha256 = 7;
+
+  // Structured error if bootstrap failed (e.g. ERROR_CODE_PERMISSION_REQUIRED,
+  // ERROR_CODE_SERVER_START_FAILED, ERROR_CODE_OFFLINE_BUNDLE_MISSING).
+  ProtocolError error = 8;
+
+  uint32 broker_open_us = 9;
+}
+
+// ServerUploadHeader initiates a resumable or delta-patched server binary push
+// over STREAM_KIND_BLOB (P3 -50). Raw chunks follow immediately.
+message ServerUploadHeader {
+  string server_version = 1;
+  string platform = 2;
+  bytes target_sha256 = 3;
+  uint64 total_size = 4;
+  uint64 offset = 5;
+  RemoteServerCodec codec = 6;
+
+  // Base server version and SHA-256 when codec == REMOTE_SERVER_CODEC_ZST_PATCH.
+  string base_version = 7;
+  bytes base_sha256 = 8;
+
+  // Optional POSIX mode bits (default 0755 on Unix).
+  uint32 posix_mode = 9;
+}
+
+// OfflineBundleEntry describes one platform build inside a #1732 offline
+// distribution bundle (`baocode-remote-bundle-<VERSION>.tar`).
+message OfflineBundleEntry {
+  string platform = 1;
+  string filename = 2;
+  bytes sha256 = 3;
+  uint64 uncompressed_size = 4;
+  uint64 archive_size = 5;
+  RemoteServerCodec codec = 6;
+}
+
+// OfflineBundleManifest indexes all platform server binaries shipped in an
+// offline bundle (#1732).
+message OfflineBundleManifest {
+  string version = 1;
+  int64 built_at_ms = 2;
+  repeated OfflineBundleEntry entries = 3;
+}
+
+// RawPtyHeader is the single framed opening message on STREAM_KIND_RAW_TUNNEL
+// (P1 +50) before switching to raw PTY frames prefixed by 1-byte PtyFrameTag.
+message RawPtyHeader {
+  string session_id = 1;
+  string pty_id = 2;
+  string command = 3;
+  repeated string args = 4;
+  string cwd = 5;
+  map<string, string> env = 6;
+  uint32 cols = 7;
+  uint32 rows = 8;
+  bool attach_existing = 9;
+}
+
+// PtyControlFrame carries out-of-data terminal resize, signal, or exit events.
+message PtyControlFrame {
+  PtyFrameTag tag = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+  int32 signal = 4;
+  int32 exit_code = 5;
+}
+
+// RawProcHeader is the single framed opening message on STREAM_KIND_RAW_TUNNEL
+// (P2 0) for a dedicated LSP, remote agent, or plugin process stream.
+// Subsequent bytes carry [1B ProcFdTag][u32_be len][raw bytes].
+message RawProcHeader {
+  string session_id = 1;
+  string proc_id = 2;
+  string kind = 3; // "lsp", "agent", "plugin", "command"
+  string command = 4;
+  repeated string args = 5;
+  string cwd = 6;
+  map<string, string> env = 7;
+  bool attach_existing = 8;
+}
+
+// RawTunnelHeader is the single framed opening message on STREAM_KIND_RAW_TUNNEL
+// (P2 0) for 1:1 bidirectional TCP port forwarding (models, HTTP proxy, OAuth
+// callback, ADB, user forwards). After the host replies with RawTunnelAck,
+// the stream carries raw unframed TCP bytes mapped directly to QUIC FIN/RESET.
+message RawTunnelHeader {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+
+    // Dial a target TCP endpoint reachable from host B (forward A -> B).
+    MODE_CONNECT = 1;
+
+    // Accept a connection originating from a listener registered on host B
+    // (reverse forward B -> A).
+    MODE_ACCEPT_LISTENER = 2;
+  }
+
+  string session_id = 1;
+  Mode mode = 2;
+  string listener_id = 3;
+  string target_host = 4;
+  uint32 target_port = 5;
+
+  // Optional label for UI observability (e.g. "oauth", "model-proxy", "adb").
+  string label = 6;
+}
+
+// RawTunnelAck confirms whether the raw tunnel opening succeeded before raw
+// unframed byte streaming begins.
+message RawTunnelAck {
+  bool ok = 1;
+  string bound_addr = 2;
+  ProtocolError error = 3;
+}
+
+// RemoteBlobHeader opens a file/artifact transfer scoped to a remote host
+// session over STREAM_KIND_BLOB (reusing BlobRef semantics from blob.proto).
+message RemoteBlobHeader {
+  string session_id = 1;
+  string remote_path = 2;
+  bool is_upload = 3;
+  BlobRef blob = 4;
+  uint64 offset = 5;
+}
+
+// RemoteSessionLock coordinates concurrent local & remote writers targeting
+// the same conversation log on host B (#520).
+message RemoteSessionLock {
+  string session_id = 1;
+  bytes writer_device_id = 2;
+  string writer_name = 3;
+  bool read_only_spectator = 4;
+  int64 acquired_at_ms = 5;
+}
+
+// SshJumpRequest asks host B to perform a SINGLE-HOP SSH relay to a legacy
+// non-BaoCode SSH target reachable only from host B (#1130).
+//
+// Protocol invariant: hop_count MUST be 1. Hosts MUST reject any request with
+// hop_count > 1 or targeting another BaoCode peer with
+// ERROR_CODE_HOP_LIMIT_EXCEEDED.
+message SshJumpRequest {
+  string target_alias = 1;
+  string target_host = 2;
+  uint32 target_port = 3;
+  uint32 hop_count = 4; // HARD LIMIT: must equal 1
+}
+
+// SshJumpResponse confirms whether the single-hop SSH jump tunnel is allowed
+// and ready (gated by AuthGuard scope "remote.ssh_jump").
+message SshJumpResponse {
+  bool ok = 1;
+  string tunnel_id = 2;
+  ProtocolError error = 3;
+}

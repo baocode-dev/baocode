@@ -1,0 +1,490 @@
+syntax = "proto3";
+
+package baocode.v3;
+
+option go_package = "github.com/baocode-dev/baocode/proto/baocode/v3;baocodev3";
+option java_package = "dev.baocode.proto.v3";
+option java_multiple_files = true;
+
+import "baocode/v3/blob.proto";
+import "baocode/v3/catalog.proto";
+import "baocode/v3/envelope.proto";
+
+// ChatRole identifies the author role of a conversation item.
+enum ChatRole {
+  CHAT_ROLE_UNSPECIFIED = 0;
+  CHAT_ROLE_USER = 1;
+  CHAT_ROLE_ASSISTANT = 2;
+  CHAT_ROLE_SYSTEM = 3;
+  CHAT_ROLE_TOOL = 4;
+}
+
+// InteractionKind classifies blocking user prompts / approvals inside a turn.
+enum InteractionKind {
+  INTERACTION_KIND_UNSPECIFIED = 0;
+  INTERACTION_KIND_PERMISSION = 1;
+  INTERACTION_KIND_PLAN_APPROVAL = 2;
+  INTERACTION_KIND_QUESTION = 3;
+  INTERACTION_KIND_CONFIRMATION = 4;
+}
+
+// InteractionStatus reports the authoritative resolution state of a pending
+// interaction (#520 First-Writer-Wins convergence).
+enum InteractionStatus {
+  INTERACTION_STATUS_UNSPECIFIED = 0;
+  INTERACTION_STATUS_PENDING = 1;
+  INTERACTION_STATUS_RESOLVED = 2;
+  INTERACTION_STATUS_EXPIRED = 3;
+  INTERACTION_STATUS_CANCELLED = 4;
+}
+
+// ItemPatchField identifies the target field for an explicit streaming append
+// delta (ITEM_TEXT_DELTA), eliminating fragile array-index JSON patches.
+enum ItemPatchField {
+  ITEM_PATCH_FIELD_UNSPECIFIED = 0;
+  ITEM_PATCH_FIELD_TEXT = 1;
+  ITEM_PATCH_FIELD_THINKING = 2;
+  ITEM_PATCH_FIELD_TOOL_OUTPUT = 3;
+  ITEM_PATCH_FIELD_TOOL_INPUT = 4;
+  ITEM_PATCH_FIELD_DIFF_CONTENT = 5;
+  ITEM_PATCH_FIELD_RESULT = 6;
+  ITEM_PATCH_FIELD_TITLE = 7;
+}
+
+// DiffLineKind represents a single line type in a compact code diff preview.
+enum DiffLineKind {
+  DIFF_LINE_KIND_UNSPECIFIED = 0;
+  DIFF_LINE_KIND_CONTEXT = 1;
+  DIFF_LINE_KIND_ADD = 2;
+  DIFF_LINE_KIND_REMOVE = 3;
+  DIFF_LINE_KIND_HUNK_HEADER = 4;
+}
+
+// DiffLine is one bounded line of a skeleton diff preview (<= 80 lines inline;
+// larger diffs spill to BlobRef).
+message DiffLine {
+  DiffLineKind kind = 1;
+  uint32 old_line = 2;
+  uint32 new_line = 3;
+  string text = 4;
+}
+
+// TokenUsage tracks compact usage metrics on a turn/item.
+message TokenUsage {
+  uint64 input_tokens = 1;
+  uint64 output_tokens = 2;
+  uint64 cache_read_tokens = 3;
+  uint64 cache_write_tokens = 4;
+  double cost_usd = 5;
+}
+
+// UserMessageBody carries user-authored message content with BlobRef
+// attachments (zero inline base64).
+message UserMessageBody {
+  string text = 1;
+  repeated BlobRef images = 2;
+  repeated BlobRef attachments = 3;
+
+  // Client UUIDv7 echoed verbatim for deterministic persistent outbox
+  // reconciliation (replaces fragile text-matching heuristics).
+  bytes client_op_id = 4;
+}
+
+// AssistantTextBody carries streamed assistant markdown or plain text.
+message AssistantTextBody {
+  string text = 1;
+  bool streaming = 2;
+  BlobRef overflow_blob = 3;
+}
+
+// ThinkingBody carries collapsible reasoning output (spills to BlobRef > 4 KiB).
+message ThinkingBody {
+  string text = 1;
+  bool streaming = 2;
+  uint32 duration_ms = 3;
+  BlobRef overflow_blob = 4;
+}
+
+// ToolCallBody represents a tool invocation and its bounded preview or BlobRef.
+message ToolCallBody {
+  string call_id = 1;
+  string tool_name = 2;
+  string summary = 3;
+  string input_preview = 4;
+  BlobRef input_blob = 5;
+  string output_preview = 6;
+  BlobRef output_blob = 7;
+  bool failed = 8;
+  bool finished = 9;
+  uint32 duration_ms = 10;
+  repeated BlobRef images = 11;
+}
+
+// CodeDiffBody represents a file diff capped at 80 inline preview lines; full
+// diffs live in diff_blob.
+message CodeDiffBody {
+  string file_path = 1;
+  uint32 additions = 2;
+  uint32 deletions = 3;
+  repeated DiffLine preview_lines = 4;
+  BlobRef diff_blob = 5;
+  bool truncated = 6;
+}
+
+// SubAgentBody represents a nested sub-agent call with bounded inline preview
+// and BlobRef offload for deep trees.
+message SubAgentBody {
+  string sub_agent_id = 1;
+  string role = 2;
+  string prompt_preview = 3;
+  BlobRef prompt_blob = 4;
+  string result_preview = 5;
+  BlobRef result_blob = 6;
+  SessionStatus status = 7;
+  repeated ChatItem preview_children = 8;
+  BlobRef children_blob = 9;
+  TokenUsage usage = 10;
+}
+
+// InteractionOption represents a selectable answer inside a blocking prompt.
+message InteractionOption {
+  string id = 1;
+  string label = 2;
+  string description = 3;
+  bool recommended = 4;
+}
+
+// InteractionBody carries an approval, plan confirmation, or question card.
+message InteractionBody {
+  string interaction_id = 1;
+  InteractionKind kind = 2;
+  string title = 3;
+  string description = 4;
+  string preview_text = 5;
+  BlobRef preview_blob = 6;
+  repeated InteractionOption options = 7;
+  InteractionStatus status = 8;
+
+  // Device ID that first resolved this interaction (First-Writer-Wins, #520).
+  bytes resolved_by_device_id = 9;
+  string chosen_option_id = 10;
+  int64 resolved_at_ms = 11;
+}
+
+// ChatItem is the canonical, stable-ID conversation record stored inside
+// immutable chunks and streamed in the active tail.
+message ChatItem {
+  // Stable server-assigned identifier (never shifts when earlier items load or
+  // truncate).
+  string item_id = 1;
+
+  // Monotonic per-session sequence number assigned by the authoritative host.
+  uint64 seq = 2;
+
+  // Logical turn identifier used for efficient edit/rewind truncation.
+  string turn_id = 3;
+
+  ChatRole role = 4;
+  int64 created_at_ms = 5;
+  int64 finished_at_ms = 6;
+
+  // Current streaming revision within this item (incremented per delta/patch).
+  uint64 delta_seq = 7;
+
+  // True while this item is actively streaming or mutating.
+  bool mutable_tail = 8;
+
+  oneof body {
+    UserMessageBody user_message = 16;
+    AssistantTextBody assistant_text = 17;
+    ThinkingBody thinking = 18;
+    ToolCallBody tool_call = 19;
+    CodeDiffBody code_diff = 20;
+    SubAgentBody sub_agent = 21;
+    InteractionBody interaction = 22;
+    string system_notice = 23;
+  }
+
+  TokenUsage usage = 30;
+}
+
+// ChunkMeta describes an immutable sealed history chunk without its items.
+// Clients compare chunk_hash values against their local SQLite store; matching
+// hashes require zero bytes to retransmit.
+message ChunkMeta {
+  string chunk_id = 1;
+  uint64 start_seq = 2;
+  uint64 end_seq = 3;
+
+  // Raw 32-byte SHA-256 hash computed over the canonical encoded items (which
+  // reference large payloads strictly via BlobRef, guaranteeing client caches
+  // never break chunk hashes).
+  bytes chunk_hash = 4;
+
+  uint32 item_count = 5;
+}
+
+// SessionChunk is an immutable sealed block of finalized conversation items
+// (typically bounded by turn boundaries or ~20 items per chunk).
+message SessionChunk {
+  ChunkMeta meta = 1;
+  repeated ChatItem items = 2;
+}
+
+// QueuedMessage represents an outgoing message waiting in the host queue.
+message QueuedMessage {
+  string queue_id = 1;
+  bytes client_op_id = 2;
+  string text = 3;
+  repeated BlobRef images = 4;
+  bool held = 5;
+  int64 enqueued_at_ms = 6;
+}
+
+// SessionMetaSnapshot carries lightweight session metadata returned with open
+// responses (model choices lists live in ModelChoiceCatalog via ETag).
+message SessionMetaSnapshot {
+  SessionSummary summary = 1;
+  string models_etag = 2;
+  repeated QueuedMessage queued = 3;
+  uint64 rev = 4;
+}
+
+// SessionSyncRequest opens or resynchronizes a session using immutable chunk
+// hashes and a tail sequence cursor.
+message SessionSyncRequest {
+  string session_id = 1;
+  uint64 known_epoch = 2;
+  uint64 tail_seq = 3;
+
+  // SHA-256 hashes of sealed chunks cached locally (ordered newest-first).
+  repeated bytes known_chunk_hashes = 4;
+
+  // Desired initial viewport items when no cached chunks hit (default 20-80).
+  uint32 viewport_items = 5;
+
+  // When true, the host serves history read-only and MUST NOT eagerly spawn
+  // an agent CLI process solely to satisfy the open request.
+  bool read_only = 6;
+}
+
+// SessionSyncResponse delivers only missing chunks, tail items, and compact
+// metadata after validating the client's cached chunk hashes.
+message SessionSyncResponse {
+  string session_id = 1;
+  uint64 epoch = 2;
+  uint64 head_seq = 3;
+
+  // Sealed chunk hashes that matched and remain valid on the client.
+  repeated bytes kept_chunk_hashes = 4;
+
+  // Missing sealed chunks sent newest-first up to viewport_items.
+  repeated SessionChunk missing_chunks = 5;
+
+  // Unsealed active tail items (seq > last sealed chunk end_seq).
+  repeated ChatItem tail_items = 6;
+
+  // Full index of available older chunk descriptors for lazy pagination.
+  repeated ChunkMeta older_chunks = 7;
+
+  bool has_more_before = 8;
+  SessionMetaSnapshot meta = 9;
+  uint32 server_sync_us = 10;
+}
+
+// ChunkRangeRequest fetches missing immutable history chunks (e.g. "earlier"
+// pagination after checking local SQLite).
+message ChunkRangeRequest {
+  string session_id = 1;
+  uint64 epoch = 2;
+  repeated string chunk_ids = 3;
+
+  // Alternative cursor-based fetch: return chunks ending strictly before seq.
+  uint64 before_seq = 4;
+  uint32 max_chunks = 5;
+}
+
+// ChunkRangeResponse returns the requested immutable history chunks.
+message ChunkRangeResponse {
+  string session_id = 1;
+  uint64 epoch = 2;
+  repeated SessionChunk chunks = 3;
+  bool has_more_before = 4;
+}
+
+// ItemTextDelta appends UTF-8 bytes to a specific field of a stable item_id
+// without retransmitting the entire ChatItem.
+message ItemTextDelta {
+  string item_id = 1;
+  uint64 seq = 2;
+  uint64 prev_delta_seq = 3;
+  uint64 new_delta_seq = 4;
+  ItemPatchField field = 5;
+  bytes append_utf8 = 6;
+}
+
+// ItemPatch updates or replaces a finalized/mutated item using stable item_id.
+message ItemPatch {
+  ChatItem item = 1;
+  uint64 prev_delta_seq = 2;
+}
+
+// TruncateEvent removes tail items after a rewind/edit while keeping all
+// preceding immutable chunks intact.
+message TruncateEvent {
+  string after_turn_id = 1;
+  uint64 new_head_seq = 2;
+  repeated string removed_item_ids = 3;
+}
+
+// SessionEvent is delivered on STREAM_KIND_PUSH (P1 +50) for subscribed
+// sessions.
+message SessionEvent {
+  string session_id = 1;
+  uint64 epoch = 2;
+  uint64 event_seq = 3;
+  int64 ts_ms = 4;
+
+  oneof event {
+    ChatItem item_append = 10;
+    ItemTextDelta item_text_delta = 11;
+    ItemPatch item_patch = 12;
+    ChunkMeta chunk_sealed = 13;
+    TruncateEvent truncate = 14;
+    SessionMetaSnapshot meta_update = 15;
+    ReadWatermarkUpdate read_watermark = 16;
+    InteractionBody interaction_updated = 17;
+  }
+}
+
+// OutboxOpKind identifies durable client-side queued mutations (stored in
+// local SQLite outbox and keyed by UUIDv7 client_op_id).
+enum OutboxOpKind {
+  OUTBOX_OP_KIND_UNSPECIFIED = 0;
+  OUTBOX_OP_KIND_SEND_MESSAGE = 1;
+  OUTBOX_OP_KIND_ENQUEUE_MESSAGE = 2;
+  OUTBOX_OP_KIND_QUEUE_MUTATE = 3;
+  OUTBOX_OP_KIND_SEND_GROUP = 4;
+  OUTBOX_OP_KIND_INTERACTION_ANSWER = 5;
+  OUTBOX_OP_KIND_BOARD_POST = 6;
+  OUTBOX_OP_KIND_BOARD_CONTROL = 7;
+  OUTBOX_OP_KIND_SESSION_CONFIG = 8;
+}
+
+// SendMessageRequest submits a prompt to a session (idempotent by UUIDv7
+// client_op_id). Attachments MUST be uploaded first via blob.put and referenced
+// as BlobRef.
+message SendMessageRequest {
+  bytes client_op_id = 1; // 16-byte UUIDv7
+  string session_id = 2;  // empty when creating a new session
+  string project_id = 3;  // required when session_id is empty
+  string text = 4;
+  repeated BlobRef images = 5;
+  repeated BlobRef attachments = 6;
+  string model_id = 7;
+  string mode_id = 8;
+  string permission_mode = 9;
+  string bot_id = 10;
+}
+
+// EnqueueMessageRequest atomically enqueues a message (optionally held) so
+// weak links cannot drift across separate send/move/hold RPCs.
+message EnqueueMessageRequest {
+  bytes client_op_id = 1;
+  string session_id = 2;
+  string text = 3;
+  repeated BlobRef images = 4;
+  bool held = 5;
+  uint32 target_index = 6; // 0 = append at end
+}
+
+// QueueMutation atomically reorders, updates hold state, or removes a queued
+// item using optimistic expected_rev CAS (#520).
+message QueueMutation {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    ACTION_MOVE = 1;
+    ACTION_SET_HELD = 2;
+    ACTION_REMOVE = 3;
+    ACTION_SEND_NOW = 4;
+  }
+
+  bytes client_op_id = 1;
+  string session_id = 2;
+  string queue_id = 3;
+  Action action = 4;
+  uint32 target_index = 5;
+  bool held = 6;
+  uint64 expected_rev = 7;
+}
+
+// InteractionAnswerRequest resolves a pending approval/question card.
+// Host enforces First-Writer-Wins (#520): if already resolved by another peer,
+// host returns ERROR_CODE_ALREADY_RESOLVED with the winning resolution.
+message InteractionAnswerRequest {
+  bytes client_op_id = 1;
+  string session_id = 2;
+  string interaction_id = 3;
+  string chosen_option_id = 4;
+  string freeform_text = 5;
+  bool approved = 6;
+}
+
+// InteractionResolution reports the authoritative outcome of an approval.
+message InteractionResolution {
+  string interaction_id = 1;
+  InteractionStatus status = 2;
+  bool won_race = 3;
+  bytes resolved_by_device_id = 4;
+  string chosen_option_id = 5;
+  int64 resolved_at_ms = 6;
+}
+
+// SendGroupMessageRequest sends an idempotent message to a bot group chat.
+message SendGroupMessageRequest {
+  bytes client_op_id = 1;
+  string group_id = 2;
+  string text = 3;
+  repeated BlobRef images = 4;
+  uint64 ref_seq = 5;
+}
+
+// SessionConfigPatch mutates pin/rename/model/mode using CAS expected_rev.
+message SessionConfigPatch {
+  bytes client_op_id = 1;
+  string session_id = 2;
+  uint64 expected_rev = 3;
+
+  optional string title = 4;
+  optional bool pinned = 5;
+  optional string model_id = 6;
+  optional string mode_id = 7;
+  optional string permission_mode = 8;
+  optional bool archived = 9;
+}
+
+// OutboxEntry models the durable client-side persistent outbox record (also
+// mirrored in local SQLite).
+message OutboxEntry {
+  bytes client_op_id = 1; // 16-byte UUIDv7
+  OutboxOpKind kind = 2;
+  string stream_id = 3;
+  bytes serialized_request = 4;
+  int64 created_at_ms = 5;
+  uint32 attempts = 6;
+  int64 next_retry_at_ms = 7;
+  string last_error = 8;
+}
+
+// OpReceipt is persisted by the host in SQLite (keyed by peer_id +
+// client_op_id) and returned to reconcile the client's outbox exactly once.
+message OpReceipt {
+  bytes client_op_id = 1;
+  bool accepted = 2;
+  bool deduplicated = 3;
+  uint64 assigned_seq = 4;
+  string created_session_id = 5;
+  string created_item_id = 6;
+  uint64 updated_rev = 7;
+  ProtocolError error = 8;
+}
