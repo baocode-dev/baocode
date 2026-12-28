@@ -199,6 +199,8 @@ void main() {
     expect(inner, contains('BAOCODE-FALLBACK'));
     expect(inner, contains('sha256sum'));
     expect(inner, contains('shasum -a 256'));
+    expect(inner, contains('--proto =https --proto-redir =https'));
+    expect(inner, contains('--max-filesize 209715200'));
   });
 
   test('sends url mode and skips local binary read when remote direct download '
@@ -487,6 +489,169 @@ void main() {
 
     expect(controlLines, ['gz ${sampleGz.length}']);
     expect(binaries.gzippedReads, ['linux-x64']);
+  });
+
+  group('URL and probe guards', () {
+    Future<List<String>> runWithDownload(
+      RemoteServerDownload download, {
+      bool allowLoopbackHttpDownload = false,
+      bool hasGzip = true,
+      List<String>? progressOut,
+    }) async {
+      final binaries = _FakeDownloadableBinaries(
+        '1-url-guard',
+        {'linux-x64': sampleRaw},
+        {'linux-x64': download},
+      );
+      final controlLines = <String>[];
+      final launcher = SshLauncher(
+        ssh: 'fake-ssh',
+        binaries: binaries,
+        useDynamicForward: false,
+        allowLoopbackHttpDownload: allowLoopbackHttpDownload,
+        start: (_, args, {environment}) async {
+          if (args.first == '-G') {
+            return _oneShot(0, stdout: 'hostname dev\nport 22\n');
+          }
+          final proc = _ScriptedProcess();
+          var phase = 0;
+          proc.onLine = (line) {
+            if (phase == 0) {
+              phase = 1;
+              proc.sendStdout(
+                'BAOCODE-PROBE Linux x86_64\n'
+                '${hasGzip ? 'BAOCODE-GZIP\n' : ''}'
+                'BAOCODE-HEADC\n'
+                'BAOCODE-NEED\n',
+              );
+              return;
+            }
+            if (phase == 1) {
+              controlLines.add(line);
+              if (line.startsWith('url ')) {
+                phase = 2;
+                proc.sendStdout('BAOCODE-READY\nH0\n');
+                return;
+              }
+              final parts = line.split(' ');
+              proc.expectRawBytes = int.parse(parts[1]);
+              proc.onPayloadComplete = () {
+                phase = 2;
+                proc.sendStdout('BAOCODE-READY\nH0\n');
+              };
+              proc.sendStdout('BAOCODE-SEND\n');
+              return;
+            }
+            _handleRpcLine(proc, line);
+          };
+          return proc;
+        },
+      );
+      final connection = await launcher.connect(
+        SshTarget.parse('dev'),
+        onProgress: progressOut?.add,
+      );
+      await connection.close();
+      return controlLines;
+    }
+
+    for (final entry in <String, RemoteServerDownload>{
+      'non-loopback http': RemoteServerDownload(
+        url: Uri.parse('http://releases.example.com/baocode-server.gz'),
+        size: sampleGz.length,
+        sha256: sampleSha,
+      ),
+      'loopback http by default': RemoteServerDownload(
+        url: Uri.parse('http://127.0.0.1:8080/baocode-server.gz'),
+        size: sampleGz.length,
+        sha256: sampleSha,
+      ),
+      'https with userInfo': RemoteServerDownload(
+        url: Uri.parse('https://user:pass@releases.example.com/server.gz'),
+        size: sampleGz.length,
+        sha256: sampleSha,
+      ),
+      'https with empty host': RemoteServerDownload(
+        url: Uri.parse('https:///server.gz'),
+        size: sampleGz.length,
+        sha256: sampleSha,
+      ),
+      'zero size': RemoteServerDownload(
+        url: sampleUrl,
+        size: 0,
+        sha256: sampleSha,
+      ),
+      'oversized archive (>200MB)': RemoteServerDownload(
+        url: sampleUrl,
+        size: 209715201,
+        sha256: sampleSha,
+      ),
+    }.entries) {
+      test('production default rejects ${entry.key}', () async {
+        final progress = <String>[];
+        final lines = await runWithDownload(entry.value, progressOut: progress);
+        expect(lines, ['gz ${sampleGz.length}']);
+        expect(progress.any((l) => l.contains('Downloading')), isFalse);
+      });
+    }
+
+    for (final host in ['127.0.0.1', 'localhost', '[::1]']) {
+      test('allowLoopbackHttpDownload permits http://$host', () async {
+        final url = Uri.parse('http://$host:8080/server.gz');
+        final lines = await runWithDownload(
+          RemoteServerDownload(
+            url: url,
+            size: sampleGz.length,
+            sha256: sampleSha,
+          ),
+          allowLoopbackHttpDownload: true,
+        );
+        expect(lines, ['url $url $sampleSha']);
+      });
+    }
+
+    test('allowLoopbackHttpDownload still rejects non-loopback http and '
+        'loopback http with userInfo', () async {
+      final nonLoopback = await runWithDownload(
+        RemoteServerDownload(
+          url: Uri.parse('http://releases.example.com/server.gz'),
+          size: sampleGz.length,
+          sha256: sampleSha,
+        ),
+        allowLoopbackHttpDownload: true,
+      );
+      expect(nonLoopback, ['gz ${sampleGz.length}']);
+
+      final withUserInfo = await runWithDownload(
+        RemoteServerDownload(
+          url: Uri.parse('http://user@127.0.0.1:8080/server.gz'),
+          size: sampleGz.length,
+          sha256: sampleSha,
+        ),
+        allowLoopbackHttpDownload: true,
+      );
+      expect(withUserInfo, ['gz ${sampleGz.length}']);
+    });
+
+    test(
+      'hasGzip == false skips direct download and uploads raw binary without '
+      'emitting Downloading progress',
+      () async {
+        final progress = <String>[];
+        final lines = await runWithDownload(
+          RemoteServerDownload(
+            url: sampleUrl,
+            size: sampleGz.length,
+            sha256: sampleSha,
+          ),
+          hasGzip: false,
+          progressOut: progress,
+        );
+        expect(lines, ['raw ${sampleRaw.length}']);
+        expect(progress.any((l) => l.contains('Downloading')), isFalse);
+        expect(progress, contains('Uploading the BaoCode server to dev'));
+      },
+    );
   });
 
   group('live POSIX sh execution of bootstrap script', () {
@@ -875,5 +1040,328 @@ void main() {
       expect(lines, contains('BAOCODE-READY'));
       expect(lines, contains('DUMMY-SERVER-RAN'));
     });
+
+    Directory buildRestrictedBin(String name, List<String> tools) {
+      final dir = Directory('${sandbox.path}/$name')..createSync();
+      File('${dir.path}/uname').writeAsStringSync(
+        '#!/bin/sh\n'
+        'case "\$1" in\n'
+        '  -s) echo Linux ;;\n'
+        '  -m) echo x86_64 ;;\n'
+        'esac\n',
+      );
+      Process.runSync('chmod', ['+x', '${dir.path}/uname']);
+      for (final tool in tools) {
+        File? target;
+        for (final search in ['/usr/bin', '/bin']) {
+          final candidate = File('$search/$tool');
+          if (candidate.existsSync()) {
+            target = candidate;
+            break;
+          }
+        }
+        if (target == null) continue;
+        final wrapper = File('${dir.path}/$tool');
+        wrapper.writeAsStringSync('#!/bin/sh\nexec "${target.path}" "\$@"\n');
+        Process.runSync('chmod', ['+x', wrapper.path]);
+      }
+      return dir;
+    }
+
+    String? findSystemTool(String tool) {
+      for (final dir in ['/usr/bin', '/bin']) {
+        final candidate = File('$dir/$tool');
+        if (candidate.existsSync()) return candidate.path;
+      }
+      return null;
+    }
+
+    for (final mode in ['gnu', 'busybox']) {
+      test('real sh: restricted PATH with only $mode wget (no curl) downloads '
+          'and verifies server', () async {
+        servedBytes = dummyServerGz;
+        final curlPath = findSystemTool('curl');
+        expect(curlPath, isNotNull, reason: 'test shim requires system curl');
+        final restrictedBin = buildRestrictedBin('wget-$mode', [
+          'gzip',
+          'head',
+          'mkdir',
+          'chmod',
+          'mv',
+          'rm',
+          'sleep',
+          'sha256sum',
+          'shasum',
+        ]);
+        final argsLog = File('${sandbox.path}/wget-$mode.args');
+        final wgetScript = mode == 'gnu'
+            ? '#!/bin/sh\n'
+                  'if [ "\$1" = "--version" ]; then echo "GNU Wget 1.21"; exit 0; fi\n'
+                  'printf "%s\\n" "\$@" > "${argsLog.path}"\n'
+                  'out=\n'
+                  'url=\n'
+                  'while [ "\$#" -gt 0 ]; do\n'
+                  '  case "\$1" in\n'
+                  '    -O) out="\$2"; shift 2 ;;\n'
+                  '    -T|-t) shift 2 ;;\n'
+                  '    -q) shift ;;\n'
+                  '    --) shift; url="\$1"; break ;;\n'
+                  '    *) url="\$1"; shift ;;\n'
+                  '  esac\n'
+                  'done\n'
+                  'exec "$curlPath" -fsSL -o "\$out" -- "\$url"\n'
+            : '#!/bin/sh\n'
+                  'if [ "\$1" = "--version" ]; then exit 1; fi\n'
+                  'printf "%s\\n" "\$@" > "${argsLog.path}"\n'
+                  'out=\n'
+                  'url=\n'
+                  'while [ "\$#" -gt 0 ]; do\n'
+                  '  case "\$1" in\n'
+                  '    -O) out="\$2"; shift 2 ;;\n'
+                  '    -T) shift 2 ;;\n'
+                  '    -q) shift ;;\n'
+                  '    --) exit 99 ;;\n'
+                  '    *) url="\$1"; shift ;;\n'
+                  '  esac\n'
+                  'done\n'
+                  'exec "$curlPath" -fsSL -o "\$out" -- "\$url"\n';
+        final wgetFile = File('${restrictedBin.path}/wget')
+          ..writeAsStringSync(wgetScript);
+        Process.runSync('chmod', ['+x', wgetFile.path]);
+
+        final launcher = SshLauncher(
+          ssh: 'fake-ssh',
+          binaries: _FakeBinaries('1-sh-wget-$mode', const {}),
+        );
+        final proc = await startBootstrapSh(
+          launcher,
+          extraPathPrefix: restrictedBin.path,
+          omitSystemPath: true,
+        );
+        final lines = <String>[];
+        final stderrBuf = StringBuffer();
+        final stderrSub = proc.stderr
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .listen(stderrBuf.write);
+        final sawNeed = Completer<void>();
+        final sub = proc.stdout
+            .transform(const Utf8Decoder())
+            .transform(const LineSplitter())
+            .listen((line) {
+              lines.add(line);
+              if (line == 'BAOCODE-NEED' && !sawNeed.isCompleted) {
+                sawNeed.complete();
+              }
+            });
+
+        await sawNeed.future.timeout(const Duration(seconds: 10));
+        final url = 'http://127.0.0.1:${httpServer.port}/wget-$mode.gz';
+        proc.stdin.add(utf8.encode('url $url $dummyServerSha\n'));
+        await proc.stdin.flush();
+
+        final code = await proc.exitCode.timeout(const Duration(seconds: 15));
+        await sub.cancel();
+        await stderrSub.cancel();
+
+        expect(code, 0, reason: 'stdout=$lines stderr=$stderrBuf');
+        expect(httpRequests, ['/wget-$mode.gz']);
+        expect(lines, contains('BAOCODE-READY'));
+        expect(lines, contains('DUMMY-SERVER-RAN'));
+        expect(lines.any((l) => l.startsWith('BAOCODE-FALLBACK')), isFalse);
+        final recordedArgs = argsLog.readAsLinesSync();
+        if (mode == 'gnu') {
+          expect(recordedArgs, contains('--'));
+        } else {
+          expect(recordedArgs, isNot(contains('--')));
+        }
+        final versionDir = Directory(
+          '${home.path}/.baocode-server/1-sh-wget-$mode',
+        );
+        final leftovers = versionDir
+            .listSync()
+            .where((e) => e.uri.pathSegments.last.startsWith('.'))
+            .toList();
+        expect(leftovers, isEmpty);
+      });
+    }
+
+    test('real sh: restricted PATH with only shasum (no sha256sum) verifies '
+        'SHA-256 and installs server', () async {
+      servedBytes = dummyServerGz;
+      final restrictedBin = buildRestrictedBin('shasum-only', [
+        'curl',
+        'gzip',
+        'head',
+        'mkdir',
+        'chmod',
+        'mv',
+        'rm',
+        'shasum',
+      ]);
+      if (!File('${restrictedBin.path}/shasum').existsSync()) {
+        final sha256sum = findSystemTool('sha256sum');
+        expect(sha256sum, isNotNull, reason: 'need shasum or sha256sum');
+        final shim = File('${restrictedBin.path}/shasum')
+          ..writeAsStringSync(
+            '#!/bin/sh\n'
+            'if [ "\$1" != "-a" ] || [ "\$2" != "256" ]; then exit 2; fi\n'
+            'shift 2\n'
+            'exec "$sha256sum" "\$@"\n',
+          );
+        Process.runSync('chmod', ['+x', shim.path]);
+      }
+      expect(File('${restrictedBin.path}/sha256sum').existsSync(), isFalse);
+
+      final launcher = SshLauncher(
+        ssh: 'fake-ssh',
+        binaries: _FakeBinaries('1-sh-shasum', const {}),
+      );
+      final proc = await startBootstrapSh(
+        launcher,
+        extraPathPrefix: restrictedBin.path,
+        omitSystemPath: true,
+      );
+      final lines = <String>[];
+      final stderrBuf = StringBuffer();
+      final stderrSub = proc.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(stderrBuf.write);
+      final sawNeed = Completer<void>();
+      final sub = proc.stdout
+          .transform(const Utf8Decoder())
+          .transform(const LineSplitter())
+          .listen((line) {
+            lines.add(line);
+            if (line == 'BAOCODE-NEED' && !sawNeed.isCompleted) {
+              sawNeed.complete();
+            }
+          });
+
+      await sawNeed.future.timeout(const Duration(seconds: 10));
+      final url = 'http://127.0.0.1:${httpServer.port}/shasum.gz';
+      proc.stdin.add(utf8.encode('url $url $dummyServerSha\n'));
+      await proc.stdin.flush();
+
+      final code = await proc.exitCode.timeout(const Duration(seconds: 15));
+      await sub.cancel();
+      await stderrSub.cancel();
+
+      expect(code, 0, reason: 'stdout=$lines stderr=$stderrBuf');
+      expect(httpRequests, ['/shasum.gz']);
+      expect(lines, contains('BAOCODE-READY'));
+      expect(lines, contains('DUMMY-SERVER-RAN'));
+      expect(lines.any((l) => l.startsWith('BAOCODE-FALLBACK')), isFalse);
+    });
+
+    test('real sh: slow wget without timeout command is killed by watchdog, '
+        'cleans .download-* files, and falls back to same-connection upload', () async {
+      final restrictedBin = buildRestrictedBin('wget-watchdog', [
+        'gzip',
+        'head',
+        'mkdir',
+        'chmod',
+        'mv',
+        'rm',
+        'sleep',
+        'sha256sum',
+        'shasum',
+      ]);
+      expect(File('${restrictedBin.path}/timeout').existsSync(), isFalse);
+      expect(File('${restrictedBin.path}/curl').existsSync(), isFalse);
+      final sleepPath = findSystemTool('sleep')!;
+      final wgetFile = File('${restrictedBin.path}/wget')
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          'if [ "\$1" = "--version" ]; then echo "GNU Wget 1.21"; exit 0; fi\n'
+          'out=\n'
+          'while [ "\$#" -gt 0 ]; do\n'
+          '  case "\$1" in\n'
+          '    -O) out="\$2"; shift 2 ;;\n'
+          '    -T|-t) shift 2 ;;\n'
+          '    -q) shift ;;\n'
+          '    --) break ;;\n'
+          '    *) shift ;;\n'
+          '  esac\n'
+          'done\n'
+          'echo partial-drip > "\$out"\n'
+          'exec "$sleepPath" 60\n',
+        );
+      Process.runSync('chmod', ['+x', wgetFile.path]);
+
+      final launcher = SshLauncher(
+        ssh: 'fake-ssh',
+        binaries: _FakeBinaries('1-sh-watchdog', const {}),
+      );
+      final proc = await startBootstrapSh(
+        launcher,
+        extraPathPrefix: restrictedBin.path,
+        omitSystemPath: true,
+      );
+      final lines = <String>[];
+      final stderrBuf = StringBuffer();
+      final stderrSub = proc.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(stderrBuf.write);
+      final sawNeed = Completer<void>();
+      final sawFallback = Completer<void>();
+      final sawSend = Completer<void>();
+      final sub = proc.stdout
+          .transform(const Utf8Decoder())
+          .transform(const LineSplitter())
+          .listen((line) {
+            lines.add(line);
+            if (line == 'BAOCODE-NEED' && !sawNeed.isCompleted) {
+              sawNeed.complete();
+            } else if (line.startsWith('BAOCODE-FALLBACK') &&
+                !sawFallback.isCompleted) {
+              sawFallback.complete();
+            } else if (line == 'BAOCODE-SEND' && !sawSend.isCompleted) {
+              sawSend.complete();
+            }
+          });
+
+      await sawNeed.future.timeout(const Duration(seconds: 10));
+      final url = 'http://127.0.0.1:${httpServer.port}/slow.gz';
+      proc.stdin.add(utf8.encode('url $url $dummyServerSha\n'));
+      await proc.stdin.flush();
+
+      // Must time out via the 30s POSIX watchdog before Dart's 45s cap.
+      await sawFallback.future.timeout(const Duration(seconds: 40));
+      expect(
+        lines,
+        contains('BAOCODE-FALLBACK download'),
+        reason: 'stdout=$lines stderr=$stderrBuf',
+      );
+
+      final versionDir = Directory(
+        '${home.path}/.baocode-server/1-sh-watchdog',
+      );
+      if (versionDir.existsSync()) {
+        final leftovers = versionDir
+            .listSync()
+            .where((e) => e.uri.pathSegments.last.startsWith('.download-'))
+            .toList();
+        expect(leftovers, isEmpty);
+      }
+
+      proc.stdin.add(utf8.encode('gz ${dummyServerGz.length}\n'));
+      await proc.stdin.flush();
+      await sawSend.future.timeout(const Duration(seconds: 10));
+      proc.stdin.add(dummyServerGz);
+      await proc.stdin.flush();
+
+      final code = await proc.exitCode.timeout(const Duration(seconds: 15));
+      await sub.cancel();
+      await stderrSub.cancel();
+
+      expect(code, 0, reason: 'stdout=$lines stderr=$stderrBuf');
+      expect(lines, contains('BAOCODE-READY'));
+      expect(lines, contains('DUMMY-SERVER-RAN'));
+      final leftoversAfter = versionDir
+          .listSync()
+          .where((e) => e.uri.pathSegments.last.startsWith('.'))
+          .toList();
+      expect(leftoversAfter, isEmpty);
+    }, timeout: const Timeout(Duration(seconds: 60)));
   });
 }

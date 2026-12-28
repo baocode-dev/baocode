@@ -1334,6 +1334,7 @@ class SshLauncher {
     Duration? idleHeartbeat,
     this.silence = const Duration(seconds: 120),
     bool? useDynamicForward,
+    this.allowLoopbackHttpDownload = false,
     this.onMuxError,
     this.onRedialSignedIn,
     this.onRedialFailed,
@@ -1402,6 +1403,15 @@ class SshLauncher {
   /// and avoiding Win32-OpenSSH `ProxyJump` stdio-pipe instability), with
   /// same-connection fallback to the stdio bridge if forwarding is refused.
   final bool useDynamicForward;
+
+  /// Allows loopback `http://` URLs (`127.0.0.1`, `localhost`, `[::1]`) for
+  /// direct server download during tests. Production defaults to HTTPS-only.
+  @visibleForTesting
+  final bool allowLoopbackHttpDownload;
+
+  /// Hard upper bound (200 MB) for direct remote server downloads so a bad or
+  /// compromised origin cannot fill the remote `$HOME` directory.
+  static const int _maxDirectDownloadBytes = 200 * 1024 * 1024;
 
   /// Called when `ssh` fails with a ControlMaster / mux error so stale
   /// jump-host control sockets can be torn down before the next attempt.
@@ -1994,14 +2004,40 @@ class SshLauncher {
           '[ -n "\$arg2" ] && command -v gzip >/dev/null 2>&1; then '
           'fb=download; '
           'mkdir -p $_folder 2>/dev/null && '
+          'case "\$arg1" in https://*|http://*) true;; *) false;; esac && '
           'if [ "\$dl" = curl ]; then '
-          'curl -fsSL --connect-timeout 8 --max-time 30 -o $archive -- "\$arg1" >/dev/null 2>&1; '
+          'case "\$arg1" in '
+          'https://*) curl -fsSL --proto =https --proto-redir =https --connect-timeout 8 --max-time 30 --max-filesize $_maxDirectDownloadBytes -o $archive -- "\$arg1" >/dev/null 2>&1;; '
+          'http://*) curl -fsSL --proto =http,https --proto-redir =http,https --connect-timeout 8 --max-time 30 --max-filesize $_maxDirectDownloadBytes -o $archive -- "\$arg1" >/dev/null 2>&1;; '
+          '*) false;; '
+          'esac; '
           'else '
-          'if command -v timeout >/dev/null 2>&1 && timeout 1 true >/dev/null 2>&1; then to="timeout 30"; else to=; fi; '
+          'if command -v timeout >/dev/null 2>&1 && timeout 1 true >/dev/null 2>&1; then '
           'if wget --version >/dev/null 2>&1; then '
-          '\$to wget -q -T 8 -t 1 -O $archive -- "\$arg1" >/dev/null 2>&1; '
+          'timeout 30 wget -q -T 8 -t 1 -O $archive -- "\$arg1" >/dev/null 2>&1; '
           'else '
-          '\$to wget -q -T 8 -O $archive "\$arg1" >/dev/null 2>&1; '
+          'timeout 30 wget -q -T 8 -O $archive "\$arg1" >/dev/null 2>&1; '
+          'fi; '
+          'else '
+          '(rm -f $archive.run $archive.pid; : > $archive.run; '
+          'if wget --version >/dev/null 2>&1; then '
+          'wget -q -T 8 -t 1 -O $archive -- "\$arg1" >/dev/null 2>&1 & '
+          'else '
+          'wget -q -T 8 -O $archive "\$arg1" >/dev/null 2>&1 & '
+          'fi; '
+          'jobs -p > $archive.pid; '
+          'read -r dp < $archive.pid 2>/dev/null; '
+          'rm -f $archive.pid; '
+          'for t in \$dp; do case \$t in [0-9]*) dp=\$t; break;; esac; done; '
+          'if [ -n "\$dp" ]; then '
+          '(i=0; while [ "\$i" -lt 30 ]; do sleep 1 || exit 0; [ -f $archive.run ] || exit 0; i=\$((i+1)); done; '
+          'if [ -f $archive.run ] && kill "\$dp" 2>/dev/null; then rm -f $archive; sleep 1; kill -9 "\$dp" 2>/dev/null; fi) </dev/null >/dev/null 2>&1 & '
+          'wait "\$dp" 2>/dev/null; rc=\$?; rm -f $archive.run; '
+          'if [ "\$rc" -ne 0 ]; then rm -f $archive; fi; '
+          '(exit \$rc); '
+          'else '
+          'rm -f $archive.run $archive; false; '
+          'fi); '
           'fi; '
           'fi && '
           'fb=checksum && '
@@ -2017,7 +2053,7 @@ class SshLauncher {
           'mv -f $temporary $serverPath && '
           'ok=1; '
           'fi; '
-          'rm -f $archive $temporary; '
+          'rm -f $archive $temporary $archive.run $archive.pid; '
           'if [ "\$ok" = 1 ]; then echo BAOCODE-READY; exec $session; fi; '
           'echo "BAOCODE-FALLBACK \$fb"; '
           'read -r mode arg1 || exit 1; '
@@ -2034,18 +2070,39 @@ class SshLauncher {
   }
 
   /// Validates [download] before sending it on stdin to the remote bootstrap
-  /// script: requires an HTTP(S) URL without whitespace/control characters and
-  /// a 64-character hex SHA-256 digest.
-  static RemoteServerDownload? _validDownload(RemoteServerDownload? download) {
+  /// script: requires an HTTPS URL (or loopback HTTP when [allowLoopbackHttp]
+  /// is enabled for tests) with a non-empty host, no userinfo, no
+  /// whitespace/control characters, a size within [_maxDirectDownloadBytes],
+  /// and a 64-character hex SHA-256 digest.
+  static RemoteServerDownload? _validDownload(
+    RemoteServerDownload? download, {
+    bool allowLoopbackHttp = false,
+  }) {
     if (download == null) return null;
-    final scheme = download.url.scheme.toLowerCase();
-    if (scheme != 'http' && scheme != 'https') return null;
-    final urlText = download.url.toString();
+    final uri = download.url;
+    final scheme = uri.scheme.toLowerCase();
+    final isHttps = scheme == 'https';
+    final isLoopbackHttp =
+        allowLoopbackHttp && scheme == 'http' && _isLoopbackHost(uri.host);
+    if (!isHttps && !isLoopbackHttp) return null;
+    if (uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+    final urlText = uri.toString();
     if (urlText.isEmpty || RegExp(r'[\s\x00-\x1f]').hasMatch(urlText)) {
+      return null;
+    }
+    if (download.size <= 0 || download.size > _maxDirectDownloadBytes) {
       return null;
     }
     if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(download.sha256)) return null;
     return download;
+  }
+
+  static bool _isLoopbackHost(String host) {
+    final normalized = host.toLowerCase();
+    return normalized == '127.0.0.1' ||
+        normalized == 'localhost' ||
+        normalized == '::1' ||
+        normalized == '[::1]';
   }
 
   /// What the host is asked first: its system and architecture, whether
@@ -2465,6 +2522,35 @@ exit 2
       await keeper.close();
     }
 
+    Future<Never> failInstall(String stage, {required bool prompted}) async {
+      _killProcessTree(process);
+      final code = await process.exitCode.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => -1,
+      );
+      await stream.cancel();
+      await keeper.close();
+      final saidText = said.join('\n');
+      _log(
+        target,
+        'connect failed (stage=$stage, session=$shortId, '
+        'exit=$code, prompted=$prompted, hint=${stderrHint(saidText)}, '
+        'elapsed=${started.elapsedMilliseconds}ms)',
+      );
+      if (!wsl && code == 255 && isMuxFailure(saidText)) {
+        await onMuxError?.call();
+      }
+      if (code == 255) {
+        throw _failure(code, saidText, prompted: prompted, wsl: wsl);
+      }
+      throw SshConnectException(
+        SshFailure.server,
+        'The server could not be installed on ${target.name}',
+        detail: _tail(saidText),
+        prompted: prompted,
+      );
+    }
+
     try {
       if (bootstrapOnStdin) {
         try {
@@ -2607,11 +2693,12 @@ exit 2
       var installMethod = 'none';
       if (state == 'BAOCODE-NEED') {
         var installedByDownload = false;
-        final download = binaries is DownloadableRemoteServerBinaries
+        final download = hasGzip && binaries is DownloadableRemoteServerBinaries
             ? _validDownload(
                 (binaries as DownloadableRemoteServerBinaries).downloadFor(
                   platform,
                 ),
+                allowLoopbackHttp: allowLoopbackHttpDownload,
               )
             : null;
         if (download != null) {
@@ -2665,33 +2752,7 @@ exit 2
               'elapsed=${downloadStarted.elapsedMilliseconds}ms)',
             );
           } else {
-            _killProcessTree(process);
-            final code = await process.exitCode.timeout(
-              const Duration(seconds: 2),
-              onTimeout: () => -1,
-            );
-            await stream.cancel();
-            await keeper.close();
-            final saidText = said.join('\n');
-            _log(
-              target,
-              'connect failed (stage=server_direct_download, '
-              'session=$shortId, exit=$code, prompted=$prompted, '
-              'hint=${stderrHint(saidText)}, '
-              'elapsed=${started.elapsedMilliseconds}ms)',
-            );
-            if (!wsl && code == 255 && isMuxFailure(saidText)) {
-              await onMuxError?.call();
-            }
-            if (code == 255) {
-              throw _failure(code, saidText, prompted: prompted, wsl: wsl);
-            }
-            throw SshConnectException(
-              SshFailure.server,
-              'The server could not be installed on ${target.name}',
-              detail: _tail(saidText),
-              prompted: prompted,
-            );
+            await failInstall('server_direct_download', prompted: prompted);
           }
         }
 
@@ -2795,32 +2856,7 @@ exit 2
             }
           }
           if (ack != 'BAOCODE-SEND') {
-            _killProcessTree(process);
-            final code = await process.exitCode.timeout(
-              const Duration(seconds: 2),
-              onTimeout: () => -1,
-            );
-            await stream.cancel();
-            await keeper.close();
-            final saidText = said.join('\n');
-            _log(
-              target,
-              'connect failed (stage=server_upload_ack, session=$shortId, '
-              'exit=$code, prompted=$prompted, hint=${stderrHint(saidText)}, '
-              'elapsed=${started.elapsedMilliseconds}ms)',
-            );
-            if (!wsl && code == 255 && isMuxFailure(saidText)) {
-              await onMuxError?.call();
-            }
-            if (code == 255) {
-              throw _failure(code, saidText, prompted: prompted, wsl: wsl);
-            }
-            throw SshConnectException(
-              SshFailure.server,
-              'The server could not be installed on ${target.name}',
-              detail: _tail(saidText),
-              prompted: prompted,
-            );
+            await failInstall('server_upload_ack', prompted: prompted);
           }
           try {
             process.stdin.add(payload);
@@ -2840,32 +2876,7 @@ exit 2
             }
           }
           if (ready != 'BAOCODE-READY') {
-            _killProcessTree(process);
-            final code = await process.exitCode.timeout(
-              const Duration(seconds: 2),
-              onTimeout: () => -1,
-            );
-            await stream.cancel();
-            await keeper.close();
-            final saidText = said.join('\n');
-            _log(
-              target,
-              'connect failed (stage=server_upload_ready, session=$shortId, '
-              'exit=$code, prompted=$prompted, hint=${stderrHint(saidText)}, '
-              'elapsed=${started.elapsedMilliseconds}ms)',
-            );
-            if (!wsl && code == 255 && isMuxFailure(saidText)) {
-              await onMuxError?.call();
-            }
-            if (code == 255) {
-              throw _failure(code, saidText, prompted: prompted, wsl: wsl);
-            }
-            throw SshConnectException(
-              SshFailure.server,
-              'The server could not be installed on ${target.name}',
-              detail: _tail(saidText),
-              prompted: prompted,
-            );
+            await failInstall('server_upload_ready', prompted: prompted);
           }
           installMethod = 'upload';
         }

@@ -1709,6 +1709,7 @@ exec /bin/sh -c "$*"
         binaries: binaries,
         start: starter(),
         log: events.add,
+        allowLoopbackHttpDownload: true,
       );
       final connection = await launcher.connect(
         SshTarget.parse('dev'),
@@ -1772,6 +1773,7 @@ exec /bin/sh -c "$*"
         binaries: binaries,
         start: starter(),
         log: events.add,
+        allowLoopbackHttpDownload: true,
       );
       final connection = await launcher.connect(
         SshTarget.parse('dev'),
@@ -1840,6 +1842,7 @@ exec /bin/sh -c "$*"
         binaries: binaries,
         start: starter(extra: {'PATH': noDownloadBin.path}),
         log: events.add,
+        allowLoopbackHttpDownload: true,
       );
       final connection = await launcher.connect(SshTarget.parse('dev'));
       try {
@@ -1890,6 +1893,7 @@ exec /bin/sh -c "$*"
           binaries: binaries,
           start: starter(),
           log: events.add,
+          allowLoopbackHttpDownload: true,
         );
         final connection = await launcher.connect(SshTarget.parse('dev'));
         try {
