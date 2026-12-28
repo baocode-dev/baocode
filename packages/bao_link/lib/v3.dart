@@ -6,6 +6,7 @@
 /// RTT tracking, first-class `Cancel`, and the multi-stream [V3Peer] engine.
 library;
 
+export 'src/v3/iroh_v3_transport.dart';
 export 'src/v3/v3_handshake.dart';
 export 'src/v3/v3_peer.dart';
 export 'src/v3/v3_router.dart';

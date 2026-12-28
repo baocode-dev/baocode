@@ -6,6 +6,7 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:bao_proto/bao_proto.dart' show computeSasInput;
 import 'package:pinenacl/digests.dart';
 import 'package:pinenacl/key_derivation.dart';
 
@@ -135,26 +136,14 @@ String computeSasCodeV3({
   required Uint8List nonceA,
   required Uint8List nonceB,
 }) {
-  if (publicKeyA.length != 32 || publicKeyB.length != 32) {
-    throw ArgumentError('Ed25519 public keys must be 32 bytes');
-  }
-  if (nonceA.length != sasNonceLength || nonceB.length != sasNonceLength) {
-    throw ArgumentError('SAS nonces must be exactly $sasNonceLength bytes');
-  }
-  final (pkLow, pkHigh) = _compareLex(publicKeyA, publicKeyB) <= 0
-      ? (publicKeyA, publicKeyB)
-      : (publicKeyB, publicKeyA);
-  final (nonceLow, nonceHigh) = _compareLex(nonceA, nonceB) <= 0
-      ? (nonceA, nonceB)
-      : (nonceB, nonceA);
-
-  final input = BytesBuilder(copy: false)
-    ..add(utf8.encode(sasDomainV3))
-    ..add(pkLow)
-    ..add(pkHigh)
-    ..add(nonceLow)
-    ..add(nonceHigh);
-  final digest = Hash.sha256(input.takeBytes());
+  final digest = Hash.sha256(
+    computeSasInput(
+      pubKeyA: publicKeyA,
+      pubKeyB: publicKeyB,
+      nonceA: nonceA,
+      nonceB: nonceB,
+    ),
+  );
   final first = ((digest[0] << 16) | (digest[1] << 8) | digest[2]) % 1000;
   final second = ((digest[3] << 16) | (digest[4] << 8) | digest[5]) % 1000;
   return '${first.toString().padLeft(3, '0')}-${second.toString().padLeft(3, '0')}';
@@ -841,12 +830,4 @@ ApprovalVerificationResult verifyApprovalTicketSignature({
     valid: true,
     approverDeviceId: body.approverDeviceId,
   );
-}
-
-int _compareLex(Uint8List a, Uint8List b) {
-  final minLen = a.length < b.length ? a.length : b.length;
-  for (var i = 0; i < minLen; i++) {
-    if (a[i] != b[i]) return a[i] - b[i];
-  }
-  return a.length - b.length;
 }
