@@ -222,6 +222,10 @@ class IoKernelPluginManager extends KernelPluginManager {
   /// Directory where cross-kernel handoff transcripts are written.
   String get handoffDir => p.join(kernelsDirPath, 'handoff');
 
+  /// What the user's MCP servers said of themselves last time (see
+  /// `McpBridge`): kept only to be quicker.
+  String get mcpMemoryDir => p.join(_dataDir, 'cache', 'mcp');
+
   String get _logsDir => _logsDirOverride ?? DataDirectory.current.logsDir;
   File get _installedFile => File(p.join(kernelsDirPath, 'installed.json'));
   File get _modelsCacheFile =>

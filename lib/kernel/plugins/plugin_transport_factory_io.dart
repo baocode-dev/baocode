@@ -82,6 +82,7 @@ Future<ClaudeCodeTransport> startPluginTransport(
     protocolMode: record.manifest.protocolMode,
     legacyKernelIds: record.manifest.legacyKernelIds,
     handoffDir: manager.handoffDir,
+    mcpMemoryDir: manager.mcpMemoryDir,
     store: store,
     brief: brief,
     remoteWorkspace: remoteWorkspace,

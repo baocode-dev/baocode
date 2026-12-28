@@ -9,6 +9,7 @@ import '../util/json.dart';
 import '../util/processes.dart';
 import 'jsonrpc.dart';
 import 'mcp_manager.dart';
+import 'mcp_memory.dart';
 import 'oauth.dart';
 import 'transports.dart';
 
@@ -30,6 +31,9 @@ typedef McpTransportFactory = McpTransport Function(
 /// - Starts and initializes each upstream server lazily on its first JSON-RPC
 ///   request (with a connect timeout and non-fatal error reporting) so one
 ///   broken server never blocks session startup or other servers.
+/// - With a `memoryDir`, answers `initialize` and `tools/list` with what the
+///   server said last time while it starts: agents ask for both before a
+///   conversation's first message, and some wait for the slowest server.
 /// - Enforces project-level `disabledMcpServers` as well as dynamic
 ///   switch-level disabled servers, disabled tools, and `mcp__*` deny rules
 ///   (excluding disabled servers at discovery, rejecting mid-session calls,
@@ -49,6 +53,7 @@ class McpBridge {
     Set<String> disabledServers = const {},
     Map<String, Set<String>> disabledTools = const {},
     Set<String> deniedRules = const {},
+    String? memoryDir,
     Duration? connectTimeout,
     Duration? toolTimeout,
     McpTransportFactory? transportFactory,
@@ -66,6 +71,7 @@ class McpBridge {
        _disabledServers = Set<String>.of(disabledServers),
        _disabledTools = _copyToolSets(disabledTools),
        _deniedRules = Set<String>.of(deniedRules),
+       _memory = memoryDir == null ? null : McpMemory(memoryDir),
        _connectTimeout =
            connectTimeout ??
            _envTimeout(
@@ -110,6 +116,7 @@ class McpBridge {
     Set<String> disabledServers = const {},
     Map<String, Set<String>> disabledTools = const {},
     Set<String>? deniedRules,
+    String? memoryDir,
     Duration? connectTimeout,
     Duration? toolTimeout,
     McpTransportFactory? transportFactory,
@@ -154,6 +161,7 @@ class McpBridge {
         disabledTools,
       ),
       deniedRules: deniedRules ?? deniedRulesFromSettings(flagSettings),
+      memoryDir: memoryDir,
       connectTimeout: connectTimeout,
       toolTimeout: toolTimeout,
       transportFactory: transportFactory,
@@ -212,6 +220,7 @@ class McpBridge {
   final List<String> _roots;
   final McpOAuth? _oauth;
   final Set<String> _projectDisabledServers;
+  final McpMemory? _memory;
   final Duration _connectTimeout;
   final Duration _toolTimeout;
   final McpTransportFactory _transportFactory;
@@ -336,7 +345,9 @@ class McpBridge {
           : null;
     }
     final hasParams = message.containsKey('params') && message['params'] is Map;
-    final params = hasParams ? asMap(message['params']) : const <String, Object?>{};
+    final params = hasParams
+        ? asMap(message['params'])
+        : const <String, Object?>{};
 
     if (method == 'tools/call') {
       final toolName = asString(params['name']);
@@ -351,11 +362,35 @@ class McpBridge {
       }
     }
 
+    // The newer protocol's first question. The bridge greets every server the
+    // older way itself, so that is what it offers, without asking the server.
+    if (method == 'server/discover') {
+      return hasId
+          ? _errorResponse(id, -32601, 'Method not found: $method')
+          : null;
+    }
+    if (hasId) {
+      if (await _remembered(entry, method, params) case final result?) {
+        return {'jsonrpc': '2.0', 'id': id, 'result': result};
+      }
+    }
+
     // The bridge completes `notifications/initialized` during its own lazy
     // handshake; swallow duplicate client notifications once connected.
     if (!hasId &&
         method == 'notifications/initialized' &&
         (entry.peer != null || entry.connecting != null)) {
+      return null;
+    }
+    // Nothing is replied to the others either: passed on once the server is
+    // there, with the agent not waiting for that (agy sends each server one
+    // before the first message).
+    if (!hasId) {
+      unawaited(
+        _ensureConnected(entry)
+            .then((peer) => peer.notify(method, hasParams ? params : null))
+            .then<void>((_) {}, onError: (_) {}),
+      );
       return null;
     }
 
@@ -415,11 +450,6 @@ class McpBridge {
         'id': id,
         'result': entry.initResult ?? const <String, Object?>{},
       };
-    }
-
-    if (!hasId) {
-      await peer.notify(method, hasParams ? params : null).catchError((_) {});
-      return null;
     }
 
     final timeout = method == 'tools/call' ? _toolTimeout : _connectTimeout;
@@ -523,6 +553,77 @@ class McpBridge {
     return {...result, 'tools': filtered};
   }
 
+  /// What [entry] said to [method] last time, if it is one of the two an agent
+  /// waits for. The server is started meanwhile, for the calls to come.
+  ///
+  /// shortcut: tools that changed since then are told from the next
+  /// conversation on; tell the agent once the loopback server can (it has no
+  /// stream for `notifications/tools/list_changed`).
+  Future<Map<String, Object?>?> _remembered(
+    _BridgedServer entry,
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    final memory = _memory;
+    if (memory == null || entry.toolsChanged) return null;
+    if (method != 'initialize' && method != 'tools/list') return null;
+    final said = await (entry.said ??= memory.read(entry.server));
+    final Map<String, Object?>? result;
+    if (method == 'initialize') {
+      final greeting = asMap(said['greetings'])[params['protocolVersion']];
+      result = greeting == null ? null : asMap(greeting);
+    } else {
+      final tools = params['cursor'] == null ? said['tools'] : null;
+      result = tools == null
+          ? null
+          : _filterToolsList(entry, params, {'tools': tools});
+    }
+    if (result != null) {
+      unawaited(
+        _ensureConnected(
+          entry,
+          clientInitParams: method == 'initialize' ? params : null,
+        ).then<void>((_) {}, onError: (_) {}),
+      );
+    }
+    return result;
+  }
+
+  /// Has [entry], just connected, say its tools, and keeps them and
+  /// [greeting] for the next conversation.
+  Future<void> _learn(
+    _BridgedServer entry,
+    JsonRpcPeer peer,
+    String protocolVersion,
+    Map<String, Object?> greeting,
+  ) async {
+    final memory = _memory;
+    if (memory == null) return;
+    final tools = <Object?>[];
+    try {
+      String? cursor;
+      for (var page = 0; page < 20; page++) {
+        final result = await peer.request('tools/list', {
+          'cursor': ?cursor,
+        }, _connectTimeout);
+        tools.addAll(result['tools']! as List<Object?>);
+        cursor = asString(result['nextCursor']);
+        if (cursor == null) break;
+      }
+    } on Object catch (error) {
+      // One without tools does not know the question. Of another, what was
+      // known stays.
+      if (error is! JsonRpcError || error.code != -32601) return;
+    }
+    final before = await (entry.said ??= memory.read(entry.server));
+    final said = {
+      'greetings': {...asMap(before['greetings']), protocolVersion: greeting},
+      'tools': tools,
+    };
+    entry.said = Future.value(said);
+    await memory.write(entry.server, said);
+  }
+
   Future<JsonRpcPeer> _ensureConnected(
     _BridgedServer entry, {
     Map<String, Object?>? clientInitParams,
@@ -571,6 +672,11 @@ class McpBridge {
       final peer = entry.peer = JsonRpcPeer(
         transport.send,
         onRequest: (method, params) => _handleServerRequest(method, params),
+        onNotification: (method, _) {
+          if (method == 'notifications/tools/list_changed') {
+            entry.toolsChanged = true;
+          }
+        },
       );
       entry.subscription = transport.messages.listen(
         peer.receive,
@@ -650,6 +756,7 @@ class McpBridge {
         ..status = 'connected'
         ..error = null;
       await peer.notify('notifications/initialized').catchError((_) {});
+      unawaited(_learn(entry, peer, protocolVersion, init));
       return peer;
     } on McpUnauthorized catch (error) {
       server
@@ -660,7 +767,9 @@ class McpBridge {
       rethrow;
     } on Object catch (error) {
       final detail = entry.transport?.detail;
-      final raw = detail == null || detail.isEmpty ? '$error' : '$error\n$detail';
+      final raw = detail == null || detail.isEmpty
+          ? '$error'
+          : '$error\n$detail';
       server
         ..status = isServerDisabled(server.name) ? 'disabled' : 'failed'
         ..error = isServerDisabled(server.name)
@@ -756,7 +865,8 @@ class McpBridge {
         }
       }
     }
-    final sorted = values.toList()..sort((a, b) => b.length.compareTo(a.length));
+    final sorted = values.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
     return entry.secrets = sorted;
   }
 
@@ -774,10 +884,7 @@ class McpBridge {
         )
         .replaceAll(RegExp(r'://[^/\s@]+@'), '://[REDACTED]@')
         .replaceAllMapped(
-          RegExp(
-            r'(authorization\s*[:=]\s*)[^\r\n,;]+',
-            caseSensitive: false,
-          ),
+          RegExp(r'(authorization\s*[:=]\s*)[^\r\n,;]+', caseSensitive: false),
           (m) => '${m[1]}[REDACTED]',
         );
     return out;
@@ -850,4 +957,10 @@ class _BridgedServer {
   Future<JsonRpcPeer>? connecting;
   Map<String, Object?>? initResult;
   List<String>? secrets;
+
+  /// What it said last time (see [McpMemory]).
+  Future<Map<String, Object?>>? said;
+
+  /// It said its tools are others now: they are asked for, not remembered.
+  bool toolsChanged = false;
 }
