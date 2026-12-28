@@ -1,5 +1,5 @@
-import '../chat/chat_models.dart';
-import '../swarm/swarm_model.dart';
+import '../conversation/chat_models.dart';
+import 'antigravity_swarm.dart';
 import 'kernel_types.dart';
 
 /// What a kernel reports, translated from its own protocol by its adapter.

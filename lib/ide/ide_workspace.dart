@@ -136,6 +136,7 @@ class IdeDocument {
     required Future<String> Function() this.readRevision,
     this.encoding = TextEncodings.utf8Id,
     bool canTail = false,
+    this.isLocal = false,
   }) : model = EditorDocumentModel(text),
        encodingGuessed = false,
        openError = null,
@@ -145,8 +146,7 @@ class IdeDocument {
        isMedia = false,
        view = null,
        isUntitled = false,
-       forced = false,
-       isLocal = false;
+       forced = false;
 
   /// Library source read from its language server, not from the file service.
   IdeDocument.virtual(
@@ -180,6 +180,7 @@ class IdeDocument {
     this.readRevision,
     String encoding = TextEncodings.utf8Id,
     this.encodingGuessed = false,
+    this.isLocal = false,
   }) : encoding = TextEncodings.normalizeId(encoding),
        openError = null,
        virtualDocument = null,
@@ -187,8 +188,7 @@ class IdeDocument {
        isMedia = false,
        view = null,
        isUntitled = false,
-       forced = false,
-       isLocal = false;
+       forced = false;
 
   /// [path]'s own tab of the [model] its diff tab has.
   IdeDocument._shared(this.path, IdeDocument existing)
@@ -1198,12 +1198,16 @@ class IdeWorkspace extends ChangeNotifier
     required String label,
     required Future<String> Function() original,
     Future<String> Function()? modified,
+    bool local = false,
   }) async {
     if (_disposed) return;
-    path = paths.normalize(paths.absolute(path));
+    final isLocal = local && files is IdeHostFiles;
+    final pathContext = isLocal ? p.context : paths;
+    path = pathContext.normalize(pathContext.absolute(path));
     _dropReveal(path);
     final request = ++_selection;
-    final key = '$path\u0000$label';
+    final prefix = isLocal ? IdeDocument.localPrefix : '';
+    final key = '$prefix$path\u0000$label';
     if (_documents.where((d) => d.key == key).firstOrNull case final open?) {
       select(key);
       unawaited(open.diff?.reload());
@@ -1222,20 +1226,20 @@ class IdeWorkspace extends ChangeNotifier
         text = '';
       }
       model = EditorDocumentModel(text);
-    } else if (_existingFileDocument(path) case final shared?) {
+    } else if (_existingFileDocument(path, local: isLocal) case final shared?) {
       model = shared.model;
       encoding = shared.encoding;
       encodingGuessed = shared.encodingGuessed;
     } else {
       try {
-        final decoded = await _readFile(path);
+        final decoded = await _readFile(path, local: isLocal);
         model = EditorDocumentModel(decoded.text);
         encoding = decoded.encoding;
         encodingGuessed = decoded.guessed;
       } catch (_) {
         side.dispose();
         // As VS Code opens a file it cannot read: its own tab says why.
-        if (request == _selection) await open(path);
+        if (request == _selection) await open(path, local: isLocal);
         return;
       }
     }
@@ -1249,6 +1253,7 @@ class IdeWorkspace extends ChangeNotifier
         readRevision: modified,
         encoding: encoding,
         encodingGuessed: encodingGuessed,
+        isLocal: isLocal,
       ),
       select: request == _selection,
     );
@@ -1265,12 +1270,16 @@ class IdeWorkspace extends ChangeNotifier
     required Future<String> Function() read,
     bool refresh = false,
     bool canTail = false,
+    bool local = false,
   }) async {
     if (_disposed) return;
-    path = paths.normalize(paths.absolute(path));
+    final isLocal = local && files is IdeHostFiles;
+    final pathContext = isLocal ? p.context : paths;
+    path = pathContext.normalize(pathContext.absolute(path));
     _dropReveal(path);
     final request = ++_selection;
-    final key = '$path\u0000$label';
+    final prefix = isLocal ? IdeDocument.localPrefix : '';
+    final key = '$prefix$path\u0000$label';
     final existing = _documents.where((d) => d.key == key).firstOrNull;
     if (existing != null) {
       if (refresh) {
@@ -1300,8 +1309,54 @@ class IdeWorkspace extends ChangeNotifier
         label: label,
         readRevision: read,
         canTail: canTail,
+        isLocal: isLocal,
       ),
       select: request == _selection,
+    );
+  }
+
+  /// Opens a diff tab comparing [doc]'s current editor text with the version
+  /// now on disk, without changing [doc]'s unsaved edits.
+  Future<void> compareWithDisk(IdeDocument doc, {required String label}) async {
+    if (_disposed || !_documents.contains(doc) || !doc.isFile || doc.readOnly) {
+      return;
+    }
+    Future<String> readDisk() async =>
+        (await _readFile(doc.path, force: doc.forced, local: doc.isLocal)).text;
+    String? initialDisk = await readDisk();
+    if (_disposed || !_documents.contains(doc)) return;
+    await openDiff(
+      doc.path,
+      label: label,
+      original: () async {
+        if (initialDisk case final text?) {
+          initialDisk = null;
+          return text;
+        }
+        return readDisk();
+      },
+      local: doc.isLocal,
+    );
+  }
+
+  /// Opens a read-only tab showing [doc]'s version now on disk, leaving
+  /// [doc]'s unsaved edits untouched.
+  Future<void> openDiskVersion(IdeDocument doc, {required String label}) async {
+    if (_disposed || !_documents.contains(doc) || !doc.isFile || doc.readOnly) {
+      return;
+    }
+    final diskText = (await _readFile(
+      doc.path,
+      force: doc.forced,
+      local: doc.isLocal,
+    )).text;
+    if (_disposed || !_documents.contains(doc)) return;
+    await openRevision(
+      doc.path,
+      label: label,
+      read: () async => diskText,
+      refresh: true,
+      local: doc.isLocal,
     );
   }
 
@@ -2006,6 +2061,52 @@ class IdeWorkspace extends ChangeNotifier
     notifyListeners();
     if (!saved.isLocal) onSaved?.call(path);
     return saved;
+  }
+
+  /// Explicitly replaces [path]'s current disk version with [doc]'s unsaved
+  /// text after the caller confirmed the overwrite. Normal [save] keeps its
+  /// conflict check; this method re-reads the disk baseline first and then
+  /// still uses that current text as its write precondition.
+  Future<void> overwriteConflict(IdeDocument doc) {
+    if (_disposed || !_documents.contains(doc) || !doc.isFile || doc.readOnly) {
+      return Future<void>.value();
+    }
+    final text = doc.text;
+    final targetEncoding = doc.encoding;
+    final result = _saves.then((_) async {
+      if (_disposed ||
+          !_documents.contains(doc) ||
+          !doc.isFile ||
+          doc.readOnly) {
+        return;
+      }
+      final service = filesFor(doc);
+      final current = await service.read(doc.path, force: true);
+      if (_disposed ||
+          !_documents.contains(doc) ||
+          !doc.isFile ||
+          doc.readOnly) {
+        return;
+      }
+      unawaited(localHistory?.record(doc.path, current));
+      await writeEncodedThrough(
+        service,
+        doc.path,
+        text,
+        expectedText: current,
+        encoding: targetEncoding,
+      );
+      unawaited(localHistory?.record(doc.path, text));
+      if (_disposed || !_documents.contains(doc)) return;
+      doc.deleted = false;
+      doc.savedText = text;
+      if (_syncing.containsKey(doc.model)) _sync?.saveDocument(doc.path, text);
+      if (!doc.isLocal) gitAt(doc.path)?.scheduleRefresh();
+      notifyListeners();
+      if (!doc.isLocal) onSaved?.call(doc.path);
+    });
+    _saves = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
   }
 
   @override

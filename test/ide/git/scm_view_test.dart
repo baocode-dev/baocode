@@ -310,6 +310,29 @@ void main() {
     );
   });
 
+  testWidgets('Amend with no files checked only rewrites the message', (
+    tester,
+  ) async {
+    git.refs['HEAD'] = 'c2';
+    git.log = gitLogRecord('c2', ['c1'], 'Oops');
+    await pumpScm(tester);
+    await check(tester, 'lib');
+    await tester.tap(find.text('Amend'));
+    await tester.pumpAndSettle();
+    await tester.enterText(message, 'Reword only');
+    await tester.tap(button('Commit'));
+    await tester.pumpAndSettle();
+    expect(git.callsTo('commit').single, [
+      'commit',
+      '--quiet',
+      '--amend',
+      '--only',
+      '--allow-empty',
+      '-m',
+      'Reword only',
+    ]);
+  });
+
   testWidgets('Commit and Push publishes a branch without an upstream', (
     tester,
   ) async {

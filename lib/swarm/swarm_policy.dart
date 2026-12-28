@@ -1,7 +1,4 @@
 import '../kernel/kernel_types.dart' show KernelOption;
-import '../kernel/plugins/plugin_model_ref.dart';
-import '../models/magpie.dart';
-import '../models/model_provider.dart' show parseModelRef;
 import 'swarm_texts.dart';
 
 /// What of a swarm the plugins catalog says (its entry's `feature`), so that
@@ -10,7 +7,6 @@ import 'swarm_texts.dart';
 class SwarmPolicy {
   const SwarmPolicy({
     this.workerTools = _tools,
-    this.denyModels = _notForWorkers,
     this.coordinator = SwarmTexts.coordinator,
     this.worker = SwarmTexts.worker,
   });
@@ -28,26 +24,37 @@ class SwarmPolicy {
     };
     String? text(String key) => words(key)?.join('\n');
     return SwarmPolicy(
-      workerTools: words('workerTools') ?? own.workerTools,
-      denyModels: words('denyModels') ?? own.denyModels,
+      workerTools:
+          words('workerTools')
+              ?.where((tool) => tool != 'Agent' && tool != 'Task')
+              .toList() ??
+          own.workerTools,
       coordinator: text('coordinator') ?? own.coordinator,
       worker: text('worker') ?? own.worker,
     );
   }
 
   /// The engine the texts are for: raised when what they tell of changes.
-  static const api = 3;
+  static const api = 5;
 
-  /// The built-in tools a worker has: the user's skills among them, none to
-  /// start agents of its own with.
+  /// Helpers stay in the swarm via `add`. Exclude the standalone agent
+  /// tool and its previous name even for a custom catalog.
   final List<String> workerTools;
-
-  /// Words the models not for workers have in their names.
-  final List<String> denyModels;
 
   /// The `/swarm` skill's text, and a worker's system prompt
   /// ([SwarmTexts.workerFor]).
   final String coordinator, worker;
+
+  // A common SDK lookup runs find over the home directory and trips macOS
+  // privacy dialogs for unrelated libraries. Catch that specific pattern,
+  // leaving searches of a project or a named subdirectory alone.
+  static final _homeSearch = RegExp(
+    r'(?:^|[;&|\n(])\s*(?:/usr/bin/)?find(?=\s)[^;&|\n]*?\s'
+    r'(?:"?\$(?:HOME|\{HOME\})"?|~|"?/Users/[^/"\s]+"?)/?(?=\s|[;&|)]|$)',
+  );
+
+  static String? refuseHomeScan(String command) =>
+      _homeSearch.hasMatch(command) ? SwarmTexts.searchScope : null;
 
   static const _tools = [
     'Bash',
@@ -64,8 +71,6 @@ class SwarmPolicy {
     'Skill',
   ];
 
-  static const _notForWorkers = ['opus', 'gpt', 'neon', 'carbon'];
-
   /// The one of [options] that [name] means: its id, its label, or its id
   /// without who serves it (`opencode/big-pickle`).
   static KernelOption? named(String name, List<KernelOption> options) {
@@ -75,61 +80,5 @@ class SwarmPolicy {
         options
             .where((o) => o.id.toLowerCase().endsWith('/$wanted'))
             .firstOrNull;
-  }
-
-  /// Why [option] is not a worker's to be on; null where it is. One that is
-  /// but a name for another (`haiku`, set to it) is as good as that; a
-  /// routing group, as the models it picks from, [groups] (see
-  /// [Magpie.groupsOf]): their own names may say nothing of them.
-  String? refuses(KernelOption option, Map<String, List<String>> groups) {
-    final KernelOption(:id, :label, :standsFor) = option;
-    final named =
-        parsePluginModelRef(id)?.modelId ?? parseModelRef(id)?.model ?? id;
-    if (_denies('$id $label ${standsFor ?? ''}') case final word?) {
-      return _denied(label, word);
-    }
-    if (named == pluginDefaultModelId) {
-      return '$label does not say which model it is: not for workers.';
-    }
-    final model = standsFor ?? named;
-    if (!Magpie.isGroup(model)) return null;
-    if (_inside(model, groups, {}) case final why?) {
-      return '$label is not for workers: $why.';
-    }
-    return null;
-  }
-
-  /// Why a model of this [name], whether there is one or not, is not a
-  /// worker's to be on; null where nothing in it says so.
-  String? refusesName(String name) => switch (_denies(name)) {
-    final word? => _denied(name, word),
-    null => null,
-  };
-
-  static String _denied(String model, String word) =>
-      '$model is not for workers ("$word" models are not).';
-
-  String? _denies(String name) {
-    final lower = name.toLowerCase();
-    return denyModels
-        .where((word) => lower.contains(word.toLowerCase()))
-        .firstOrNull;
-  }
-
-  /// What is wrong inside [group], and the groups in it; null for nothing.
-  String? _inside(
-    String group,
-    Map<String, List<String>> groups,
-    Set<String> seen,
-  ) {
-    // One found by magpie for a model is named for it.
-    if (!group.startsWith('group/') || !seen.add(group)) return null;
-    final members = groups[group.substring('group/'.length)];
-    if (members == null) return 'what is in $group is not known';
-    for (final member in members) {
-      if (_denies(member) != null) return 'it may use $member';
-      if (_inside(member, groups, seen) case final why?) return why;
-    }
-    return null;
   }
 }

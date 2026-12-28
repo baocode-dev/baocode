@@ -216,6 +216,30 @@ void main() {
       return runtime.swarms[id] = Swarm(id, board);
     }
 
+    testWidgets('seven workers fit a narrow board and a detached window', (
+      tester,
+    ) async {
+      final swarm = add(
+        'a',
+        'Review the whole application',
+        workers: [
+          'architecture',
+          'agent-core',
+          'ide',
+          'engineering',
+          'security-remote',
+          'monitor',
+          'narrator',
+        ],
+      );
+      swarm.board.post('security-remote', '@coordinator [done] reviewed');
+      await show(tester, 'a-narrator', size: const Size(520, 760));
+      for (final width in [520.0, 360.0, 320.0, 314.2, 640.0]) {
+        tester.view.physicalSize = Size(width, 760);
+        await tester.pump();
+      }
+    });
+
     testWidgets('says how to start one where there is none', (tester) async {
       add('other', 'Not its own', workers: ['parser']);
       await show(tester, 'chat');
@@ -306,6 +330,90 @@ void main() {
       expect(find.text('bili'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'the roster accepts every model in the picker individually and in bulk',
+      (tester) async {
+        runtime.dispose();
+        runtime = _PickerRuntime(workspace);
+        final swarm = add('review', 'Review');
+        final draft = runtime.stageDraft(swarm, SwarmBoard.coordinator, [
+          for (final name in ['reader', 'checker'])
+            (
+              name: name,
+              role: '',
+              brief: 'Review',
+              model: _PickerRuntime.models.first,
+              copies: false,
+            ),
+        ]);
+        await show(tester, 'review');
+        final worker = draft.workers.first;
+        final picker = find.byKey(ValueKey('swarm-draft-model-${worker.id}'));
+        for (final option in _PickerRuntime.models.reversed) {
+          await tester.tap(picker);
+          await tester.pumpAndSettle();
+          final item = find.byWidgetPredicate(
+            (w) => w is PopupMenuItem<KernelOption> && w.value == option,
+          );
+          expect(
+            tester.widget<PopupMenuItem<KernelOption>>(item).enabled,
+            isTrue,
+          );
+          await tester.tap(item);
+          await tester.pumpAndSettle();
+          expect(worker.modelId, option.id);
+        }
+        await tester.tap(find.text('Set all models…'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('GPT-6.3 Astra'));
+        await tester.pumpAndSettle();
+        expect(
+          draft.workers.map((w) => w.modelId),
+          everyElement('openai/gpt-6.3-astra'),
+        );
+      },
+    );
+
+    testWidgets(
+      'support roles can be added on the card and overview stays off the board',
+      (tester) async {
+        runtime.dispose();
+        runtime = _PickerRuntime(workspace);
+        final it = add('r', 'Review');
+        final draft = runtime.stageDraft(it, SwarmBoard.coordinator, [
+          (
+            name: 'reader',
+            role: '',
+            brief: 'check',
+            model: _PickerRuntime.models.first,
+            copies: false,
+          ),
+        ]);
+        await show(tester, 'r', size: const Size(600, 850));
+        await tester.tap(find.text('+ Monitor (stall checks)'));
+        await tester.pump();
+        await tester.tap(find.text('+ Narrator (overview)'));
+        await tester.pump();
+        expect(draft.activeWorkers.map((w) => w.name), [
+          'reader',
+          'monitor',
+          'narrator',
+        ]);
+        expect(find.text('Confirm & launch (3)'), findsOneWidget);
+        expect(find.text('swarm_monitor'), findsOneWidget);
+        expect(find.text('swarm_narrator'), findsOneWidget);
+        expect(it.board.liveWorkers, isEmpty);
+        final running = add('s', 'Report', workers: ['reader', 'narrator']);
+        running.board
+          ..overview = 'Reviewing the changes'
+          ..overviewSeq = 2;
+        await show(tester, 's', size: const Size(490, 730));
+        expect(find.textContaining('Reviewing the changes'), findsOneWidget);
+        expect(running.board.head, 2);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets('shows launch confirmation card for staged drafts and supports '
         'editing, toggling worktree, adding workers, and sending back', (
@@ -471,4 +579,24 @@ class _Named extends ChatSession {
 
   @override
   String? get sessionId => _id;
+}
+
+class _PickerRuntime extends SwarmRuntime {
+  _PickerRuntime(super.workspace);
+
+  static const models = [
+    KernelOption(
+      'claudecode/claude-opus-5-6',
+      'Claude Opus 5.6',
+      Icons.abc,
+      '',
+    ),
+    KernelOption('openai/gpt-6.3-astra', 'GPT-6.3 Astra', Icons.abc, ''),
+    KernelOption('freecode/gemini-neon', 'Gemini Helium', Icons.abc, ''),
+    KernelOption('group/fallback', 'Routing group', Icons.abc, ''),
+    KernelOption('@plugin:gemini/default', 'Default', Icons.abc, ''),
+  ];
+
+  @override
+  List<KernelOption> workerModelOptions(Swarm swarm) => models;
 }

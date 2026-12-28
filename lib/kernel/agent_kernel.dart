@@ -135,6 +135,8 @@ class KernelWorkspace {
     this.ownPrompt = false,
     this.tools,
     this.userServers = false,
+    this.refuseShellCommand,
+    this.activeCommands = const {},
     this.allowedTools = const [],
     this.approvesAll = false,
     this.reaches = const [],
@@ -163,6 +165,13 @@ class KernelWorkspace {
   /// Whether, with [tools] set, the user's own MCP servers are its all the
   /// same: [tools] there only to keep some of Claude Code's own from it.
   final bool userServers;
+
+  /// Optional reason to decline a shell command before it runs. A null
+  /// result leaves all normal permission checks in place.
+  final String? Function(String command)? refuseShellCommand;
+
+  /// Commands already active when a child is created, before it has an id.
+  final Set<String> activeCommands;
 
   /// Built-in tools it uses without asking, whatever its permission mode
   /// (permission rules: `WebFetch`, say).

@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import '../../chat/chat_models.dart';
+import '../../conversation/chat_models.dart';
 
 /// What a turn took and spent, as its footer shows it once it ends: kept,
 /// for the footer to show again when the session is opened later, which

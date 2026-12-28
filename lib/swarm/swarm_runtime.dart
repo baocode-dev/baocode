@@ -10,6 +10,7 @@ import '../chat/turn_notes.dart';
 import '../kernel/agent_kernel.dart';
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/edit_refusals.dart';
+import '../kernel/extension_switches.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/plugins/plugin_model_ref.dart';
 import '../remote/remote_location.dart';
@@ -97,6 +98,13 @@ class Swarm {
 
   /// Those in a turn, when last looked at.
   final Set<String> _running = {};
+  Timer? _monitorTimer;
+  int _lastProgress = -1;
+  int _quietTicks = 0;
+  int _checks = 0;
+  int _lastAlert = -1;
+  final Set<SwarmSupport> _optedIn = {};
+  final Set<SwarmSupport> _declined = {};
 }
 
 /// Has the swarms go on (docs/swarm-plugin.md): starts the workers'
@@ -107,17 +115,18 @@ class SwarmRuntime extends ChangeNotifier {
     this.workspace, {
     this.files,
     SwarmPolicy Function()? policy,
-    Future<Map<String, List<String>>> Function()? groups,
+    this.supportSkills,
     this._confirmBeforeLaunch = false,
-  }) : _policy = policy ?? (() => const SwarmPolicy()),
-       _groups = groups ?? (() async => const {});
+  }) : _policy = policy ?? (() => const SwarmPolicy());
 
   static const feature = 'swarm';
 
   final Workspace workspace;
+
+  /// The session's available skills. Injected by tests and alternate hosts.
+  final Set<String> Function(ChatSession)? supportSkills;
   final SwarmFiles? files;
   final SwarmPolicy Function() _policy;
-  final Future<Map<String, List<String>>> Function() _groups;
   SwarmPolicy get policy => _policy();
 
   bool _confirmBeforeLaunch;
@@ -180,6 +189,7 @@ class SwarmRuntime extends ChangeNotifier {
     EditRefusals.unregister(feature);
     UsageLedger.workersOf.remove(feature);
     for (final swarm in swarms.values) {
+      swarm._monitorTimer?.cancel();
       for (final member in swarm.board.liveWorkers) {
         final thread = threadOf(swarm, member.name);
         if (_streams(thread)) thread!.session.stop();
@@ -263,24 +273,33 @@ class SwarmRuntime extends ChangeNotifier {
         _ => null,
       };
 
-  /// What a worker is told and has: its tools and the app's, none of the
-  /// user's MCP servers. In its prompt, not its first message, for it to
-  /// stay when the conversation is compacted.
+  /// Keep enabled user MCP servers alongside the app's tools. The model
+  /// still uses its normal permission mode and disabled-tool settings.
   KernelWorkspace _workerSetup(
     SwarmBoardMember member,
     KernelWorkspace? folder,
   ) => KernelWorkspace(
     folders: folder?.folders ?? const [],
     tools: policy.workerTools,
+    userServers: true,
+    refuseShellCommand: SwarmPolicy.refuseHomeScan,
+    activeCommands: const {'/swarm'},
     instructions: [
+      SwarmTexts.searchScope,
       if (folder != null && folder.instructions.isNotEmpty) folder.instructions,
-      SwarmTexts.workerFor(
-        policy.worker,
-        name: member.name,
-        boss: member.addedBy ?? SwarmBoard.coordinator,
-        folder: member.folder,
-        branch: member.branch,
-      ),
+      if (member.support case final role?)
+        SwarmTexts.supportFor(
+          member.name,
+          monitor: role == SwarmSupport.monitor,
+        )
+      else
+        SwarmTexts.workerFor(
+          policy.worker,
+          name: member.name,
+          boss: member.addedBy ?? SwarmBoard.coordinator,
+          folder: member.folder,
+          branch: member.branch,
+        ),
     ].join('\n\n'),
   );
 
@@ -374,23 +393,100 @@ class SwarmRuntime extends ChangeNotifier {
     return (swarm, draft);
   }
 
-  /// Available models for workers in [swarm], paired with any policy refusal.
-  Future<List<({KernelOption option, String? refusal})>> workerModelOptions(
-    Swarm swarm,
-  ) async {
+  /// Use the host's live model picker for both the roster and model changes.
+  List<KernelOption> workerModelOptions(Swarm swarm) {
     final lead = threadOf(swarm, SwarmBoard.coordinator);
-    final options =
-        lead?.session.models?.options ??
+    return lead?.session.models?.options ??
         swarm.board.live
             .map((m) => threadOf(swarm, m.name)?.session.models?.options)
             .nonNulls
             .firstOrNull ??
         const <KernelOption>[];
-    final known = await _groups();
-    return [
-      for (final option in options)
-        (option: option, refusal: policy.refuses(option, known)),
-    ];
+  }
+
+  bool canEnable(Swarm swarm, SwarmSupport role) =>
+      policy.workerTools.contains('Skill') &&
+      ExtensionSwitches.current().skillEnabled(role.skill) &&
+      swarm.board.supportMember(role) == null &&
+      _supportModel(swarm) != null;
+
+  /// Use the coordinator's model for optional roles unless the user changes it.
+  KernelOption? _supportModel(Swarm swarm) {
+    final lead = threadOf(swarm, SwarmBoard.coordinator);
+    final id = lead != null && lead.isOpen
+        ? lead.session.selected(KernelChoiceKind.model)
+        : swarm.draft?.workers.firstOrNull?.modelId;
+    return workerModelOptions(swarm).where((o) => o.id == id).firstOrNull;
+  }
+
+  Set<SwarmSupport> availableSupport(Swarm swarm) {
+    final lead = threadOf(swarm, SwarmBoard.coordinator);
+    if (!policy.workerTools.contains('Skill')) return {};
+    final skills = lead == null || !lead.isOpen
+        ? const <String>{}
+        : supportSkills?.call(lead.session) ??
+              lead.session.commands.map((command) => command.name).toSet();
+    return {
+      for (final role in SwarmSupport.values)
+        if (ExtensionSwitches.current().skillEnabled(role.skill) &&
+            (skills.contains(role.skill) || swarm._optedIn.contains(role)) &&
+            !swarm._declined.contains(role))
+          role,
+    };
+  }
+
+  /// An explicit request in the confirmation card enables the bundled
+  /// implementation for this roster only. Nothing starts on selection.
+  void selectSupport(Swarm swarm, SwarmSupport role, bool selected) {
+    updateDraft(swarm, (draft) {
+      if (selected) {
+        swarm._optedIn.add(role);
+        swarm._declined.remove(role);
+        _stageSupport(swarm, draft);
+      } else {
+        swarm._optedIn.remove(role);
+        swarm._declined.add(role);
+        draft.workers.removeWhere((w) => SwarmSupport.named(w.name) == role);
+      }
+    });
+  }
+
+  String _supportName(Swarm swarm, SwarmSupport role) {
+    var name = role.name;
+    for (var i = 2; swarm.board.members.containsKey(name); i++) {
+      name = '${role.name}-$i';
+    }
+    return name;
+  }
+
+  String _supportBrief(Swarm swarm, SwarmSupport role) {
+    final source = swarm._optedIn.contains(role)
+        ? 'Follow your built-in role instructions.'
+        : 'Load ${role.skill} and use the role instructions provided by this host.';
+    return role == SwarmSupport.monitor
+        ? '$source Check for stalls. The host handles timing.'
+        : '$source Keep the overview current using swarm overview. Do not post.';
+  }
+
+  void _stageSupport(Swarm swarm, SwarmDraft draft) {
+    final model = _supportModel(swarm);
+    if (model == null) return;
+    for (final role in availableSupport(swarm)) {
+      if (swarm.board.supportMember(role) != null ||
+          draft.workers.any((w) => SwarmSupport.named(w.name) == role)) {
+        continue;
+      }
+      draft.workers.add(
+        SwarmDraftWorker(
+          id: 'dw-${++_draftSeq}',
+          name: _supportName(swarm, role),
+          role: role.skill,
+          brief: _supportBrief(swarm, role),
+          modelId: model.id,
+          modelLabel: model.label,
+        ),
+      );
+    }
   }
 
   /// Adds [workers] for [by], on [model], each in a working copy of its own
@@ -415,11 +511,49 @@ class SwarmRuntime extends ChangeNotifier {
     workers,
   ) async {
     final board = swarm.board;
+    final enabled = availableSupport(swarm);
+    if (by == SwarmBoard.coordinator &&
+        board.liveWorkers.isEmpty &&
+        swarm.draft?.launching != true &&
+        enabled.isNotEmpty) {
+      final model = _supportModel(swarm);
+      if (model != null) {
+        workers = [
+          ...workers,
+          for (final role in enabled)
+            if (!workers.any((w) => SwarmSupport.named(w.name) == role))
+              (
+                name: _supportName(swarm, role),
+                brief: _supportBrief(swarm, role),
+                model: model,
+                copies: false,
+              ),
+        ];
+      }
+    }
     final names = [for (final worker in workers) worker.name];
     void check() {
       _checkRunning(swarm);
-      board.alive(by);
+      if (board.alive(by).support != null) {
+        throw const SwarmRefusal('Support workers cannot delegate.');
+      }
       board.checkNew(names);
+      final roles = <SwarmSupport>{};
+      for (final worker in workers) {
+        final role = SwarmSupport.named(worker.name);
+        if (role == null) continue;
+        if (by != SwarmBoard.coordinator || !enabled.contains(role)) {
+          throw SwarmRefusal(
+            'Enable ${role.skill} in the roster or choose another name.',
+          );
+        }
+        if (!roles.add(role) || board.supportMember(role) != null) {
+          throw SwarmRefusal('There is already a ${role.name}.');
+        }
+      }
+      if (board.authors.isEmpty && roles.length == workers.length) {
+        throw const SwarmRefusal('Select at least one task worker.');
+      }
     }
 
     // Before anything is made; and again after, as others may add too.
@@ -445,6 +579,7 @@ class SwarmRuntime extends ChangeNotifier {
           member: SwarmBoardMember(
             worker.name,
             addedBy: by,
+            support: SwarmSupport.named(worker.name),
             model: worker.model.label,
             folder: copied[i]?.path,
             branch: copied[i]?.branch,
@@ -512,6 +647,14 @@ class SwarmRuntime extends ChangeNotifier {
     }
     final names = [for (final w in workers) w.name];
     board.checkNew(names);
+    for (final name in names) {
+      final role = SwarmSupport.named(name);
+      if (role != null && !availableSupport(swarm).contains(role)) {
+        throw SwarmRefusal(
+          '$name is reserved. Choose a task name or enable ${role.skill}.',
+        );
+      }
+    }
     final draft = (swarm.draft == null || swarm.draft!.launched)
         ? (swarm.draft = SwarmDraft(by: by))
         : swarm.draft!;
@@ -532,6 +675,9 @@ class SwarmRuntime extends ChangeNotifier {
       } else {
         draft.workers.add(item);
       }
+    }
+    if (by == SwarmBoard.coordinator && board.liveWorkers.isEmpty) {
+      _stageSupport(swarm, draft);
     }
     draft
       ..error = null
@@ -554,6 +700,19 @@ class SwarmRuntime extends ChangeNotifier {
   Future<void> launchDraft(Swarm swarm) async {
     final draft = swarm.draft;
     if (draft == null || draft.launched || draft.launching) return;
+    // The coordinator can finish its proposal turn before the user confirms
+    // the roster. When there were no workers yet, _look had no live worker
+    // reason to reconcile that finished turn. Settle it before workers start
+    // so the first worker report can wake the coordinator.
+    final lead = threadOf(swarm, SwarmBoard.coordinator);
+    final leadMember = swarm.board.members[SwarmBoard.coordinator];
+    if (lead != null &&
+        lead.isOpen &&
+        leadMember?.wake == SwarmWake.working &&
+        !_streams(lead) &&
+        _free(lead.session)) {
+      _ended(swarm, SwarmBoard.coordinator, lead);
+    }
     final active = draft.activeWorkers;
     if (active.isEmpty) {
       draft.error = 'Select at least one worker to launch.';
@@ -565,7 +724,7 @@ class SwarmRuntime extends ChangeNotifier {
       ..error = null;
     if (!_disposed) notifyListeners();
     try {
-      final options = await workerModelOptions(swarm);
+      final options = workerModelOptions(swarm);
       final specs =
           <({String name, String brief, KernelOption model, bool copies})>[];
       for (final worker in active) {
@@ -576,7 +735,7 @@ class SwarmRuntime extends ChangeNotifier {
           throw SwarmRefusal('@$name has an empty task brief.');
         }
         final matched = options
-            .where((o) => o.option.id == worker.modelId)
+            .where((o) => o.id == worker.modelId)
             .firstOrNull;
         if (matched == null) {
           throw SwarmRefusal(
@@ -584,11 +743,10 @@ class SwarmRuntime extends ChangeNotifier {
             'available. Choose another model before launching.',
           );
         }
-        if (matched.refusal case final why?) throw SwarmRefusal(why);
         specs.add((
           name: name,
           brief: brief,
-          model: matched.option,
+          model: matched,
           copies: worker.copies,
         ));
       }
@@ -691,7 +849,13 @@ class SwarmRuntime extends ChangeNotifier {
     String author,
     String text,
   ) {
-    final (:post, :rings, :warnings) = swarm.board.post(author, text);
+    final board = swarm.board;
+    final monitor = board.members[author]?.support == SwarmSupport.monitor;
+    if (monitor && swarm._lastAlert == board.head) {
+      throw const SwarmRefusal('Wait for a new stall check.');
+    }
+    final (:post, :rings, :warnings) = board.post(author, text);
+    if (monitor) swarm._lastAlert = post.seq;
     _kept(swarm)(post);
     for (final name in rings) {
       _ring(swarm, name, post);
@@ -840,6 +1004,88 @@ class SwarmRuntime extends ChangeNotifier {
     _deliver();
   }
 
+  /// Narration is out of band: it never changes board sequence numbers.
+  void publishOverview(Swarm swarm, String by, String headline, int seq) {
+    _checkRunning(swarm);
+    final board = swarm.board;
+    final member = board.alive(by);
+    if (member.support != SwarmSupport.narrator) {
+      throw const SwarmRefusal('Only the narrator can update the overview.');
+    }
+    if (seq <= 0 ||
+        seq < board.overviewSeq ||
+        seq > member.lastRead ||
+        seq > board.head ||
+        headline.trim().isEmpty ||
+        headline.length > 1600) {
+      throw const SwarmRefusal(
+        'Use a current board cursor and 1–1600 characters.',
+      );
+    }
+    board
+      ..overview = headline.trim()
+      ..overviewSeq = seq;
+    _changed(swarm);
+  }
+
+  bool _hasMonitor(SwarmBoard board) {
+    final monitor = board.supportMember(SwarmSupport.monitor);
+    return monitor != null &&
+        !monitor.cutOff &&
+        monitor.failure == null &&
+        board.authors.isNotEmpty &&
+        !board.finished &&
+        !board.held;
+  }
+
+  /// One local timer per monitored swarm. Busy teams cost no monitor turns.
+  void _syncMonitor(Swarm swarm) {
+    if (_disposed || !_hasMonitor(swarm.board)) {
+      swarm._monitorTimer?.cancel();
+      swarm._monitorTimer = null;
+      return;
+    }
+    swarm._monitorTimer ??= Timer.periodic(
+      const Duration(minutes: 3),
+      (_) => checkMonitor(swarm),
+    );
+  }
+
+  @visibleForTesting
+  void checkMonitor(Swarm swarm) {
+    final board = swarm.board;
+    if (_disposed || !_hasMonitor(board) || !board.readyForMonitor) return;
+    final monitor = board.supportMember(SwarmSupport.monitor)!;
+    if (!monitor.asleep || waitsOnUser(swarm, monitor.name)) return;
+    final progress =
+        board.posts.reversed
+            .where(
+              (p) => board.members[p.agent]?.support != SwarmSupport.monitor,
+            )
+            .firstOrNull
+            ?.seq ??
+        0;
+    if (progress != swarm._lastProgress) {
+      swarm._lastProgress = progress;
+      swarm._checks = 0;
+      swarm._quietTicks = 0;
+    }
+    if (swarm._checks >= 3) return;
+    final tick = swarm._quietTicks++;
+    if (tick % 3 != 0) return;
+    swarm._checks++;
+    swarm._lastAlert = -1;
+    monitor.wake = SwarmWake.working;
+    _tell(
+      swarm,
+      monitor.name,
+      '[monitor] Check for a stall at #${board.head}. Read the board and status. '
+      'Check ${swarm._checks} of 3 without new activity.',
+    );
+    _changed(swarm);
+    _deliver();
+  }
+
   // --- Turns, and waking -------------------------------------------------
 
   /// Sees whose turns began or ended since it last looked.
@@ -872,7 +1118,8 @@ class SwarmRuntime extends ChangeNotifier {
         changed = true;
       }
       if (!changed) continue;
-      if (board.stall() case final why?) {
+      final stall = _hasMonitor(board) ? null : board.stall();
+      if (stall case final why?) {
         const asleep =
             '[swarm] everyone is asleep, and nobody will go on by itself';
         board.members[SwarmBoard.coordinator]!.wake = SwarmWake.working;
@@ -1063,6 +1310,7 @@ class SwarmRuntime extends ChangeNotifier {
       (post) => files?.append(swarm.id, post);
 
   void _changed(Swarm swarm) {
+    _syncMonitor(swarm);
     files?.keep(swarm.id, swarm.board);
     if (!_disposed) notifyListeners();
   }

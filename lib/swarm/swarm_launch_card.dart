@@ -11,8 +11,8 @@ import 'swarm_board.dart';
 import 'swarm_runtime.dart';
 
 /// Interactive pre-launch confirmation card for a [SwarmDraft]: lets the user
-/// review, toggle, rename, add/remove workers, pick a model per worker (with
-/// policy-refused models clearly disabled), switch shared dir vs. git worktree,
+/// review, toggle, rename, add/remove workers, pick a model per worker (from
+/// the current session), switch shared dir vs. git worktree,
 /// edit each brief, send back revisions to the coordinator, or confirm launch.
 class SwarmLaunchCard extends StatefulWidget {
   const SwarmLaunchCard({
@@ -43,14 +43,8 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
   final TextEditingController _feedbackController = TextEditingController();
   bool _sendingBack = false;
   int _addedCounter = 1;
-  List<({KernelOption option, String? refusal})> _models = const [];
-  bool _loadedModels = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadModels();
-  }
+  List<KernelOption> get _models =>
+      widget.runtime.workerModelOptions(widget.swarm);
 
   @override
   void didUpdateWidget(covariant SwarmLaunchCard oldWidget) {
@@ -58,18 +52,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
     if (oldWidget.swarm.id != widget.swarm.id) {
       _editingBriefs.clear();
       _sendingBack = false;
-      _loadModels();
     }
-  }
-
-  Future<void> _loadModels() async {
-    final swarm = widget.swarm;
-    final options = await widget.runtime.workerModelOptions(swarm);
-    if (!mounted || widget.swarm != swarm) return;
-    setState(() {
-      _models = options;
-      _loadedModels = true;
-    });
   }
 
   @override
@@ -111,7 +94,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
   }
 
   void _addCustomWorker() {
-    final allowed = _models.where((m) => m.refusal == null).firstOrNull?.option;
+    final fallback = _models.firstOrNull;
     widget.runtime.updateDraft(widget.swarm, (draft) {
       final used = {for (final w in draft.workers) w.name};
       var name = 'checker';
@@ -128,8 +111,8 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
           name: name,
           role: context.l10n.swarmDraftCustomRole,
           brief: '',
-          modelId: allowed?.id ?? first?.modelId ?? '',
-          modelLabel: allowed?.label ?? first?.modelLabel ?? 'Default',
+          modelId: first?.modelId ?? fallback?.id ?? '',
+          modelLabel: first?.modelLabel ?? fallback?.label ?? 'Default',
         ),
       );
       _editingBriefs.add(id);
@@ -273,6 +256,12 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
     final board = widget.swarm.board;
     final title = board.title.isEmpty ? l10n.swarmUntitled : board.title;
     final active = draft.activeWorkers;
+    final extras = [
+      for (final role in SwarmSupport.values)
+        if (widget.runtime.canEnable(widget.swarm, role) &&
+            !draft.workers.any((w) => SwarmSupport.named(w.name) == role))
+          role,
+    ];
     final workerRows = draft.workers.isEmpty
         ? Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
@@ -388,9 +377,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                       _ModelMenuButton(
                         label: l10n.swarmDraftBatchModel,
                         models: _models,
-                        loaded: _loadedModels,
                         enabled: active.isNotEmpty && !draft.launching,
-                        deniedLabel: l10n.swarmDraftPolicyDenied,
                         onSelected: (option) =>
                             widget.runtime.updateDraft(widget.swarm, (d) {
                               for (final w in d.workers) {
@@ -419,12 +406,35 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                             : () =>
                                   widget.runtime.updateDraft(widget.swarm, (d) {
                                     for (final w in d.workers) {
-                                      if (w.enabled) w.copies = true;
+                                      if (w.enabled &&
+                                          SwarmSupport.named(w.name) == null) {
+                                        w.copies = true;
+                                      }
                                     }
                                   }),
                       ),
                     ],
                   ),
+                  if (extras.isNotEmpty)
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 4,
+                      children: [
+                        for (final role in extras)
+                          _TextLinkButton(
+                            label: role == SwarmSupport.monitor
+                                ? l10n.swarmAddMonitor
+                                : l10n.swarmAddNarrator,
+                            onTap: draft.launching
+                                ? null
+                                : () => widget.runtime.selectSupport(
+                                    widget.swarm,
+                                    role,
+                                    true,
+                                  ),
+                          ),
+                      ],
+                    ),
                   Text(
                     l10n.swarmDraftSelectedCount(active.length),
                     style: TextStyle(
@@ -621,12 +631,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                       spinning: draft.launching,
                       onPressed: active.isEmpty || draft.launching
                           ? null
-                          : () async {
-                              await widget.runtime.launchDraft(widget.swarm);
-                              if (mounted && draft.error != null) {
-                                await _loadModels();
-                              }
-                            },
+                          : () => widget.runtime.launchDraft(widget.swarm),
                     ),
                   ],
                 ),
@@ -644,6 +649,8 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
     SwarmDraftWorker worker,
   ) {
     final l10n = context.l10n;
+    final support = SwarmSupport.named(worker.name);
+    final fixedRole = support != null && worker.role == support.skill;
     final editing = _editingBriefs.contains(worker.id);
     final color = _draftColor(worker.name);
     final shortModel = worker.modelLabel.split(' · ').first;
@@ -698,7 +705,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                   width: 84,
                   child: TextField(
                     controller: _nameControllerFor(worker),
-                    enabled: !draft.launching,
+                    enabled: !draft.launching && !fixedRole,
                     onChanged: (value) =>
                         widget.runtime.updateDraft(widget.swarm, (_) {
                           worker.name = value;
@@ -728,9 +735,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                   key: ValueKey('swarm-draft-model-${worker.id}'),
                   label: shortModel.isEmpty ? 'Model' : shortModel,
                   models: _models,
-                  loaded: _loadedModels,
                   enabled: worker.enabled && !draft.launching,
-                  deniedLabel: l10n.swarmDraftPolicyDenied,
                   onSelected: (option) =>
                       widget.runtime.updateDraft(widget.swarm, (_) {
                         worker
@@ -738,35 +743,47 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                           ..modelLabel = option.label;
                       }),
                 ),
-                _WorkspaceToggle(
-                  key: ValueKey('swarm-draft-ws-${worker.id}'),
-                  copies: worker.copies,
-                  enabled: worker.enabled && !draft.launching,
-                  sharedLabel: l10n.swarmDraftSharedDir,
-                  branchLabel: l10n.swarmDraftWorktree,
-                  onTap: () => widget.runtime.updateDraft(widget.swarm, (_) {
-                    worker.copies = !worker.copies;
-                  }),
-                ),
-                _TextLinkButton(
-                  label: editing
-                      ? l10n.swarmDraftHideBrief
-                      : l10n.swarmDraftEditBrief,
-                  accent: true,
-                  onTap: () => setState(() {
-                    if (!_editingBriefs.remove(worker.id)) {
-                      _editingBriefs.add(worker.id);
-                    }
-                  }),
-                ),
+                if (!fixedRole)
+                  _WorkspaceToggle(
+                    key: ValueKey('swarm-draft-ws-${worker.id}'),
+                    copies: worker.copies,
+                    enabled: worker.enabled && !draft.launching,
+                    sharedLabel: l10n.swarmDraftSharedDir,
+                    branchLabel: l10n.swarmDraftWorktree,
+                    onTap: () => widget.runtime.updateDraft(widget.swarm, (_) {
+                      worker.copies = !worker.copies;
+                    }),
+                  ),
+                if (!fixedRole)
+                  _TextLinkButton(
+                    label: editing
+                        ? l10n.swarmDraftHideBrief
+                        : l10n.swarmDraftEditBrief,
+                    accent: true,
+                    onTap: () => setState(() {
+                      if (!_editingBriefs.remove(worker.id)) {
+                        _editingBriefs.add(worker.id);
+                      }
+                    }),
+                  ),
                 MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
                     onTap: draft.launching
                         ? null
-                        : () => widget.runtime.updateDraft(widget.swarm, (d) {
-                            d.workers.removeWhere((w) => w.id == worker.id);
-                          }),
+                        : () {
+                            if (fixedRole) {
+                              widget.runtime.selectSupport(
+                                widget.swarm,
+                                support,
+                                false,
+                              );
+                            } else {
+                              widget.runtime.updateDraft(widget.swarm, (d) {
+                                d.workers.removeWhere((w) => w.id == worker.id);
+                              });
+                            }
+                          },
                     child: Padding(
                       padding: const EdgeInsets.all(2),
                       child: Icon(
@@ -852,15 +869,13 @@ class _ModelMenuButton extends StatelessWidget {
     super.key,
     required this.label,
     required this.models,
-    required this.loaded,
     required this.enabled,
-    required this.deniedLabel,
     required this.onSelected,
   });
 
-  final String label, deniedLabel;
-  final List<({KernelOption option, String? refusal})> models;
-  final bool loaded, enabled;
+  final String label;
+  final List<KernelOption> models;
+  final bool enabled;
   final ValueChanged<KernelOption> onSelected;
 
   @override
@@ -889,44 +904,22 @@ class _ModelMenuButton extends StatelessWidget {
         ],
       ),
     );
-    if (!enabled || !loaded || models.isEmpty) return button;
+    if (!enabled || models.isEmpty) return button;
     return PopupMenuButton<KernelOption>(
       tooltip: '',
       padding: EdgeInsets.zero,
       color: AppColors.surfaceRaised,
       onSelected: onSelected,
       itemBuilder: (context) => [
-        for (final entry in models)
+        for (final model in models)
           PopupMenuItem<KernelOption>(
-            value: entry.option,
-            enabled: entry.refusal == null,
+            value: model,
             height: 32,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    entry.option.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: entry.refusal == null
-                          ? AppColors.textPrimary
-                          : AppColors.textFaint,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-                if (entry.refusal != null) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    deniedLabel,
-                    style: TextStyle(
-                      color: AppColors.textFaint,
-                      fontSize: 10.5,
-                    ),
-                  ),
-                ],
-              ],
+            child: Text(
+              model.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: AppColors.textPrimary, fontSize: 12),
             ),
           ),
       ],

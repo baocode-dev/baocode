@@ -10,9 +10,11 @@ import 'package:bao_editor/monaco/flutter/lines_diff.dart';
 import 'package:bao_editor/monaco/vs/editor/common/diff/default_lines_diff_computer/default_lines_diff_computer.dart';
 import 'package:bao_editor/monaco/vs/editor/common/diff/range_mapping.dart';
 
+import '../file_service.dart';
 import '../ide_agent_edits.dart' show agentHunkSpans;
 import '../ide_code_diff.dart' show IdeDiffChecks;
 import 'git_model.dart';
+import 'git_service.dart' show IdeGitException;
 
 /// Whether part of [resource]'s changes can be committed: a file changed
 /// in place, in HEAD and in the working tree alike.
@@ -22,6 +24,25 @@ bool ideGitPartialCommittable(IdeGitResource resource) =>
       IdeGitStatus.modified || IdeGitStatus.indexModified => true,
       _ => false,
     };
+
+/// [path]'s working-tree text for a partial commit, refusing encodings that
+/// would be silently rewritten when the partial blob is written as UTF-8.
+///
+/// Plain UTF-8 without a BOM is supported; UTF-8 with a BOM, UTF-16, GBK and
+/// other encodings must be committed whole so their bytes stay unchanged.
+Future<String> ideGitPartialModifiedText(
+  IdeFileService files,
+  String path,
+) async {
+  final decoded = await readEncodedThrough(files, path, force: true);
+  if (decoded.encoding != TextEncodings.utf8Id) {
+    throw IdeGitException(
+      'Cannot commit part of $path: partial commits only support '
+      'UTF-8 files without a BOM. Commit the whole file instead.',
+    );
+  }
+  return decoded.text;
+}
 
 /// How a file's changes are found, in a diff with check boxes and for its
 /// commit alike: whitespace counts.
@@ -98,6 +119,7 @@ Future<String> ideGitPartialText(
       if (key.indexOf('\u0001') case final at when at >= 0)
         key.substring(0, at),
   };
+  final lineBreak = _lineEnding(before) ?? _lineEnding(after) ?? '\n';
   final out = StringBuffer();
   var at = 0;
   for (var i = 0; i < changes.length; i++) {
@@ -134,9 +156,10 @@ Future<String> ideGitPartialText(
         // A line that ended the text, not last now: its line break.
         if (!identical(part, ends) &&
             !part.endsWith('\n') &&
+            !part.endsWith('\r') &&
             !part.startsWith('\n') &&
-            !part.startsWith('\r\n')) {
-          out.write('\n');
+            !part.startsWith('\r')) {
+          out.write(lineBreak);
         }
       }
     } else {
@@ -146,6 +169,17 @@ Future<String> ideGitPartialText(
   }
   out.write(original.substring(at));
   return out.toString();
+}
+
+/// [text]'s last line break, so spliced lines keep its CRLF or LF endings.
+String? _lineEnding(DocumentSnapshot text) {
+  for (var i = text.newlineLengths.length - 1; i >= 0; i--) {
+    final length = text.newlineLengths[i];
+    if (length == 0) continue;
+    final start = text.contentEnds[i];
+    return text.text.substring(start, start + length);
+  }
+  return null;
 }
 
 /// [range]'s lines of [text] as they are in its span [start]–[end] of a

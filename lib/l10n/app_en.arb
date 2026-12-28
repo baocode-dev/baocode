@@ -2888,7 +2888,7 @@
     }
   },
   "placeholderTryAgain": "Try Again",
-  "fileErrorConflict": "The file changed on disk. Reopen it before saving: {path}",
+  "fileErrorConflict": "The file changed on disk and was not overwritten. Your unsaved edits are still kept: {path}",
   "@fileErrorConflict": {
     "placeholders": {
       "path": {
@@ -2896,6 +2896,22 @@
       }
     }
   },
+  "fileConflictCompare": "Compare",
+  "fileConflictViewDisk": "View Disk Version",
+  "fileConflictOverwrite": "Overwrite…",
+  "fileConflictOverwriteTitle": "Overwrite {name}?",
+  "@fileConflictOverwriteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fileConflictOverwriteDetail": "The file changed on disk. Your unsaved edits will replace the current disk version.",
+  "fileConflictOverwriteConfirm": "Overwrite",
+  "fileConflictKeepEditing": "Keep Editing",
+  "fileConflictCompareLabel": "Disk ↔ Unsaved",
+  "fileConflictDiskLabel": "On Disk",
   "fileErrorNotFound": "File not found: {path}",
   "@fileErrorNotFound": {
     "placeholders": {
@@ -9721,6 +9737,9 @@
   "swarmNoPostsFiltered": "No posts match this filter.",
   "swarmWaitingCount": "{count} waiting on you",
   "@swarmWaitingCount": {"placeholders": {"count": {"type": "int"}}},
+  "swarmAddMonitor": "+ Monitor (stall checks)",
+  "swarmAddNarrator": "+ Narrator (overview)",
+  "swarmOverview": "Overview",
   "swarmDraftPending": "Confirm roster",
   "swarmDraftRound": "Round {round}",
   "@swarmDraftRound": {"placeholders": {"round": {"type": "int"}}},
@@ -9750,7 +9769,6 @@
   "swarmDraftLaunching": "Launching…",
   "swarmDraftWaitingRevision": "Waiting for the lead to propose a revised roster…",
   "swarmDraftCustomRole": "Custom",
-  "swarmDraftPolicyDenied": "Policy blocked",
   "swarmYou": "You",
   "swarmWorkerActions": "Worker controls",
   "swarmSwitchModel": "Switch model",

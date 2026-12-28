@@ -26,7 +26,7 @@ import '../remote/remote_plugin_setup_card.dart' show RemotePluginSetupCard;
 import '../remote/remote_status.dart' show ClaudeInstallBanner, SshHostBanner;
 import '../stash/stash_actions.dart';
 import '../stash/stash_store.dart';
-import '../swarm/swarm_model.dart' show SwarmMemberRole;
+import '../kernel/antigravity_swarm.dart' show SwarmMemberRole;
 import '../theme/app_theme.dart';
 import '../theme/thickness_border.dart';
 import '../theme/codicons.dart';
@@ -42,7 +42,7 @@ import 'chat_column.dart';
 import 'chat_feed.dart';
 import 'chat_history_view.dart';
 import 'chat_keys.dart';
-import 'chat_models.dart';
+import '../conversation/chat_models.dart';
 import 'chat_session.dart';
 import 'session_links.dart';
 import 'open_editor.dart';
@@ -2633,59 +2633,63 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
                 padding: const EdgeInsets.symmetric(
                   vertical: _fieldVerticalPadding,
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 220),
-                        child: Text(
-                          '@${widget.workerName}',
-                          maxLines: 1,
-                          softWrap: false,
-                          overflow: TextOverflow.ellipsis,
-                          style: prefixStyle,
-                          strutStyle: _strutStyle,
+                child: LayoutBuilder(
+                  builder: (context, constraints) => Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: math.min(220, constraints.maxWidth * .44),
+                          ),
+                          child: Text(
+                            '@${widget.workerName}',
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: prefixStyle,
+                            strutStyle: _strutStyle,
+                          ),
                         ),
                       ),
-                    ),
-                    Expanded(
-                      child: Focus(
-                        canRequestFocus: false,
-                        skipTraversal: true,
-                        onKeyEvent: _handleKeyEvent,
-                        child: Stack(
-                          alignment: Alignment.topLeft,
-                          children: [
-                            if (_isEmpty)
-                              IgnorePointer(
-                                child: Text(
-                                  hint,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: hintStyle,
-                                  strutStyle: _strutStyle,
+                      Expanded(
+                        child: Focus(
+                          canRequestFocus: false,
+                          skipTraversal: true,
+                          onKeyEvent: _handleKeyEvent,
+                          child: Stack(
+                            alignment: Alignment.topLeft,
+                            children: [
+                              if (_isEmpty)
+                                IgnorePointer(
+                                  child: Text(
+                                    hint,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: hintStyle,
+                                    strutStyle: _strutStyle,
+                                  ),
+                                ),
+                              TextField(
+                                controller: _controller,
+                                focusNode: _focus,
+                                enabled: widget.canSend,
+                                minLines: 1,
+                                maxLines: 5,
+                                inputFormatters: [_largePasteFormatter],
+                                style: baseStyle,
+                                strutStyle: _strutStyle,
+                                decoration: const InputDecoration.collapsed(
+                                  hintText: null,
                                 ),
                               ),
-                            TextField(
-                              controller: _controller,
-                              focusNode: _focus,
-                              enabled: widget.canSend,
-                              minLines: 1,
-                              maxLines: 5,
-                              inputFormatters: [_largePasteFormatter],
-                              style: baseStyle,
-                              strutStyle: _strutStyle,
-                              decoration: const InputDecoration.collapsed(
-                                hintText: null,
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

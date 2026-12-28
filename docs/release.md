@@ -1,5 +1,14 @@
 # 版本与发布
 
+> **DioCode fork 实际流程（先看这里）**
+>
+> 本文主体保留上游 BaoCode 的 `dl.baocode.dev` / R2 发布说明，用于对照脚本和工具。**当前 DioCode 仓库的实际流程不同**：
+>
+> 1. 在候选提交上手动运行 `Actions → Release → Run workflow`。`.github/workflows/release.yml` 只有 `workflow_dispatch` 触发（可选 `editions`：`standard` / `channel` / `both`），**推送 `v*` 标签不会触发构建**。
+> 2. 工作流只做版本号一致性检查（`pubspec.yaml` 与 `lib/update/version.dart`）、下载并校验固定上游远程服务端清单（`2.0.17.50-4f4ed0ca3753`，校验 SHA-256）、各平台构建/签名/打包和安装启动 15 秒冒烟测试，产物上传为 Actions Artifacts。**没有 `publish` job，不上传 R2，也不自动创建 GitHub Release**。
+> 3. 下载并核对 artifacts 后，人工在 GitHub 创建 `v<marketing>` 的 Release，附上各平台安装包（`DioCode-*-mac-arm64.zip`、`DioCode-*-mac-x64.zip`、`DioCode-*-setup.exe`、`DioCode-*-setup-arm64.exe`、`DioCode-*-linux-amd64.deb`、`DioCode-*-linux-arm64.deb`；artifacts 里另有 `.dmg` 和 `.tar.gz`）。然后在持有签名私钥的发版电脑上按 [diocode-updates.md](diocode-updates.md) 用 `tool/release_manifest.dart` 生成签名的 `latest.json`（私钥 `~/.diocode-release/update-signing.key`），**最后**把 `latest.json` 附到同一个 Release。
+> 4. DioCode 客户端更新读取最新 GitHub Release 的 `latest.json`，安装包在同一个 Release；更新日志在 `release-notes/diocode/<版本>.zh.md` / `.en.md`。其余细节以 [diocode-updates.md](diocode-updates.md) 为准；下文第 1–9 节凡写“推 `v*` 标签触发 CI”“`publish` 上传 R2”“`dl.baocode.dev/releases/latest.json`”的内容，均指上游 BaoCode 流程。
+
 BaoCode 的版本号怎么定、一个版本怎么发出去、发到哪里、已安装的应用怎么拿到它，以及第一次发布前要准备什么。应用这一侧怎么检查、下载、校验、安装，见 [auto-update.md](auto-update.md)。
 
 - 下载与更新：`https://dl.baocode.dev`（Cloudflare R2）
@@ -24,6 +33,8 @@ BaoCode 的版本号怎么定、一个版本怎么发出去、发到哪里、已
 ---
 
 ## 1. 全貌
+
+> 下面这张图和第 5–7 节主要按上游 BaoCode 的 R2 链路描述；DioCode fork 的实际发布见文首和 [diocode-updates.md](diocode-updates.md)。
 
 ```
  你的机器                     GitHub                                Cloudflare
@@ -52,7 +63,7 @@ BaoCode 的版本号怎么定、一个版本怎么发出去、发到哪里、已
  git push 其他分支 ─────────────────────────────────▶ Workers Builds ─▶ 预览版本（不上线）
 ```
 
-- **网站和安装包分开放**：网站是 Worker 的静态资源，推送 `main` 就发布，和应用的版本无关（见 3 节“发布官网”）；安装包在 R2 上，只有推送 `v*` 标签时才由 CI 发布。静态资源单个文件不能超过 25 MiB，dmg 放不下。
+- **网站和安装包分开放**：网站是 Worker 的静态资源，推送 `main` 就发布，和应用的版本无关（见 3 节“发布官网”）；安装包在 R2 上，只有推送 `v*` 标签时才由 CI 发布（上游 BaoCode 流程；DioCode fork 由人工创建 GitHub Release，见文首）。静态资源单个文件不能超过 25 MiB，dmg 放不下。
 - **流量不收钱**：Worker 静态资源的请求不计费；R2 的下载流量免费，存储每月 10 GB 以内免费。
 - **旧地址**：`site/_redirects` 把 `baocode.dev/releases/*` 302 到 `dl.baocode.dev/releases/*`，给改地址前打出来的构建用（应用的 `HttpClient` 会跟随重定向）。
 
@@ -67,7 +78,7 @@ BaoCode 的版本号怎么定、一个版本怎么发出去、发到哪里、已
 
 - `主.次.修订` 是给人看的版本（marketing 版本），按 semver：修 bug 加修订号，加功能加次版本号，不兼容的大改加主版本号。
 - `+build` 是给机器比较的序号，**每次发布都加 1，永远不回退**。应用只接受比自己新的版本（先比 `主.次.修订`，再比 build），build 号没涨，用户就收不到。
-- **标签**：`v` + marketing 版本，例如 `v1.2.0`。CI 会核对标签和 pubspec.yaml 是否一致。
+- **标签**：`v` + marketing 版本，例如 `v1.2.0`。上游 BaoCode CI 会核对标签和 pubspec.yaml 是否一致；DioCode fork 的 `release.yml` 只手动触发、不校验标签，但人工建 GitHub Release 时仍用 `v<marketing>`。
 - **同一个版本可以重新发布**（比如发出去才发现包有问题，修好后把标签挪到新提交上重推，见第 3 节）。下载链接末尾带着文件哈希（`?sha256=<前 16 位>`），重新发布后是新的地址，CDN 不会给出旧文件。但已经装上这个版本的用户不会再收到它（版本号没变），所以只适合还没人装上、或者问题不影响已装用户的时候；否则发 `1.2.1`。
 - **预发布版**（`1.2.0-beta.1`）目前不支持：只有一个更新渠道，所有用户读同一份 `latest.json`，发 beta 就是发给所有人。以后要做的话见 [auto-update.md 第 13 节](auto-update.md#13-已知限制与待办)。
 
@@ -86,11 +97,15 @@ dart run tool/bump_version.dart 1.4.0    # 1.2.0+12 → 1.4.0+13
 - 网站的更新日志页 `baocode.dev/changelog`、`baocode.dev/zh/changelog`：`tool/build_changelog.dart` 生成 `site/changelog.html`、`site/zh/changelog.html`，跟 notes 一起提交（网站没有构建步骤，Cloudflare 原样发布 `site/`）。更新通知里的「更新日志」按钮直接打开这一页对应版本的位置（`#v1.2.0`）
 - GitHub Release 的说明（英文那份）
 
+> DioCode fork 的更新日志放在 `release-notes/diocode/<版本>.en.md` / `.zh.md`，由 `tool/release_manifest.dart` 读取；上文 `release-notes/<版本>...` 与网站更新日志属于上游 BaoCode 流程。
+
 `bump_version.dart` 会顺手生成草稿（`tool/draft_release_notes.dart`，也可以单独跑）：上一个标签以来的 `feat` / `perf` / `fix` 提交标题，分到「New / Improved / Fixed」（中文「新功能 / 改进 / 修复」）下面，不含 `site`、`ci` 的提交。提交标题是写给开发者的，**草稿要改写成用户看得懂的话**，每版十行左右，中文那份写中文。格式只用普通段落和 `-` 列表：设置页按纯文本显示，标题、加粗之类的 Markdown 符号会原样露出来。
 
 没有 notes 也能发，但 CI 会给出警告：通知里没有「更新日志」按钮，网站上也没有这个版本，GitHub Release 改用自动生成的提交列表。`test/tool/build_changelog_test.dart` 会检查网站页面是不是最新的。
 
 ## 3. 发一个版本
+
+> **DioCode fork 提示**：下面这段是上游 BaoCode 的 `v*` 标签发布流程。本 fork 推标签不会触发 `release.yml`；请按文首步骤手动运行 `Release` 工作流，下载 artifacts 后建 GitHub Release 并签名上传 `latest.json`（见 [diocode-updates.md](diocode-updates.md)）。
 
 以发布 `1.2.0` 为例：
 
@@ -103,7 +118,7 @@ git add pubspec.yaml lib/update/version.dart release-notes/ site/changelog.html 
 git commit -m "chore: release 1.2.0"
 git push origin main
 git tag v1.2.0
-git push origin v1.2.0                          # 从这里开始 CI 接手
+git push origin v1.2.0                          # 上游流程：从这里开始 CI 接手（DioCode fork 不会触发）
 ```
 
 然后在 GitHub 的 Actions → Release 里看进度（如果给 `release` 环境设了审批人，要点一下 Approve）。macOS 公证要等几分钟，整个流程大约 20～30 分钟。
@@ -116,6 +131,15 @@ macOS 最常见的失败是钉票据（`stapler staple`）：Apple 的 CloudKit 
 - [ ] `https://baocode.dev/download` 显示新版本，两个按钮都能下载
 - [ ] `https://baocode.dev/changelog` 有这个版本
 - [ ] 装着旧版本的机器上点“检查更新”，能发现、下载、重启装上
+
+**DioCode 发布后确认**（上游流程确认项见上方）：
+
+- [ ] GitHub Release 的 tag 是 `v<marketing>`，且与候选提交一致
+- [ ] 6 个自动更新安装包都在 Release 附件里：macOS arm64/x64 zip、Windows x64/arm64 setup exe、Linux amd64/arm64 deb
+- [ ] 在安装包之后上传了 `latest.json`，且它位于最新的 Release（`releases/latest/download/latest.json` 可访问）
+- [ ] 发版电脑上 `tool/release_manifest.dart` 的签名和本地验签通过；必要时用 `DIOCODE_UPDATE_URL` 指向清单验证客户端更新
+
+> 下面“重新发布同一个版本”“打测试包给别人”“单独发布远程服务端”等小节是上游 BaoCode 流程；DioCode fork 的 `release.yml` 不支持标签触发或 R2 上传。DioCode 重新发同一版本时重新手动运行 `Release` 工作流并替换 GitHub Release 附件、重新签名 `latest.json`。
 
 **重新发布同一个版本**（标签挪到新提交上）：
 
@@ -161,11 +185,19 @@ dart run tool/build_macos.dart --remote-release              # macOS 同理
 **发布官网**：和应用发版无关，推送到 `main` 就由 Cloudflare Workers Builds 部署到 baocode.dev（GitHub 上这个提交的检查里有“Workers Builds: baocode”）。
 
 - 先预览：推送任何别的分支，Workers Builds 只上传一个预览版本、不上线。预览地址是 `https://<版本 ID 前 8 位>-baocode.leokun-cn.workers.dev`，版本 ID 在那个提交的“Workers Builds: baocode”检查详情里。
-- 只发官网：把 `site/` 的改动单独提交推到 `main` 即可，`main` 上没发版的应用代码不受影响（应用只在推 `v*` 标签时发布）。
+- 只发官网：把 `site/` 的改动单独提交推到 `main` 即可，`main` 上没发版的应用代码不受影响（上游 BaoCode 应用只在推 `v*` 标签时发布；DioCode fork 应用发布见文首）。
 
 ## 4. CI 做了什么
 
-`.github/workflows/release.yml`，推送 `v*` 标签时运行：
+> **DioCode fork 的 `.github/workflows/release.yml` 实际行为**：只有 `workflow_dispatch` 手动触发（可选 `editions`: `standard` / `channel` / `both`），推 `v*` 标签不会触发；没有 `publish` job，不上传 R2，也不创建 GitHub Release。实际 job：
+>
+> - `check`（ubuntu-latest）：核对 `pubspec.yaml` 与 `lib/update/version.dart` 一致、版本格式是 `x.y.z+build`，并计算 editions 矩阵；不比对标签，也不比对线上已发布版本。
+> - `remote`（ubuntu-22.04）：运行 `dart tool/fetch_remote_server.dart 2.0.17.50-4f4ed0ca3753 --out build/remote` 下载上游固定版本的 `servers.json`，校验其 SHA-256（`6de736…c00c`），上传为 `remote` artifact；不在本仓库编译远程服务端。
+> - `macos`、`windows`、`linux`（按 editions 矩阵）：各自构建应用 → 等 `remote` artifact → 签名/打包 → 安装或解压后启动 15 秒做冒烟测试 → 上传平台安装包 artifact（另有 90 天保留的 symbols artifact）。macOS 用 `flutter-action`；Windows x64/arm64 与 Linux arm64 克隆 Flutter `3.47.5`，Linux x64 用 `flutter-action`。macOS 有证书时用 Developer ID 签名（配置了公证密钥时公证），否则 ad hoc；Windows 用 Inno Setup 打 x64/arm64 安装包；Linux 在 Ubuntu 20.04（standard）/ 22.04（channel）容器里打 `.deb` 和 `.tar.gz` 并检查 glibc 与 `libbao_iroh.so`，启动时还验证浏览器原生消息 host。打包使用的远程服务端清单来自上游固定版本，而不是本工作流编译或上传。
+>
+> 下面是上游 BaoCode 的 `release.yml` 设计，保留作对照（包含 `remote.yml` 调用、`share`、`publish` 到 R2 等本 fork 不存在的步骤）。
+
+上游 BaoCode 的 `.github/workflows/release.yml`，推送 `v*` 标签时运行：
 
 | Job | 机器 | 做什么 |
 | --- | --- | --- |
@@ -175,9 +207,9 @@ dart run tool/build_macos.dart --remote-release              # macOS 同理
 | `remote` › `linux` | Ubuntu | `tool/test_remote_server.sh`：在 Docker 里的 Ubuntu 20.04 / 24.04、Debian 12、Rocky Linux 8 上，两种架构各跑一遍（arm64 用 QEMU 模拟），要能启动、回答 `initialize`、列出目录 |
 | `macos` | macOS 15 | 有证书就导入临时钥匙串 → `tool/build_macos.dart --build-only`：构建 universal 的 .app → 等 `remote` 产物传上来 → `tool/build_macos.dart --skip-build`：**检查是 universal**（每个可执行文件都有 arm64 和 x86_64）→ 放进 `remote` 任务的 `servers.json` → 用 `ditto --arch` 拆成 Apple silicon（arm64）和 Intel（x64）两个应用，各自检查只剩一种架构，下面每个各做一遍：→ 签名（有证书用 Developer ID，带 hardened runtime；没有就 ad hoc，**不带** hardened runtime，否则系统拒绝加载应用自己的框架、一启动就崩；总要重签，因为放进去的文件要包进签名）→ 做 dmg → 有证书时签 dmg、公证、钉票据 → 打更新用的 zip → **把两个 zip 解开各真正启动一次**（Intel 版经 Rosetta），15 秒内退出就不发 |
 | `windows` | Windows（x64 在 `windows-latest`，arm64 在 `windows-11-arm`） | 装 Inno Setup → `tool/build_windows.dart --build-only --arch <x64\|arm64>` 构建 → 等 `remote` 产物传上来 → `--skip-build --remote-built` 放进 `servers.json`、打安装包。Flutter 只能给本机架构构建，所以 arm64 在 Arm 机器上编；Flutter 的 Windows 压缩包里是 x64 的 Dart，arm64 改为按标签 clone Flutter。arm64 没有打过补丁的引擎（`tool/engine/`），用 Flutter 自带的；OpenSSH 用 `OpenSSH-ARM64.zip`。安装包 `BaoCode-<版本>-setup-arm64.exe`，和 x64 同一个 AppId，互相覆盖安装 |
-| `publish` | Ubuntu | 汇总产物 → 用更新私钥签 `latest.json`（`tool/release_manifest.dart`，带上 dmg 给网站用）→ 上传远程服务端 → 上传安装包 → 按清单里的链接确认 CDN 给出的文件大小对 → **最后**上传 `latest.json` → 建 GitHub Release（附两个 dmg 和 exe；重新发布时先删掉旧的） |
+| `publish`（上游；本 fork 没有） | Ubuntu | 汇总产物 → 用更新私钥签 `latest.json`（`tool/release_manifest.dart`，带上 dmg 给网站用）→ 上传远程服务端 → 上传安装包 → 按清单里的链接确认 CDN 给出的文件大小对 → **最后**上传 `latest.json` → 建 GitHub Release（附两个 dmg 和 exe；重新发布时先删掉旧的） |
 
-几个设计上的考虑：
+几个设计上的考虑（以上游 BaoCode 的 R2 流程为主；DioCode fork 仍在用的部分见文首）：
 
 - **`latest.json` 最后传**：应用一读到新清单就会去下载，安装包必须先就位。
 - **远程服务端只编译一次**：`remote` 任务编译，macOS 和 Windows 两个应用带的是同一份 `servers.json`（四个平台都有），R2 上一个版本只有一个 `releases/remote/<版本>-<二进制哈希>/`。
@@ -218,6 +250,8 @@ releases/
 
 ## 6. 更新的数据流
 
+> 本节描述上游 BaoCode 的 R2 更新清单链路；DioCode fork 客户端从 GitHub Release 的最新 `latest.json` 检查更新，签名/上传步骤见 [diocode-updates.md](diocode-updates.md)。
+
 **发布时**（CI 的 `publish`）：
 
 1. 对每个平台的安装包算 SHA-256，用 Ed25519 私钥签 `baocode-update-v1 / 版本 / 平台 / 大小 / SHA-256` 这段文本。
@@ -250,6 +284,8 @@ releases/
 自动更新只依赖第一把：应用自己下载的文件不带隔离属性，不经过 Gatekeeper 和 SmartScreen。
 
 ## 7. 第一次发布前的准备
+
+> 本节 7.1–7.2 的 Cloudflare R2、R2 密钥属于上游 BaoCode 发布准备；7.3 的 Apple 签名/公证密钥仍是 DioCode fork 构建所需（见 `release.yml`）。DioCode fork 的更新签名私钥保存在发版电脑的 `~/.diocode-release/update-signing.key`，见 [diocode-updates.md](diocode-updates.md)。
 
 全部是一次性的。**这些值都直接填进 GitHub 或 Cloudflare 的后台，不要发到聊天里，也不要提交到仓库。**
 
@@ -325,6 +361,8 @@ releases/
 
 ## 8. 出了问题
 
+> 下表主要是上游流程的排障；DioCode fork 的常见问题（漏传 `latest.json`、签名后换包等）见 [diocode-updates.md](diocode-updates.md)。
+
 | 情况 | 怎么办 |
 | --- | --- |
 | `check` 失败：版本不一致 / 标签不对 | 按报错改，删掉远端标签（`git push origin :refs/tags/v1.2.0`），重新打标签推送 |
@@ -338,6 +376,8 @@ releases/
 | 用户报“检查更新失败” | 见 [auto-update.md 第 10 节](auto-update.md#10-故障排查) |
 
 ## 9. 不用 CI，手动发布
+
+> 本节是上游 BaoCode 的手动 R2 发布步骤；DioCode fork 的手动发布是在本地用 `tool/release_manifest.dart` 签名并上传到 GitHub Release，见文首和 [diocode-updates.md](diocode-updates.md)。
 
 CI 不可用时的备用办法，步骤和 CI 一样：
 

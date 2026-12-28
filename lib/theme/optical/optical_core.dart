@@ -399,8 +399,12 @@ class OpticalRepaintBoundary extends SingleChildRenderObjectWidget {
 }
 
 class _RenderOpticalBoundary extends RenderProxyBox {
-  _RenderOpticalBoundary(this._enabled, [this._paintOutset = EdgeInsets.zero]);
-  bool _enabled;
+  _RenderOpticalBoundary(bool enabled, [this._paintOutset = EdgeInsets.zero]) {
+    // RenderObject snapshots isRepaintBoundary in its constructor. Treat this
+    // as a new boundary until its first actual paint creates an OffsetLayer.
+    this.enabled = enabled;
+  }
+  bool _enabled = false;
   EdgeInsets _paintOutset;
 
   set enabled(bool value) {

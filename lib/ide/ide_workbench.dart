@@ -19,13 +19,14 @@ import '../workspace/islands.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
 import 'extensions/ide_extensions.dart';
-import 'file_service.dart' show localizedFileError;
+import 'file_service.dart' show IdeFileConflictException, localizedFileError;
 import 'git/commit_message.dart';
 import 'git/git_repository.dart';
 import 'host_paths.dart';
 import 'ide_agent_edits.dart';
 import 'ide_color_theme_picker.dart';
 import 'ide_commands.dart';
+import 'ide_dialog.dart';
 import 'ide_diff_options.dart';
 import 'ide_editor.dart';
 import 'ide_layout.dart';
@@ -718,10 +719,113 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
   /// Errors are error notifications, as VS Code's are.
   void _report(Object error) {
     if (!mounted) return;
+    if (error case IdeFileConflictException(:final path)) {
+      final doc = _conflictDocument(path);
+      if (doc != null) {
+        _notifyFileConflict(doc);
+        return;
+      }
+    }
     _notifications.notify(
       IdeSeverity.error,
       localizedFileError(context.l10n, error),
     );
+  }
+
+  IdeDocument? _conflictDocument(String path) {
+    for (final doc in widget.workspace.documents) {
+      if (!doc.isFile || doc.readOnly) continue;
+      final paths = widget.workspace.pathsFor(doc);
+      if (paths.equals(doc.path, paths.normalize(paths.absolute(path)))) {
+        return doc;
+      }
+    }
+    return null;
+  }
+
+  void _notifyFileConflict(IdeDocument doc) {
+    final l10n = context.l10n;
+    _notifications.notify(
+      IdeSeverity.error,
+      l10n.fileErrorConflict(doc.path),
+      primary: [
+        IdeNotificationAction(
+          l10n.fileConflictCompare,
+          () => unawaited(_compareFileConflict(doc)),
+        ),
+        IdeNotificationAction(
+          l10n.fileConflictOverwrite,
+          () => unawaited(_overwriteFileConflict(doc)),
+        ),
+      ],
+      secondary: [
+        IdeNotificationAction(
+          l10n.fileConflictViewDisk,
+          () => unawaited(_viewFileConflictDisk(doc)),
+        ),
+        IdeNotificationAction(
+          l10n.fileConflictKeepEditing,
+          () => unawaited(_keepEditingFileConflict(doc)),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _compareFileConflict(IdeDocument doc) async {
+    if (!mounted || !widget.workspace.documents.contains(doc)) return;
+    try {
+      await _editors.flush();
+      if (!mounted || !widget.workspace.documents.contains(doc)) return;
+      await widget.workspace.compareWithDisk(
+        doc,
+        label: context.l10n.fileConflictCompareLabel,
+      );
+    } catch (error) {
+      if (mounted) _report(error);
+    }
+  }
+
+  Future<void> _viewFileConflictDisk(IdeDocument doc) async {
+    if (!mounted || !widget.workspace.documents.contains(doc)) return;
+    try {
+      await _editors.flush();
+      if (!mounted || !widget.workspace.documents.contains(doc)) return;
+      await widget.workspace.openDiskVersion(
+        doc,
+        label: context.l10n.fileConflictDiskLabel,
+      );
+    } catch (error) {
+      if (mounted) _report(error);
+    }
+  }
+
+  Future<void> _overwriteFileConflict(IdeDocument doc) async {
+    if (!mounted || !widget.workspace.documents.contains(doc)) return;
+    final l10n = context.l10n;
+    final choice = await showIdeDialog(
+      context,
+      message: l10n.fileConflictOverwriteTitle(doc.name),
+      detail: l10n.fileConflictOverwriteDetail,
+      buttons: [l10n.fileConflictOverwriteConfirm],
+    );
+    if (choice != 0 || !mounted || !widget.workspace.documents.contains(doc)) {
+      return;
+    }
+    try {
+      await _editors.flush();
+      if (!mounted || !widget.workspace.documents.contains(doc)) return;
+      await widget.workspace.overwriteConflict(doc);
+    } catch (error) {
+      if (mounted) _report(error);
+    }
+  }
+
+  Future<void> _keepEditingFileConflict(IdeDocument doc) async {
+    if (!mounted || !widget.workspace.documents.contains(doc)) return;
+    await _editors.select(doc);
+    if (mounted && widget.workspace.documents.contains(doc)) {
+      _editors.focus();
+    }
   }
 
   // --- Editors ---------------------------------------------------------------

@@ -3,12 +3,16 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../../chat/chat_models.dart';
+import '../../conversation/chat_models.dart';
 import '../agent_kernel.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import 'codex_transport.dart';
 
+/// Scripted adapter for MockKernels and protocol tests only. In the app,
+/// Codex runs through PluginClaudeTransport and PluginEventCodec, which
+/// forwards approval messages. This mock models just the decision.
+///
 /// Adapts `codex app-server` to [AgentKernel]. Codex keeps no background
 /// commands and cannot put files back, so it does not declare
 /// [RunsBackgroundTasks] or [RevertsChanges]: those parts of the UI are not

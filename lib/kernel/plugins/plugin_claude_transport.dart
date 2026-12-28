@@ -24,7 +24,7 @@ import 'package:bao_remote/acp.dart'
 import 'package:bao_remote/local.dart' show ClaudeEnvironment;
 import 'package:path/path.dart' as p;
 
-import '../../chat/chat_models.dart';
+import '../../conversation/chat_models.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
 import '../claude_code/claude_code_transport.dart';

@@ -108,7 +108,7 @@ ALPN 是 `baocode/link/2`。iroh 自带 TLS 1.3（双方以各自的 Ed25519 密
 - 配对相关：`hello`、`confirm`、`unpair`
 - 状态与订阅：`state`、`open`、`close`
 - 翻更早的消息：`earlier`（见「会话增量」）
-- 操作会话：`send`、`edit`、`stop`、`answer`、`choose`、`rename`、`pin`、`archive`、`keep`、`undo`
+- 操作会话：`send`、`edit`、`stop`、`answer`、`startPlan`、`choose`、`rename`、`pin`、`archive`、`keep`、`undo`
 - 后台任务：`stopTask`（停任务或子代理）、`output`（命令输出的最后 64K 字符）、`watchOutput` / `unwatchOutput`（订阅命令输出，见下）
 - 文件：`files`（列出项目文件，最多 2 万个，跳过 node_modules 等；附带各会话还没保留的改动）、`read`（读文件，最大 512KB，二进制和过大文件不传；被改过的文件附带改动前的原文，手机据此显示改动）
 - 扩展：`extensions`（本机用户级和各本地项目的技能、MCP、插件、子代理，来自「自定义」用的 `CustomizationStore`）
@@ -143,7 +143,7 @@ ALPN 是 `baocode/link/2`。iroh 自带 TLS 1.3（双方以各自的 Ed25519 密
 - `earlier` 应答的 `items` 为空但 `earlier` 仍是 true（桌面端读历史失败）时，不要自动重试，等用户再点。
 - 桌面端自己加载更早的消息，不会改变手机拿到的条目，只可能让 `earlier` 变化。
 
-应答请求（工具权限审批、提问、计划审批）的格式见 `lib/link/interaction_codec.dart`。手机端的模型在 `../mobile/lib/models/interaction.dart`。
+应答请求（工具权限审批 `t: 'approval'`、提问 `t: 'question'`）的格式见 `lib/link/interaction_codec.dart`，手机端模型在 `../mobile/lib/models/interaction.dart`。计划审批不在 `interaction_codec.dart` 里：它是会话里的 `t: 'plan'` 条目（见 `lib/link/chat_codec.dart`），用户确认后由手机发 `startPlan` 请求（`{"session"}`，见 `packages/bao_link/lib/src/protocol.dart` 和 `lib/link/workspace_bridge.dart` 的 `LinkMethods.startPlan` 分支）。
 
 **推送（iPhone）**：手机拿到通知权限后向 APNs 要 token，连上桌面端时发 `push`：`{"token", "sandbox"?, "needsInput"?, "done"?, "bots"?, "notices"?}`。`token` 是十六进制；`sandbox` 表示开发签名的包（从电脑直装的），走 APNs 的沙盒；`needsInput`、`done` 是手机自己语言里的文案，`{device}` 由桌面端换成自己的名字；`bots` 为 true 时也推 bot 发的消息和提醒，`notices` 按提醒的种类（`waiting`、`failed`、`done`、`running`）给文案，`{title}` 换成那个 agent 的标题。某一类没有文案就不推。桌面端把它和配对信息一起存下（`state/mobile.json`），不带 `token` 就是不要推送了。
 

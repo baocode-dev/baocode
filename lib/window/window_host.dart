@@ -183,6 +183,13 @@ class ChannelWindowHost extends WindowHost {
 
   final PlatformDispatcher _dispatcher;
 
+  bool _singleWindow(String reason) {
+    final warning = 'Falling back to one window: $reason';
+    appEvent('window', warning);
+    debugPrint(warning);
+    return false;
+  }
+
   @override
   Future<bool> start(WindowHostEvents events) async {
     if (kIsWeb || !(AppPlatform.isMacOS || AppPlatform.isWindows)) {
@@ -191,12 +198,13 @@ class ChannelWindowHost extends WindowHost {
     try {
       final available = await channel.invokeMethod<bool>('start') ?? false;
       appEvent('window', 'multiple views ${available ? 'on' : 'off'}');
-      if (!available) return false;
+      if (!available) {
+        return _singleWindow('native multi-view support unavailable');
+      }
     } on MissingPluginException {
-      return false;
+      return _singleWindow('missing window channel');
     } on PlatformException catch (error) {
-      debugPrint('windows.start: $error');
-      return false;
+      return _singleWindow('start failed (${error.code})');
     }
     channel.setMethodCallHandler((call) async {
       final arguments = call.arguments;

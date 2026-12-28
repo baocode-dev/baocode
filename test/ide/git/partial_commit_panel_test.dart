@@ -2,6 +2,7 @@
 // with a check box by each change; one unchecked, the file is checked in
 // part, and the commit takes the others alone, through an index of its own.
 
+import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/ide/git/ide_git_commit_panel.dart';
 import 'package:baocode/ide/ide_diff_options.dart';
 import 'package:flutter/material.dart' show TextField;
@@ -14,6 +15,35 @@ import 'fake_git.dart';
 
 const _head = 'a\nb\nc\nd\ne\nf\ng\nh\n';
 const _file = 'a\nB\nc\nd\ne\nf\ng\nH\n';
+
+class _EncodedTreeFiles extends TreeFiles implements IdeEncodedFiles {
+  _EncodedTreeFiles(super.contents, this.encodings);
+
+  final Map<String, String> encodings;
+
+  @override
+  Future<DecodedFileText> readEncoded(
+    String path, {
+    bool force = false,
+    String? encoding,
+    String defaultEncoding = TextEncodings.utf8Id,
+    bool autoGuess = true,
+  }) async {
+    final text = await read(path, force: force);
+    final resolved = encoding == null || encoding.isEmpty
+        ? encodings[path] ?? defaultEncoding
+        : encoding;
+    return DecodedFileText(text, encoding: TextEncodings.normalizeId(resolved));
+  }
+
+  @override
+  Future<void> writeEncoded(
+    String path,
+    String text, {
+    String? expectedText,
+    String? encoding,
+  }) => write(path, text, expectedText: expectedText);
+}
 
 void main() {
   late FakeGit git;
@@ -112,5 +142,101 @@ void main() {
     await tester.tap(inPanel(find.text('Commit')).last);
     await tester.pumpAndSettle();
     expect(git.stdins, ['a\nB\nc\nd\ne\nf\ng\nH\n']);
+  });
+
+  testWidgets('Amend with every change of a file left out only rewrites '
+      'the message', (tester) async {
+    await pumpWorkbench(
+      tester,
+      const {'lib/a.dart': _file},
+      git: git.repository(),
+      size: const Size(1800, 900),
+    );
+    await tester.pumpAndSettle();
+    await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      inPanel(find.textContaining('a.dart', findRichText: true)).first,
+    );
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(
+        find.byTooltip('Leave This Change Out of the Commit').first,
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(find.byTooltip('Leave This Change Out of the Commit'), findsNothing);
+
+    await tester.tap(inPanel(find.text('Amend')));
+    await tester.pumpAndSettle();
+    await tester.enterText(inPanel(find.byType(TextField)), 'Reword');
+    await tester.tap(inPanel(find.text('Commit')).last);
+    await tester.pumpAndSettle();
+    expect(git.callsTo('hash-object'), isEmpty);
+    expect(git.callsTo('reset'), isEmpty);
+    expect(git.callsTo('commit').single, [
+      'commit',
+      '--quiet',
+      '--amend',
+      '--only',
+      '--allow-empty',
+      '-m',
+      'Reword',
+    ]);
+  });
+
+  testWidgets('a BOM file refuses a partial commit and commits whole', (
+    tester,
+  ) async {
+    final path = inRoot('lib/a.dart');
+    final files = _EncodedTreeFiles(
+      {path: _file},
+      {path: TextEncodings.utf8BomId},
+    );
+    final workspace = await pumpWorkbench(
+      tester,
+      const {},
+      fileService: files,
+      git: git.repository(),
+      size: const Size(1800, 900),
+    );
+    await tester.pumpAndSettle();
+    await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      inPanel(find.textContaining('a.dart', findRichText: true)).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byTooltip('Leave This Change Out of the Commit').last,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(inPanel(find.byType(TextField)), 'Part');
+    await tester.tap(inPanel(find.text('Commit')).last);
+    await tester.pumpAndSettle();
+    expect(git.callsTo('hash-object'), isEmpty);
+    expect(git.callsTo('commit'), isEmpty);
+    expect(
+      workspace.notifications.notifications.any(
+        (note) => note.message.contains('UTF-8 files without a BOM'),
+      ),
+      isTrue,
+    );
+
+    await tester.tap(find.byTooltip('Include This Change in the Commit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(inPanel(find.byType(TextField)), 'Whole');
+    await tester.tap(inPanel(find.text('Commit')).last);
+    await tester.pumpAndSettle();
+    expect(git.callsTo('commit').single, [
+      'commit',
+      '--quiet',
+      '-m',
+      'Whole',
+      '--only',
+      '--',
+      'lib/a.dart',
+    ]);
   });
 }

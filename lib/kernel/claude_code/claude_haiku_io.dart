@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:bao_agent/bao_agent.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
-import '../../chat/chat_models.dart' show ImageAttachment;
+import '../../conversation/chat_models.dart' show ImageAttachment;
 import '../../models/launch_environment.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';

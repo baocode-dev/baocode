@@ -7157,8 +7157,62 @@ abstract class AppLocalizations {
   /// No description provided for @fileErrorConflict.
   ///
   /// In en, this message translates to:
-  /// **'The file changed on disk. Reopen it before saving: {path}'**
+  /// **'The file changed on disk and was not overwritten. Your unsaved edits are still kept: {path}'**
   String fileErrorConflict(String path);
+
+  /// No description provided for @fileConflictCompare.
+  ///
+  /// In en, this message translates to:
+  /// **'Compare'**
+  String get fileConflictCompare;
+
+  /// No description provided for @fileConflictViewDisk.
+  ///
+  /// In en, this message translates to:
+  /// **'View Disk Version'**
+  String get fileConflictViewDisk;
+
+  /// No description provided for @fileConflictOverwrite.
+  ///
+  /// In en, this message translates to:
+  /// **'Overwrite…'**
+  String get fileConflictOverwrite;
+
+  /// No description provided for @fileConflictOverwriteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Overwrite {name}?'**
+  String fileConflictOverwriteTitle(String name);
+
+  /// No description provided for @fileConflictOverwriteDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The file changed on disk. Your unsaved edits will replace the current disk version.'**
+  String get fileConflictOverwriteDetail;
+
+  /// No description provided for @fileConflictOverwriteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Overwrite'**
+  String get fileConflictOverwriteConfirm;
+
+  /// No description provided for @fileConflictKeepEditing.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep Editing'**
+  String get fileConflictKeepEditing;
+
+  /// No description provided for @fileConflictCompareLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Disk ↔ Unsaved'**
+  String get fileConflictCompareLabel;
+
+  /// No description provided for @fileConflictDiskLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'On Disk'**
+  String get fileConflictDiskLabel;
 
   /// No description provided for @fileErrorNotFound.
   ///
@@ -25141,6 +25195,24 @@ abstract class AppLocalizations {
   /// **'{count} waiting on you'**
   String swarmWaitingCount(int count);
 
+  /// No description provided for @swarmAddMonitor.
+  ///
+  /// In en, this message translates to:
+  /// **'+ Monitor (stall checks)'**
+  String get swarmAddMonitor;
+
+  /// No description provided for @swarmAddNarrator.
+  ///
+  /// In en, this message translates to:
+  /// **'+ Narrator (overview)'**
+  String get swarmAddNarrator;
+
+  /// No description provided for @swarmOverview.
+  ///
+  /// In en, this message translates to:
+  /// **'Overview'**
+  String get swarmOverview;
+
   /// No description provided for @swarmDraftPending.
   ///
   /// In en, this message translates to:
@@ -25290,12 +25362,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Custom'**
   String get swarmDraftCustomRole;
-
-  /// No description provided for @swarmDraftPolicyDenied.
-  ///
-  /// In en, this message translates to:
-  /// **'Policy blocked'**
-  String get swarmDraftPolicyDenied;
 
   /// No description provided for @swarmYou.
   ///

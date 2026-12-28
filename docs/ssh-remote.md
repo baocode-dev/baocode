@@ -6,7 +6,7 @@
 - 本机要求：系统自带的 OpenSSH 客户端（`ssh`）
 - Windows 上也能打开 WSL 发行版里的项目（`wsl.exe`，不用 ssh），见 4 节“WSL 发行版”
 - 代码：应用侧 `lib/remote/`，服务端和协议 `packages/bao_remote/`，构建工具 `tool/build_remote_server.dart`
-- 测试：`test/remote/`
+- 测试：`test/remote/`（应用侧集成测试；服务端/协议单测在 `packages/bao_remote/test/`）
 
 ## 目录
 
@@ -101,7 +101,7 @@
 
 远端的服务端是**常驻会话**（第 4 节第 5 步）：ssh 断了，服务端和它启动的终端、Claude Code、语言服务器都继续跑，重连后接回同一个会话。
 
-- **发现断线**：连接被重置时立刻发现；网络无声无息地断掉（Wi-Fi 掉线、休眠、路由丢包，不回 RST）时靠心跳：两边每 5 秒互发一次，应用 30 秒收不到任何字节就当作断线（不用等 ssh 自己的 15 秒 × 3）。
+- **发现断线**：连接被重置时立刻发现；网络无声无息地断掉（Wi-Fi 掉线、休眠、路由丢包，不回 RST）时靠心跳：两边每 5 秒检查一次（`--heartbeat`），有未确认数据或刚写过时发 `A` 确认，完全空闲时每 30 秒发一次保活确认。应用侧连续 **120 秒**（`SshLauncher.silence`）收不到任何字节就当作断线并重连；服务端守护进程对单条链路使用 135 秒静默阈值，超时只断开这条链路、保留会话等待重连（`ResumableChannel` 自己的 30 秒默认值没有被 SSH 应用侧采用）。不用等 ssh 自己的 15 秒 × 3。
 - **接回会话**：断线后马上重连一次；失败后按 1、2、4、8 秒递增，最长 10 秒，一直重试。重连期间状态栏显示“正在重连”，提示里说明远端仍在运行；这期间发出的请求、终端里敲的字都先留着，连上后补发。
 - **不丢、不重**：两边各自给消息计数，断线期间没确认的消息都留着，重连握手时互报“收到了几条”，各自补发对方没收到的。所以终端输出、Claude 的流式输出、文件读写的请求和回复，跨断线都不会丢也不会重复；断线时截断的半行直接丢弃，不会被当成消息。
 - **会话没了才算真断**：远端会话最多等 3 小时（`ServerSession.defaultGrace`）；超时、主机重启或服务端被杀，重连时桥会回 `BAOCODE-GONE`，应用这才按“会话已失效”处理：重新建一个会话（等待 1、2、4… 秒，最长 1 分钟），并发出 `SshHost.reconnected`：
@@ -365,6 +365,18 @@ Haiku 起标题和提交信息**不会**触发自动安装：内核是“自动�
 - `baocode-server code <cwd> <参数…>` 连上那个端口，发一行 `{secret, cwd, args}`；口令不对直接断开（主机上别的用户连不进来）。服务端向应用发请求 `cli/open`，应用按本机 `code` 的规则解析参数，用 `fs/stat` 分辨文件和文件夹，转成 `ssh://主机/路径` 打开（`AppWindows.handleRemoteCode`）；出错时回一句话，命令打印到 stderr 并以 1 退出。应用 15 秒没回（断线了）也报错退出。
 - 从源码直接 `dart bin/baocode_server.dart` 跑的服务端没有可执行文件可调，就不提供 `code`。
 
+### 6.5 权限审批怎么走
+
+远端 Claude 会话的审批有两条通道（内核选择见 6.0）：
+
+- **远端工作区插件（`_onPlugin && RemoteLocation.isRemote(_cwd)`）**：`ClaudeCodeKernel._cliApproval` 会把真实的 `bypassPermissions` 传给远端插件（不映射成 `acceptEdits`）。远端 MCP 服务器（`lib/remote/remote_mcp_server.dart`）按 `RemoteWorkspaceHostCallbacks.permissionMode` / `approvesAll` 判断：
+  - `_authorizeFileMutation`：`approvesAll` / `bypassPermissions` / `acceptEdits` 或已记住的工具直接放行；`plan` 拦截修改；`dontAsk` 拒绝未预批准的请求；其余走 `_promptPermission`。
+  - `_authorizeBash`：`approvesAll` / `bypassPermissions` 直接放行；其余先过 `checkBashAutoAllow`（POSIX shell、工作目录内、非危险命令才自动放行）和 `_alwaysAllowed`，再按 `plan` / `dontAsk` 规则处理，其余走 `_promptPermission`。
+  - `_promptPermission` 调 `callbacks.askPermission`，即 `plugin_claude_transport.dart` 的 `_askRemotePermission`，经 `_sendCanUseTool` 回到本机宿主 UI 弹审批；用户允许/拒绝（以及是否记住）的结果再返回远端。外层远端工具请求在 `_isOuterRemoteApproval` 命中时，`_askApproval` 直接回 `allowOnce`，避免同一动作在两端重复询问。
+- **本机 CLI / 本地插件 / 非插件通道（含远端 CLI 或内置内核进程）**：`_cliApproval` 把 Full access（`bypassPermissions`）映射为 `acceptEdits`（Claude CLI 在 root 等场景拒绝 `bypassPermissions`，且不能随意切换）。未预批准的请求回到本机 `ClaudeCodeKernel._permission` 处理：Full access 下 `_fullAccessAllows` 会放行绝大多数请求，但命中 `_askedInFullAccess`（用户自己的 ask 规则、需要用户交互的工具、宿主/组织要求拦截的动作）、用户提问或 Plan 分类器保留项时仍会弹给本机用户。
+
+排障时先确认当前是不是远端工作区插件以及 `permissionMode` 的值；入口在 `lib/kernel/claude_code/claude_code_kernel.dart` 的 `_cliApproval` / `_permission` / `_fullAccessAllows`，以及 `lib/kernel/plugins/plugin_claude_transport.dart` 的 `_askRemotePermission` / `_isOuterRemoteApproval`。
+
 ---
 
 ## 7. 远端主机上的文件
@@ -394,8 +406,8 @@ Haiku 起标题和提交信息**不会**触发自动安装：内核是“自动�
 
 ## 8. 协议
 
-- **传输**：ssh 的 stdin/stdout（桥接到会话守护进程），外面一层可续传通道（`ResumableChannel`，`resumable_channel.dart`），里面一行一条 JSON-RPC 2.0 消息（`RpcPeer`）。通道的每一行：`H<n>` 握手（我已收到你 n 条），`:<消息>` 一条消息，`A<n>` 确认兼心跳。一条连接开始时两边先互发 `H`，再补发对方没收到的；`A` 每 5 秒（`--heartbeat`）和每收到 64 条发一次，确认过的消息才从缓存里删掉。没连着时缓存超过 128MB，会话结束（`overflow`）。stderr 只用于日志。不带 `--session` 直接运行时，服务端还是旧的方式：stdin/stdout 直接是 JSON-RPC，连接断了就结束。
-- **版本**：`RemoteProtocol.version`（目前是 14），握手时检查。因为每个应用构建在远端都有自己的服务端目录，正常情况下版本不会对不上。
+- **传输**：ssh 的 stdin/stdout（桥接到会话守护进程），外面一层可续传通道（`ResumableChannel`，`resumable_channel.dart`），里面一行一条 JSON-RPC 2.0 消息（`RpcPeer`）。通道的每一行：`H<n>` 握手（我已收到你 n 条），`:<消息>` 一条消息，`A<n>` 确认兼心跳。一条连接开始时两边先互发 `H`，再补发对方没收到的；每 5 秒检查一次（`--heartbeat`），有未确认数据或刚写过时发确认，每收到 64 条或累计约 1MB 也会确认，完全空闲时每 30 秒发一次保活确认。应用侧连续 120 秒、服务端守护进程对单条链路连续 135 秒没收到任何字节就断开链路（见 2.3）；确认过的消息才从缓存里删掉。没连着时缓存超过 128MB，会话结束（`overflow`）。stderr 只用于日志。不带 `--session` 直接运行时，服务端还是旧的方式：stdin/stdout 直接是 JSON-RPC，连接断了就结束。
+- **版本**：`RemoteProtocol.version`（目前是 15），握手时检查。因为每个应用构建在远端都有自己的服务端目录，正常情况下版本不会对不上。
 - **异常跨端传递**：服务端抛出的异常转成带 `data.type` 的错误（`RpcError.from`），应用侧再还原成同一种异常（`toException`）。例如 `IdeFileNotFoundException`、`IdeGitException`、`IdeGitUnavailableException`（携带 `notInstalled`）、`ClaudeUnavailable`、`ClaudeNotInstalled`、`ClaudeDownloadFailed`、`LspInstallException`。其他异常变成 `RemoteException`，只保留消息文本。
 - **流**（监听、搜索、安装进度）：请求返回流 id，数据用 `stream/data` 通知发送，结束是 `stream/done` 或 `stream/error`，应用可以用 `stream/cancel` 提前结束。
 - **进程**（Claude、语言服务器、命令）：`process/start` 返回 id 和 pid，输出用 `process/output`，退出用 `process/exit`。会话失效时（不是一次断线），应用这边所有进程按退出码 `-1`（`RemoteProcess.lostExitCode`）处理。
@@ -460,9 +472,9 @@ dart run tool/build_remote_server.dart --all        # 七份没编全就失败�
 
 安装包**不带服务端二进制**，只带 `VERSION` 和 `servers.json`。七个二进制合起来有几十 MB，大多数用户不连远程，而每台主机只需要其中一个平台。
 
-- **打包**：`tool/build_macos.dart` 和 `tool/build_windows.dart` 先编译到 `build/remote/`（CI 里由单独的 `remote` 任务在 macOS 机器上把四份都编一次，在那台 Mac 上直接跑一遍两份 macOS 版（`tool/test_remote_server_macos.sh`，Intel 版经 Rosetta），再由 `remote-linux` 任务在 Docker 里的几个 Linux 发行版上各跑一遍 `tool/test_remote_server.sh`，两个打包脚本带 `--remote-built` 直接用它），再只把 `VERSION`、`servers.json` 放进 `BaoCode.app/Contents/Resources/remote/`（Windows 是 `<bundle>\remote\`），`.gz` 放到 `build/installers/remote/<VERSION>/`。
+- **打包**：本机不带 `--build-only` / `--remote-built` / `--remote-release` 运行 `tool/build_macos.dart` / `tool/build_windows.dart` 时会先编译服务端到 `build/remote/`；带 `--remote-built` 则复用已经有的 `build/remote/`。DioCode fork 的发版工作流（`.github/workflows/release.yml`）不走本机编译：`remote` 任务运行 `dart tool/fetch_remote_server.dart 2.0.17.50-4f4ed0ca3753 --out build/remote` 下载并校验上游固定版本的 `servers.json`，各平台打包时只把 `VERSION`、`servers.json` 放进 `BaoCode.app/Contents/Resources/remote/`（Windows 是 `<bundle>\remote\`）；上游 BaoCode 才会在 `release.yml` 里编译服务端并跑 `test_remote_server_macos.sh` / `test_remote_server.sh`。
 - **单独发布**：推一个 `server-*` 标签，CI（`remote.yml`）编译、测试并上传到 `releases/remote/<VERSION>/`，更新 `releases/remote/latest.json`；本机打包时用 `--remote-release [VERSION]` 带上这份的 `servers.json`，不在本机编译（docs/release.md 第 3 节）。
-- **发布**：把 `build/installers/remote/<VERSION>/` 里的 `.gz` 上传到 `https://dl.baocode.dev/releases/remote/<VERSION>/`。**要在安装包发出去之前上传**，否则这个版本连不了远程（CI 会按这个顺序传，见 docs/release.md）。旧版本的目录要一直保留，因为装着旧版的用户还要下载。
+- **发布**：上游 BaoCode 会把 `build/installers/remote/<VERSION>/` 里的 `.gz` 上传到 `https://dl.baocode.dev/releases/remote/<VERSION>/`，并且要在安装包发出去之前上传。DioCode fork 的 `release.yml` 不执行这一步：安装包里的 `servers.json` 指向 `dl.baocode.dev` 上固定版本 `2.0.17.50-4f4ed0ca3753` 的 `.gz`，因此这个上游目录必须保留且可下载；升级固定版本时要先确认新的上游清单和对应 `.gz` 可用。旧版本的目录要一直保留，因为装着旧版的用户还要下载。
 - **下载**：第一次连某个平台的主机时，应用下载对应的 `.gz`，按 `servers.json` 校验大小和 SHA-256，存到数据目录的 `cache/remote-server/<VERSION>/`，之后照旧经 ssh 推送到主机（第 4 节第 4 步）。远端主机不需要能上网。下载完会删掉其他版本的缓存；同时连多台同平台的主机只下载一次。
 - **安全**：`servers.json` 在安装包里，跟着应用一起签名，所以下载到的只能是这个版本编出来的那份；被替换的文件校验不过，连接报 `server` 失败。
 - 下载失败或校验不过，连接失败，报错里带着下载地址；下次连接重试。
@@ -557,7 +569,7 @@ flutter analyze
 1. **准备**：一台 Linux x64 或 arm64 主机（或打开了“远程登录”的 Mac），`~/.ssh/config` 里配好别名，终端里 `ssh <别名>` 能免密登录。开发时直接 `flutter run`（会自动编译服务端），或先执行 `dart run tool/build_remote_server.dart`。
 2. **连接和引导安装**：通过“打开远程项目”连接，确认远端出现了 `~/.baocode-server/<VERSION>/baocode-server`，状态栏显示 `SSH: <别名>`；第二次连接不会再上传。
 3. **文件、Git、搜索、终端**：打开、编辑、保存文件；新建和删除文件；在远端另开 shell 改文件，界面会刷新；Git 面板的状态、暂存、提交；全文搜索；终端能输入，窗口大小和 shell 集成正常。
-4. **断线和重连**：终端里跑一个持续输出的命令、Claude 正在回复时，断开网络（关 Wi-Fi 或拔网线，30 秒以上）或杀掉本机的 ssh 进程：状态栏变成“正在重连”，恢复后自动连上；终端里的命令没断、断网期间的输出都补上了，Claude 的回复接着出来。远端 `pkill -f 'baocode-server --daemon'` 模拟会话没了：文件监听恢复，语言服务器重启，未保存的修改还在。
+4. **断线和重连**：终端里跑一个持续输出的命令、Claude 正在回复时，断开网络（关 Wi-Fi 或拔网线，超过 120 秒）或杀掉本机的 ssh 进程（立即触发）：状态栏变成“正在重连”，恢复后自动连上；终端里的命令没断、断网期间的输出都补上了，Claude 的回复接着出来。远端 `pkill -f 'baocode-server --daemon'` 模拟会话没了：文件监听恢复，语言服务器重启，未保存的修改还在。
 5. **密码登录**：只开密码登录的主机会弹窗；输错会提示“不正确”再问；勾选记住后，退出应用再连不再弹窗，钥匙串里有 `BaoCode` 服务下 `ssh:<主机>:…` 的条目；在主机上改掉密码后再连，会重新弹窗，旧条目被删掉。可以用 Docker 起一个只允许密码登录的 sshd 来测。
 6. **失败场景**：取消密码弹窗：应直接报错，不会一直重试，点状态栏可以重连。`known_hosts` 里没有的主机直接连上并记下指纹；改掉 `known_hosts` 里它的记录再连，报指纹变了，点“移除旧指纹并重新连接”后能连上。
 6.1 **新增服务器**：选择框里“新增 SSH 服务器…”，用密码、私钥各加一台，再加一台经跳板机的；保存并连接都能连上，重启应用后仍在，编辑按钮能改。内核选“自动”：远端没装 claude、用上游模型时，对话由内置内核跑起来，不会去装 CLI；装了就用它。

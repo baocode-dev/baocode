@@ -400,7 +400,12 @@ void main() {
         server('ok'),
         server('broken'),
         server('off', enabled: false),
+        server('switched-off'),
       ];
+    final oldSwitches = ExtensionSwitches.current;
+    ExtensionSwitches.current = () =>
+        const ExtensionSwitches(disabledServers: {'switched-off'});
+    addTearDown(() => ExtensionSwitches.current = oldSwitches);
     final asked = <String>[];
     CustomizeView.mcpProber = (config, {cwd}) async {
       final name = (config['args'] as List).single as String;
@@ -489,13 +494,17 @@ void main() {
           server: {'command': 'git-mcp'},
         ),
       ];
-    CustomizeView.mcpProber = (config, {cwd}) async => const McpProbeResult(
-      McpProbeStatus.connected,
-      tools: [
-        (name: 'status', description: 'Shows the status'),
-        (name: 'push', description: ''),
-      ],
-    );
+    var requests = 0;
+    CustomizeView.mcpProber = (config, {cwd}) async {
+      requests++;
+      return const McpProbeResult(
+        McpProbeStatus.connected,
+        tools: [
+          (name: 'status', description: 'Shows the status'),
+          (name: 'push', description: ''),
+        ],
+      );
+    };
     var kept = ExtensionSwitches.none;
     ExtensionSwitches.current = () => kept;
     ExtensionSwitches.save = (switches) async => kept = switches;
@@ -541,6 +550,12 @@ void main() {
     expect(kept.disabledServers, {'git'});
     expect(on('status'), isFalse);
     expect(tester.widget<IdeSwitch>(switchOf('status').first).enabled, isFalse);
+    expect(requests, 1);
+    await tester.tap(switchOf('git').first);
+    await tester.pumpAndSettle();
+    expect(requests, 2);
+    expect(on('status'), isTrue);
+    expect(on('push'), isFalse);
   });
 
   testWidgets('Settings → Customize edits a skill in place, without a title '
