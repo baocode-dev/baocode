@@ -382,6 +382,76 @@ class A {
     expect(await syntax.colorize('no-such-language', 'x'), isNull);
   });
 
+  Color? colorOf(List<TextSpan> spans, String text) =>
+      spans.firstWhere((span) => span.text == text).style?.color;
+
+  test(
+    'falls back to Monarch for languages without a TextMate grammar',
+    () async {
+      const code = 'class A {\n  /* one\ntwo */\n  val b = 2;\n}\n';
+      final spans = (await syntax.colorize('kotlin', code))!;
+      expect(spans, hasLength(6));
+      // Spans cover each line exactly.
+      final lines = code.split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        expect(
+          spans[i].map((span) => span.text).join(),
+          lines[i],
+          reason: 'line ${i + 1}',
+        );
+      }
+      // Monaco's built-in vs-dark keyword color (pinned in theme_assets_test).
+      expect(colorOf(spans[3], 'val'), const Color(0xff569cd6));
+      // A block comment keeps its color across lines, and it is not the
+      // keyword's.
+      final opened = colorOf(spans[1], '/* one');
+      final comment = colorOf(spans[2], 'two */');
+      expect(opened, isNotNull);
+      expect(comment, opened);
+      expect(comment, isNot(colorOf(spans[3], 'val')));
+      // By its fence aliases (case-insensitive) too.
+      for (final alias in const ['kt', 'KT', 'kts']) {
+        final aliased = await syntax.colorize(alias, 'fun main() {}');
+        expect(aliased, isNotNull, reason: alias);
+        expect(colorOf(aliased!.single, 'fun'), const Color(0xff569cd6));
+      }
+
+      // A file Monarch highlights, by path: the IDE contract that
+      // languageIdForPath answers null for it is kept.
+      expect(await syntax.languageIdForPath('/w/Main.kt'), isNull);
+      final fromPath = await syntax.colorizeForPath('/w/Main.kt', 'val x = 1;');
+      expect(fromPath, hasLength(1));
+      expect(colorOf(fromPath!.single, 'val'), const Color(0xff569cd6));
+
+      // TextMate languages keep going through TextMate.
+      final ts = await syntax.colorizeForPath('/w/a.ts', 'let x = 1;');
+      expect(ts, isNotNull);
+      expect(colorOf(ts!.single, 'let'), isNot(const Color(0xff569cd6)));
+      // No grammar knows the file: still no highlighting.
+      expect(await syntax.colorizeForPath('/w/notes', 'plain'), isNull);
+
+      // Disposed instances answer null on both colorize and colorizeForPath.
+      final disposed = TextMateSyntax(
+        themes: WorkbenchThemeService.instance,
+        launch: () async => null,
+      )..dispose();
+      expect(await disposed.colorize('kotlin', 'val x = 1;'), isNull);
+      expect(
+        await disposed.colorizeForPath('/w/Main.kt', 'val x = 1;'),
+        isNull,
+      );
+    },
+  );
+
+  test('the Monarch fallback follows the theme type', () async {
+    final themes = WorkbenchThemeService.instance;
+    final dark = await syntax.colorize('kotlin', 'val x = 1;');
+    expect(colorOf(dark!.single, 'val'), const Color(0xff569cd6));
+    await themes.setColorTheme(ThemeSettingDefaults.colorThemeLight);
+    final light = await syntax.colorize('kotlin', 'val x = 1;');
+    expect(colorOf(light!.single, 'val'), const Color(0xff0000ff));
+  });
+
   test('colors PHP code blocks without <?php using source.php without '
       'changing .php documents or file citations', () async {
     const bare =
@@ -527,8 +597,17 @@ class A {
     addTearDown(unavailable.dispose);
     expect(await unavailable.languageIdForPath('/w/a.ts'), isNull);
     expect(await unavailable.theme, isNull);
-    expect(await unavailable.colorize('typescript', 'let x;'), isNull);
     expect(unavailable.open('typescript', DocumentSnapshot('')), isNull);
+    // colorize and colorizeForPath still answer by Monarch without a worker.
+    final monarch = await unavailable.colorize('typescript', 'let x;');
+    expect(monarch!.single.map((span) => span.text).join(), 'let x;');
+    expect(colorOf(monarch.single, 'let'), const Color(0xff569cd6));
+    final byPath = await unavailable.colorizeForPath(
+      '/w/Main.kt',
+      'val x = 1;',
+    );
+    expect(colorOf(byPath!.single, 'val'), const Color(0xff569cd6));
+    expect(await unavailable.colorize('no-such-language', 'x'), isNull);
   });
 
   test('syntaxes share one worker until the last is done with it', () async {

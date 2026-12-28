@@ -22,6 +22,8 @@ import '../monaco/flutter/document_snapshot.dart';
 import '../monaco/flutter/language_assets.dart';
 import '../monaco/flutter/language_configuration_assets.dart';
 import '../monaco/flutter/language_overrides.dart';
+import '../monaco/flutter/monaco_syntax.dart';
+import '../monaco/flutter/theme_assets.dart';
 import '../monaco/vs/base/common/color.dart' as vs;
 import '../monaco/vs/editor/common/core/misc/eol_counter.dart';
 import '../monaco/vs/editor/common/encoded_token_attributes.dart'
@@ -31,6 +33,7 @@ import '../monaco/vs/editor/common/languages/language_configuration_registry.dar
 import '../monaco/vs/editor/common/services/languages_registry.dart';
 import '../monaco/vs/editor/common/tokens/contiguous_tokens_store.dart';
 import '../monaco/vs/editor/common/tokens/line_tokens.dart';
+import '../monaco/vs/platform/theme/common/theme.dart';
 import '../monaco/vs/workbench/services/text_mate/browser/text_mate_tokenization_feature_impl.dart';
 import '../monaco/vs/workbench/services/text_mate/common/tm_scope_registry.dart';
 import '../monaco/vs/workbench/services/themes/common/color_theme_data.dart';
@@ -43,23 +46,30 @@ import 'textmate_worker.dart';
 Future<TextMateWorkerChannel?> Function() textMateWorkerLauncher =
     spawnTextMateWorker;
 
-/// VS Code language ids of languages Monaco's Monarch grammars (the
-/// fallback) know by another id, as by the files each claims.
+/// VS Code language ids and common fence aliases of languages Monaco's
+/// Monarch grammars (the fallback) know by another id, as by the files each
+/// claims.
 const Map<String, String> _monarchLanguageIds = {
   'shellscript': 'shell',
+  'bash': 'shell',
+  'zsh': 'shell',
   'javascriptreact': 'javascript',
+  'jsx': 'javascript',
   'typescriptreact': 'typescript',
+  'tsx': 'typescript',
   'properties': 'ini',
   'dockercompose': 'yaml',
   'cuda-cpp': 'cpp',
   'jade': 'pug',
+  'kt': 'kotlin',
+  'kts': 'kotlin',
 };
 
 /// The Monarch language for a VS Code language id (or any other language
 /// name, unchanged): for code named by its VS Code language, such as the
 /// editor's, when Monarch colors it.
 String monarchLanguageIdFor(String language) =>
-    _monarchLanguageIds[language] ?? language;
+    _monarchLanguageIds[language.trim().toLowerCase()] ?? language;
 
 /// A color theme as the editor paints it.
 class TextMateEditorTheme {
@@ -338,7 +348,9 @@ abstract interface class TextMateThemeSource implements Listenable {
 /// TextMate highlighting for one editor: VS Code's grammars and theme, with
 /// tokenization in a worker. Unavailable (every method answers null) on the
 /// web, where the native Oniguruma library does not load, or without the
-/// assets; the editor highlights with Monarch then.
+/// assets; the editor highlights with Monarch then. [colorize] and
+/// [colorizeForPath] fall back to Monarch themselves, for the languages no
+/// TextMate grammar covers.
 class TextMateSyntax {
   TextMateSyntax({
     AssetBundle? bundle,
@@ -542,20 +554,23 @@ class TextMateSyntax {
   static Future<void> loadLanguages({AssetBundle? bundle}) =>
       _Resources.load(bundle ?? rootBundle);
 
-  /// The VS Code language of the file at [path]
-  /// (`guessLanguageIdByFilepathOrFirstLine`) when a grammar highlights it;
-  /// null when Monarch does: a language pack's Monarch grammar claims the
-  /// file, or VS Code has no grammar for it.
-  Future<String?> languageIdForPath(String path, {String? firstLine}) async {
+  Future<({String? textMateId, String? monarchId})> _resolvePath(
+    String path, {
+    String? firstLine,
+  }) async {
     final runtime = await _ready();
-    if (runtime == null) return null;
+    if (_disposed) return (textMateId: null, monarchId: null);
     final monarch = await _monarch.registrationForPath(
       path,
       firstLine: firstLine,
     );
+    if (_disposed) return (textMateId: null, monarchId: null);
+    if (runtime == null) {
+      return (textMateId: null, monarchId: monarch?.id);
+    }
     if (monarch != null &&
         monarch.assetId.startsWith(MonacoLanguageAssets.packAssetPrefix)) {
-      return null;
+      return (textMateId: null, monarchId: monarch.id);
     }
     final languageId =
         EditorLanguageOverrides.instance.of(path) ??
@@ -564,11 +579,19 @@ class TextMateSyntax {
             .firstOrNull;
     if (languageId == null ||
         !runtime.resources.grammarLanguages.contains(languageId)) {
-      return null;
+      return (textMateId: null, monarchId: monarch?.id);
     }
     await _preloadComments(runtime, languageId);
-    return languageId;
+    if (_disposed) return (textMateId: null, monarchId: null);
+    return (textMateId: languageId, monarchId: null);
   }
+
+  /// The VS Code language of the file at [path]
+  /// (`guessLanguageIdByFilepathOrFirstLine`) when a grammar highlights it;
+  /// null when Monarch does: a language pack's Monarch grammar claims the
+  /// file, or VS Code has no grammar for it.
+  Future<String?> languageIdForPath(String path, {String? firstLine}) async =>
+      (await _resolvePath(path, firstLine: firstLine)).textMateId;
 
   Future<void> _preloadComments(_Runtime runtime, String languageId) {
     final ids = <String>{languageId};
@@ -590,6 +613,80 @@ class TextMateSyntax {
       }
     }
     return runtime.resources.languages.preloadComments(ids);
+  }
+
+  /// Monarch highlighting for what TextMate has no grammar for: the
+  /// service holds the tokenizers, the themes are the built-in ones of the
+  /// workbench theme's type, as the editor's Monarch fallback paints with.
+  MonacoSyntaxService? _monarchService;
+  final Map<ThemeTypeSelector, Future<MonacoBuiltinTheme?>> _monarchThemes = {};
+
+  /// Monaco's built-in theme of the workbench theme's type; gone from the
+  /// cache when it fails, to be tried again.
+  Future<MonacoBuiltinTheme?> _monarchTheme() {
+    final selector = getThemeTypeSelector(_themes.colorTheme.type);
+    return _monarchThemes.putIfAbsent(selector, () async {
+      try {
+        return await MonacoThemeAssets(bundle: _bundle).load(selector.value);
+      } catch (error, stack) {
+        _monarchThemes.remove(selector);
+        _reportError(error, stack);
+        return null;
+      }
+    });
+  }
+
+  /// [code] in the language named [language] with Monarch, in the built-in
+  /// theme's colors; null when Monarch has no grammar by that name.
+  Future<List<List<TextSpan>>?> _colorizeMonarch(
+    String language,
+    String code, {
+    bool resolvedId = false,
+  }) async {
+    if (_disposed) return null;
+    final theme = await _monarchTheme();
+    if (_disposed || theme == null) return null;
+    final service = _monarchService ??= MonacoSyntaxService(assets: _monarch);
+    final spans = resolvedId
+        ? await service.colorizeLanguage(language, code, theme.styleForToken)
+        : await service.colorize(language, code, theme.styleForToken);
+    return _disposed ? null : spans;
+  }
+
+  static String? _firstLineOf(String code) {
+    if (code.isEmpty) return null;
+    final end = code.indexOf('\n');
+    final line = end == -1 ? code : code.substring(0, end);
+    final trimmed = line.endsWith('\r')
+        ? line.substring(0, line.length - 1)
+        : line;
+    return trimmed.startsWith('\uFEFF') ? trimmed.substring(1) : trimmed;
+  }
+
+  /// [code], from the file at [path], in its language a line at a time:
+  /// TextMate's where a grammar highlights the file, Monarch's where none
+  /// does (a language pack's grammar, or a language VS Code has no grammar
+  /// for, such as Kotlin); null when neither knows the file.
+  ///
+  /// Unlike [languageIdForPath] — the editor's pick, null for the files it
+  /// highlights with Monarch itself — a null answer here is only no
+  /// highlighting, for a file no grammar claims.
+  Future<List<List<TextSpan>>?> colorizeForPath(
+    String path,
+    String code, {
+    String? firstLine,
+  }) async {
+    if (_disposed) return null;
+    final resolved = await _resolvePath(
+      path,
+      firstLine: firstLine ?? _firstLineOf(code),
+    );
+    if (_disposed) return null;
+    if (resolved.textMateId case final id?) return colorize(id, code);
+    if (resolved.monarchId case final id?) {
+      return _colorizeMonarch(id, code, resolvedId: true);
+    }
+    return null;
   }
 
   /// How token metadata numbers languages (`LanguageIdCodec`), once
@@ -639,8 +736,12 @@ class TextMateSyntax {
 
   /// [code] in the language named [language] (an id or alias,
   /// `getLanguageIdByLanguageName`), styled a line at a time, as
-  /// `tokenizeToString` colors code blocks in hovers; null when TextMate is
-  /// unavailable or has no grammar by that name.
+  /// `tokenizeToString` colors code blocks in hovers; null when neither
+  /// TextMate nor Monarch has a grammar by that name.
+  ///
+  /// When TextMate is unavailable or has no grammar for the language
+  /// (Kotlin and the other Monarch-only ones), Monarch colors it with the
+  /// built-in theme of the workbench theme's type.
   ///
   /// When [snippet] is true (standalone fenced code blocks, not file path
   /// excerpts), bare PHP code without a PHP open tag is highlighted with
@@ -650,13 +751,22 @@ class TextMateSyntax {
     String code, {
     bool snippet = false,
   }) async {
+    if (_disposed) return null;
     final runtime = await _ready();
-    if (runtime == null) return null;
-    final registry = runtime.resources.registry;
-    final languageId = registry.getLanguageIdByLanguageName(language);
-    if (languageId == null ||
+    if (_disposed) return null;
+    final languageId = runtime?.resources.registry.getLanguageIdByLanguageName(
+      language,
+    );
+    if (runtime == null ||
+        languageId == null ||
         !runtime.resources.grammarLanguages.contains(languageId)) {
-      return null;
+      // No TextMate grammar for it: Monarch, as the editor highlights
+      // these, by the id it knows the language by (a VS Code alias maps
+      // through the registry, `kt`/`kts` map to Monarch's `kotlin`).
+      return _colorizeMonarch(
+        monarchLanguageIdFor(languageId ?? language),
+        code,
+      );
     }
     final document = DocumentSnapshot(code);
     final lines = [

@@ -6292,11 +6292,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   // A method's, the same each build (see [CodeCitationScope.syntax]).
   TextMateSyntax _codeSyntax() => _chatSyntax;
 
-  Future<List<List<TextSpan>>?> _colorizeCode(String path, String code) async {
-    final syntax = _chatSyntax;
-    final language = await syntax.languageIdForPath(path);
-    return language == null ? null : syntax.colorize(language, code);
-  }
+  Future<List<List<TextSpan>>?> _colorizeCode(String path, String code) =>
+      _chatSyntax.colorizeForPath(path, code);
 
   Future<List<List<TextSpan>>?> _colorizeCodeBlock(
     String language,
