@@ -91,6 +91,46 @@
       "hosts": [
         "bbchat.vip"
       ]
+    },
+    {
+      "id": "akl",
+      "name": "阿卡丽源头站",
+      "url": "https://aklhaode199.xyz",
+      "logo": "akl.png",
+      "description": {
+        "en": "Claude, GPT, Gemini and more",
+        "zh": "一站接入 Claude、GPT、Gemini 等模型"
+      },
+      "hosts": [
+        "aklhaode199.xyz",
+        "akl.aklhaode199.xyz"
+      ]
+    },
+    {
+      "id": "fengxiang",
+      "name": "风向",
+      "url": "https://sub.yoxiang1996.xyz",
+      "logo": "fengxiang.svg",
+      "description": {
+        "en": "Multi-model API, pay as you go",
+        "zh": "一个接口接入多种模型，按量计费"
+      },
+      "hosts": [
+        "sub.yoxiang1996.xyz"
+      ]
+    },
+    {
+      "id": "starbridge",
+      "name": "StarBridge",
+      "url": "https://api.careke.cn",
+      "logo": "starbridge.png",
+      "description": {
+        "en": "One-stop multi-model AI API gateway",
+        "zh": "一站式多模型 AI API 接入平台"
+      },
+      "hosts": [
+        "api.careke.cn"
+      ]
     }
   ]
 }
