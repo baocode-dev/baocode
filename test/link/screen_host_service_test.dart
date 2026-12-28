@@ -1393,4 +1393,241 @@ void main() {
 
     expect(host.injectedInputs, [keyDown.toNativePayload()]);
   });
+
+  test(
+    'applies video stream priority hook below control/interactive',
+    () async {
+      final fakeHost = _FakeBaoScreenHost();
+      int? appliedPriority;
+      final service = ScreenHostService(
+        host: fakeHost,
+        onApplyStreamPriority: (channel, priority) {
+          appliedPriority = priority;
+        },
+      )..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      addTearDown(channel.close);
+      await pumpEventQueue();
+
+      expect(appliedPriority, ScreenStreamPriority.video);
+      expect(appliedPriority!, lessThan(ScreenStreamPriority.interactive));
+      expect(appliedPriority!, lessThan(ScreenStreamPriority.control));
+    },
+  );
+
+  test(
+    'closed-loop FrameAck drops excess P-frames, steps down without IDR, and '
+    'honors gated needIdr at lowered bitrate',
+    () async {
+      var nowMs = 0;
+      final fakeHost = _FakeBaoScreenHost();
+      final service = ScreenHostService(
+        host: fakeHost,
+        maxInFlightFrames: 2,
+        idrSafeInFlight: 1,
+        idrCooldown: const Duration(milliseconds: 1500),
+        rateClockMs: () => nowMs,
+      )..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair(
+        path: const LinkPath(LinkPathKind.direct),
+      );
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'control',
+      });
+      final received = <ScreenPacket>[];
+      final sub = channel.incoming.listen(
+        (bytes) => received.add(ScreenProtocol.decode(bytes)),
+      );
+      addTearDown(sub.cancel);
+      await pumpEventQueue();
+
+      final initialBitrate = fakeHost.startCalls.single['bitrateKbps']! as int;
+
+      // Frame 1 (IDR) arrives and is ACKed at 30ms RTT -> enables closed-loop.
+      fakeHost.framesController.add(_frame(idr: true, tsMs: 1));
+      await pumpEventQueue();
+      nowMs = 30;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 1, clientTsMs: 30),
+        ),
+      );
+      await pumpEventQueue();
+
+      // Frames 2 and 3 fill maxInFlightFrames=2 while sendRaw returns <1ms.
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 2));
+      await pumpEventQueue();
+      nowMs = 40;
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 3));
+      await pumpEventQueue();
+
+      // Frame 4 exceeds hard cap and must be dropped on the host.
+      nowMs = 50;
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 4));
+      await pumpEventQueue();
+
+      final videosBeforeAck = received.whereType<VideoFramePacket>().toList();
+      expect(videosBeforeAck.map((v) => v.seq), [1, 2, 3]);
+
+      // Delayed ACK for frame 2 (250ms RTT) triggers step-down with NO IDR.
+      nowMs = 280;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(
+            lastDecodedSeq: 2,
+            clientTsMs: 280,
+            flags: FrameAckPacket.flagNeedIdr,
+          ),
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(fakeHost.updateCalls, isNotEmpty);
+      final congestionUpdate = fakeHost.updateCalls.last;
+      expect(congestionUpdate['forceIdr'], isFalse);
+      final loweredBitrate = congestionUpdate['bitrateKbps']! as int;
+      expect(loweredBitrate, lessThan(initialBitrate));
+
+      // Drain frame 3 right after congestion (inFlightFrames drops to 0, still
+      // inside 1.5s post-congestion cooldown -> recovery IDR stays deferred).
+      nowMs = 300;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 3, clientTsMs: 300),
+        ),
+      );
+      await pumpEventQueue();
+      expect(
+        fakeHost.updateCalls.where((call) => call['forceIdr'] == true),
+        isEmpty,
+      );
+
+      // Still suppressed at +520ms post-congestion.
+      nowMs = 800;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 3, clientTsMs: 800),
+        ),
+      );
+      await pumpEventQueue();
+      expect(
+        fakeHost.updateCalls.where((call) => call['forceIdr'] == true),
+        isEmpty,
+      );
+
+      // Once 1.5s cooldown elapses after congestion and inFlightFrames <= 1,
+      // the pending needIdr emits exactly once at the lowered bitrate.
+      nowMs = 1800;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 3, clientTsMs: 1800),
+        ),
+      );
+      await pumpEventQueue();
+
+      final idrCalls = fakeHost.updateCalls
+          .where((call) => call['forceIdr'] == true)
+          .toList();
+      expect(idrCalls, hasLength(1));
+      expect(idrCalls.single['bitrateKbps'], loweredBitrate);
+
+      // Recovery-only StreamConfigJson(needIdr: true) during 1.5s cooldown must
+      // NOT emit another IDR or restore peak bitrate.
+      nowMs = 2200;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const StreamConfigPacket(config: ScreenStreamConfig(needIdr: true)),
+        ),
+      );
+      await pumpEventQueue();
+      expect(
+        fakeHost.updateCalls.where((call) => call['forceIdr'] == true),
+        hasLength(1),
+      );
+
+      // After 1.5s cooldown expires, StreamConfigJson(needIdr: true) emits a
+      // single IDR still using the lowered bitrate.
+      nowMs = 3400;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const StreamConfigPacket(config: ScreenStreamConfig(needIdr: true)),
+        ),
+      );
+      await pumpEventQueue();
+      final finalIdrCalls = fakeHost.updateCalls
+          .where((call) => call['forceIdr'] == true)
+          .toList();
+      expect(finalIdrCalls, hasLength(2));
+      expect(finalIdrCalls.last['bitrateKbps'], loweredBitrate);
+    },
+  );
+
+  test(
+    'legacy client without FrameAck continues streaming without window drops',
+    () async {
+      final fakeHost = _FakeBaoScreenHost();
+      final service = ScreenHostService(host: fakeHost, maxInFlightFrames: 2)
+        ..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'Old Phone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      final received = <ScreenPacket>[];
+      final sub = channel.incoming.listen(
+        (bytes) => received.add(ScreenProtocol.decode(bytes)),
+      );
+      addTearDown(sub.cancel);
+      await pumpEventQueue();
+
+      // Send 5 frames without ever sending FrameAck -> all 5 arrive cleanly.
+      for (var i = 1; i <= 5; i++) {
+        fakeHost.framesController.add(_frame(idr: i == 1, tsMs: i * 10));
+        await pumpEventQueue();
+      }
+      expect(received.whereType<VideoFramePacket>(), hasLength(5));
+      expect(fakeHost.updateCalls, isEmpty);
+    },
+  );
 }
