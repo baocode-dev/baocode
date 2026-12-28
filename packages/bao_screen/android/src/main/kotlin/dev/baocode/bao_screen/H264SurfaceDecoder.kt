@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class H264SurfaceDecoder(
     val viewerId: Int,
     textureRegistry: TextureRegistry,
+    private val onNeedIdr: (() -> Unit)? = null,
 ) {
     private val surfaceProducer: TextureRegistry.SurfaceProducer =
         textureRegistry.createSurfaceProducer()
@@ -137,22 +138,29 @@ internal class H264SurfaceDecoder(
         if (disposedFlag.get() || !surfaceAvailable) {
             return
         }
+        var shouldEmitNeedIdr = false
         val shouldSchedule = synchronized(queueLock) {
             if (disposedFlag.get() || !surfaceAvailable) {
-                return
-            }
-            if (packet.isIdrFlag) {
-                // Fresh keyframe supersedes all older queued frames.
+                false
+            } else if (packet.isIdrFlag) {
+                // Fresh keyframe supersedes all older queued frames and resets drop gating.
                 frameQueue.clear()
                 droppedWhileFull = false
+                frameQueue.addLast(packet)
+                drainScheduled.compareAndSet(false, true)
             } else if (droppedWhileFull) {
-                return
+                false
             } else if (frameQueue.size >= MAX_PENDING_FRAMES) {
                 droppedWhileFull = true
-                return
+                shouldEmitNeedIdr = true
+                false
+            } else {
+                frameQueue.addLast(packet)
+                drainScheduled.compareAndSet(false, true)
             }
-            frameQueue.addLast(packet)
-            drainScheduled.compareAndSet(false, true)
+        }
+        if (shouldEmitNeedIdr) {
+            onNeedIdr?.invoke()
         }
         if (shouldSchedule) {
             decoderHandler.post(drainQueueTask)

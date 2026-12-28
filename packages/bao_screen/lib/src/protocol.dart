@@ -580,28 +580,17 @@ final class StreamConfigPacket extends ScreenPacket {
   int get hashCode => Object.hash(type, config);
 }
 
-/// `0x12 FrameAck`:
-/// - Legacy 9-byte layout: `[0x12][lastDecodedSeq:u32][clientTsMs:u32]`
-/// - Extended 10-byte layout: `[0x12][lastDecodedSeq:u32][clientTsMs:u32][flags:u8]`
+/// `0x12 FrameAck`: `[0x12][lastDecodedSeq:u32][clientTsMs:u32]`
 final class FrameAckPacket extends ScreenPacket {
   const FrameAckPacket({
     required this.lastDecodedSeq,
     required this.clientTsMs,
-    this.flags = 0,
   });
 
   static const int packetSize = 9;
-  static const int extendedPacketSize = 10;
-
-  /// Client requests a recovery IDR keyframe (decoder reference chain broken).
-  static const int flagNeedIdr = 0x01;
 
   final int lastDecodedSeq;
   final int clientTsMs;
-  final int flags;
-
-  /// Whether the client explicitly requested a recovery IDR keyframe.
-  bool get needIdr => (flags & flagNeedIdr) != 0;
 
   @override
   int get type => ScreenPacketType.frameAck;
@@ -610,11 +599,10 @@ final class FrameAckPacket extends ScreenPacket {
   bool operator ==(Object other) =>
       other is FrameAckPacket &&
       other.lastDecodedSeq == lastDecodedSeq &&
-      other.clientTsMs == clientTsMs &&
-      other.flags == flags;
+      other.clientTsMs == clientTsMs;
 
   @override
-  int get hashCode => Object.hash(type, lastDecodedSeq, clientTsMs, flags);
+  int get hashCode => Object.hash(type, lastDecodedSeq, clientTsMs);
 }
 
 /// Little-endian binary codec for both the `LinkChannel` wire protocol and the
@@ -664,19 +652,11 @@ abstract final class ScreenProtocol {
         return out;
 
       case FrameAckPacket():
-        final hasFlags = packet.flags != 0;
-        final out = Uint8List(
-          hasFlags
-              ? FrameAckPacket.extendedPacketSize
-              : FrameAckPacket.packetSize,
-        );
+        final out = Uint8List(FrameAckPacket.packetSize);
         final data = ByteData.sublistView(out);
         data.setUint8(0, ScreenPacketType.frameAck);
         data.setUint32(1, packet.lastDecodedSeq, Endian.little);
         data.setUint32(5, packet.clientTsMs, Endian.little);
-        if (hasFlags) {
-          data.setUint8(9, packet.flags & 0xFF);
-        }
         return out;
     }
   }
@@ -721,19 +701,10 @@ abstract final class ScreenProtocol {
         return StreamConfigPacket(config: ScreenStreamConfig.fromJson(decoded));
 
       case ScreenPacketType.frameAck:
-        if (bytes.length != FrameAckPacket.packetSize &&
-            bytes.length != FrameAckPacket.extendedPacketSize) {
-          throw FormatException(
-            'Invalid FrameAck length: expected ${FrameAckPacket.packetSize} '
-            'or ${FrameAckPacket.extendedPacketSize} bytes, got ${bytes.length}',
-          );
-        }
+        _requireLength(bytes, FrameAckPacket.packetSize, 'FrameAck');
         return FrameAckPacket(
           lastDecodedSeq: data.getUint32(1, Endian.little),
           clientTsMs: data.getUint32(5, Endian.little),
-          flags: bytes.length == FrameAckPacket.extendedPacketSize
-              ? data.getUint8(9)
-              : 0,
         );
 
       default:

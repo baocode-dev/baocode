@@ -1502,11 +1502,16 @@ void main() {
       nowMs = 280;
       await channel.sendRaw(
         ScreenProtocol.encode(
-          const FrameAckPacket(
-            lastDecodedSeq: 2,
-            clientTsMs: 280,
-            flags: FrameAckPacket.flagNeedIdr,
-          ),
+          const FrameAckPacket(lastDecodedSeq: 2, clientTsMs: 280),
+        ),
+      );
+      await pumpEventQueue();
+
+      // Explicit recovery-only StreamConfigJson(forceIdr: true) while congested
+      // stays deferred and does NOT trigger an immediate IDR spike.
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const StreamConfigPacket(config: ScreenStreamConfig(forceIdr: true)),
         ),
       );
       await pumpEventQueue();
@@ -1560,12 +1565,12 @@ void main() {
       expect(idrCalls, hasLength(1));
       expect(idrCalls.single['bitrateKbps'], loweredBitrate);
 
-      // Recovery-only StreamConfigJson(needIdr: true) during 1.5s cooldown must
-      // NOT emit another IDR or restore peak bitrate.
+      // Recovery-only StreamConfigJson(forceIdr: true) during 1.5s cooldown
+      // must NOT emit another IDR or restore peak bitrate.
       nowMs = 2200;
       await channel.sendRaw(
         ScreenProtocol.encode(
-          const StreamConfigPacket(config: ScreenStreamConfig(needIdr: true)),
+          const StreamConfigPacket(config: ScreenStreamConfig(forceIdr: true)),
         ),
       );
       await pumpEventQueue();
@@ -1574,12 +1579,12 @@ void main() {
         hasLength(1),
       );
 
-      // After 1.5s cooldown expires, StreamConfigJson(needIdr: true) emits a
+      // After 1.5s cooldown expires, StreamConfigJson(forceIdr: true) emits a
       // single IDR still using the lowered bitrate.
       nowMs = 3400;
       await channel.sendRaw(
         ScreenProtocol.encode(
-          const StreamConfigPacket(config: ScreenStreamConfig(needIdr: true)),
+          const StreamConfigPacket(config: ScreenStreamConfig(forceIdr: true)),
         ),
       );
       await pumpEventQueue();

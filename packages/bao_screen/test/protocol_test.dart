@@ -156,14 +156,14 @@ void main() {
       expect(ScreenProtocol.decode(ScreenProtocol.encode(minimal)), minimal);
 
       const recovery = StreamConfigPacket(
-        config: ScreenStreamConfig(needIdr: true),
+        config: ScreenStreamConfig(forceIdr: true),
       );
       final encodedRecovery = ScreenProtocol.encode(recovery);
       expect(ScreenProtocol.decode(encodedRecovery), recovery);
       expect(
         (ScreenProtocol.decode(
           encodedRecovery,
-        ) as StreamConfigPacket).config.needIdr,
+        ) as StreamConfigPacket).config.forceIdr,
         isTrue,
       );
     });
@@ -176,24 +176,25 @@ void main() {
       final view = ByteData.sublistView(encoded);
       expect(view.getUint32(1, Endian.little), 987654);
       expect(view.getUint32(5, Endian.little), 424242);
-      expect(packet.needIdr, isFalse);
       expect(ScreenProtocol.decode(encoded), packet);
     });
 
-    test('0x12 FrameAck extended 10-byte layout with needIdr flag', () {
-      const packet = FrameAckPacket(
-        lastDecodedSeq: 123,
-        clientTsMs: 456,
-        flags: FrameAckPacket.flagNeedIdr,
-      );
-      final encoded = ScreenProtocol.encode(packet);
-      expect(encoded.length, 10);
-      expect(encoded[0], 0x12);
-      expect(encoded[9], FrameAckPacket.flagNeedIdr);
-      final decoded = ScreenProtocol.decode(encoded) as FrameAckPacket;
-      expect(decoded, packet);
-      expect(decoded.needIdr, isTrue);
-    });
+    test(
+      '0x12 FrameAck ignores trailing bytes and rejects truncated payloads',
+      () {
+        final extended = ScreenProtocol.decode(
+          Uint8List.fromList([0x12, 1, 0, 0, 0, 2, 0, 0, 0, 1]),
+        );
+        expect(
+          extended,
+          const FrameAckPacket(lastDecodedSeq: 1, clientTsMs: 2),
+        );
+        expect(
+          () => ScreenProtocol.decode(Uint8List.fromList([0x12, 1, 0, 0, 0])),
+          throwsFormatException,
+        );
+      },
+    );
   });
 
   group('0x10 InputEvent & native payload round-trip', () {

@@ -1217,11 +1217,8 @@ class _ActiveScreenSession {
         }
       case StreamConfigPacket(:final config):
         unawaited(_applyClientConfig(config));
-      case FrameAckPacket(:final lastDecodedSeq, :final needIdr):
-        final adj = rateController.onAck(
-          lastDecodedSeq: lastDecodedSeq,
-          needIdr: needIdr,
-        );
+      case FrameAckPacket(:final lastDecodedSeq):
+        final adj = rateController.onAck(lastDecodedSeq: lastDecodedSeq);
         if (adj != null) {
           _applyRateAdjustment(adj);
         }
@@ -1280,7 +1277,7 @@ class _ActiveScreenSession {
       }
     }
 
-    if (config.needIdr &&
+    if (config.forceIdr &&
         config.mode == null &&
         !config.hasProfileOverride &&
         !displayChanged) {

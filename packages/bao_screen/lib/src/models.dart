@@ -698,7 +698,6 @@ class ScreenStreamConfig {
     this.fps,
     this.bitrateKbps,
     this.forceIdr = false,
-    this.needIdr = false,
   });
 
   factory ScreenStreamConfig.fromProfile({
@@ -706,7 +705,6 @@ class ScreenStreamConfig {
     required ScreenStreamProfile profile,
     int? displayId,
     bool forceIdr = false,
-    bool needIdr = false,
   }) {
     return ScreenStreamConfig(
       mode: mode,
@@ -716,7 +714,6 @@ class ScreenStreamConfig {
       fps: profile.fps,
       bitrateKbps: profile.bitrateKbps,
       forceIdr: forceIdr,
-      needIdr: needIdr,
     );
   }
 
@@ -727,10 +724,6 @@ class ScreenStreamConfig {
   final int? fps;
   final int? bitrateKbps;
   final bool forceIdr;
-
-  /// Explicit decoder recovery request asking the host for a fresh IDR once
-  /// in-flight pressure and backoff cooldown allow it.
-  final bool needIdr;
 
   /// Whether this config specifies any encoder profile override field.
   bool get hasProfileOverride =>
@@ -749,7 +742,6 @@ class ScreenStreamConfig {
       fps: (map['fps'] as num?)?.toInt(),
       bitrateKbps: (map['bitrateKbps'] as num?)?.toInt(),
       forceIdr: map['forceIdr'] as bool? ?? false,
-      needIdr: map['needIdr'] as bool? ?? false,
     );
   }
 
@@ -761,7 +753,6 @@ class ScreenStreamConfig {
     if (fps != null) 'fps': fps,
     if (bitrateKbps != null) 'bitrateKbps': bitrateKbps,
     if (forceIdr) 'forceIdr': true,
-    if (needIdr) 'needIdr': true,
   };
 
   @override
@@ -773,8 +764,7 @@ class ScreenStreamConfig {
       other.maxHeight == maxHeight &&
       other.fps == fps &&
       other.bitrateKbps == bitrateKbps &&
-      other.forceIdr == forceIdr &&
-      other.needIdr == needIdr;
+      other.forceIdr == forceIdr;
 
   @override
   int get hashCode => Object.hash(
@@ -785,7 +775,6 @@ class ScreenStreamConfig {
     fps,
     bitrateKbps,
     forceIdr,
-    needIdr,
   );
 }
 

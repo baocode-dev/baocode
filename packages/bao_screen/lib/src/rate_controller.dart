@@ -323,19 +323,11 @@ class ScreenRateController {
   /// Records a client `0x12 FrameAck` packet and runs closed-loop AIMD control.
   ///
   /// If [rttMs] is omitted, RTT is derived from the timestamp recorded by
-  /// [onFrameSent] for [lastDecodedSeq]. Setting [needIdr] schedules a
-  /// cooldown- and watermark-gated recovery IDR at the current lowered bitrate.
-  RateAdjustment? onAck({
-    required int lastDecodedSeq,
-    int? rttMs,
-    bool needIdr = false,
-  }) {
+  /// [onFrameSent] for [lastDecodedSeq].
+  RateAdjustment? onAck({required int lastDecodedSeq, int? rttMs}) {
     final nowMs = _clockMs();
     final isStale = _lastAckedSeq != null && lastDecodedSeq < _lastAckedSeq!;
     if (isStale) {
-      if (needIdr) {
-        return requestIdr();
-      }
       return null;
     }
 
@@ -380,9 +372,6 @@ class ScreenRateController {
 
     if (congested) {
       _smoothStreak = 0;
-      if (needIdr) {
-        _markDrop(forcePending: true);
-      }
       if (_canStepDown(nowMs)) {
         _lastCongestionAtMs = nowMs;
         _stepDown();
@@ -395,13 +384,8 @@ class ScreenRateController {
       return null;
     }
 
-    if (needIdr) {
-      final adj = requestIdr();
-      if (adj != null) return adj;
-    } else {
-      final pending = pollPendingIdr();
-      if (pending != null) return pending;
-    }
+    final pending = pollPendingIdr();
+    if (pending != null) return pending;
 
     if (isFreshProgress && sampleRttMs != null) {
       final isSmooth =
@@ -459,18 +443,19 @@ class ScreenRateController {
 
   /// Registers an explicit client `needIdr` recovery request.
   ///
-  /// Returns an [RateAdjustment] with `forceIdr: true` (at the current lowered
+  /// Returns a [RateAdjustment] with `forceIdr: true` (at the current lowered
   /// bitrate) only when local sends are idle, `inFlightFrames` is at or below
-  /// [idrSafeInFlight], and [idrCooldown] has elapsed since the previous
-  /// recovery IDR request. Otherwise the request remains pending until safe.
+  /// [idrSafeInFlight], and [idrCooldown] has elapsed since both the previous
+  /// recovery IDR request and the last congestion step-down. Otherwise the
+  /// request remains pending until safe.
   RateAdjustment? requestIdr() {
     _markDrop(forcePending: true);
-    return _tryEmitRecoveryIdr(allowDuringPostCongestionCooldown: true);
+    return _tryEmitRecoveryIdr();
   }
 
   /// Emits a deferred recovery IDR if one is pending and conditions are safe.
   RateAdjustment? pollPendingIdr() {
-    return _tryEmitRecoveryIdr(allowDuringPostCongestionCooldown: false);
+    return _tryEmitRecoveryIdr();
   }
 
   /// Switches between `preview` and `control` modes and returns the new encoder
@@ -495,12 +480,12 @@ class ScreenRateController {
 
   /// Applies a client `0x11 StreamConfigJson` request.
   ///
-  /// Recovery-only requests (`needIdr: true` with no mode or profile change)
+  /// Recovery-only requests (`forceIdr: true` with no mode or profile change)
   /// preserve any active congestion step-down and obey the IDR cooldown and
   /// safe in-flight watermark.
   RateAdjustment applyClientConfig(ScreenStreamConfig config) {
     final modeChanged = config.mode != null;
-    if (config.needIdr && !modeChanged && !config.hasProfileOverride) {
+    if (config.forceIdr && !modeChanged && !config.hasProfileOverride) {
       final recovery = requestIdr();
       return recovery ??
           RateAdjustment(
@@ -524,28 +509,23 @@ class ScreenRateController {
         nextTarget.maxHeight != previousTarget.maxHeight;
     final resetCurrent = modeChanged || dimensionsChanged;
 
-    final immediateIdr = modeChanged || dimensionsChanged || config.forceIdr;
-    if (immediateIdr) {
+    if (modeChanged || dimensionsChanged) {
       return _recomputeTarget(forceIdr: true, resetCurrent: resetCurrent);
     }
 
     _targetProfile = nextTarget;
-    if (resetCurrent) {
-      _currentProfile = nextTarget;
-    } else {
-      _currentProfile = _currentProfile.copyWith(
-        maxWidth: math.min(_currentProfile.maxWidth, nextTarget.maxWidth),
-        maxHeight: math.min(_currentProfile.maxHeight, nextTarget.maxHeight),
-        fps: math.min(_currentProfile.fps, nextTarget.fps),
-        bitrateKbps: math.min(
-          _currentProfile.bitrateKbps,
-          nextTarget.bitrateKbps,
-        ),
-      );
-    }
+    _currentProfile = _currentProfile.copyWith(
+      maxWidth: math.min(_currentProfile.maxWidth, nextTarget.maxWidth),
+      maxHeight: math.min(_currentProfile.maxHeight, nextTarget.maxHeight),
+      fps: math.min(_currentProfile.fps, nextTarget.fps),
+      bitrateKbps: math.min(
+        _currentProfile.bitrateKbps,
+        nextTarget.bitrateKbps,
+      ),
+    );
     _smoothStreak = 0;
 
-    if (config.needIdr) {
+    if (config.forceIdr) {
       final recovery = requestIdr();
       if (recovery != null) return recovery;
     }
@@ -618,9 +598,7 @@ class ScreenRateController {
     return nowMs - _lastCongestionAtMs! >= stepDownCooldown.inMilliseconds;
   }
 
-  RateAdjustment? _tryEmitRecoveryIdr({
-    required bool allowDuringPostCongestionCooldown,
-  }) {
+  RateAdjustment? _tryEmitRecoveryIdr() {
     if (!_idrRequestPending || isBusy) {
       return null;
     }
@@ -633,8 +611,7 @@ class ScreenRateController {
         nowMs - _lastIdrRequestAtMs! < idrCooldownMs) {
       return null;
     }
-    if (!allowDuringPostCongestionCooldown &&
-        _lastCongestionAtMs != null &&
+    if (_lastCongestionAtMs != null &&
         nowMs - _lastCongestionAtMs! < idrCooldownMs) {
       return null;
     }

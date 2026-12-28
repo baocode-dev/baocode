@@ -88,6 +88,10 @@ abstract class BaoScreenViewer {
   /// Broadcast stream of Picture-in-Picture lifecycle events for this viewer.
   Stream<BaoScreenPipEvent> get pipEvents => const Stream.empty();
 
+  /// Broadcast stream of decoder recovery requests (`{"type": "needIdr"}`)
+  /// emitted when a bounded native decode queue drops frames.
+  Stream<void> get needIdrEvents => const Stream.empty();
+
   /// Allocates a native decoder and Flutter texture. Idempotent if already
   /// initialized.
   Future<ScreenViewerHandle> initialize();
@@ -144,6 +148,8 @@ class MethodChannelBaoScreenViewer extends BaoScreenViewer {
   final BasicMessageChannel<ByteData> _decodeFrame;
   final StreamController<BaoScreenPipEvent> _pipEventsController =
       StreamController<BaoScreenPipEvent>.broadcast();
+  final StreamController<void> _needIdrEventsController =
+      StreamController<void>.broadcast();
 
   int? _viewerId;
   int? _textureId;
@@ -161,16 +167,32 @@ class MethodChannelBaoScreenViewer extends BaoScreenViewer {
   @override
   Stream<BaoScreenPipEvent> get pipEvents => _pipEventsController.stream;
 
+  @override
+  Stream<void> get needIdrEvents => _needIdrEventsController.stream;
+
   void _handleControlCallback(MethodCall call) {
-    if (_disposed || _pipEventsController.isClosed) return;
-    if (call.method != 'onPipEvent' || call.arguments is! Map) return;
-    final event = BaoScreenPipEvent.fromMap(
-      call.arguments as Map<Object?, Object?>,
-    );
-    if (event == null) return;
-    final currentId = _viewerId;
-    if (currentId != null && event.viewerId != currentId) return;
-    _pipEventsController.add(event);
+    if (_disposed || call.arguments is! Map) return;
+    final args = call.arguments as Map<Object?, Object?>;
+    if (call.method == 'onPipEvent') {
+      if (_pipEventsController.isClosed) return;
+      final event = BaoScreenPipEvent.fromMap(args);
+      if (event == null) return;
+      final currentId = _viewerId;
+      if (currentId != null && event.viewerId != currentId) return;
+      _pipEventsController.add(event);
+      return;
+    }
+    if (call.method == 'onDecodeEvent' && args['type'] == 'needIdr') {
+      if (_needIdrEventsController.isClosed) return;
+      final eventViewerId = (args['viewerId'] as num?)?.toInt();
+      final currentId = _viewerId;
+      if (eventViewerId != null &&
+          currentId != null &&
+          eventViewerId != currentId) {
+        return;
+      }
+      _needIdrEventsController.add(null);
+    }
   }
 
   @override
@@ -276,6 +298,7 @@ class MethodChannelBaoScreenViewer extends BaoScreenViewer {
       _handleControlCallback,
     );
     await _pipEventsController.close();
+    await _needIdrEventsController.close();
     final id = _viewerId;
     _viewerId = null;
     _textureId = null;

@@ -122,8 +122,22 @@ final class H264VideoDecoder: NSObject, FlutterTexture {
     private(set) var textureId: Int64 = -1
     let pipController: PipController
 
+    private static let maxPendingFrames = 2
+
+    private struct PendingFrame {
+        let annexBData: Data
+        let tsMs: UInt32
+        let isIdr: Bool
+    }
+
     private weak var textureRegistry: FlutterTextureRegistry?
+    private let onNeedIdr: (() -> Void)?
     private let decodeQueue: DispatchQueue
+    private let queueLock = NSLock()
+    private var pendingFrames: [PendingFrame] = []
+    private var drainScheduled: Bool = false
+    private var droppedSinceKeyFrame: Bool = false
+
     private let pixelLock = NSLock()
     private var latestPixelBuffer: CVPixelBuffer?
     private var isDisposed: Bool = false
@@ -142,10 +156,12 @@ final class H264VideoDecoder: NSObject, FlutterTexture {
     init(
         viewerId: Int,
         textureRegistry: FlutterTextureRegistry,
-        onPipEvent: @escaping PipController.EventCallback
+        onPipEvent: @escaping PipController.EventCallback,
+        onNeedIdr: (() -> Void)? = nil
     ) {
         self.viewerId = viewerId
         self.textureRegistry = textureRegistry
+        self.onNeedIdr = onNeedIdr
         self.decodeQueue = DispatchQueue(
             label: "dev.baocode.bao_screen.decoder.\(viewerId)",
             qos: .userInteractive
@@ -205,8 +221,103 @@ final class H264VideoDecoder: NSObject, FlutterTexture {
     // MARK: - Decode
 
     func decode(annexBData: Data, tsMs: UInt32) {
-        decodeQueue.async { [weak self] in
-            self?.decodeOnQueue(annexBData: annexBData, tsMs: tsMs)
+        pixelLock.lock()
+        let disposed = isDisposed
+        pixelLock.unlock()
+        if disposed || annexBData.isEmpty { return }
+
+        let isIdr = Self.containsIdrNal(annexBData)
+        var shouldScheduleDrain = false
+
+        queueLock.lock()
+        if isIdr {
+            // A fresh keyframe supersedes stale queued frames and resets drop gating.
+            pendingFrames.removeAll(keepingCapacity: true)
+            droppedSinceKeyFrame = false
+            pendingFrames.append(PendingFrame(annexBData: annexBData, tsMs: tsMs, isIdr: true))
+        } else if droppedSinceKeyFrame {
+            queueLock.unlock()
+            return
+        } else if pendingFrames.count >= Self.maxPendingFrames {
+            // Drop incoming non-keyframe when bounded queue is full and request IDR once.
+            droppedSinceKeyFrame = true
+            queueLock.unlock()
+            onNeedIdr?()
+            return
+        } else {
+            pendingFrames.append(PendingFrame(annexBData: annexBData, tsMs: tsMs, isIdr: false))
+        }
+
+        if !drainScheduled && !pendingFrames.isEmpty {
+            drainScheduled = true
+            shouldScheduleDrain = true
+        }
+        queueLock.unlock()
+
+        if shouldScheduleDrain {
+            decodeQueue.async { [weak self] in
+                self?.drainPendingFramesOnQueue()
+            }
+        }
+    }
+
+    private func drainPendingFramesOnQueue() {
+        while true {
+            pixelLock.lock()
+            let disposed = isDisposed
+            pixelLock.unlock()
+            if disposed {
+                queueLock.lock()
+                pendingFrames.removeAll()
+                drainScheduled = false
+                queueLock.unlock()
+                return
+            }
+
+            queueLock.lock()
+            if pendingFrames.isEmpty {
+                drainScheduled = false
+                queueLock.unlock()
+                return
+            }
+            let frame = pendingFrames.removeFirst()
+            queueLock.unlock()
+
+            decodeOnQueue(annexBData: frame.annexBData, tsMs: frame.tsMs)
+        }
+    }
+
+    private func clearPendingFrames() {
+        queueLock.lock()
+        pendingFrames.removeAll()
+        droppedSinceKeyFrame = false
+        drainScheduled = false
+        queueLock.unlock()
+    }
+
+    /// Scans Annex-B start codes (`00 00 00 01` or `00 00 01`) to detect an IDR slice (NAL type 5)
+    /// without allocating NAL unit copies on the caller thread.
+    static func containsIdrNal(_ data: Data) -> Bool {
+        let count = data.count
+        guard count >= 4 else { return false }
+        return data.withUnsafeBytes { rawBuf in
+            guard let bytes = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return false }
+            var i = 0
+            while i + 3 < count {
+                if bytes[i] == 0x00 && bytes[i + 1] == 0x00 {
+                    if bytes[i + 2] == 0x01 {
+                        if (bytes[i + 3] & 0x1F) == 5 { return true }
+                        i += 4
+                        continue
+                    } else if i + 4 < count && bytes[i + 2] == 0x00 && bytes[i + 3] == 0x01 {
+                        if (bytes[i + 4] & 0x1F) == 5 { return true }
+                        i += 5
+                        continue
+                    }
+                }
+                i += 1
+            }
+            return false
         }
     }
 
@@ -219,6 +330,8 @@ final class H264VideoDecoder: NSObject, FlutterTexture {
         isDisposed = true
         latestPixelBuffer = nil
         pixelLock.unlock()
+
+        clearPendingFrames()
 
         idrCacheLock.lock()
         cachedIdrFormatDescription = nil
@@ -249,6 +362,8 @@ final class H264VideoDecoder: NSObject, FlutterTexture {
         isDisposed = true
         latestPixelBuffer = nil
         pixelLock.unlock()
+
+        clearPendingFrames()
 
         idrCacheLock.lock()
         cachedIdrFormatDescription = nil
@@ -378,6 +493,8 @@ final class H264VideoDecoder: NSObject, FlutterTexture {
                         infoFlagsOut: &retryFlags
                     )
                 }
+            } else {
+                onNeedIdr?()
             }
         }
     }

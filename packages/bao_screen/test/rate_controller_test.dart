@@ -227,9 +227,9 @@ void main() {
       expect(controller.requestIdr(), isNull);
       expect(controller.idrRequestPending, isTrue);
 
-      // Recovery-only StreamConfigJson(needIdr: true) also stays deferred.
+      // Recovery-only StreamConfigJson(forceIdr: true) also stays deferred.
       final configResp = controller.applyClientConfig(
-        const ScreenStreamConfig(needIdr: true),
+        const ScreenStreamConfig(forceIdr: true),
       );
       expect(configResp.forceIdr, isFalse);
       expect(controller.idrRequestPending, isTrue);
@@ -247,10 +247,7 @@ void main() {
       // Drain frame 3 while still inside the 1.5s post-congestion cooldown ->
       // recovery IDR stays suppressed to avoid a secondary spike.
       clock.advance(450);
-      expect(
-        controller.onAck(lastDecodedSeq: 3, rttMs: 35, needIdr: false),
-        isNull,
-      );
+      expect(controller.onAck(lastDecodedSeq: 3, rttMs: 35), isNull);
       expect(controller.idrRequestPending, isTrue);
 
       // Once the 1.5s post-congestion cooldown elapses and inFlightFrames is
@@ -270,7 +267,7 @@ void main() {
 
       // Recovery-only StreamConfigJson preserves lowered bitrate during cooldown.
       final duringCooldown = controller.applyClientConfig(
-        const ScreenStreamConfig(needIdr: true),
+        const ScreenStreamConfig(forceIdr: true),
       );
       expect(duringCooldown.forceIdr, isFalse);
       expect(duringCooldown.profile.bitrateKbps, loweredBitrate);
