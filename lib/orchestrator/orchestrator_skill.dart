@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'orchestrator_board.dart' show orchestratorAllBroadcastCap;
+
 /// Built-in skill and MCP server instructions for BaoCode's event-sourced
 /// Orchestrator v3 (`session_new` + `board_post` + `board_read` +
 /// `orchestrator_control` + `session_merge` + `session_models`).
@@ -34,8 +36,12 @@ abstract final class OrchestratorSkill {
       'model/effort/adapter in chat, call `session_models` for exact multi-agent '
       'ids; '
       '(3) Coordinate through the append-only board: `board_post(text)` with '
-      '`@name` / `@指挥官` / `@all` wakes waiting targets (ignoring mentions in '
-      'code blocks/backticks, and returning explicit delivery status), and '
+      '`@name` / `@指挥官` wakes waiting/stopped targets, and `@all` never '
+      'revives `stopped` members: on small teams (<= $orchestratorAllBroadcastCap '
+      'live targets) it wakes all live teammates; on larger boards it narrows '
+      'to active (`!done`) targets or rejects over-cap fan-out with a hint to '
+      'use `@name` (mentions in code blocks/backticks or slash-delimited '
+      'examples are ignored, and `[done]` posts never broadcast); '
       '`[done]` marks a task complete (immediately releasing `files_owned` '
       'locks; once all workers are `[done]`, the coordinator should post '
       '`[done]` without `@mentions` in the SAME turn as its final summary to '
@@ -79,8 +85,8 @@ BaoCode Orchestrator uses a lightweight, stateless-machine append-only event boa
 
 - **`board_post(text)`** (coordinator & all workers):
   - Appends a numbered `#seq` message to the board without swallowing earlier unread peer messages.
-  - `@name`, `@worker` (matches numbered shards `worker-1`, `worker-2`), `@指挥官`/`@coordinator`, and `@all` wake sleeping targets without interrupting working ones (`@mentions` inside fenced code blocks or inline backticks are ignored).
-  - Returns an explicit delivery summary (`woken`, `deferred`, `skipped_paused`, `skipped_killed`, and `unknown_mentions` if any).
+  - `@name`, `@worker` (matches numbered shards `worker-1`, `worker-2`), and `@指挥官`/`@coordinator` wake the named target (including reviving a `[done]` or `stopped` member). `@all` never cold-starts `stopped` members: on small teams (<= $orchestratorAllBroadcastCap live non-paused/killed targets) it wakes all live teammates including recently `[done]` ones; on larger boards it narrows to active (`!done`) targets, and if active targets still exceed $orchestratorAllBroadcastCap it skips fan-out and tells you to address specific `@name`s. `[done]` posts never broadcast, and mentions inside fenced code blocks, inline backticks, or slash-delimited examples are ignored.
+  - Returns an explicit delivery summary (`woken`, `deferred`, `skipped_paused`, `skipped_killed`, optional `skipped_done`/`skipped_stopped`/`skipped_over_cap`/`broadcast_narrowed`/`broadcast_rejected`/`note`, and `unknown_mentions` if any).
   - Prefix `[done]` (e.g. `@指挥官 [done] Implemented auth & tests pass`) to finish your slice and immediately release your `files_owned` write lock.
   - When all workers have posted `[done]`, the coordinator should post `[done]` (with no `@mentions`) in the same turn as its final summary to close the board cleanly.
 - **`board_read(since?, limit?, status?, mine_only?, unread_only?)`** (coordinator & all workers):

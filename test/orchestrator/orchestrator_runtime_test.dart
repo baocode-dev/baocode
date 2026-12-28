@@ -805,11 +805,13 @@ void main() {
     expect(status, contains('w1 | worker | waiting(paused)'));
     expect(status, contains('w2 | worker | working'));
 
-    // mine_only for w1 returns w1's own spawn brief (#2), @w1 (#5), and @all (#7) — NOT w2's brief (#3) or @指挥官 (#6).
+    // mine_only for paused w1 returns w1's own spawn brief (#2) and @w1 (#5),
+    // NOT #7 (skipped because w1 was paused at post time), w2's brief (#3),
+    // or @指挥官 (#6).
     final mineW1 = rt.readBoard(reader: 'w1', mineOnly: true);
     expect(mineW1, contains('W1 task'));
     expect(mineW1, contains('ping w1'));
-    expect(mineW1, contains('heads up'));
+    expect(mineW1, isNot(contains('heads up')));
     expect(mineW1, isNot(contains('W2 task')));
     expect(mineW1, isNot(contains('ping coord')));
 
@@ -825,6 +827,10 @@ void main() {
       rt.readBoard(reader: 'w2', unreadOnly: true),
       contains('No new messages'),
     );
+
+    // mine_only for live w2 (which WAS in #7's broadcastTargets) includes #7.
+    final mineW2 = rt.readBoard(reader: 'w2', mineOnly: true);
+    expect(mineW2, contains('heads up'));
 
     // since: 0 with small limit reports omitted_earlier + next_since + head.
     final truncated = rt.readBoard(reader: '指挥官', since: 0, limit: 2);
@@ -1078,5 +1084,169 @@ void main() {
     expect(rt.lastReadSeqFor(orchestratorSystemName), 0);
     expect(rt.snapshot.memberByNameOrSession('w1')!.unreadCount, 0);
     expect(rt.readBoard(reader: '指挥官', status: true), contains('| 1 | - | -'));
+  });
+
+  test('tiered @all boundaries (live 8/9, active 8/9, explicit bypass guard), coordinator [done] close, and deterministic replay', () async {
+    // --- Boundary 1: live == 8 (4 active + 4 done) wakes ALL 8 + persists broadcastTargets ---
+    final store = OrchestratorBoardStore(
+      storage: MemoryOrchestratorBoardStorage(),
+    );
+    final probes8 = <String, OrchestratorLiveProbe>{
+      for (var i = 1; i <= 8; i++)
+        'w$i': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+      'old-stopped': const OrchestratorLiveProbe(
+        isOpen: false,
+        isStreaming: false,
+      ),
+    };
+    final host8 = _RecordingHost(probes: probes8);
+    final rt8 = makeRuntime(store: store, host: host8, sessionId: 'sess-b8');
+    rt8.enter();
+    for (var i = 1; i <= 8; i++) {
+      await rt8.recordSpawn(
+        name: 'w$i',
+        sessionId: 's$i',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'W$i',
+      );
+    }
+    await rt8.recordSpawn(
+      name: 'old-stopped',
+      sessionId: 's-old',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'old',
+    );
+    for (var i = 1; i <= 4; i++) {
+      await rt8.postMessage(from: 'w$i', text: '@指挥官 [done] done $i');
+    }
+    host8.memberWakes.clear();
+
+    final res8 = await rt8.postMessageWithDelivery(
+      from: '指挥官',
+      text: '@all small team sync',
+    );
+    expect(res8.delivery.woken, hasLength(8));
+    expect(res8.delivery.skippedDone, isEmpty);
+    expect(res8.delivery.skippedStopped, ['old-stopped']);
+    expect(res8.delivery.broadcastNarrowed, isFalse);
+    expect(res8.delivery.broadcastRejected, isFalse);
+    expect(res8.event.broadcastTargets, hasLength(8));
+    for (var i = 1; i <= 4; i++) {
+      expect(rt8.snapshot.memberByNameOrSession('w$i')!.taskDone, isFalse);
+    }
+
+    // Offline reload replays the EXACT same taskDone state with zero live probes!
+    final reloaded8 = OrchestratorRuntime(
+      host: NoopOrchestratorHostDelegate(),
+      boardStore: store,
+      sessionId: 'sess-b8',
+      cwd: '/repo',
+    );
+    addTearDown(reloaded8.dispose);
+    expect(await reloaded8.loadFromDisk('sess-b8'), isTrue);
+    for (var i = 1; i <= 4; i++) {
+      expect(
+        reloaded8.snapshot.memberByNameOrSession('w$i')!.taskDone,
+        isFalse,
+      );
+    }
+
+    // Coordinator [done] mentioning @all still closes the board and wakes 0 workers.
+    host8.memberWakes.clear();
+    final closeWithAll = await rt8.postMessageWithDelivery(
+      from: '指挥官',
+      text: '[done] wrap up, never spam @all',
+    );
+    expect(rt8.snapshot.closed, isTrue);
+    expect(host8.memberWakes, isEmpty);
+    expect(closeWithAll.event.broadcastTargets, isEmpty);
+    expect(
+      rt8.readBoard(reader: 'w1', mineOnly: true),
+      isNot(contains('wrap up, never spam')),
+    );
+
+    // --- Boundary 2: live == 9 (1 active + 8 done) + explicit @w1 must NOT bypass cap! ---
+    final probes9Done = <String, OrchestratorLiveProbe>{
+      for (var i = 1; i <= 9; i++)
+        'd$i': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+    };
+    final host9Done = _RecordingHost(probes: probes9Done);
+    final rt9Done = makeRuntime(host: host9Done, sessionId: 'sess-b9-done');
+    rt9Done.enter();
+    for (var i = 1; i <= 9; i++) {
+      await rt9Done.recordSpawn(
+        name: 'd$i',
+        sessionId: 'ds$i',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'D$i',
+      );
+    }
+    for (var i = 2; i <= 9; i++) {
+      await rt9Done.postMessage(from: 'd$i', text: '@指挥官 [done] done $i');
+    }
+    host9Done.memberWakes.clear();
+
+    final mixed9 = await rt9Done.postMessageWithDelivery(
+      from: '指挥官',
+      text: '@all @d1 sync active only',
+    );
+    expect(mixed9.delivery.woken, ['d1']);
+    expect(mixed9.delivery.skippedDone, hasLength(8));
+    expect(mixed9.delivery.broadcastNarrowed, isTrue);
+    expect(mixed9.delivery.broadcastRejected, isFalse);
+    expect(mixed9.event.broadcastTargets, isEmpty);
+    for (var i = 2; i <= 9; i++) {
+      expect(rt9Done.snapshot.memberByNameOrSession('d$i')!.taskDone, isTrue);
+    }
+
+    // --- Boundary 3: active == 9 (> 8) rejects blind fan-out with broadcastNarrowed == false ---
+    final probes9Active = <String, OrchestratorLiveProbe>{
+      for (var i = 1; i <= 9; i++)
+        'a$i': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+    };
+    final host9Active = _RecordingHost(probes: probes9Active);
+    final rt9Active = makeRuntime(
+      host: host9Active,
+      sessionId: 'sess-b9-active',
+    );
+    rt9Active.enter();
+    for (var i = 1; i <= 9; i++) {
+      await rt9Active.recordSpawn(
+        name: 'a$i',
+        sessionId: 'as$i',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'A$i',
+      );
+    }
+    host9Active.memberWakes.clear();
+
+    final rejected9 = await rt9Active.postMessageWithDelivery(
+      from: '指挥官',
+      text: '@all everyone stop',
+    );
+    expect(rejected9.delivery.broadcastRejected, isTrue);
+    expect(rejected9.delivery.broadcastNarrowed, isFalse);
+    expect(rejected9.delivery.woken, isEmpty);
+    expect(rejected9.delivery.skippedOverCap, hasLength(9));
+    expect(rejected9.delivery.broadcastNote, contains('@name'));
+    expect(rejected9.event.broadcastTargets, isEmpty);
+    expect(host9Active.memberWakes, isEmpty);
+
+    // --- Boundary 4: active == 8 + 1 done (live == 9) narrows cleanly to the 8 active ---
+    await rt9Active.postMessage(from: 'a9', text: '@指挥官 [done] finished 9');
+    host9Active.memberWakes.clear();
+    final narrowed8 = await rt9Active.postMessageWithDelivery(
+      from: '指挥官',
+      text: '@all active 8 sync',
+    );
+    expect(narrowed8.delivery.broadcastRejected, isFalse);
+    expect(narrowed8.delivery.broadcastNarrowed, isTrue);
+    expect(narrowed8.delivery.woken, hasLength(8));
+    expect(narrowed8.delivery.skippedDone, ['a9']);
+    expect(rt9Active.snapshot.memberByNameOrSession('a9')!.taskDone, isTrue);
   });
 }

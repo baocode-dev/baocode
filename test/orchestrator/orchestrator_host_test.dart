@@ -2411,5 +2411,205 @@ void main() {
         isNot(contains('STALE_PAUSED_ERROR')),
       );
     });
+
+    test('revive concurrency gate caps bursts, frees slots on pause/close, avoids double revive, and cancels queued revives on closed board', () async {
+      setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+      final cap = WorkspaceOrchestratorHost.maxConcurrentRevives;
+      expect(cap, 3);
+
+      for (var i = 1; i <= 7; i++) {
+        await runtime.recordSpawn(
+          name: 'w$i',
+          sessionId: 'stopped-sid-$i',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Task $i',
+        );
+      }
+      final before = spawnedKernels.length;
+
+      // 1. Burst mentioning all 7 stopped workers revives exactly `cap` (3) at a time.
+      await runtime.postMessage(
+        from: '指挥官',
+        text: '@w1 @w2 @w3 @w4 @w5 @w6 @w7 start',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, cap);
+
+      // Re-mentioning queued w4 while slots are full must NOT double-revive w4.
+      await runtime.postMessage(from: '指挥官', text: '@w4 latest instruction');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, cap);
+
+      // 2. Pausing all 3 currently reviving workers frees all 3 slots immediately
+      //    so w4, w5, w6 start without deadlocking!
+      await runtime.pauseMember('w1');
+      await runtime.pauseMember('w2');
+      await runtime.pauseMember('w3');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, 6);
+
+      // Verify w4 received its latest coalesced instruction (no duplicate kernel).
+      final w4Kernel = spawnedKernels[before + 3];
+      expect(w4Kernel.receivedTurns, hasLength(1));
+      expect(w4Kernel.receivedTurns.first.text, contains('latest instruction'));
+
+      // 3. Disposing/closing an active revived thread externally releases its slot
+      //    and closing the board cancels remaining queued revives (w7 never starts).
+      final k4 = spawnedKernels[before + 3];
+      final k5 = spawnedKernels[before + 4];
+      final k6 = spawnedKernels[before + 5];
+      k4.finishLastTurn(reply: 'ok');
+      k5.finishLastTurn(reply: 'ok');
+      k6.finishLastTurn(reply: 'ok');
+      await runtime.postMessage(from: '指挥官', text: '[done] closing board');
+      await Future<void>.delayed(Duration.zero);
+      expect(runtime.snapshot.closed, isTrue);
+      // w7 might have started on the microtask right before close; ensure no extra beyond 7.
+      expect(spawnedKernels.length - before, lessThanOrEqualTo(7));
+    });
+
+    test(
+      'closed board prevents queued stopped-worker revives from starting',
+      () async {
+        setupWorkspace(stallDelay: const Duration(seconds: 30));
+        for (var i = 1; i <= 5; i++) {
+          await runtime.recordSpawn(
+            name: 'c$i',
+            sessionId: 'close-sid-$i',
+            agent: 'claude-code',
+            model: 'claude-opus-4-6',
+            brief: 'C$i',
+          );
+        }
+        final before = spawnedKernels.length;
+        await runtime.postMessage(
+          from: '指挥官',
+          text: '@c1 @c2 @c3 @c4 @c5 start',
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(spawnedKernels.length - before, 3);
+
+        // Close board BEFORE freeing any slots -> c4 and c5 must never spawn.
+        await runtime.postMessage(from: '指挥官', text: '[done] abort');
+        await runtime.pauseMember('c1');
+        await runtime.pauseMember('c2');
+        await runtime.pauseMember('c3');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(spawnedKernels.length - before, 3);
+      },
+    );
+
+    test(
+      'stall watchdog does not falsely fire while stopped workers are reviving',
+      () async {
+        setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+        for (var i = 1; i <= 4; i++) {
+          await runtime.recordSpawn(
+            name: 's$i',
+            sessionId: 'stall-sid-$i',
+            agent: 'claude-code',
+            model: 'claude-opus-4-6',
+            brief: 'S$i',
+          );
+        }
+        final before = spawnedKernels.length;
+        await runtime.postMessage(from: '指挥官', text: '@s1 @s2 @s3 @s4 check');
+        await Future<void>.delayed(Duration.zero);
+        expect(spawnedKernels.length - before, 3);
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        // Revives are still active/queued -> no stall alert!
+        expect(runtime.snapshot.stallAlert, isNull);
+      },
+    );
+
+    test('silently disposed reviving thread is pruned and re-revived on next wakeMember', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      await runtime.recordSpawn(
+        name: 'd1',
+        sessionId: 'disp-sid-1',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'D1',
+      );
+      final before = spawnedKernels.length;
+
+      // First wake revives d1.
+      await runtime.postMessage(from: '指挥官', text: '@d1 first wake');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, 1);
+
+      // Silently delete/dispose d1's backing thread while its revive slot is held.
+      final firstThread = host.threadForMember('d1')!;
+      workspace.deleteAll([firstThread]);
+
+      // Next explicit wake MUST prune the dead slot and spawn a fresh thread.
+      await runtime.postMessage(from: '指挥官', text: '@d1 second wake');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, 2);
+      expect(spawnedKernels.last.receivedTurns, hasLength(1));
+      expect(
+        spawnedKernels.last.receivedTurns.first.text,
+        contains('second wake'),
+      );
+    });
+
+    test('replacing a reviving thread releases its slot even after old thread removal and closing board clears pending revives immediately', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      for (var i = 1; i <= 4; i++) {
+        await runtime.recordSpawn(
+          name: 'r$i',
+          sessionId: 'rep-sid-$i',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'R$i',
+        );
+      }
+      final before = spawnedKernels.length;
+
+      // Revive r1..r3 (slots full); r4 is queued.
+      await runtime.postMessage(from: '指挥官', text: '@r1 @r2 @r3 @r4 start');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, 3);
+
+      // Replace r1 via cross-kernel switchMemberModel -> _spawnReplacementWorker
+      // removes r1 from _workerThreads before calling attachWorkerThread.
+      // Without the unconditional _activeReviveThread check, r1's slot leaks
+      // and r4 stays stuck forever.
+      await host.switchMemberModel(
+        member: runtime.snapshot.memberByNameOrSession('r1')!,
+        agentId: 'codex',
+        modelId: 'gpt-5.4-codex',
+      );
+      await Future<void>.delayed(Duration.zero);
+      // 3 original revives + 1 replacement for r1 + 1 drained r4 = 5.
+      expect(spawnedKernels.length - before, 5);
+
+      // Closing the board immediately clears any newly queued pending revives
+      // so reopening the board later does not run stale revives.
+      await runtime.recordSpawn(
+        name: 'r5',
+        sessionId: 'rep-sid-5',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'R5',
+      );
+      await runtime.recordSpawn(
+        name: 'r6',
+        sessionId: 'rep-sid-6',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'R6',
+      );
+      final beforeCloseQueue = spawnedKernels.length;
+      await runtime.postMessage(from: '指挥官', text: '@r5 @r6 queued');
+      await Future<void>.delayed(Duration.zero);
+      // Close board immediately, then reopen via a non-done post -> stale
+      // queued revives must stay cleared and never fire.
+      await runtime.postMessage(from: '指挥官', text: '[done] close now');
+      await runtime.postMessage(from: '指挥官', text: 'reopen without mentions');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(spawnedKernels.length, beforeCloseQueue);
+    });
   });
 }

@@ -124,8 +124,12 @@ abstract final class OrchestratorTools {
         name: boardPost,
         description:
             'Posts a message to the shared orchestration board (#seq). '
-            'Use @name, @worker (matches numbered shards), @指挥官/@coordinator, '
-            'or @all to wake sleeping targets without interrupting working ones. '
+            'Use @name, @worker (matches numbered shards), @指挥官/@coordinator '
+            'to wake specific targets (including reviving done/stopped members), '
+            'or @all to wake live (non-stopped) targets (up to '
+            '$orchestratorAllBroadcastCap live targets; larger boards narrow to '
+            'active non-done targets or ask you to use @name; [done] posts '
+            'never broadcast). '
             'Prefix [done] to mark your task complete and immediately release '
             'your files_owned lock (coordinator posting [done] without @mentions '
             'closes the board).',
@@ -477,7 +481,9 @@ abstract final class OrchestratorTools {
         'type': 'string',
         'description':
             'Message content to append to the shared board. Use @name / '
-            '@指挥官 / @all to wake teammates, and prefix [done] when finished.',
+            '@指挥官 to wake specific teammates, or @all for live non-stopped '
+            'teammates (capped at $orchestratorAllBroadcastCap); prefix [done] '
+            'when finished.',
       },
     },
     'required': ['text'],
@@ -891,7 +897,9 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     return '<system-reminder>$orchestratorInternalSessionMarker'
         'You are worker "$assignedName" in a BaoCode Orchestrator team '
         '(peers: $peersLine).$scopeLine\n'
-        '- Coordinate via `board_post(text)` using `@name` / `@指挥官` / `@all` '
+        '- Coordinate via `board_post(text)` using `@name` / `@指挥官` (or '
+        '`@all` for live non-stopped peers, capped at '
+        '$orchestratorAllBroadcastCap) '
         'and inspect shared context via `board_read(since?, status?)`.\n'
         '- When your slice is complete, post `@指挥官 [done] <concise summary>` '
         'via `board_post` (this immediately releases your files_owned lock).\n'

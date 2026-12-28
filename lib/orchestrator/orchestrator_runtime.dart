@@ -94,25 +94,47 @@ class OrchestratorPostDelivery {
     List<String> deferred = const [],
     List<String> skippedPaused = const [],
     List<String> skippedKilled = const [],
+    List<String> skippedDone = const [],
+    List<String> skippedStopped = const [],
+    List<String> skippedOverCap = const [],
     List<String> unknownMentions = const [],
+    this.broadcastNarrowed = false,
+    this.broadcastRejected = false,
+    this.broadcastNote,
   }) : woken = List.unmodifiable(woken),
        deferred = List.unmodifiable(deferred),
        skippedPaused = List.unmodifiable(skippedPaused),
        skippedKilled = List.unmodifiable(skippedKilled),
+       skippedDone = List.unmodifiable(skippedDone),
+       skippedStopped = List.unmodifiable(skippedStopped),
+       skippedOverCap = List.unmodifiable(skippedOverCap),
        unknownMentions = List.unmodifiable(unknownMentions);
 
   final List<String> woken;
   final List<String> deferred;
   final List<String> skippedPaused;
   final List<String> skippedKilled;
+  final List<String> skippedDone;
+  final List<String> skippedStopped;
+  final List<String> skippedOverCap;
   final List<String> unknownMentions;
+  final bool broadcastNarrowed;
+  final bool broadcastRejected;
+  final String? broadcastNote;
 
   Map<String, Object?> toJson() => {
     'woken': woken,
     'deferred': deferred,
     'skipped_paused': skippedPaused,
     'skipped_killed': skippedKilled,
+    if (skippedDone.isNotEmpty) 'skipped_done': skippedDone,
+    if (skippedStopped.isNotEmpty) 'skipped_stopped': skippedStopped,
+    if (skippedOverCap.isNotEmpty) 'skipped_over_cap': skippedOverCap,
     if (unknownMentions.isNotEmpty) 'unknown_mentions': unknownMentions,
+    if (broadcastNarrowed) 'broadcast_narrowed': true,
+    if (broadcastRejected) 'broadcast_rejected': true,
+    if (broadcastNote != null && broadcastNote!.isNotEmpty)
+      'note': broadcastNote,
   };
 }
 
@@ -1121,6 +1143,22 @@ class OrchestratorRuntime extends ChangeNotifier {
       }
     }
 
+    // Compute the exact broadcast fan-out from preSnap BEFORE appending so
+    // the persisted `broadcastTargets` list makes replay 100% deterministic.
+    // `[done]` posts never trigger full-board broadcasts.
+    final effectiveIsAll = parsed.isAll && !isDone;
+    final broadcastPlan = effectiveIsAll
+        ? planOrchestratorBroadcast(
+            members: preSnap.members,
+            from: canonicalFrom,
+            isDone: false,
+            explicitMentions: activeMentions.toSet(),
+          )
+        : null;
+    final persistedBroadcastTargets = parsed.isAll
+        ? (isDone ? const <String>[] : broadcastPlan!.targetNames)
+        : null;
+
     _stallAlert = null;
     final event = await _append(
       (seq) => OrchestratorEvent(
@@ -1132,6 +1170,7 @@ class OrchestratorRuntime extends ChangeNotifier {
         mentions: parsed.mentions,
         isAll: parsed.isAll,
         isDone: isDone,
+        broadcastTargets: persistedBroadcastTargets,
       ),
     );
 
@@ -1143,6 +1182,7 @@ class OrchestratorRuntime extends ChangeNotifier {
         for (final m in preSnap.members)
           if (m.status == OrchestratorLiveStatus.killed) m.name,
       };
+      final senderBefore = preSnap.memberByNameOrSession(canonicalFrom);
       final prevRead = lastReadSeqFor(canonicalFrom);
       final hasEarlierUnread = preSnap.messages.any(
         (m) =>
@@ -1152,6 +1192,9 @@ class OrchestratorRuntime extends ChangeNotifier {
               m,
               canonicalFrom,
               killedMembers: killedBefore,
+              recipientTaskDone: senderBefore?.taskDone ?? false,
+              recipientStopped:
+                  senderBefore?.status == OrchestratorLiveStatus.stopped,
             ),
       );
       if (!hasEarlierUnread) {
@@ -1161,10 +1204,11 @@ class OrchestratorRuntime extends ChangeNotifier {
       }
     }
 
+    // Coordinator closing `[done]` without explicit `@name` closes the board
+    // even if prose mentions a broadcast token (since `isDone` suppresses it).
     if (canonicalFrom == orchestratorCoordinatorName &&
         isDone &&
-        parsed.mentions.isEmpty &&
-        !parsed.isAll) {
+        parsed.mentions.isEmpty) {
       await _append(
         (seq) => OrchestratorEvent(
           seq: seq,
@@ -1187,6 +1231,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       mentions: activeMentions,
       isAll: parsed.isAll,
       isDone: isDone,
+      broadcastTargets: persistedBroadcastTargets,
     );
 
     var wakeCoord = false;
@@ -1194,6 +1239,14 @@ class OrchestratorRuntime extends ChangeNotifier {
     final addedTargets = <String>{};
     final skippedPaused = <String>[];
     final skippedPausedSet = <String>{};
+    final skippedDone = <String>[];
+    final skippedDoneSet = <String>{};
+    final skippedStopped = <String>[];
+    final skippedStoppedSet = <String>{};
+    final skippedOverCap = <String>[];
+    var broadcastNarrowed = false;
+    var broadcastRejected = false;
+    String? broadcastNote;
 
     void recordSkippedPaused(String name) {
       if (skippedPausedSet.add(name)) skippedPaused.add(name);
@@ -1203,7 +1256,15 @@ class OrchestratorRuntime extends ChangeNotifier {
       if (skippedKilledSet.add(name)) skippedKilled.add(name);
     }
 
-    if (parsed.isAll) {
+    void recordSkippedDone(String name) {
+      if (skippedDoneSet.add(name)) skippedDone.add(name);
+    }
+
+    void recordSkippedStopped(String name) {
+      if (skippedStoppedSet.add(name)) skippedStopped.add(name);
+    }
+
+    if (broadcastPlan != null) {
       if (canonicalFrom != orchestratorCoordinatorName) {
         if (postSnap.coordinatorPaused) {
           recordSkippedPaused(orchestratorCoordinatorName);
@@ -1211,44 +1272,69 @@ class OrchestratorRuntime extends ChangeNotifier {
           wakeCoord = true;
         }
       }
-      for (final m in postSnap.members) {
+      for (final m in preSnap.members) {
         if (m.name == canonicalFrom) continue;
         if (m.status == OrchestratorLiveStatus.killed) {
           recordSkippedKilled(m.name);
-          continue;
-        }
-        if (m.paused) {
+        } else if (m.paused) {
           recordSkippedPaused(m.name);
-          continue;
-        }
-        if (addedTargets.add(m.name)) {
-          targetsToWake.add(m);
         }
       }
-    } else {
-      for (final mention in activeMentions) {
-        if (mention == canonicalFrom) continue;
-        if (mention == orchestratorCoordinatorName) {
-          if (postSnap.coordinatorPaused) {
-            recordSkippedPaused(orchestratorCoordinatorName);
-          } else {
-            wakeCoord = true;
-          }
-          continue;
-        }
-        final member = postSnap.memberByNameOrSession(mention);
-        if (member == null) continue;
-        if (member.status == OrchestratorLiveStatus.killed) {
-          recordSkippedKilled(member.name);
-          continue;
-        }
-        if (member.paused) {
-          recordSkippedPaused(member.name);
-          continue;
-        }
-        if (addedTargets.add(member.name)) {
+      for (final name in broadcastPlan.skippedStopped) {
+        recordSkippedStopped(name);
+      }
+      for (final name in broadcastPlan.skippedDone) {
+        recordSkippedDone(name);
+      }
+      skippedOverCap.addAll(broadcastPlan.skippedOverCap);
+      broadcastNarrowed = broadcastPlan.narrowedToActive;
+      broadcastRejected = broadcastPlan.rejectedOverCap;
+      if (broadcastPlan.rejectedOverCap) {
+        broadcastNote =
+            'Broadcast skipped: ${broadcastPlan.activeCandidateCount} active '
+            'workers exceed the @all cap ($orchestratorAllBroadcastCap). '
+            'Address specific @name targets instead.';
+      } else if (broadcastPlan.narrowedToActive) {
+        broadcastNote =
+            'Broadcast narrowed from ${broadcastPlan.liveCandidateCount} live '
+            'workers to ${broadcastPlan.activeCandidateCount} active workers '
+            '(skipped ${broadcastPlan.skippedDone.length} [done] worker(s)); '
+            'use @name to wake specific [done] members.';
+      }
+      for (final name in broadcastPlan.targetNames) {
+        final member = postSnap.memberByNameOrSession(name);
+        if (member != null &&
+            member.status != OrchestratorLiveStatus.killed &&
+            !member.paused &&
+            addedTargets.add(member.name)) {
           targetsToWake.add(member);
         }
+      }
+    }
+    // Always deliver explicit `@name` mentions (even when paired with a
+    // narrowed/rejected broadcast or a `[done]` post).
+    for (final mention in activeMentions) {
+      if (mention == canonicalFrom) continue;
+      if (mention == orchestratorCoordinatorName) {
+        if (postSnap.coordinatorPaused) {
+          recordSkippedPaused(orchestratorCoordinatorName);
+        } else {
+          wakeCoord = true;
+        }
+        continue;
+      }
+      final member = postSnap.memberByNameOrSession(mention);
+      if (member == null) continue;
+      if (member.status == OrchestratorLiveStatus.killed) {
+        recordSkippedKilled(member.name);
+        continue;
+      }
+      if (member.paused) {
+        recordSkippedPaused(member.name);
+        continue;
+      }
+      if (addedTargets.add(member.name)) {
+        targetsToWake.add(member);
       }
     }
 
@@ -1293,7 +1379,13 @@ class OrchestratorRuntime extends ChangeNotifier {
         deferred: deferred,
         skippedPaused: skippedPaused,
         skippedKilled: skippedKilled,
+        skippedDone: skippedDone,
+        skippedStopped: skippedStopped,
+        skippedOverCap: skippedOverCap,
         unknownMentions: parsed.unknown,
+        broadcastNarrowed: broadcastNarrowed,
+        broadcastRejected: broadcastRejected,
+        broadcastNote: broadcastNote,
       ),
     );
   }
@@ -1410,6 +1502,10 @@ class OrchestratorRuntime extends ChangeNotifier {
 
     final cappedLimit = limit.clamp(1, 200);
     final callerReadSeq = lastReadSeqFor(canonicalReader);
+    final readerMember = snap.memberByNameOrSession(canonicalReader);
+    final readerTaskDone = readerMember?.taskDone ?? false;
+    final readerStopped =
+        readerMember?.status == OrchestratorLiveStatus.stopped;
     final readerLower = canonicalReader.toLowerCase();
     final killedNames = {
       for (final m in snap.members)
@@ -1425,6 +1521,8 @@ class OrchestratorRuntime extends ChangeNotifier {
                 m,
                 canonicalReader,
                 killedMembers: killedNames,
+                recipientTaskDone: readerTaskDone,
+                recipientStopped: readerStopped,
               ))) {
         continue;
       }
@@ -1432,7 +1530,17 @@ class OrchestratorRuntime extends ChangeNotifier {
         final mentionsCaller = m.mentions.any(
           (target) => target.toLowerCase() == readerLower,
         );
-        if (!m.isAll && !mentionsCaller) continue;
+        final hitsBroadcast =
+            m.isAll &&
+            !m.isDone &&
+            (canonicalReader == orchestratorCoordinatorName
+                ? m.from != orchestratorCoordinatorName
+                : (m.broadcastTargets == null
+                      ? !readerTaskDone && !readerStopped
+                      : m.broadcastTargets!.any(
+                          (target) => target.toLowerCase() == readerLower,
+                        )));
+        if (!mentionsCaller && !hitsBroadcast) continue;
       }
       filtered.add(m);
     }
@@ -1471,6 +1579,8 @@ class OrchestratorRuntime extends ChangeNotifier {
           m,
           canonicalReader,
           killedMembers: killedNames,
+          recipientTaskDone: readerTaskDone,
+          recipientStopped: readerStopped,
         )) {
           firstSkippedUnread = firstSkippedUnread == null
               ? m.seq
