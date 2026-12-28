@@ -216,7 +216,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   ({
     SshHostState state,
     bool down,
-    bool hasClient,
+    RemoteClient? client,
     Object? error,
     String? progress,
     int? retrySecond,
@@ -224,7 +224,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   _lastNotified = (
     state: SshHostState.idle,
     down: false,
-    hasClient: false,
+    client: null,
     error: null,
     progress: null,
     retrySecond: null,
@@ -246,7 +246,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     final snapshot = (
       state: _state,
       down: down,
-      hasClient: client != null,
+      client: client,
       error: _errorKey(_error),
       progress: _progress,
       retrySecond: _retrySecond(_retryAt),

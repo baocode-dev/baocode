@@ -9,13 +9,19 @@ import 'package:test/test.dart';
 /// Bidirectional in-memory fake [Process] that speaks [ResumableChannel] +
 /// JSON-RPC `initialize` for fast, cross-platform `_SessionKeeper` tests.
 class _FakeProcess implements Process {
-  _FakeProcess({bool immediateClose = false, int closeExitCode = 255}) {
+  _FakeProcess({
+    bool immediateClose = false,
+    int closeExitCode = 255,
+    bool failWrite = false,
+  }) {
     final stdinController = StreamController<List<int>>(sync: true);
     stdinController.stream
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .listen(_onStdinLine);
-    stdin = IOSink(stdinController.sink);
+    stdin = failWrite
+        ? _ThrowingIOSink(stdinController.sink)
+        : IOSink(stdinController.sink);
     if (immediateClose) {
       scheduleMicrotask(() => drop(code: closeExitCode));
     }
@@ -68,6 +74,50 @@ class _FakeProcess implements Process {
     drop(code: -1);
     return true;
   }
+}
+
+class _ThrowingIOSink implements IOSink {
+  _ThrowingIOSink(StreamConsumer<List<int>> target) : _inner = IOSink(target);
+
+  final IOSink _inner;
+
+  @override
+  void add(List<int> data) => throw const SocketException('Broken pipe');
+
+  @override
+  Encoding get encoding => _inner.encoding;
+
+  @override
+  set encoding(Encoding value) => _inner.encoding = value;
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) =>
+      _inner.addError(error, stackTrace);
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) => _inner.addStream(stream);
+
+  @override
+  Future<void> close() => _inner.close();
+
+  @override
+  Future<void> get done => _inner.done;
+
+  @override
+  Future<void> flush() => _inner.flush();
+
+  @override
+  void write(Object? object) => _inner.write(object);
+
+  @override
+  void writeAll(Iterable<dynamic> objects, [String separator = '']) =>
+      _inner.writeAll(objects, separator);
+
+  @override
+  void writeCharCode(int charCode) => _inner.writeCharCode(charCode);
+
+  @override
+  void writeln([Object? object = '']) => _inner.writeln(object);
 }
 
 class _DummyBinaries implements RemoteServerBinaries {
@@ -405,15 +455,11 @@ void main() {
               return initialProcess;
             }
             resumeCalls++;
-            // Emit a bogus H-prefix line that triggers the stdio attach path
-            // (H99999 causes mismatch? No, emit H0? Wait: H0 links! Emit a
-            // stream that drops before linking by closing right after H line
-            //? Wait: if H0 is unread and attached, channel._resumed fires
-            // immediately. Instead drop before H0 completes or send mismatch?
-            // Wait: H0 attaches and links; to have `gone` win on stdio attach,
-            // send H0? Actually channel.attach reads H0 asynchronously; let's
-            // drop before H0 by testing EOF and also test a clean re-link.)
-            final proc = _FakeProcess();
+            // Emit H0 so _redialPosix enters the stdio attach + _LinkWaiter
+            // branch, while stdin write fails immediately so `gone` wins the
+            // race before the link ever becomes live.
+            final proc = _FakeProcess(failWrite: true);
+            proc.sendStdout('H0\n');
             proc.sendStderr('Connection reset by peer\n');
             proc.drop(code: 255);
             return proc;

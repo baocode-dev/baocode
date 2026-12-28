@@ -160,7 +160,9 @@ exit 0
                 .writeAsString(powershellScript, flush: true);
           } else {
             await file.writeAsString(script, flush: true);
-            await Process.run('chmod', ['700', root.path, file.path]);
+            if (!Platform.isWindows) {
+              await Process.run('chmod', ['700', root.path, file.path]);
+            }
           }
           return root;
         }().catchError((Object error, StackTrace stack) {
@@ -211,6 +213,10 @@ exit 0
           }
           if (identical(_root, handle)) _root = null;
           if (attempt == 0) continue;
+          throw FileSystemException(
+            'SSH askpass helper missing after retry',
+            p.join(root.path, _scriptName),
+          );
         }
         return AskpassRun._(
           target,

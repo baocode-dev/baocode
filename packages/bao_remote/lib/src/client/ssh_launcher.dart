@@ -390,16 +390,24 @@ class _SessionKeeper {
             '-W',
             '127.0.0.1:${windows.port}',
           ], interactive: interactive);
-    if (windows != null) process.stdin.add(utf8.encode('${windows.token}\n'));
-    final said = <String>[];
-    listenStderr(process, said);
-    final gone = attachProcess(
-      process,
-      windows == null ? process.stdout : _windowsInput(process, said),
-      askpass,
-      said: said,
-    );
-    return (process, askpass, said, gone);
+    try {
+      if (windows != null) {
+        process.stdin.add(utf8.encode('${windows.token}\n'));
+      }
+      final said = <String>[];
+      listenStderr(process, said);
+      final gone = attachProcess(
+        process,
+        windows == null ? process.stdout : _windowsInput(process, said),
+        askpass,
+        said: said,
+      );
+      return (process, askpass, said, gone);
+    } on Object {
+      await askpass?.close();
+      _launcher._killProcessTree(process);
+      rethrow;
+    }
   }
 
   /// Collects [process]'s stderr into [said] (this attempt) and [stderr]
@@ -760,6 +768,7 @@ class _SessionKeeper {
         resume: true,
         interactive: interactive,
       );
+      _dialAskpass = askpass;
       await waiter.waitWith(gone);
     } on SshConnectException catch (error) {
       _launcher._log(
@@ -780,6 +789,7 @@ class _SessionKeeper {
     final prompted = askpass?.prompted ?? false;
     final cancelled = askpass?.cancelled ?? false;
     final needsInteraction = askpass?.needsInteraction ?? false;
+    _dialAskpass = null;
     await askpass?.close();
     if (channel.linked) {
       await _launcher.onRedialSignedIn?.call(target);
@@ -1262,7 +1272,7 @@ class _LinkWaiter {
 
   Future<void> waitWith(Future<void> gone) {
     if (_done.isCompleted) return _done.future;
-    unawaited(gone.whenComplete(_finish));
+    unawaited(gone.then((_) => _finish(), onError: (Object _) => _finish()));
     return _done.future;
   }
 
