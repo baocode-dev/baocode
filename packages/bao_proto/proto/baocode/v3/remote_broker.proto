@@ -150,12 +150,15 @@ message RawProcHeader {
 // RawTunnelHeader opens a 1:1 bidirectional TCP port forwarding stream inside
 // RawTunnelOpen (NORMAL -> 0).
 //
-// SECURITY (SSRF DEFENSE):
+// SECURITY (SSRF & DNS REBINDING DEFENSE):
 //   MODE_CONNECT MUST be gated by AuthGuard scope "remote.tunnel.connect" (not
 //   broad "remote.host"). Default policy allows loopback targets (127.0.0.1 /
 //   ::1) only; non-loopback targets require explicit host:port allowlisting by
-//   the host user. Block link-local metadata endpoints (e.g. 169.254.169.254)
-//   unless explicitly overridden.
+//   the host user. Before dialing, the host MUST resolve any hostname ONCE and
+//   validate the concrete resolved IP address(es) against policy, then dial
+//   that validated IP directly (preventing DNS rebinding). Block link-local
+//   metadata endpoints (e.g. 169.254.169.254) unless explicitly overridden,
+//   and warn/scope sensitive local loopback ports (admin/debug/daemon IPC).
 message RawTunnelHeader {
   enum Mode {
     MODE_UNSPECIFIED = 0;

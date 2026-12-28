@@ -104,7 +104,7 @@ enum CompressionCodec {
 // standard 6-byte v3 frame header:
 //   [u32_be body_len][u8 flags][u8 dict_id][body...]
 //
-// Wire bitmask exemption: value 0 means no flags set. Bits 0..1 hold
+// Wire 8-bit bitmask exemption: value 0 means no flags set. Bits 0..1 hold
 // CompressionCodec (mask 0x03).
 enum FrameFlagBits {
   FRAME_FLAG_NONE = 0;

@@ -229,8 +229,9 @@ Local SQLite WAL metadata renders immediately (< 100 ms TTFP) with zero network 
 - Max **3** active `subscriptions` cursors.
 - Max **16** `known_chunk_hashes` (512 B) per cursor.
 - Max **8** `roster_head_ids` (256 B).
-- Max **8** entries each in `routes.relays`, `routes.addrs`, and `routes.public_hosts`.
-- Larger cursor sets MUST overflow into follow-up `SessionSyncRequest` / `RosterSyncRequest` calls on `STREAM_KIND_RPC`.
+- Max **8** entries each in `routes.relays`, `routes.addrs`, and `routes.public_hosts` (≤ 128 B per relay/public_host, ≤ 64 B per addr).
+- Single-string caps: `DeviceSummary.name` ≤ 64 B, `os_kind` ≤ 16 B, `os_version` ≤ 32 B, `app_version` ≤ 32 B; `EtagCursor` fields ≤ 64 B each; `ActiveChunkCursor.stream_id` ≤ 128 B; `attempt_id` ≤ 64 B.
+- Larger cursor sets MUST overflow into follow-up `SessionSyncRequest` / `RosterSyncRequest` calls on `STREAM_KIND_RPC`; oversized `SyncHello` frames are rejected with `ERROR_CODE_FRAME_TOO_LARGE`.
 
 **Authoritative 0-RTT trust rule**:
 - Hosts determine early-data status **exclusively from the TLS/QUIC transport stack** — there is no client-supplied `is_early_data` field, and `FRAME_FLAG_IDEMPOTENT` / `FrameEnvelope.idempotent` are advisory hints only.
@@ -391,7 +392,7 @@ stateDiagram-v2
 2. **DoS-resistant pending queue**: Bounded pending queue (cap 8, per-`EndpointId` rate limit, priority slot for valid one-time `pair_token`). Unauthenticated connections time out after **5 s** and never register persistent `hold_open` hole-punch retries until authenticated.
 3. **Strict filesystem, SSRF & cache-path scoping**:
    - `files.project` scopes strictly inside registered project roots; `files.host` requires separate high-risk explicit authorization.
-   - `RawTunnelHeader.MODE_CONNECT` requires dedicated scope **`remote.tunnel.connect`** (not broad `remote.host`), defaulting to **loopback (`127.0.0.1` / `::1`) only**; non-loopback targets require explicit host allowlisting, and link-local metadata endpoints (`169.254.169.254`) are blocked by default.
+   - `RawTunnelHeader.MODE_CONNECT` requires dedicated scope **`remote.tunnel.connect`** (not broad `remote.host`), defaulting to **loopback (`127.0.0.1` / `::1`) only**; non-loopback targets require explicit host allowlisting. Before dialing, hosts MUST **resolve hostnames once, validate the concrete IP address(es)** against policy, and dial the validated IP directly (preventing DNS rebinding). Link-local metadata endpoints (`169.254.169.254`) are blocked by default, and hosts SHOULD warn or scope sensitive local loopback ports (admin/debug/daemon IPC).
    - `server_version` MUST match `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$` (rejecting `..`, `/`, `\`); `platform` MUST match allowlisted target IDs; `posix_mode` is clamped by the host (e.g. `0644` / `0755`, stripping setuid/setgid/sticky/world-writable bits).
 4. **Complete revocation & unpair cleanup**: Self-unpair and host revocation stop active screen streams, flush revocation frames before closing sockets, and terminate bound raw/agent/tunnel streams within milliseconds.
 5. **Private key protection**: Atomic `0600` creation on Unix; DPAPI / user-restricted ACL on Windows.
@@ -414,10 +415,13 @@ stateDiagram-v2
 - **Dual-dial glare tie-breaking**: Lexicographically lower `device_id` wins; loser receives `SYNC_HELLO_STATUS_GLARE_CLOSED` and closes cleanly.
 - **4 pairing paths**:
   1. LAN mDNS `_baocode._tcp` (`v=3, k=<pub>, r=<role>, p=<0|1>, g=<groupHash8>`).
-  2. Remote **8-char Crockford Base32 short code** via the relay's ephemeral RAM-only mailbox (aligned with `relay` specification):
-     - Endpoints: `PUT /v1/rendezvous/{mailbox_id}?slot=<0|1>` (max 4,096 B, `409 Conflict` on overwrite), `GET /v1/rendezvous/{mailbox_id}?slot=<0|1>&wait=30` (burn-on-read once both slots are read), and `DELETE /v1/rendezvous/{mailbox_id}?slot=<0|1>` (explicit abort).
-     - Parameters: **TTL 180 s**, RAM-only, zero path/IP logging at `info`/`debug`, bounded entry cap, per-IP token bucket.
-     - **Honest cryptographic boundary & KDF**: An 8-character code holds only ~40 bits of entropy — a deterministic lookup key + AEAD **cannot** resist offline brute-forcing by a malicious relay alone, so this spec does **not** claim the relay can never inspect or tamper with a short-code bootstrap. M3 prefers **PAKE (`RENDEZVOUS_KDF_PAKE_CPACE` / `SPAKE2`)** for transcript-level resistance against offline guessing, with **Argon2id + per-mailbox random salt** (`mailbox_id = base64url(KDF(code, salt, info="baocode/rendezvous/id/v1"), 16B)`, `mailbox_key = KDF(code, salt, info="baocode/rendezvous/key/v1", 32B)`, XChaCha20-Poly1305 with AAD `"baocode/rendezvous/v1" || mailbox_id || u8(slot)`) as bootstrap fallback. **In all modes, true MITM resistance relies on mandatory dual-end 6-digit SAS verification + explicit human approval.**
+  2. Remote **8-char Crockford Base32 short code** via the relay's ephemeral RAM-only single-slot mailbox (aligned 1:1 with `relay` `docs/relay-evolution-v3.md`):
+     - Endpoints: `PUT /v1/rendezvous?slot=<32-hex>` (max 4,096 B, `201 Created`, `409 Conflict` on overwrite), `GET /v1/rendezvous?slot=<32-hex>&wait=30` (single-use **burn-on-read**, `200 OK` or `404 Not Found`), and `DELETE /v1/rendezvous?slot=<32-hex>` (explicit wipe on cancel, timeout, or 3-error burn, `204 No Content`).
+     - Parameters: **TTL 180 s**, RAM-only, zero query-param/IP logging at `info`/`debug`, bounded slot cap (e.g., 10,000 entries ≈ ≤ 50 MiB), per-IP token bucket.
+     - **Dual independent slots for two-leg exchanges (incl. PAKE)**: Initiator and responder derive two uncorrelated 128-bit slots (`32` lowercase hex chars each) using distinct fixed domain-separation salts:
+       - `slot_init = hex128(Argon2id(code, salt="baocode/rendezvous/slot/init/v1", out=16))`
+       - `slot_resp = hex128(Argon2id(code, salt="baocode/rendezvous/slot/resp/v1", out=16))`
+     - **Honest cryptographic boundary & Argon2id salt split**: Separating lookup derivation from envelope encryption eliminates any chicken-and-egg problem: the lookup `slot` uses the fixed domain-separated salt above with Argon2id to raise offline brute-force cost (while candidly remaining a ~40-bit offline oracle if captured by an active/malicious relay), and the envelope's AEAD key (in `ARGON2ID` bootstrap mode) uses the **per-envelope random 16-byte `salt`** inside `RendezvousEnvelope.salt` (preventing precomputation across pairings) with XChaCha20-Poly1305 and AAD `"baocode/rendezvous/v1" || slot`. M3 prefers **PAKE (`RENDEZVOUS_KDF_PAKE_CPACE` / `SPAKE2`)** over the two independent slots. **In all modes, true MITM resistance relies on mandatory dual-end 6-digit SAS verification + explicit human approval.**
   3. Phone-assisted QR delegation (`MEMBER_ADD`).
   4. `baocode://pair` invite link.
 - **Signed causal Roster log**: `SignedEnvelope`-wrapped DAG (`GROUP_CREATE`, `MEMBER_ADD`, `MEMBER_REVOKE`, self-signed `MEMBER_UPDATE_ROUTES`). Enforces **Revoke-Wins** tombstones, `admin` vs `member` governance (`headless_daemon` defaults to `member`), and **`CONFLICT_HOLD`** on concurrent mutual admin revocations.
@@ -491,7 +495,7 @@ Each run executes 3 iterations, records P50/P95 into `netbench_summary.json`, an
 ### Evolution Rules
 
 - Use `proto3` syntax under `package baocode.v3;`; keep imports rooted at `packages/bao_proto/proto`.
-- Every enum starts with `<ENUM>_UNSPECIFIED = 0;`, with a narrow explicit exemption for fixed-width wire-mapped enums whose zero value carries wire meaning: `CompressionCodec` (`0b00 = RAW`), `FrameFlagBits` (`0x00 = NONE`), and `DictionaryId` (`0x00 = NONE`).
+- Every enum starts with `<ENUM>_UNSPECIFIED = 0;`, with a narrow explicit exemption for fixed-width wire-mapped enums whose zero value carries wire meaning: `CompressionCodec` (2-bit `0b00 = RAW`), `FrameFlagBits` (8-bit wire bitmask `0x00 = NONE`), and `DictionaryId` (8-bit `0x00 = NONE`).
 - Keep enum values non-negative; map signed transport APIs (such as QUIC `set_priority`) in code and documentation.
 - Express bitmasks as bit-index enums (`1..63`) shifted into `uint64` masks (`1ULL << bit`).
 - Never reuse or renumber removed field tags; always add `reserved` declarations.

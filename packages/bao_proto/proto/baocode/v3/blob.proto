@@ -200,11 +200,12 @@ message BlobPutHeader {
 
   // Display-only hint; never interpolated into a filesystem path.
   string filename = 9;
-  uint32 chunk_size = 10;
 
-  // Tag 11 reserved (client_op_id moved exclusively to FrameEnvelope).
-  reserved 11;
+  // Tag 10 reserved (client_op_id moved exclusively to FrameEnvelope).
+  reserved 10;
   reserved "client_op_id";
+
+  uint32 chunk_size = 11;
 }
 
 // ServerUploadHeader initiates a resumable or delta-patched remote server

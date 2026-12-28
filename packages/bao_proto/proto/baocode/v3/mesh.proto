@@ -214,15 +214,17 @@ message SasChallenge {
 }
 
 // RendezvousOffer is the plaintext pairing bootstrap payload encrypted inside
-// the ephemeral RAM-only `/v1/rendezvous/{mailbox_id}?slot=<0|1>` mailbox.
+// the ephemeral RAM-only single-slot `/v1/rendezvous?slot=<32-hex>` mailbox.
 //
 // SECURITY NOTICE:
 //   An 8-character Crockford Base32 pairing code carries only ~40 bits of
-//   entropy. Even with Argon2id + random salt or PAKE, the mailbox alone is
-//   strictly a key-exchange bootstrap and MUST NOT be claimed immune to
-//   offline guessing by a malicious relay unless full PAKE transcript
-//   security is established. True MITM resistance relies on MANDATORY
-//   dual-end 6-digit SAS verification + explicit human approval.
+//   entropy. Lookup slots are derived with fixed domain-separated salts via
+//   Argon2id to raise offline brute-force cost, but a captured lookup slot
+//   still acts as a ~40-bit offline oracle against a malicious relay. The
+//   envelope's random per-pairing `salt` prevents precomputation across
+//   pairings for the AEAD key. In ALL modes (PAKE or Argon2id), true MITM
+//   resistance relies on MANDATORY dual-end 6-digit SAS verification + explicit
+//   human approval.
 message RendezvousOffer {
   bytes pubkey = 1;
   string device_name = 2;
@@ -235,33 +237,40 @@ message RendezvousOffer {
 }
 
 // RendezvousEnvelope carries the sealed ciphertext and PAKE/Argon2id metadata
-// stored transiently at:
-//   PUT    /v1/rendezvous/{mailbox_id}?slot=<0|1>         (max 4096 B, 409 on overwrite)
-//   GET    /v1/rendezvous/{mailbox_id}?slot=<0|1>&wait=30 (burn-on-read once both read)
-//   DELETE /v1/rendezvous/{mailbox_id}?slot=<0|1>         (explicit abort)
+// stored transiently at the single-slot burn-on-read relay endpoint:
+//   PUT    /v1/rendezvous?slot=<32-hex>          (max 4096 B, 409 on overwrite)
+//   GET    /v1/rendezvous?slot=<32-hex>&wait=30  (single-use burn-on-read)
+//   DELETE /v1/rendezvous?slot=<32-hex>          (explicit abort / 3-error burn)
 // Default TTL: 180 seconds, RAM only, never logged, per-IP token bucket.
+//
+// Bidirectional exchanges (init + resp, including PAKE two-leg handshakes)
+// use two independent, uncorrelated 128-bit slots derived from the short code
+// with distinct fixed domain-separation salts:
+//   slot_init = hex128(Argon2id(code, salt="baocode/rendezvous/slot/init/v1", out=16))
+//   slot_resp = hex128(Argon2id(code, salt="baocode/rendezvous/slot/resp/v1", out=16))
 message RendezvousEnvelope {
-  // base64url(16-byte mailbox_id) derived per docs/protocol-v3.md Section 8.2.
-  string mailbox_id = 1;
+  // Tag 1 reserved (unified with relay single-slot ?slot=<32-hex> API).
+  reserved 1;
+  reserved "mailbox_id";
 
-  // Slot index: 0 = initiator, 1 = responder.
-  uint32 slot = 2;
+  // 32 lowercase hex characters encoding the opaque 128-bit slot identifier
+  // (`slot_init` or `slot_resp`).
+  string slot = 2;
 
   RendezvousKdf kdf = 3;
 
-  // Per-mailbox random salt (16 bytes, mandatory for ARGON2ID; optional context
-  // for PAKE).
+  // Per-envelope random salt (16 bytes, mandatory for ARGON2ID AEAD key
+  // derivation to prevent precomputation; optional context for PAKE).
   bytes salt = 4;
 
-  // Optional PAKE protocol message (CPace/SPAKE2) for zero-offline-guess
-  // session key establishment.
+  // Optional PAKE protocol message (CPace/SPAKE2) for two-leg key exchange.
   bytes pake_msg = 5;
 
   // 24-byte random XChaCha20-Poly1305 nonce.
   bytes nonce = 6;
 
   // AEAD ciphertext + 16-byte tag with AAD:
-  //   "baocode/rendezvous/v1" || mailbox_id || u8(slot)
+  //   "baocode/rendezvous/v1" || slot
   bytes ciphertext = 7;
 
   // Strict short TTL (default 180 s).

@@ -94,7 +94,7 @@ message BotProactiveConfig {
 // BotNotice is a lightweight event emitted by a bot without waking its turn.
 message BotNotice {
   uint64 id = 1;
-  string kind = 2;
+  string kind = 2; // "waiting", "failed", "done", "running"
   string session_id = 3;
   string title = 4;
   string project_name = 5;
@@ -269,7 +269,7 @@ message CatalogOp {
     string group_remove_id = 17;
     ScreenCapability screen_capability = 18;
     ReadWatermarkUpdate read_watermark = 19;
-    string etag_invalidated = 20;
+    string etag_invalidated = 20; // "models", "bots_persona", "groups_rules", "project_icons", "extensions", "relay_dir"
     string board_upsert_key = 21;
     string board_remove_key = 22;
   }

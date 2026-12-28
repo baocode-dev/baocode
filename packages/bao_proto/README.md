@@ -36,7 +36,7 @@ protoc -I packages/bao_proto/proto \
 1. Keep all `.proto` files in `proto3` syntax under `package baocode.v3;`.
 2. Every enum starts with `<ENUM>_UNSPECIFIED = 0;`, with a narrow exemption
    for fixed-width wire-mapped enums whose zero value carries wire meaning:
-   `CompressionCodec` (2-bit `0b00 = RAW`), `FrameFlagBits` (8-bit mask
+   `CompressionCodec` (2-bit `0b00 = RAW`), `FrameFlagBits` (8-bit wire bitmask
    `0x00 = NONE`), and `DictionaryId` (8-bit ID `0x00 = NONE`).
 3. Use non-negative logical enum values only (map transport-specific signed
    integers such as QUIC `set_priority` in code and docs).

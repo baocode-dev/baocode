@@ -75,7 +75,8 @@ enum CapabilityBit {
 // fresh home relay and direct address hints without separate RPC round trips.
 //
 // Control 4 KiB budget: limit relays, addrs, and public_hosts to at most 8
-// entries each inside SyncHello.
+// entries each inside SyncHello (max 128 B per relay/public_host string,
+// max 64 B per addr string).
 message RelayHint {
   repeated string relays = 1;
   repeated string addrs = 2;
@@ -86,6 +87,9 @@ message RelayHint {
 
 // DeviceSummary carries compact peer identity and runtime metadata exchanged in
 // SyncHello / SyncHelloAck.
+//
+// Control 4 KiB budget inside SyncHello: name <= 64 B, os_kind <= 16 B,
+// os_version <= 32 B, app_version <= 32 B.
 message DeviceSummary {
   bytes device_id = 1;
   string name = 2;
@@ -100,6 +104,8 @@ message DeviceSummary {
 
 // EtagCursor carries client-cached ETags for low-churn static resources so
 // unchanged dictionaries consume zero bytes on reconnect.
+//
+// Control 4 KiB budget inside SyncHello: each ETag string <= 64 B.
 message EtagCursor {
   string models_etag = 1;
   string bots_persona_etag = 2;
@@ -114,8 +120,8 @@ message EtagCursor {
 // reopened inside the merged 1-RTT SyncHello frame.
 //
 // Control 4 KiB budget: at most 16 entries in known_chunk_hashes (512 bytes)
-// per cursor inside SyncHello. Deeper history cursors MUST be sent via
-// SessionSyncRequest on STREAM_KIND_RPC.
+// and stream_id <= 128 B per cursor inside SyncHello. Deeper history cursors
+// MUST be sent via SessionSyncRequest on STREAM_KIND_RPC.
 message ActiveChunkCursor {
   // Logical entity scope (renamed from stream_kind to avoid collision with
   // envelope.StreamKind).
@@ -142,7 +148,11 @@ message ActiveChunkCursor {
 //   - Max `subscriptions`: 3 cursors.
 //   - Max `known_chunk_hashes` per cursor: 16 entries (512 B).
 //   - Max `roster_head_ids`: 8 entries (256 B).
-//   - Max `routes.{relays,addrs,public_hosts}`: 8 entries each.
+//   - Max `routes.{relays,addrs,public_hosts}`: 8 entries each
+//     (<= 128 B per relay/public_host, <= 64 B per addr).
+//   - String caps: DeviceSummary name <= 64 B, os_kind <= 16 B,
+//     os_version <= 32 B, app_version <= 32 B; ETag <= 64 B each;
+//     ActiveChunkCursor.stream_id <= 128 B; attempt_id <= 64 B.
 //   - Additional subscriptions or larger hash lists MUST use STREAM_KIND_RPC.
 //
 // 0-RTT SECURITY INVARIANT:
