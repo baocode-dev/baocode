@@ -2116,6 +2116,46 @@ a note
       expect(BotEvents.latest(text, 100), isEmpty);
     });
   });
+
+  group('Bot summary', () {
+    test('single-pass summary matches individual getters across mixed chat '
+        'and group items', () async {
+      final workspace = Workspace.mock();
+      final bots = Bots(workspace: workspace, folders: MemoryBotFolders());
+      await bots.start();
+      addTearDown(bots.dispose);
+      final bot = bots.save(name: 'Mina', identity: '', abilities: {});
+      final thread = bots.threadFor(bot);
+      final session = thread.session;
+
+      session.send(const ComposerMessage(text: 'hi direct'), fromUser: true);
+      for (var i = 0; i < 100 && session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final s1 = bots.summary(bot);
+      expect(s1.thread, thread);
+      expect(s1.model, bots.modelOf(bot));
+      expect(s1.typing, bots.typing(bot));
+      expect(s1.unread, bots.unread(bot));
+      expect(s1.lastLine, bots.lastLine(bot));
+      expect(s1.chattedAt, bots.chattedAt(bot));
+
+      bots.seen(bot);
+      session.send(
+        ComposerMessage(text: botEventMessage('[group g1] group ping')),
+        fromUser: true,
+      );
+      for (var i = 0; i < 100 && session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final s2 = bots.summary(bot);
+      expect(s2.unread, bots.unread(bot));
+      expect(s2.lastLine, bots.lastLine(bot));
+      expect(s2.chattedAt, bots.chattedAt(bot));
+      expect(s2.typing, bots.typing(bot));
+      expect(s2.unread, 0);
+    });
+  });
 }
 
 Duration seconds(int n) => Duration(seconds: n);

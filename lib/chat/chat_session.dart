@@ -476,6 +476,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   int _views = 0;
 
+  /// Opens the review of the agent's changes without starting the kernel.
+  Future<ChangeReview?>? ensureReview() => _startReview();
+
+  /// Whether read-only history browsing needs [attach] (`prepare()`).
+  ///
+  /// Local `claude-code` sessions replay history on construction without
+  /// spawning the CLI; plugin-hosted kernels (e.g. Codex/Antigravity) and
+  /// remote sessions rely on `prepare()` to replay history and load choices.
+  bool get needsPrepareForOpen =>
+      kernel.id != 'claude-code' ||
+      (kernelContext.cwd != null &&
+          RemoteLocation.isRemote(kernelContext.cwd!));
+
   /// A view shows the conversation: the kernel gets ready.
   void attach() {
     _views++;

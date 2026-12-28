@@ -4,6 +4,13 @@ import 'link_platform_stub.dart'
     if (dart.library.io) 'link_platform_io.dart'
     as platform;
 
+/// Optional capability implemented by platforms that refresh Git branches
+/// asynchronously in the background and want connected bridges notified once
+/// a branch value becomes available or changes.
+abstract interface class LinkBranchUpdates {
+  set onBranchUpdated(void Function()? callback);
+}
+
 /// This desktop made known on the LAN, until stopped.
 abstract interface class LinkAdvertising {
   Future<void> stop();

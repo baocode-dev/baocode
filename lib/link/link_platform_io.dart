@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -14,13 +15,16 @@ import 'link_platform.dart';
 LinkPlatform? currentLinkPlatform() => IoLinkPlatform();
 
 /// This machine's: an iroh node, the data folder's `state/mobile.json`.
-class IoLinkPlatform implements LinkPlatform {
+class IoLinkPlatform implements LinkPlatform, LinkBranchUpdates {
   /// The file at [path] instead, e.g. under test.
-  IoLinkPlatform({this.path}) {
+  IoLinkPlatform({this.path, this.onBranchUpdated}) {
     IrohLinkNode.onLog ??= (line) => appEvent('iroh', line);
   }
 
   final String? path;
+
+  @override
+  void Function()? onBranchUpdated;
 
   File get _file =>
       File(path ?? p.join(DataDirectory.current.stateDir, 'mobile.json'));
@@ -41,16 +45,120 @@ class IoLinkPlatform implements LinkPlatform {
   Future<void> write(Map<String, Object?> json) async {
     final file = _file;
     await file.parent.create(recursive: true);
-    await writeFileAtomically(
-      file,
-      const JsonEncoder.withIndent('  ').convert(json),
+    final bytes = utf8.encode(const JsonEncoder.withIndent('  ').convert(json));
+    await _writePrivateFileAtomically(file, bytes);
+  }
+
+  static int _privateTmpSeq = 0;
+  static String? _windowsUserSid;
+  static bool _windowsUserSidLookedUp = false;
+
+  /// Writes private key material atomically with owner-only permissions set
+  /// on the temp file before any secret bytes are written (avoiding the
+  /// plaintext-then-chmod TOCTOU window on Unix) and applies a user-only SID
+  /// ACL on Windows. Fails closed if permissions cannot be secured or if the
+  /// atomic rename fails (never falls back to non-atomic plaintext overwrite).
+  static Future<void> _writePrivateFileAtomically(
+    File file,
+    List<int> bytes,
+  ) async {
+    final aside = File('${file.path}.$pid.${_privateTmpSeq++}.tmp');
+    try {
+      await aside.create(exclusive: true);
+      await _protectPrivateFile(aside.path);
+      await aside.writeAsBytes(bytes, flush: true);
+      FileSystemException? lastError;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        try {
+          await aside.rename(file.path);
+          return;
+        } on FileSystemException catch (error) {
+          lastError = error;
+          if (attempt < 2) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        }
+      }
+      throw lastError!;
+    } finally {
+      try {
+        if (await aside.exists()) await aside.delete();
+      } on FileSystemException {
+        // Gone already, or a later sweep finds it.
+      }
+    }
+  }
+
+  static Future<String?> _resolveWindowsUserSid() async {
+    if (_windowsUserSidLookedUp) return _windowsUserSid;
+    _windowsUserSidLookedUp = true;
+    final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+    final whoami = p.join(systemRoot, 'System32', 'whoami.exe');
+    try {
+      final result = await runCommandOnProcessIsolate(whoami, [
+        '/user',
+        '/fo',
+        'csv',
+        '/nh',
+      ]);
+      if (result.exitCode != 0) return null;
+      final out = '${result.stdout}'.trim();
+      final match = RegExp(r'(S-1-\d+(?:-\d+)+)').firstMatch(out);
+      return _windowsUserSid = match?.group(1);
+    } on Object {
+      return null;
+    }
+  }
+
+  static Future<void> _protectPrivateFile(String path) async {
+    if (Platform.isWindows) {
+      final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+      final icacls = p.join(systemRoot, 'System32', 'icacls.exe');
+      final sid = await _resolveWindowsUserSid();
+      final String principal;
+      if (sid != null) {
+        principal = '*$sid';
+      } else {
+        final user = Platform.environment['USERNAME'];
+        if (user == null || user.isEmpty) {
+          throw FileSystemException(
+            'Cannot resolve current Windows user for private file ACL',
+            path,
+          );
+        }
+        final domain = Platform.environment['USERDOMAIN'];
+        principal = (domain != null && domain.isNotEmpty)
+            ? '$domain\\$user'
+            : user;
+      }
+      final result = await runCommandOnProcessIsolate(icacls, [
+        path,
+        '/inheritance:r',
+        '/grant:r',
+        '$principal:F',
+      ]);
+      if (result.exitCode != 0) {
+        appEvent('link', 'private file acl exit=${result.exitCode}');
+        throw FileSystemException(
+          'Failed to restrict private file ACL (exit=${result.exitCode})',
+          path,
+        );
+      }
+      return;
+    }
+    // BSD chmod on macOS treats `--` as a filename; always normalize to an
+    // absolute path and only pass `--` on GNU/non-macOS platforms.
+    final absPath = p.absolute(path);
+    final result = await runCommandOnProcessIsolate(
+      Platform.isMacOS ? '/bin/chmod' : 'chmod',
+      ['600', if (!Platform.isMacOS) '--', absPath],
     );
-    if (!Platform.isWindows) {
-      // The desktop's private key: the user's only.
-      await Process.run('chmod', [
-        '600',
-        file.path,
-      ]).catchError((Object _) => ProcessResult(0, 1, '', ''));
+    if (result.exitCode != 0) {
+      appEvent('link', 'private file chmod exit=${result.exitCode}');
+      throw FileSystemException(
+        'Failed to restrict private file permissions (exit=${result.exitCode})',
+        path,
+      );
     }
   }
 
@@ -174,6 +282,7 @@ class IoLinkPlatform implements LinkPlatform {
   }
 
   final Map<String, (DateTime, String?)> _branches = {};
+  final Set<String> _branchRefreshing = {};
 
   @override
   Future<(int, Object?)> postJson(Uri url, Map<String, Object?> body) async {
@@ -219,30 +328,44 @@ class IoLinkPlatform implements LinkPlatform {
   @override
   String? branchOf(String folder) {
     final now = DateTime.now();
-    if (_branches[folder] case (final at, final branch)
-        when now.difference(at) < const Duration(seconds: 20)) {
-      return branch;
+    final cached = _branches[folder];
+    final stale =
+        cached == null ||
+        now.difference(cached.$1) >= const Duration(seconds: 20);
+    if (stale && _branchRefreshing.add(folder)) {
+      unawaited(_refreshBranch(folder));
     }
-    final branch = _readBranch(folder);
-    _branches[folder] = (now, branch);
-    return branch;
+    return cached?.$2;
+  }
+
+  Future<void> _refreshBranch(String folder) async {
+    try {
+      final previous = _branches[folder];
+      final branch = await _readBranchAsync(folder);
+      _branches[folder] = (DateTime.now(), branch);
+      if (previous == null || previous.$2 != branch) {
+        onBranchUpdated?.call();
+      }
+    } finally {
+      _branchRefreshing.remove(folder);
+    }
   }
 
   /// What `.git/HEAD` says: the branch, or the commit when detached. A
   /// worktree's `.git` is a file saying where its own folder is.
-  static String? _readBranch(String folder) {
+  static Future<String?> _readBranchAsync(String folder) async {
     try {
       var git = p.join(folder, '.git');
-      if (FileSystemEntity.isFileSync(git)) {
-        final line = File(git).readAsStringSync().trim();
+      if (await FileSystemEntity.isFile(git)) {
+        final line = (await File(git).readAsString()).trim();
         if (!line.startsWith('gitdir:')) return null;
         git = p.normalize(
           p.join(folder, line.substring('gitdir:'.length).trim()),
         );
       }
       final head = File(p.join(git, 'HEAD'));
-      if (!head.existsSync()) return null;
-      final text = head.readAsStringSync().trim();
+      if (!await head.exists()) return null;
+      final text = (await head.readAsString()).trim();
       const prefix = 'ref: refs/heads/';
       if (text.startsWith(prefix)) return text.substring(prefix.length);
       return text.length >= 7 ? text.substring(0, 7) : null;
