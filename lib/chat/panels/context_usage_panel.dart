@@ -857,7 +857,6 @@ class _LimitMeter extends StatelessWidget {
 
 /// How long until [time], e.g. "in 46m", "in 3h 20m", "in 2d 5h"; in
 /// [l10n]'s language (English when null).
-@visibleForTesting
 String resetsIn(DateTime time, {DateTime? now, AppLocalizations? l10n}) {
   final strings = l10n ?? englishLocalizations;
   final left = time.difference(now ?? DateTime.now());

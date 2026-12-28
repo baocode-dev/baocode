@@ -15401,6 +15401,23 @@ class AppLocalizationsZh extends AppLocalizations {
   String get swarmStallDismiss => '忽略';
 
   @override
+  String get orchestratorCoordinatorBlockedQuota => '指挥官已停止：额度受限';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return '指挥官已停止：额度受限（预计 $time恢复）';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth => '指挥官已停止：登录失效或认证失败';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => '切换模型';
+
+  @override
+  String get orchestratorCoordinatorRetry => '重试';
+
+  @override
   String get modelsDisplayNames => '模型显示名';
 
   @override

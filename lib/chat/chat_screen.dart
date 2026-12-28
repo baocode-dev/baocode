@@ -19,8 +19,10 @@ import '../kernel/kernel_types.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
-import '../orchestrator/orchestrator_board.dart' show OrchestratorLiveStatus;
+import '../orchestrator/orchestrator_board.dart'
+    show OrchestratorLiveStatus, orchestratorCoordinatorName;
 import '../orchestrator/ui/orchestrator_board_dock.dart';
+import '../orchestrator/ui/orchestrator_coordinator_blocked_banner.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../remote/remote_location.dart';
@@ -1864,6 +1866,24 @@ class _ChatScreenState extends State<ChatScreen>
                 swarm: swarm,
                 canSend: _session.canSend,
                 onResume: _resumeStalledSwarm,
+              ),
+            if (_session.orchestratorOrNull case final runtime?
+                when runtime.isEnabled &&
+                    _session.pendingInteraction == null &&
+                    !HealthBanner.shows(_session.health) &&
+                    OrchestratorCoordinatorBlockedBanner.shows(
+                      runtime.snapshot,
+                      isRunning: _session.isStreaming,
+                    ))
+              OrchestratorCoordinatorBlockedBanner(
+                block: runtime.snapshot.coordinatorBlock!,
+                canSend: _session.canSend,
+                onSwitchModel: _session.models != null
+                    ? () => _composerKey.currentState?.openModelPicker()
+                    : null,
+                onRetry: () => unawaited(
+                  runtime.resumeMember(orchestratorCoordinatorName),
+                ),
               ),
             _PanelSlot(
               child: switch (_session.pendingInteraction) {

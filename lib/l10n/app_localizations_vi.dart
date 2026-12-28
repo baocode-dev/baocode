@@ -16368,6 +16368,25 @@ class AppLocalizationsVi extends AppLocalizations {
   String get swarmStallDismiss => 'Bỏ qua';
 
   @override
+  String get orchestratorCoordinatorBlockedQuota =>
+      'Điều phối viên đã dừng: hết hạn mức';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return 'Điều phối viên đã dừng: hết hạn mức (đặt lại $time)';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth =>
+      'Điều phối viên đã dừng: cần đăng nhập lại';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => 'Đổi mô hình';
+
+  @override
+  String get orchestratorCoordinatorRetry => 'Thử lại';
+
+  @override
   String get modelsDisplayNames => 'Tên hiển thị mô hình';
 
   @override

@@ -16327,6 +16327,25 @@ class AppLocalizationsEn extends AppLocalizations {
   String get swarmStallDismiss => 'Dismiss';
 
   @override
+  String get orchestratorCoordinatorBlockedQuota =>
+      'Coordinator stopped: quota reached';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return 'Coordinator stopped: quota reached (resets $time)';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth =>
+      'Coordinator stopped: sign-in required';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => 'Switch model';
+
+  @override
+  String get orchestratorCoordinatorRetry => 'Retry';
+
+  @override
   String get modelsDisplayNames => 'Model Display Names';
 
   @override

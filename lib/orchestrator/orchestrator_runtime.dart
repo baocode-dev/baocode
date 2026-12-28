@@ -590,6 +590,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   final Map<int, OrchestratorSpawnReservation> _pendingSpawns = {};
   int _nextReservationId = 0;
   OrchestratorStallAlert? _stallAlert;
+  OrchestratorCoordinatorBlock? _coordinatorBlock;
   OrchestratorSnapshot? _cachedSnapshot;
   int _structureRevision = 0;
   String _lastLiveStructuralSignature = '';
@@ -603,6 +604,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   bool get isEnabled => _enabled;
   List<OrchestratorEvent> get events => List.unmodifiable(_events);
   OrchestratorStallAlert? get stallAlert => _stallAlert;
+  OrchestratorCoordinatorBlock? get coordinatorBlock => _coordinatorBlock;
 
   /// Monotonic structural revision incremented when board events, mode state,
   /// session binding, stall alerts, or live worker running/idle/error states
@@ -619,6 +621,7 @@ class OrchestratorRuntime extends ChangeNotifier {
         lastReadSeq: _lastReadSeq,
         liveSessionIds: _liveSessionIds,
         stallAlert: _stallAlert,
+        coordinatorBlock: _coordinatorBlock,
       );
 
   /// Live count of members currently streaming.
@@ -729,6 +732,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     _liveSessionIds.clear();
     _persistedSessionUpgrades.clear();
     _stallAlert = null;
+    _coordinatorBlock = null;
     _bumpStructure();
 
     final snap = snapshot;
@@ -1721,6 +1725,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     final cleanText = _nonEmpty(text);
     if (trimmed == orchestratorCoordinatorName || lower == 'coordinator') {
       _stallAlert = null;
+      _coordinatorBlock = null;
       final event = await _append(
         (seq) => OrchestratorEvent(
           seq: seq,
@@ -1730,8 +1735,11 @@ class OrchestratorRuntime extends ChangeNotifier {
           text: cleanText,
         ),
       );
-      _notify();
-      await host.resumeCoordinator(text: cleanText);
+      try {
+        await host.resumeCoordinator(text: cleanText);
+      } finally {
+        _notify();
+      }
       host.notifyBoardChanged();
       return event;
     }
@@ -1867,6 +1875,9 @@ class OrchestratorRuntime extends ChangeNotifier {
         if (m.status != OrchestratorLiveStatus.killed && m.paused) m.name,
     ];
 
+    if (resumeCoord) {
+      _coordinatorBlock = null;
+    }
     _stallAlert = null;
     final event = await _append(
       (seq) => OrchestratorEvent(
@@ -1877,12 +1888,15 @@ class OrchestratorRuntime extends ChangeNotifier {
         text: cleanText,
       ),
     );
-    _notify();
+    try {
+      if (resumeCoord) {
+        await host.resumeCoordinator(text: cleanText);
+      }
+    } finally {
+      _notify();
+    }
 
     final postSnap = snapshot;
-    if (resumeCoord) {
-      await host.resumeCoordinator(text: cleanText);
-    }
     for (final name in targetWorkerNames) {
       final member = postSnap.memberByNameOrSession(name);
       if (member != null && member.status != OrchestratorLiveStatus.killed) {
@@ -2202,6 +2216,22 @@ class OrchestratorRuntime extends ChangeNotifier {
     _notify();
   }
 
+  /// Records that the coordinator stopped due to a quota or auth/login failure.
+  void setCoordinatorBlock(OrchestratorCoordinatorBlock block) {
+    if (_disposed || _coordinatorBlock == block) return;
+    _coordinatorBlock = block;
+    _bumpStructure();
+    _notify();
+  }
+
+  /// Clears any active coordinator quota/auth block.
+  void clearCoordinatorBlock() {
+    if (_disposed || _coordinatorBlock == null) return;
+    _coordinatorBlock = null;
+    _bumpStructure();
+    _notify();
+  }
+
   /// Marks board post sequence numbers delivered inline to the coordinator via
   /// `<agent-message>` as read, advancing `_lastReadSeq[指挥官]` only across a
   /// contiguous prefix so earlier unread peer posts are never swallowed.
@@ -2362,7 +2392,13 @@ class OrchestratorRuntime extends ChangeNotifier {
       ..write('|')
       ..write(snap.coordinatorPaused)
       ..write('|')
-      ..write(snap.stallAlert?.seq ?? -1);
+      ..write(snap.stallAlert?.seq ?? -1)
+      ..write('|')
+      ..write(snap.coordinatorBlock?.kind.index ?? -1)
+      ..write(':')
+      ..write(snap.coordinatorBlock?.reason ?? '')
+      ..write(':')
+      ..write(snap.coordinatorBlock?.resetsAt?.millisecondsSinceEpoch ?? -1);
     for (final m in snap.members) {
       buf
         ..write(';')
