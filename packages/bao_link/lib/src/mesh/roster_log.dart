@@ -655,7 +655,7 @@ class RosterLog {
   final List<RosterConflict> _pendingConflicts = [];
   final Set<String> _conflictingDeviceIds = {};
   final Set<String> _conflictingEventIds = {};
-  final Set<String> _sharedPreConflictEventIds = {};
+  final Map<String, Set<String>> _preConflictAncestorsByDevice = {};
 
   String? get groupId => _groupId;
   String get groupName => _groupName;
@@ -806,9 +806,12 @@ class RosterLog {
       }
     }
 
-    // Validate operation against causal state at the event's parents.
+    // Validate operation purely against its own causal ancestors so gossip
+    // arrival order never diverges across peers. Transient conflict freezes
+    // are enforced deterministically inside `_recomputeState()`.
     final parentState = _evaluateAncestors(
       _collectAncestors(body.prevEventIds),
+      ignoreConflicts: true,
     );
     final validationError = _validateEventAtState(body, parentState);
     if (validationError != null) {
@@ -925,11 +928,6 @@ class RosterLog {
     if (state.revoked.contains(actorId)) {
       return 'actor_permanently_revoked';
     }
-    if ((body.opType == RosterOpType.memberAdd ||
-            body.opType == RosterOpType.memberRevoke) &&
-        _conflictingDeviceIds.contains(actorId)) {
-      return 'actor_in_conflict_hold';
-    }
     final actor = state.members[actorId];
     if (actor == null) {
       return 'actor_not_member';
@@ -940,9 +938,6 @@ class RosterLog {
         return 'duplicate_genesis';
 
       case RosterOpType.memberAdd:
-        if (_conflictingDeviceIds.contains(actorId)) {
-          return 'actor_in_conflict_hold';
-        }
         if (actor.governance != GovernanceRole.admin) {
           return 'actor_not_admin';
         }
@@ -964,9 +959,6 @@ class RosterLog {
           if (state.revoked.contains(proofBody.approverDeviceId)) {
             return 'approval_signer_revoked';
           }
-          if (_conflictingDeviceIds.contains(proofBody.approverDeviceId)) {
-            return 'approval_signer_in_conflict_hold';
-          }
           final approver = state.members[proofBody.approverDeviceId];
           if (approver == null || approver.governance != GovernanceRole.admin) {
             return 'approval_signer_not_admin';
@@ -975,9 +967,6 @@ class RosterLog {
         return null;
 
       case RosterOpType.memberRevoke:
-        if (_conflictingDeviceIds.contains(actorId)) {
-          return 'actor_in_conflict_hold';
-        }
         if (actor.governance != GovernanceRole.admin) {
           return 'actor_not_admin';
         }
@@ -1022,7 +1011,7 @@ class RosterLog {
     _pendingConflicts.clear();
     _conflictingDeviceIds.clear();
     _conflictingEventIds.clear();
-    _sharedPreConflictEventIds.clear();
+    _preConflictAncestorsByDevice.clear();
 
     if (_genesisEventId == null) return;
 
@@ -1082,15 +1071,31 @@ class RosterLog {
         final pairKey = '${idA}_$idB';
         if (seenPairs.add(pairKey)) {
           final sharedAnc = ancA.intersection(ancB);
-          _sharedPreConflictEventIds.addAll(sharedAnc);
+          final related = <String>{
+            ...sponsorsA,
+            ...sponsorsB,
+            bodyA.actorId,
+            bodyB.actorId,
+            targetA,
+            targetB,
+          };
+          // Intersect per-device pre-conflict ancestors so a decoy conflict
+          // created on an attacker's branch can NEVER launder a post-fork
+          // `memberAdd` into the shared base state.
+          for (final deviceId in related) {
+            final existing = _preConflictAncestorsByDevice[deviceId];
+            if (existing == null) {
+              _preConflictAncestorsByDevice[deviceId] = Set<String>.of(
+                sharedAnc,
+              );
+            } else {
+              existing.retainAll(sharedAnc);
+            }
+          }
           _conflictingEventIds
             ..add(idA)
             ..add(idB);
-          _conflictingDeviceIds
-            ..add(bodyA.actorId)
-            ..add(bodyB.actorId)
-            ..add(targetA)
-            ..add(targetB);
+          _conflictingDeviceIds.addAll(related);
           _pendingConflicts.add(
             RosterConflict(
               conflictId: '$idA:$idB',
@@ -1100,12 +1105,7 @@ class RosterLog {
               actorBId: bodyB.actorId,
               targetAId: targetA,
               targetBId: targetB,
-              relatedDeviceIds: {
-                bodyA.actorId,
-                bodyB.actorId,
-                targetA,
-                targetB,
-              },
+              relatedDeviceIds: related,
               description:
                   'Concurrent mutual/branch admin revocation between '
                   '${targetB.substring(0, 8)} and ${targetA.substring(0, 8)}',
@@ -1184,7 +1184,8 @@ class RosterLog {
         case RosterOpType.memberAdd:
           if (_revokedDeviceIds.contains(body.actorId)) continue;
           if (_conflictingDeviceIds.contains(body.actorId) &&
-              !_sharedPreConflictEventIds.contains(id)) {
+              !(_preConflictAncestorsByDevice[body.actorId]?.contains(id) ??
+                  false)) {
             continue;
           }
           final actor = _members[body.actorId];
@@ -1247,7 +1248,8 @@ class RosterLog {
           if (revoked.contains(body.actorId)) continue;
           if (!ignoreConflicts &&
               _conflictingDeviceIds.contains(body.actorId) &&
-              !_sharedPreConflictEventIds.contains(id)) {
+              !(_preConflictAncestorsByDevice[body.actorId]?.contains(id) ??
+                  false)) {
             continue;
           }
           final actor = members[body.actorId];

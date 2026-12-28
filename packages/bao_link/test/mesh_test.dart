@@ -601,7 +601,8 @@ void main() {
 
         // Local arbitration resolves the conflict and tombstones the loser.
         final conflict = log.pendingConflicts.single;
-        // Conflicting admin MUST NOT revoke an innocent third member.
+        // Conflicting admin's revoke of an innocent member is frozen during
+        // conflictHold (recorded in DAG for convergence, never takes effect).
         final memberC = LinkIdentity.generate();
         final blockedRevoke = _revokeMember(
           adminA,
@@ -610,7 +611,9 @@ void main() {
           prev: log.headEventIds,
           targetDeviceId: memberC.id,
         );
-        expect(log.applyEvent(blockedRevoke).reason, 'actor_in_conflict_hold');
+        final blockedRes = log.applyEvent(blockedRevoke);
+        expect(blockedRes.conflictHold, isTrue);
+        expect(log.isRevoked(memberC.id), isFalse);
 
         expect(
           log.resolveConflict(
@@ -697,6 +700,8 @@ void main() {
       expect(log.isAdmin(adminA.id), isFalse);
       expect(log.isAdmin(adminB.id), isFalse);
       expect(log.isAdmin(colluder.id), isFalse);
+      expect(log.isActiveMember(colluder.id), isFalse);
+      expect(log.isDeviceInConflict(colluder.id), isTrue);
 
       // A conflicting admin cannot revoke an innocent member even from an
       // earlier pre-conflict parent.
@@ -708,10 +713,13 @@ void main() {
         targetDeviceId: innocent.id,
         tsMs: 1,
       );
-      expect(log.applyEvent(sneakyRevoke).reason, 'actor_in_conflict_hold');
+      final sneakyRes = log.applyEvent(sneakyRevoke);
+      expect(sneakyRes.conflictHold, isTrue);
       expect(log.isActiveMember(innocent.id), isTrue);
+      expect(log.isRevoked(innocent.id), isFalse);
 
-      // Arbitrating in favor of adminA revokes both adminB and colluder.
+      // Arbitrating in favor of adminA revokes both adminB and colluder, and
+      // keeps innocent active.
       final conflict = log.pendingConflicts.single;
       expect(
         log.resolveConflict(
@@ -725,6 +733,142 @@ void main() {
       expect(log.isRevoked(adminB.id), isTrue);
       expect(log.isRevoked(colluder.id), isTrue);
       expect(log.isActiveMember(innocent.id), isTrue);
+    });
+
+    test('decoy mutual conflict cannot launder post-fork evilAdmin add', () {
+      final adminA = LinkIdentity.generate();
+      final adminB = LinkIdentity.generate();
+      final innocent = LinkIdentity.generate();
+      final evilAdmin = LinkIdentity.generate();
+      final decoy1 = LinkIdentity.generate();
+      final decoy2 = LinkIdentity.generate();
+
+      final genesis = _createGroup(adminA, tsMs: 100);
+      final addB = _addMember(
+        adminA,
+        groupId: 'group-1',
+        seq: 2,
+        prev: [genesis.eventId],
+        member: adminB,
+        governance: GovernanceRole.admin,
+        tsMs: 200,
+      );
+      final addInnocent = _addMember(
+        adminA,
+        groupId: 'group-1',
+        seq: 3,
+        prev: [addB.eventId],
+        member: innocent,
+        tsMs: 300,
+      );
+
+      // Main branch A revokes B.
+      final aRevokesB = _revokeMember(
+        adminA,
+        groupId: 'group-1',
+        seq: 4,
+        prev: [addInnocent.eventId],
+        targetDeviceId: adminB.id,
+        tsMs: 400,
+      );
+
+      // Attacker branch B adds evilAdmin, then two decoy admins that mutually
+      // revoke each other (attempting to poison a shared ancestor set), then
+      // B revokes A, and evilAdmin tries to revoke innocent.
+      final eB0 = _addMember(
+        adminB,
+        groupId: 'group-1',
+        seq: 4,
+        prev: [addInnocent.eventId],
+        member: evilAdmin,
+        governance: GovernanceRole.admin,
+        tsMs: 401,
+      );
+      final eB1 = _addMember(
+        adminB,
+        groupId: 'group-1',
+        seq: 5,
+        prev: [eB0.eventId],
+        member: decoy1,
+        governance: GovernanceRole.admin,
+        tsMs: 402,
+      );
+      final eB2 = _addMember(
+        adminB,
+        groupId: 'group-1',
+        seq: 6,
+        prev: [eB1.eventId],
+        member: decoy2,
+        governance: GovernanceRole.admin,
+        tsMs: 403,
+      );
+      final d1RevokesD2 = _revokeMember(
+        decoy1,
+        groupId: 'group-1',
+        seq: 7,
+        prev: [eB2.eventId],
+        targetDeviceId: decoy2.id,
+        tsMs: 404,
+      );
+      final d2RevokesD1 = _revokeMember(
+        decoy2,
+        groupId: 'group-1',
+        seq: 7,
+        prev: [eB2.eventId],
+        targetDeviceId: decoy1.id,
+        tsMs: 405,
+      );
+      final bRevokesA = _revokeMember(
+        adminB,
+        groupId: 'group-1',
+        seq: 8,
+        prev: [eB2.eventId],
+        targetDeviceId: adminA.id,
+        tsMs: 406,
+      );
+      final evilRevokesInnocent = _revokeMember(
+        evilAdmin,
+        groupId: 'group-1',
+        seq: 9,
+        prev: [eB0.eventId],
+        targetDeviceId: innocent.id,
+        tsMs: 407,
+      );
+
+      final allEvents = [
+        genesis,
+        addB,
+        addInnocent,
+        aRevokesB,
+        eB0,
+        eB1,
+        eB2,
+        d1RevokesD2,
+        d2RevokesD1,
+        bRevokesA,
+        evilRevokesInnocent,
+      ];
+
+      final log1 = RosterLog();
+      log1.merge(allEvents);
+
+      // Verify evilAdmin was NOT laundered and innocent is untouched.
+      expect(log1.conflictHold, isTrue);
+      expect(log1.isActiveMember(evilAdmin.id), isFalse);
+      expect(log1.isAdmin(evilAdmin.id), isFalse);
+      expect(log1.isActiveMember(innocent.id), isTrue);
+      expect(log1.isRevoked(innocent.id), isFalse);
+
+      // Verify CRDT convergence: merging the exact same batch in reverse order
+      // yields identical DAG heads, members, revocations, and conflict state.
+      final log2 = RosterLog();
+      log2.merge(allEvents.reversed);
+
+      expect(log2.headEventIds, log1.headEventIds);
+      expect(log2.conflictHold, log1.conflictHold);
+      expect(log2.pendingConflicts.length, log1.pendingConflicts.length);
+      expect(log2.revokedDeviceIds, log1.revokedDeviceIds);
+      expect(log2.members.keys.toSet(), log1.members.keys.toSet());
     });
   });
 
@@ -939,7 +1083,10 @@ void main() {
           () => normalizeShortCode('AB\u017fD1234'),
           throwsFormatException,
         );
-        expect(() => normalizeShortCode('ＡBCD1234'), throwsFormatException);
+        expect(
+          () => normalizeShortCode('\uFF21BCD1234'),
+          throwsFormatException,
+        );
         expect(() => normalizeShortCode('\ufb06CD1234'), throwsFormatException);
       },
     );
@@ -1116,6 +1263,22 @@ void main() {
           kdf: fastKdf,
           nowMs: 60000,
         ),
+        throwsFormatException,
+      );
+
+      // Malformed salt/nonce lengths rejected at deserialization.
+      expect(
+        () => RendezvousEnvelope.fromJson({
+          ...env.toJson(),
+          'salt': base64Url.encode(Uint8List(8)).replaceAll('=', ''),
+        }),
+        throwsFormatException,
+      );
+      expect(
+        () => RendezvousEnvelope.fromJson({
+          ...env.toJson(),
+          'nonce': base64Url.encode(Uint8List(12)).replaceAll('=', ''),
+        }),
         throwsFormatException,
       );
     });

@@ -454,13 +454,26 @@ class RendezvousEnvelope {
     if (kdfType == null) {
       throw FormatException('Unknown RendezvousKdfType: $kdfWire');
     }
+    final salt = decodeKey(json['salt'] as String? ?? '');
+    if (salt.length != 16) {
+      throw FormatException(
+        'RendezvousEnvelope salt must be 16 bytes (got ${salt.length})',
+      );
+    }
+    final nonce = decodeKey(json['nonce'] as String? ?? '');
+    if (nonce.length != XChaCha20Poly1305.nonceLength) {
+      throw FormatException(
+        'RendezvousEnvelope nonce must be ${XChaCha20Poly1305.nonceLength} '
+        'bytes (got ${nonce.length})',
+      );
+    }
     final pakeRaw = json['pake_msg'];
     return RendezvousEnvelope(
       slot: slot,
       kdfType: kdfType,
-      salt: decodeKey(json['salt'] as String? ?? ''),
+      salt: salt,
       pakeMsg: pakeRaw is String ? decodeKey(pakeRaw) : null,
-      nonce: decodeKey(json['nonce'] as String? ?? ''),
+      nonce: nonce,
       ciphertext: decodeKey(json['ciphertext'] as String? ?? ''),
       ttlSeconds:
           (json['ttl_seconds'] as num?)?.toInt() ?? rendezvousDefaultTtlSeconds,

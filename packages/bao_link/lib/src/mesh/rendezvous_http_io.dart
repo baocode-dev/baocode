@@ -31,8 +31,16 @@ class IoRendezvousHttpTransport implements RendezvousHttpTransport {
     Duration? timeout,
   }) async {
     HttpClientRequest? activeRequest;
+    var timedOut = false;
     final future = () async {
       final request = await _client.openUrl(method, uri);
+      if (timedOut) {
+        request.abort();
+        throw const RendezvousException(
+          408,
+          'Rendezvous HTTP request timed out',
+        );
+      }
       activeRequest = request;
       headers.forEach(request.headers.set);
       if (body != null) {
@@ -70,8 +78,12 @@ class IoRendezvousHttpTransport implements RendezvousHttpTransport {
     return future.timeout(
       timeout,
       onTimeout: () {
+        timedOut = true;
         activeRequest?.abort();
-        throw RendezvousException(408, 'Rendezvous HTTP request timed out');
+        throw const RendezvousException(
+          408,
+          'Rendezvous HTTP request timed out',
+        );
       },
     );
   }
