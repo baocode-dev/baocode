@@ -1437,7 +1437,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (_plugin?.health.status == KernelHealthStatus.failed) {
       _disposePlugin();
     }
-    _next();
+    if (error == null) _next();
   }
 
   Future<String?> _writeHandoffTranscript(

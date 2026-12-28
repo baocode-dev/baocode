@@ -273,8 +273,23 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         case ItemRemoved(:final id, hold: final item?):
           _holdQueued(id, item);
         case TurnStarted(:final turnId):
+          _userStoppedTurnId = null;
           _pendingQueuedIds.remove(turnId);
           _queueOrder.remove(turnId);
+        case TurnEnded(:final turnId, :final interrupted):
+          final wasUserStop = _userStoppedTurnId == turnId;
+          if (wasUserStop) _userStoppedTurnId = null;
+          if (interrupted && !wasUserStop && _transcript.queued.isNotEmpty) {
+            final liveIds = [for (final (id, _) in _transcript.queued) id];
+            scheduleMicrotask(() {
+              if (_disposed || isStreaming) return;
+              for (final id in liveIds) {
+                if (_transcript.queued.any((e) => e.$1 == id)) {
+                  unawaited(setQueuedHeld(id, held: true));
+                }
+              }
+            });
+          }
         case ItemUpserted(:final id, :final item):
           _pendingQueuedIds.remove(id);
           if (item is! UserMessageItem || !item.queued) {
@@ -1816,6 +1831,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     // history edit box immediately rather than on a later unrelated event.
     final countsAsUserSend = fromUser && !isAgentMessage;
     if (countsAsUserSend) _userSendSeq++;
+    if (wasBusy && now) _userStoppedTurnId = _transcript.activeTurn;
     _kernel.send(turn);
     if (wasBusy && kernelIndex != null) {
       if (_kernel case final QueuesMessages kernel) {
@@ -1879,6 +1895,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Turn ids recently passed to `_kernel.send` whose `ItemUpserted` event has
   /// not arrived on the stream yet.
   final Set<String> _pendingQueuedIds = {};
+
+  /// Turn id stopped explicitly by the user via [stop] or preempted via
+  /// [sendQueuedNow] / `send(now: true)`, so [TurnEnded] distinguishes an
+  /// explicit user stop from an unexpected/error interruption.
+  String? _userStoppedTurnId;
 
   /// Turn ids currently being cancelled from the kernel to move into
   /// [_heldQueued], kept in [_queueOrder] so their slot is preserved.
@@ -2155,6 +2176,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _queuedMeta.remove(id);
       _queuedIdAliases[id] = newId;
       if (wasBusy) {
+        _userStoppedTurnId = _transcript.activeTurn;
         if (_kernel case final QueuesMessages kernel) {
           kernel.sendQueuedNow(newId);
         }
@@ -2163,6 +2185,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       notifyListeners();
       return;
     }
+    if (isStreaming) _userStoppedTurnId = _transcript.activeTurn;
     if (_kernel case final QueuesMessages kernel) kernel.sendQueuedNow(id);
   }
 
@@ -2292,6 +2315,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   void stop() {
+    _userStoppedTurnId = _transcript.activeTurn;
     _kernel.cancel();
     _orchestrator?.stopAllMembers();
   }

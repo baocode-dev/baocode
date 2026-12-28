@@ -1332,6 +1332,117 @@ void main() {
       );
       expect(fake.disposed, isTrue);
     });
+
+    test('does not auto-dequeue follow-up prompts when the active turn fails with an error (#1780)', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-err-queue-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final store = SessionStore(sessionId: 'sess-err', cwd: temp.path);
+      final startedTurns = <String>[];
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
+          cwd: temp.path,
+          pluginId: 'demo',
+          permissionMode: 'default',
+        ),
+        pluginId: 'demo',
+        label: 'Demo Agent',
+        store: store,
+        environment: {
+          'HOME': temp.path,
+          'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+        },
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            startedTurns.add(turn.id);
+            if (turn.id == 't-err') {
+              Future<void>.microtask(() {
+                k.push(
+                  ItemUpserted(
+                    k.nextSeq,
+                    'err:1',
+                    const NoticeItem(
+                      NoticeKind.error,
+                      'API Error: 429 Too Many Requests',
+                    ),
+                  ),
+                );
+                k.push(TurnEnded(k.nextSeq, turn.id, interrupted: true));
+              });
+            } else {
+              Future<void>.microtask(() {
+                k.push(
+                  ItemUpserted(
+                    k.nextSeq,
+                    'reply:${turn.id}',
+                    AssistantTextItem('done ${turn.id}'),
+                  ),
+                );
+                k.push(TurnEnded(k.nextSeq, turn.id));
+              });
+            }
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      Future<Map<String, Object?>> sendControl(
+        String id,
+        String subtype, [
+        Map<String, Object?> extra = const {},
+      ]) {
+        final fut = transport.messages.firstWhere(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response'] as Map)['request_id'] == id,
+        );
+        transport.write({
+          'type': 'control_request',
+          'request_id': id,
+          'request': {'subtype': subtype, ...extra},
+        });
+        return fut;
+      }
+
+      await sendControl('c-init', 'initialize');
+      final errResult = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 't-err',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'first'},
+          ],
+        },
+      });
+      transport.write({
+        'type': 'user',
+        'uuid': 't-queued',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'follow-up'},
+          ],
+        },
+      });
+      final result = await errResult;
+      await pumpEventQueue();
+      expect(result['is_error'], isTrue);
+      // Queued follow-up must NOT auto-start after an error turn.
+      expect(startedTurns, ['t-err']);
+
+      // It remains cancellable via cancel_async_message so the kernel can hold it.
+      final cancelResp = await sendControl('c-cancel', 'cancel_async_message', {
+        'message_uuid': 't-queued',
+      });
+      expect(
+        ((cancelResp['response'] as Map)['response'] as Map)['cancelled'],
+        isTrue,
+      );
+    });
   });
 
   group('ClaudeCodeKernel plugin routing & KernelSwitchEndpoint', () {
@@ -2358,7 +2469,11 @@ void main() {
 
         kernel.prepare();
         await pumpEventQueue();
-        expect(launches.single.permissionMode, 'bypassPermissions', reason: cwd);
+        expect(
+          launches.single.permissionMode,
+          'bypassPermissions',
+          reason: cwd,
+        );
 
         kernel.mode.select('plan');
         await pumpEventQueue();
@@ -3914,141 +4029,138 @@ void main() {
       ]);
     });
 
-    test(
-      'lazy store open resolves sync markers without eager full parse and '
-      'hydrates cleanly on first user turn and rewind',
-      () async {
-        final temp = await Directory.systemTemp.createTemp('pct-lazy-store-');
-        addTearDown(() => temp.delete(recursive: true));
-        final configDir = p.join(temp.path, 'claude-config');
-        final projectDir = p.join(temp.path, 'proj');
-        Directory(projectDir).createSync(recursive: true);
+    test('lazy store open resolves sync markers without eager full parse and '
+        'hydrates cleanly on first user turn and rewind', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-lazy-store-');
+      addTearDown(() => temp.delete(recursive: true));
+      final configDir = p.join(temp.path, 'claude-config');
+      final projectDir = p.join(temp.path, 'proj');
+      Directory(projectDir).createSync(recursive: true);
 
-        const sid = 'sess-lazy-1';
-        final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
-        final sessionFile = paths.sessionFile(projectDir, sid);
-        final seeded = SessionStore(
-          sessionId: sid,
+      const sid = 'sess-lazy-1';
+      final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
+      final sessionFile = paths.sessionFile(projectDir, sid);
+      final seeded = SessionStore(
+        sessionId: sid,
+        cwd: projectDir,
+        file: sessionFile,
+      );
+      final u1 = seeded.append({
+        'type': 'user',
+        'uuid': 'u-1',
+        'message': {'role': 'user', 'content': 'Original prompt'},
+      });
+      final a1 = seeded.append({
+        'type': 'assistant',
+        'uuid': 'a-1',
+        'parentUuid': u1['uuid'],
+        'message': {
+          'id': 'm-1',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Original answer'},
+          ],
+        },
+      });
+      seeded.note({
+        'type': 'kernel-session',
+        'kernelId': 'antigravity',
+        'remoteSessionId': 'remote-agy-42',
+        'syncedUuid': a1['uuid'],
+      });
+
+      String? resumedRemoteId;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
           cwd: projectDir,
-          file: sessionFile,
-        );
-        final u1 = seeded.append({
-          'type': 'user',
-          'uuid': 'u-1',
-          'message': {'role': 'user', 'content': 'Original prompt'},
-        });
-        final a1 = seeded.append({
-          'type': 'assistant',
-          'uuid': 'a-1',
-          'parentUuid': u1['uuid'],
-          'message': {
-            'id': 'm-1',
-            'role': 'assistant',
-            'content': [
-              {'type': 'text', 'text': 'Original answer'},
-            ],
-          },
-        });
-        seeded.note({
-          'type': 'kernel-session',
-          'kernelId': 'antigravity',
-          'remoteSessionId': 'remote-agy-42',
-          'syncedUuid': a1['uuid'],
-        });
-
-        String? resumedRemoteId;
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(
-            cwd: projectDir,
-            resume: sid,
-            pluginId: 'antigravity',
-            model: 'gemini-4-neon',
-          ),
+          resume: sid,
           pluginId: 'antigravity',
-          label: 'Antigravity',
-          environment: {'CLAUDE_CONFIG_DIR': configDir},
-          createKernel: (ctx) {
-            resumedRemoteId = ctx.resume?.id;
-            return _FakePluginKernel(
-              ctx,
-              onSend: (k, turn) {
-                k.push(
-                  ItemUpserted(
-                    k.nextSeq,
-                    'm-2',
-                    const AssistantTextItem('Second answer'),
-                  ),
-                );
-                k.push(TurnEnded(k.nextSeq, turn.id));
-              },
-            );
-          },
-        );
-        addTearDown(() async {
-          transport.close();
-          await transport.exited;
-        });
+          model: 'gemini-4-neon',
+        ),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        environment: {'CLAUDE_CONFIG_DIR': configDir},
+        createKernel: (ctx) {
+          resumedRemoteId = ctx.resume?.id;
+          return _FakePluginKernel(
+            ctx,
+            onSend: (k, turn) {
+              k.push(
+                ItemUpserted(
+                  k.nextSeq,
+                  'm-2',
+                  const AssistantTextItem('Second answer'),
+                ),
+              );
+              k.push(TurnEnded(k.nextSeq, turn.id));
+            },
+          );
+        },
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
 
-        final controlResponses = <Map<String, Object?>>[];
-        final sub = transport.messages.listen((m) {
-          if (m['type'] == 'control_response') controlResponses.add(m);
-        });
-        addTearDown(sub.cancel);
+      final controlResponses = <Map<String, Object?>>[];
+      final sub = transport.messages.listen((m) {
+        if (m['type'] == 'control_response') controlResponses.add(m);
+      });
+      addTearDown(sub.cancel);
 
-        // Initialize succeeds using only the fast sync marker lookup.
-        transport.write({
-          'type': 'control_request',
-          'request_id': 'req-init',
-          'request': {'subtype': 'initialize'},
-        });
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        expect(resumedRemoteId, 'remote-agy-42');
+      // Initialize succeeds using only the fast sync marker lookup.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'req-init',
+        'request': {'subtype': 'initialize'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(resumedRemoteId, 'remote-agy-42');
 
-        // Sending a user turn lazily hydrates the store chain and appends with
-        // the right parentUuid ('a-1').
-        final resultDone = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-2',
-          'message': {
-            'role': 'user',
-            'content': [
-              {'type': 'text', 'text': 'Follow up'},
-            ],
-          },
-        });
-        await resultDone;
+      // Sending a user turn lazily hydrates the store chain and appends with
+      // the right parentUuid ('a-1').
+      final resultDone = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-2',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'Follow up'},
+          ],
+        },
+      });
+      await resultDone;
 
-        // Verify persisted JSONL links u-2 -> a-1 (proving store hydrated prior chain).
-        final afterTurn = SessionStore.resume(
-          sessionId: sid,
-          cwd: projectDir,
-          file: sessionFile,
-          persist: false,
-        );
-        final u2Entry = afterTurn.chain.firstWhere((e) => e['uuid'] == 'u-2');
-        expect(u2Entry['parentUuid'], 'a-1');
+      // Verify persisted JSONL links u-2 -> a-1 (proving store hydrated prior chain).
+      final afterTurn = SessionStore.resume(
+        sessionId: sid,
+        cwd: projectDir,
+        file: sessionFile,
+        persist: false,
+      );
+      final u2Entry = afterTurn.chain.firstWhere((e) => e['uuid'] == 'u-2');
+      expect(u2Entry['parentUuid'], 'a-1');
 
-        // Rewind to u-2 works against the hydrated chain.
-        transport.write({
-          'type': 'control_request',
-          'request_id': 'req-rewind',
-          'request': {
-            'subtype': 'rewind_conversation',
-            'target_message_uuid': 'u-2',
-          },
-        });
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        final rewindResp = controlResponses.firstWhere(
-          (m) => (m['response'] as Map?)?['request_id'] == 'req-rewind',
-        );
-        expect(
-          ((rewindResp['response']! as Map)['response']! as Map)['rewound'],
-          isTrue,
-        );
-      },
-    );
+      // Rewind to u-2 works against the hydrated chain.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'req-rewind',
+        'request': {
+          'subtype': 'rewind_conversation',
+          'target_message_uuid': 'u-2',
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final rewindResp = controlResponses.firstWhere(
+        (m) => (m['response'] as Map?)?['request_id'] == 'req-rewind',
+      );
+      expect(
+        ((rewindResp['response']! as Map)['response']! as Map)['rewound'],
+        isTrue,
+      );
+    });
   });
 }
