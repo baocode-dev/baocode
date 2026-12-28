@@ -12,7 +12,11 @@ import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
 import '../chat/composer/composer_embeds.dart'
-    show composerContentFromOps, hasNonWhitespace, offloadComposerContent;
+    show
+        ComposerImageEmbed,
+        composerContentFromOps,
+        hasNonWhitespace,
+        offloadComposerContent;
 import '../chat/mock_conversation.dart';
 import '../chat/resume_after_reset.dart';
 import '../icons/emoji_sheet.dart';
@@ -3503,19 +3507,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           if (message.fromAgent == null && message.fromSession == null) message,
       ];
       if (queued.isEmpty) continue;
-      final draft = thread.session.draft;
-      final typed = draft.content ?? '';
-      final text = [
-        if (typed.trim().isNotEmpty) typed,
-        for (final message in queued) message.text,
-      ].join('\n\n');
-      draft
-        ..content = text
-        ..selection = TextSelection.collapsed(offset: text.length)
-        ..images = [
-          ...draft.images,
-          for (final message in queued) ...message.images,
-        ];
+      _appendQueued(thread.session, queued);
       _draftChanged(thread);
       kept = true;
     }
@@ -3524,6 +3516,60 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     await _draftStore?.write({..._drafts}).catchError((Object error) {
       debugPrint('Workspace drafts not kept: $error');
     });
+  }
+
+  static void _appendQueued(ChatSession session, List<UserMessageItem> queued) {
+    final draft = session.draft;
+    final typed = draft.content ?? '';
+    final images = [...draft.images];
+    final used = {for (final image in images) ?image.number};
+    // Reserve the original numbers of later messages, including held ones.
+    late var last = [
+      ...used,
+      for (final message in queued)
+        for (final image in message.images) ?image.number,
+    ].fold(session.lastImageNumber, math.max);
+
+    final parts = [if (typed.trim().isNotEmpty) typed];
+    for (final message in queued) {
+      if (message.images.isEmpty) {
+        parts.add(message.text);
+        continue;
+      }
+      // Each message's references belong to its own images. The composer
+      // sends only the images its draft refers to with an embed.
+      final numbers = <int, int>{};
+      final unreferenced = <int>{};
+      for (final image in message.images) {
+        final original = image.number;
+        final number = original == null || used.contains(original)
+            ? ++last
+            : original;
+        used.add(number);
+        images.add(image.withNumber(number));
+        if (original != null) numbers[original] ??= number;
+        unreferenced.add(number);
+      }
+      final content = message.text.replaceAllMapped(imageReferencePattern, (
+        match,
+      ) {
+        final number = numbers[int.tryParse(match[1]!)];
+        if (number == null) return match[0]!;
+        unreferenced.remove(number);
+        return ComposerImageEmbed.of(number).atom;
+      });
+      parts.add(
+        [
+          for (final number in unreferenced) ComposerImageEmbed.of(number).atom,
+          if (content.isNotEmpty) content,
+        ].join(' '),
+      );
+    }
+    final text = parts.join('\n\n');
+    draft
+      ..content = text
+      ..selection = TextSelection.collapsed(offset: text.length)
+      ..images = images;
   }
 
   void _forgetDraft(String id) {

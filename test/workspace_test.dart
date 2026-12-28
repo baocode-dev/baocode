@@ -10,11 +10,13 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/chat_find.dart';
+import 'package:baocode/chat/composer/composer.dart';
 import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/icons/project_icon.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/keybindings/chat_keybindings.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
@@ -127,6 +129,51 @@ KernelDescriptor titledClaude(List<String> renames) {
       readHistory: _readHistory,
     ),
   );
+}
+
+Future<Workspace> _openQueue(
+  WidgetTester tester,
+  PreferenceStore drafts,
+  FakeCli cli,
+) async {
+  late final KernelDescriptor kernel;
+  kernel = KernelDescriptor(
+    id: 'claude-code',
+    label: 'Claude Code',
+    icon: Icons.auto_awesome_rounded,
+    description: '',
+    catalog: FakeCatalog(),
+    create: (context) => ClaudeCodeKernel(
+      kernel,
+      context,
+      start: (_) async => cli,
+      readHistory: _readHistory,
+    ),
+  );
+  final workspace = await pumpLoaded(tester, drafts: drafts, kernel: kernel);
+  workspace.select(
+    workspace.threads.firstWhere((t) => t.id == FakeCatalog.kept.id),
+  );
+  await tester.pump();
+  return workspace;
+}
+
+/// A CLI that keeps at its turn so the messages after it wait.
+Future<Workspace> _busyQueue(
+  WidgetTester tester,
+  PreferenceStore drafts,
+) async {
+  final cli = FakeCli(
+    answers: {
+      'cancel_async_message': {'cancelled': true},
+    },
+  );
+  final workspace = await _openQueue(tester, drafts, cli);
+  final session = workspace.selected.session;
+  session.send(const ComposerMessage(text: 'Fix the build'));
+  await tester.pump(const Duration(milliseconds: 10));
+  expect(session.isStreaming, isTrue);
+  return workspace;
 }
 
 Future<List<Map<String, Object?>>> _readHistory(SessionRecord session) async =>
@@ -405,32 +452,11 @@ void main() {
   testWidgets('messages queued as the app quits are back in the composer '
       'the next run, after what was typed', (tester) async {
     final drafts = MemoryPreferenceStore();
-    // A CLI that keeps at its turn: the messages after it wait.
-    final cli = FakeCli();
-    late final KernelDescriptor busy;
-    busy = KernelDescriptor(
-      id: 'claude-code',
-      label: 'Claude Code',
-      icon: Icons.auto_awesome_rounded,
-      description: '',
-      catalog: FakeCatalog(),
-      create: (context) => ClaudeCodeKernel(
-        busy,
-        context,
-        start: (_) async => cli,
-        readHistory: _readHistory,
-      ),
-    );
-    var workspace = await pumpLoaded(tester, drafts: drafts, kernel: busy);
+    var workspace = await _busyQueue(tester, drafts);
     AgentThread keptThread() => workspace.threads.firstWhere(
       (thread) => thread.id == FakeCatalog.kept.id,
     );
-    workspace.select(keptThread());
-    await tester.pump();
     final session = keptThread().session;
-    session.send(const ComposerMessage(text: 'Fix the build'));
-    await tester.pump(const Duration(milliseconds: 10));
-    expect(session.isStreaming, isTrue);
     session
       ..send(const ComposerMessage(text: 'and lint'))
       ..send(const ComposerMessage(text: 'then commit'));
@@ -459,35 +485,11 @@ void main() {
     tester,
   ) async {
     final drafts = MemoryPreferenceStore();
-    final cli = FakeCli(
-      answers: {
-        'cancel_async_message': {'cancelled': true},
-      },
-    );
-    late final KernelDescriptor busy;
-    busy = KernelDescriptor(
-      id: 'claude-code',
-      label: 'Claude Code',
-      icon: Icons.auto_awesome_rounded,
-      description: '',
-      catalog: FakeCatalog(),
-      create: (context) => ClaudeCodeKernel(
-        busy,
-        context,
-        start: (_) async => cli,
-        readHistory: _readHistory,
-      ),
-    );
-    var workspace = await pumpLoaded(tester, drafts: drafts, kernel: busy);
+    var workspace = await _busyQueue(tester, drafts);
     AgentThread keptThread() => workspace.threads.firstWhere(
       (thread) => thread.id == FakeCatalog.kept.id,
     );
-    workspace.select(keptThread());
-    await tester.pump();
     final session = keptThread().session;
-    session.send(const ComposerMessage(text: 'Fix the build'));
-    await tester.pump(const Duration(milliseconds: 10));
-    expect(session.isStreaming, isTrue);
     session.send(const ComposerMessage(text: 'held follow-up'));
     await tester.pump(const Duration(milliseconds: 10));
     final heldId = session.queued.single.$1;
@@ -500,6 +502,144 @@ void main() {
     workspace = await pumpLoaded(tester, drafts: drafts);
     expect(keptThread().session.draft.content, 'held follow-up');
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  group('images queued at quit', () {
+    ImageAttachment image(String name, String type, [int? number]) =>
+        ImageAttachment(
+          bytes: File('test/fixtures/icons/$name').readAsBytesSync(),
+          mediaType: type,
+          name: name,
+          number: number,
+        );
+
+    Future<List<Map<Object?, Object?>>> submit(
+      WidgetTester tester,
+      FakeCli cli,
+    ) async {
+      final composer = tester.state<ChatComposerState>(
+        find.byType(ChatComposer).last,
+      );
+      composer.chatCommands[ChatCommandIds.submit]!();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+      return ((cli.users.single['message'] as Map)['content'] as List)
+          .cast<Map<Object?, Object?>>();
+    }
+
+    for (final held in [false, true]) {
+      testWidgets('send straight after restart (held=$held)', (tester) async {
+        final drafts = MemoryPreferenceStore();
+        final workspace = await _busyQueue(tester, drafts);
+        final session = workspace.selected.session;
+        final shot = image('tall.png', 'image/png', 1);
+        session.send(
+          ComposerMessage(text: '[Image #1] follow-up', images: [shot]),
+        );
+        await tester.pump(const Duration(milliseconds: 10));
+        if (held) {
+          final id = session.queued.single.$1;
+          expect(await session.setQueuedHeld(id, held: true), id);
+        }
+        await tester.runAsync(workspace.keepQueued);
+        await tester.pumpWidget(const SizedBox());
+        final cli = FakeCli();
+        final restored = await _openQueue(tester, drafts, cli);
+        final draft = restored.selected.session.draft;
+        expect(draft.images.single.bytes, shot.bytes);
+        final chips = find.descendant(
+          of: find.byType(ChatComposer).last,
+          matching: find.byType(ComposerImageChip),
+        );
+        expect(chips, findsOneWidget);
+        expect(
+          tester.widget<ComposerImageChip>(chips).image!.bytes,
+          shot.bytes,
+        );
+        final blocks = await submit(tester, cli);
+        expect(blocks.where((b) => b['type'] == 'image'), hasLength(1));
+        expect(blocks.last['text'], '[Image #1] follow-up');
+      });
+    }
+
+    testWidgets('an image alone gets a reference in the draft', (tester) async {
+      final drafts = MemoryPreferenceStore();
+      final workspace = await _busyQueue(tester, drafts);
+      final shot = image('tall.png', 'image/png');
+      workspace.selected.session.send(
+        ComposerMessage(text: '', images: [shot]),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.runAsync(workspace.keepQueued);
+      await tester.pumpWidget(const SizedBox());
+      final restored = await _openQueue(tester, drafts, FakeCli());
+      final draft = restored.selected.session.draft;
+      expect(draft.content, ComposerImageEmbed.of(1).atom);
+      expect(draft.images.single.number, 1);
+      expect(draft.images.single.bytes, shot.bytes);
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('the draft and each message keep their own images', (
+      tester,
+    ) async {
+      final drafts = MemoryPreferenceStore();
+      final typed = image('tall.png', 'image/png', 1);
+      final held = image('wide.jpg', 'image/jpeg', 1);
+      final first = image('wide.webp', 'image/webp', 1);
+      final second = image('emoji_sheet.png', 'image/png', 2);
+      final workspace = await _busyQueue(tester, drafts);
+      final session = workspace.selected.session;
+      session.send(ComposerMessage(text: '[Image #1] later', images: [held]));
+      await tester.pump(const Duration(milliseconds: 10));
+      final id = session.queued.single.$1;
+      expect(await session.setQueuedHeld(id, held: true), id);
+      session
+        ..send(
+          ComposerMessage(
+            text: 'compare [Image #1] and [Image #2], then [Image #1] again',
+            images: [first, second],
+          ),
+        )
+        ..send(const ComposerMessage(text: 'literal [Image #1]'));
+      await tester.pump(const Duration(milliseconds: 10));
+      session.draft.save(
+        '${ComposerImageEmbed.of(1).atom} draft',
+        const TextSelection.collapsed(offset: 0),
+        [typed],
+      );
+
+      await tester.runAsync(workspace.keepQueued);
+      await tester.pumpWidget(const SizedBox());
+      final cli = FakeCli();
+      final restored = await _openQueue(tester, drafts, cli);
+      final draft = restored.selected.session.draft;
+      expect(draft.images.map((image) => image.number), [1, 3, 4, 2]);
+      expect(draft.content, endsWith('literal [Image #1]'));
+      expect(
+        draft.selection,
+        TextSelection.collapsed(offset: draft.content!.length),
+      );
+      final blocks = await submit(tester, cli);
+      expect(
+        blocks.where((b) => b['type'] == 'image').map((b) => b['source']),
+        [
+          for (final image in [typed, held, first, second])
+            {
+              'type': 'base64',
+              'media_type': image.mediaType,
+              'data': base64Encode(image.bytes),
+            },
+        ],
+      );
+      expect(
+        blocks.last['text'],
+        '[Image #1] draft\n\n[Image #3] later\n\n'
+        'compare [Image #4] and [Image #2], then [Image #4] again\n\n'
+        'literal [Image #1]',
+      );
+    });
   });
 
   testWidgets('a draft kept by a version before, as the old editor\'s '
