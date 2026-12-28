@@ -63,9 +63,11 @@ void main() {
       );
 
       expect(await client().read(root, at('b.txt')), 'one\r\ntwo\r\n');
-      await client().write(root, at('b.txt'), 'one\ntwo\nthree\n');
-      // The file's own line endings are kept.
+      // Saving with CRLF keeps CRLF; saving with LF writes LF verbatim (#1474).
+      await client().write(root, at('b.txt'), 'one\r\ntwo\r\nthree\r\n');
       expect(File(at('b.txt')).readAsStringSync(), 'one\r\ntwo\r\nthree\r\n');
+      await client().write(root, at('b.txt'), 'one\ntwo\nthree\n');
+      expect(File(at('b.txt')).readAsStringSync(), 'one\ntwo\nthree\n');
     });
 
     test(
@@ -79,11 +81,11 @@ void main() {
         expect(decoded.encoding, 'gbk');
         expect(decoded.text, source);
 
-        // Saving keeps GBK and CRLF.
+        // Saving with CRLF keeps GBK and CRLF.
         await client().writeEncoded(
           root,
           at('gbk.lua'),
-          '-- 远程服务端脚本配置\nlocal id = 2\n',
+          '-- 远程服务端脚本配置\r\nlocal id = 2\r\n',
           expectedText: source,
         );
         expect(
@@ -91,7 +93,7 @@ void main() {
           TextEncodings.encode('-- 远程服务端脚本配置\r\nlocal id = 2\r\n', 'gbk'),
         );
 
-        // Converting to UTF-8 with BOM via writeEncoded.
+        // Converting to UTF-8 with BOM via writeEncoded writes LF verbatim.
         await client().writeEncoded(
           root,
           at('gbk.lua'),
@@ -102,7 +104,7 @@ void main() {
         expect(converted.sublist(0, 3), [0xEF, 0xBB, 0xBF]);
         expect(
           TextEncodings.decode(converted, 'utf8bom'),
-          '-- 远程服务端脚本配置\r\nlocal id = 2\r\n',
+          '-- 远程服务端脚本配置\nlocal id = 2\n',
         );
       },
     );

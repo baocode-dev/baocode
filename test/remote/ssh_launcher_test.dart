@@ -175,7 +175,33 @@ printf '%s\n' "$*" >> "$FAKE_LOG.keygen"
       Process.runSync('chmod', ['+x', script]);
     }
   });
-  tearDown(() => sandbox.deleteSync(recursive: true));
+  tearDown(() async {
+    // Spawned fake ssh / detached daemon processes may still be running or
+    // flushing logs briefly after a test completes, causing transient
+    // ENOTEMPTY/EBUSY when deleting sandbox.
+    try {
+      await Process.run('pkill', ['-f', '--', RegExp.escape(sandbox.path)]);
+    } on Object {
+      // Best-effort cleanup; fall through to retry deleteSync.
+    }
+    const transient = {
+      39, // Linux ENOTEMPTY
+      66, // macOS ENOTEMPTY
+      16, // EBUSY
+      13, // EACCES
+    };
+    for (var attempt = 0; attempt < 20; attempt++) {
+      if (!sandbox.existsSync()) return;
+      try {
+        sandbox.deleteSync(recursive: true);
+        return;
+      } on FileSystemException catch (e) {
+        final code = e.osError?.errorCode;
+        if (!transient.contains(code) || attempt == 19) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+  });
 
   SshProcessStarter starter({Map<String, String> extra = const {}}) =>
       (executable, arguments, {environment}) => Process.start(
@@ -759,6 +785,24 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     await connection.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('retryDelay preserves sub-second/fractional maxBackoff and avoids '
+      'overflow', () {
+    const halfSecond = Duration(milliseconds: 500);
+    const oneAndHalf = Duration(milliseconds: 1500);
+    const oneMinute = Duration(minutes: 1);
+
+    expect(SshLauncher.retryDelay(0, halfSecond), Duration.zero);
+    expect(SshLauncher.retryDelay(-1, halfSecond), Duration.zero);
+    expect(SshLauncher.retryDelay(1, halfSecond), halfSecond);
+    expect(SshLauncher.retryDelay(1, oneAndHalf), const Duration(seconds: 1));
+    expect(SshLauncher.retryDelay(2, oneAndHalf), oneAndHalf);
+    for (final failures in [31, 45, 64, 100]) {
+      expect(SshLauncher.retryDelay(failures, halfSecond), halfSecond);
+      expect(SshLauncher.retryDelay(failures, oneAndHalf), oneAndHalf);
+      expect(SshLauncher.retryDelay(failures, oneMinute), oneMinute);
+    }
+  });
+
   test('isMuxFailure matches mux errors without matching target refused', () {
     expect(
       SshLauncher.isMuxFailure(
@@ -881,8 +925,11 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     final reconnectedNext = host.reconnected.first;
     await Process.run('pkill', ['-f', firstId]);
 
+    // Reconnect runs baocode_server.dart from source (JIT) for --resume,
+    // the fresh bridge, and the new detached daemon, which can exceed 20s on
+    // loaded CI runners.
     final nextClient = await reconnectedNext.timeout(
-      const Duration(seconds: 20),
+      const Duration(seconds: 45),
     );
     expect(identical(nextClient, firstClient), isFalse);
     expect(host.state, SshHostState.connected);

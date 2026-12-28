@@ -408,11 +408,21 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     _scheduleRetry(immediately: true);
   }
 
+  @visibleForTesting
+  static Duration retryDelay(
+    int failures,
+    Duration maxBackoff, {
+    bool immediately = false,
+  }) {
+    if (immediately || failures <= 0) return Duration.zero;
+    final exp = failures - 1;
+    if (exp >= 30) return maxBackoff;
+    final candidate = Duration(seconds: 1 << exp);
+    return candidate > maxBackoff ? maxBackoff : candidate;
+  }
+
   void _scheduleRetry({bool immediately = false}) {
-    final seconds = immediately ? 0 : math.pow(2, _failures - 1).toInt();
-    final delay = Duration(seconds: seconds) > maxBackoff
-        ? maxBackoff
-        : Duration(seconds: seconds);
+    final delay = retryDelay(_failures, maxBackoff, immediately: immediately);
     _retryAt = DateTime.now().add(delay);
     _set(SshHostState.reconnecting);
     _retry?.cancel();
@@ -834,11 +844,9 @@ class SshHosts extends ChangeNotifier {
         : 'path';
     String version = 'unknown';
     try {
-      final result = await runCommandOnProcessIsolate(
-        ssh,
-        const ['-V'],
-        timeout: const Duration(seconds: 3),
-      );
+      final result = await runCommandOnProcessIsolate(ssh, const [
+        '-V',
+      ], timeout: const Duration(seconds: 3));
       final raw = '${result.stderr}${result.stdout}'.trim();
       if (raw.isNotEmpty) {
         version = raw.split(RegExp(r'[\r\n]+')).first.trim();
