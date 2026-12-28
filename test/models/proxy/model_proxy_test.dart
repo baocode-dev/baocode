@@ -486,6 +486,25 @@ void main() {
     expect(answer.data.last['type'], 'message_stop');
   });
 
+  test('Responses forwards max_tokens as max_output_tokens', () async {
+    provider = provider.copyWith(protocol: ProviderProtocol.openaiResponses);
+    upstream.reply = (_) => (200, const []);
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5(low)',
+        'max_tokens': 4096,
+        'stream': true,
+        'messages': [
+          {'role': 'user', 'content': 'summarize'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    final body = upstream.requests.single.body! as Map;
+    expect(body['max_output_tokens'], 4096);
+  });
+
   group('Fast mode', () {
     for (final fast in [false, true]) {
       test(
