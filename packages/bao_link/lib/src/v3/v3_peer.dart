@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:bao_proto/bao_proto.dart';
@@ -341,7 +342,7 @@ class V3Peer {
 
   V3FramedStream? _controlStream;
   Future<V3FramedStream>? _openingControl;
-  StreamSubscription<V3Frame>? _controlSub;
+  final Map<V3FramedStream, StreamSubscription<V3Frame>> _controlSubs = {};
   final List<StreamSubscription<V3Frame>> _auxSubs = [];
 
   int _nextRequestId = 1;
@@ -391,19 +392,22 @@ class V3Peer {
     }
   }
 
-  void _attachControlStream(V3FramedStream stream) {
-    if (identical(_controlStream, stream)) return;
-    _controlStream = stream;
-    unawaited(_controlSub?.cancel());
-    _controlSub = stream.frames.listen(
+  void _attachControlStream(V3FramedStream stream, {bool prefer = false}) {
+    if (prefer || _controlStream == null || _controlStream!.isClosed) {
+      _controlStream = stream;
+    }
+    if (_controlSubs.containsKey(stream)) return;
+    final sub = stream.frames.listen(
       (frame) => _handleControlFrame(stream, frame),
       onError: (Object error) => _handleControlError(stream, error),
       onDone: () {
+        _controlSubs.remove(stream);
         if (identical(_controlStream, stream)) {
           _controlStream = null;
         }
       },
     );
+    _controlSubs[stream] = sub;
   }
 
   void _handleIncomingControl(StreamKind kind, V3FramedStream stream) {
@@ -411,7 +415,10 @@ class V3Peer {
       stream.reset();
       return;
     }
-    _attachControlStream(stream);
+    // Keep listening on both streams when both peers open CONTROL
+    // simultaneously so no in-flight frames are silently dropped; only replace
+    // the preferred outgoing control stream if we have none live.
+    _attachControlStream(stream, prefer: false);
   }
 
   void _handleControlError(V3FramedStream stream, Object error) {
@@ -436,6 +443,9 @@ class V3Peer {
     }
     if (!_closed && identical(_controlStream, stream)) {
       _controlStream = null;
+    }
+    if (error is V3ClosedException) {
+      _controlSubs.remove(stream);
     }
   }
 
@@ -563,14 +573,39 @@ class V3Peer {
     if (!decision.accepted) {
       ack = decision.buildRejectAck();
     } else if (onSyncHello != null) {
-      ack = await onSyncHello!(
-        hello,
-        V3HandshakeContext(
-          isEarlyData: stream.isEarlyData,
-          decision: decision,
-          envelope: envelope,
-        ),
-      );
+      try {
+        ack = await onSyncHello!(
+          hello,
+          V3HandshakeContext(
+            isEarlyData: stream.isEarlyData,
+            decision: decision,
+            envelope: envelope,
+          ),
+        );
+      } on V3ProtocolException catch (error) {
+        await _sendControlEnvelopeSafe(
+          stream,
+          FrameEnvelope(
+            replyTo: envelope.requestId,
+            method: 'sync.hello',
+            error: error.toProto(),
+          ),
+        );
+        return;
+      } on Object catch (error) {
+        await _sendControlEnvelopeSafe(
+          stream,
+          FrameEnvelope(
+            replyTo: envelope.requestId,
+            method: 'sync.hello',
+            error: ProtocolError(
+              code: ErrorCode.ERROR_CODE_INTERNAL,
+              message: 'SyncHello handler failed: $error',
+            ),
+          ),
+        );
+        return;
+      }
     } else {
       ack = SyncHelloAck(
         status: decision.status,
@@ -684,8 +719,8 @@ class V3Peer {
     if (autoTrim) {
       trimResult = trimSyncHelloToBudget(
         hello,
-        // Reserve modest margin for requestId / method / traceId fields.
-        envelopeOverheadBytes: 48 + traceId.length,
+        // Reserve modest margin for requestId / method / UTF-8 traceId fields.
+        envelopeOverheadBytes: 48 + utf8.encode(traceId).length,
       );
       outgoing = trimResult.hello;
     } else {
@@ -695,6 +730,7 @@ class V3Peer {
     final reqId = _nextRequestId++;
     final effectiveTimeout = timeout ?? _pingTracker.probeTimeout;
     final completer = Completer<FrameEnvelope>();
+    final responseFuture = completer.future;
     final timer = Timer(effectiveTimeout, () {
       final pending = _pendingControlRequests.remove(reqId);
       if (pending != null && !pending.completer.isCompleted) {
@@ -724,10 +760,9 @@ class V3Peer {
       if (!completer.isCompleted) {
         completer.completeError(error);
       }
-      rethrow;
     }
 
-    final reply = await completer.future;
+    final reply = await responseFuture;
     if (reply.hasError()) {
       throw V3ProtocolException.fromProto(reply.error);
     }
@@ -793,6 +828,14 @@ class V3Peer {
 
     final reqId = _nextRequestId++;
     final rpcStream = await _router.openRpc(priority: priority);
+    if (_closed) {
+      rpcStream.reset();
+      throw const V3ClosedException('closed');
+    }
+    if (cancelToken != null && cancelToken.isCancelled) {
+      rpcStream.reset();
+      cancelToken.throwIfCancelled();
+    }
     final completer = Completer<V3RpcResponse>();
     var finished = false;
     Timer? timer;
@@ -961,6 +1004,31 @@ class V3Peer {
         }
 
         final reqId = env.requestId.toInt();
+        if (reqId == 0 || _inboundRpcTokens.containsKey(reqId)) {
+          final reason = reqId == 0
+              ? 'RPC request_id must be non-zero'
+              : 'Duplicate in-flight RPC request_id: $reqId';
+          unawaited(
+            _sendRpcReplySafe(
+              stream,
+              FrameEnvelope(
+                replyTo: env.requestId,
+                method: env.method,
+                clientOpId: env.clientOpId,
+                error: ProtocolError(
+                  code: ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+                  message: reason,
+                ),
+                traceId: env.traceId,
+              ),
+            ).whenComplete(() {
+              unawaited(sub.cancel());
+              _auxSubs.remove(sub);
+            }),
+          );
+          return;
+        }
+
         final token = V3CancelToken();
         activeReqId = reqId;
         cancelToken = token;
@@ -969,18 +1037,32 @@ class V3Peer {
 
         unawaited(
           _executeInboundRpc(stream, env, reqId, token).whenComplete(() {
-            _inboundRpcTokens.remove(reqId);
-            _inboundRpcStreams.remove(reqId);
+            if (identical(_inboundRpcTokens[reqId], token)) {
+              _inboundRpcTokens.remove(reqId);
+            }
+            if (identical(_inboundRpcStreams[reqId], stream)) {
+              _inboundRpcStreams.remove(reqId);
+            }
             unawaited(sub.cancel());
             _auxSubs.remove(sub);
           }),
         );
       },
-      onError: (_) {
+      onError: (Object error) {
+        if (error is V3ProtocolException) {
+          onProtocolError?.call(error);
+          stream.reset();
+        }
         cancelToken?.cancel('stream reset');
-        if (activeReqId != null) {
-          _inboundRpcTokens.remove(activeReqId);
-          _inboundRpcStreams.remove(activeReqId);
+        final reqId = activeReqId;
+        final token = cancelToken;
+        if (reqId != null && token != null) {
+          if (identical(_inboundRpcTokens[reqId], token)) {
+            _inboundRpcTokens.remove(reqId);
+          }
+          if (identical(_inboundRpcStreams[reqId], stream)) {
+            _inboundRpcStreams.remove(reqId);
+          }
         }
         _auxSubs.remove(sub);
       },
@@ -999,6 +1081,43 @@ class V3Peer {
     int reqId,
     V3CancelToken token,
   ) async {
+    // SECURITY: Enforce the strict read-only allowlist on authoritative TLS
+    // 0-RTT early data before invoking any RPC handler; never trust
+    // env.idempotent.
+    if (stream.isEarlyData) {
+      var readOnly = false;
+      if (env.method == 'session.sync') {
+        try {
+          readOnly = SessionSyncRequest.fromBuffer(env.payloadBytes).readOnly;
+        } on Object {
+          readOnly = false;
+        }
+      }
+      if (!handshakeGuard.allowEarlyDataRpc(
+        env.method,
+        readOnly: readOnly,
+        envelope: env,
+      )) {
+        await _sendRpcReplySafe(
+          stream,
+          FrameEnvelope(
+            replyTo: Int64(reqId),
+            method: env.method,
+            clientOpId: env.clientOpId,
+            error: ProtocolError(
+              code: ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+              message:
+                  'Method ${env.method} is not allowed in QUIC 0-RTT early '
+                  'data; retry after 1-RTT handshake confirmation',
+              retryable: true,
+            ),
+            traceId: env.traceId,
+          ),
+        );
+        return;
+      }
+    }
+
     final handler = onRpc;
     if (handler == null) {
       await _sendRpcReplySafe(
@@ -1174,7 +1293,10 @@ class V3Peer {
           }
         }
       },
-      onError: (_) {
+      onError: (Object error) {
+        if (error is V3ProtocolException) {
+          onProtocolError?.call(error);
+        }
         _auxSubs.remove(sub);
       },
       onDone: () {
@@ -1257,8 +1379,12 @@ class V3Peer {
     }
     _pushSubscriptions.clear();
 
-    await _controlSub?.cancel();
-    _controlSub = null;
+    final controlSubs = _controlSubs.values.toList();
+    _controlSubs.clear();
+    _controlStream = null;
+    for (final sub in controlSubs) {
+      await sub.cancel();
+    }
 
     final subs = _auxSubs.toList();
     _auxSubs.clear();

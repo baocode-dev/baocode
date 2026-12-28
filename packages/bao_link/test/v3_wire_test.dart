@@ -818,4 +818,413 @@ void main() {
       expect(retried.isV2, isTrue);
     });
   });
+
+  group('Review regression fixes', () {
+    test(
+      'gates inbound 0-RTT RPCs against handshakeGuard allowlist and ignores '
+      'spoofed idempotent=true',
+      () async {
+        final (clientConn, serverConn) = MemoryV3Connection.pair(
+          isEarlyData: true,
+          handshakeConfirmed: false,
+        );
+        final invokedMethods = <String>[];
+        final server = V3Peer(
+          connection: serverConn,
+          onRpc: (req) async {
+            invokedMethods.add(req.method);
+            return _utf8('ok:${req.method}');
+          },
+        );
+        final client = V3Peer(connection: clientConn);
+
+        // Mutating RPC with spoofed idempotent=true MUST be rejected.
+        await expectLater(
+          client.callRpc('message.send', _utf8('hi'), idempotent: true),
+          throwsA(
+            isA<V3ProtocolException>()
+                .having(
+                  (e) => e.code,
+                  'code',
+                  ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+                )
+                .having((e) => e.retryable, 'retryable', isTrue),
+          ),
+        );
+
+        // session.sync with readOnly=false MUST be rejected.
+        await expectLater(
+          client.callRpc(
+            'session.sync',
+            SessionSyncRequest(
+              sessionId: 's1',
+              readOnly: false,
+            ).writeToBuffer(),
+            idempotent: true,
+          ),
+          throwsA(
+            isA<V3ProtocolException>().having(
+              (e) => e.retryable,
+              'retryable',
+              isTrue,
+            ),
+          ),
+        );
+
+        // session.sync with malformed bytes MUST fail closed.
+        await expectLater(
+          client.callRpc(
+            'session.sync',
+            Uint8List.fromList([0xFF, 0xFF, 0xFF]),
+            idempotent: true,
+          ),
+          throwsA(isA<V3ProtocolException>()),
+        );
+
+        // Handler was never invoked for any rejected 0-RTT call.
+        expect(invokedMethods, isEmpty);
+
+        // Read-only allowlisted RPCs succeed during 0-RTT.
+        final roSync = await client.callRpc(
+          'session.sync',
+          SessionSyncRequest(sessionId: 's1', readOnly: true).writeToBuffer(),
+        );
+        final catalog = await client.callRpc('catalog.sync', Uint8List(0));
+        expect(utf8.decode(roSync.payload), equals('ok:session.sync'));
+        expect(utf8.decode(catalog.payload), equals('ok:catalog.sync'));
+        expect(invokedMethods, equals(['session.sync', 'catalog.sync']));
+
+        await client.close();
+        await server.close();
+      },
+    );
+
+    test('sendSyncHello(autoTrim: false) rejects oversized payload with zero '
+        'unhandled zone errors and handles multi-byte UTF-8 traceId', () async {
+      final zoneErrors = <Object>[];
+      await runZonedGuarded(
+        () async {
+          final (clientConn, serverConn) = MemoryV3Connection.pair();
+          final client = V3Peer(connection: clientConn);
+          final server = V3Peer(connection: serverConn);
+
+          final huge = _baseSyncHello()
+            ..device.routes.publicHosts.addAll([
+              for (var i = 0; i < 12; i++) 'https://${'h' * 400}-$i.example',
+            ]);
+
+          await expectLater(
+            client.sendSyncHello(huge, autoTrim: false),
+            throwsA(
+              isA<V3ProtocolException>().having(
+                (e) => e.code,
+                'code',
+                ErrorCode.ERROR_CODE_FRAME_TOO_LARGE,
+              ),
+            ),
+          );
+
+          // Multi-byte UTF-8 traceId still fits within 4,096 B when trimmed.
+          final traceId = '追踪' * 40;
+          final res = await client.sendSyncHello(
+            huge,
+            autoTrim: true,
+            traceId: traceId,
+          );
+          expect(res.ack.status, SyncHelloStatus.SYNC_HELLO_STATUS_OK);
+
+          // Give microtask queue a tick to surface any unhandled errors.
+          await Future<void>.delayed(Duration.zero);
+
+          await client.close();
+          await server.close();
+        },
+        (error, _) {
+          zoneErrors.add(error);
+        },
+      );
+      expect(zoneErrors, isEmpty);
+    });
+
+    test('callRpc resets stream immediately without leaking timers when peer '
+        'closes or cancels during openRpc', () async {
+      final (clientConn, serverConn) = MemoryV3Connection.pair();
+      final openEntered = Completer<void>();
+      final releaseOpen = Completer<void>();
+      final wrapped = _DelayedOpenV3Connection(
+        clientConn,
+        onOpenFramed: () async {
+          if (!openEntered.isCompleted) openEntered.complete();
+          await releaseOpen.future;
+        },
+      );
+      final client = V3Peer(connection: wrapped);
+      final token = V3CancelToken();
+
+      final rpcFuture = client.callRpc(
+        'slow.open',
+        Uint8List(0),
+        cancelToken: token,
+        timeout: const Duration(seconds: 30),
+      );
+      await openEntered.future.timeout(const Duration(seconds: 2));
+      token.cancel('cancelled mid-open');
+      releaseOpen.complete();
+
+      await expectLater(
+        rpcFuture,
+        throwsA(
+          isA<V3ProtocolException>().having(
+            (e) => e.code,
+            'code',
+            ErrorCode.ERROR_CODE_CANCELLED,
+          ),
+        ),
+      );
+      expect(wrapped.lastOpenedFramed?.wasReset, isTrue);
+
+      // Also test close() mid-open.
+      final openEntered2 = Completer<void>();
+      final releaseOpen2 = Completer<void>();
+      final (clientConn2, serverConn2) = MemoryV3Connection.pair();
+      final wrapped2 = _DelayedOpenV3Connection(
+        clientConn2,
+        onOpenFramed: () async {
+          if (!openEntered2.isCompleted) openEntered2.complete();
+          await releaseOpen2.future;
+        },
+      );
+      final client2 = V3Peer(connection: wrapped2);
+      final rpcFuture2 = client2.callRpc(
+        'slow.open',
+        Uint8List(0),
+        timeout: const Duration(seconds: 30),
+      );
+      await openEntered2.future.timeout(const Duration(seconds: 2));
+      final closeFuture = client2.close();
+      releaseOpen2.complete();
+
+      await expectLater(rpcFuture2, throwsA(isA<V3ClosedException>()));
+      await closeFuture;
+      expect(wrapped2.lastOpenedFramed?.wasReset, isTrue);
+      serverConn.close();
+      serverConn2.close();
+    });
+
+    test('rejects requestId == 0 and duplicate active requestId without '
+        'corrupting first in-flight RPC', () async {
+      final (clientConn, serverConn) = MemoryV3Connection.pair();
+      final firstStarted = Completer<void>();
+      final firstCancelled = Completer<String>();
+      final server = V3Peer(
+        connection: serverConn,
+        onRpc: (req) async {
+          if (!firstStarted.isCompleted) firstStarted.complete();
+          final reason = await req.cancelToken.whenCancelled;
+          if (!firstCancelled.isCompleted) firstCancelled.complete(reason);
+          return Uint8List(0);
+        },
+      );
+
+      // Send requestId = 0 directly on a raw RPC stream.
+      final zeroStream = await clientConn.openFramed(
+        StreamKind.STREAM_KIND_RPC,
+        QuicPriority.QUIC_PRIORITY_NORMAL,
+      );
+      final zeroReplyFuture = zeroStream.frames.first;
+      await zeroStream.sendFrame(
+        frameFlagEndOfStream,
+        0,
+        FrameEnvelope(requestId: Int64(0), method: 'bad.zero').writeToBuffer(),
+      );
+      final zeroReplyEnv = FrameEnvelope.fromBuffer(
+        (await zeroReplyFuture).body,
+      );
+      expect(zeroReplyEnv.hasError(), isTrue);
+      expect(zeroReplyEnv.error.code, ErrorCode.ERROR_CODE_INVALID_ARGUMENT);
+
+      // Start legitimate requestId = 42.
+      final firstStream = await clientConn.openFramed(
+        StreamKind.STREAM_KIND_RPC,
+        QuicPriority.QUIC_PRIORITY_NORMAL,
+      );
+      await firstStream.sendFrame(
+        frameFlagEndOfStream,
+        0,
+        FrameEnvelope(requestId: Int64(42), method: 'long.op').writeToBuffer(),
+      );
+      await firstStarted.future.timeout(const Duration(seconds: 2));
+
+      // Send duplicate active requestId = 42 on a second stream.
+      final dupStream = await clientConn.openFramed(
+        StreamKind.STREAM_KIND_RPC,
+        QuicPriority.QUIC_PRIORITY_NORMAL,
+      );
+      final dupReplyFuture = dupStream.frames.first;
+      await dupStream.sendFrame(
+        frameFlagEndOfStream,
+        0,
+        FrameEnvelope(requestId: Int64(42), method: 'dup.op').writeToBuffer(),
+      );
+      final dupReplyEnv = FrameEnvelope.fromBuffer((await dupReplyFuture).body);
+      expect(dupReplyEnv.hasError(), isTrue);
+      expect(dupReplyEnv.error.code, ErrorCode.ERROR_CODE_INVALID_ARGUMENT);
+      expect(dupReplyEnv.error.message, contains('42'));
+
+      // First requestId = 42 must still be registered and cancellable.
+      final client = V3Peer(connection: clientConn);
+      await client.sendCancel(targetRequestId: 42, reason: 'cancel-first');
+      expect(
+        await firstCancelled.future.timeout(const Duration(seconds: 2)),
+        anyOf('cancel-first', 'stream reset'),
+      );
+
+      await client.close();
+      await server.close();
+    });
+
+    test(
+      'catches onSyncHello exception, supports simultaneous dual control '
+      'streams, reports push protocol errors, and cleans up on close()',
+      () async {
+        // 1. onSyncHello exception returns ProtocolError without hanging.
+        final (c1, s1) = MemoryV3Connection.pair();
+        final server1 = V3Peer(
+          connection: s1,
+          onSyncHello: (_, _) => throw StateError('boom'),
+        );
+        final client1 = V3Peer(connection: c1);
+        await expectLater(
+          client1.sendSyncHello(_baseSyncHello()),
+          throwsA(
+            isA<V3ProtocolException>()
+                .having((e) => e.code, 'code', ErrorCode.ERROR_CODE_INTERNAL)
+                .having((e) => e.message, 'message', contains('boom')),
+          ),
+        );
+        await client1.close();
+        await server1.close();
+
+        // 2. Simultaneous full-duplex CONTROL stream open does not drop pings.
+        final (c2, s2) = MemoryV3Connection.pair();
+        final client2 = V3Peer(connection: c2);
+        final server2 = V3Peer(connection: s2);
+        final rtts = await Future.wait([
+          client2.ping(timeout: const Duration(seconds: 2)),
+          server2.ping(timeout: const Duration(seconds: 2)),
+        ]);
+        expect(rtts, hasLength(2));
+        await client2.close();
+        await server2.close();
+
+        // 3. Push stream protocol error invokes onProtocolError.
+        final (c3, s3) = MemoryV3Connection.pair();
+        final pushErrors = <V3ProtocolException>[];
+        final pushErrorSeen = Completer<void>();
+        final client3 = V3Peer(
+          connection: c3,
+          onProtocolError: (error) {
+            pushErrors.add(error);
+            if (!pushErrorSeen.isCompleted) pushErrorSeen.complete();
+          },
+        );
+        final serverRawPush = await s3.openFramed(
+          StreamKind.STREAM_KIND_PUSH,
+          QuicPriority.QUIC_PRIORITY_HIGH,
+        );
+        await serverRawPush.sendFrame(0x80, 0, _bytes(8));
+        await pushErrorSeen.future.timeout(const Duration(seconds: 2));
+        expect(pushErrors.first.code, ErrorCode.ERROR_CODE_INVALID_ARGUMENT);
+        await client3.close();
+        s3.close();
+
+        // 4. close() completes all pending RPC, Ping, and SyncHello futures.
+        final (c4, s4) = MemoryV3Connection.pair();
+        final client4 = V3Peer(connection: c4);
+        // Server intentionally has no handlers and does not reply.
+        final server4Incoming = <StreamSubscription<V3Frame>>[];
+        final s4Sub = s4.incomingStreams.listen((incoming) {
+          if (incoming is V3IncomingFramedStream) {
+            server4Incoming.add(
+              incoming.stream.frames.listen((_) {}, onError: (_) {}),
+            );
+          }
+        });
+
+        final pendingRpc = expectLater(
+          client4.callRpc('hang.op', Uint8List(0)),
+          throwsA(isA<V3ClosedException>()),
+        );
+        final pendingPing = expectLater(
+          client4.ping(timeout: const Duration(seconds: 30)),
+          throwsA(isA<V3ClosedException>()),
+        );
+        final pendingHello = expectLater(
+          client4.sendSyncHello(
+            _baseSyncHello(),
+            timeout: const Duration(seconds: 30),
+          ),
+          throwsA(isA<V3ClosedException>()),
+        );
+
+        await Future<void>.delayed(Duration.zero);
+        await client4.close();
+
+        await Future.wait([pendingRpc, pendingPing, pendingHello]);
+
+        for (final sub in server4Incoming) {
+          await sub.cancel();
+        }
+        await s4Sub.cancel();
+        s4.close();
+      },
+    );
+  });
+}
+
+class _DelayedOpenV3Connection implements V3Connection {
+  _DelayedOpenV3Connection(this._inner, {required this.onOpenFramed});
+
+  final MemoryV3Connection _inner;
+  final Future<void> Function() onOpenFramed;
+  MemoryV3FramedStream? lastOpenedFramed;
+
+  @override
+  String get remote => _inner.remote;
+
+  @override
+  String get negotiatedAlpn => _inner.negotiatedAlpn;
+
+  @override
+  bool get isEarlyData => _inner.isEarlyData;
+
+  @override
+  bool get handshakeConfirmed => _inner.handshakeConfirmed;
+
+  @override
+  Future<String> get closed => _inner.closed;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<V3FramedStream> openFramed(
+    StreamKind kind,
+    QuicPriority priority,
+  ) async {
+    final stream = await _inner.openFramed(kind, priority);
+    lastOpenedFramed = stream as MemoryV3FramedStream;
+    await onOpenFramed();
+    return stream;
+  }
+
+  @override
+  Future<V3RawStream> openRaw(StreamKind kind, QuicPriority priority) =>
+      _inner.openRaw(kind, priority);
+
+  @override
+  Stream<V3IncomingStream> get incomingStreams => _inner.incomingStreams;
+
+  @override
+  void close([int code = 0]) => _inner.close(code);
 }
