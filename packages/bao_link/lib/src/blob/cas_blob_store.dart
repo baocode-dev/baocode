@@ -327,6 +327,7 @@ final class BlobReadStream {
     required this.length,
     required this.mime,
     required this.stream,
+    required this._onRelease,
   });
 
   final String sha256;
@@ -336,6 +337,13 @@ final class BlobReadStream {
   final int length;
   final String mime;
   final Stream<Uint8List> stream;
+  final void Function() _onRelease;
+
+  /// Releases the underlying reader hold idempotently.
+  ///
+  /// Call this if the caller aborts before listening to [stream] (for example
+  /// if sending a response header fails).
+  void release() => _onRelease();
 }
 
 /// Active resumable upload session scoped strictly to `(peerId, sha256)`.
@@ -354,6 +362,12 @@ final class BlobPutSession {
     required int initialOffset,
   }) : _bytesWritten = initialOffset;
 
+  /// Minimum bytes appended between periodic `.meta` sidecar updates.
+  static const int _metaSyncByteInterval = 1024 * 1024;
+
+  /// Minimum wall-clock time between periodic `.meta` sidecar updates.
+  static const Duration _metaSyncTimeInterval = Duration(milliseconds: 500);
+
   final CasBlobStore _store;
   final String peerId;
   final String peerKey;
@@ -367,7 +381,10 @@ final class BlobPutSession {
 
   RandomAccessFile? _raf;
   int _bytesWritten;
+  int _lastMetaBytes = 0;
+  DateTime? _lastMetaAt;
   bool _closed = false;
+  Future<void> _opChain = Future<void>.value();
 
   /// Number of bytes durably written in the `.part` file so far.
   int get bytesWritten => _bytesWritten;
@@ -377,6 +394,18 @@ final class BlobPutSession {
 
   bool get isClosed => _closed;
 
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _opChain = _opChain.then((_) async {
+      try {
+        completer.complete(await action());
+      } on Object catch (error, stack) {
+        completer.completeError(error, stack);
+      }
+    });
+    return completer.future;
+  }
+
   Future<void> _open() async {
     await partFile.parent.create(recursive: true);
     _raf = await partFile.open(mode: FileMode.writeOnlyAppend);
@@ -385,7 +414,7 @@ final class BlobPutSession {
   }
 
   /// Appends [chunk] sequentially to the peer-isolated `.part` file.
-  Future<void> writeChunk(List<int> chunk) async {
+  Future<void> writeChunk(List<int> chunk) => _serialized(() async {
     if (_closed) {
       throw StateError('BlobPutSession is already closed');
     }
@@ -399,21 +428,22 @@ final class BlobPutSession {
     final raf = _raf!;
     await raf.writeFrom(chunk);
     _bytesWritten += chunk.length;
-    await _writeMeta();
-  }
+    await _maybeWriteMeta();
+  });
 
   /// Flushes buffered writes to the OS file descriptor.
-  Future<void> flush() async {
+  Future<void> flush() => _serialized(() async {
     if (_closed) return;
     await _raf?.flush();
-  }
+    await _writeMeta();
+  });
 
   /// Verifies total length and SHA-256 of the `.part` file, applies the
   /// clamped POSIX mode, and atomically commits into `blobs/<aa>/<sha256>`.
   ///
   /// On length or hash mismatch, deletes the `.part` and `.meta` files before
   /// throwing so corrupted data is never left behind.
-  Future<BlobCommitResult> commit() async {
+  Future<BlobCommitResult> commit() => _serialized(() async {
     if (_closed) {
       throw StateError('BlobPutSession is already closed');
     }
@@ -467,13 +497,13 @@ final class BlobPutSession {
       }
       _store._releaseActivePart(peerKey);
     }
-  }
+  });
 
   /// Aborts this upload session.
   ///
   /// When [deletePart] is `false` (default), the `.part` file and `.meta`
   /// sidecar remain on disk so the same peer can resume later.
-  Future<void> abort({bool deletePart = false}) async {
+  Future<void> abort({bool deletePart = false}) => _serialized(() async {
     if (_closed) return;
     _closed = true;
     try {
@@ -490,10 +520,23 @@ final class BlobPutSession {
       }
       _store._releaseActivePart(peerKey);
     }
+  });
+
+  Future<void> _maybeWriteMeta() async {
+    final now = _store._now().toUtc();
+    final elapsed = _lastMetaAt == null
+        ? _metaSyncTimeInterval
+        : now.difference(_lastMetaAt!);
+    final bytesDelta = _bytesWritten - _lastMetaBytes;
+    if (bytesDelta >= _metaSyncByteInterval ||
+        elapsed >= _metaSyncTimeInterval) {
+      await _writeMeta();
+    }
   }
 
   Future<void> _writeMeta() async {
-    final nowMs = _store._now().toUtc().millisecondsSinceEpoch;
+    final now = _store._now().toUtc();
+    final nowMs = now.millisecondsSinceEpoch;
     final payload = jsonEncode({
       'sha256': sha256,
       'expectedSize': expectedSize,
@@ -505,6 +548,8 @@ final class BlobPutSession {
     final tmp = File('${metaFile.path}.tmp');
     await tmp.writeAsString(payload, flush: true);
     await _atomicRename(tmp, metaFile);
+    _lastMetaBytes = _bytesWritten;
+    _lastMetaAt = now;
   }
 
   Future<void> _deletePartFiles() async {
@@ -546,7 +591,7 @@ final class CasBlobStore {
     DateTime Function()? clock,
     this.maxBlobSizeBytes = 512 * 1024 * 1024,
     this.partMaxAge = const Duration(hours: 24),
-  }) : authorizer = authorizer ?? const AllowAllBlobAuthorizer(),
+  }) : authorizer = authorizer ?? const DenyAllBlobAuthorizer(),
        _poolQuotas = {
          for (final pool in BlobPool.values)
            pool: (poolQuotas != null && poolQuotas.containsKey(pool))
@@ -577,9 +622,11 @@ final class CasBlobStore {
 
   int _nextAccessSeq = 1;
   bool _initialized = false;
+  Future<void>? _initFuture;
   bool _closed = false;
   Future<void>? _persistInFlight;
   bool _persistDirty = false;
+  Future<void> _evictChain = Future<void>.value();
   int _tmpCounter = 0;
 
   Directory get _blobsDir => Directory('${rootDir.path}/blobs');
@@ -591,8 +638,23 @@ final class CasBlobStore {
 
   /// Creates directories, loads the persisted LRU index, reconciles missing
   /// files, and optionally removes expired `.part` files.
-  Future<void> init({bool cleanupExpired = true}) async {
-    if (_initialized) return;
+  ///
+  /// Concurrent calls share the same initialization future so `_loadIndex`
+  /// never runs twice.
+  Future<void> init({bool cleanupExpired = true}) {
+    if (_initialized) return Future<void>.value();
+    final existing = _initFuture;
+    if (existing != null) return existing;
+    final future = _doInit(cleanupExpired: cleanupExpired);
+    _initFuture = future;
+    return future.whenComplete(() {
+      if (!_initialized) {
+        _initFuture = null;
+      }
+    });
+  }
+
+  Future<void> _doInit({required bool cleanupExpired}) async {
     await _blobsDir.create(recursive: true);
     await _variantsDir.create(recursive: true);
     await _partsDir.create(recursive: true);
@@ -729,56 +791,76 @@ final class CasBlobStore {
       throw BlobNotFoundException(sha256);
     }
 
-    final orig = blobFile(sha256);
-    if (!await orig.exists()) {
-      _entries.remove(sha256);
-      _schedulePersistIndex();
-      throw BlobNotFoundException(sha256);
+    // Increment active reader count synchronously before any filesystem await
+    // so concurrent eviction cannot delete this blob mid-open.
+    _activeReaders[sha256] = (_activeReaders[sha256] ?? 0) + 1;
+    var released = false;
+    void releaseReader() {
+      if (released) return;
+      released = true;
+      final next = (_activeReaders[sha256] ?? 1) - 1;
+      if (next <= 0) {
+        _activeReaders.remove(sha256);
+      } else {
+        _activeReaders[sha256] = next;
+      }
     }
 
-    // Refresh LRU order on every authorized read hit.
-    _touchEntry(sha256, await orig.stat());
-
-    File target = orig;
-    var mime = _entries[sha256]?.mime ?? 'application/octet-stream';
-
-    if (variant != BlobVariant.orig) {
-      final resolved = await _ensureVariant(sha256, orig, mime, variant);
-      if (resolved == null) {
+    try {
+      final orig = blobFile(sha256);
+      if (!await orig.exists()) {
+        _entries.remove(sha256);
+        _schedulePersistIndex();
         throw BlobNotFoundException(sha256);
       }
-      target = resolved.$1;
-      mime = resolved.$2;
-    }
 
-    final totalSize = (await target.stat()).size;
-    if (offset > totalSize) {
-      throw BlobInvalidArgumentException(
-        'Range offset $offset exceeds blob size $totalSize',
+      // Refresh LRU order on every authorized read hit.
+      _touchEntry(sha256, await orig.stat());
+
+      File target = orig;
+      var mime = _entries[sha256]?.mime ?? 'application/octet-stream';
+
+      if (variant != BlobVariant.orig) {
+        final resolved = await _ensureVariant(sha256, orig, mime, variant);
+        if (resolved == null) {
+          throw BlobNotFoundException(sha256);
+        }
+        target = resolved.$1;
+        mime = resolved.$2;
+      }
+
+      final totalSize = (await target.stat()).size;
+      if (offset > totalSize) {
+        throw BlobInvalidArgumentException(
+          'Range offset $offset exceeds blob size $totalSize',
+        );
+      }
+      final remaining = totalSize - offset;
+      final readLen = length == null
+          ? remaining
+          : (length < remaining ? length : remaining);
+      final end = offset + readLen;
+
+      final rawStream = readLen == 0
+          ? const Stream<Uint8List>.empty()
+          : target.openRead(offset, end).map((chunk) {
+              return chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
+            });
+
+      return BlobReadStream(
+        sha256: sha256,
+        variant: variant,
+        totalSize: totalSize,
+        offset: offset,
+        length: readLen,
+        mime: mime,
+        stream: _trackReaderLifecycle(rawStream, releaseReader),
+        onRelease: releaseReader,
       );
+    } on Object {
+      releaseReader();
+      rethrow;
     }
-    final remaining = totalSize - offset;
-    final readLen = length == null
-        ? remaining
-        : (length < remaining ? length : remaining);
-    final end = offset + readLen;
-
-    _activeReaders[sha256] = (_activeReaders[sha256] ?? 0) + 1;
-    final rawStream = readLen == 0
-        ? const Stream<Uint8List>.empty()
-        : target.openRead(offset, end).map((chunk) {
-            return chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
-          });
-
-    return BlobReadStream(
-      sha256: sha256,
-      variant: variant,
-      totalSize: totalSize,
-      offset: offset,
-      length: readLen,
-      mime: mime,
-      stream: _trackReaderLifecycle(sha256, rawStream),
-    );
   }
 
   /// Stores local [bytes] directly into the CAS after computing or verifying
@@ -842,7 +924,6 @@ final class CasBlobStore {
     int? posixMode,
     bool allowExecutable = false,
   }) async {
-    await _ensureInit();
     _assertValidSha256(sha256);
     if (expectedSize < 0) {
       throw BlobInvalidArgumentException(
@@ -862,54 +943,59 @@ final class CasBlobStore {
 
     final peerHash = peerPartitionKey(peerId);
     final partKey = '$peerHash/$sha256';
-    if (_activeParts.contains(partKey)) {
+    // Reserve the slot synchronously before the first await so concurrent
+    // calls for the same (peerId, sha256) cannot open duplicate writers.
+    if (!_activeParts.add(partKey)) {
       throw StateError(
         'An upload session is already active for this (peerId, sha256)',
       );
     }
 
-    final pFile = partFile(peerId, sha256);
-    final mFile = _partMetaFile(peerId, sha256);
-    final currentLen = await pFile.exists() ? (await pFile.stat()).size : 0;
+    try {
+      await _ensureInit();
 
-    if (offset != currentLen) {
-      throw BlobOffsetMismatchException(
-        expectedOffset: currentLen,
-        requestedOffset: offset,
-      );
-    }
+      final pFile = partFile(peerId, sha256);
+      final mFile = _partMetaFile(peerId, sha256);
+      final currentLen = await pFile.exists() ? (await pFile.stat()).size : 0;
 
-    if (currentLen > 0 && await mFile.exists()) {
-      final meta = await _readMetaJson(mFile);
-      final prevExpected = meta?['expectedSize'];
-      if (prevExpected is int && prevExpected != expectedSize) {
-        throw BlobInvalidArgumentException(
-          'Resume expectedSize $expectedSize disagrees with existing part '
-          'expectedSize $prevExpected',
+      if (offset != currentLen) {
+        throw BlobOffsetMismatchException(
+          expectedOffset: currentLen,
+          requestedOffset: offset,
         );
       }
-    }
 
-    final clamped = clampPosixMode(
-      posixMode,
-      allowExecutable: allowExecutable || pool == BlobPool.remoteServer,
-    );
+      if (currentLen > 0 && await mFile.exists()) {
+        final meta = await _readMetaJson(mFile);
+        final prevExpected = meta?['expectedSize'];
+        if (prevExpected is int && prevExpected != expectedSize) {
+          throw BlobInvalidArgumentException(
+            'Resume expectedSize $expectedSize disagrees with existing part '
+            'expectedSize $prevExpected',
+          );
+        }
+      }
 
-    _activeParts.add(partKey);
-    final session = BlobPutSession._(
-      store: this,
-      peerId: peerId,
-      peerKey: partKey,
-      sha256: sha256,
-      expectedSize: expectedSize,
-      mime: mime,
-      pool: pool,
-      posixMode: clamped,
-      partFile: pFile,
-      metaFile: mFile,
-      initialOffset: currentLen,
-    );
-    try {
+      // Executable permission is granted strictly by the explicit caller
+      // parameter, never inferred from the requested pool name.
+      final clamped = clampPosixMode(
+        posixMode,
+        allowExecutable: allowExecutable,
+      );
+
+      final session = BlobPutSession._(
+        store: this,
+        peerId: peerId,
+        peerKey: partKey,
+        sha256: sha256,
+        expectedSize: expectedSize,
+        mime: mime,
+        pool: pool,
+        posixMode: clamped,
+        partFile: pFile,
+        metaFile: mFile,
+        initialOffset: currentLen,
+      );
       await session._open();
       return session;
     } on Object {
@@ -977,9 +1063,36 @@ final class CasBlobStore {
 
   /// Evicts least-recently-used entries in [pool] until usage is at or below
   /// its configured quota (or [overrideQuotaBytes]).
+  ///
+  /// Serialized across concurrent callers; entries marked for eviction are
+  /// removed synchronously from the index before deleting files on disk.
+  /// [keepSha256] protects a freshly committed object from immediate eviction.
   Future<BlobEvictionReport> evictPool(
     BlobPool pool, {
     int? overrideQuotaBytes,
+    String? keepSha256,
+  }) {
+    final completer = Completer<BlobEvictionReport>();
+    _evictChain = _evictChain.then((_) async {
+      try {
+        completer.complete(
+          await _evictPoolLocked(
+            pool,
+            overrideQuotaBytes: overrideQuotaBytes,
+            keepSha256: keepSha256,
+          ),
+        );
+      } on Object catch (error, stack) {
+        completer.completeError(error, stack);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<BlobEvictionReport> _evictPoolLocked(
+    BlobPool pool, {
+    int? overrideQuotaBytes,
+    String? keepSha256,
   }) async {
     await _ensureInit();
     final quota = overrideQuotaBytes ?? _poolQuotas[pool];
@@ -1000,14 +1113,20 @@ final class CasBlobStore {
     final evicted = <String>[];
     var freed = 0;
 
+    // Synchronously detach victims from `_entries` before awaiting disk IO so
+    // concurrent reads/evictions cannot observe or double-count them.
     for (final entry in candidates) {
       if (total <= quota) break;
+      if (entry.sha256 == keepSha256) continue;
       if ((_activeReaders[entry.sha256] ?? 0) > 0) continue;
-      await _deleteBlobAndVariants(entry.sha256);
-      _entries.remove(entry.sha256);
+      if (_entries.remove(entry.sha256) == null) continue;
       total -= entry.size;
       freed += entry.size;
       evicted.add(entry.sha256);
+    }
+
+    for (final sha in evicted) {
+      await _deleteBlobAndVariants(sha);
     }
 
     if (evicted.isNotEmpty) {
@@ -1094,7 +1213,7 @@ final class CasBlobStore {
     }
 
     final effectivePool = _entries[sha256]!.pool;
-    await evictPool(effectivePool);
+    await evictPool(effectivePool, keepSha256: sha256);
     _schedulePersistIndex();
 
     return BlobCommitResult(
@@ -1207,21 +1326,9 @@ final class CasBlobStore {
   }
 
   Stream<Uint8List> _trackReaderLifecycle(
-    String sha256,
     Stream<Uint8List> source,
+    void Function() release,
   ) {
-    var released = false;
-    void release() {
-      if (released) return;
-      released = true;
-      final next = (_activeReaders[sha256] ?? 1) - 1;
-      if (next <= 0) {
-        _activeReaders.remove(sha256);
-      } else {
-        _activeReaders[sha256] = next;
-      }
-    }
-
     late final StreamController<Uint8List> controller;
     StreamSubscription<Uint8List>? sub;
     controller = StreamController<Uint8List>(
@@ -1316,16 +1423,25 @@ final class CasBlobStore {
   }
 
   Future<void> _loadIndex() async {
-    if (!await _indexFile.exists()) return;
+    if (!await _indexFile.exists()) {
+      await _rebuildIndexFromDisk();
+      return;
+    }
     try {
       final raw = jsonDecode(await _indexFile.readAsString());
-      if (raw is! Map<String, Object?>) return;
+      if (raw is! Map<String, Object?>) {
+        await _rebuildIndexFromDisk();
+        return;
+      }
       final savedSeq = raw['nextAccessSeq'];
       if (savedSeq is int && savedSeq > _nextAccessSeq) {
         _nextAccessSeq = savedSeq;
       }
       final list = raw['entries'];
-      if (list is! List) return;
+      if (list is! List) {
+        await _rebuildIndexFromDisk();
+        return;
+      }
       for (final item in list) {
         if (item is! Map<String, Object?>) continue;
         final meta = BlobEntryMeta.fromJson(item);
@@ -1337,8 +1453,47 @@ final class CasBlobStore {
         }
       }
     } on Object {
-      // Corrupted index is discarded cleanly; blobs on disk remain intact.
+      // Rebuild index from disk so surviving blobs stay under LRU accounting.
       _entries.clear();
+      await _rebuildIndexFromDisk();
+    }
+  }
+
+  Future<void> _rebuildIndexFromDisk() async {
+    if (!await _blobsDir.exists()) return;
+    final discovered = <(String sha256, int size, DateTime modified)>[];
+    await for (final bucket in _blobsDir.list(followLinks: false)) {
+      if (bucket is! Directory) continue;
+      final prefix = _basename(bucket.path);
+      if (prefix.length != 2) continue;
+      await for (final entity in bucket.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = _basename(entity.path);
+        if (!isValidSha256Hex(name) || !name.startsWith(prefix)) continue;
+        try {
+          final st = await entity.stat();
+          discovered.add((name, st.size, st.modified.toUtc()));
+        } on Object {
+          // Skip files removed concurrently during recovery scan.
+        }
+      }
+    }
+    discovered.sort((a, b) => a.$3.compareTo(b.$3));
+    for (final item in discovered) {
+      final tsMs = item.$3.millisecondsSinceEpoch;
+      _entries[item.$1] = BlobEntryMeta(
+        sha256: item.$1,
+        size: item.$2,
+        mime: 'application/octet-stream',
+        pool: BlobPool.chatMedia,
+        posixMode: blobModeData,
+        lastAccessSeq: _nextAccessSeq++,
+        lastAccessMs: tsMs,
+        createdAtMs: tsMs,
+      );
+    }
+    if (discovered.isNotEmpty) {
+      await _writeIndexSnapshot();
     }
   }
 
@@ -1393,10 +1548,14 @@ Future<void> _atomicRename(File source, File target) async {
 Future<void> _defaultApplyPosixMode(File file, int clampedMode) async {
   if (Platform.isWindows) return;
   try {
+    final absPath = file.absolute.path;
+    if (!absPath.startsWith('/')) return;
     final stat = await file.stat();
     if ((stat.mode & 0xFFF) == clampedMode) return;
     final octal = clampedMode.toRadixString(8).padLeft(4, '0');
-    await Process.run('chmod', [octal, file.path]);
+    // macOS BSD chmod rejects '--' and exits 1; GNU chmod accepts '--'.
+    final args = Platform.isMacOS ? [octal, absPath] : ['--', octal, absPath];
+    await Process.run('chmod', args);
   } on Object {
     // Best-effort when chmod is unavailable in restricted environments.
   }

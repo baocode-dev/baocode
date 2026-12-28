@@ -597,6 +597,7 @@ void main() {
 
     test('evicts per pool using true LRU with read-hit refresh', () async {
       final store = await makeStore(
+        authorizer: const AllowAllBlobAuthorizer(),
         poolQuotas: {
           BlobPool.avatarsIcons: 200,
           BlobPool.chatMedia: 200,
@@ -642,6 +643,7 @@ void main() {
     test('caches on-demand thumbnail and text preview variants', () async {
       var thumbCalls = 0;
       final store = await makeStore(
+        authorizer: const AllowAllBlobAuthorizer(),
         thumbnailGenerator: (sha256, origFile, mime) {
           thumbCalls++;
           return BlobThumbnail(
@@ -936,6 +938,426 @@ void main() {
         expect(
           await store.partFile('peer-bad', expectedHash).exists(),
           isFalse,
+        );
+      },
+    );
+  });
+
+  group('Security and concurrency regressions', () {
+    test(
+      'CasBlobStore defaults to fail-closed DenyAllBlobAuthorizer',
+      () async {
+        final store = await makeStore();
+        final bytes = _patternBytes(512, seed: 201);
+        final hash = (await store.putLocal(bytes)).sha256;
+
+        final stat = await store.stat('any-peer', [hash]);
+        expect(stat.have, isEmpty);
+        expect(stat.missing, [hash]);
+        await expectLater(
+          store.openRead('any-peer', hash),
+          throwsA(isA<BlobNotFoundException>()),
+        );
+      },
+    );
+
+    test(
+      'client blob.get rejects forged headers that bypass SHA-256',
+      () async {
+        final payload = _patternBytes(1024, seed: 202);
+        final expectedHash = sha256Hex(payload);
+        final otherHash = sha256Hex(utf8.encode('other'));
+        final client = BlobTransferSession();
+
+        Future<void> expectHeaderRejected(
+          Map<String, Object?> badHeader,
+        ) async {
+          final (c, s) = _MemoryRawPipe.pair();
+          final serverTask = () async {
+            while (await s.read() != null) {}
+            await s.write(BlobTransferCodec.encodeControlJson(badHeader));
+            await s.write(
+              BlobTransferCodec.encodeRawChunkFrame(payload, endOfStream: true),
+            );
+            await s.finish();
+          }();
+          await expectLater(
+            client.getBytes(c, sha256: expectedHash),
+            throwsA(isA<BlobProtocolException>()),
+          );
+          await serverTask;
+        }
+
+        // Spoofed totalSize != length on full orig request.
+        await expectHeaderRejected({
+          'op': BlobControlOp.getHeader.wireName,
+          'sha256': expectedHash,
+          'variant': BlobVariant.orig.name,
+          'totalSize': payload.length + 100,
+          'offset': 0,
+          'length': payload.length,
+          'mime': 'application/octet-stream',
+          'compression': BlobCompression.raw.wireId,
+          'chunkSize': 65536,
+        });
+
+        // Mismatched sha256.
+        await expectHeaderRejected({
+          'op': BlobControlOp.getHeader.wireName,
+          'sha256': otherHash,
+          'variant': BlobVariant.orig.name,
+          'totalSize': payload.length,
+          'offset': 0,
+          'length': payload.length,
+          'mime': 'application/octet-stream',
+          'compression': BlobCompression.raw.wireId,
+          'chunkSize': 65536,
+        });
+
+        // Mismatched offset.
+        await expectHeaderRejected({
+          'op': BlobControlOp.getHeader.wireName,
+          'sha256': expectedHash,
+          'variant': BlobVariant.orig.name,
+          'totalSize': payload.length,
+          'offset': 10,
+          'length': payload.length - 10,
+          'mime': 'application/octet-stream',
+          'compression': BlobCompression.raw.wireId,
+          'chunkSize': 65536,
+        });
+
+        // Non-raw compression.
+        await expectHeaderRejected({
+          'op': BlobControlOp.getHeader.wireName,
+          'sha256': expectedHash,
+          'variant': BlobVariant.orig.name,
+          'totalSize': payload.length,
+          'offset': 0,
+          'length': payload.length,
+          'mime': 'application/octet-stream',
+          'compression': BlobCompression.zstd.wireId,
+          'chunkSize': 65536,
+        });
+      },
+    );
+
+    test('remote blob.put enforces host upload policy and hides alreadyHad', () async {
+      final auth = ScopedMapBlobAuthorizer();
+      final appliedModes = <int>[];
+      final store = await makeStore(
+        authorizer: auth,
+        posixModeApplier: (_, mode) async => appliedModes.add(mode),
+      );
+      final server = BlobTransferSession(
+        store: store,
+        uploadPolicyForPeer: (peer) => peer == 'peer-admin'
+            ? const BlobUploadPolicy(
+                allowedPools: {BlobPool.remoteServer},
+                defaultPool: BlobPool.remoteServer,
+                allowExecutable: true,
+                allowUnboundedPool: true,
+              )
+            : const BlobUploadPolicy(),
+      );
+      final client = BlobTransferSession();
+
+      final data = _patternBytes(2048, seed: 203);
+      final hash = sha256Hex(data);
+
+      // Default peer cannot target remoteServer or downloads.
+      for (final forbiddenPool in [BlobPool.remoteServer, BlobPool.downloads]) {
+        final (c, s) = _MemoryRawPipe.pair();
+        final task = server.serve(s, peerId: 'peer-user');
+        await expectLater(
+          client.put(
+            c,
+            sha256: hash,
+            totalSize: data.length,
+            pool: forbiddenPool,
+            posixMode: blobModeExecutable,
+            openFromOffset: (_) => Stream.value(data),
+          ),
+          throwsA(isA<BlobInvalidArgumentException>()),
+        );
+        await task;
+      }
+
+      // Default peer requesting 0755 on chatMedia is forced to 0644.
+      final (c1, s1) = _MemoryRawPipe.pair();
+      final t1 = server.serve(s1, peerId: 'peer-user');
+      final ack1 = await client.put(
+        c1,
+        sha256: hash,
+        totalSize: data.length,
+        pool: BlobPool.chatMedia,
+        posixMode: blobModeExecutable,
+        openFromOffset: (_) => Stream.value(data),
+      );
+      await t1;
+      expect(ack1.ok, isTrue);
+      expect(ack1.alreadyHad, isFalse);
+      expect(store.lookupMeta(hash)?.posixMode, blobModeData);
+
+      // Unauthorized peer uploading duplicate bytes must NOT learn alreadyHad.
+      final (cDupNoAuth, sDupNoAuth) = _MemoryRawPipe.pair();
+      final tDupNoAuth = server.serve(sDupNoAuth, peerId: 'peer-stranger');
+      final ackDupNoAuth = await client.put(
+        cDupNoAuth,
+        sha256: hash,
+        totalSize: data.length,
+        pool: BlobPool.chatMedia,
+        openFromOffset: (_) => Stream.value(data),
+      );
+      await tDupNoAuth;
+      expect(ackDupNoAuth.ok, isTrue);
+      expect(ackDupNoAuth.alreadyHad, isFalse);
+
+      // Authorized peer receives alreadyHad == true.
+      auth.grant('peer-user', hash);
+      final (cDupAuth, sDupAuth) = _MemoryRawPipe.pair();
+      final tDupAuth = server.serve(sDupAuth, peerId: 'peer-user');
+      final ackDupAuth = await client.put(
+        cDupAuth,
+        sha256: hash,
+        totalSize: data.length,
+        pool: BlobPool.chatMedia,
+        openFromOffset: (_) => Stream.value(data),
+      );
+      await tDupAuth;
+      expect(ackDupAuth.ok, isTrue);
+      expect(ackDupAuth.alreadyHad, isTrue);
+
+      // Explicitly privileged peer may upload executable to remoteServer.
+      final bin = _patternBytes(1024, seed: 204);
+      final binHash = sha256Hex(bin);
+      final (cAdm, sAdm) = _MemoryRawPipe.pair();
+      final tAdm = server.serve(sAdm, peerId: 'peer-admin');
+      final ackAdm = await client.put(
+        cAdm,
+        sha256: binHash,
+        totalSize: bin.length,
+        pool: BlobPool.remoteServer,
+        posixMode: 0xFFF,
+        openFromOffset: (_) => Stream.value(bin),
+      );
+      await tAdm;
+      expect(ackAdm.ok, isTrue);
+      expect(store.lookupMeta(binHash)?.posixMode, blobModeExecutable);
+
+      // beginOrResumePut alone must not grant 0755 purely from pool name.
+      final bin2 = _patternBytes(512, seed: 205);
+      final bin2Hash = sha256Hex(bin2);
+      final sess = await store.beginOrResumePut(
+        peerId: 'peer-user',
+        sha256: bin2Hash,
+        expectedSize: bin2.length,
+        offset: 0,
+        pool: BlobPool.remoteServer,
+        posixMode: blobModeExecutable,
+      );
+      await sess.writeChunk(bin2);
+      final res2 = await sess.commit();
+      expect(res2.posixMode, blobModeData);
+    });
+
+    test('rejects concurrent beginOrResumePut and serializes writes', () async {
+      final store = await makeStore();
+      final data = _patternBytes(4096, seed: 206);
+      final hash = sha256Hex(data);
+
+      final f1 = store.beginOrResumePut(
+        peerId: 'peer-race',
+        sha256: hash,
+        expectedSize: data.length,
+        offset: 0,
+      );
+      final f2 = store.beginOrResumePut(
+        peerId: 'peer-race',
+        sha256: hash,
+        expectedSize: data.length,
+        offset: 0,
+      );
+      await expectLater(f2, throwsA(isA<StateError>()));
+      final session = await f1;
+
+      // Concurrent writeChunk calls followed immediately by commit serialize cleanly.
+      await Future.wait([
+        session.writeChunk(data.sublist(0, 2048)),
+        session.writeChunk(data.sublist(2048)),
+      ]);
+      final committed = await session.commit();
+      expect(committed.size, data.length);
+    });
+
+    test('releases _activeReaders when _serveGet header write fails', () async {
+      final auth = ScopedMapBlobAuthorizer();
+      final store = await makeStore(
+        authorizer: auth,
+        poolQuotas: {BlobPool.chatMedia: 200},
+      );
+      final payload = _patternBytes(100, seed: 207);
+      final hash = (await store.putLocal(
+        payload,
+        pool: BlobPool.chatMedia,
+      )).sha256;
+      auth.grant('peer-r', hash);
+
+      final server = BlobTransferSession(store: store);
+      final client = BlobTransferSession();
+      final (c, s) = _MemoryRawPipe.pair();
+      // Force server write to fail right when sending blob.get header.
+      final failingServer = _FlakyWriteChannel(s, dropAfterBytes: 0);
+      final serveTask = server.serve(failingServer, peerId: 'peer-r');
+      await expectLater(
+        client.getBytes(c, sha256: hash),
+        throwsA(isA<BlobException>()),
+      );
+      await serveTask.catchError((_) {});
+
+      // If reader hold leaked, eviction would skip `hash` and keep it forever.
+      final report = await store.evictPool(
+        BlobPool.chatMedia,
+        overrideQuotaBytes: 0,
+      );
+      expect(report.evictedHashes, contains(hash));
+    });
+
+    test(
+      'does not immediately evict freshly committed oversized blob',
+      () async {
+        final store = await makeStore(
+          authorizer: const AllowAllBlobAuthorizer(),
+          poolQuotas: {BlobPool.chatMedia: 50},
+        );
+        final big = _patternBytes(200, seed: 208);
+        final hash = (await store.putLocal(
+          big,
+          pool: BlobPool.chatMedia,
+        )).sha256;
+        expect(await store.blobFile(hash).exists(), isTrue);
+        expect(store.poolUsageBytes(BlobPool.chatMedia), 200);
+      },
+    );
+
+    test('rebuilds LRU index from disk when index.json is corrupt', () async {
+      final store1 = await makeStore(
+        authorizer: const AllowAllBlobAuthorizer(),
+        poolQuotas: {BlobPool.chatMedia: 250},
+      );
+      final a = _patternBytes(100, seed: 209);
+      final b = _patternBytes(100, seed: 210);
+      final hashA = (await store1.putLocal(a, pool: BlobPool.chatMedia)).sha256;
+      final hashB = (await store1.putLocal(b, pool: BlobPool.chatMedia)).sha256;
+      await store1.close();
+      openStores.remove(store1);
+
+      // Corrupt index.json on disk.
+      await File('${tempDir.path}/index.json').writeAsString('{broken-json');
+
+      final store2 = CasBlobStore(
+        rootDir: tempDir,
+        authorizer: const AllowAllBlobAuthorizer(),
+        poolQuotas: {BlobPool.chatMedia: 250},
+      );
+      // Concurrent init() calls must share one initialization safely.
+      await Future.wait([store2.init(), store2.init()]);
+      openStores.add(store2);
+
+      expect(store2.poolUsageBytes(BlobPool.chatMedia), 200);
+      expect(store2.lookupMeta(hashA), isNotNull);
+      expect(store2.lookupMeta(hashB), isNotNull);
+
+      // Adding a 100B blob exceeds 250B quota -> evicts one surviving blob.
+      final c = _patternBytes(100, seed: 211);
+      final hashC = (await store2.putLocal(c, pool: BlobPool.chatMedia)).sha256;
+      expect(await store2.blobFile(hashC).exists(), isTrue);
+      expect(store2.poolUsageBytes(BlobPool.chatMedia), 200);
+    });
+
+    test(
+      'rejects oversized stat batch, non-raw put, and bad control frames',
+      () async {
+        final store = await makeStore();
+        final server = BlobTransferSession(store: store);
+        final client = BlobTransferSession();
+
+        // Oversized blob.stat batch (> 256).
+        final (cs, ss) = _MemoryRawPipe.pair();
+        final stTask = server.serve(ss, peerId: 'peer-p');
+        final tooMany = List<String>.filled(
+          BlobTransferCodec.maxStatBatchSize + 1,
+          sha256Hex(const [1]),
+        );
+        await expectLater(
+          client.stat(cs, tooMany),
+          throwsA(isA<BlobInvalidArgumentException>()),
+        );
+        await stTask;
+
+        // Non-raw blob.put compression.
+        final (cp, sp) = _MemoryRawPipe.pair();
+        final pTask = server.serve(sp, peerId: 'peer-p');
+        await cp.write(const [BlobTransferCodec.streamKindBlob]);
+        await cp.write(
+          BlobTransferCodec.encodeControlJson({
+            'op': BlobControlOp.putHeader.wireName,
+            'sha256': sha256Hex(const [1, 2]),
+            'totalSize': 2,
+            'compression': BlobCompression.zstd.wireId,
+          }),
+        );
+        await cp.finish();
+        await pTask;
+        final errPayload = await cp.read();
+        expect(errPayload, isNotNull);
+        expect(
+          utf8.decode(errPayload!),
+          contains('Unsupported blob.put compression'),
+        );
+
+        // decodeControlJson rejects non-zero codec/dictId and malformed JSON.
+        expect(
+          () => BlobTransferCodec.decodeControlJson(
+            BlobWireFrame(flags: 0x01, dictId: 0, body: utf8.encode('{}')),
+          ),
+          throwsA(isA<BlobProtocolException>()),
+        );
+        expect(
+          () => BlobTransferCodec.decodeControlJson(
+            BlobWireFrame(flags: 0x00, dictId: 1, body: utf8.encode('{}')),
+          ),
+          throwsA(isA<BlobProtocolException>()),
+        );
+        expect(
+          () => BlobTransferCodec.decodeControlJson(
+            BlobWireFrame(flags: 0x00, dictId: 0, body: utf8.encode('{bad')),
+          ),
+          throwsA(isA<BlobProtocolException>()),
+        );
+      },
+    );
+
+    test(
+      'cancelling BlobCancelToken unblocks stalled getToSink immediately',
+      () async {
+        final (c, s) = _MemoryRawPipe.pair();
+        final client = BlobTransferSession();
+        final token = BlobCancelToken();
+        final hash = sha256Hex(const [1, 2, 3]);
+
+        // Server never replies.
+        unawaited(s.read());
+        Timer(const Duration(milliseconds: 20), () => token.cancel('timeout'));
+
+        await expectLater(
+          client.getToSink(
+            c,
+            sha256: hash,
+            cancelToken: token,
+            onChunk: (_) {},
+          ),
+          throwsA(isA<BlobCancelledException>()),
         );
       },
     );

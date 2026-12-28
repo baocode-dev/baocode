@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 /// Returns `true` if [value] is a valid 64-character lowercase hex SHA-256.
@@ -264,25 +263,36 @@ final class Sha256Sink {
     return primes;
   }
 
-  static int _fractionalBits32(double value) {
-    final frac = value - value.floorToDouble();
-    return (frac * 4294967296.0).floor() & 0xffffffff;
+  static BigInt _integerRoot(BigInt target, int degree) {
+    var lo = BigInt.zero;
+    var hi = BigInt.one << ((target.bitLength ~/ degree) + 2);
+    while (lo + BigInt.one < hi) {
+      final mid = (lo + hi) >> 1;
+      if (mid.pow(degree) <= target) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
   }
 
   static Uint32List _deriveInitialState() {
     final primes = _firstPrimes(8);
+    final mask = BigInt.from(0xffffffff);
     final out = Uint32List(8);
     for (var i = 0; i < 8; i++) {
-      out[i] = _fractionalBits32(math.sqrt(primes[i]));
+      out[i] = (_integerRoot(BigInt.from(primes[i]) << 64, 2) & mask).toInt();
     }
     return out;
   }
 
   static Uint32List _deriveRoundConstants() {
     final primes = _firstPrimes(64);
+    final mask = BigInt.from(0xffffffff);
     final out = Uint32List(64);
     for (var i = 0; i < 64; i++) {
-      out[i] = _fractionalBits32(math.pow(primes[i], 1.0 / 3.0).toDouble());
+      out[i] = (_integerRoot(BigInt.from(primes[i]) << 96, 3) & mask).toInt();
     }
     return out;
   }

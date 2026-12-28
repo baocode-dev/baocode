@@ -214,6 +214,9 @@ abstract final class BlobTransferCodec {
   static const int flagRawPayload = 0x04;
   static const int flagEndOfStream = 0x10;
 
+  /// Maximum hashes accepted in a single `blob.stat` batch request.
+  static const int maxStatBatchSize = 256;
+
   /// Recommended chunk sizes from `docs/protocol-v3.md` §2.5.
   static const int defaultChunkSize = 64 * 1024;
   static const int weakLinkMaxChunkSize = 128 * 1024;
@@ -266,16 +269,27 @@ abstract final class BlobTransferCodec {
 
   /// Decodes a JSON control payload from a non-raw frame body.
   static Map<String, Object?> decodeControlJson(BlobWireFrame frame) {
-    if (frame.isRawPayload) {
-      throw const BlobProtocolException(
-        'Expected control frame, received RAW_PAYLOAD chunk frame',
+    if (frame.isRawPayload ||
+        frame.codecBits != codecRaw ||
+        frame.dictId != 0) {
+      throw BlobProtocolException(
+        'Invalid control frame flags=0x${frame.flags.toRadixString(16)}, '
+        'dictId=${frame.dictId} (must set RAW_PAYLOAD=0, codec=RAW, dictId=0)',
       );
     }
-    final decoded = jsonDecode(utf8.decode(frame.body));
-    if (decoded is! Map<String, Object?>) {
-      throw const BlobProtocolException('Control frame must be a JSON object');
+    try {
+      final decoded = jsonDecode(utf8.decode(frame.body));
+      if (decoded is! Map<String, Object?>) {
+        throw const BlobProtocolException(
+          'Control frame must be a JSON object',
+        );
+      }
+      return decoded;
+    } on BlobProtocolException {
+      rethrow;
+    } on Object catch (error) {
+      throw BlobProtocolException('Malformed control frame JSON: $error');
     }
-    return decoded;
   }
 
   /// Validates the §2.5 single-layer compression invariant on a chunk frame.
@@ -353,13 +367,52 @@ final class _BufferedChannelReader {
   }
 }
 
+/// Host-controlled policy governing remote `blob.put` requests.
+///
+/// Remote peers must never self-authorize executable bits or unbounded cache
+/// pools; hosts opt in explicitly per peer via [BlobTransferSession.uploadPolicyForPeer].
+final class BlobUploadPolicy {
+  const BlobUploadPolicy({
+    this.allowedPools = const {BlobPool.avatarsIcons, BlobPool.chatMedia},
+    this.defaultPool = BlobPool.chatMedia,
+    this.allowExecutable = false,
+    this.allowUnboundedPool = false,
+    this.maxBlobSizeBytes,
+  });
+
+  /// Pools a remote peer is permitted to upload into.
+  final Set<BlobPool> allowedPools;
+
+  /// Fallback pool when a remote peer omits `pool`.
+  final BlobPool defaultPool;
+
+  /// Whether the host permits `0755` executable mode on remote uploads.
+  final bool allowExecutable;
+
+  /// Whether the host permits remote uploads into pools with `null` quota.
+  final bool allowUnboundedPool;
+
+  /// Optional per-policy upload size ceiling in bytes.
+  final int? maxBlobSizeBytes;
+}
+
 /// Client and server protocol state machine for `blob.stat`, `blob.get`, and
 /// resumable `blob.put` over [BlobByteChannel].
 final class BlobTransferSession {
-  const BlobTransferSession({this.store});
+  const BlobTransferSession({
+    this.store,
+    this.uploadPolicy = const BlobUploadPolicy(),
+    this.uploadPolicyForPeer,
+  });
 
   /// Local store used when serving incoming peer requests.
   final CasBlobStore? store;
+
+  /// Default host policy applied to remote `blob.put` requests.
+  final BlobUploadPolicy uploadPolicy;
+
+  /// Optional per-peer override returning the host's [BlobUploadPolicy].
+  final BlobUploadPolicy Function(String peerId)? uploadPolicyForPeer;
 
   /// Client: batch-checks which hashes [peer] already has or partially holds.
   Future<BlobStatResult> stat(
@@ -383,20 +436,24 @@ final class BlobTransferSession {
       throw const BlobProtocolException('Missing blob.stat response frame');
     }
     final json = BlobTransferCodec.decodeControlJson(frame);
-    final op = BlobControlOp.fromWireName(json['op'] as String? ?? '');
+    final op = BlobControlOp.fromWireName(_requireString(json, 'op'));
     if (op == BlobControlOp.error) {
       throw _decodeErrorFrame(json);
     }
     if (op != BlobControlOp.statResponse) {
       throw BlobProtocolException('Expected blob.stat.res, got ${op.wireName}');
     }
-    return BlobStatResult.fromJson(json);
+    try {
+      return BlobStatResult.fromJson(json);
+    } on FormatException catch (error) {
+      throw BlobProtocolException('Invalid blob.stat response: $error');
+    }
   }
 
   /// Client: downloads a blob (or byte range / variant) into memory.
   ///
-  /// When fetching a full `orig` blob (`offset == 0` and `length == null`),
-  /// verifies the final SHA-256 digest before returning.
+  /// Full `orig` fetches (`offset == 0` and `length == null`) always verify
+  /// the complete SHA-256 digest inside [getToSink].
   Future<Uint8List> getBytes(
     BlobByteChannel channel, {
     required String sha256,
@@ -408,7 +465,7 @@ final class BlobTransferSession {
     void Function(BlobProgress progress)? onProgress,
   }) async {
     final builder = BytesBuilder(copy: false);
-    final header = await getToSink(
+    await getToSink(
       channel,
       sha256: sha256,
       variant: variant,
@@ -419,20 +476,15 @@ final class BlobTransferSession {
       cancelToken: cancelToken,
       onProgress: onProgress,
     );
-    final bytes = builder.takeBytes();
-    if (variant == BlobVariant.orig &&
-        offset == 0 &&
-        length == null &&
-        header.length == header.totalSize) {
-      final actual = sha256Hex(bytes);
-      if (actual != sha256) {
-        throw BlobHashMismatchException(expected: sha256, actual: actual);
-      }
-    }
-    return bytes;
+    return builder.takeBytes();
   }
 
   /// Client: streams a `blob.get` response chunk-by-chunk into [onChunk].
+  ///
+  /// Strictly validates `header.sha256`, `header.variant`, `header.offset`,
+  /// `header.compression == raw`, and bounds before accepting payload bytes.
+  /// Full `orig` requests (`offset == 0` and `length == null`) require
+  /// `header.length == header.totalSize` and always verify the full SHA-256.
   Future<BlobGetResponseHeader> getToSink(
     BlobByteChannel channel, {
     required String sha256,
@@ -445,79 +497,146 @@ final class BlobTransferSession {
     void Function(BlobProgress progress)? onProgress,
   }) async {
     cancelToken?.throwIfCancelled();
-    final reader = _BufferedChannelReader(channel);
-    await channel.write(const [BlobTransferCodec.streamKindBlob]);
-    await channel.write(
-      BlobTransferCodec.encodeControlJson({
-        'op': BlobControlOp.getRequest.wireName,
-        'sha256': sha256,
-        'variant': variant.name,
-        'offset': offset,
-        'length': ?length,
-        'chunkSize': BlobTransferCodec.clampChunkSize(chunkSize),
-      }),
-    );
-    await channel.finish();
-
-    final headerFrame = await reader.readFrame();
-    if (headerFrame == null) {
-      throw const BlobProtocolException('Missing blob.get header frame');
-    }
-    final headerJson = BlobTransferCodec.decodeControlJson(headerFrame);
-    final op = BlobControlOp.fromWireName(headerJson['op'] as String? ?? '');
-    if (op == BlobControlOp.error) {
-      throw _decodeErrorFrame(headerJson);
-    }
-    if (op != BlobControlOp.getHeader) {
-      throw BlobProtocolException('Expected blob.get.hdr, got ${op.wireName}');
-    }
-    final header = BlobGetResponseHeader.fromJson(headerJson);
-
-    var received = 0;
-    final hasher =
-        (variant == BlobVariant.orig &&
-            offset == 0 &&
-            length == null &&
-            header.length == header.totalSize)
-        ? Sha256Sink()
-        : null;
-
-    while (true) {
-      if (cancelToken?.isCancelled == true) {
-        channel.reset();
-        cancelToken!.throwIfCancelled();
-      }
-      final frame = await reader.readFrame(allowEof: true);
-      if (frame == null) break;
-      BlobTransferCodec.assertValidRawChunkFrame(frame);
-      if (frame.body.isNotEmpty) {
-        hasher?.add(frame.body);
-        await onChunk(frame.body);
-        received += frame.body.length;
-        onProgress?.call(
-          BlobProgress(
-            transferredBytes: received,
-            totalBytes: header.length,
-            chunkBytes: frame.body.length,
-          ),
-        );
-      }
-      if (frame.isEndOfStream) break;
-    }
-
-    if (received != header.length) {
-      throw BlobProtocolException(
-        'Truncated blob.get stream for $sha256: expected ${header.length} '
-        'bytes, received $received bytes',
+    var transferDone = false;
+    if (cancelToken != null) {
+      unawaited(
+        cancelToken.whenCancelled.then((_) {
+          if (!transferDone) {
+            channel.reset();
+          }
+        }),
       );
     }
-    if (hasher != null) {
-      final actual = hasher.finalizeHex();
-      if (actual != sha256) {
-        throw BlobHashMismatchException(expected: sha256, actual: actual);
+
+    try {
+      final reader = _BufferedChannelReader(channel);
+      await channel.write(const [BlobTransferCodec.streamKindBlob]);
+      await channel.write(
+        BlobTransferCodec.encodeControlJson({
+          'op': BlobControlOp.getRequest.wireName,
+          'sha256': sha256,
+          'variant': variant.name,
+          'offset': offset,
+          'length': ?length,
+          'chunkSize': BlobTransferCodec.clampChunkSize(chunkSize),
+        }),
+      );
+      await channel.finish();
+
+      final headerFrame = await reader.readFrame();
+      if (headerFrame == null) {
+        throw const BlobProtocolException('Missing blob.get header frame');
       }
+      final headerJson = BlobTransferCodec.decodeControlJson(headerFrame);
+      final op = BlobControlOp.fromWireName(_requireString(headerJson, 'op'));
+      if (op == BlobControlOp.error) {
+        throw _decodeErrorFrame(headerJson);
+      }
+      if (op != BlobControlOp.getHeader) {
+        throw BlobProtocolException(
+          'Expected blob.get.hdr, got ${op.wireName}',
+        );
+      }
+      final header = _parseGetHeader(headerJson);
+      final isFullOrig =
+          variant == BlobVariant.orig && offset == 0 && length == null;
+
+      if (header.sha256 != sha256) {
+        throw BlobProtocolException(
+          'blob.get header sha256 mismatch: expected $sha256, '
+          'got ${header.sha256}',
+        );
+      }
+      if (header.variant != variant) {
+        throw BlobProtocolException(
+          'blob.get header variant mismatch: expected ${variant.name}, '
+          'got ${header.variant.name}',
+        );
+      }
+      if (header.offset != offset) {
+        throw BlobProtocolException(
+          'blob.get header offset mismatch: expected $offset, '
+          'got ${header.offset}',
+        );
+      }
+      if (header.compression != BlobCompression.raw) {
+        throw BlobProtocolException(
+          'Unsupported blob.get compression: ${header.compression.name}',
+        );
+      }
+      if (header.totalSize < 0 ||
+          header.length < 0 ||
+          header.offset < 0 ||
+          header.offset + header.length > header.totalSize) {
+        throw BlobProtocolException(
+          'Invalid blob.get header range: offset=${header.offset}, '
+          'length=${header.length}, totalSize=${header.totalSize}',
+        );
+      }
+      if (isFullOrig && header.length != header.totalSize) {
+        throw BlobProtocolException(
+          'Full orig blob.get rejected partial header: '
+          'length=${header.length}, totalSize=${header.totalSize}',
+        );
+      }
+      if (length != null && header.length > length) {
+        throw BlobProtocolException(
+          'blob.get header length ${header.length} exceeds requested $length',
+        );
+      }
+
+      var received = 0;
+      final hasher = isFullOrig ? Sha256Sink() : null;
+
+      while (true) {
+        if (cancelToken?.isCancelled == true) {
+          channel.reset();
+          cancelToken!.throwIfCancelled();
+        }
+        final frame = await reader.readFrame(allowEof: true);
+        if (frame == null) break;
+        BlobTransferCodec.assertValidRawChunkFrame(frame);
+        if (frame.body.isNotEmpty) {
+          if (received + frame.body.length > header.length) {
+            throw BlobProtocolException(
+              'blob.get stream exceeded declared length ${header.length}',
+            );
+          }
+          hasher?.add(frame.body);
+          await onChunk(frame.body);
+          received += frame.body.length;
+          onProgress?.call(
+            BlobProgress(
+              transferredBytes: received,
+              totalBytes: header.length,
+              chunkBytes: frame.body.length,
+            ),
+          );
+        }
+        if (frame.isEndOfStream) break;
+      }
+
+      if (received != header.length) {
+        throw BlobProtocolException(
+          'Truncated blob.get stream for $sha256: expected ${header.length} '
+          'bytes, received $received bytes',
+        );
+      }
+      if (hasher != null) {
+        final actual = hasher.finalizeHex();
+        if (actual != sha256) {
+          throw BlobHashMismatchException(expected: sha256, actual: actual);
+        }
+      }
+      return header;
+    } on Object {
+      if (cancelToken?.isCancelled == true) {
+        cancelToken!.throwIfCancelled();
+      }
+      rethrow;
+    } finally {
+      transferDone = true;
     }
-    return header;
   }
 
   /// Client: uploads bytes starting from [resumeOffset] using fixed-size raw
@@ -537,84 +656,106 @@ final class BlobTransferSession {
     void Function(BlobProgress progress)? onProgress,
   }) async {
     cancelToken?.throwIfCancelled();
-    final safeChunk = BlobTransferCodec.clampChunkSize(chunkSize);
-    final reader = _BufferedChannelReader(channel);
-
-    await channel.write(const [BlobTransferCodec.streamKindBlob]);
-    await channel.write(
-      BlobTransferCodec.encodeControlJson({
-        'op': BlobControlOp.putHeader.wireName,
-        'sha256': sha256,
-        'totalSize': totalSize,
-        'offset': resumeOffset,
-        'mime': mime,
-        'pool': pool.name,
-        'compression': BlobCompression.raw.wireId,
-        'posixMode': ?posixMode,
-        if (filename != null) 'filename': sanitizeDisplayFilename(filename),
-        'chunkSize': safeChunk,
-      }),
-    );
-
-    var sent = resumeOffset;
-    final pending = BytesBuilder(copy: false);
-
-    Future<void> flushChunk(Uint8List slice) async {
-      if (cancelToken?.isCancelled == true) {
-        channel.reset();
-        cancelToken!.throwIfCancelled();
-      }
-      await channel.write(BlobTransferCodec.encodeRawChunkFrame(slice));
-      sent += slice.length;
-      onProgress?.call(
-        BlobProgress(
-          transferredBytes: sent,
-          totalBytes: totalSize,
-          chunkBytes: slice.length,
-        ),
+    var transferDone = false;
+    if (cancelToken != null) {
+      unawaited(
+        cancelToken.whenCancelled.then((_) {
+          if (!transferDone) {
+            channel.reset();
+          }
+        }),
       );
     }
 
-    await for (final piece in openFromOffset(resumeOffset)) {
-      if (cancelToken?.isCancelled == true) {
-        channel.reset();
-        cancelToken!.throwIfCancelled();
-      }
-      if (piece.isEmpty) continue;
-      pending.add(piece);
-      while (pending.length >= safeChunk) {
-        final all = pending.takeBytes();
-        final slice = Uint8List.fromList(
-          Uint8List.sublistView(all, 0, safeChunk),
-        );
-        if (all.length > safeChunk) {
-          pending.add(Uint8List.sublistView(all, safeChunk));
+    try {
+      final safeChunk = BlobTransferCodec.clampChunkSize(chunkSize);
+      final reader = _BufferedChannelReader(channel);
+
+      await channel.write(const [BlobTransferCodec.streamKindBlob]);
+      await channel.write(
+        BlobTransferCodec.encodeControlJson({
+          'op': BlobControlOp.putHeader.wireName,
+          'sha256': sha256,
+          'totalSize': totalSize,
+          'offset': resumeOffset,
+          'mime': mime,
+          'pool': pool.name,
+          'compression': BlobCompression.raw.wireId,
+          'posixMode': ?posixMode,
+          if (filename != null) 'filename': sanitizeDisplayFilename(filename),
+          'chunkSize': safeChunk,
+        }),
+      );
+
+      var sent = resumeOffset;
+      final pending = BytesBuilder(copy: false);
+
+      Future<void> flushChunk(Uint8List slice) async {
+        if (cancelToken?.isCancelled == true) {
+          channel.reset();
+          cancelToken!.throwIfCancelled();
         }
-        await flushChunk(slice);
+        await channel.write(BlobTransferCodec.encodeRawChunkFrame(slice));
+        sent += slice.length;
+        onProgress?.call(
+          BlobProgress(
+            transferredBytes: sent,
+            totalBytes: totalSize,
+            chunkBytes: slice.length,
+          ),
+        );
       }
-    }
 
-    if (pending.isNotEmpty) {
-      await flushChunk(pending.takeBytes());
-    }
+      await for (final piece in openFromOffset(resumeOffset)) {
+        if (cancelToken?.isCancelled == true) {
+          channel.reset();
+          cancelToken!.throwIfCancelled();
+        }
+        if (piece.isEmpty) continue;
+        pending.add(piece);
+        while (pending.length >= safeChunk) {
+          final all = pending.takeBytes();
+          final slice = Uint8List.fromList(
+            Uint8List.sublistView(all, 0, safeChunk),
+          );
+          if (all.length > safeChunk) {
+            pending.add(Uint8List.sublistView(all, safeChunk));
+          }
+          await flushChunk(slice);
+        }
+      }
 
-    await channel.finish();
+      if (pending.isNotEmpty) {
+        await flushChunk(pending.takeBytes());
+      }
 
-    final ackFrame = await reader.readFrame();
-    if (ackFrame == null) {
-      throw const BlobProtocolException(
-        'Missing blob.put acknowledgment frame',
-      );
+      await channel.finish();
+
+      final ackFrame = await reader.readFrame();
+      if (ackFrame == null) {
+        throw const BlobProtocolException(
+          'Missing blob.put acknowledgment frame',
+        );
+      }
+      final json = BlobTransferCodec.decodeControlJson(ackFrame);
+      final op = BlobControlOp.fromWireName(_requireString(json, 'op'));
+      if (op == BlobControlOp.error) {
+        throw _decodeErrorFrame(json);
+      }
+      if (op != BlobControlOp.putAck) {
+        throw BlobProtocolException(
+          'Expected blob.put.ack, got ${op.wireName}',
+        );
+      }
+      return BlobPutAck.fromJson(json);
+    } on Object {
+      if (cancelToken?.isCancelled == true) {
+        cancelToken!.throwIfCancelled();
+      }
+      rethrow;
+    } finally {
+      transferDone = true;
     }
-    final json = BlobTransferCodec.decodeControlJson(ackFrame);
-    final op = BlobControlOp.fromWireName(json['op'] as String? ?? '');
-    if (op == BlobControlOp.error) {
-      throw _decodeErrorFrame(json);
-    }
-    if (op != BlobControlOp.putAck) {
-      throw BlobProtocolException('Expected blob.put.ack, got ${op.wireName}');
-    }
-    return BlobPutAck.fromJson(json);
   }
 
   /// Client convenience helper: negotiates `blob.stat` first for instant
@@ -721,9 +862,24 @@ final class BlobTransferSession {
     Map<String, Object?> json,
   ) async {
     final rawList = json['sha256List'];
-    final hashes = rawList is List
-        ? rawList.whereType<String>().toList(growable: false)
-        : const <String>[];
+    if (rawList is! List) {
+      throw const BlobProtocolException('blob.stat sha256List must be a list');
+    }
+    if (rawList.length > BlobTransferCodec.maxStatBatchSize) {
+      throw BlobInvalidArgumentException(
+        'blob.stat batch size ${rawList.length} exceeds limit '
+        '${BlobTransferCodec.maxStatBatchSize}',
+      );
+    }
+    final hashes = <String>[];
+    for (final item in rawList) {
+      if (item is! String) {
+        throw const BlobProtocolException(
+          'blob.stat sha256List entries must be strings',
+        );
+      }
+      hashes.add(item);
+    }
     final result = await cas.stat(peerId, hashes);
     await channel.write(
       BlobTransferCodec.encodeControlJson({
@@ -739,12 +895,12 @@ final class BlobTransferSession {
     String peerId,
     Map<String, Object?> json,
   ) async {
-    final sha256 = json['sha256'] as String? ?? '';
-    final variant = BlobVariant.fromName(json['variant'] as String?);
-    final offset = json['offset'] as int? ?? 0;
-    final length = json['length'] as int?;
+    final sha256 = _requireString(json, 'sha256');
+    final variant = BlobVariant.fromName(_optionalString(json, 'variant'));
+    final offset = _optionalInt(json, 'offset') ?? 0;
+    final length = _optionalInt(json, 'length');
     final chunkSize = BlobTransferCodec.clampChunkSize(
-      json['chunkSize'] as int? ?? BlobTransferCodec.defaultChunkSize,
+      _optionalInt(json, 'chunkSize') ?? BlobTransferCodec.defaultChunkSize,
     );
 
     final read = await cas.openRead(
@@ -755,45 +911,50 @@ final class BlobTransferSession {
       length: length,
     );
 
-    final header = BlobGetResponseHeader(
-      sha256: sha256,
-      variant: variant,
-      totalSize: read.totalSize,
-      offset: read.offset,
-      length: read.length,
-      mime: read.mime,
-      compression: BlobCompression.raw,
-      chunkSize: chunkSize,
-    );
-    await channel.write(BlobTransferCodec.encodeControlJson(header.toJson()));
+    try {
+      final header = BlobGetResponseHeader(
+        sha256: sha256,
+        variant: variant,
+        totalSize: read.totalSize,
+        offset: read.offset,
+        length: read.length,
+        mime: read.mime,
+        compression: BlobCompression.raw,
+        chunkSize: chunkSize,
+      );
+      await channel.write(BlobTransferCodec.encodeControlJson(header.toJson()));
 
-    var remaining = read.length;
-    final pending = BytesBuilder(copy: false);
-    await for (final chunk in read.stream) {
-      if (chunk.isEmpty) continue;
-      pending.add(chunk);
-      while (pending.length >= chunkSize) {
-        final all = pending.takeBytes();
-        final slice = Uint8List.fromList(
-          Uint8List.sublistView(all, 0, chunkSize),
-        );
-        remaining -= slice.length;
-        if (all.length > chunkSize) {
-          pending.add(Uint8List.sublistView(all, chunkSize));
+      var remaining = read.length;
+      final pending = BytesBuilder(copy: false);
+      await for (final chunk in read.stream) {
+        if (chunk.isEmpty) continue;
+        pending.add(chunk);
+        while (pending.length >= chunkSize) {
+          final all = pending.takeBytes();
+          final slice = Uint8List.fromList(
+            Uint8List.sublistView(all, 0, chunkSize),
+          );
+          remaining -= slice.length;
+          if (all.length > chunkSize) {
+            pending.add(Uint8List.sublistView(all, chunkSize));
+          }
+          await channel.write(
+            BlobTransferCodec.encodeRawChunkFrame(
+              slice,
+              endOfStream: remaining == 0,
+            ),
+          );
         }
+      }
+      if (pending.isNotEmpty) {
+        final tail = pending.takeBytes();
         await channel.write(
-          BlobTransferCodec.encodeRawChunkFrame(
-            slice,
-            endOfStream: remaining == 0,
-          ),
+          BlobTransferCodec.encodeRawChunkFrame(tail, endOfStream: true),
         );
       }
-    }
-    if (pending.isNotEmpty) {
-      final tail = pending.takeBytes();
-      await channel.write(
-        BlobTransferCodec.encodeRawChunkFrame(tail, endOfStream: true),
-      );
+    } finally {
+      // Always release reader hold even if writing the response header fails.
+      read.release();
     }
   }
 
@@ -804,12 +965,41 @@ final class BlobTransferSession {
     String peerId,
     Map<String, Object?> json,
   ) async {
-    final sha256 = json['sha256'] as String? ?? '';
-    final totalSize = json['totalSize'] as int? ?? -1;
-    final offset = json['offset'] as int? ?? 0;
-    final mime = json['mime'] as String? ?? 'application/octet-stream';
-    final pool = BlobPool.fromName(json['pool'] as String?);
-    final posixMode = json['posixMode'] as int?;
+    final sha256 = _requireString(json, 'sha256');
+    final totalSize = _requireInt(json, 'totalSize');
+    final offset = _optionalInt(json, 'offset') ?? 0;
+    final mime = _optionalString(json, 'mime') ?? 'application/octet-stream';
+    final compressionId = _optionalInt(json, 'compression');
+    if (compressionId != null && compressionId != BlobCompression.raw.wireId) {
+      throw BlobProtocolException(
+        'Unsupported blob.put compression id $compressionId (only RAW allowed)',
+      );
+    }
+
+    final policy = uploadPolicyForPeer?.call(peerId) ?? uploadPolicy;
+    final rawPool = _optionalString(json, 'pool');
+    final pool = rawPool == null ? policy.defaultPool : _parsePool(rawPool);
+    if (!policy.allowedPools.contains(pool)) {
+      throw BlobInvalidArgumentException(
+        'Pool ${pool.name} is not permitted for remote upload',
+      );
+    }
+    if (!policy.allowUnboundedPool && cas.poolQuotaBytes(pool) == null) {
+      throw BlobSizeLimitException(
+        'Pool ${pool.name} has no quota configured for remote uploads',
+      );
+    }
+    final policyMax = policy.maxBlobSizeBytes;
+    if (policyMax != null && totalSize > policyMax) {
+      throw BlobSizeLimitException(
+        'totalSize $totalSize exceeds upload policy limit $policyMax',
+      );
+    }
+
+    final requestedMode = _optionalInt(json, 'posixMode');
+    final effectiveMode = policy.allowExecutable
+        ? clampPosixMode(requestedMode, allowExecutable: true)
+        : blobModeData;
 
     final BlobPutSession session;
     try {
@@ -820,7 +1010,8 @@ final class BlobTransferSession {
         offset: offset,
         mime: mime,
         pool: pool,
-        posixMode: posixMode,
+        posixMode: effectiveMode,
+        allowExecutable: policy.allowExecutable,
       );
     } on BlobOffsetMismatchException catch (e) {
       await channel.write(
@@ -852,13 +1043,17 @@ final class BlobTransferSession {
       if (session.remainingBytes == 0) {
         final result = await session.commit();
         completed = true;
+        // Only reveal `alreadyHad` when the peer is authorized to access this
+        // blob, preventing existence probing via duplicate uploads.
+        final revealAlreadyHad =
+            result.alreadyExisted && cas.authorizer.canAccess(peerId, sha256);
         await channel.write(
           BlobTransferCodec.encodeControlJson(
             BlobPutAck(
               ok: true,
               sha256: sha256,
               persistedBytes: result.size,
-              alreadyHad: result.alreadyExisted,
+              alreadyHad: revealAlreadyHad,
             ).toJson(),
           ),
         );
@@ -930,16 +1125,18 @@ final class BlobTransferSession {
   }
 
   BlobException _decodeErrorFrame(Map<String, Object?> json) {
-    final code = json['code'] as String? ?? 'internal_error';
-    final message = json['message'] as String? ?? 'Blob error';
+    final code = _optionalString(json, 'code') ?? 'internal_error';
+    final message = _optionalString(json, 'message') ?? 'Blob error';
     return switch (code) {
-      'not_found' => BlobNotFoundException(json['sha256'] as String? ?? ''),
+      'not_found' => BlobNotFoundException(
+        _optionalString(json, 'sha256') ?? '',
+      ),
       'hash_mismatch' => BlobHashMismatchException(
         expected: '',
         actual: message,
       ),
       'offset_mismatch' => BlobOffsetMismatchException(
-        expectedOffset: json['expectedOffset'] as int? ?? 0,
+        expectedOffset: _optionalInt(json, 'expectedOffset') ?? 0,
         requestedOffset: -1,
       ),
       'invalid_argument' => BlobInvalidArgumentException(message),
@@ -949,6 +1146,71 @@ final class BlobTransferSession {
       _ => BlobException(message),
     };
   }
+
+  BlobGetResponseHeader _parseGetHeader(Map<String, Object?> json) {
+    final compressionId = _optionalInt(json, 'compression') ?? 1;
+    final compression = switch (compressionId) {
+      1 => BlobCompression.raw,
+      2 => BlobCompression.zstd,
+      3 => BlobCompression.zstdPatch,
+      _ => throw BlobProtocolException(
+        'Unknown blob.get compression id: $compressionId',
+      ),
+    };
+    return BlobGetResponseHeader(
+      sha256: _requireString(json, 'sha256'),
+      variant: BlobVariant.fromName(_optionalString(json, 'variant')),
+      totalSize: _requireInt(json, 'totalSize'),
+      offset: _optionalInt(json, 'offset') ?? 0,
+      length: _requireInt(json, 'length'),
+      mime: _optionalString(json, 'mime') ?? 'application/octet-stream',
+      compression: compression,
+      chunkSize:
+          _optionalInt(json, 'chunkSize') ?? BlobTransferCodec.defaultChunkSize,
+    );
+  }
+
+  BlobPool _parsePool(String rawPool) => switch (rawPool) {
+    'avatarsIcons' || 'thumb_and_icon' => BlobPool.avatarsIcons,
+    'chatMedia' || 'media_and_output' => BlobPool.chatMedia,
+    'downloads' || 'download' => BlobPool.downloads,
+    'remoteServer' || 'server_binary' => BlobPool.remoteServer,
+    _ => throw BlobProtocolException('Unknown blob pool: $rawPool'),
+  };
+}
+
+String _requireString(Map<String, Object?> json, String key) {
+  final value = json[key];
+  if (value is! String) {
+    throw BlobProtocolException('Field "$key" must be a string');
+  }
+  return value;
+}
+
+String? _optionalString(Map<String, Object?> json, String key) {
+  final value = json[key];
+  if (value == null) return null;
+  if (value is! String) {
+    throw BlobProtocolException('Field "$key" must be a string');
+  }
+  return value;
+}
+
+int _requireInt(Map<String, Object?> json, String key) {
+  final value = json[key];
+  if (value is! int) {
+    throw BlobProtocolException('Field "$key" must be an integer');
+  }
+  return value;
+}
+
+int? _optionalInt(Map<String, Object?> json, String key) {
+  final value = json[key];
+  if (value == null) return null;
+  if (value is! int) {
+    throw BlobProtocolException('Field "$key" must be an integer');
+  }
+  return value;
 }
 
 /// Utility helper that opens a file slice from [offset] as a byte stream.
