@@ -164,6 +164,80 @@ void main() {
     },
   );
 
+  test('compareSearchFileResults puts files before subdirectories and uses '
+      'natural numeric ordering', () {
+    final files = [
+      _file(r'E:\project\bms_platform_front\static\js\vendor.b77c6df7.js'),
+      _file(r'E:\project\bms_platform_front\static\js\121.fbf82a70.js'),
+      _file(r'E:\project\bms_platform_front\static\js\4.c40039fe.js'),
+      _file(r'E:\project\bms_platform_front\static\js\3.61b15c56.js'),
+      _file(r'E:\project\bms_platform_front\static\js\0.9ee057e6.js'),
+      _file(r'E:\project\bms_platform\contract_rollback.sql'),
+      _file(r'E:\project_line65.txt'),
+    ]..sort(compareSearchFileResults);
+
+    expect(files.map((f) => f.path).toList(), [
+      r'E:\project_line65.txt',
+      r'E:\project\bms_platform\contract_rollback.sql',
+      r'E:\project\bms_platform_front\static\js\0.9ee057e6.js',
+      r'E:\project\bms_platform_front\static\js\3.61b15c56.js',
+      r'E:\project\bms_platform_front\static\js\4.c40039fe.js',
+      r'E:\project\bms_platform_front\static\js\121.fbf82a70.js',
+      r'E:\project\bms_platform_front\static\js\vendor.b77c6df7.js',
+    ]);
+
+    // Safe for very long digit runs, leading zeros, and case-insensitive ties.
+    final extras = [
+      _file('/repo/b.txt'),
+      _file('/repo/A.txt'),
+      _file('/repo/100000000000000000000.js'),
+      _file('/repo/9.js'),
+      _file('/repo/02.js'),
+      _file('/repo/2.js'),
+      _file('/repo/a.txt'),
+      _file('/repo/sub/z.txt'),
+    ]..sort(compareSearchFileResults);
+
+    expect(extras.map((f) => f.path).toList(), [
+      '/repo/02.js',
+      '/repo/2.js',
+      '/repo/9.js',
+      '/repo/100000000000000000000.js',
+      '/repo/A.txt',
+      '/repo/a.txt',
+      '/repo/b.txt',
+      '/repo/sub/z.txt',
+    ]);
+  });
+
+  test('tree mode orders sibling folders and files with natural numeric '
+      'comparison', () {
+    final tree = IdeSearchTree(root: '/repo');
+    tree.insert(_file('/repo/dir10/file.dart', 1));
+    tree.insert(_file('/repo/dir2/file121.js', 1));
+    tree.insert(_file('/repo/dir2/file3.js', 1));
+    tree.insert(_file('/repo/dir2/File3.js', 1));
+    tree.insert(_file('/repo/dir2/file03.js', 1));
+
+    final rows = IdeSearchRowList.tree(tree, {}, {});
+    final labels = [
+      for (var i = 0; i < rows.length; i++)
+        if (rows[i] case IdeSearchFolderRow(:final label))
+          'dir:$label'
+        else if (rows[i] case IdeSearchFileRow(:final file))
+          'file:${file.basename}',
+    ];
+    expect(labels, [
+      'dir:dir2',
+      'file:File3.js',
+      'file:file03.js',
+      'file:file3.js',
+      'file:file121.js',
+      'dir:dir10',
+      'file:file.dart',
+    ]);
+  });
+
   test('scales cleanly for 1,000 files and 30,000 matches (tree vs list)', () {
     const fileCount = 1000;
     const matchesPerFile = 30;
