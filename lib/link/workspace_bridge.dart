@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io' show Directory, File;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -96,6 +97,7 @@ class WorkspaceBridge {
     this.bots,
     this.quota,
     this.screenHost,
+    this.hasPushToken,
     this.throttle = const Duration(milliseconds: 150),
     this.outputEvery = const Duration(milliseconds: 500),
     this.historyWaitTimeout = const Duration(seconds: 15),
@@ -142,6 +144,11 @@ class WorkspaceBridge {
 
   /// Remote screen host service; none told without.
   final ScreenHostService? screenHost;
+
+  /// Whether this phone has an active APNs push token registered. When false
+  /// and the phone is away, urgent interactive prompts still bypass [setAway]
+  /// suppression so they are not silently dropped.
+  final bool Function()? hasPushToken;
 
   /// How often a phone hears of changes at most: a turn's text streams in
   /// many more times than that.
@@ -231,6 +238,10 @@ class WorkspaceBridge {
       _stateChanged();
     }
   }
+
+  /// Triggers a throttled [LinkEvents.state] check (e.g. after async Git
+  /// branch refresh finishes).
+  void refreshState() => _stateChanged();
 
   /// Starts telling the phone of changes; what it asks goes to [handle].
   void start() {
@@ -566,7 +577,12 @@ class WorkspaceBridge {
   void _stateChanged() {
     if (_disposed) return;
     _refollow();
-    if (_away || _stateSending) {
+    final urgent =
+        _away &&
+        hasPushToken != null &&
+        !hasPushToken!() &&
+        workspace.threads.any((t) => t.shownStatus == ThreadStatus.needsInput);
+    if ((_away && !urgent) || _stateSending) {
       _stateDirty = true;
       return;
     }
@@ -576,7 +592,12 @@ class WorkspaceBridge {
 
   void _sendState() {
     _stateTimer = null;
-    if (_disposed || _away || _stateSending) {
+    final urgent =
+        _away &&
+        hasPushToken != null &&
+        !hasPushToken!() &&
+        workspace.threads.any((t) => t.shownStatus == ThreadStatus.needsInput);
+    if (_disposed || (_away && !urgent) || _stateSending) {
       if (_away && !_disposed) _stateDirty = true;
       return;
     }
@@ -609,13 +630,19 @@ class WorkspaceBridge {
       if (!thread.isOpen || identical(thread.session, follow.session)) {
         continue;
       }
+      final wasAttached = follow.isAttached;
       follow.dispose();
-      final fresh = _follows[id] = follow.over(thread.session)..setAway(_away);
-      final wire = fresh.start();
-      if (!_away) {
-        peer.emit(LinkEvents.session, wire);
+      final fresh = _follows[id] = follow.over(thread.session);
+      if (wasAttached || thread.session.needsPrepareForOpen) {
+        fresh.activate();
       } else {
-        fresh._dirty = true;
+        unawaited(thread.session.ensureReview());
+      }
+      if (_away) {
+        fresh.deferFull();
+      } else {
+        final wire = fresh.start();
+        peer.emit(LinkEvents.session, wire);
       }
     }
   }
@@ -679,15 +706,17 @@ class WorkspaceBridge {
         final linkState = state();
         final json = linkState.toJson();
         _stateSent = json;
-        final bytes = _estimateJsonSize(json, limit: 64 * 1024 * 1024);
-        appEvent(
-          'link',
-          'rpc state ms=${sw.elapsedMilliseconds} bytes=$bytes '
-              'projects=${linkState.projects.length} '
-              'sessions=${linkState.sessions.length} '
-              'bots=${linkState.bots.length} '
-              'groups=${linkState.groups.length}',
-        );
+        if (EventLog.current != null) {
+          final bytes = _estimateJsonSizeBounded(json);
+          appEvent(
+            'link',
+            'rpc state ms=${sw.elapsedMilliseconds} bytes=$bytes '
+                'projects=${linkState.projects.length} '
+                'sessions=${linkState.sessions.length} '
+                'bots=${linkState.bots.length} '
+                'groups=${linkState.groups.length}',
+          );
+        }
         return json;
       case LinkMethods.open:
         final sw = Stopwatch()..start();
@@ -696,7 +725,11 @@ class WorkspaceBridge {
         if (bots?.botAt(thread.project.path) case final bot?) {
           bots!.seen(bot);
         }
-        _follows.remove(id)?.dispose();
+        final previous = _follows.remove(id);
+        final sameSession =
+            previous != null && identical(previous.session, thread.session);
+        final carryAttach = sameSession ? previous.takeAttachment() : false;
+        previous?.dispose();
         final window = params['window'] as int?;
         final have = [
           for (final digest in (params['have'] as List?) ?? const [])
@@ -714,19 +747,28 @@ class WorkspaceBridge {
           acks: acks,
           maxInFlight: maxInFlight,
           historyWaitTimeout: historyWaitTimeout,
+          hasPushToken: hasPushToken,
+          attached: carryAttach,
         )..setAway(_away);
+        if (thread.session.needsPrepareForOpen) {
+          follow.activate();
+        } else {
+          unawaited(thread.session.ensureReview());
+        }
         final wire = await follow.startAsync(have: have);
-        final bytes = _estimateJsonSize(wire, limit: 64 * 1024 * 1024);
-        final items = switch (wire['items']) {
-          final List list => list.length,
-          _ => 0,
-        };
-        appEvent(
-          'link',
-          'rpc open ms=${sw.elapsedMilliseconds} bytes=$bytes '
-              'window=${window ?? -1} have=${have.length} items=$items '
-              'waitedHistoryMs=${follow.waitedHistoryMs}',
-        );
+        if (EventLog.current != null) {
+          final bytes = _estimateJsonSizeBounded(wire);
+          final items = switch (wire['items']) {
+            final List list => list.length,
+            _ => 0,
+          };
+          appEvent(
+            'link',
+            'rpc open ms=${sw.elapsedMilliseconds} bytes=$bytes '
+                'window=${window ?? -1} have=${have.length} items=$items '
+                'waitedHistoryMs=${follow.waitedHistoryMs}',
+          );
+        }
         return wire;
       case LinkMethods.earlier:
         final sw = Stopwatch()..start();
@@ -739,16 +781,18 @@ class WorkspaceBridge {
         }
         final count = params['count'] as int? ?? 50;
         final result = await follow.earlier(count);
-        final bytes = _estimateJsonSize(result, limit: 64 * 1024 * 1024);
-        final items = switch (result['items']) {
-          final List list => list.length,
-          _ => 0,
-        };
-        appEvent(
-          'link',
-          'rpc earlier ms=${sw.elapsedMilliseconds} bytes=$bytes '
-              'count=$count items=$items',
-        );
+        if (EventLog.current != null) {
+          final bytes = _estimateJsonSizeBounded(result);
+          final items = switch (result['items']) {
+            final List list => list.length,
+            _ => 0,
+          };
+          appEvent(
+            'link',
+            'rpc earlier ms=${sw.elapsedMilliseconds} bytes=$bytes '
+                'count=$count items=$items',
+          );
+        }
         return result;
       case LinkMethods.quota:
         final thread = _thread(params['session']);
@@ -793,6 +837,7 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.rewindPlan:
         final thread = _thread(params['session']);
+        await thread.session.ensureReview();
         final index = _messageAt(thread, params);
         final files = await thread.session.rewindPlanAt(index);
         return {
@@ -813,11 +858,13 @@ class WorkspaceBridge {
         }
         return {'cancelled': await session.cancelQueued(id)};
       case LinkMethods.sendQueuedNow:
-        final session = _thread(params['session']).session;
+        final thread = _thread(params['session']);
+        final session = thread.session;
         final id = params['id'];
         if (id is! String) {
           throw const LinkRemoteException('bad', 'No queued message id');
         }
+        _follows[idOf(thread)]?.activate();
         session.sendQueuedNow(id);
         return null;
       case LinkMethods.moveQueued:
@@ -830,12 +877,14 @@ class WorkspaceBridge {
         session.moveQueued(id, index);
         return null;
       case LinkMethods.setQueuedHeld:
-        final session = _thread(params['session']).session;
+        final thread = _thread(params['session']);
+        final session = thread.session;
         final id = params['id'];
         final held = params['held'];
         if (id is! String || held is! bool) {
           throw const LinkRemoteException('bad', 'Bad queued hold');
         }
+        if (!held) _follows[idOf(thread)]?.activate();
         final updatedId = await session.setQueuedHeld(id, held: held);
         return {'changed': updatedId != null, 'id': ?updatedId};
       case LinkMethods.answer:
@@ -923,6 +972,7 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.keep:
         final session = _thread(params['session']).session;
+        await session.ensureReview();
         switch (_paths(params, session)) {
           case null:
             session.keepAllChanges();
@@ -935,6 +985,7 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.undo:
         final session = _thread(params['session']).session;
+        await session.ensureReview();
         switch (_paths(params, session)) {
           case null:
             session.undoAllChanges?.call();
@@ -1402,6 +1453,7 @@ class WorkspaceBridge {
     }
     final local = isLocalFileService(files);
     for (final full in candidates) {
+      if (await _isSensitiveCandidate(files, full)) continue;
       String? currentStamp;
       if (local) {
         if (await fileStamp(full) case (final int modified, final int size)) {
@@ -1446,6 +1498,7 @@ class WorkspaceBridge {
     await _reach(project);
     final (:files, paths: _) = _filesOf(project);
     for (final full in _candidates(project, path)) {
+      if (await _isSensitiveCandidate(files, full)) continue;
       if (pieces) {
         final ({int size, int totalSize, int offset, Stream<Uint8List> bytes})
         read;
@@ -1642,20 +1695,85 @@ class WorkspaceBridge {
     return normalized;
   }
 
+  static String? _cachedDataDirKey;
+  static List<String> _cachedSensitivePrefixes = const [];
+
+  static List<String> _sensitiveDataPrefixes() {
+    final dataDir = DataDirectory.current.path;
+    if (_cachedDataDirKey == dataDir) return _cachedSensitivePrefixes;
+    final prefixes = <String>{};
+    for (final raw in [
+      DataDirectory.current.stateDir,
+      p.join(dataDir, 'secrets'),
+    ]) {
+      prefixes.add(_normalizeForPolicy(p.normalize(raw)));
+      try {
+        final resolved = Directory(raw).resolveSymbolicLinksSync();
+        prefixes.add(_normalizeForPolicy(resolved));
+      } on Object {
+        // Directory may not exist yet (e.g. under test).
+      }
+    }
+    _cachedDataDirKey = dataDir;
+    return _cachedSensitivePrefixes = [
+      for (final prefix in prefixes) prefix.replaceFirst(RegExp(r'/+$'), ''),
+    ];
+  }
+
+  /// Normalizes slashes, case, Windows extended-length prefixes (`\\?\`,
+  /// `\\?\UNC\`, `\\.\`), and NTFS alternate data streams (`::$DATA`) before
+  /// policy evaluation.
+  static String _normalizeForPolicy(String value) {
+    var out = value.replaceAll(r'\', '/').toLowerCase();
+    if (out.startsWith('//?/unc/')) {
+      out = '//${out.substring(8)}';
+    } else if (out.startsWith('//?/') || out.startsWith('//./')) {
+      out = out.substring(4);
+    }
+    // Strip NTFS alternate data streams such as `file.json::$DATA` while
+    // preserving a leading Windows drive colon (`c:/...`).
+    final colonBase = RegExp(r'^[a-z]:/').hasMatch(out) ? 2 : 0;
+    final streamColon = out.indexOf(':', colonBase);
+    if (streamColon != -1) {
+      out = out.substring(0, streamColon);
+    }
+    final isUnc = out.startsWith('//');
+    out = out.replaceAll(RegExp(r'/+'), '/');
+    if (isUnc && !out.startsWith('//')) out = '/$out';
+    if (out.length > 1) {
+      out = out.replaceFirst(RegExp(r'/+$'), '');
+    }
+    return out;
+  }
+
+  /// Checks both the logical candidate path and (for local files) its resolved
+  /// symlink target against [isSensitiveExternalPath].
+  static Future<bool> _isSensitiveCandidate(
+    IdeFileService files,
+    String candidate,
+  ) async {
+    if (isSensitiveExternalPath(candidate)) return true;
+    if (!isLocalFileService(files)) return false;
+    try {
+      final resolved = await File(candidate).resolveSymbolicLinks();
+      if (isSensitiveExternalPath(resolved)) return true;
+    } on Object {
+      // Missing file or dangling symlink; let the file service handle it
+      // unless it's already blocked logically above.
+    }
+    return false;
+  }
+
   /// Whether [path] refers to a high-risk credential, private key, or
   /// BaoCode internal state location that must never be served through the
-  /// arbitrary absolute-path fallback ([_anywhere]).
+  /// phone link file endpoints.
   @visibleForTesting
   static bool isSensitiveExternalPath(String path) {
-    String norm(String value) => value.replaceAll(r'\', '/').toLowerCase();
-    final candidate = norm(path);
+    final candidate = _normalizeForPolicy(path);
 
-    // Block BaoCode's own state/secrets directories (e.g. mobile.json key).
-    for (final dir in [
-      DataDirectory.current.stateDir,
-      p.join(DataDirectory.current.path, 'secrets'),
-    ]) {
-      final prefix = norm(p.normalize(dir)).replaceFirst(RegExp(r'/+$'), '');
+    // Block BaoCode's own state/secrets directories (e.g. mobile.json key),
+    // including resolved realpath variants.
+    for (final prefix in _sensitiveDataPrefixes()) {
       if (candidate == prefix || candidate.startsWith('$prefix/')) {
         return true;
       }
@@ -1668,7 +1786,7 @@ class WorkspaceBridge {
       '/.aws/',
       '/.kube/',
       '/.azure/',
-      '/.gcloud/',
+      '/.config/gcloud/',
       '/.baocode/state/',
       '/.baocode/secrets/',
       '/application support/baocode/state/',
@@ -1702,6 +1820,11 @@ class WorkspaceBridge {
       '/.git-credentials',
       '/.npmrc',
       '/.pypirc',
+      '/.claude/.credentials.json',
+      '/.codex/auth.json',
+      '/gh/hosts.yml',
+      '/cookies.sqlite',
+      '/cookies.binarycookies',
       '/config-dir.json',
     ];
     for (final suffix in sensitiveSuffixes) {
@@ -1713,6 +1836,10 @@ class WorkspaceBridge {
       '/etc/gshadow',
       '/etc/master.passwd',
       '/etc/sudoers',
+      '/private/etc/shadow',
+      '/private/etc/gshadow',
+      '/private/etc/master.passwd',
+      '/private/etc/sudoers',
     };
     if (exactSystemFiles.contains(candidate)) return true;
     if (RegExp(r'^/proc/[^/]+/environ$').hasMatch(candidate)) return true;
@@ -1870,6 +1997,7 @@ class WorkspaceBridge {
     String? full;
     String? text;
     for (final candidate in _candidates(project, path)) {
+      if (await _isSensitiveCandidate(files, candidate)) continue;
       try {
         text = await files.read(candidate);
         full = candidate;
@@ -2018,7 +2146,11 @@ class _Follow {
     this.acks = false,
     this.maxInFlight = 2,
     this.historyWaitTimeout = const Duration(seconds: 15),
-  });
+    this.hasPushToken,
+    bool attached = false,
+  }) {
+    _attached = attached;
+  }
 
   final String id;
   final ChatSession session;
@@ -2027,6 +2159,7 @@ class _Follow {
   final bool acks;
   final int maxInFlight;
   final Duration historyWaitTimeout;
+  final bool Function()? hasPushToken;
 
   /// Milliseconds spent waiting for [ChatSession.loadingHistory] on open.
   int waitedHistoryMs = 0;
@@ -2044,6 +2177,7 @@ class _Follow {
     acks: acks,
     maxInFlight: maxInFlight,
     historyWaitTimeout: historyWaitTimeout,
+    hasPushToken: hasPushToken,
   );
 
   /// How many of the last items the phone follows at first, if it pages
@@ -2125,12 +2259,31 @@ class _Follow {
   bool _attached = false;
   bool _listening = false;
   bool _away = false;
+  bool _pendingFull = false;
   bool _disposed = false;
   Future<void>? _preparing;
   Completer<void>? _historyWaiter;
 
+  bool get isAttached => _attached;
+
+  /// Transfers ownership of the session attachment to a replacement [_Follow]
+  /// so disposing the old one does not drop [_views] and release the CLI.
+  bool takeAttachment() {
+    if (!_attached) return false;
+    _attached = false;
+    return true;
+  }
+
+  bool get _hasUrgentInteraction =>
+      _away &&
+      hasPushToken != null &&
+      !hasPushToken!() &&
+      session.pendingInteraction != null;
+
   bool get _paused =>
-      _away || _sending || (acks && _seq - _acked >= maxInFlight);
+      (_away && !_hasUrgentInteraction) ||
+      _sending ||
+      (acks && _seq - _acked >= maxInFlight);
 
   /// Slims what follows the first update against what was sent (see
   /// [LinkSessionWire]).
@@ -2149,6 +2302,19 @@ class _Follow {
     session.attach();
   }
 
+  /// Defers emitting the initial full snapshot until the phone returns from
+  /// [setAway](false), avoiding consuming the [_slimmer] baseline while away.
+  void deferFull() {
+    _away = true;
+    _pendingFull = true;
+    _dirty = true;
+    _prependedSeen = session.prependedCount;
+    if (window case final window?) {
+      _from = math.max(0, session.itemCount - window);
+    }
+    _listen();
+  }
+
   void setAway(bool away) {
     if (_disposed || _away == away) return;
     _away = away;
@@ -2158,6 +2324,19 @@ class _Follow {
         _timer = null;
         _dirty = true;
       }
+      return;
+    }
+    if (_pendingFull) {
+      _pendingFull = false;
+      _dirty = false;
+      _sent = const [];
+      _sentEncoded = const [];
+      _restSent = null;
+      _slimmer = LinkSessionSlimmer();
+      final wire = start();
+      if (acks) wire['seq'] = ++_seq;
+      _lastSent = DateTime.now();
+      unawaited(peer.emit(LinkEvents.session, wire));
       return;
     }
     if (_dirty && !_paused) {
@@ -3102,6 +3281,43 @@ bool _jsonEquals(Object? a, Object? b) {
   return a == b;
 }
 
+/// Bounded JSON byte-size estimator used only when [EventLog.current] is
+/// enabled, avoiding full-tree walks on large payloads.
+int _estimateJsonSizeBounded(
+  Object? value, {
+  int limit = 4 * 1024 * 1024,
+  int maxNodes = 2000,
+}) {
+  final visited = [0];
+  int walk(Object? node, int remaining) {
+    if (remaining <= 0 || visited[0] >= maxNodes) return 0;
+    visited[0]++;
+    if (node == null || node is bool) return 5;
+    if (node is num) return 8;
+    if (node is String) return node.length + 2;
+    var total = 2;
+    if (node is List) {
+      for (final element in node) {
+        total += walk(element, remaining - total) + 1;
+        if (total >= remaining || visited[0] >= maxNodes) return total;
+      }
+      return total;
+    }
+    if (node is Map) {
+      for (final MapEntry(:key, :value) in node.entries) {
+        total += (key is String ? key.length + 3 : 8);
+        if (total >= remaining || visited[0] >= maxNodes) return total;
+        total += walk(value, remaining - total) + 1;
+        if (total >= remaining || visited[0] >= maxNodes) return total;
+      }
+      return total;
+    }
+    return 16;
+  }
+
+  return walk(value, limit);
+}
+
 /// Rough serialized size of JSON-shaped [value], stopping once [limit] is hit.
 int _estimateJsonSize(Object? value, {int limit = _isolateJsonThreshold}) {
   if (value == null || value is bool) return 5;
@@ -3187,7 +3403,7 @@ class OutputWatch {
     _looking = true;
     try {
       final text = await read();
-      if (text == null || _disposed || text.length == _length) return;
+      if (text == null || _disposed || _away || text.length == _length) return;
       final follows =
           text.length > _length &&
           text.substring(_length - _end.length, _length) == _end;

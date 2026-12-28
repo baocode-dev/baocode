@@ -992,9 +992,9 @@ void main() {
     final pending = host.pending!;
     expect(pending.needsApproval, isTrue);
     expect(pending.code, safetyCode(offer.key, phone.publicKey));
-    // No longer listed as pairing: one at a time.
+    // Anonymous nearby requests must not hide the QR / pairing advert.
     await host.advertising;
-    expect(platform.advertised.single.pairing, isFalse);
+    expect(platform.advertised.single.pairing, isTrue);
 
     // Matched on the phone: not kept until allowed here.
     var confirmed = false;
@@ -1091,6 +1091,74 @@ void main() {
       await squatter.done;
     }
     await qrPeer.close();
+  });
+
+  test('QR token disconnected before confirm does not become a dead code and '
+      'beginPairing clears stale queue', () async {
+    final offer = (await host.beginPairing())!;
+    final first = await connect(phone);
+    await first.call(LinkMethods.hello, {
+      'name': 'Dropped',
+      'token': encodeKey(offer.token),
+    });
+    // Advertising pauses while an active QR token attempt is in progress.
+    await host.advertising;
+    expect(platform.advertised.single.pairing, isFalse);
+    await first.close();
+    await _until(() => host.pending == null);
+    expect(host.offer, isNotNull);
+
+    // Same QR code can be scanned again after the dropped attempt.
+    final second = await connect(phone);
+    final hello = await second.call(LinkMethods.hello, {
+      'name': 'Recovered',
+      'token': encodeKey(offer.token),
+    }) as Map;
+    expect(hello['pairing'], isTrue);
+
+    // Starting a brand new pairing clears stale pending attempts.
+    final nextOffer = (await host.beginPairing())!;
+    expect(host.pending, isNull);
+    await second.done;
+    expect(nextOffer.token, isNot(equals(offer.token)));
+  });
+
+  test('anonymous queued request expires after pendingRequestTimeout and '
+      'approvePending works even with an active token attempt', () async {
+    host.dispose();
+    host = LinkHost(
+      workspace: workspace,
+      platform: platform,
+      pendingRequestTimeout: const Duration(milliseconds: 80),
+    );
+    await host.load();
+    await host.beginPairing();
+    final squatter = await connect(LinkIdentity.generate());
+    await squatter.call(LinkMethods.hello, {'name': 'stale', 'request': true});
+    expect(host.pendingCount, 1);
+    await squatter.done.timeout(const Duration(seconds: 2));
+    expect(host.pendingCount, 0);
+
+    // With a fresh longer timeout, approvePending still approves nearby queue
+    // even while a QR token pairing occupies _tokenPending.
+    host.dispose();
+    host = LinkHost(workspace: workspace, platform: platform);
+    await host.load();
+    final offer = (await host.beginPairing())!;
+    final nearby = await connect(LinkIdentity.generate());
+    await nearby.call(LinkMethods.hello, {'name': 'Nearby', 'request': true});
+    final nearbyConfirm = nearby.call(LinkMethods.confirm);
+    final tokenPeer = await connect(phone);
+    await tokenPeer.call(LinkMethods.hello, {
+      'name': 'TokenPeer',
+      'token': encodeKey(offer.token),
+    });
+    host.approvePending();
+    final answer = await nearbyConfirm as Map;
+    expect((answer['device'] as Map)['name'], 'Test Mac');
+    expect(host.phones.single.name, 'Nearby');
+    await tokenPeer.done;
+    await nearby.close();
   });
 
   test('unauthenticated inbound connection closes after authTimeout', () async {
@@ -1195,6 +1263,10 @@ void main() {
         throwsA(
           isA<LinkRemoteException>().having((e) => e.code, 'code', 'unpaired'),
         ),
+      );
+      await expectLater(
+        peer.openChannel(LinkMethods.screenStream),
+        throwsA(anyOf(isA<LinkRemoteException>(), isA<LinkClosedException>())),
       );
       await peer.done;
     },

@@ -2022,7 +2022,16 @@ void main() {
       r'C:\Windows\System32\config\SAM',
       '/etc/shadow',
       '/proc/self/environ',
-      '/Users/alice/Library/Application Support/Google/Chrome/Default/Cookies',
+      '/Users/alice/.config/gcloud/application_default_credentials.json',
+      '/Users/alice/.claude/.credentials.json',
+      '/Users/alice/.codex/auth.json',
+      '/Users/alice/.config/gh/hosts.yml',
+      '/Users/alice/Library/Cookies/Cookies.binarycookies',
+      '/Users/alice/.mozilla/firefox/abc/cookies.sqlite',
+      '/private/etc/sudoers',
+      '/private/etc/master.passwd',
+      r'\\?\C:\Users\alice\AppData\Roaming\baocode\state\mobile.json',
+      r'C:\Users\alice\.ssh\id_rsa::$DATA',
     ]) {
       expect(
         WorkspaceBridge.isSensitiveExternalPath(blocked),
@@ -2041,6 +2050,137 @@ void main() {
         reason: 'expected allowed: $allowed',
       );
     }
+  });
+
+  test(
+    'symlink inside project or /tmp targeting sensitive file is blocked',
+    () async {
+      final root = await Directory.systemTemp.createTemp('bridge_sym_test');
+      addTearDown(() => root.delete(recursive: true));
+      final secretDir = Directory('${root.path}/.ssh')..createSync();
+      final secretFile = File('${secretDir.path}/id_ed25519')
+        ..writeAsStringSync('TOP-SECRET');
+      final projDir = Directory('${root.path}/proj')..createSync();
+      final projLink = Link('${projDir.path}/leak.txt')
+        ..createSync(secretFile.path);
+      final extLink = Link('${root.path}/ext_leak.txt')
+        ..createSync(secretFile.path);
+
+      final symWorkspace = Workspace(projects: [Project('proj', projDir.path)]);
+      addTearDown(symWorkspace.dispose);
+      final (client, server) = await peers();
+      final symBridge = WorkspaceBridge(
+        workspace: symWorkspace,
+        peer: server,
+        device: () =>
+            const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+      )..start();
+      addTearDown(() async {
+        symBridge.dispose();
+        await client.close();
+        await server.close();
+      });
+
+      for (final attempt in [projLink.path, 'leak.txt', extLink.path]) {
+        await expectLater(
+          symBridge.handle(LinkMethods.read, {
+            'project': projDir.path,
+            'path': attempt,
+          }),
+          throwsA(
+            isA<LinkRemoteException>().having(
+              (e) => e.code,
+              'code',
+              'notFound',
+            ),
+          ),
+          reason: 'expected symlink blocked: $attempt',
+        );
+      }
+      await pumpEventQueue();
+    },
+  );
+
+  test('reopening the same session preserves attachment and away refollow emits '
+      'full snapshot on resume', () async {
+    var cliStarts = 0;
+    late final KernelDescriptor desc;
+    desc = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: _KeptCatalog(),
+      create: (context) => ClaudeCodeKernel(
+        desc,
+        KernelContext(
+          cwd: '/p',
+          resume: SessionRecord(
+            id: 's-re',
+            title: 're',
+            updatedAt: DateTime(2026),
+            cwd: '/p',
+          ),
+        ),
+        start: (_) async {
+          cliStarts++;
+          return FakeCli();
+        },
+        readHistoryPage: (session, {required turns, before}) async =>
+            page(['u4', 'u5']),
+      ),
+    );
+    final ws = Workspace(projects: const [Project('p', '/p')], kernels: [desc]);
+    await ws.refresh();
+    final thread = ws.threads.firstWhere((t) => t.record?.id == 'k');
+    final (client, server) = await peers();
+    final events = <LinkEvent>[];
+    final sub = client.events.listen(events.add);
+    final b = WorkspaceBridge(
+      workspace: ws,
+      peer: server,
+      device: () => const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+      throttle: const Duration(milliseconds: 20),
+    )..start();
+    addTearDown(() async {
+      await sub.cancel();
+      b.dispose();
+      ws.dispose();
+      await client.close();
+      await server.close();
+    });
+
+    final sid = WorkspaceBridge.idOf(thread);
+    await b.handle(LinkMethods.open, {'session': sid});
+    expect(cliStarts, 0);
+    await b.handle(LinkMethods.choose, {
+      'session': sid,
+      'kind': 'mode',
+      'option': 'default',
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(cliStarts, 1);
+
+    // Re-opening the same session must inherit attachment (no premature detach).
+    await b.handle(LinkMethods.open, {'session': sid});
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Reload while away must defer the full snapshot without poisoning slimmer.
+    events.clear();
+    b.setAway(true);
+    ws.reload(thread);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(events.where((e) => e.name == LinkEvents.session), isEmpty);
+
+    b.setAway(false);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final resumed = events
+        .where((e) => e.name == LinkEvents.session)
+        .map((e) => LinkSessionUpdate.fromJson(e.data! as Map<String, Object?>))
+        .toList();
+    expect(resumed, isNotEmpty);
+    expect(resumed.first.start, 0);
+    await pumpEventQueue();
   });
 }
 

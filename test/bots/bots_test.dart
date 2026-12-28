@@ -2142,9 +2142,7 @@ a note
 
       bots.seen(bot);
       session.send(
-        const ComposerMessage(
-          text: '<bot_group id="g1">group ping</bot_group>',
-        ),
+        ComposerMessage(text: botEventMessage('[group g1] group ping')),
         fromUser: true,
       );
       for (var i = 0; i < 100 && session.isStreaming; i++) {
@@ -2155,6 +2153,7 @@ a note
       expect(s2.lastLine, bots.lastLine(bot));
       expect(s2.chattedAt, bots.chattedAt(bot));
       expect(s2.typing, bots.typing(bot));
+      expect(s2.unread, 0);
     });
   });
 }

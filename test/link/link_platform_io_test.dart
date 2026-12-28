@@ -41,13 +41,15 @@ void main() {
     await File(p.join(gitDir.path, 'HEAD'))
         .writeAsString('ref: refs/heads/feat/async-head\n');
 
-    final platform = IoLinkPlatform();
+    var notified = 0;
+    final platform = IoLinkPlatform(onBranchUpdated: () => notified++);
     // Cold miss returns null synchronously without blocking on disk I/O.
     expect(platform.branchOf(dir.path), isNull);
     for (var i = 0; i < 50 && platform.branchOf(dir.path) == null; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     expect(platform.branchOf(dir.path), 'feat/async-head');
+    expect(notified, greaterThanOrEqualTo(1));
 
     // Worktree .git file pointing at a separate gitdir with detached HEAD.
     final worktree = await Directory.systemTemp.createTemp('link_wt_test');

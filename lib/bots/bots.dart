@@ -878,24 +878,15 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     if (thread == null || !thread.isOpen) return null;
     final session = thread.session;
     final places = _places(session);
-    String? firstLine(String text) {
-      final line = text
-          .split('\n')
-          .map((l) => l.trim())
-          .firstWhere((l) => l.isNotEmpty, orElse: () => '');
-      if (line.isEmpty) return null;
-      return line.length > 120 ? '${line.substring(0, 120)}…' : line;
-    }
-
     for (var i = session.itemCount - 1; i >= 0; i--) {
       if (places[i] != null) continue;
       switch (session.itemAt(i)) {
         case AssistantTextItem(:final text):
           if (ChatCodec.botSays(text).lastOrNull case final said?) {
-            if (firstLine(said) case final line?) return line;
+            if (_firstLine(said) case final line?) return line;
           }
         case final ToolCallItem item when ChatCodec.botSentToUser(item) != null:
-          if (firstLine(ChatCodec.botSentToUser(item)!) case final line?) {
+          if (_firstLine(ChatCodec.botSentToUser(item)!) case final line?) {
             return line;
           }
           return chinese ? '[图片]' : '[Picture]';
