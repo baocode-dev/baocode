@@ -131,6 +131,15 @@ class _FakeKernel
   @override
   void moveToBackground(String toolUseId) {}
 
+  void failLastTurnWithoutStart(String error) {
+    if (_events.isClosed || receivedTurns.isEmpty) return;
+    final turnId = receivedTurns.last.id;
+    _events.add(
+      ItemUpserted(++_seq, 'err-$_seq', NoticeItem(NoticeKind.error, error)),
+    );
+    _events.add(TurnEnded(++_seq, turnId, interrupted: true));
+  }
+
   void finishLastTurn({String? reply}) {
     if (_events.isClosed || receivedTurns.isEmpty) return;
     final turnId = receivedTurns.last.id;
@@ -1033,6 +1042,39 @@ void main() {
       await _pumpMicrotasks();
       expect(fakeHost.notifications, hasLength(1));
       expect(fakeHost.notifications.single.body, 'Finished · Turn 2 final');
+    });
+
+    test('clears in-flight coordinator wake when async send fails before '
+        'TurnStarted', () async {
+      final project = liveWorkspace.projectAt('/repo');
+      final coordThread = liveWorkspace.startAgent(project);
+      coordThread.session.enterOrchestratorMode();
+      final coordKernel = spawned.last;
+      liveWorkspace.rename(coordThread, 'AsyncFailCoord');
+
+      coordThread.session.send(const ComposerMessage(text: 'turn 1'));
+      await _pumpMicrotasks();
+
+      await liveHost.wakeCoordinator(
+        from: 'worker-1',
+        message: '[done] Async ready',
+        seq: 1,
+      );
+      coordKernel.deferTurnStart = true;
+      coordKernel.finishLastTurn(reply: 'Turn 1 done');
+      await _pumpMicrotasks();
+
+      expect(coordKernel.receivedTurns, hasLength(2));
+      expect(liveHost.hasPendingCoordinatorWakes, isTrue);
+      expect(coordThread.shownStatus, ThreadStatus.running);
+
+      // PluginKernel._sendAsync fails before TurnStarted: emits NoticeItem
+      // error + TurnEnded(interrupted: true) without TurnStarted.
+      coordKernel.failLastTurnWithoutStart('API error: auth failed');
+      await _pumpMicrotasks();
+
+      expect(liveHost.hasPendingCoordinatorWakes, isFalse);
+      expect(coordThread.shownStatus, isNot(ThreadStatus.running));
     });
 
     test('regular standalone thread still notifies on completion', () async {
