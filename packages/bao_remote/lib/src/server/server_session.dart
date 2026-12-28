@@ -27,12 +27,14 @@ class ServerSession {
     this.grace = defaultGrace,
     this.heartbeat = defaultHeartbeat,
     bool? tcp,
+    this.muxPort,
+    this.muxToken,
   }) : tcp = tcp ?? Platform.isWindows;
 
   /// From the command line: `--session <id>` or `--daemon <id>`, with
-  /// `--grace <seconds>`, `--heartbeat <ms>` and `--run <dir>`; null
-  /// without an id, or with
-  /// one that could not be a session's.
+  /// `--grace <seconds>`, `--heartbeat <ms>`, `--run <dir>`,
+  /// `--mux-port <port>`, and `--mux-token <token>`; null without an id, or
+  /// with one that could not be a session's.
   static ServerSession? fromArguments(List<String> arguments, String home) {
     String? option(String name) {
       final at = arguments.indexOf(name);
@@ -43,6 +45,10 @@ class ServerSession {
     if (id == null || !isValidId(id)) return null;
     final seconds = int.tryParse(option('--grace') ?? '');
     final millis = int.tryParse(option('--heartbeat') ?? '');
+    final rawMuxPort = int.tryParse(option('--mux-port') ?? '');
+    final muxPort = rawMuxPort != null && rawMuxPort >= 0 && rawMuxPort <= 65535
+        ? rawMuxPort
+        : null;
     return ServerSession(
       id: id,
       runDirectory: option('--run') ?? defaultRunDirectory(home),
@@ -51,6 +57,8 @@ class ServerSession {
           ? defaultHeartbeat
           : Duration(milliseconds: millis),
       tcp: arguments.contains('--tcp') || Platform.isWindows,
+      muxPort: muxPort,
+      muxToken: option('--mux-token'),
     );
   }
 
@@ -82,9 +90,20 @@ class ServerSession {
   /// (Windows'), not on a socket of its folder.
   final bool tcp;
 
+  /// Optional loopback port for `baocode-server`'s binary multiplexing server
+  /// (`--mux-port`, `0` = ephemeral). Null leaves mux disabled.
+  final int? muxPort;
+
+  /// Optional bearer token for the binary multiplexing server (`--mux-token`).
+  final String? muxToken;
+
   /// Where, with [tcp], the daemon says its port and token:
   /// `<port> <token>`.
   String get portPath => '$runDirectory${Platform.pathSeparator}$id.port';
+
+  /// Where, when [muxPort] is enabled, the daemon records its mux endpoint:
+  /// `<muxPort> <muxToken>`.
+  String get muxPath => '$runDirectory${Platform.pathSeparator}$id.mux';
 
   /// The signals that say the connection is gone, where there are any.
   static List<ProcessSignal> get hangups => Platform.isWindows
@@ -315,6 +334,8 @@ class ServerSession {
       '--heartbeat',
       '${heartbeat.inMilliseconds}',
       if (tcp) '--tcp',
+      if (muxPort != null) ...['--mux-port', '$muxPort'],
+      if (muxToken != null) ...['--mux-token', muxToken!],
       ...arguments,
     ], mode: ProcessStartMode.detached);
     return process.pid;
@@ -533,6 +554,24 @@ class ServerSession {
     );
     final peer = RpcPeer(channel.messages, channel.send);
     final server = serve(peer)..attachChannel(channel);
+    if (muxPort != null) {
+      unawaited(
+        server.muxReady.then((_) async {
+          final port = server.muxPort;
+          final token = server.muxToken;
+          if (port == null || token == null) return;
+          final file = File(muxPath);
+          await file.parent.create(recursive: true);
+          final partial = File('$muxPath.${_token().substring(0, 8)}');
+          await partial.writeAsString('$port $token', flush: true);
+          if (!Platform.isWindows) {
+            await Process.run('chmod', ['600', partial.path]);
+          }
+          await partial.rename(muxPath);
+          say('mux listening on 127.0.0.1:$port');
+        }),
+      );
+    }
     Socket? current;
     Timer? waiting;
     var ever = false;
@@ -606,6 +645,7 @@ class ServerSession {
     // BAOCODE-GONE / BAOCODE-REBORN.
     await listener.close();
     await _deleteSocket(tcp ? portPath : _bound);
+    await _deleteSocket(muxPath);
     await server.shutdown();
     // The last answers (shutdown's) on their way.
     await current

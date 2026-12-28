@@ -21,6 +21,7 @@ import '../review/review_store.dart';
 import '../rpc/rpc_error.dart';
 import '../rpc/rpc_peer.dart';
 import '../search/text_query.dart';
+import 'mux_client.dart';
 import 'remote_process.dart';
 import 'remote_review_store.dart';
 
@@ -112,6 +113,24 @@ class RemotePty {
 
   final StreamController<Uint8List> _output = StreamController();
   final Completer<int> _exitCode = Completer();
+  MuxPtyChannel? _mux;
+  StreamSubscription<Uint8List>? _muxSub;
+
+  /// Attaches a raw binary [MuxPtyChannel], lifting manual `pty/ack` flow and
+  /// routing output/write/resize/kill directly over the mux stream.
+  void _attachMux(MuxPtyChannel channel) {
+    _mux = channel;
+    _flow = false;
+    _unacked = 0;
+    _muxSub = channel.output.listen((data) {
+      if (!_output.isClosed) _output.add(data);
+    }, onError: (Object _) {});
+    unawaited(
+      channel.exitCode.then((code) {
+        if (code != null) _exit(code);
+      }),
+    );
+  }
 
   /// What the terminal gives; closes once the shell has exited.
   Stream<Uint8List> get output => _output.stream;
@@ -123,6 +142,10 @@ class RemotePty {
 
   void write(List<int> data) {
     if (exited) return;
+    if (_mux case final mux?) {
+      mux.write(data);
+      return;
+    }
     _client.peer.notifyOrRequest(RemoteProtocol.ptyWrite, {
       'id': id,
       'data': encodeBytes(data),
@@ -131,6 +154,10 @@ class RemotePty {
 
   void resize(int columns, int rows) {
     if (exited) return;
+    if (_mux case final mux?) {
+      mux.resize(columns, rows);
+      return;
+    }
     _client.peer.notifyOrRequest(RemoteProtocol.ptyResize, {
       'id': id,
       'columns': columns,
@@ -141,6 +168,10 @@ class RemotePty {
   /// Sends [signal] (a hangup by default) to the shell and its jobs.
   void kill([int signal = 1]) {
     if (exited) return;
+    if (_mux case final mux?) {
+      mux.kill(signal);
+      return;
+    }
     _client.peer.notifyOrRequest(RemoteProtocol.ptyKill, {
       'id': id,
       'signal': signal,
@@ -149,6 +180,11 @@ class RemotePty {
 
   void _exit(int code) {
     if (exited) return;
+    unawaited(_muxSub?.cancel());
+    _muxSub = null;
+    final mux = _mux;
+    _mux = null;
+    if (mux != null) unawaited(mux.close());
     unawaited(_output.close());
     _exitCode.complete(code);
   }
@@ -209,8 +245,21 @@ class RemotePluginProcess {
 class RemoteTunnel {
   RemoteTunnel._(this._client, this.conn);
 
+  RemoteTunnel._mux(this._client, MuxTunnelChannel mux)
+    : conn = -1,
+      _mux = mux {
+    _muxSub = mux.data.listen(
+      _receive,
+      onDone: _ended,
+      onError: (Object _) => _ended(),
+    );
+    unawaited(mux.done.then((_) => _ended()));
+  }
+
   final RemoteClient _client;
   final int conn;
+  MuxTunnelChannel? _mux;
+  StreamSubscription<Uint8List>? _muxSub;
   final _data = StreamController<Uint8List>();
   final _done = Completer<void>();
   bool _closed = false;
@@ -223,6 +272,10 @@ class RemoteTunnel {
 
   void add(List<int> bytes) {
     if (_closed) return;
+    if (_mux case final mux?) {
+      mux.add(bytes);
+      return;
+    }
     _client.peer.notify(RemoteProtocol.tcpData, {
       'conn': conn,
       'data': encodeBytes(bytes),
@@ -232,22 +285,32 @@ class RemoteTunnel {
   /// Closes it on both sides.
   Future<void> close() async {
     if (_closed) return;
+    final mux = _mux;
     _ended();
+    if (mux != null) {
+      await mux.close();
+      return;
+    }
     if (!_client.peer.isClosed) {
       _client.peer.notify(RemoteProtocol.tcpClose, {'conn': conn});
     }
   }
 
   void _receive(Uint8List bytes) {
-    if (!_closed) _data.add(bytes);
+    if (!_closed && !_data.isClosed) _data.add(bytes);
   }
 
   void _ended() {
     if (_closed) return;
     _closed = true;
-    _client._tunnels.remove(conn);
-    unawaited(_data.close());
-    _done.complete();
+    unawaited(_muxSub?.cancel());
+    _muxSub = null;
+    final mux = _mux;
+    _mux = null;
+    if (mux != null) unawaited(mux.close());
+    if (conn >= 0) _client._tunnels.remove(conn);
+    if (!_data.isClosed) unawaited(_data.close());
+    if (!_done.isCompleted) _done.complete();
   }
 }
 
@@ -289,7 +352,7 @@ IdeFile? _ideFileFromListEntry(Object? entry) {
 /// The app's side of a connection to a remote host's server: its methods
 /// typed, its streams and processes fed by their notifications.
 class RemoteClient {
-  RemoteClient(this.peer) {
+  RemoteClient(this.peer, {this.mux}) {
     final handlers = peer.notificationHandlers;
     handlers[RemoteProtocol.streamData] = (params) {
       final args = _map(params);
@@ -689,6 +752,106 @@ class RemoteClient {
       }, cancel),
     );
     return (bytes: decodeBytes(result['data']), size: result['size'] as int);
+  }
+
+  /// Optional binary multiplexing transport (see [TcpMuxClient]). When set,
+  /// PTY, tunnel, process, and large-blob transfers bypass Base64 JSON-RPC and
+  /// transparently fall back to JSON-RPC if a mux channel cannot be opened.
+  MuxTransport? mux;
+
+  /// Attempts to attach a raw binary mux channel to an active remote process.
+  /// Returns null when [mux] is unset or the server refuses attachment.
+  Future<MuxProcChannel?> attachProcessMux(int procId) async {
+    final transport = mux;
+    if (transport == null) return null;
+    try {
+      return await transport.attachProc(procId);
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Reads a file (or byte range) using raw binary [mux] streaming when
+  /// available, falling back to Base64 JSON-RPC `fs/readRange` otherwise.
+  Future<MuxBlobRead> readBlob(
+    String path, {
+    int offset = 0,
+    int length = -1,
+  }) async {
+    final transport = mux;
+    if (transport != null) {
+      return transport.readBlob(path, offset: offset, length: length);
+    }
+    final requestLen = length < 0 ? 1 << 20 : length;
+    final first = await readRange(path, offset, requestLen);
+    final totalToRead = length < 0
+        ? (first.size - offset).clamp(0, first.size)
+        : length < (first.size - offset)
+        ? length
+        : (first.size - offset).clamp(0, first.size);
+    final controller = StreamController<Uint8List>();
+    unawaited(() async {
+      try {
+        var sent = 0;
+        if (first.bytes.isNotEmpty) {
+          controller.add(first.bytes);
+          sent += first.bytes.length;
+        }
+        while (sent < totalToRead) {
+          final want = (totalToRead - sent).clamp(0, 1 << 20);
+          final chunk = await readRange(path, offset + sent, want);
+          if (chunk.bytes.isEmpty) break;
+          controller.add(chunk.bytes);
+          sent += chunk.bytes.length;
+        }
+      } on Object catch (error, stack) {
+        controller.addError(error, stack);
+      } finally {
+        await controller.close();
+      }
+    }());
+    return MuxBlobRead(
+      length: totalToRead,
+      totalSize: first.size,
+      stream: controller.stream,
+      sha256: Future.value(''),
+    );
+  }
+
+  /// Writes a byte stream to [path] under [root] using raw binary [mux]
+  /// streaming when available, falling back to `fs/writeBytes` /
+  /// `fs/appendBytes` otherwise.
+  Future<String?> writeBlob(
+    String root,
+    String path,
+    Stream<List<int>> data, {
+    required int length,
+    int offset = 0,
+    String? expectedSha256,
+  }) async {
+    final transport = mux;
+    if (transport != null) {
+      return transport.writeBlob(
+        path,
+        data,
+        length: length,
+        offset: offset,
+        expectedSha256: expectedSha256,
+      );
+    }
+    var current = offset;
+    var firstChunk = offset == 0;
+    await for (final chunk in data) {
+      if (firstChunk) {
+        await writeBytes(root, path, chunk);
+        firstChunk = false;
+      } else {
+        await appendBytes(root, path, current, chunk);
+      }
+      current += chunk.length;
+    }
+    if (firstChunk) await writeBytes(root, path, const []);
+    return null;
   }
 
   /// How many bytes the files at [paths] take, folders' too; counted only
@@ -1866,6 +2029,14 @@ class RemoteClient {
     );
     pty._flow = started['flow'] == true;
     _ptys[id] = pty;
+    if (mux case final transport?) {
+      try {
+        final channel = await transport.attachPty(id);
+        pty._attachMux(channel);
+      } on Object {
+        // Fall back transparently to JSON-RPC PTY notifications.
+      }
+    }
     _flushEarly('pty', id);
     if (peer.isClosed) pty._exit(RemoteProcess.lostExitCode);
     return pty;
@@ -1952,6 +2123,14 @@ class RemoteClient {
 
   /// A connection to [port] of the remote host (on its [host]).
   Future<RemoteTunnel> connectTcp(int port, {String host = '127.0.0.1'}) async {
+    if (mux case final transport?) {
+      try {
+        final channel = await transport.connectTunnel(host, port);
+        return RemoteTunnel._mux(this, channel);
+      } on Object {
+        // Fall back transparently to JSON-RPC TCP relay.
+      }
+    }
     final result = _map(
       await peer.request(RemoteProtocol.tcpConnect, {
         'host': host,

@@ -94,13 +94,17 @@ class ServerDownload extends RemoteServerDownload {
 /// `<cacheDir>/<version>/` for the next host; it is sent to the host as the
 /// carried builds were (see [SshLauncher]).
 class DownloadedServerBinaries
-    implements GzippedRemoteServerBinaries, DownloadableRemoteServerBinaries {
+    implements
+        GzippedRemoteServerBinaries,
+        DownloadableRemoteServerBinaries,
+        CachedRemoteServerBinaries {
   DownloadedServerBinaries(
     this.version,
     this.downloads, {
     required this.cacheDir,
     HttpClient Function()? client,
     this.timeout = const Duration(seconds: 30),
+    this.offlineOnly = false,
   }) : _client = client ?? HttpClient.new;
 
   /// What [directory]'s `servers.json` names; null when it has none, or
@@ -109,6 +113,7 @@ class DownloadedServerBinaries
     String directory, {
     required String cacheDir,
     HttpClient Function()? client,
+    bool offlineOnly = false,
   }) {
     final version = DirectoryServerBinaries.readVersion(directory);
     final file = File(p.join(directory, fileName));
@@ -135,6 +140,7 @@ class DownloadedServerBinaries
         },
         cacheDir: cacheDir,
         client: client,
+        offlineOnly: offlineOnly,
       );
     } on Object {
       // Not one tool/build_remote_server.dart wrote.
@@ -156,11 +162,53 @@ class DownloadedServerBinaries
   /// For connecting, and for a response that stops sending.
   final Duration timeout;
 
+  /// When true, cache misses fail immediately without performing HTTP requests.
+  final bool offlineOnly;
+
   final HttpClient Function() _client;
 
   /// Those being fetched, so that two hosts connecting at once download
   /// one build once.
   final Map<String, Future<List<int>>> _fetching = {};
+
+  /// Path where [platform]'s gzipped build is cached locally.
+  String cachePathFor(String platform) =>
+      p.join(cacheDir, version, 'baocode-server-$platform.gz');
+
+  /// Synchronous check whether a cache file exists for [platform].
+  bool isCached(String platform) => File(cachePathFor(platform)).existsSync();
+
+  @override
+  Future<bool> hasCached(String platform) async {
+    final download = downloads[platform];
+    if (download == null) return false;
+    final file = File(cachePathFor(platform));
+    if (!await file.exists()) return false;
+    final kept = await file.readAsBytes();
+    return download.matchesAsync(kept);
+  }
+
+  /// Pre-fetches and verifies each requested platform archive into [cacheDir]
+  /// (for preparing an app before moving to an air-gapped network). Returns a
+  /// map of platform -> true when cached successfully, false when unavailable.
+  Future<Map<String, bool>> precachePlatforms(
+    Iterable<String> platforms, {
+    void Function(String platform, int done, int total)? onProgress,
+  }) async {
+    final list = platforms.toList();
+    final results = <String, bool>{};
+    for (var i = 0; i < list.length; i++) {
+      final platform = list[i];
+      if (!downloads.containsKey(platform)) {
+        results[platform] = false;
+      } else {
+        await readGzipped(platform);
+        results[platform] = true;
+      }
+      onProgress?.call(platform, i + 1, list.length);
+    }
+    return results;
+  }
 
   @override
   RemoteServerDownload? downloadFor(String platform) => downloads[platform];
@@ -185,11 +233,18 @@ class DownloadedServerBinaries
   }
 
   Future<List<int>> _fetch(String platform, ServerDownload download) async {
-    final file = File(p.join(cacheDir, version, 'baocode-server-$platform.gz'));
+    final file = File(cachePathFor(platform));
     final name = SshLauncher.describe(platform);
     if (await file.exists()) {
       final kept = await file.readAsBytes();
       if (await download.matchesAsync(kept)) return kept;
+    }
+    if (offlineOnly) {
+      throw SshConnectException(
+        SshFailure.server,
+        'The BaoCode server for $name is not in the local cache (offline mode)',
+        detail: file.path,
+      );
     }
     final List<int> bytes;
     try {
@@ -470,3 +525,216 @@ List<int> _gunzip(List<int> bytes) => gzip.decode(bytes);
 
 Future<String> _hashSourcesAside(String root) =>
     Isolate.run(() => SourceServerBinaries._hashSources(root));
+
+/// Result of importing an offline `baocode-remote-bundle-<VERSION>.tar` archive
+/// into the local remote-server cache (#1732).
+class RemoteServerBundleImportResult {
+  const RemoteServerBundleImportResult({
+    required this.version,
+    required this.cacheDirectory,
+    required this.importedPlatforms,
+  });
+
+  final String version;
+  final String cacheDirectory;
+  final List<String> importedPlatforms;
+}
+
+/// Exception thrown when an offline server bundle is malformed, tampered with,
+/// or incompatible with the requested version.
+class RemoteBundleException implements Exception {
+  const RemoteBundleException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'RemoteBundleException: $message';
+}
+
+/// Imports and verifies an offline `baocode-remote-bundle-<VERSION>.tar`
+/// archive (produced by `tool/bundle_remote_servers.dart` or POSIX `tar`) into
+/// `<cacheDir>/<version>/`.
+///
+/// Every entry path, manifest version, `SHA256SUMS` line (when present), and
+/// platform `.gz` size + SHA-256 digest is verified BEFORE any file is written
+/// to [cacheDir]. Throws [RemoteBundleException] on any tampering or mismatch.
+Future<RemoteServerBundleImportResult> importRemoteServerBundle(
+  String bundlePath, {
+  required String cacheDir,
+  String? expectedVersion,
+}) async {
+  final file = File(bundlePath);
+  if (!await file.exists()) {
+    throw RemoteBundleException('Bundle not found: $bundlePath');
+  }
+  final tarBytes = await file.readAsBytes();
+  final entries = _decodeBundleTar(tarBytes);
+
+  final versionBytes = entries['VERSION'];
+  final manifestBytes = entries[DownloadedServerBinaries.fileName];
+  if (versionBytes == null || manifestBytes == null) {
+    throw const RemoteBundleException(
+      'Bundle is missing VERSION or servers.json',
+    );
+  }
+  final version = utf8.decode(versionBytes).trim();
+  if (version.isEmpty || version.contains(RegExp(r'[^A-Za-z0-9._+-]'))) {
+    throw RemoteBundleException('Invalid bundle VERSION "$version"');
+  }
+  if (expectedVersion != null && version != expectedVersion) {
+    throw RemoteBundleException(
+      'Bundle version "$version" does not match expected "$expectedVersion"',
+    );
+  }
+  final Map<String, Object?> manifest;
+  try {
+    manifest = jsonDecode(utf8.decode(manifestBytes)) as Map<String, Object?>;
+  } on Object catch (error) {
+    throw RemoteBundleException('Invalid servers.json: $error');
+  }
+  if (manifest['version'] != version) {
+    throw RemoteBundleException(
+      'servers.json version "${manifest['version']}" != VERSION "$version"',
+    );
+  }
+
+  // Verify SHA256SUMS when present (covers VERSION, servers.json, and .gz).
+  if (entries['SHA256SUMS'] case final sumsBytes?) {
+    for (final raw in const LineSplitter().convert(utf8.decode(sumsBytes))) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      final sep = line.indexOf('  ');
+      if (sep != 64) {
+        throw RemoteBundleException('Malformed SHA256SUMS line: $line');
+      }
+      final expectedSha = line.substring(0, 64).toLowerCase();
+      final name = line.substring(66);
+      final content = entries[name];
+      if (content == null) {
+        throw RemoteBundleException(
+          'SHA256SUMS references missing file: $name',
+        );
+      }
+      final actualSha = await _sha256HexAside(content);
+      if (actualSha != expectedSha) {
+        throw RemoteBundleException(
+          'SHA-256 mismatch for $name (expected $expectedSha, got $actualSha)',
+        );
+      }
+    }
+  }
+
+  final filesMap = manifest['files'];
+  if (filesMap is! Map<String, Object?> || filesMap.isEmpty) {
+    throw const RemoteBundleException('servers.json contains no files');
+  }
+
+  // Verify every referenced archive before modifying the cache directory.
+  final verified = <String, Uint8List>{};
+  for (final MapEntry(:key, :value) in filesMap.entries) {
+    final platform = key.contains('-') ? key : 'linux-$key';
+    if (value is! Map<String, Object?>) {
+      throw RemoteBundleException('Invalid manifest entry for $platform');
+    }
+    final size = value['size'];
+    final sha = value['sha256'];
+    if (size is! int || sha is! String || sha.length != 64) {
+      throw RemoteBundleException('Incomplete manifest entry for $platform');
+    }
+    final gzName = 'baocode-server-$platform.gz';
+    final content = entries[gzName];
+    if (content == null) {
+      throw RemoteBundleException('Bundle is missing $gzName');
+    }
+    if (content.length != size) {
+      throw RemoteBundleException(
+        '$gzName size mismatch (expected $size, got ${content.length})',
+      );
+    }
+    final actualSha = await _sha256HexAside(content);
+    if (actualSha != sha.toLowerCase()) {
+      throw RemoteBundleException(
+        '$gzName SHA-256 mismatch (expected ${sha.toLowerCase()}, '
+        'got $actualSha)',
+      );
+    }
+    verified[platform] = content;
+  }
+
+  final versionDir = Directory(p.join(cacheDir, version));
+  await versionDir.create(recursive: true);
+  final imported = <String>[];
+  for (final MapEntry(:key, :value) in verified.entries) {
+    final target = File(p.join(versionDir.path, 'baocode-server-$key.gz'));
+    final part = File('${target.path}.part');
+    await part.writeAsBytes(value, flush: true);
+    await part.rename(target.path);
+    imported.add(key);
+  }
+  return RemoteServerBundleImportResult(
+    version: version,
+    cacheDirectory: versionDir.path,
+    importedPlatforms: imported,
+  );
+}
+
+Map<String, Uint8List> _decodeBundleTar(Uint8List bytes) {
+  final entries = <String, Uint8List>{};
+  var offset = 0;
+  while (offset + 512 <= bytes.length) {
+    final header = Uint8List.sublistView(bytes, offset, offset + 512);
+    offset += 512;
+    if (header.every((b) => b == 0)) break;
+
+    var expectedChecksum = 0;
+    for (var i = 0; i < 512; i++) {
+      expectedChecksum += (i >= 148 && i < 156) ? 0x20 : header[i];
+    }
+    final storedChecksum = _readTarOctal(header, 148, 8);
+    if (storedChecksum != expectedChecksum) {
+      throw const RemoteBundleException('Corrupted tar header checksum');
+    }
+
+    final rawName = _readTarString(header, 0, 100);
+    final prefix = _readTarString(header, 345, 155);
+    final fullName = prefix.isEmpty ? rawName : '$prefix/$rawName';
+    if (fullName.startsWith('/') ||
+        fullName.contains('\\') ||
+        fullName.split('/').any((seg) => seg == '..' || seg.isEmpty)) {
+      throw RemoteBundleException('Unsafe tar entry path: $fullName');
+    }
+    final typeFlag = header[156];
+    final size = _readTarOctal(header, 124, 12);
+    if (size < 0 || offset + size > bytes.length) {
+      throw RemoteBundleException('Truncated tar entry: $fullName');
+    }
+    if (typeFlag == 0 || typeFlag == 0x30 /* '0' */ ) {
+      entries[fullName] = Uint8List.fromList(
+        Uint8List.sublistView(bytes, offset, offset + size),
+      );
+    }
+    offset += size;
+    final pad = (512 - (size % 512)) % 512;
+    offset += pad;
+  }
+  return entries;
+}
+
+String _readTarString(Uint8List bytes, int offset, int length) {
+  var end = offset;
+  final limit = offset + length;
+  while (end < limit && bytes[end] != 0) {
+    end++;
+  }
+  return utf8.decode(Uint8List.sublistView(bytes, offset, end));
+}
+
+int _readTarOctal(Uint8List bytes, int offset, int length) {
+  final text = _readTarString(bytes, offset, length).trim();
+  if (text.isEmpty) return 0;
+  try {
+    return int.parse(text, radix: 8);
+  } on FormatException {
+    throw RemoteBundleException('Invalid octal value in tar header: $text');
+  }
+}

@@ -9,6 +9,7 @@ export 'src/server/remote_server.dart';
 export 'src/server/server_builds.dart';
 export 'src/server/server_claude.dart' show ServerClaude;
 export 'src/server/server_cli.dart' show ServerCli, runCodeCommand;
+export 'src/server/server_mux.dart';
 export 'src/server/server_plugins.dart' show ServerPlugins;
 export 'src/server/server_session.dart';
 export 'src/server/server_skills.dart' show ServerSkills;

@@ -7,6 +7,17 @@ import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_server.dart';
 
+/// An accepted TCP socket whose ownership has been transferred from
+/// [ServerTcp]'s Base64 JSON-RPC relay to a raw binary mux tunnel, keeping the
+/// existing single-subscription [StreamSubscription] alive so no bytes are lost
+/// and the underlying [Socket] remains readable.
+class ClaimedTcpSocket {
+  const ClaimedTcpSocket(this.socket, this.subscription);
+
+  final Socket socket;
+  final StreamSubscription<Uint8List> subscription;
+}
+
 /// Ports of this machine forwarded to the app's: what connects to one is
 /// told to the app ([RemoteProtocol.tcpOpen]), which connects on its side;
 /// the bytes go both ways as [RemoteProtocol.tcpData] until either side
@@ -66,6 +77,7 @@ class ServerTcp {
   final RpcPeer _peer;
   final Map<int, ServerSocket> _listeners = {};
   final Map<int, Socket> _connections = {};
+  final Map<int, int> _connectionListeners = {};
   final Map<int, StreamSubscription<Uint8List>> _subscriptions = {};
   final Set<int> _paused = {};
   ResumableChannel? _channel;
@@ -97,9 +109,30 @@ class ServerTcp {
     }
   }
 
+  /// Transfers ownership of an accepted socket (`connId` on `listenerId`) to
+  /// a raw binary mux tunnel, detaching it from Base64 JSON-RPC relay and
+  /// global channel backpressure while keeping its existing stream subscription
+  /// alive (Dart sockets cannot be re-listened to after `cancel()`).
+  /// Returns null if not found or mismatched.
+  ClaimedTcpSocket? claimConnection(int listenerId, int connId) {
+    if (_connectionListeners[connId] != listenerId) return null;
+    final socket = _connections.remove(connId);
+    final subscription = _subscriptions.remove(connId);
+    if (socket == null || subscription == null) {
+      socket?.destroy();
+      if (subscription != null) unawaited(subscription.cancel());
+      return null;
+    }
+    _connectionListeners.remove(connId);
+    _paused.remove(connId);
+    subscription.pause();
+    return ClaimedTcpSocket(socket, subscription);
+  }
+
   void _accepted(int listener, Socket socket) {
     final conn = ++_nextConnection;
     _connections[conn] = socket;
+    _connectionListeners[conn] = listener;
     _peer.notify(RemoteProtocol.tcpOpen, {'listener': listener, 'conn': conn});
     _relay(conn, socket);
   }
@@ -131,6 +164,7 @@ class ServerTcp {
 
   void _close(int conn, {required bool tell}) {
     _paused.remove(conn);
+    _connectionListeners.remove(conn);
     unawaited(_subscriptions.remove(conn)?.cancel());
     final socket = _connections.remove(conn);
     if (socket == null) return;

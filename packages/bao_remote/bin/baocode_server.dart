@@ -68,6 +68,17 @@ Future<void> main(List<String> arguments) async {
   final dataDir = at >= 0 && at + 1 < arguments.length
       ? arguments[at + 1]
       : defaultDataDir;
+  final muxAt = arguments.indexOf('--mux-port');
+  final rawMuxPort = muxAt >= 0 && muxAt + 1 < arguments.length
+      ? int.tryParse(arguments[muxAt + 1])
+      : null;
+  final muxPort = rawMuxPort != null && rawMuxPort >= 0 && rawMuxPort <= 65535
+      ? rawMuxPort
+      : null;
+  final muxTokenAt = arguments.indexOf('--mux-token');
+  final muxToken = muxTokenAt >= 0 && muxTokenAt + 1 < arguments.length
+      ? arguments[muxTokenAt + 1]
+      : null;
   Directory(dataDir).createSync(recursive: true);
   // A key Claude Code is given stays in memory where there is a place for
   // it, not on disk. A session's daemon outlives the login, whose
@@ -118,6 +129,8 @@ Future<void> main(List<String> arguments) async {
                     version: _version,
                     cliExecutable: _cliExecutable,
                     sessionId: session.id,
+                    muxPort: session.muxPort,
+                    muxToken: session.muxToken,
                     log: say,
                   ),
                   log: say,
@@ -186,8 +199,19 @@ Future<void> main(List<String> arguments) async {
     dataDir: dataDir,
     version: _version,
     cliExecutable: _cliExecutable,
+    muxPort: muxPort,
+    muxToken: muxToken,
     log: log,
   );
+  if (muxPort != null) {
+    unawaited(
+      server.muxReady.then((_) {
+        if (server.muxPort case final port?) {
+          log('BAOCODE-MUX $port ${server.muxToken}');
+        }
+      }),
+    );
+  }
   if (_cliExecutable case final executable?) {
     unawaited(pruneServerBuildsForExecutable(executable));
   }
