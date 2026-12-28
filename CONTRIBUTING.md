@@ -50,6 +50,16 @@ days is closed.
   [GPL-3.0-only](LICENSE) for the app, MIT for `packages/bao_editor`,
   `packages/bao_xterm` and `packages/bao_pty`.
 
+### Review Standards & Contributor Scoring
+
+We review and score community contributions by **value, product taste, and
+engineering quality** — never by lines of code or PR count. Dirty workarounds,
+unnecessary settings toggles, UI noise, grab-bag PRs, and weakened tests are
+rejected. Merged PRs and `accepted` issues both count toward the public
+leaderboard; see [docs/contributor-scoring.md](docs/contributor-scoring.md) for
+the anchored rubric, pre-merge quality gate, and worked examples, and
+[CONTRIBUTORS.md](CONTRIBUTORS.md) for current rankings.
+
 ## 简体中文
 
 欢迎提交 Issue 和 Pull Request。为了让审阅跟得上，PR 需要遵守下面的规则；
@@ -86,3 +96,11 @@ days is closed.
 - 每一行你都理解、能解释，包括用 AI 工具写的部分。
 - 你的贡献沿用所改文件的许可证：应用本体为 [GPL-3.0-only](LICENSE)，
   `packages/bao_editor`、`packages/bao_xterm`、`packages/bao_pty` 为 MIT。
+
+### 评审标准与贡献评分
+
+BaoCode 按**价值、产品品位与工程质量**评审并记录社区贡献，不按代码行数或 PR
+数量计分。脏补丁、多余开关、UI 噪音、大杂烩 PR 与弱化测试会被拒收。已合入的
+PR 与获 `accepted` 标签的 Issue 均计入公开榜单；完整分档量表、合入前门禁与计算
+示例见 [docs/contributor-scoring.md](docs/contributor-scoring.md)，当前排名见
+[CONTRIBUTORS.md](CONTRIBUTORS.md)。
