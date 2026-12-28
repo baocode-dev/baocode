@@ -522,15 +522,98 @@ class ParsedIp {
   static ParsedIp? tryParse(String raw) {
     final trimmed = raw.trim().toLowerCase();
     if (trimmed.isEmpty) return null;
-    // Strip zone ID (e.g. fe80::1%en0)
-    final zoneIdx = trimmed.indexOf('%');
-    final addr = zoneIdx >= 0 ? trimmed.substring(0, zoneIdx) : trimmed;
-
-    final v4 = _parseIpv4(addr);
+    // Try strict IPv4 first — NEVER strip `%` before distinguishing IPv4/IPv6
+    // (rejects ambiguous strings like `127.0.0.1%evil`).
+    final v4 = _parseIpv4(trimmed);
     if (v4 != null) return ParsedIp._(bytes: v4, isIpv4: true);
+
+    if (!trimmed.contains(':')) return null;
+    // For IPv6 only, permit an optional safe ASCII zone ID (e.g. fe80::1%en0).
+    final zoneIdx = trimmed.indexOf('%');
+    final String addr;
+    if (zoneIdx >= 0) {
+      final zone = trimmed.substring(zoneIdx + 1);
+      if (zone.isEmpty ||
+          zone.contains('%') ||
+          !RegExp(r'^[a-z0-9._-]+$').hasMatch(zone)) {
+        return null;
+      }
+      addr = trimmed.substring(0, zoneIdx);
+    } else {
+      addr = trimmed;
+    }
     final v6 = _parseIpv6(addr);
     if (v6 != null) return ParsedIp._(bytes: v6, isIpv4: false);
     return null;
+  }
+
+  /// Compares underlying address bytes (treats `::ffff:a.b.c.d` as equal to
+  /// `a.b.c.d`).
+  bool sameAddress(ParsedIp other) {
+    final a = ipv4OrMapped;
+    final b = other.ipv4OrMapped;
+    if (a != null && b != null) {
+      for (var i = 0; i < 4; i++) {
+        if (a[i] != b[i]) return false;
+      }
+      return true;
+    }
+    if (isIpv4 != other.isIpv4) return false;
+    for (var i = 0; i < bytes.length; i++) {
+      if (bytes[i] != other.bytes[i]) return false;
+    }
+    return true;
+  }
+
+  /// Returns the canonical normalized IP string (standard dotted-quad for
+  /// IPv4, RFC 5952 compressed lowercase hex for IPv6, `::ffff:a.b.c.d` for
+  /// IPv4-mapped IPv6).
+  String toCanonicalString() {
+    if (isIpv4) {
+      return '${bytes[0]}.${bytes[1]}.${bytes[2]}.${bytes[3]}';
+    }
+    final mapped = ipv4OrMapped;
+    if (mapped != null) {
+      return '::ffff:${mapped[0]}.${mapped[1]}.${mapped[2]}.${mapped[3]}';
+    }
+    final groups = List<int>.generate(
+      8,
+      (i) => (bytes[i * 2] << 8) | bytes[i * 2 + 1],
+    );
+    // Find longest run of >= 2 zero groups for RFC 5952 `::` compression.
+    var bestStart = -1;
+    var bestLen = 0;
+    var curStart = -1;
+    var curLen = 0;
+    for (var i = 0; i < 8; i++) {
+      if (groups[i] == 0) {
+        if (curStart < 0) {
+          curStart = i;
+          curLen = 1;
+        } else {
+          curLen++;
+        }
+        if (curLen > bestLen) {
+          bestStart = curStart;
+          bestLen = curLen;
+        }
+      } else {
+        curStart = -1;
+        curLen = 0;
+      }
+    }
+    if (bestLen < 2) {
+      return groups.map((g) => g.toRadixString(16)).join(':');
+    }
+    final left = groups
+        .sublist(0, bestStart)
+        .map((g) => g.toRadixString(16))
+        .join(':');
+    final right = groups
+        .sublist(bestStart + bestLen)
+        .map((g) => g.toRadixString(16))
+        .join(':');
+    return '$left::$right';
   }
 
   /// Extracts embedded IPv4 bytes if this is an IPv4-mapped IPv6 address
@@ -616,8 +699,15 @@ class ParsedIp {
     final out = <int>[];
     for (final part in parts) {
       if (part.isEmpty || part.length > 3) return null;
-      final value = int.tryParse(part, radix: 10);
-      if (value == null || value < 0 || value > 255) return null;
+      // Reject non-ASCII digits, '+'/'-' signs, and octal-style leading zeros
+      // (e.g. `0177.0.0.1`, `0251.0376.0251.0376`).
+      if (part.length > 1 && part.codeUnitAt(0) == 0x30) return null;
+      for (var i = 0; i < part.length; i++) {
+        final c = part.codeUnitAt(i);
+        if (c < 0x30 || c > 0x39) return null;
+      }
+      final value = int.parse(part, radix: 10);
+      if (value < 0 || value > 255) return null;
       out.add(value);
     }
     return out;
@@ -656,8 +746,14 @@ class ParsedIp {
     final out = <int>[];
     for (final g in groups) {
       if (g.isEmpty || g.length > 4) return null;
-      final value = int.tryParse(g, radix: 16);
-      if (value == null || value < 0 || value > 0xffff) return null;
+      // Strictly validate ASCII hex digits (reject '+', '-', whitespace).
+      for (var i = 0; i < g.length; i++) {
+        final c = g.codeUnitAt(i);
+        final isDigit = c >= 0x30 && c <= 0x39;
+        final isHex = c >= 0x61 && c <= 0x66;
+        if (!isDigit && !isHex) return null;
+      }
+      final value = int.parse(g, radix: 16);
       out.add((value >>> 8) & 0xff);
       out.add(value & 0xff);
     }
@@ -766,9 +862,16 @@ class AuthGuard {
       return result;
     }
 
-    if (scope == MeshScope.filesProject &&
-        grant.allowlist.isNotEmpty &&
-        detail is String) {
+    if (scope == MeshScope.filesProject && grant.allowlist.isNotEmpty) {
+      if (detail is! String || detail.isEmpty) {
+        return PermissionRequired(
+          scope: scope,
+          detail: detail,
+          canPrompt: false,
+          reason: 'project_detail_required',
+          errorCode: 'ERROR_CODE_POLICY_DENIED',
+        );
+      }
       if (!grant.allowlist.contains(detail)) {
         return PermissionRequired(
           scope: scope,
@@ -809,9 +912,10 @@ class AuthGuard {
 
     // Enforce anti-DNS-rebinding: caller must supply concrete resolved IP(s),
     // or host itself must be an IP literal.
+    final hostParsedIp = ParsedIp.tryParse(target.host);
     final concreteIps = target.resolvedIps.isNotEmpty
         ? target.resolvedIps
-        : (ParsedIp.tryParse(target.host) != null ? [target.host] : const []);
+        : (hostParsedIp != null ? [target.host] : const []);
     if (concreteIps.isEmpty) {
       return PermissionRequired(
         scope: MeshScope.remoteTunnelConnect,
@@ -834,12 +938,24 @@ class AuthGuard {
           errorCode: 'ERROR_CODE_POLICY_DENIED',
         );
       }
+      // If host is an IP literal, resolved IP must match it verbatim to block
+      // spoofing (e.g. host: '127.0.0.1', resolvedIps: ['10.0.0.5']).
+      if (hostParsedIp != null && !hostParsedIp.sameAddress(parsed)) {
+        return PermissionRequired(
+          scope: MeshScope.remoteTunnelConnect,
+          detail: target,
+          canPrompt: false,
+          reason: 'host_ip_mismatch:$rawIp',
+          errorCode: 'ERROR_CODE_POLICY_DENIED',
+        );
+      }
+      final canonicalIp = parsed.toCanonicalString();
       if (parsed.isUnspecified) {
         return PermissionRequired(
           scope: MeshScope.remoteTunnelConnect,
           detail: target,
           canPrompt: false,
-          reason: 'unspecified_ip_blocked:$rawIp',
+          reason: 'unspecified_ip_blocked:$canonicalIp',
           errorCode: 'ERROR_CODE_POLICY_DENIED',
         );
       }
@@ -848,35 +964,45 @@ class AuthGuard {
           scope: MeshScope.remoteTunnelConnect,
           detail: target,
           canPrompt: false,
-          reason: 'metadata_or_link_local_blocked:$rawIp',
+          reason: 'metadata_or_link_local_blocked:$canonicalIp',
           errorCode: 'ERROR_CODE_POLICY_DENIED',
         );
       }
 
       if (!parsed.isLoopback) {
-        final allowed = _matchesTunnelAllowlist(grant.allowlist, target, rawIp);
+        final allowed = _matchesTunnelAllowlist(
+          grant.allowlist,
+          target,
+          parsed,
+          hostParsedIp,
+        );
         if (!allowed) {
           return PermissionRequired(
             scope: MeshScope.remoteTunnelConnect,
             detail: target,
             canPrompt: true,
-            reason: 'non_loopback_target_not_allowlisted:$rawIp',
+            reason: 'non_loopback_target_not_allowlisted:$canonicalIp',
           );
         }
       } else if (grant.allowlist.isNotEmpty) {
         // If an explicit allowlist exists, honor it for loopback targets too.
-        final allowed = _matchesTunnelAllowlist(grant.allowlist, target, rawIp);
+        final allowed = _matchesTunnelAllowlist(
+          grant.allowlist,
+          target,
+          parsed,
+          hostParsedIp,
+        );
         if (!allowed) {
           return PermissionRequired(
             scope: MeshScope.remoteTunnelConnect,
             detail: target,
             canPrompt: true,
-            reason: 'loopback_target_not_allowlisted:$rawIp',
+            reason: 'loopback_target_not_allowlisted:$canonicalIp',
           );
         }
       }
 
-      validated.add(rawIp);
+      validated.add(canonicalIp);
     }
 
     return AuthAllowed(
@@ -886,25 +1012,50 @@ class AuthGuard {
     );
   }
 
+  /// Splits an allowlist entry into `(hostOrIp, optionalPort)` if valid.
+  (String, int?) _splitHostPort(String entry) {
+    if (entry.startsWith('[')) {
+      final close = entry.indexOf(']');
+      if (close < 0) return (entry, null);
+      final ip = entry.substring(1, close);
+      if (close + 1 < entry.length && entry[close + 1] == ':') {
+        final port = int.tryParse(entry.substring(close + 2));
+        return (ip, port);
+      }
+      return (ip, null);
+    }
+    final firstColon = entry.indexOf(':');
+    final lastColon = entry.lastIndexOf(':');
+    if (firstColon >= 0 && firstColon == lastColon) {
+      final port = int.tryParse(entry.substring(lastColon + 1));
+      if (port != null) {
+        return (entry.substring(0, lastColon), port);
+      }
+    }
+    return (entry, null);
+  }
+
   bool _matchesTunnelAllowlist(
     List<String> allowlist,
     TunnelTarget target,
-    String resolvedIp,
+    ParsedIp resolvedIp,
+    ParsedIp? hostParsedIp,
   ) {
     if (allowlist.isEmpty) return false;
-    final hostLower = target.host.toLowerCase();
-    final ipLower = resolvedIp.toLowerCase();
-    final ipPort = ipLower.contains(':')
-        ? '[$ipLower]:${target.port}'
-        : '$ipLower:${target.port}';
-    final hostPort = target.hostPort.toLowerCase();
+    final hostLower = target.host.trim().toLowerCase();
 
     for (final rawEntry in allowlist) {
       final entry = rawEntry.trim().toLowerCase();
-      if (entry == ipPort ||
-          entry == hostPort ||
-          entry == ipLower ||
-          entry == hostLower) {
+      if (entry.isEmpty) continue;
+      final (entryHost, entryPort) = _splitHostPort(entry);
+      if (entryPort != null && entryPort != target.port) continue;
+
+      final entryIp = ParsedIp.tryParse(entryHost);
+      if (entryIp != null) {
+        // IP-shaped allowlist entries match ONLY the concrete resolved IP.
+        if (entryIp.sameAddress(resolvedIp)) return true;
+      } else if (hostParsedIp == null && entryHost == hostLower) {
+        // Hostname allowlist entries match only hostname targets.
         return true;
       }
     }
@@ -944,7 +1095,20 @@ class AuthGuard {
         errorCode: 'ERROR_CODE_POLICY_DENIED',
       );
     }
-    final alias = target.hostAlias.trim();
+    final alias = target.hostAlias;
+    // Block SSH option injection (`-o...`), ProxyJump comma chaining (`a,b`),
+    // whitespace, and ASCII control characters before allowlist matching.
+    if (alias.startsWith('-') ||
+        alias.contains(',') ||
+        RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(alias)) {
+      return PermissionRequired(
+        scope: MeshScope.remoteSshJump,
+        detail: target,
+        canPrompt: false,
+        reason: 'ssh_jump_invalid_alias_characters',
+        errorCode: 'ERROR_CODE_POLICY_DENIED',
+      );
+    }
     if (target.isBaoCodePeer ||
         isValidDeviceId(alias.toLowerCase()) ||
         alias.toLowerCase().startsWith('baocode://')) {

@@ -562,7 +562,8 @@ class RosterEvent {
   };
 }
 
-/// Recorded when two valid administrators concurrently revoke each other.
+/// Recorded when two valid administrators (or concurrent admin-sponsored
+/// branches) concurrently revoke each other.
 class RosterConflict {
   const RosterConflict({
     required this.conflictId,
@@ -571,6 +572,9 @@ class RosterConflict {
     required this.eventBId,
     required this.actorBId,
     required this.description,
+    this.targetAId,
+    this.targetBId,
+    this.relatedDeviceIds = const {},
   });
 
   final String conflictId;
@@ -579,9 +583,21 @@ class RosterConflict {
   final String eventBId;
   final String actorBId;
   final String description;
+  final String? targetAId;
+  final String? targetBId;
+  final Set<String> relatedDeviceIds;
+
+  /// Canonical device IDs representing the two competing admin sides for
+  /// local arbitration.
+  String get sideAAdminId => targetBId ?? actorAId;
+  String get sideBAdminId => targetAId ?? actorBId;
 
   bool involves(String deviceId) =>
-      actorAId == deviceId || actorBId == deviceId;
+      actorAId == deviceId ||
+      actorBId == deviceId ||
+      targetAId == deviceId ||
+      targetBId == deviceId ||
+      relatedDeviceIds.contains(deviceId);
 }
 
 /// Result status returned by [RosterLog.applyEvent].
@@ -639,6 +655,7 @@ class RosterLog {
   final List<RosterConflict> _pendingConflicts = [];
   final Set<String> _conflictingDeviceIds = {};
   final Set<String> _conflictingEventIds = {};
+  final Set<String> _sharedPreConflictEventIds = {};
 
   String? get groupId => _groupId;
   String get groupName => _groupName;
@@ -878,14 +895,22 @@ class RosterLog {
     if (idx < 0) return false;
     final conflict = _pendingConflicts[idx];
     final keepId = normalizeDeviceId(keepAdminDeviceId);
-    if (keepId == conflict.actorAId) {
-      // A wins: discard B's revoke of A; B is revoked by A's event.
+    if (keepId == conflict.sideAAdminId || keepId == conflict.actorAId) {
+      // Side A wins: discard B's revoke of A; tombstone B's admin target and
+      // any colluding actor on B's branch.
       _arbitratedDiscardedEvents.add(conflict.eventBId);
-      _arbitratedRevokedDevices.add(conflict.actorBId);
-    } else if (keepId == conflict.actorBId) {
-      // B wins: discard A's revoke of B; A is revoked by B's event.
+      _arbitratedRevokedDevices.add(conflict.sideBAdminId);
+      if (conflict.actorBId != keepId) {
+        _arbitratedRevokedDevices.add(conflict.actorBId);
+      }
+    } else if (keepId == conflict.sideBAdminId || keepId == conflict.actorBId) {
+      // Side B wins: discard A's revoke of B; tombstone A's admin target and
+      // any colluding actor on A's branch.
       _arbitratedDiscardedEvents.add(conflict.eventAId);
-      _arbitratedRevokedDevices.add(conflict.actorAId);
+      _arbitratedRevokedDevices.add(conflict.sideAAdminId);
+      if (conflict.actorAId != keepId) {
+        _arbitratedRevokedDevices.add(conflict.actorAId);
+      }
     } else {
       throw ArgumentError(
         'keepAdminDeviceId ($keepId) does not belong to conflict $conflictId',
@@ -900,6 +925,11 @@ class RosterLog {
     if (state.revoked.contains(actorId)) {
       return 'actor_permanently_revoked';
     }
+    if ((body.opType == RosterOpType.memberAdd ||
+            body.opType == RosterOpType.memberRevoke) &&
+        _conflictingDeviceIds.contains(actorId)) {
+      return 'actor_in_conflict_hold';
+    }
     final actor = state.members[actorId];
     if (actor == null) {
       return 'actor_not_member';
@@ -910,6 +940,9 @@ class RosterLog {
         return 'duplicate_genesis';
 
       case RosterOpType.memberAdd:
+        if (_conflictingDeviceIds.contains(actorId)) {
+          return 'actor_in_conflict_hold';
+        }
         if (actor.governance != GovernanceRole.admin) {
           return 'actor_not_admin';
         }
@@ -931,6 +964,9 @@ class RosterLog {
           if (state.revoked.contains(proofBody.approverDeviceId)) {
             return 'approval_signer_revoked';
           }
+          if (_conflictingDeviceIds.contains(proofBody.approverDeviceId)) {
+            return 'approval_signer_in_conflict_hold';
+          }
           final approver = state.members[proofBody.approverDeviceId];
           if (approver == null || approver.governance != GovernanceRole.admin) {
             return 'approval_signer_not_admin';
@@ -939,6 +975,9 @@ class RosterLog {
         return null;
 
       case RosterOpType.memberRevoke:
+        if (_conflictingDeviceIds.contains(actorId)) {
+          return 'actor_in_conflict_hold';
+        }
         if (actor.governance != GovernanceRole.admin) {
           return 'actor_not_admin';
         }
@@ -957,17 +996,38 @@ class RosterLog {
     }
   }
 
+  /// Collects [actorId] and every transitive admin sponsor that added/promoted
+  /// it inside [branchEvents] (events exclusive to one concurrent branch).
+  Set<String> _branchSponsors(String actorId, Set<String> branchEvents) {
+    final sponsors = <String>{actorId};
+    var expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (final id in branchEvents) {
+        if (_arbitratedDiscardedEvents.contains(id)) continue;
+        final body = _bodies[id];
+        if (body == null || body.opType != RosterOpType.memberAdd) continue;
+        final addedId = body.memberAdd!.member.deviceId;
+        if (sponsors.contains(addedId) && sponsors.add(body.actorId)) {
+          expanded = true;
+        }
+      }
+    }
+    return sponsors;
+  }
+
   void _recomputeState() {
     _members.clear();
     _revokedDeviceIds.clear();
     _pendingConflicts.clear();
     _conflictingDeviceIds.clear();
     _conflictingEventIds.clear();
+    _sharedPreConflictEventIds.clear();
 
     if (_genesisEventId == null) return;
 
-    // 1. Detect concurrent mutual admin revocations among active non-discarded
-    // revoke events.
+    // 1. Pre-compute ancestor sets and local causal validity for all
+    // non-discarded revoke events without relying on untrusted `tsMs`.
     final revokeEvents = <String>[
       for (final entry in _bodies.entries)
         if (entry.value.opType == RosterOpType.memberRevoke &&
@@ -975,113 +1035,147 @@ class RosterLog {
           entry.key,
     ]..sort();
 
+    final ancestorCache = <String, Set<String>>{};
+    final validRevokes = <String>[];
+    for (final id in revokeEvents) {
+      final body = _bodies[id]!;
+      final anc = _collectAncestors(body.prevEventIds);
+      ancestorCache[id] = anc;
+      final parentState = _evaluateAncestors(anc, ignoreConflicts: true);
+      final actor = parentState.members[body.actorId];
+      if (actor != null &&
+          actor.governance == GovernanceRole.admin &&
+          !parentState.revoked.contains(body.actorId) &&
+          parentState.members.containsKey(body.memberRevoke!.targetDeviceId)) {
+        validRevokes.add(id);
+      }
+    }
+
+    // 2. Detect ALL concurrent admin-revocation conflicts, including indirect
+    // colluder-branch attacks (e.g. adminB adds colluder -> colluder revokes
+    // adminA concurrently with adminA revoking adminB, regardless of tsMs).
     final seenPairs = <String>{};
-    for (var i = 0; i < revokeEvents.length; i++) {
-      final idA = revokeEvents[i];
+    for (var i = 0; i < validRevokes.length; i++) {
+      final idA = validRevokes[i];
       final bodyA = _bodies[idA]!;
       final targetA = bodyA.memberRevoke!.targetDeviceId;
-      for (var j = i + 1; j < revokeEvents.length; j++) {
-        final idB = revokeEvents[j];
+      final ancA = ancestorCache[idA]!;
+      for (var j = i + 1; j < validRevokes.length; j++) {
+        final idB = validRevokes[j];
         final bodyB = _bodies[idB]!;
         final targetB = bodyB.memberRevoke!.targetDeviceId;
+        final ancB = ancestorCache[idB]!;
 
-        if (bodyA.actorId == targetB && bodyB.actorId == targetA) {
-          // Concurrent only if neither descends from the other.
-          final ancA = _collectAncestors(bodyA.prevEventIds);
-          final ancB = _collectAncestors(bodyB.prevEventIds);
-          final isConcurrent = !ancA.contains(idB) && !ancB.contains(idA);
-          if (!isConcurrent) continue;
+        // Concurrent strictly when neither descends from the other.
+        final isConcurrent = !ancA.contains(idB) && !ancB.contains(idA);
+        if (!isConcurrent) continue;
 
-          // Verify both actors were valid admins at their respective parents.
-          final stateA = _evaluateAncestors(ancA);
-          final stateB = _evaluateAncestors(ancB);
-          final actorA = stateA.members[bodyA.actorId];
-          final actorB = stateB.members[bodyB.actorId];
-          final bothAdmin =
-              actorA != null &&
-              actorA.governance == GovernanceRole.admin &&
-              !stateA.revoked.contains(bodyA.actorId) &&
-              actorB != null &&
-              actorB.governance == GovernanceRole.admin &&
-              !stateB.revoked.contains(bodyB.actorId);
-          if (!bothAdmin) continue;
+        final onlyA = <String>{...ancA, idA}..removeAll(ancB);
+        final onlyB = <String>{...ancB, idB}..removeAll(ancA);
+        final sponsorsA = _branchSponsors(bodyA.actorId, onlyA);
+        final sponsorsB = _branchSponsors(bodyB.actorId, onlyB);
 
-          final pairKey = '${idA}_$idB';
-          if (seenPairs.add(pairKey)) {
-            _conflictingEventIds
-              ..add(idA)
-              ..add(idB);
-            _conflictingDeviceIds
-              ..add(bodyA.actorId)
-              ..add(bodyB.actorId);
-            _pendingConflicts.add(
-              RosterConflict(
-                conflictId: '$idA:$idB',
-                eventAId: idA,
-                actorAId: bodyA.actorId,
-                eventBId: idB,
-                actorBId: bodyB.actorId,
-                description:
-                    'Concurrent mutual admin revocation between '
-                    '${bodyA.actorId.substring(0, 8)} and '
-                    '${bodyB.actorId.substring(0, 8)}',
-              ),
-            );
+        final aHitsB = sponsorsB.contains(targetA);
+        final bHitsA = sponsorsA.contains(targetB);
+        if (!aHitsB || !bHitsA) continue;
+
+        final pairKey = '${idA}_$idB';
+        if (seenPairs.add(pairKey)) {
+          final sharedAnc = ancA.intersection(ancB);
+          _sharedPreConflictEventIds.addAll(sharedAnc);
+          _conflictingEventIds
+            ..add(idA)
+            ..add(idB);
+          _conflictingDeviceIds
+            ..add(bodyA.actorId)
+            ..add(bodyB.actorId)
+            ..add(targetA)
+            ..add(targetB);
+          _pendingConflicts.add(
+            RosterConflict(
+              conflictId: '$idA:$idB',
+              eventAId: idA,
+              actorAId: bodyA.actorId,
+              eventBId: idB,
+              actorBId: bodyB.actorId,
+              targetAId: targetA,
+              targetBId: targetB,
+              relatedDeviceIds: {
+                bodyA.actorId,
+                bodyB.actorId,
+                targetA,
+                targetB,
+              },
+              description:
+                  'Concurrent mutual/branch admin revocation between '
+                  '${targetB.substring(0, 8)} and ${targetA.substring(0, 8)}',
+            ),
+          );
+        }
+      }
+    }
+
+    // 3. Collect non-conflicting tombstones purely from DAG causal ancestry
+    // (never ordered by untrusted `tsMs`). A concurrent non-conflicting valid
+    // revoke suppresses any revoke whose actor or unshared branch sponsor it
+    // revokes (strict causal Revoke-Wins, iterated to fixpoint).
+    final activeRevokes = <String>{
+      for (final id in validRevokes)
+        if (!_conflictingEventIds.contains(id) &&
+            !_conflictingDeviceIds.contains(_bodies[id]!.actorId))
+          id,
+    };
+    var removedAny = true;
+    while (removedAny) {
+      removedAny = false;
+      final toSuppress = <String>[];
+      for (final id in activeRevokes) {
+        final body = _bodies[id]!;
+        final anc = ancestorCache[id]!;
+        final parentState = _evaluateAncestors(anc);
+        final actor = parentState.members[body.actorId];
+        if (actor == null ||
+            actor.governance != GovernanceRole.admin ||
+            parentState.revoked.contains(body.actorId)) {
+          toSuppress.add(id);
+          continue;
+        }
+        for (final otherId in activeRevokes) {
+          if (otherId == id) continue;
+          final otherBody = _bodies[otherId]!;
+          final otherAnc = ancestorCache[otherId]!;
+          if (anc.contains(otherId) || otherAnc.contains(id)) continue;
+          final onlyThis = <String>{...anc, id}..removeAll(otherAnc);
+          final sponsorsThis = _branchSponsors(body.actorId, onlyThis);
+          if (sponsorsThis.contains(otherBody.memberRevoke!.targetDeviceId)) {
+            toSuppress.add(id);
+            break;
           }
         }
       }
-    }
-
-    // 2. First pass: collect all non-conflicting revokes (Revoke-Wins).
-    final tombstones = <String>{..._arbitratedRevokedDevices};
-    final ordered = _topologicalOrder(_events.keys);
-    final scratchMembers = <String, DeviceRecord>{};
-
-    for (final id in ordered) {
-      if (_arbitratedDiscardedEvents.contains(id)) continue;
-      final body = _bodies[id]!;
-      if (body.opType == RosterOpType.groupCreate) {
-        final create = body.groupCreate!;
-        _groupName = create.groupName;
-        scratchMembers[create.creator.deviceId] = create.creator.copyWith(
-          governance: GovernanceRole.admin,
-        );
-      } else if (body.opType == RosterOpType.memberAdd) {
-        final op = body.memberAdd!;
-        final actor = scratchMembers[body.actorId];
-        if (actor != null &&
-            actor.governance == GovernanceRole.admin &&
-            !tombstones.contains(body.actorId) &&
-            !_conflictingDeviceIds.contains(body.actorId) &&
-            !tombstones.contains(op.member.deviceId)) {
-          final effectiveGov =
-              op.governance ?? defaultGovernanceForRole(op.member.role);
-          scratchMembers.putIfAbsent(
-            op.member.deviceId,
-            () => op.member.copyWith(governance: effectiveGov),
-          );
-        }
-      } else if (body.opType == RosterOpType.memberRevoke) {
-        if (_conflictingEventIds.contains(id)) continue;
-        final actor = scratchMembers[body.actorId];
-        if (actor != null &&
-            actor.governance == GovernanceRole.admin &&
-            !tombstones.contains(body.actorId)) {
-          tombstones.add(body.memberRevoke!.targetDeviceId);
-        }
+      if (toSuppress.isNotEmpty) {
+        activeRevokes.removeAll(toSuppress);
+        removedAny = true;
       }
     }
 
+    final tombstones = <String>{
+      ..._arbitratedRevokedDevices,
+      for (final id in activeRevokes) _bodies[id]!.memberRevoke!.targetDeviceId,
+    };
+
     _revokedDeviceIds.addAll(tombstones);
 
-    // 3. Second pass: build final active member state excluding any action by
-    // permanently revoked devices (Revoke-Wins invariant).
+    // 4. Rebuild active member state in deterministic DAG topological order
+    // (tie-broken by eventId, never untrusted tsMs).
+    final ordered = _topologicalOrder(_events.keys);
     for (final id in ordered) {
       if (_arbitratedDiscardedEvents.contains(id)) continue;
       final body = _bodies[id]!;
       switch (body.opType) {
         case RosterOpType.groupCreate:
           final create = body.groupCreate!;
+          _groupName = create.groupName;
           if (!_revokedDeviceIds.contains(create.creator.deviceId)) {
             _members[create.creator.deviceId] = create.creator.copyWith(
               governance: GovernanceRole.admin,
@@ -1089,7 +1183,10 @@ class RosterLog {
           }
         case RosterOpType.memberAdd:
           if (_revokedDeviceIds.contains(body.actorId)) continue;
-          if (_conflictingDeviceIds.contains(body.actorId)) continue;
+          if (_conflictingDeviceIds.contains(body.actorId) &&
+              !_sharedPreConflictEventIds.contains(id)) {
+            continue;
+          }
           final actor = _members[body.actorId];
           if (actor == null || actor.governance != GovernanceRole.admin) {
             continue;
@@ -1105,6 +1202,7 @@ class RosterLog {
           );
         case RosterOpType.memberRevoke:
           if (_conflictingEventIds.contains(id)) continue;
+          if (_conflictingDeviceIds.contains(body.actorId)) continue;
           if (_revokedDeviceIds.contains(body.actorId)) continue;
           final actor = _members[body.actorId];
           if (actor == null || actor.governance != GovernanceRole.admin) {
@@ -1129,7 +1227,10 @@ class RosterLog {
     }
   }
 
-  _EvalState _evaluateAncestors(Set<String> ancestorIds) {
+  _EvalState _evaluateAncestors(
+    Set<String> ancestorIds, {
+    bool ignoreConflicts = false,
+  }) {
     final members = <String, DeviceRecord>{};
     final revoked = <String>{..._arbitratedRevokedDevices};
     final ordered = _topologicalOrder(ancestorIds);
@@ -1144,6 +1245,11 @@ class RosterLog {
           );
         case RosterOpType.memberAdd:
           if (revoked.contains(body.actorId)) continue;
+          if (!ignoreConflicts &&
+              _conflictingDeviceIds.contains(body.actorId) &&
+              !_sharedPreConflictEventIds.contains(id)) {
+            continue;
+          }
           final actor = members[body.actorId];
           if (actor == null || actor.governance != GovernanceRole.admin) {
             continue;
@@ -1157,6 +1263,11 @@ class RosterLog {
             () => op.member.copyWith(governance: effectiveGov),
           );
         case RosterOpType.memberRevoke:
+          if (!ignoreConflicts &&
+              (_conflictingEventIds.contains(id) ||
+                  _conflictingDeviceIds.contains(body.actorId))) {
+            continue;
+          }
           if (revoked.contains(body.actorId)) continue;
           final actor = members[body.actorId];
           if (actor == null || actor.governance != GovernanceRole.admin) {
@@ -1243,11 +1354,7 @@ class RosterLog {
     return result;
   }
 
-  int _compareEventOrder(String a, String b) {
-    final tsCmp = _bodies[a]!.tsMs.compareTo(_bodies[b]!.tsMs);
-    if (tsCmp != 0) return tsCmp;
-    return a.compareTo(b);
-  }
+  int _compareEventOrder(String a, String b) => a.compareTo(b);
 }
 
 class _EvalState {
@@ -1483,13 +1590,23 @@ class PeerPresence {
 /// Verifies [PresenceBeacon] and anti-replay [GoingOfflineNotice] messages
 /// against a group's authoritative [RosterLog].
 class PresenceTracker {
-  PresenceTracker({required this.roster, this.maxSeenOfflineNonces = 1024});
+  PresenceTracker({
+    required this.roster,
+    this.maxSeenOfflineNoncesPerPeer = 128,
+    this.maxOfflineClockSkewMs = 5 * 60 * 1000,
+  });
 
   final RosterLog roster;
-  final int maxSeenOfflineNonces;
+
+  /// Maximum retained offline nonces per peer device so one noisy peer cannot
+  /// evict another peer's anti-replay cache.
+  final int maxSeenOfflineNoncesPerPeer;
+
+  /// Maximum allowed clock skew between [GoingOfflineBody.atMs] and `nowMs`.
+  final int maxOfflineClockSkewMs;
 
   final Map<String, PeerPresence> _peers = {};
-  final LinkedHashSet<String> _seenOfflineNonces = LinkedHashSet<String>();
+  final Map<String, LinkedHashSet<String>> _seenOfflineNoncesByPeer = {};
 
   Map<String, PeerPresence> get peers => Map.unmodifiable(_peers);
 
@@ -1519,7 +1636,13 @@ class PresenceTracker {
         reason: 'sender_not_active_member',
       );
     }
-    if (nowMs != null && body.ttlSeconds > 0) {
+    if (body.ttlSeconds <= 0) {
+      return const PresenceUpdateResult(
+        accepted: false,
+        reason: 'invalid_beacon_ttl',
+      );
+    }
+    if (nowMs != null) {
       final expiresAtMs = body.tsMs + body.ttlSeconds * 1000;
       if (nowMs > expiresAtMs) {
         return const PresenceUpdateResult(
@@ -1545,9 +1668,13 @@ class PresenceTracker {
     return const PresenceUpdateResult(accepted: true);
   }
 
-  /// Verifies and applies a signed [notice], rejecting cross-group notices and
-  /// replayed `(groupId, deviceId, nonce)` tuples.
-  PresenceUpdateResult handleGoingOffline(GoingOfflineNotice notice) {
+  /// Verifies and applies a signed [notice], rejecting cross-group notices,
+  /// stale timestamps, out-of-window timestamps, and replayed nonces using a
+  /// per-peer bounded replay cache.
+  PresenceUpdateResult handleGoingOffline(
+    GoingOfflineNotice notice, {
+    int? nowMs,
+  }) {
     final body = notice.verifyAndDecode();
     if (body == null) {
       return const PresenceUpdateResult(
@@ -1567,20 +1694,35 @@ class PresenceTracker {
         reason: 'sender_not_active_member',
       );
     }
-    final replayKey =
-        '${body.groupId}:${body.deviceId}:${bytesToHex(body.nonce)}';
-    if (_seenOfflineNonces.contains(replayKey)) {
+    if (nowMs != null && (body.atMs - nowMs).abs() > maxOfflineClockSkewMs) {
+      return const PresenceUpdateResult(
+        accepted: false,
+        reason: 'offline_notice_out_of_window',
+      );
+    }
+    final existing = _peers[body.deviceId];
+    if (existing != null && body.atMs < existing.updatedAtMs) {
+      return const PresenceUpdateResult(
+        accepted: false,
+        reason: 'stale_offline_notice',
+      );
+    }
+    final replayKey = '${body.groupId}:${bytesToHex(body.nonce)}';
+    final seenForPeer = _seenOfflineNoncesByPeer.putIfAbsent(
+      body.deviceId,
+      LinkedHashSet<String>.new,
+    );
+    if (seenForPeer.contains(replayKey)) {
       return const PresenceUpdateResult(
         accepted: false,
         reason: 'replayed_offline_nonce',
       );
     }
-    _seenOfflineNonces.add(replayKey);
-    while (_seenOfflineNonces.length > maxSeenOfflineNonces) {
-      _seenOfflineNonces.remove(_seenOfflineNonces.first);
+    seenForPeer.add(replayKey);
+    while (seenForPeer.length > maxSeenOfflineNoncesPerPeer) {
+      seenForPeer.remove(seenForPeer.first);
     }
 
-    final existing = _peers[body.deviceId];
     _peers[body.deviceId] = PeerPresence(
       deviceId: body.deviceId,
       runState: body.reason == OfflineReason.sleep

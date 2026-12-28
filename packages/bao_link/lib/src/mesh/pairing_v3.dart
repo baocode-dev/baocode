@@ -64,24 +64,46 @@ String formatShortCode(String code) {
   return '${normalized.substring(0, 4)}-${normalized.substring(4, 8)}';
 }
 
-/// Normalizes a user-entered Crockford Base32 8-character pairing short code:
-/// strips `-`, whitespace, and `_`; uppercases; maps `I`/`L` -> `1` and
-/// `O` -> `0`; validates length 8 and alphabet membership.
+/// Normalizes a user-entered Crockford Base32 8-character pairing short code
+/// using strict ASCII code-unit matching (rejects Unicode case-folding chars
+/// such as `U+017F` `ſ` or ligatures): strips ASCII `-`, `_`, and whitespace;
+/// uppercases ASCII `a-z`; maps `I`/`L` -> `1` and `O` -> `0`; validates length
+/// 8 and Crockford alphabet membership.
 ///
 /// Throws [FormatException] if invalid.
 String normalizeShortCode(String input) {
   final out = StringBuffer();
   for (var i = 0; i < input.length; i++) {
-    final ch = input[i];
-    if (ch == '-' || ch == '_' || ch.trim().isEmpty) continue;
-    final upper = ch.toUpperCase();
-    final mapped = switch (upper) {
-      'I' || 'L' => '1',
-      'O' => '0',
-      _ => upper,
-    };
+    var code = input.codeUnitAt(i);
+    // Reject non-ASCII code units immediately (no Unicode case folding).
+    if (code > 0x7f) {
+      throw FormatException('Non-ASCII character in short code', input);
+    }
+    // Skip ASCII separators and whitespace: '-', '_', ' ', '\t', '\r', '\n'.
+    if (code == 0x2d ||
+        code == 0x5f ||
+        code == 0x20 ||
+        code == 0x09 ||
+        code == 0x0d ||
+        code == 0x0a) {
+      continue;
+    }
+    // Uppercase strictly ASCII 'a'..'z'.
+    if (code >= 0x61 && code <= 0x7a) {
+      code -= 0x20;
+    }
+    // Crockford aliases: I/L -> 1, O -> 0.
+    if (code == 0x49 || code == 0x4c) {
+      code = 0x31;
+    } else if (code == 0x4f) {
+      code = 0x30;
+    }
+    final mapped = String.fromCharCode(code);
     if (!crockfordAlphabet.contains(mapped)) {
-      throw FormatException('Invalid Crockford Base32 character "$ch"', input);
+      throw FormatException(
+        'Invalid Crockford Base32 character "$mapped"',
+        input,
+      );
     }
     out.write(mapped);
   }
@@ -94,6 +116,9 @@ String normalizeShortCode(String input) {
   }
   return result;
 }
+
+/// Required byte length for SAS handshake nonces.
+const int sasNonceLength = 16;
 
 /// Computes the symmetric 6-digit Short Authentication String (`XXX-XXX`) per
 /// `docs/protocol-v3.md` §8.1.7:
@@ -112,6 +137,9 @@ String computeSasCodeV3({
 }) {
   if (publicKeyA.length != 32 || publicKeyB.length != 32) {
     throw ArgumentError('Ed25519 public keys must be 32 bytes');
+  }
+  if (nonceA.length != sasNonceLength || nonceB.length != sasNonceLength) {
+    throw ArgumentError('SAS nonces must be exactly $sasNonceLength bytes');
   }
   final (pkLow, pkHigh) = _compareLex(publicKeyA, publicKeyB) <= 0
       ? (publicKeyA, publicKeyB)
@@ -167,11 +195,14 @@ class SasChallenge {
   bool isExpiredAt(int nowMs) => nowMs >= expiresAtMs;
 }
 
-/// Rendezvous KDF / PAKE mode matching `baocode.v3.RendezvousKdf`.
+/// Rendezvous KDF / PAKE mode matching `baocode.v3.RendezvousKdf` plus the
+/// explicit pure-Dart fallback identifier so callers never mislabel PBKDF2 as
+/// Argon2id.
 enum RendezvousKdfType {
   pakeCpace('pake_cpace'),
   pakeSpake2('pake_spake2'),
-  argon2id('argon2id');
+  argon2id('argon2id'),
+  pbkdf2Sha256('pbkdf2_sha256');
 
   const RendezvousKdfType(this.wireName);
 
@@ -191,6 +222,9 @@ enum RendezvousKdfType {
 /// Production hosts plug in native Argon2id (e.g. via Rust FFI) matching the
 /// spec parameters. Pure-Dart environments may use [Pbkdf2FallbackDeriver].
 abstract interface class RendezvousKeyDeriver {
+  /// Explicit wire KDF identifier matching this deriver's algorithm.
+  RendezvousKdfType get kdfType;
+
   Uint8List derive({
     required Uint8List secret,
     required Uint8List salt,
@@ -201,11 +235,15 @@ abstract interface class RendezvousKeyDeriver {
 /// Pure-Dart PBKDF2-HMAC-SHA256 fallback deriver used when native Argon2id is
 /// not injected.
 ///
-/// Keep [iterations] high in production; unit tests may inject a lower count.
+/// Always identifies itself as [RendezvousKdfType.pbkdf2Sha256] (never
+/// masquerades as `argon2id`).
 final class Pbkdf2FallbackDeriver implements RendezvousKeyDeriver {
   const Pbkdf2FallbackDeriver({this.iterations = 10000});
 
   final int iterations;
+
+  @override
+  RendezvousKdfType get kdfType => RendezvousKdfType.pbkdf2Sha256;
 
   @override
   Uint8List derive({
@@ -359,7 +397,7 @@ class RendezvousEnvelope {
     required String shortCode,
     required RendezvousOffer offer,
     RendezvousKeyDeriver kdf = const Pbkdf2FallbackDeriver(),
-    RendezvousKdfType kdfType = RendezvousKdfType.argon2id,
+    RendezvousKdfType? kdfType,
     Uint8List? salt,
     Uint8List? nonce,
     Uint8List? pakeMsg,
@@ -367,6 +405,13 @@ class RendezvousEnvelope {
   }) {
     if (!RendezvousSlots.isValidSlot(slot)) {
       throw FormatException('Invalid rendezvous slot (expected 32 hex)', slot);
+    }
+    final resolvedKdfType = kdfType ?? kdf.kdfType;
+    if (resolvedKdfType != kdf.kdfType) {
+      throw ArgumentError(
+        'Envelope kdfType (${resolvedKdfType.wireName}) must match deriver '
+        '(${kdf.kdfType.wireName})',
+      );
     }
     final normalized = normalizeShortCode(shortCode);
     final envSalt = salt ?? randomBytes(16);
@@ -390,7 +435,7 @@ class RendezvousEnvelope {
     );
     return RendezvousEnvelope(
       slot: slot,
-      kdfType: kdfType,
+      kdfType: resolvedKdfType,
       salt: envSalt,
       pakeMsg: pakeMsg,
       nonce: envNonce,
@@ -430,18 +475,35 @@ class RendezvousEnvelope {
   final Uint8List ciphertext;
   final int ttlSeconds;
 
-  /// Decrypts and authenticates this envelope under [shortCode].
+  /// Decrypts and authenticates this envelope under [shortCode], strictly
+  /// binding [slot] to [expectedSlot] and verifying [kdfType] matches [kdf].
   ///
-  /// Throws [AeadAuthenticationException] on wrong code, tampered AAD/slot, or
-  /// modified ciphertext. Throws [FormatException] if the offer is expired when
-  /// [nowMs] is provided.
+  /// Throws [AeadAuthenticationException] on slot mismatch (cross-slot
+  /// reflection), KDF mismatch, wrong code, tampered AAD, or modified
+  /// ciphertext. Throws [FormatException] if the offer is expired when [nowMs]
+  /// is provided.
   RendezvousOffer open({
+    required String expectedSlot,
     required String shortCode,
     RendezvousKeyDeriver kdf = const Pbkdf2FallbackDeriver(),
     int? nowMs,
   }) {
+    if (!RendezvousSlots.isValidSlot(expectedSlot)) {
+      throw FormatException('Invalid expected rendezvous slot', expectedSlot);
+    }
     if (!RendezvousSlots.isValidSlot(slot)) {
       throw FormatException('Invalid rendezvous slot', slot);
+    }
+    if (slot != expectedSlot) {
+      throw const AeadAuthenticationException(
+        'Envelope slot does not match expected slot',
+      );
+    }
+    if (kdfType != kdf.kdfType) {
+      throw AeadAuthenticationException(
+        'Envelope KDF (${kdfType.wireName}) does not match deriver '
+        '(${kdf.kdfType.wireName})',
+      );
     }
     final normalized = normalizeShortCode(shortCode);
     final key = kdf.derive(
@@ -453,7 +515,7 @@ class RendezvousEnvelope {
       key: key,
       nonce: nonce,
       ciphertextWithTag: ciphertext,
-      aad: rendezvousAad(slot),
+      aad: rendezvousAad(expectedSlot),
     );
     final decoded = jsonDecode(utf8.decode(plaintext));
     if (decoded is! Map<String, Object?>) {
@@ -557,7 +619,7 @@ class RendezvousClient {
     final response = await transport.send(
       method: 'PUT',
       uri: _slotUri(envelope.slot),
-      headers: const {'content-type': 'application/json'},
+      headers: const {'content-type': 'application/octet-stream'},
       body: payload,
       timeout: const Duration(seconds: 15),
     );
@@ -573,6 +635,9 @@ class RendezvousClient {
 
   /// Long-polls [slot] for up to [waitSeconds] (default 30s) and consumes the
   /// single-use mailbox entry. Returns `null` on `404 Not Found`.
+  ///
+  /// Rejects responses whose envelope `slot` does not match the requested
+  /// [slot] (cross-slot reflection protection).
   Future<RendezvousEnvelope?> get(String slot, {int waitSeconds = 30}) async {
     final response = await transport.send(
       method: 'GET',
@@ -581,7 +646,15 @@ class RendezvousClient {
     );
     if (response.statusCode == 404) return null;
     if (response.statusCode == 200) {
-      return RendezvousEnvelope.fromBytes(response.body);
+      final envelope = RendezvousEnvelope.fromBytes(response.body);
+      if (envelope.slot != slot) {
+        throw RendezvousException(
+          response.statusCode,
+          'Cross-slot reflection rejected: expected $slot, '
+          'got ${envelope.slot}',
+        );
+      }
+      return envelope;
     }
     throw RendezvousException(
       response.statusCode,

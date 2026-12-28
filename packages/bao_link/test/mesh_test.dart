@@ -98,6 +98,7 @@ RosterEvent _revokeMember(
 
 class _FakeRendezvousTransport implements RendezvousHttpTransport {
   final List<(String, Uri, Uint8List?)> calls = [];
+  Map<String, String> lastHeaders = const {};
   RendezvousHttpResponse Function(String method, Uri uri, Uint8List? body)?
   handler;
 
@@ -110,6 +111,7 @@ class _FakeRendezvousTransport implements RendezvousHttpTransport {
     Duration? timeout,
   }) async {
     calls.add((method, uri, body));
+    lastHeaders = headers;
     final fn = handler;
     if (fn == null) {
       return RendezvousHttpResponse(statusCode: 500, body: Uint8List(0));
@@ -599,6 +601,17 @@ void main() {
 
         // Local arbitration resolves the conflict and tombstones the loser.
         final conflict = log.pendingConflicts.single;
+        // Conflicting admin MUST NOT revoke an innocent third member.
+        final memberC = LinkIdentity.generate();
+        final blockedRevoke = _revokeMember(
+          adminA,
+          groupId: 'group-1',
+          seq: 4,
+          prev: log.headEventIds,
+          targetDeviceId: memberC.id,
+        );
+        expect(log.applyEvent(blockedRevoke).reason, 'actor_in_conflict_hold');
+
         expect(
           log.resolveConflict(
             conflictId: conflict.conflictId,
@@ -612,6 +625,107 @@ void main() {
         expect(log.isActiveMember(adminB.id), isFalse);
       },
     );
+
+    test('tsMs rollback + colluder admin branch triggers conflictHold', () {
+      final adminA = LinkIdentity.generate();
+      final adminB = LinkIdentity.generate();
+      final colluder = LinkIdentity.generate();
+      final innocent = LinkIdentity.generate();
+
+      final log = RosterLog();
+      final genesis = _createGroup(adminA, tsMs: 100);
+      log.applyEvent(genesis);
+
+      final addB = _addMember(
+        adminA,
+        groupId: 'group-1',
+        seq: 2,
+        prev: [genesis.eventId],
+        member: adminB,
+        governance: GovernanceRole.admin,
+        tsMs: 200,
+      );
+      log.applyEvent(addB);
+
+      final addInnocent = _addMember(
+        adminA,
+        groupId: 'group-1',
+        seq: 3,
+        prev: [addB.eventId],
+        member: innocent,
+        tsMs: 300,
+      );
+      log.applyEvent(addInnocent);
+
+      // Attacker branch rolls tsMs way back (ts=1, ts=2) to try to preempt
+      // adminA's concurrent revoke (ts=3000) via a colluder admin.
+      final addColluder = _addMember(
+        adminB,
+        groupId: 'group-1',
+        seq: 4,
+        prev: [addInnocent.eventId],
+        member: colluder,
+        governance: GovernanceRole.admin,
+        tsMs: 1,
+      );
+      final colluderRevokesA = _revokeMember(
+        colluder,
+        groupId: 'group-1',
+        seq: 5,
+        prev: [addColluder.eventId],
+        targetDeviceId: adminA.id,
+        tsMs: 2,
+      );
+      final aRevokesB = _revokeMember(
+        adminA,
+        groupId: 'group-1',
+        seq: 4,
+        prev: [addInnocent.eventId],
+        targetDeviceId: adminB.id,
+        tsMs: 3000,
+      );
+
+      // Apply attacker branch first to confirm order & tsMs cannot win.
+      log.applyEvent(addColluder);
+      log.applyEvent(colluderRevokesA);
+      final res = log.applyEvent(aRevokesB);
+
+      expect(res.status, RosterApplyStatus.applied);
+      expect(log.conflictHold, isTrue);
+      expect(log.isRevoked(adminA.id), isFalse);
+      expect(log.isRevoked(adminB.id), isFalse);
+      expect(log.isAdmin(adminA.id), isFalse);
+      expect(log.isAdmin(adminB.id), isFalse);
+      expect(log.isAdmin(colluder.id), isFalse);
+
+      // A conflicting admin cannot revoke an innocent member even from an
+      // earlier pre-conflict parent.
+      final sneakyRevoke = _revokeMember(
+        adminB,
+        groupId: 'group-1',
+        seq: 5,
+        prev: [addInnocent.eventId],
+        targetDeviceId: innocent.id,
+        tsMs: 1,
+      );
+      expect(log.applyEvent(sneakyRevoke).reason, 'actor_in_conflict_hold');
+      expect(log.isActiveMember(innocent.id), isTrue);
+
+      // Arbitrating in favor of adminA revokes both adminB and colluder.
+      final conflict = log.pendingConflicts.single;
+      expect(
+        log.resolveConflict(
+          conflictId: conflict.conflictId,
+          keepAdminDeviceId: adminA.id,
+        ),
+        isTrue,
+      );
+      expect(log.conflictHold, isFalse);
+      expect(log.isAdmin(adminA.id), isTrue);
+      expect(log.isRevoked(adminB.id), isTrue);
+      expect(log.isRevoked(colluder.id), isTrue);
+      expect(log.isActiveMember(innocent.id), isTrue);
+    });
   });
 
   group('PresenceTracker', () {
@@ -703,10 +817,102 @@ void main() {
             atMs: 20000,
           ),
         );
-        expect(tracker.handleGoingOffline(goingOffline).accepted, isTrue);
+        expect(
+          tracker.handleGoingOffline(goingOffline, nowMs: 21000).accepted,
+          isTrue,
+        );
         expect(tracker.statusOf(laptop.id)!.runState, DeviceRunState.sleeping);
         expect(
-          tracker.handleGoingOffline(goingOffline).reason,
+          tracker.handleGoingOffline(goingOffline, nowMs: 21000).reason,
+          'replayed_offline_nonce',
+        );
+
+        // Zero/negative TTL beacons rejected.
+        final zeroTtl = PresenceBeacon.sign(
+          identity: laptop,
+          body: PresenceBeaconBody(
+            deviceId: laptop.id,
+            groupId: 'mesh-alpha',
+            runState: DeviceRunState.onlineInteractive,
+            seq: 3,
+            ttlSeconds: 0,
+            tsMs: 25000,
+          ),
+        );
+        expect(
+          tracker.handlePresenceBeacon(zeroTtl, nowMs: 25000).reason,
+          'invalid_beacon_ttl',
+        );
+
+        // Out-of-window and stale GoingOffline notices rejected.
+        final outOfWindow = GoingOfflineNotice.sign(
+          identity: laptop,
+          body: GoingOfflineBody(
+            deviceId: laptop.id,
+            groupId: 'mesh-alpha',
+            nonce: randomBytes(16),
+            reason: OfflineReason.quit,
+            atMs: 20000,
+          ),
+        );
+        expect(
+          tracker.handleGoingOffline(outOfWindow, nowMs: 999999999).reason,
+          'offline_notice_out_of_window',
+        );
+
+        final staleOffline = GoingOfflineNotice.sign(
+          identity: laptop,
+          body: GoingOfflineBody(
+            deviceId: laptop.id,
+            groupId: 'mesh-alpha',
+            nonce: randomBytes(16),
+            reason: OfflineReason.quit,
+            atMs: 19999,
+          ),
+        );
+        expect(
+          tracker.handleGoingOffline(staleOffline, nowMs: 20000).reason,
+          'stale_offline_notice',
+        );
+
+        // Per-peer replay cache isolation: noisy admin cannot evict laptop's
+        // seen offline nonce.
+        final noisyTracker = PresenceTracker(
+          roster: log,
+          maxSeenOfflineNoncesPerPeer: 2,
+        );
+        final laptopOff = GoingOfflineNotice.sign(
+          identity: laptop,
+          body: GoingOfflineBody(
+            deviceId: laptop.id,
+            groupId: 'mesh-alpha',
+            nonce: randomBytes(16),
+            reason: OfflineReason.sleep,
+            atMs: 1000,
+          ),
+        );
+        expect(
+          noisyTracker.handleGoingOffline(laptopOff, nowMs: 1000).accepted,
+          isTrue,
+        );
+        for (var i = 0; i < 10; i++) {
+          final spam = GoingOfflineNotice.sign(
+            identity: admin,
+            body: GoingOfflineBody(
+              deviceId: admin.id,
+              groupId: 'mesh-alpha',
+              nonce: randomBytes(16),
+              reason: OfflineReason.quit,
+              atMs: 1000 + i,
+            ),
+          );
+          expect(
+            noisyTracker.handleGoingOffline(spam, nowMs: 1000 + i).accepted,
+            isTrue,
+          );
+        }
+        expect(
+          noisyTracker.handleGoingOffline(laptopOff, nowMs: 1000).reason,
           'replayed_offline_nonce',
         );
       },
@@ -728,6 +934,13 @@ void main() {
         expect(normalizeShortCode('ab-cd io l1'), 'ABCD1011');
         expect(() => normalizeShortCode('ABCD123U'), throwsFormatException);
         expect(() => normalizeShortCode('ABC123'), throwsFormatException);
+        // Reject non-ASCII Unicode case-folding characters (e.g. long s `ſ`).
+        expect(
+          () => normalizeShortCode('AB\u017fD1234'),
+          throwsFormatException,
+        );
+        expect(() => normalizeShortCode('ＡBCD1234'), throwsFormatException);
+        expect(() => normalizeShortCode('\ufb06CD1234'), throwsFormatException);
       },
     );
 
@@ -752,6 +965,26 @@ void main() {
 
       expect(sasFromA, matches(RegExp(r'^\d{3}-\d{3}$')));
       expect(sasFromA, sasFromB);
+
+      // Non-16-byte nonces are rejected.
+      expect(
+        () => computeSasCodeV3(
+          publicKeyA: a.publicKey,
+          publicKeyB: b.publicKey,
+          nonceA: Uint8List(0),
+          nonceB: nonceB,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => computeSasCodeV3(
+          publicKeyA: a.publicKey,
+          publicKeyB: b.publicKey,
+          nonceA: randomBytes(8),
+          nonceB: nonceB,
+        ),
+        throwsArgumentError,
+      );
 
       // Different nonce produces a different challenge (checked against distinct
       // nonce pair).
@@ -799,8 +1032,21 @@ void main() {
         offer: offer,
         kdf: fastKdf,
       );
+      // Fallback PBKDF2 deriver never masquerades as argon2id.
+      expect(env.kdfType, RendezvousKdfType.pbkdf2Sha256);
+      expect(
+        () => RendezvousEnvelope.seal(
+          slot: slots1.slotInit,
+          shortCode: 'AB120110',
+          offer: offer,
+          kdf: fastKdf,
+          kdfType: RendezvousKdfType.argon2id,
+        ),
+        throwsArgumentError,
+      );
 
       final opened = env.open(
+        expectedSlot: slots1.slotInit,
         shortCode: 'ab12-oil0',
         kdf: fastKdf,
         nowMs: 10000,
@@ -808,13 +1054,27 @@ void main() {
       expect(opened.deviceId, peer.id);
       expect(opened.deviceName, 'Studio Mac');
 
-      // Wrong short code fails.
+      // Cross-slot reflection rejected before decryption.
       expect(
-        () => env.open(shortCode: 'ZZZZ-ZZZZ', kdf: fastKdf),
+        () => env.open(
+          expectedSlot: slots1.slotResp,
+          shortCode: 'ab12-oil0',
+          kdf: fastKdf,
+        ),
         throwsA(isA<AeadAuthenticationException>()),
       );
 
-      // Swapped slot breaks AAD binding.
+      // Wrong short code fails.
+      expect(
+        () => env.open(
+          expectedSlot: slots1.slotInit,
+          shortCode: 'ZZZZ-ZZZZ',
+          kdf: fastKdf,
+        ),
+        throwsA(isA<AeadAuthenticationException>()),
+      );
+
+      // Swapped slot breaks expectedSlot / AAD binding.
       final wrongSlotEnv = RendezvousEnvelope(
         slot: slots1.slotResp,
         kdfType: env.kdfType,
@@ -823,13 +1083,39 @@ void main() {
         ciphertext: env.ciphertext,
       );
       expect(
-        () => wrongSlotEnv.open(shortCode: 'AB120110', kdf: fastKdf),
+        () => wrongSlotEnv.open(
+          expectedSlot: slots1.slotResp,
+          shortCode: 'AB120110',
+          kdf: fastKdf,
+        ),
+        throwsA(isA<AeadAuthenticationException>()),
+      );
+
+      // Tampered KDF label rejected.
+      final wrongKdfEnv = RendezvousEnvelope(
+        slot: slots1.slotInit,
+        kdfType: RendezvousKdfType.argon2id,
+        salt: env.salt,
+        nonce: env.nonce,
+        ciphertext: env.ciphertext,
+      );
+      expect(
+        () => wrongKdfEnv.open(
+          expectedSlot: slots1.slotInit,
+          shortCode: 'AB120110',
+          kdf: fastKdf,
+        ),
         throwsA(isA<AeadAuthenticationException>()),
       );
 
       // Expired offer rejected.
       expect(
-        () => env.open(shortCode: 'AB120110', kdf: fastKdf, nowMs: 60000),
+        () => env.open(
+          expectedSlot: slots1.slotInit,
+          shortCode: 'AB120110',
+          kdf: fastKdf,
+          nowMs: 60000,
+        ),
         throwsFormatException,
       );
     });
@@ -895,9 +1181,17 @@ void main() {
           transport: fake,
         );
         await client.put(env);
+        expect(fake.lastHeaders['content-type'], 'application/octet-stream');
         await expectLater(
           () => client.put(env),
           throwsA(isA<RendezvousConflictException>()),
+        );
+
+        // Cross-slot reflection returned by a malicious relay is rejected.
+        stored[slots.slotResp] = env.toBytes();
+        await expectLater(
+          () => client.get(slots.slotResp, waitSeconds: 30),
+          throwsA(isA<RendezvousException>()),
         );
 
         final fetched = await client.get(slots.slotInit, waitSeconds: 30);
@@ -911,7 +1205,7 @@ void main() {
         // Oversized envelope (>4096 B) rejected locally.
         final huge = RendezvousEnvelope(
           slot: slots.slotResp,
-          kdfType: RendezvousKdfType.argon2id,
+          kdfType: RendezvousKdfType.pbkdf2Sha256,
           salt: randomBytes(16),
           nonce: randomBytes(24),
           ciphertext: randomBytes(4100),
@@ -979,7 +1273,13 @@ void main() {
           final fetched = await client.get(slots.slotConfirm, waitSeconds: 5);
           expect(fetched, isNotNull);
           expect(
-            fetched!.open(shortCode: 'WXYZ2345', kdf: fastKdf).deviceId,
+            fetched!
+                .open(
+                  expectedSlot: slots.slotConfirm,
+                  shortCode: 'WXYZ2345',
+                  kdf: fastKdf,
+                )
+                .deviceId,
             peer.id,
           );
           await client.delete(slots.slotConfirm);
@@ -989,6 +1289,28 @@ void main() {
         }
       },
     );
+
+    test('IoRendezvousHttpTransport caps oversized response bodies', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        req.response.statusCode = 200;
+        req.response.add(Uint8List(1024));
+        await req.response.close();
+      });
+      final transport = IoRendezvousHttpTransport(maxResponseBytes: 256);
+      try {
+        await expectLater(
+          () => transport.send(
+            method: 'GET',
+            uri: Uri.parse('http://127.0.0.1:${server.port}/v1/rendezvous'),
+          ),
+          throwsA(isA<RendezvousException>()),
+        );
+      } finally {
+        transport.close(force: true);
+        await server.close(force: true);
+      }
+    });
 
     test(
       'ApprovalTicket verifies valid admin and rejects expired/non-admin',
@@ -1178,6 +1500,31 @@ void main() {
           isFalse,
         );
 
+        // files.project with non-empty allowlist rejects null/empty/non-String.
+        store.grant(
+          peer,
+          CapabilityGrant(
+            scope: MeshScope.filesProject,
+            allowlist: const ['proj-a'],
+          ),
+        );
+        expect(
+          guard.authorize(peer, MeshScope.filesProject, detail: 'proj-a'),
+          isA<AuthAllowed>(),
+        );
+        expect(
+          guard.authorize(peer, MeshScope.filesProject),
+          isA<PermissionRequired>(),
+        );
+        expect(
+          guard.authorize(peer, MeshScope.filesProject, detail: ''),
+          isA<PermissionRequired>(),
+        );
+        expect(
+          guard.authorize(peer, MeshScope.filesProject, detail: 'proj-b'),
+          isA<PermissionRequired>(),
+        );
+
         // Revoking a scope increments policyRevision and fires listener sync.
         final prevRev = store.policyRevision;
         store.revoke(
@@ -1288,6 +1635,59 @@ void main() {
           ),
         );
         expect(nonLoop, isA<PermissionRequired>());
+
+        // Ambiguous / octal / signed / IPv4-zone strings must be rejected.
+        for (final ambiguous in const [
+          '127.0.0.1%evil',
+          '0177.0.0.1',
+          '0251.0376.0251.0376',
+          '+127.0.0.1',
+          '-127.0.0.1',
+          '+::1',
+        ]) {
+          expect(
+            ParsedIp.tryParse(ambiguous),
+            isNull,
+            reason: 'must reject $ambiguous',
+          );
+        }
+
+        // Spoofed host IP literal with different resolvedIp must be denied.
+        store.grant(
+          peer,
+          CapabilityGrant(
+            scope: MeshScope.remoteTunnelConnect,
+            allowlist: const ['127.0.0.1:8080', '10.0.0.5:5432', 'db.lan:5432'],
+          ),
+        );
+        final spoofed = guard.authorize(
+          peer,
+          MeshScope.remoteTunnelConnect,
+          detail: TunnelTarget(
+            host: '127.0.0.1',
+            port: 8080,
+            resolvedIps: const ['10.0.0.5'],
+          ),
+        );
+        expect(spoofed, isA<PermissionRequired>());
+        expect((spoofed as PermissionRequired).canPrompt, isFalse);
+
+        // Canonical IP output returned in validatedIps.
+        store.grant(
+          peer,
+          CapabilityGrant(scope: MeshScope.remoteTunnelConnect),
+        );
+        final loopV6 = guard.authorize(
+          peer,
+          MeshScope.remoteTunnelConnect,
+          detail: TunnelTarget(
+            host: '0:0:0:0:0:0:0:1',
+            port: 8080,
+            resolvedIps: const ['0:0:0:0:0:0:0:1'],
+          ),
+        );
+        expect(loopV6, isA<AuthAllowed>());
+        expect((loopV6 as AuthAllowed).validatedIps, const ['::1']);
 
         // Explicit allowlist permits specific non-loopback IP:port, yet still
         // hard-blocks IMDS even if someone erroneously allowlisted it!
@@ -1418,6 +1818,23 @@ void main() {
           ),
           isA<PermissionRequired>(),
         );
+
+        // Option injection, comma chaining, and whitespace are policy-denied.
+        for (final badAlias in const [
+          '-oProxyCommand=id',
+          'bastion,internal',
+          'bastion internal',
+          'bastion\ninternal',
+        ]) {
+          final denied = guard.authorize(
+            peer,
+            MeshScope.remoteSshJump,
+            detail: SshJumpTarget(hostAlias: badAlias),
+          );
+          expect(denied, isA<PermissionRequired>(), reason: 'bad: $badAlias');
+          expect((denied as PermissionRequired).canPrompt, isFalse);
+          expect(denied.errorCode, 'ERROR_CODE_POLICY_DENIED');
+        }
       },
     );
   });

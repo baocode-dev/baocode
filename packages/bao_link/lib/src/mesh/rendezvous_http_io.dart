@@ -6,14 +6,21 @@ import 'dart:typed_data';
 
 import 'pairing_v3.dart';
 
+/// Default upper bound for `/v1/rendezvous` HTTP response bodies (64 KiB) to
+/// prevent unbounded memory growth on hostile responses.
+const int rendezvousMaxResponseBytes = 64 * 1024;
+
 /// Default [RendezvousHttpTransport] backed by `dart:io`'s [HttpClient].
 class IoRendezvousHttpTransport implements RendezvousHttpTransport {
-  IoRendezvousHttpTransport({HttpClient? client})
-    : _client = client ?? HttpClient(),
-      _ownsClient = client == null;
+  IoRendezvousHttpTransport({
+    HttpClient? client,
+    this.maxResponseBytes = rendezvousMaxResponseBytes,
+  }) : _client = client ?? HttpClient(),
+       _ownsClient = client == null;
 
   final HttpClient _client;
   final bool _ownsClient;
+  final int maxResponseBytes;
 
   @override
   Future<RendezvousHttpResponse> send({
@@ -23,16 +30,35 @@ class IoRendezvousHttpTransport implements RendezvousHttpTransport {
     Uint8List? body,
     Duration? timeout,
   }) async {
+    HttpClientRequest? activeRequest;
     final future = () async {
       final request = await _client.openUrl(method, uri);
+      activeRequest = request;
       headers.forEach(request.headers.set);
       if (body != null) {
         request.contentLength = body.length;
         request.add(body);
       }
       final response = await request.close();
+      if (response.contentLength > maxResponseBytes) {
+        request.abort();
+        throw RendezvousException(
+          response.statusCode,
+          'Response Content-Length ${response.contentLength} exceeds '
+          '$maxResponseBytes byte limit',
+        );
+      }
       final builder = BytesBuilder(copy: false);
+      var total = 0;
       await for (final chunk in response) {
+        total += chunk.length;
+        if (total > maxResponseBytes) {
+          request.abort();
+          throw RendezvousException(
+            response.statusCode,
+            'Response body exceeds $maxResponseBytes byte limit',
+          );
+        }
         builder.add(chunk);
       }
       return RendezvousHttpResponse(
@@ -40,7 +66,14 @@ class IoRendezvousHttpTransport implements RendezvousHttpTransport {
         body: builder.takeBytes(),
       );
     }();
-    return timeout == null ? future : future.timeout(timeout);
+    if (timeout == null) return future;
+    return future.timeout(
+      timeout,
+      onTimeout: () {
+        activeRequest?.abort();
+        throw RendezvousException(408, 'Rendezvous HTTP request timed out');
+      },
+    );
   }
 
   /// Closes the underlying [HttpClient] if owned by this instance.
