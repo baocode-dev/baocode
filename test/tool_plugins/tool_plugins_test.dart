@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/feature_plugins.dart';
@@ -31,6 +32,11 @@ class _Runtime extends ToolRuntime {
 
   int follows = 0;
   int cancellations = 0;
+
+  void kept(String folder) {
+    this.folder = folder;
+    notifyListeners();
+  }
 
   @override
   void cancel() => cancellations++;
@@ -112,6 +118,7 @@ void main() {
   late List<_Runtime> runtimes;
   late List<String> keptOn;
   late ToolPlugins tools;
+  String? claudeSettings;
 
   setUp(() {
     keptOn = [];
@@ -124,9 +131,13 @@ void main() {
         runtimes.add(_Runtime(spec)..folder = '/kept/$id/bin');
         return runtimes.last;
       },
+      claudeSettings: () async => claudeSettings,
     );
   });
-  tearDown(() => tools.dispose());
+  tearDown(() {
+    tools.dispose();
+    claudeSettings = null;
+  });
 
   test('a tool the catalog lists is offered, off until the user turns it on: '
       'then local sessions get its hook, the one kept first on their PATH, '
@@ -307,7 +318,7 @@ void main() {
     manager.downloaded([
       {
         ...rtkEntry,
-        'tool': {...tool, 'binary': 'changed', 'hooks': {}},
+        'tool': {...tool, 'binary': 'changed', 'hooks': {}, 'agents': {}},
       },
     ]);
     expect(FeaturePlugins.isOn('rtk'), isFalse);
@@ -440,6 +451,10 @@ void main() {
       {'kernel': 'orbit', 'source': 'https://example.com/a/b'},
       {'kernel': 'orbit', 'source': 'https://github.com/a/b --force'},
       {'kernel': 'orbit', 'source': 'https://github.com/a/b/tree/main'},
+      {
+        'agents': ['orbit'],
+        'instructions': ' ',
+      },
     ]) {
       manager.downloaded([
         {..._addon('swift'), 'addon': addon},
@@ -448,8 +463,116 @@ void main() {
     }
   });
 
+  test('a tool with hooks for another agent: that agent is told of its folder '
+      'too, once it is kept, and nothing any more when it is off', () {
+    manager
+      ..installed = [_agent('codex'), _agent('comet')]
+      ..downloaded([rtkEntry]);
+    runtimes.single.folder = null;
+    FeaturePlugins.setOn('rtk', true);
+    // Its hook would fail each command.
+    expect(manager.configs, isEmpty);
+
+    runtimes.single.kept('/kept/rtk/bin');
+    final tool = rtkEntry['tool']! as Map<String, Object?>;
+    expect(manager.configs, {
+      'codex': {
+        'addons': {
+          'rtk': {
+            'path': '/kept/rtk/bin',
+            'hooks': (tool['agents']! as Map)['codex'],
+            'instructions': tool['instructions'],
+          },
+        },
+      },
+    });
+    // A new release kept in the same place: nothing new to tell.
+    runtimes.single.kept('/kept/rtk/bin');
+    expect(manager.updates, ['codex']);
+
+    FeaturePlugins.setOn('rtk', false);
+    expect(manager.configs['codex'], isEmpty);
+  });
+
+  group('words for several agents', () {
+    const entry = {
+      'id': 'calm',
+      'type': 'addon',
+      'label': 'Calm',
+      'addon': {
+        'agents': ['claude-code', 'codex'],
+        'instructions': 'Take your time.',
+      },
+    };
+    String? told() =>
+        ClaudeLaunchAdditions.snapshot().told(launch).instructions;
+
+    test('Claude Code is told by the app, the others by their plugins', () {
+      manager
+        ..installed = [_agent('codex'), _agent('comet')]
+        ..downloaded([entry]);
+      expect(FeaturePlugins.isOn('calm'), isFalse);
+      expect(told(), 'Be brief.');
+
+      FeaturePlugins.setOn('calm', true);
+      expect(told(), 'Be brief.\n\nTake your time.');
+      expect(manager.configs, {
+        'codex': {
+          'addons': {
+            'calm': {'instructions': 'Take your time.'},
+          },
+        },
+      });
+
+      FeaturePlugins.setOn('calm', false);
+      expect(told(), 'Be brief.');
+      expect(manager.configs['codex'], isEmpty);
+    });
+
+    test('a user whose Claude Code has the plugin already is not told '
+        'twice, from the session after it came', () async {
+      manager.downloaded([entry]);
+      FeaturePlugins.setOn('calm', true);
+      claudeSettings = '{"enabledPlugins": {"calm@market": true}}';
+      expect(told(), contains('Take your time.'));
+      await pumpEventQueue();
+      expect(told(), 'Be brief.');
+    });
+
+    test('what counts as having it', () {
+      String hook(String command) => jsonEncode({
+        'hooks': {
+          'SessionStart': [
+            {
+              'hooks': [
+                {'type': 'command', 'command': command},
+              ],
+            },
+          ],
+        },
+      });
+      for (final settings in [
+        '{"enabledPlugins": {"calm@market": true}}',
+        hook("export CLAUDE_PLUGIN_ROOT='/u/library/plugins/calm'; node x"),
+        hook(r'node C:\Users\u\plugins\calm\hook.js'),
+      ]) {
+        expect(claudeRuns('calm', settings), isTrue, reason: settings);
+      }
+      for (final settings in [
+        null,
+        'not json',
+        '{}',
+        '{"enabledPlugins": {"calm@market": false, "calmer@market": true}}',
+        '{"permissions": {"allow": ["Read(/u/plugins/calm/**)"]}}',
+        hook('/u/plugins/calm-down/hook.sh'),
+      ]) {
+        expect(claudeRuns('calm', settings), isFalse, reason: '$settings');
+      }
+    });
+  });
+
   test('the app names no tool: what they are is the catalog\'s to say', () {
-    final named = RegExp(r'\brtk\b|Rtk|RTK|agy-fast');
+    final named = RegExp(r'\brtk\b|Rtk|RTK|agy-fast|[Pp]onytail');
     for (final file in Directory('lib').listSync(recursive: true)) {
       if (file is! File) continue;
       if (!file.path.endsWith('.dart') && !file.path.endsWith('.arb')) continue;

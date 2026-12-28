@@ -34,6 +34,18 @@ const rtkEntry = <String, Object?>{
         },
       ],
     },
+    'agents': {
+      'codex': {
+        'PreToolUse': [
+          {
+            'matcher': 'Bash',
+            'hooks': [
+              {'type': 'command', 'command': 'rtk hook codex'},
+            ],
+          },
+        ],
+      },
+    },
     'instructions':
         '# Command output\n\nCommand output here is condensed to save '
         'tokens. Re-run a command as `rtk bypass <cmd>` only when its result '
