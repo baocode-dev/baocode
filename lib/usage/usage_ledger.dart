@@ -92,7 +92,17 @@ abstract interface class SessionUsageStorage {
   /// is given, shards overlapping those days are deleted; when both are null,
   /// all shards are deleted.
   Future<void> invalidateSessions({String? session, Set<String>? days});
+
+  /// Persists a flush batch off the UI isolate.
+  Future<void> flushBatch(UsageFlushBatch batch);
 }
+
+typedef UsageFlushBatch = ({
+  Map<String, List<String>> days,
+  Map<String, Map<String, ({List<String> lines, List<UsageCall> calls})>>
+  sessions,
+  Map<String, List<String>>? index,
+});
 
 /// Kept in memory only: under test, and where there are no files.
 class MemoryUsageStorage implements UsageStorage {
@@ -502,6 +512,7 @@ class UsageLedger extends ChangeNotifier {
   final Map<String, Map<String, String>> _shapeLinesByDay = {};
   final Set<String> _sessionShapesEmitted = {};
   Timer? _flush;
+  Future<void>? _flushInFlight;
   Timer? _notify;
 
   /// The sessions and agents labeled already in each day's file.
@@ -619,7 +630,7 @@ class UsageLedger extends ChangeNotifier {
       _sessionCosts[target]?.add(kept);
       _sessionInflight[target]?.add(kept);
     }
-    _flush ??= Timer(const Duration(milliseconds: 600), flush);
+    _flush ??= Timer(const Duration(milliseconds: 600), flushAsync);
     _changed();
     for (final target in targets) {
       _sessionVersions[target] = _version;
@@ -646,6 +657,7 @@ class UsageLedger extends ChangeNotifier {
   void flush() {
     _flush?.cancel();
     _flush = null;
+    if (_flushInFlight != null) return;
     final unwritten = Map.of(_unwritten);
     _unwritten.clear();
     final bySession = Map.of(_unwrittenBySession);
@@ -694,6 +706,41 @@ class UsageLedger extends ChangeNotifier {
             key: value.toList()..sort(),
         },
       });
+    }
+  }
+
+  /// Flushes pending records off the UI isolate when [storage] supports it.
+  Future<void> flushAsync() async {
+    while (true) {
+      while (_flushInFlight != null) {
+        await _flushInFlight;
+      }
+      _flush?.cancel();
+      _flush = null;
+      if (_unwritten.isEmpty && !(_indexChanged && _index != null)) return;
+      if (storage is! SessionUsageStorage) return flush();
+      final io = storage as SessionUsageStorage;
+      final done = Completer<void>();
+      _flushInFlight = done.future;
+      Map<String, List<String>>? idx;
+      try {
+        if (_indexChanged && _index != null && !_indexRead) await _sessions();
+        final days = Map.of(_unwritten), sessions = Map.of(_unwrittenBySession);
+        _unwritten.clear();
+        _unwrittenBySession.clear();
+        idx = _indexChanged && _index != null
+            ? _index!.map((k, v) => MapEntry(k, [...v]..sort()))
+            : null;
+        if (idx != null) _indexChanged = false;
+        await io.flushBatch((days: days, sessions: sessions, index: idx));
+      } on Object catch (error) {
+        if (idx != null) _indexChanged = true;
+        debugPrint('Usage flush failed: $error');
+        return;
+      } finally {
+        _flushInFlight = null;
+        done.complete();
+      }
     }
   }
 
@@ -779,16 +826,19 @@ class UsageLedger extends ChangeNotifier {
         _sessions().then((_) {
           _indexReading = false;
           notifyListeners();
-        }),
+        }, onError: (_) => _indexReading = false),
       );
     }
     return _index?[session]?.isNotEmpty ?? false;
   }
 
+  Future<Map<String, Object?>?>? _indexLoad;
   Future<void> _mergeIndex(Map<String, Set<String>> into) async {
-    _indexRead = true;
-    final json = await storage.readIndex();
+    final json = await (_indexLoad ??= storage.readIndex().whenComplete(
+      () => _indexLoad = null,
+    ));
     if (json != null) _applyIndexJson(json, into);
+    _indexRead = true;
   }
 
   static void _applyIndexJson(
@@ -814,7 +864,7 @@ class UsageLedger extends ChangeNotifier {
           day,
     ];
     if (missing.isNotEmpty) {
-      flush();
+      await flushAsync();
       final liveBefore = {
         for (final day in missing)
           if (day == today) day: _live[day]?.length ?? 0,
@@ -848,6 +898,7 @@ class UsageLedger extends ChangeNotifier {
 
   /// The calls from [from] till [until] (all kept, without them).
   Future<List<UsageCall>> range({DateTime? from, DateTime? until}) async {
+    await flushAsync();
     final kept = await storage.days();
     final pending = _unwritten.keys.where((day) => !kept.contains(day));
     final first = from == null ? null : dayOf(from);
@@ -1014,7 +1065,7 @@ class UsageLedger extends ChangeNotifier {
   }) async {
     final days = (await _sessions())[session]?.toList() ?? <String>[];
     if (days.isEmpty) return const [];
-    flush();
+    await flushAsync();
     final clearedBefore = _clearedVersion;
     final inflight = _sessionInflight[session] ??= <UsageCall>[];
     final before = inflight.length;
@@ -1067,7 +1118,7 @@ class UsageLedger extends ChangeNotifier {
   }
 
   Future<UsageSpace> space() async {
-    flush();
+    await flushAsync();
     final sizes = await storage.sizes();
     final traces = await storage.traceSizes();
     final days = {...sizes.keys, ...traces.keys}.toList()..sort();
@@ -1085,7 +1136,7 @@ class UsageLedger extends ChangeNotifier {
 
   /// Deletes the calls [spec] picks; how many days' files changed.
   Future<int> clear(UsageClearSpec spec) async {
-    flush();
+    await flushAsync();
     // The index whole, as it is kept again without what goes.
     await _sessions();
     final first = spec.from == null ? null : dayOf(spec.from!);
@@ -1198,7 +1249,7 @@ class UsageLedger extends ChangeNotifier {
         if (_index?.remove(target) != null) _indexChanged = true;
       }
     }
-    flush();
+    await flushAsync();
     _labeled.clear();
     _titles.clear();
     _changed();

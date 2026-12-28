@@ -185,6 +185,25 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }
 
   @override
+  Future<void> flushBatch(UsageFlushBatch batch) => Isolate.run(() {
+    for (final MapEntry(:key, :value) in batch.days.entries) {
+      final span = appendDayMeasured(key, value);
+      if (span == null) continue;
+      for (final e in (batch.sessions[key] ?? const {}).entries) {
+        appendSession(
+          e.key,
+          day: key,
+          lines: e.value.lines,
+          calls: e.value.calls,
+          dayOffsetBefore: span.before,
+          dayOffsetAfter: span.after,
+        );
+      }
+    }
+    if (batch.index case final s?) writeIndex({'v': 1, 's': s});
+  });
+
+  @override
   Future<void> invalidateSessions({String? session, Set<String>? days}) async {
     final folder = _sessionsDir;
     if (!await folder.exists()) return;
@@ -402,7 +421,7 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   void writeIndex(Map<String, Object?> index) {
     try {
       _index.parent.createSync(recursive: true);
-      final temp = File('${_index.path}.tmp')
+      final temp = File('${_index.path}.$pid.${Isolate.current.hashCode}.tmp')
         ..writeAsStringSync(jsonEncode(index), flush: true);
       temp.renameSync(_index.path);
     } on FileSystemException catch (error) {
@@ -466,21 +485,21 @@ _ShardMeta? _readMeta(File file, {String? expectedSession}) {
 
 void _writeMetaAtomic(File file, _ShardMeta meta) {
   file.parent.createSync(recursive: true);
-  final temp = File('${file.path}.$pid.tmp')
+  final temp = File('${file.path}.$pid.${Isolate.current.hashCode}.tmp')
     ..writeAsStringSync(jsonEncode(meta.toJson()), flush: true);
   temp.renameSync(file.path);
 }
 
 void _writeTextAtomic(File file, String text) {
   file.parent.createSync(recursive: true);
-  final temp = File('${file.path}.$pid.tmp')
+  final temp = File('${file.path}.$pid.${Isolate.current.hashCode}.tmp')
     ..writeAsStringSync(text, flush: true);
   temp.renameSync(file.path);
 }
 
 void _writeBytesAtomic(File file, Uint8List bytes) {
   file.parent.createSync(recursive: true);
-  final temp = File('${file.path}.$pid.tmp')
+  final temp = File('${file.path}.$pid.${Isolate.current.hashCode}.tmp')
     ..writeAsBytesSync(bytes, flush: true);
   temp.renameSync(file.path);
 }
