@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import 'ssh_launcher.dart' show SshTarget;
@@ -50,12 +51,17 @@ class SshAskpass {
   SshAskpass({
     this.pollInterval = const Duration(milliseconds: 100),
     bool? windows,
-  }) : windows = windows ?? Platform.isWindows;
+    @visibleForTesting Future<Directory> Function()? createRoot,
+  }) : windows = windows ?? Platform.isWindows,
+       _createRoot =
+           createRoot ??
+           (() => Directory.systemTemp.createTemp('baocode-askpass-'));
 
   /// Whether the scripts are Windows' ([windowsScript]) rather than `sh`'s.
   final bool windows;
 
   final Duration pollInterval;
+  final Future<Directory> Function() _createRoot;
 
   Future<Directory>? _root;
   int _runs = 0;
@@ -127,24 +133,61 @@ $out.Flush()
 exit 0
 ''';
 
-  /// The script `ssh` is given, in [_folder].
+  /// The script `ssh` is given, in [_ensureFolder].
   String get _scriptName => windows ? 'askpass.cmd' : 'askpass.sh';
+
+  /// All helper script files that must exist inside the askpass root folder.
+  List<String> get _scriptFiles =>
+      windows ? const ['askpass.cmd', 'askpass.ps1'] : const ['askpass.sh'];
+
+  Future<bool> _isRootIntact(Directory root) async {
+    if (!await root.exists()) return false;
+    for (final name in _scriptFiles) {
+      if (!await File(p.join(root.path, name)).exists()) return false;
+    }
+    return true;
+  }
+
+  Future<Directory> _startCreateRoot() {
+    late final Future<Directory> pending;
+    pending =
+        () async {
+          final root = await _createRoot();
+          final file = File(p.join(root.path, _scriptName));
+          if (windows) {
+            await file.writeAsString(windowsScript, flush: true);
+            await File(p.join(root.path, 'askpass.ps1'))
+                .writeAsString(powershellScript, flush: true);
+          } else {
+            await file.writeAsString(script, flush: true);
+            await Process.run('chmod', ['700', root.path, file.path]);
+          }
+          return root;
+        }().catchError((Object error, StackTrace stack) {
+          if (identical(_root, pending)) _root = null;
+          Error.throwWithStackTrace(error, stack);
+        });
+    return pending;
+  }
 
   /// The folder of the script and the runs' folders: made once, only the
   /// user's (`mkdtemp`; on Windows, the user's own temporary folder).
-  Future<Directory> get _folder => _root ??= () async {
-    final root = await Directory.systemTemp.createTemp('baocode-askpass-');
-    final file = File(p.join(root.path, _scriptName));
-    if (windows) {
-      await file.writeAsString(windowsScript, flush: true);
-      await File(p.join(root.path, 'askpass.ps1'))
-          .writeAsString(powershellScript, flush: true);
-    } else {
-      await file.writeAsString(script, flush: true);
-      await Process.run('chmod', ['700', root.path, file.path]);
+  /// Self-heals if the folder or its helper scripts were removed externally
+  /// (e.g. by a `%TEMP%` cleaner) or if a previous initialization failed.
+  Future<(Future<Directory>, Directory)> _ensureFolder() async {
+    final existing = _root;
+    if (existing != null) {
+      try {
+        final root = await existing;
+        if (await _isRootIntact(root)) return (existing, root);
+      } on Object {
+        // Cached initialization failed; recreate below.
+      }
+      if (identical(_root, existing)) _root = null;
     }
-    return root;
-  }();
+    final pending = _root ??= _startCreateRoot();
+    return (pending, await pending);
+  }
 
   /// A run of `ssh` for [target], its prompts answered by [prompter]
   /// until it is [AskpassRun.close]d.
@@ -153,16 +196,36 @@ exit 0
     SshPrompter prompter, {
     bool interactive = true,
   }) async {
-    final root = await _folder;
-    final folder = await Directory(p.join(root.path, '${_runs++}')).create();
-    return AskpassRun._(
-      target,
-      prompter,
-      folder,
-      p.join(root.path, _scriptName),
-      pollInterval,
-      interactive: interactive,
-    );
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final (handle, root) = await _ensureFolder();
+      final runDir = Directory(p.join(root.path, '${_runs++}'));
+      try {
+        final folder = await runDir.create(recursive: true);
+        if (!await _isRootIntact(root)) {
+          // Helper scripts disappeared concurrently while recreating the run
+          // directory (e.g. external %TEMP% cleanup TOCTOU race).
+          try {
+            await folder.delete(recursive: true);
+          } on FileSystemException {
+            // Best-effort cleanup.
+          }
+          if (identical(_root, handle)) _root = null;
+          if (attempt == 0) continue;
+        }
+        return AskpassRun._(
+          target,
+          prompter,
+          folder,
+          p.join(root.path, _scriptName),
+          pollInterval,
+          interactive: interactive,
+        );
+      } on PathNotFoundException {
+        if (identical(_root, handle)) _root = null;
+        if (attempt == 1) rethrow;
+      }
+    }
+    throw StateError('Unreachable');
   }
 }
 

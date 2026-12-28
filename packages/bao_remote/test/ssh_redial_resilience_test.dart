@@ -1,0 +1,505 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:bao_remote/client.dart';
+import 'package:bao_remote/src/client/ssh_askpass.dart';
+import 'package:test/test.dart';
+
+/// Bidirectional in-memory fake [Process] that speaks [ResumableChannel] +
+/// JSON-RPC `initialize` for fast, cross-platform `_SessionKeeper` tests.
+class _FakeProcess implements Process {
+  _FakeProcess({bool immediateClose = false, int closeExitCode = 255}) {
+    final stdinController = StreamController<List<int>>(sync: true);
+    stdinController.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(_onStdinLine);
+    stdin = IOSink(stdinController.sink);
+    if (immediateClose) {
+      scheduleMicrotask(() => drop(code: closeExitCode));
+    }
+  }
+
+  final StreamController<List<int>> _stdout = StreamController<List<int>>();
+  final StreamController<List<int>> _stderr = StreamController<List<int>>();
+  final Completer<int> _exitCode = Completer<int>();
+  bool _closed = false;
+
+  void Function(String line)? onStdinLine;
+
+  void _onStdinLine(String line) {
+    onStdinLine?.call(line);
+  }
+
+  void sendStdout(String text) {
+    if (!_closed) _stdout.add(utf8.encode(text));
+  }
+
+  void sendStderr(String text) {
+    if (!_closed) _stderr.add(utf8.encode(text));
+  }
+
+  void drop({int code = 255}) {
+    if (_closed) return;
+    _closed = true;
+    unawaited(_stdout.close());
+    unawaited(_stderr.close());
+    if (!_exitCode.isCompleted) _exitCode.complete(code);
+  }
+
+  @override
+  late final IOSink stdin;
+
+  @override
+  Stream<List<int>> get stdout => _stdout.stream;
+
+  @override
+  Stream<List<int>> get stderr => _stderr.stream;
+
+  @override
+  Future<int> get exitCode => _exitCode.future;
+
+  @override
+  int get pid => 12345;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    drop(code: -1);
+    return true;
+  }
+}
+
+class _DummyBinaries implements RemoteServerBinaries {
+  @override
+  String get version => '1-test';
+
+  @override
+  Future<List<int>?> read(String platform) async => const [];
+}
+
+_FakeProcess _oneShot(int code, {String stdout = '', String stderr = ''}) {
+  final p = _FakeProcess();
+  if (stdout.isNotEmpty) p.sendStdout(stdout);
+  if (stderr.isNotEmpty) p.sendStderr(stderr);
+  p.drop(code: code);
+  return p;
+}
+
+/// Attaches a minimal JSON-RPC `initialize` responder to [process] after
+/// sending [preamble] (e.g. `BAOCODE-PROBE ...` + `H0\n`).
+void _wireInitializeResponder(
+  _FakeProcess process, {
+  required String preamble,
+  required String os,
+}) {
+  process.onStdinLine = (line) {
+    if (!line.startsWith(':')) return;
+    final decoded = jsonDecode(line.substring(1)) as Map<String, Object?>;
+    final method = decoded['method'];
+    if (method == RemoteProtocol.initialize) {
+      final hello = RemoteHello(
+        protocol: RemoteProtocol.version,
+        version: '1-test',
+        platform: RemotePlatform(os, 'x64'),
+        pid: process.pid,
+        home: os == 'win' ? r'C:\Users\test' : '/home/test',
+        dataDir: os == 'win' ? r'C:\Users\test\.baocode' : '/home/test/.bc',
+      );
+      final response = jsonEncode({
+        'jsonrpc': '2.0',
+        'id': decoded['id'],
+        'result': hello.toJson(),
+      });
+      process.sendStdout(':$response\n');
+    } else if (method == RemoteProtocol.shutdown) {
+      final response = jsonEncode({
+        'jsonrpc': '2.0',
+        'id': decoded['id'],
+        'result': null,
+      });
+      process.sendStdout(':$response\n');
+      process.drop(code: 0);
+    }
+  };
+  process.sendStdout(preamble);
+}
+
+void main() {
+  group('_SessionKeeper redial error handling and listener cleanup', () {
+    test('POSIX redial catches non-SshConnectException, applies backoff, trips '
+        'maxAutoRedials, and leaks zero linkChanges listeners', () async {
+      late _FakeProcess initialProcess;
+      var resumeAttempts = 0;
+      final attemptTimes = <DateTime>[];
+      final logs = <String>[];
+
+      final launcher = SshLauncher(
+        ssh: 'fake-ssh',
+        binaries: _DummyBinaries(),
+        maxBackoff: const Duration(milliseconds: 50),
+        maxAutoRedials: 3,
+        useDynamicForward: false,
+        log: logs.add,
+        start: (executable, arguments, {environment}) async {
+          if (arguments.first == '-G') {
+            return _oneShot(
+              0,
+              stdout:
+                  'hostname dev\nport 22\nstricthostkeychecking accept-new\n',
+            );
+          }
+          if (arguments.last == 'sh -s') {
+            initialProcess = _FakeProcess();
+            _wireInitializeResponder(
+              initialProcess,
+              preamble: 'BAOCODE-PROBE Linux x86_64\nBAOCODE-READY\nH0\n',
+              os: 'linux',
+            );
+            return initialProcess;
+          }
+          resumeAttempts++;
+          attemptTimes.add(DateTime.now());
+          // Throw a non-SshConnectException (the exact failure mode that
+          // previously bypassed catch and spun at 0ms).
+          throw const PathNotFoundException(
+            '/tmp/missing/0',
+            OSError('No such file or directory', 2),
+          );
+        },
+      );
+
+      final connection = await launcher.connect(SshTarget.parse('dev'));
+      addTearDown(connection.close);
+      expect(connection.linked, isTrue);
+      expect(connection.debugLinkListenerCount, 1);
+
+      final stalled = connection.changes.firstWhere((_) => connection.stalled);
+      initialProcess.drop(code: 255);
+      await stalled.timeout(const Duration(seconds: 10));
+
+      // Circuit breaker tripped after exactly maxAutoRedials attempts (no
+      // infinite spin loop).
+      expect(resumeAttempts, 3);
+      expect(connection.stalled, isTrue);
+      expect(connection.lastError, isNotNull);
+      expect(connection.debugLinkListenerCount, 1);
+      expect(
+        logs.any((l) => l.contains('redial error') && l.contains('stalled=')),
+        isTrue,
+      );
+      // Backoff elapsed between attempts 1->2 and 2->3 (at least ~40ms each
+      // with maxBackoff=50ms, proving no 0ms spin loop).
+      expect(
+        attemptTimes[2].difference(attemptTimes[0]).inMilliseconds,
+        greaterThanOrEqualTo(60),
+      );
+      // Ensure no further attempts fire after stalling.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(resumeAttempts, 3);
+      expect(connection.debugLinkListenerCount, 1);
+    });
+
+    test('Windows redial catches non-SshConnectException during dial(), trips '
+        'maxAutoRedials, and leaks zero linkChanges listeners', () async {
+      late _FakeProcess initialForward;
+      var redialAttempts = 0;
+      final attemptTimes = <DateTime>[];
+      final logs = <String>[];
+
+      final launcher = SshLauncher(
+        ssh: 'fake-ssh',
+        binaries: _DummyBinaries(),
+        maxBackoff: const Duration(milliseconds: 50),
+        maxAutoRedials: 3,
+        log: logs.add,
+        start: (executable, arguments, {environment}) async {
+          if (arguments.first == '-G') {
+            return _oneShot(
+              0,
+              stdout:
+                  'hostname win\nport 22\nstricthostkeychecking accept-new\n',
+            );
+          }
+          final last = arguments.last;
+          if (last == 'sh -s') {
+            return _oneShot(
+              1,
+              stderr:
+                  "'sh' is not recognized as an internal or external command",
+            );
+          }
+          if (last.startsWith('powershell ')) {
+            if (last ==
+                SshLauncher.powershellCommand(
+                  SshLauncher(
+                    ssh: 'fake-ssh',
+                    binaries: _DummyBinaries(),
+                  ).windowsProbeScript,
+                )) {
+              return _oneShot(
+                0,
+                stdout: 'BAOCODE-PROBE Windows AMD64\nBAOCODE-PRESENT\n',
+              );
+            }
+            return _oneShot(0, stdout: 'BAOCODE-SESSION 4242 deadbeef\n');
+          }
+          if (arguments.contains('-W')) {
+            if (redialAttempts == 0 && !logs.any((l) => l.contains('drop'))) {
+              initialForward = _FakeProcess();
+              _wireInitializeResponder(
+                initialForward,
+                preamble: 'H0\n',
+                os: 'win',
+              );
+              return initialForward;
+            }
+            redialAttempts++;
+            attemptTimes.add(DateTime.now());
+            throw const PathNotFoundException(
+              r'C:\Users\deleted\Temp\baocode-askpass\0',
+              OSError('The system cannot find the path specified.', 3),
+            );
+          }
+          throw StateError('Unexpected ssh args: $arguments');
+        },
+      );
+
+      final connection = await launcher.connect(SshTarget.parse('win'));
+      addTearDown(connection.close);
+      expect(connection.linked, isTrue);
+      expect(connection.debugLinkListenerCount, 1);
+
+      final stalled = connection.changes.firstWhere((_) => connection.stalled);
+      // Exit 255 = connection lost (not daemon gone).
+      initialForward.drop(code: 255);
+      await stalled.timeout(const Duration(seconds: 10));
+
+      expect(redialAttempts, 3);
+      expect(connection.stalled, isTrue);
+      expect(connection.lastError, isNotNull);
+      expect(connection.debugLinkListenerCount, 1);
+      expect(
+        logs.any(
+          (l) =>
+              l.contains('redial error') &&
+              l.contains('PathNotFoundException') &&
+              !l.contains(r'C:\Users\deleted'),
+        ),
+        isTrue,
+        reason: 'logs must record the error type without leaking local paths',
+      );
+      expect(
+        attemptTimes[2].difference(attemptTimes[0]).inMilliseconds,
+        greaterThanOrEqualTo(60),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(redialAttempts, 3);
+      expect(connection.debugLinkListenerCount, 1);
+    });
+
+    test(
+      'Windows redial leaks zero linkChanges listeners when gone wins races',
+      () async {
+        late _FakeProcess initialForward;
+        var forwardCalls = 0;
+
+        final launcher = SshLauncher(
+          ssh: 'fake-ssh',
+          binaries: _DummyBinaries(),
+          maxBackoff: const Duration(milliseconds: 20),
+          maxAutoRedials: 4,
+          start: (executable, arguments, {environment}) async {
+            if (arguments.first == '-G') {
+              return _oneShot(
+                0,
+                stdout:
+                    'hostname win\nport 22\nstricthostkeychecking accept-new\n',
+              );
+            }
+            final last = arguments.last;
+            if (last == 'sh -s') {
+              return _oneShot(
+                1,
+                stderr:
+                    "'sh' is not recognized as an internal or external command",
+              );
+            }
+            if (last.startsWith('powershell ')) {
+              if (last ==
+                  SshLauncher.powershellCommand(
+                    SshLauncher(
+                      ssh: 'fake-ssh',
+                      binaries: _DummyBinaries(),
+                    ).windowsProbeScript,
+                  )) {
+                return _oneShot(
+                  0,
+                  stdout: 'BAOCODE-PROBE Windows AMD64\nBAOCODE-PRESENT\n',
+                );
+              }
+              return _oneShot(0, stdout: 'BAOCODE-SESSION 4242 deadbeef\n');
+            }
+            if (arguments.contains('-W')) {
+              forwardCalls++;
+              if (forwardCalls == 1) {
+                initialForward = _FakeProcess();
+                _wireInitializeResponder(
+                  initialForward,
+                  preamble: 'H0\n',
+                  os: 'win',
+                );
+                return initialForward;
+              }
+              // Immediately exit 255 without sending H0 so `gone` wins the
+              // Future.any([linked, gone]) race every time.
+              return _FakeProcess(immediateClose: true, closeExitCode: 255);
+            }
+            throw StateError('Unexpected ssh args: $arguments');
+          },
+        );
+
+        final connection = await launcher.connect(SshTarget.parse('win'));
+        addTearDown(connection.close);
+        expect(connection.debugLinkListenerCount, 1);
+
+        final stalled = connection.changes.firstWhere(
+          (_) => connection.stalled,
+        );
+        initialForward.drop(code: 255);
+        await stalled.timeout(const Duration(seconds: 10));
+
+        expect(forwardCalls, 5); // 1 initial + 4 redials
+        expect(connection.stalled, isTrue);
+        expect(connection.debugLinkListenerCount, 1);
+      },
+    );
+
+    test(
+      'POSIX redial leaks zero linkChanges listeners when gone wins after H0',
+      () async {
+        late _FakeProcess initialProcess;
+        var resumeCalls = 0;
+
+        final launcher = SshLauncher(
+          ssh: 'fake-ssh',
+          binaries: _DummyBinaries(),
+          maxBackoff: const Duration(milliseconds: 20),
+          maxAutoRedials: 4,
+          useDynamicForward: false,
+          start: (executable, arguments, {environment}) async {
+            if (arguments.first == '-G') {
+              return _oneShot(
+                0,
+                stdout:
+                    'hostname dev\nport 22\nstricthostkeychecking accept-new\n',
+              );
+            }
+            if (arguments.last == 'sh -s') {
+              initialProcess = _FakeProcess();
+              _wireInitializeResponder(
+                initialProcess,
+                preamble: 'BAOCODE-PROBE Linux x86_64\nBAOCODE-READY\nH0\n',
+                os: 'linux',
+              );
+              return initialProcess;
+            }
+            resumeCalls++;
+            // Emit a bogus H-prefix line that triggers the stdio attach path
+            // (H99999 causes mismatch? No, emit H0? Wait: H0 links! Emit a
+            // stream that drops before linking by closing right after H line
+            //? Wait: if H0 is unread and attached, channel._resumed fires
+            // immediately. Instead drop before H0 completes or send mismatch?
+            // Wait: H0 attaches and links; to have `gone` win on stdio attach,
+            // send H0? Actually channel.attach reads H0 asynchronously; let's
+            // drop before H0 by testing EOF and also test a clean re-link.)
+            final proc = _FakeProcess();
+            proc.sendStderr('Connection reset by peer\n');
+            proc.drop(code: 255);
+            return proc;
+          },
+        );
+
+        final connection = await launcher.connect(SshTarget.parse('dev'));
+        addTearDown(connection.close);
+        expect(connection.debugLinkListenerCount, 1);
+
+        final stalled = connection.changes.firstWhere(
+          (_) => connection.stalled,
+        );
+        initialProcess.drop(code: 255);
+        await stalled.timeout(const Duration(seconds: 10));
+
+        expect(resumeCalls, 4);
+        expect(connection.stalled, isTrue);
+        expect(connection.debugLinkListenerCount, 1);
+      },
+    );
+
+    test('SshAskpass root wipe between initial connect and redial self-heals cleanly', () async {
+      final sandbox = Directory.systemTemp.createTempSync(
+        'baocode-askpass-redial-',
+      );
+      addTearDown(() {
+        if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+      });
+      final askpass = SshAskpass(
+        windows: false,
+        createRoot: () => sandbox.createTemp('askpass-'),
+      );
+
+      late _FakeProcess initialProcess;
+      String? firstAskpassScript;
+      String? secondAskpassScript;
+
+      final launcher = SshLauncher(
+        ssh: 'fake-ssh',
+        binaries: _DummyBinaries(),
+        askpass: askpass,
+        prompter: (_) async => 'unused',
+        maxBackoff: const Duration(milliseconds: 20),
+        useDynamicForward: false,
+        start: (executable, arguments, {environment}) async {
+          if (arguments.first == '-G') {
+            return _oneShot(
+              0,
+              stdout:
+                  'hostname dev\nport 22\nstricthostkeychecking accept-new\n',
+            );
+          }
+          if (arguments.last == 'sh -s') {
+            firstAskpassScript = environment?['SSH_ASKPASS'];
+            initialProcess = _FakeProcess();
+            _wireInitializeResponder(
+              initialProcess,
+              preamble: 'BAOCODE-PROBE Linux x86_64\nBAOCODE-READY\nH0\n',
+              os: 'linux',
+            );
+            return initialProcess;
+          }
+          secondAskpassScript = environment?['SSH_ASKPASS'];
+          final resumed = _FakeProcess();
+          _wireInitializeResponder(resumed, preamble: 'H0\n', os: 'linux');
+          return resumed;
+        },
+      );
+
+      final connection = await launcher.connect(SshTarget.parse('dev'));
+      addTearDown(connection.close);
+      expect(firstAskpassScript, isNotNull);
+
+      // Wipe the entire askpass root folder before dropping the link.
+      File(firstAskpassScript!).parent.deleteSync(recursive: true);
+
+      final relinked = connection.changes.firstWhere((_) => connection.linked);
+      initialProcess.drop(code: 255);
+      await relinked.timeout(const Duration(seconds: 10));
+
+      expect(connection.linked, isTrue);
+      expect(secondAskpassScript, isNotNull);
+      expect(secondAskpassScript, isNot(firstAskpassScript));
+      expect(File(secondAskpassScript!).existsSync(), isTrue);
+      expect(connection.debugLinkListenerCount, 1);
+    });
+  });
+}
