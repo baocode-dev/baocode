@@ -504,13 +504,7 @@ class EditorCommandsContribution extends WorkbenchRegistrations {
                   await workspace.saveWithEncoding(active, encodingId);
                   editors.focus();
                 } catch (error) {
-                  final ctx = editors.host.context;
-                  if (ctx != null && ctx.mounted) {
-                    workspace.notifications.notify(
-                      IdeSeverity.error,
-                      localizedFileError(ctx.l10n, error),
-                    );
-                  }
+                  editors.host.report(error);
                 }
               }());
             }

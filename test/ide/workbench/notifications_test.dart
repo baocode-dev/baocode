@@ -217,7 +217,9 @@ void main() {
     });
   });
 
-  testWidgets('a failed save is an error toast, not a banner', (tester) async {
+  testWidgets('a failed save is an actionable error toast, not a banner', (
+    tester,
+  ) async {
     final workspace = await pumpWorkbench(
       tester,
       {'a.txt': 'a'},
@@ -231,11 +233,14 @@ void main() {
     expect(find.textContaining('The file changed on disk'), findsOneWidget);
     expect(find.byIcon(Codicons.error), findsOneWidget);
     expect(find.byIcon(Codicons.bellDot), findsOneWidget);
+    expect(find.text('Compare'), findsOneWidget);
+    expect(find.text('Overwrite…'), findsOneWidget);
 
-    // It goes after 15 seconds, and is in the center.
+    // With conflict actions it stays until resolved or dismissed, and is in
+    // the center.
     await tester.pump(const Duration(seconds: 15));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('The file changed on disk'), findsNothing);
+    expect(find.textContaining('The file changed on disk'), findsOneWidget);
     await tester.tap(find.byIcon(Codicons.bellDot));
     await tester.pump();
     expect(find.text('NOTIFICATIONS'), findsOneWidget);

@@ -295,7 +295,45 @@ class LocalFiles {
     } else {
       await File(source).rename(target);
     }
-    _snapshots.remove(_key(from));
+    final sourceKey = _key(from);
+    final targetKey = _key(to);
+    final moved = <({String from, String to, _FileSnapshot snapshot})>[];
+    for (final entry in _snapshots.entries.toList()) {
+      final String relative;
+      if (entry.key == sourceKey) {
+        relative = '';
+      } else if (p.isWithin(sourceKey, entry.key)) {
+        relative = p.relative(entry.key, from: sourceKey);
+      } else {
+        continue;
+      }
+      final old = entry.value;
+      final storedPath = switch (type) {
+        FileSystemEntityType.directory
+            when old.path == source || p.isWithin(source, old.path) =>
+          p.join(target, p.relative(old.path, from: source)),
+        FileSystemEntityType.link => old.path,
+        FileSystemEntityType.directory => old.path,
+        _ => target,
+      };
+      moved.add((
+        from: entry.key,
+        to: relative.isEmpty ? targetKey : p.join(targetKey, relative),
+        snapshot: _FileSnapshot(
+          storedPath,
+          old.bytes,
+          old.text,
+          old.encoding,
+          forced: old.forced,
+        ),
+      ));
+    }
+    for (final entry in moved) {
+      _snapshots.remove(entry.from);
+    }
+    for (final entry in moved) {
+      _snapshots[entry.to] = entry.snapshot;
+    }
   });
 
   Future<void> copy(String from, String to) => _serialize(() async {

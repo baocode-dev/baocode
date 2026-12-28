@@ -4076,8 +4076,37 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String fileErrorConflict(String path) {
-    return '文件已在磁盘上更改。请在保存前重新打开: $path';
+    return '文件已在磁盘上更改，尚未覆盖。你的未保存修改仍然保留：$path';
   }
+
+  @override
+  String get fileConflictCompare => '对比';
+
+  @override
+  String get fileConflictViewDisk => '查看磁盘版本';
+
+  @override
+  String get fileConflictOverwrite => '覆盖…';
+
+  @override
+  String fileConflictOverwriteTitle(String name) {
+    return '覆盖“$name”吗？';
+  }
+
+  @override
+  String get fileConflictOverwriteDetail => '文件已在磁盘上更改。你的未保存修改将替换当前磁盘版本。';
+
+  @override
+  String get fileConflictOverwriteConfirm => '覆盖保存';
+
+  @override
+  String get fileConflictKeepEditing => '保留编辑';
+
+  @override
+  String get fileConflictCompareLabel => '磁盘 ↔ 未保存';
+
+  @override
+  String get fileConflictDiskLabel => '磁盘版本';
 
   @override
   String fileErrorNotFound(String path) {
@@ -14625,6 +14654,15 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get swarmAddMonitor => '+ 监工（定时检查）';
+
+  @override
+  String get swarmAddNarrator => '+ 旁白（更新概览）';
+
+  @override
+  String get swarmOverview => '蜂群概览';
+
+  @override
   String get swarmDraftPending => '待确认编队';
 
   @override
@@ -14707,9 +14745,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get swarmDraftCustomRole => '自定义';
-
-  @override
-  String get swarmDraftPolicyDenied => '策略禁用';
 
   @override
   String get swarmYou => '你';

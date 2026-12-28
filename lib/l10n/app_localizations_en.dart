@@ -4221,8 +4221,38 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String fileErrorConflict(String path) {
-    return 'The file changed on disk. Reopen it before saving: $path';
+    return 'The file changed on disk and was not overwritten. Your unsaved edits are still kept: $path';
   }
+
+  @override
+  String get fileConflictCompare => 'Compare';
+
+  @override
+  String get fileConflictViewDisk => 'View Disk Version';
+
+  @override
+  String get fileConflictOverwrite => 'Overwrite…';
+
+  @override
+  String fileConflictOverwriteTitle(String name) {
+    return 'Overwrite $name?';
+  }
+
+  @override
+  String get fileConflictOverwriteDetail =>
+      'The file changed on disk. Your unsaved edits will replace the current disk version.';
+
+  @override
+  String get fileConflictOverwriteConfirm => 'Overwrite';
+
+  @override
+  String get fileConflictKeepEditing => 'Keep Editing';
+
+  @override
+  String get fileConflictCompareLabel => 'Disk ↔ Unsaved';
+
+  @override
+  String get fileConflictDiskLabel => 'On Disk';
 
   @override
   String fileErrorNotFound(String path) {
@@ -15498,6 +15528,15 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get swarmAddMonitor => '+ Monitor (stall checks)';
+
+  @override
+  String get swarmAddNarrator => '+ Narrator (overview)';
+
+  @override
+  String get swarmOverview => 'Overview';
+
+  @override
   String get swarmDraftPending => 'Confirm roster';
 
   @override
@@ -15583,9 +15622,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get swarmDraftCustomRole => 'Custom';
-
-  @override
-  String get swarmDraftPolicyDenied => 'Policy blocked';
 
   @override
   String get swarmYou => 'You';
