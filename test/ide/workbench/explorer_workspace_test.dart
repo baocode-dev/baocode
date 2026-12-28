@@ -201,27 +201,47 @@ void main() {
     await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
     await tester.pumpAndSettle();
     // Each under its header in the local changes (#76), with its branch
-    // (the status bar's the one shown) and its changes.
+    // (the status bar's the one shown), listing the picked repository alone
+    // (#1316).
     expect(find.text('Repositories'), findsNothing);
-    for (final (root, branch) in [('site', 'main'), ('api', 'dev')]) {
-      expect(
-        find.descendant(
-          of: find.byKey(ValueKey('r:${inRoot(root)}')),
-          matching: find.textContaining(
-            RegExp('^$root\\s+$branch\$'),
-            findRichText: true,
-          ),
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey('r:${inRoot('site')}')),
+        matching: find.textContaining(
+          RegExp('^site\\s+main\$'),
+          findRichText: true,
         ),
-        findsOneWidget,
-      );
-    }
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(ValueKey('r:${inRoot('api')}')), findsNothing);
     expect(_statusBar('main'), findsOneWidget);
     expect(find.text('index.html'), findsWidgets);
-    expect(find.text('new.go'), findsOneWidget);
+    expect(find.text('new.go'), findsNothing);
 
-    // The one clicked is the one shown.
-    await tester.tap(find.byKey(ValueKey('r:${inRoot('api')}')).first);
+    // Picking the other repository shows its changes and branch alone.
+    final workspace = tester
+        .state<IdeWorkbenchState>(find.byType(IdeWorkbench))
+        .widget
+        .workspace;
+    workspace.selectRepository(
+      workspace.repositories
+          .firstWhere((r) => r.$2.service.root == inRoot('api'))
+          .$2,
+    );
     await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey('r:${inRoot('api')}')),
+        matching: find.textContaining(
+          RegExp('^api\\s+dev\$'),
+          findRichText: true,
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(ValueKey('r:${inRoot('site')}')), findsNothing);
+    expect(find.text('new.go'), findsOneWidget);
     expect(_statusBar('dev'), findsOneWidget);
     expect(_statusBar('main'), findsNothing);
   });

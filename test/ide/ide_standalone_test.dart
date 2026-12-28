@@ -14,6 +14,7 @@ import 'package:baocode/ide/ide_chat_title.dart';
 import 'package:baocode/ide/ide_chat_history.dart';
 import 'package:baocode/ide/ide_workbench.dart';
 import 'package:baocode/main.dart';
+import 'package:baocode/workspace/thread_status_mark.dart';
 import 'package:baocode/workspace/workspace.dart';
 
 const _window = MethodChannel('baocode/window');
@@ -288,9 +289,7 @@ void main() {
     await tester.pump();
     final dots = find.byWidgetPredicate(
       (widget) =>
-          widget is Container &&
-          widget.decoration is BoxDecoration &&
-          (widget.decoration! as BoxDecoration).shape == BoxShape.circle,
+          widget is ThreadStatusMark && widget.status == ThreadStatus.unread,
     );
 
     await tester.tap(find.byTooltip('Agent History'));
@@ -538,11 +537,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(thread.archived, isTrue);
 
-    // Delete: confirmed, the agent goes.
+    // Delete: deletes immediately with an undo toast (no confirm dialog).
     await openMenu(thread);
     await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete').last);
     await tester.pumpAndSettle();
     expect(workspace.threads, isNot(contains(thread)));
   });

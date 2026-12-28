@@ -147,16 +147,31 @@ void main() {
   });
 
   test('is recorded while it runs', () async {
+    Future<void> expectRegistry(Object? expected) async {
+      final deadline = DateTime.now().add(timeout);
+      Object? last;
+      while (DateTime.now().isBefore(deadline)) {
+        if (registryFile.existsSync()) {
+          try {
+            last = jsonDecode(registryFile.readAsStringSync());
+            if (jsonEncode(last) == jsonEncode(expected)) return;
+          } on FormatException {
+            // File may still be mid-write.
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(last, expected);
+    }
+
     final (pty, _) = await sh('read x');
     await PtyProcesses.registry.reaped;
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(jsonDecode(registryFile.readAsStringSync()), [
+    await expectRegistry([
       {'pid': pty.pid, 'parent': pid},
     ]);
     pty.writeText('\n');
     await pty.exitCode.timeout(timeout);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(jsonDecode(registryFile.readAsStringSync()), isEmpty);
+    await expectRegistry(const []);
   });
 
   test('stopPtyProcesses hangs up every terminal and waits', () async {
