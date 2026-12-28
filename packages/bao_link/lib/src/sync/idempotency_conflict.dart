@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -121,6 +122,10 @@ abstract interface class IdempotencyLedger {
   });
 
   /// Asynchronous variant of [execute].
+  ///
+  /// Concurrent calls with the same `(peerId, clientOpId)` coalesce onto a
+  /// single in-flight [Future]. If [action] throws, the placeholder is removed
+  /// so subsequent retries can proceed.
   Future<OpReceipt> executeAsync({
     required String peerId,
     required String clientOpId,
@@ -146,25 +151,94 @@ abstract interface class IdempotencyStorageAdapter {
   /// Persists a single newly recorded receipt JSON map.
   void put(String peerId, String clientOpId, Map<String, Object?> json);
 
+  /// Deletes a single persisted receipt evicted by capacity limits.
+  void delete(String peerId, String clientOpId);
+
   /// Deletes persisted receipts recorded strictly before [minTimestampMs].
   void deleteBefore(int minTimestampMs);
 }
 
-/// In-memory [IdempotencyLedger] implementation suitable for tests and
-/// ephemeral hosts.
+/// Bounded in-memory [IdempotencyLedger] implementation with LRU-style
+/// eviction of terminal entries and in-flight async coalescing.
 class MemoryIdempotencyLedger implements IdempotencyLedger {
-  final Map<String, OpReceipt> _entries = {};
+  MemoryIdempotencyLedger({
+    this.maxEntries = defaultMaxEntries,
+    int Function()? nowMs,
+  }) : assert(maxEntries > 0, 'maxEntries must be positive'),
+       _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  static const int defaultMaxEntries = 4096;
+
+  /// Maximum number of entries retained before evicting oldest terminal items.
+  final int maxEntries;
+  final int Function() _nowMs;
+
+  final LinkedHashMap<String, OpReceipt> _entries =
+      LinkedHashMap<String, OpReceipt>();
+  final Map<String, Future<OpReceipt>> _inFlight = {};
 
   int get length => _entries.length;
+  int get inFlightCount => _inFlight.length;
+
+  /// Subclass hook invoked whenever a terminal receipt is evicted due to
+  /// [maxEntries] pressure.
+  void onEvict(OpReceipt receipt) {}
+
+  void _validateReceiptIdentity(
+    String peerId,
+    String clientOpId,
+    OpReceipt receipt,
+  ) {
+    if (receipt.peerId != peerId || receipt.clientOpId != clientOpId) {
+      throw ArgumentError(
+        'Receipt identity (${receipt.peerId}, ${receipt.clientOpId}) does not '
+        'match expected ($peerId, $clientOpId).',
+      );
+    }
+  }
+
+  void _touch(String key, OpReceipt receipt) {
+    _entries.remove(key);
+    _entries[key] = receipt;
+  }
+
+  void _evictOverflow() {
+    if (_entries.length <= maxEntries) return;
+    final toEvict = <OpReceipt>[];
+    for (final entry in _entries.entries) {
+      if (_entries.length - toEvict.length <= maxEntries) break;
+      if (entry.value.status == OpStatus.inProgress) continue;
+      toEvict.add(entry.value);
+    }
+    for (final receipt in toEvict) {
+      _entries.remove(
+        idempotencyCompositeKey(receipt.peerId, receipt.clientOpId),
+      );
+      onEvict(receipt);
+    }
+  }
 
   @override
-  OpReceipt? lookup(String peerId, String clientOpId) =>
-      _entries[idempotencyCompositeKey(peerId, clientOpId)];
+  OpReceipt? lookup(String peerId, String clientOpId) {
+    final key = idempotencyCompositeKey(peerId, clientOpId);
+    final receipt = _entries[key];
+    if (receipt != null) {
+      _touch(key, receipt);
+    }
+    return receipt;
+  }
 
   @override
   void record(OpReceipt receipt) {
-    _entries[idempotencyCompositeKey(receipt.peerId, receipt.clientOpId)] =
-        receipt;
+    final key = idempotencyCompositeKey(receipt.peerId, receipt.clientOpId);
+    _touch(key, receipt);
+    _evictOverflow();
+  }
+
+  void _recordInMemoryOnly(OpReceipt receipt) {
+    final key = idempotencyCompositeKey(receipt.peerId, receipt.clientOpId);
+    _touch(key, receipt);
+    _evictOverflow();
   }
 
   @override
@@ -173,11 +247,19 @@ class MemoryIdempotencyLedger implements IdempotencyLedger {
     required String clientOpId,
     required OpReceipt Function() action,
   }) {
-    final existing = lookup(peerId, clientOpId);
+    final key = idempotencyCompositeKey(peerId, clientOpId);
+    final existing = _entries[key];
     if (existing != null) {
+      if (existing.status == OpStatus.inProgress) {
+        throw StateError(
+          'Operation ($peerId, $clientOpId) is already in progress.',
+        );
+      }
+      _touch(key, existing);
       return existing.asDeduplicated();
     }
     final receipt = action();
+    _validateReceiptIdentity(peerId, clientOpId, receipt);
     record(receipt);
     return receipt;
   }
@@ -188,19 +270,62 @@ class MemoryIdempotencyLedger implements IdempotencyLedger {
     required String clientOpId,
     required Future<OpReceipt> Function() action,
   }) async {
-    final existing = lookup(peerId, clientOpId);
+    final key = idempotencyCompositeKey(peerId, clientOpId);
+    final existing = _entries[key];
     if (existing != null) {
-      return existing.asDeduplicated();
+      if (existing.status != OpStatus.inProgress) {
+        _touch(key, existing);
+        return existing.asDeduplicated();
+      }
+      final pending = _inFlight[key];
+      if (pending != null) {
+        final result = await pending;
+        return result.asDeduplicated();
+      }
+      throw StateError(
+        'Operation ($peerId, $clientOpId) is already in progress.',
+      );
     }
-    final receipt = await action();
-    record(receipt);
-    return receipt;
+
+    final placeholder = OpReceipt(
+      peerId: peerId,
+      clientOpId: clientOpId,
+      status: OpStatus.inProgress,
+      serverSeq: 0,
+      accepted: false,
+      recordedAtMs: _nowMs(),
+    );
+    _recordInMemoryOnly(placeholder);
+
+    final future = () async {
+      final receipt = await action();
+      _validateReceiptIdentity(peerId, clientOpId, receipt);
+      return receipt;
+    }();
+    _inFlight[key] = future;
+
+    try {
+      final receipt = await future;
+      record(receipt);
+      return receipt;
+    } catch (_) {
+      // Remove only the in-progress placeholder so failed calls can retry.
+      if (identical(_entries[key], placeholder)) {
+        _entries.remove(key);
+      }
+      rethrow;
+    } finally {
+      if (identical(_inFlight[key], future)) {
+        _inFlight.remove(key);
+      }
+    }
   }
 
   @override
   int pruneBefore(int minTimestampMs) {
     final toRemove = <String>[];
     for (final entry in _entries.entries) {
+      if (entry.value.status == OpStatus.inProgress) continue;
       if (entry.value.recordedAtMs < minTimestampMs) {
         toRemove.add(entry.key);
       }
@@ -212,7 +337,9 @@ class MemoryIdempotencyLedger implements IdempotencyLedger {
   }
 
   @override
-  List<OpReceipt> exportRecords() => List.unmodifiable(_entries.values);
+  List<OpReceipt> exportRecords() => List.unmodifiable(
+    _entries.values.where((r) => r.status != OpStatus.inProgress),
+  );
 
   @override
   void importRecords(Iterable<OpReceipt> records) {
@@ -223,7 +350,7 @@ class MemoryIdempotencyLedger implements IdempotencyLedger {
 
   /// Convenience serializer for storing the entire ledger as JSON text.
   String exportJsonString() =>
-      jsonEncode([for (final receipt in _entries.values) receipt.toJson()]);
+      jsonEncode([for (final receipt in exportRecords()) receipt.toJson()]);
 
   /// Convenience loader restoring receipts from [exportJsonString] output.
   void importJsonString(String rawJson) {
@@ -238,18 +365,29 @@ class MemoryIdempotencyLedger implements IdempotencyLedger {
 /// Write-through [IdempotencyLedger] backed by an [IdempotencyStorageAdapter]
 /// (e.g. SQLite table or append-only JSON file).
 class JsonBackedIdempotencyLedger extends MemoryIdempotencyLedger {
-  JsonBackedIdempotencyLedger(this.adapter) {
-    for (final raw in adapter.loadAll()) {
-      super.record(OpReceipt.fromJson(raw));
+  JsonBackedIdempotencyLedger(this.adapter, {super.maxEntries, super.nowMs}) {
+    final loaded = [
+      for (final raw in adapter.loadAll()) OpReceipt.fromJson(raw),
+    ];
+    loaded.sort((a, b) => a.recordedAtMs.compareTo(b.recordedAtMs));
+    for (final receipt in loaded) {
+      super.record(receipt);
     }
   }
 
   final IdempotencyStorageAdapter adapter;
 
   @override
+  void onEvict(OpReceipt receipt) {
+    adapter.delete(receipt.peerId, receipt.clientOpId);
+  }
+
+  @override
   void record(OpReceipt receipt) {
     super.record(receipt);
-    adapter.put(receipt.peerId, receipt.clientOpId, receipt.toJson());
+    if (receipt.status != OpStatus.inProgress) {
+      adapter.put(receipt.peerId, receipt.clientOpId, receipt.toJson());
+    }
   }
 
   @override
@@ -324,15 +462,38 @@ typedef InteractionResolvedListener = void Function(
 );
 
 /// First-Writer-Wins arbiter for concurrent interactive approvals (`#520`).
+///
+/// Cleans up pending session metadata as soon as an interaction reaches a
+/// terminal state and bounds retained resolution records to [maxResolved].
 class InteractionArbiter {
-  InteractionArbiter({this.onResolved, int Function()? nowMs})
-    : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+  InteractionArbiter({
+    this.onResolved,
+    this.maxResolved = defaultMaxResolved,
+    int Function()? nowMs,
+  }) : assert(maxResolved > 0, 'maxResolved must be positive'),
+       _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  static const int defaultMaxResolved = 2048;
 
   final InteractionResolvedListener? onResolved;
+  final int maxResolved;
   final int Function() _nowMs;
 
   final Map<String, String> _sessionByInteraction = {};
-  final Map<String, InteractionResolution> _resolved = {};
+  final LinkedHashMap<String, InteractionResolution> _resolved =
+      LinkedHashMap<String, InteractionResolution>();
+
+  int get pendingCount => _sessionByInteraction.length;
+  int get resolvedCount => _resolved.length;
+
+  void _storeResolved(InteractionResolution resolution) {
+    _sessionByInteraction.remove(resolution.interactionId);
+    _resolved.remove(resolution.interactionId);
+    _resolved[resolution.interactionId] = resolution;
+    while (_resolved.length > maxResolved) {
+      _resolved.remove(_resolved.keys.first);
+    }
+  }
 
   /// Registers a newly opened pending interaction card.
   void registerPending(String interactionId, {String sessionId = ''}) {
@@ -374,6 +535,7 @@ class InteractionArbiter {
       );
     }
 
+    final sessionId = _sessionByInteraction.remove(interactionId) ?? '';
     final winner = InteractionResolution(
       interactionId: interactionId,
       status: InteractionStatus.resolved,
@@ -384,9 +546,9 @@ class InteractionArbiter {
       freeformText: freeformText,
       approved: approved,
       resolvedAtMs: nowMs ?? _nowMs(),
-      sessionId: _sessionByInteraction[interactionId] ?? '',
+      sessionId: sessionId,
     );
-    _resolved[interactionId] = winner;
+    _storeResolved(winner);
     onResolved?.call(winner);
     return winner;
   }
@@ -399,12 +561,40 @@ class InteractionArbiter {
   InteractionResolution? cancel(String interactionId, {int? nowMs}) =>
       _terminate(interactionId, InteractionStatus.cancelled, nowMs: nowMs);
 
+  /// Explicitly forgets any pending or resolved state for [interactionId].
+  bool forget(String interactionId) {
+    final removedPending = _sessionByInteraction.remove(interactionId) != null;
+    final removedResolved = _resolved.remove(interactionId) != null;
+    return removedPending || removedResolved;
+  }
+
+  /// Removes resolved entries recorded strictly before [minTimestampMs].
+  int pruneResolvedBefore(int minTimestampMs) {
+    final toRemove = <String>[];
+    for (final entry in _resolved.entries) {
+      if (entry.value.resolvedAtMs < minTimestampMs) {
+        toRemove.add(entry.key);
+      }
+    }
+    for (final key in toRemove) {
+      _resolved.remove(key);
+    }
+    return toRemove.length;
+  }
+
+  /// Clears all pending and resolved interaction records.
+  void clear() {
+    _sessionByInteraction.clear();
+    _resolved.clear();
+  }
+
   InteractionResolution? _terminate(
     String interactionId,
     InteractionStatus status, {
     int? nowMs,
   }) {
     if (_resolved.containsKey(interactionId)) return null;
+    final sessionId = _sessionByInteraction.remove(interactionId) ?? '';
     final terminal = InteractionResolution(
       interactionId: interactionId,
       status: status,
@@ -414,9 +604,9 @@ class InteractionArbiter {
       chosenOptionId: '',
       approved: false,
       resolvedAtMs: nowMs ?? _nowMs(),
-      sessionId: _sessionByInteraction[interactionId] ?? '',
+      sessionId: sessionId,
     );
-    _resolved[interactionId] = terminal;
+    _storeResolved(terminal);
     onResolved?.call(terminal);
     return terminal;
   }

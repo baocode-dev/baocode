@@ -110,6 +110,7 @@ class BoardDelta {
     required List<OrchestratorEvent> events,
     List<MemberPresence> presence = const [],
     this.hasMore = false,
+    this.truncated = false,
   }) : events = List.unmodifiable(events),
        presence = List.unmodifiable(presence);
 
@@ -121,6 +122,12 @@ class BoardDelta {
   final List<MemberPresence> presence;
   final bool hasMore;
 
+  /// `true` when `sinceSeq` fell outside the retained ring window or ahead of
+  /// `headSeq`, signaling the client must resync from the retained log.
+  final bool truncated;
+
+  bool get needsResync => truncated;
+
   Map<String, Object?> toJson() => {
     'boardKey': boardKey,
     'epoch': epoch,
@@ -129,11 +136,13 @@ class BoardDelta {
     'events': [for (final e in events) e.toJson()],
     if (presence.isNotEmpty) 'presence': [for (final p in presence) p.toJson()],
     if (hasMore) 'hasMore': hasMore,
+    if (truncated) 'truncated': truncated,
   };
 }
 
 /// Event-sourced Orchestrator board stream (`#1785`) supporting uniform
-/// `since_seq` catch-up plus ephemeral, non-persisted [MemberPresence].
+/// `since_seq` catch-up with ring-overflow detection plus ephemeral,
+/// non-persisted [MemberPresence].
 class OrchestratorBoardStream {
   OrchestratorBoardStream({
     required this.boardKey,
@@ -157,6 +166,9 @@ class OrchestratorBoardStream {
   int get epoch => _epoch;
   int get headSeq => _headSeq;
   int get retainedEventCount => _events.length;
+
+  /// Earliest sequence currently retained in the board ring (`0` if empty).
+  int get oldestRetainedSeq => _events.isEmpty ? 0 : _events.first.seq;
 
   /// Current ephemeral presence snapshot (never persisted in the event log).
   List<MemberPresence> get presence => List.unmodifiable(_presence.values);
@@ -199,32 +211,102 @@ class OrchestratorBoardStream {
   }
 
   /// Returns contiguous immutable events strictly after [sinceSeq].
+  ///
+  /// When [sinceSeq] is negative, ahead of [headSeq], or older than the
+  /// retained ring window, returns a [BoardDelta] with `truncated: true` so
+  /// callers trigger a resync instead of silently skipping evicted events.
   BoardDelta eventsSince(
     int sinceSeq, {
     int limit = 256,
     bool includePresence = false,
   }) {
     assert(limit > 0, 'limit must be positive');
-    final safeSince = sinceSeq < 0 ? 0 : sinceSeq;
+
+    if (sinceSeq < 0 || sinceSeq > _headSeq) {
+      return BoardDelta(
+        boardKey: boardKey,
+        epoch: _epoch,
+        fromSeq: sinceSeq,
+        toSeq: _headSeq,
+        events: const [],
+        presence: includePresence ? presence : const [],
+        truncated: true,
+      );
+    }
+
+    if (sinceSeq == _headSeq) {
+      return BoardDelta(
+        boardKey: boardKey,
+        epoch: _epoch,
+        fromSeq: sinceSeq,
+        toSeq: _headSeq,
+        events: const [],
+        presence: includePresence ? presence : const [],
+      );
+    }
+
+    if (_events.isEmpty || sinceSeq < _events.first.seq - 1) {
+      return BoardDelta(
+        boardKey: boardKey,
+        epoch: _epoch,
+        fromSeq: sinceSeq,
+        toSeq: _headSeq,
+        events: const [],
+        presence: includePresence ? presence : const [],
+        truncated: true,
+      );
+    }
+
     final slice = <OrchestratorEvent>[];
     var hasMore = false;
     for (final event in _events) {
-      if (event.seq <= safeSince) continue;
+      if (event.seq <= sinceSeq) continue;
       if (slice.length >= limit) {
         hasMore = true;
         break;
       }
       slice.add(event);
     }
-    final toSeq = slice.isEmpty ? safeSince : slice.last.seq;
+    final toSeq = slice.isEmpty ? sinceSeq : slice.last.seq;
     return BoardDelta(
       boardKey: boardKey,
       epoch: _epoch,
-      fromSeq: safeSince,
+      fromSeq: sinceSeq,
       toSeq: toSeq,
       events: slice,
       presence: includePresence ? presence : const [],
       hasMore: hasMore,
+    );
+  }
+
+  /// Returns all currently retained events in ascending sequence order (paged
+  /// by [limit]), used when recovering from ring overflow or epoch reset.
+  BoardDelta retainedSnapshot({
+    int afterSeq = 0,
+    int limit = 256,
+    bool includePresence = false,
+  }) {
+    assert(limit > 0, 'limit must be positive');
+    final slice = <OrchestratorEvent>[];
+    var hasMore = false;
+    for (final event in _events) {
+      if (event.seq <= afterSeq) continue;
+      if (slice.length >= limit) {
+        hasMore = true;
+        break;
+      }
+      slice.add(event);
+    }
+    final toSeq = slice.isEmpty ? _headSeq : slice.last.seq;
+    return BoardDelta(
+      boardKey: boardKey,
+      epoch: _epoch,
+      fromSeq: oldestRetainedSeq > 0 ? oldestRetainedSeq - 1 : 0,
+      toSeq: toSeq,
+      events: slice,
+      presence: includePresence ? presence : const [],
+      hasMore: hasMore,
+      truncated: afterSeq == 0 && oldestRetainedSeq > 1,
     );
   }
 
@@ -243,6 +325,8 @@ class OrchestratorBoardStream {
 
 /// Stream kind tracked by [SyncHub] peer subscriptions.
 enum SyncStreamKind { catalog, session, board, presence }
+
+typedef _StreamKey = (SyncStreamKind, String);
 
 /// Default stream identifier for the host's global catalog stream.
 const String kCatalogStreamId = 'catalog';
@@ -275,13 +359,14 @@ class SyncEnvelopePacket {
   int get byteLength => encodedBytes.length;
 }
 
-/// Tracks a single `(peerId, streamId)` subscription cursor inside [SyncHub].
+/// Tracks a single `(peerId, streamKind, streamId)` subscription cursor.
 class PeerSubscription {
   PeerSubscription({
     required this.peerId,
     required this.streamId,
     required this.streamKind,
     this.ackedSeq = 0,
+    this.ackedEpoch = 1,
     this.away = false,
   });
 
@@ -289,6 +374,7 @@ class PeerSubscription {
   final String streamId;
   final SyncStreamKind streamKind;
   int ackedSeq;
+  int ackedEpoch;
   bool away;
 
   /// Earliest missed sequence while the peer was marked [away].
@@ -310,6 +396,15 @@ class PeerSubscription {
     _dirtySinceSeq = null;
     _dirtyCount = 0;
   }
+
+  void _advanceCursor(int epoch, int seq) {
+    if (epoch != ackedEpoch) {
+      ackedEpoch = epoch;
+      ackedSeq = seq;
+    } else if (seq > ackedSeq) {
+      ackedSeq = seq;
+    }
+  }
 }
 
 /// Injectable encoder transforming a JSON-compatible event map into wire bytes.
@@ -327,6 +422,14 @@ typedef SyncPacketSink = void Function(
   SyncEnvelopePacket packet,
 );
 
+/// Optional callback invoked when a peer's sink throws during fan-out or
+/// catch-up so failures are isolated from all other subscribers.
+typedef SyncSinkErrorHandler = void Function(
+  String peerId,
+  Object error,
+  StackTrace stackTrace,
+);
+
 /// Telemetry counters exported by [SyncHub] for verifying `O(1)` fan-out.
 class SyncHubStats {
   const SyncHubStats({
@@ -337,6 +440,8 @@ class SyncHubStats {
     required this.activePeers,
     required this.awayPeers,
     required this.dirtySubscriptions,
+    required this.streamBucketCount,
+    required this.sinkErrors,
   });
 
   final int encodeCalls;
@@ -346,6 +451,8 @@ class SyncHubStats {
   final int activePeers;
   final int awayPeers;
   final int dirtySubscriptions;
+  final int streamBucketCount;
+  final int sinkErrors;
 }
 
 /// Host-authoritative shared incremental sync scheduler.
@@ -357,8 +464,8 @@ class SyncHubStats {
 /// - [IdempotencyLedger], [InteractionArbiter], [ConfigCas], and
 ///   [ReadWatermarkTracker] (`#520` conflict convergence)
 /// - Multi-peer subscriptions with `O(1)` encode-once, zero-copy fan-out to
-///   `K` clients, plus silent dirty tracking for `away` peers with a single
-///   consolidated incremental catch-up on resume.
+///   `K` clients, isolated sink error handling, epoch-aware cursor tracking,
+///   and looped `hasMore` incremental catch-up on resume from `away`.
 class SyncHub {
   SyncHub({
     CatalogSyncLog? catalog,
@@ -367,9 +474,12 @@ class SyncHub {
     ConfigCas<Map<String, Object?>>? sessionConfigCas,
     ReadWatermarkTracker? readWatermarks,
     SyncPacketEncoder? encoder,
+    this.onSinkError,
+    this.catchUpBatchLimit = 256,
     int Function()? nowMs,
-  }) : catalog = catalog ?? CatalogSyncLog(nowMs: nowMs),
-       idempotency = idempotencyLedger ?? MemoryIdempotencyLedger(),
+  }) : assert(catchUpBatchLimit > 0, 'catchUpBatchLimit must be positive'),
+       catalog = catalog ?? CatalogSyncLog(nowMs: nowMs),
+       idempotency = idempotencyLedger ?? MemoryIdempotencyLedger(nowMs: nowMs),
        interactions = interactionArbiter ?? InteractionArbiter(nowMs: nowMs),
        configCas = sessionConfigCas ?? ConfigCas<Map<String, Object?>>(),
        readWatermarks = readWatermarks ?? ReadWatermarkTracker(nowMs: nowMs),
@@ -382,6 +492,8 @@ class SyncHub {
   final ConfigCas<Map<String, Object?>> configCas;
   final ReadWatermarkTracker readWatermarks;
   final SyncPacketEncoder _encoder;
+  final SyncSinkErrorHandler? onSinkError;
+  final int catchUpBatchLimit;
   final int Function() _nowMs;
 
   final Map<String, SessionSyncEngine> _sessions = {};
@@ -389,12 +501,13 @@ class SyncHub {
 
   final Map<String, SyncPacketSink> _sinks = {};
   final Map<String, bool> _peerAway = {};
-  final Map<String, Map<String, PeerSubscription>> _subsByStream = {};
+  final Map<_StreamKey, Map<String, PeerSubscription>> _subsByStream = {};
 
   int _encodeCalls = 0;
   int _deliveryCalls = 0;
   int _bytesEncoded = 0;
   int _bytesDelivered = 0;
+  int _sinkErrors = 0;
 
   /// Snapshot of efficiency and fan-out counters.
   SyncHubStats get stats {
@@ -421,6 +534,8 @@ class SyncHub {
       activePeers: active,
       awayPeers: away,
       dirtySubscriptions: dirty,
+      streamBucketCount: _subsByStream.length,
+      sinkErrors: _sinkErrors,
     );
   }
 
@@ -445,6 +560,12 @@ class SyncHub {
     );
   }
 
+  /// Releases a session engine and drops its subscription bucket.
+  bool removeSession(String sessionId) {
+    _subsByStream.remove((SyncStreamKind.session, sessionId));
+    return _sessions.remove(sessionId) != null;
+  }
+
   /// Registers or retrieves an [OrchestratorBoardStream] for [boardKey].
   OrchestratorBoardStream boardStream(
     String boardKey, {
@@ -462,67 +583,157 @@ class SyncHub {
     );
   }
 
-  /// Registers a connected peer and its delivery sink.
-  void registerPeer(String peerId, SyncPacketSink sink, {bool away = false}) {
-    _sinks[peerId] = sink;
-    _peerAway[peerId] = away;
+  /// Releases a board stream and drops its board/presence subscription buckets.
+  bool removeBoard(String boardKey) {
+    _subsByStream.remove((SyncStreamKind.board, boardKey));
+    _subsByStream.remove((SyncStreamKind.presence, boardKey));
+    return _boards.remove(boardKey) != null;
   }
 
-  /// Removes a peer and all of its active subscriptions.
-  void unregisterPeer(String peerId) {
-    _sinks.remove(peerId);
-    _peerAway.remove(peerId);
-    for (final subs in _subsByStream.values) {
-      subs.remove(peerId);
+  int _currentEpochFor(SyncStreamKind kind, String streamId) {
+    switch (kind) {
+      case SyncStreamKind.catalog:
+        return catalog.epoch;
+      case SyncStreamKind.session:
+        return _sessions[streamId]?.epoch ?? 1;
+      case SyncStreamKind.board:
+      case SyncStreamKind.presence:
+        return _boards[streamId]?.epoch ?? 1;
     }
   }
 
-  /// Subscribes [peerId] to [streamId] starting from [ackedSeq].
+  /// Registers or updates a connected peer and its delivery sink.
+  ///
+  /// When re-registering an existing peer, propagates the new [away] flag to
+  /// all of its active subscriptions and triggers catch-up if transitioning
+  /// from `away: true` to `away: false`.
+  void registerPeer(String peerId, SyncPacketSink sink, {bool away = false}) {
+    final existed = _sinks.containsKey(peerId);
+    final wasAway = _peerAway[peerId] ?? false;
+    _sinks[peerId] = sink;
+    _peerAway[peerId] = away;
+
+    if (existed) {
+      for (final subs in _subsByStream.values) {
+        final sub = subs[peerId];
+        if (sub != null) {
+          sub.away = away;
+        }
+      }
+      if (wasAway && !away) {
+        _catchUpPeer(peerId);
+      }
+    }
+  }
+
+  /// Removes a peer, all of its active subscriptions, and any empty buckets.
+  void unregisterPeer(String peerId) {
+    _sinks.remove(peerId);
+    _peerAway.remove(peerId);
+    final emptyKeys = <_StreamKey>[];
+    for (final entry in _subsByStream.entries) {
+      entry.value.remove(peerId);
+      if (entry.value.isEmpty) {
+        emptyKeys.add(entry.key);
+      }
+    }
+    for (final key in emptyKeys) {
+      _subsByStream.remove(key);
+    }
+  }
+
+  /// Subscribes [peerId] to `(streamKind, streamId)` starting from
+  /// `(ackedEpoch, ackedSeq)`.
   PeerSubscription subscribe({
     required String peerId,
     required String streamId,
     required SyncStreamKind streamKind,
     int ackedSeq = 0,
+    int? ackedEpoch,
   }) {
     if (!_sinks.containsKey(peerId)) {
       throw StateError('Peer "$peerId" must be registered before subscribing.');
     }
-    final subs = _subsByStream.putIfAbsent(streamId, () => {});
+    final key = (streamKind, streamId);
+    final subs = _subsByStream.putIfAbsent(key, () => {});
     final sub = PeerSubscription(
       peerId: peerId,
       streamId: streamId,
       streamKind: streamKind,
       ackedSeq: ackedSeq,
+      ackedEpoch: ackedEpoch ?? _currentEpochFor(streamKind, streamId),
       away: _peerAway[peerId] ?? false,
     );
     subs[peerId] = sub;
     return sub;
   }
 
-  /// Unsubscribes [peerId] from [streamId].
-  void unsubscribe(String peerId, String streamId) {
-    _subsByStream[streamId]?.remove(peerId);
-  }
-
-  /// Looks up the current subscription state for `(peerId, streamId)`.
-  PeerSubscription? subscriptionOf(String peerId, String streamId) =>
-      _subsByStream[streamId]?[peerId];
-
-  /// Records a client acknowledgment, advancing `ackedSeq` monotonically.
-  void ack(String peerId, String streamId, int seq) {
-    final sub = _subsByStream[streamId]?[peerId];
-    if (sub == null) return;
-    if (seq > sub.ackedSeq) {
-      sub.ackedSeq = seq;
+  /// Unsubscribes [peerId] from [streamId] (optionally scoped by [streamKind])
+  /// and prunes empty inner subscription maps.
+  void unsubscribe(
+    String peerId,
+    String streamId, {
+    SyncStreamKind? streamKind,
+  }) {
+    if (streamKind != null) {
+      final key = (streamKind, streamId);
+      final subs = _subsByStream[key];
+      if (subs == null) return;
+      subs.remove(peerId);
+      if (subs.isEmpty) {
+        _subsByStream.remove(key);
+      }
+      return;
+    }
+    final emptyKeys = <_StreamKey>[];
+    for (final entry in _subsByStream.entries) {
+      if (entry.key.$2 != streamId) continue;
+      entry.value.remove(peerId);
+      if (entry.value.isEmpty) {
+        emptyKeys.add(entry.key);
+      }
+    }
+    for (final key in emptyKeys) {
+      _subsByStream.remove(key);
     }
   }
 
-  /// Updates a peer's `away` state.
+  /// Looks up the current subscription state for `(peerId, streamId)`.
+  PeerSubscription? subscriptionOf(
+    String peerId,
+    String streamId, {
+    SyncStreamKind? streamKind,
+  }) {
+    if (streamKind != null) {
+      return _subsByStream[(streamKind, streamId)]?[peerId];
+    }
+    for (final entry in _subsByStream.entries) {
+      if (entry.key.$2 == streamId && entry.value.containsKey(peerId)) {
+        return entry.value[peerId];
+      }
+    }
+    return null;
+  }
+
+  /// Records a client acknowledgment, advancing `(ackedEpoch, ackedSeq)`.
+  void ack(
+    String peerId,
+    String streamId,
+    int seq, {
+    SyncStreamKind? streamKind,
+    int? epoch,
+  }) {
+    final sub = subscriptionOf(peerId, streamId, streamKind: streamKind);
+    if (sub == null) return;
+    sub._advanceCursor(epoch ?? sub.ackedEpoch, seq);
+  }
+
+  /// Updates a peer's `away` state. Ignored for unregistered peers.
   ///
-  /// When transitioning `away: true -> false`, automatically flushes one
-  /// consolidated incremental catch-up packet per dirty subscribed stream
-  /// starting strictly after each subscription's `ackedSeq`.
+  /// When transitioning `away: true -> false`, automatically flushes
+  /// consolidated incremental catch-up packets per dirty subscribed stream.
   void setPeerAway(String peerId, {required bool away}) {
+    if (!_sinks.containsKey(peerId)) return;
     final wasAway = _peerAway[peerId] ?? false;
     _peerAway[peerId] = away;
 
@@ -545,7 +756,25 @@ class SyncHub {
     return bytes;
   }
 
+  bool _deliverSafely(
+    String peerId,
+    SyncPacketSink sink,
+    SyncEnvelopePacket packet,
+  ) {
+    try {
+      sink(peerId, packet);
+      _deliveryCalls += 1;
+      _bytesDelivered += packet.byteLength;
+      return true;
+    } catch (error, stackTrace) {
+      _sinkErrors += 1;
+      onSinkError?.call(peerId, error, stackTrace);
+      return false;
+    }
+  }
+
   void _fanOut({
+    required List<_StreamKey> targetKeys,
     required String streamId,
     required SyncStreamKind streamKind,
     required int epoch,
@@ -554,17 +783,20 @@ class SyncHub {
     required Map<String, Object?> Function() buildPayload,
     bool ephemeral = false,
   }) {
-    final subs = _subsByStream[streamId];
-    if (subs == null || subs.isEmpty) return;
-
     final activePeers = <PeerSubscription>[];
-    for (final sub in subs.values) {
-      if (sub.away) {
-        if (!ephemeral) {
-          sub._markDirty(fromSeq);
+    final seenPeers = <String>{};
+
+    for (final key in targetKeys) {
+      final subs = _subsByStream[key];
+      if (subs == null || subs.isEmpty) continue;
+      for (final sub in subs.values) {
+        if (sub.away) {
+          if (!ephemeral) {
+            sub._markDirty(fromSeq);
+          }
+        } else if (seenPeers.add(sub.peerId)) {
+          activePeers.add(sub);
         }
-      } else {
-        activePeers.add(sub);
       }
     }
 
@@ -585,11 +817,11 @@ class SyncHub {
     for (final sub in activePeers) {
       final sink = _sinks[sub.peerId];
       if (sink == null) continue;
-      sink(sub.peerId, packet);
-      _deliveryCalls += 1;
-      _bytesDelivered += packet.byteLength;
-      if (!ephemeral && toSeq > sub.ackedSeq) {
-        sub.ackedSeq = toSeq;
+      final delivered = _deliverSafely(sub.peerId, sink, packet);
+      if (delivered && !ephemeral) {
+        sub._advanceCursor(epoch, toSeq);
+      } else if (!delivered && !ephemeral) {
+        sub._markDirty(fromSeq);
       }
     }
   }
@@ -597,6 +829,7 @@ class SyncHub {
   /// Broadcasts a newly appended [CatalogOp] to active catalog subscribers.
   void publishCatalogOp(CatalogOp op) {
     _fanOut(
+      targetKeys: const [(SyncStreamKind.catalog, kCatalogStreamId)],
       streamId: kCatalogStreamId,
       streamKind: SyncStreamKind.catalog,
       epoch: catalog.epoch,
@@ -615,6 +848,7 @@ class SyncHub {
   /// Broadcasts a [SessionDeltaOp] to active subscribers of `op.sessionId`.
   void publishSessionEvent(SessionDeltaOp op) {
     _fanOut(
+      targetKeys: [(SyncStreamKind.session, op.sessionId)],
       streamId: op.sessionId,
       streamKind: SyncStreamKind.session,
       epoch: op.epoch,
@@ -659,6 +893,7 @@ class SyncHub {
     );
     publishCatalogOp(catalogOp);
     _fanOut(
+      targetKeys: [(SyncStreamKind.board, boardKey)],
       streamId: boardKey,
       streamKind: SyncStreamKind.board,
       epoch: stream.epoch,
@@ -677,13 +912,17 @@ class SyncHub {
   }
 
   /// Publishes an ephemeral, non-persisted [MemberPresence] frame to active
-  /// subscribers of `presence.boardKey`.
+  /// board/presence subscribers of `presence.boardKey`.
   ///
   /// Away peers do NOT accumulate dirty state for presence updates.
   void publishPresence(MemberPresence presence) {
     final stream = boardStream(presence.boardKey);
     stream.updatePresence(presence);
     _fanOut(
+      targetKeys: [
+        (SyncStreamKind.board, presence.boardKey),
+        (SyncStreamKind.presence, presence.boardKey),
+      ],
       streamId: presence.boardKey,
       streamKind: SyncStreamKind.presence,
       epoch: stream.epoch,
@@ -698,128 +937,254 @@ class SyncHub {
     );
   }
 
-  /// Delivers one consolidated incremental catch-up packet per dirty stream
-  /// when a peer exits `away` mode.
+  /// Forces catch-up across all dirty subscriptions (or those whose epoch
+  /// changed while away) when a peer exits `away` mode.
   void _catchUpPeer(String peerId) {
     final sink = _sinks[peerId];
     if (sink == null) return;
 
     for (final entry in _subsByStream.entries) {
-      final streamId = entry.key;
+      final streamId = entry.key.$2;
       final sub = entry.value[peerId];
-      if (sub == null || !sub.isDirty) continue;
+      if (sub == null) continue;
 
-      final sinceSeq = sub.ackedSeq;
-      SyncEnvelopePacket? catchUp;
+      final currentEpoch = _currentEpochFor(sub.streamKind, streamId);
+      final epochChanged = sub.ackedEpoch != currentEpoch;
+      if (!sub.isDirty && !epochChanged) continue;
 
+      bool caughtUp;
       switch (sub.streamKind) {
         case SyncStreamKind.catalog:
-          final result = catalog.syncSince(
-            clientEpoch: catalog.epoch,
-            clientSeq: sinceSeq,
-          );
-          if (result is CatalogDeltaResult && result.delta.ops.isNotEmpty) {
-            catchUp = SyncEnvelopePacket(
-              streamId: streamId,
-              streamKind: SyncStreamKind.catalog,
-              epoch: result.epoch,
-              fromSeq: result.delta.fromSeq,
-              toSeq: result.delta.toSeq,
-              encodedBytes: _encodeOnce({
-                'kind': 'catalog_delta',
-                ...result.delta.toJson(),
-              }),
-            );
-          } else if (result is CatalogSlidingWindowResult) {
-            catchUp = SyncEnvelopePacket(
-              streamId: streamId,
-              streamKind: SyncStreamKind.catalog,
-              epoch: result.epoch,
-              fromSeq: sinceSeq,
-              toSeq: result.catalogSeq,
-              encodedBytes: _encodeOnce({
-                'kind': 'catalog_sliding_window',
-                ...result.window.toJson(),
-              }),
-            );
-          }
+          caughtUp = _catchUpCatalog(peerId, sink, sub, streamId);
         case SyncStreamKind.session:
-          final engine = _sessions[streamId];
-          if (engine != null) {
-            final missed = engine.eventsSince(sinceSeq);
-            if (missed != null && missed.isNotEmpty) {
-              catchUp = SyncEnvelopePacket(
-                streamId: streamId,
-                streamKind: SyncStreamKind.session,
-                epoch: engine.epoch,
-                fromSeq: sinceSeq,
-                toSeq: missed.last.eventSeq,
-                encodedBytes: _encodeOnce({
-                  'kind': 'session_catch_up',
-                  'sessionId': streamId,
-                  'epoch': engine.epoch,
-                  'fromSeq': sinceSeq,
-                  'toSeq': missed.last.eventSeq,
-                  'events': [for (final op in missed) op.toJson()],
-                }),
-              );
-            } else if (missed == null) {
-              final sync = engine.syncSession(
-                knownChunkHashes: const [],
-                tailSeq: 0,
-              );
-              catchUp = SyncEnvelopePacket(
-                streamId: streamId,
-                streamKind: SyncStreamKind.session,
-                epoch: sync.epoch,
-                fromSeq: sinceSeq,
-                toSeq: sync.eventSeq,
-                encodedBytes: _encodeOnce({
-                  'kind': 'session_resync',
-                  'sessionId': streamId,
-                  'epoch': sync.epoch,
-                  'headSeq': sync.headSeq,
-                  'eventSeq': sync.eventSeq,
-                  'missingChunks': [
-                    for (final c in sync.missingChunks) c.toJson(),
-                  ],
-                  'tailItems': [for (final i in sync.tailItems) i.toJson()],
-                }),
-              );
-            }
-          }
+          caughtUp = _catchUpSession(peerId, sink, sub, streamId);
         case SyncStreamKind.board:
-          final stream = _boards[streamId];
-          if (stream != null) {
-            final delta = stream.eventsSince(sinceSeq, includePresence: true);
-            if (delta.events.isNotEmpty) {
-              catchUp = SyncEnvelopePacket(
-                streamId: streamId,
-                streamKind: SyncStreamKind.board,
-                epoch: delta.epoch,
-                fromSeq: delta.fromSeq,
-                toSeq: delta.toSeq,
-                encodedBytes: _encodeOnce({
-                  'kind': 'board_delta',
-                  ...delta.toJson(),
-                }),
-              );
-            }
-          }
+          caughtUp = _catchUpBoard(peerId, sink, sub, streamId);
         case SyncStreamKind.presence:
-          // Presence is ephemeral and never accumulated while away.
-          break;
+          caughtUp = true;
       }
 
-      if (catchUp != null) {
-        sink(peerId, catchUp);
-        _deliveryCalls += 1;
-        _bytesDelivered += catchUp.byteLength;
-        if (catchUp.toSeq > sub.ackedSeq) {
-          sub.ackedSeq = catchUp.toSeq;
-        }
+      if (caughtUp) {
+        sub._clearDirty();
       }
-      sub._clearDirty();
+    }
+  }
+
+  bool _catchUpCatalog(
+    String peerId,
+    SyncPacketSink sink,
+    PeerSubscription sub,
+    String streamId,
+  ) {
+    var cursorEpoch = sub.ackedEpoch;
+    var cursorSeq = sub.ackedSeq;
+
+    while (true) {
+      final result = catalog.syncSince(
+        clientEpoch: cursorEpoch,
+        clientSeq: cursorSeq,
+        maxDeltaOps: catchUpBatchLimit,
+      );
+
+      if (result is CatalogDeltaResult) {
+        if (result.delta.ops.isEmpty) {
+          sub._advanceCursor(result.epoch, result.delta.toSeq);
+          return true;
+        }
+        final packet = SyncEnvelopePacket(
+          streamId: streamId,
+          streamKind: SyncStreamKind.catalog,
+          epoch: result.epoch,
+          fromSeq: result.delta.fromSeq,
+          toSeq: result.delta.toSeq,
+          encodedBytes: _encodeOnce({
+            'kind': 'catalog_delta',
+            ...result.delta.toJson(),
+          }),
+        );
+        if (!_deliverSafely(peerId, sink, packet)) return false;
+        sub._advanceCursor(result.epoch, result.delta.toSeq);
+        cursorEpoch = result.epoch;
+        cursorSeq = result.delta.toSeq;
+        if (!result.delta.hasMore) return true;
+        continue;
+      }
+
+      final window = (result as CatalogSlidingWindowResult).window;
+      final packet = SyncEnvelopePacket(
+        streamId: streamId,
+        streamKind: SyncStreamKind.catalog,
+        epoch: window.epoch,
+        fromSeq: cursorSeq,
+        toSeq: window.catalogSeq,
+        encodedBytes: _encodeOnce({
+          'kind': 'catalog_sliding_window',
+          'epochReset': cursorEpoch != window.epoch,
+          ...window.toJson(),
+        }),
+      );
+      if (!_deliverSafely(peerId, sink, packet)) return false;
+      sub._advanceCursor(window.epoch, window.catalogSeq);
+      return true;
+    }
+  }
+
+  bool _catchUpSession(
+    String peerId,
+    SyncPacketSink sink,
+    PeerSubscription sub,
+    String streamId,
+  ) {
+    final engine = _sessions[streamId];
+    if (engine == null) return true;
+
+    final epochChanged = sub.ackedEpoch != engine.epoch;
+    final missed = epochChanged ? null : engine.eventsSince(sub.ackedSeq);
+
+    if (missed == null) {
+      final sync = engine.syncSession(knownChunkHashes: const [], tailSeq: 0);
+      final packet = SyncEnvelopePacket(
+        streamId: streamId,
+        streamKind: SyncStreamKind.session,
+        epoch: sync.epoch,
+        fromSeq: sub.ackedSeq,
+        toSeq: sync.eventSeq,
+        encodedBytes: _encodeOnce({
+          'kind': 'session_resync',
+          'sessionId': streamId,
+          'epoch': sync.epoch,
+          'epochReset': epochChanged,
+          'headSeq': sync.headSeq,
+          'eventSeq': sync.eventSeq,
+          'tailRev': sync.tailRev,
+          'missingChunks': [for (final c in sync.missingChunks) c.toJson()],
+          'tailItems': [for (final i in sync.tailItems) i.toJson()],
+        }),
+      );
+      if (!_deliverSafely(peerId, sink, packet)) return false;
+      sub._advanceCursor(sync.epoch, sync.eventSeq);
+      return true;
+    }
+
+    if (missed.isEmpty) {
+      sub._advanceCursor(engine.epoch, engine.eventSeq);
+      return true;
+    }
+
+    var offset = 0;
+    var fromSeq = sub.ackedSeq;
+    while (offset < missed.length) {
+      final end = (offset + catchUpBatchLimit) > missed.length
+          ? missed.length
+          : offset + catchUpBatchLimit;
+      final batch = missed.sublist(offset, end);
+      final hasMore = end < missed.length;
+      final toSeq = batch.last.eventSeq;
+      final packet = SyncEnvelopePacket(
+        streamId: streamId,
+        streamKind: SyncStreamKind.session,
+        epoch: engine.epoch,
+        fromSeq: fromSeq,
+        toSeq: toSeq,
+        encodedBytes: _encodeOnce({
+          'kind': 'session_catch_up',
+          'sessionId': streamId,
+          'epoch': engine.epoch,
+          'fromSeq': fromSeq,
+          'toSeq': toSeq,
+          if (hasMore) 'hasMore': true,
+          'events': [for (final op in batch) op.toJson()],
+        }),
+      );
+      if (!_deliverSafely(peerId, sink, packet)) return false;
+      sub._advanceCursor(engine.epoch, toSeq);
+      fromSeq = toSeq;
+      offset = end;
+    }
+    return true;
+  }
+
+  bool _catchUpBoard(
+    String peerId,
+    SyncPacketSink sink,
+    PeerSubscription sub,
+    String streamId,
+  ) {
+    final stream = _boards[streamId];
+    if (stream == null) return true;
+
+    final epochChanged = sub.ackedEpoch != stream.epoch;
+    if (epochChanged) {
+      return _sendBoardResync(peerId, sink, sub, stream, epochReset: true);
+    }
+
+    var cursorSeq = sub.ackedSeq;
+    var includePresence = true;
+    while (true) {
+      final delta = stream.eventsSince(
+        cursorSeq,
+        limit: catchUpBatchLimit,
+        includePresence: includePresence,
+      );
+      includePresence = false;
+
+      if (delta.truncated) {
+        return _sendBoardResync(peerId, sink, sub, stream, epochReset: false);
+      }
+      if (delta.events.isEmpty) {
+        sub._advanceCursor(delta.epoch, delta.toSeq);
+        return true;
+      }
+
+      final packet = SyncEnvelopePacket(
+        streamId: streamId,
+        streamKind: SyncStreamKind.board,
+        epoch: delta.epoch,
+        fromSeq: delta.fromSeq,
+        toSeq: delta.toSeq,
+        encodedBytes: _encodeOnce({'kind': 'board_delta', ...delta.toJson()}),
+      );
+      if (!_deliverSafely(peerId, sink, packet)) return false;
+      sub._advanceCursor(delta.epoch, delta.toSeq);
+      cursorSeq = delta.toSeq;
+      if (!delta.hasMore) return true;
+    }
+  }
+
+  bool _sendBoardResync(
+    String peerId,
+    SyncPacketSink sink,
+    PeerSubscription sub,
+    OrchestratorBoardStream stream, {
+    required bool epochReset,
+  }) {
+    var afterSeq = 0;
+    var includePresence = true;
+
+    while (true) {
+      final snapshot = stream.retainedSnapshot(
+        afterSeq: afterSeq,
+        limit: catchUpBatchLimit,
+        includePresence: includePresence,
+      );
+      includePresence = false;
+
+      final packet = SyncEnvelopePacket(
+        streamId: stream.boardKey,
+        streamKind: SyncStreamKind.board,
+        epoch: snapshot.epoch,
+        fromSeq: snapshot.fromSeq,
+        toSeq: snapshot.toSeq,
+        encodedBytes: _encodeOnce({
+          'kind': 'board_resync',
+          'epochReset': epochReset,
+          ...snapshot.toJson(),
+        }),
+      );
+      if (!_deliverSafely(peerId, sink, packet)) return false;
+      sub._advanceCursor(snapshot.epoch, snapshot.toSeq);
+      afterSeq = snapshot.toSeq;
+      if (!snapshot.hasMore) return true;
     }
   }
 }

@@ -555,6 +555,51 @@ class CatalogDelta {
   };
 }
 
+/// Stable keyset position for deterministic Sliding Sync pagination.
+///
+/// Prevents duplicate or skipped sessions when items are inserted, deleted, or
+/// reprioritized between page requests.
+class SlidingSyncPosition implements Comparable<SlidingSyncPosition> {
+  const SlidingSyncPosition({
+    required this.priority,
+    required this.updatedAtMs,
+    required this.id,
+  });
+
+  factory SlidingSyncPosition.fromSession(CatalogSessionSummary session) =>
+      SlidingSyncPosition(
+        priority: session.slidingPriority,
+        updatedAtMs: session.updatedAtMs,
+        id: session.id,
+      );
+
+  final int priority;
+  final int updatedAtMs;
+  final String id;
+
+  @override
+  int compareTo(SlidingSyncPosition other) {
+    final p = priority.compareTo(other.priority);
+    if (p != 0) return p;
+    final t = other.updatedAtMs.compareTo(updatedAtMs);
+    if (t != 0) return t;
+    return id.compareTo(other.id);
+  }
+
+  Map<String, Object?> toJson() => {
+    'priority': priority,
+    'updatedAtMs': updatedAtMs,
+    'id': id,
+  };
+
+  factory SlidingSyncPosition.fromJson(Map<String, Object?> json) =>
+      SlidingSyncPosition(
+        priority: (json['priority'] as num).toInt(),
+        updatedAtMs: (json['updatedAtMs'] as num).toInt(),
+        id: json['id'] as String,
+      );
+}
+
 /// Pagination cursor returned alongside a [SlidingSyncWindow].
 class SlidingSyncCursor {
   const SlidingSyncCursor({
@@ -564,6 +609,7 @@ class SlidingSyncCursor {
     required this.nextIndex,
     required this.totalSessions,
     required this.hasMore,
+    this.afterPosition,
   });
 
   final int epoch;
@@ -573,6 +619,9 @@ class SlidingSyncCursor {
   final int totalSessions;
   final bool hasMore;
 
+  /// Keyset cursor pointing to the last session returned on this page.
+  final SlidingSyncPosition? afterPosition;
+
   Map<String, Object?> toJson() => {
     'epoch': epoch,
     'catalogSeq': catalogSeq,
@@ -580,6 +629,7 @@ class SlidingSyncCursor {
     'nextIndex': nextIndex,
     'totalSessions': totalSessions,
     'hasMore': hasMore,
+    if (afterPosition != null) 'afterPosition': afterPosition!.toJson(),
   };
 }
 
@@ -722,6 +772,9 @@ class StaticEtagRegistry {
 
   /// Registers or updates the ETag (and optional payload) for [key].
   ///
+  /// When the ETag changes and no new [payload] is supplied, any stale cached
+  /// payload for [key] is cleared so callers never read mismatched data.
+  ///
   /// Returns `true` if the ETag changed.
   bool update(String key, String etag, {Object? payload}) {
     final canonical = _canonicalKey(key);
@@ -729,6 +782,8 @@ class StaticEtagRegistry {
     _etags[canonical] = etag;
     if (payload != null) {
       _payloads[canonical] = payload;
+    } else if (changed) {
+      _payloads.remove(canonical);
     }
     return changed;
   }
@@ -737,8 +792,11 @@ class StaticEtagRegistry {
   bool updateKind(StaticResourceKind kind, String etag, {Object? payload}) =>
       update(kind.wireName, etag, payload: payload);
 
-  /// Compares [clientEtags] against the host's registry and returns **only**
-  /// entries whose ETag is non-empty on the host and differs from the client.
+  /// Compares [clientEtags] against the host's registry and returns only
+  /// entries whose ETag differs between host and client.
+  ///
+  /// When the host clears an ETag to empty string, clients holding a previous
+  /// non-empty ETag still receive the empty value so they invalidate locally.
   ///
   /// Client keys may be either wire names (e.g. `"models"`) or enum names
   /// (e.g. `"choices"`).
@@ -750,10 +808,10 @@ class StaticEtagRegistry {
     final changed = <String, String>{};
     for (final entry in _etags.entries) {
       final hostTag = entry.value;
-      if (hostTag.isEmpty) continue;
-      if (normalizedClient[entry.key] != hostTag) {
-        changed[entry.key] = hostTag;
-      }
+      final clientTag = normalizedClient[entry.key] ?? '';
+      if (hostTag == clientTag) continue;
+      if (hostTag.isEmpty && clientTag.isEmpty) continue;
+      changed[entry.key] = hostTag;
     }
     return changed;
   }
@@ -797,6 +855,7 @@ class CatalogSyncLog {
   final Map<String, CatalogBotSummary> _bots = {};
   final Map<String, CatalogGroupSummary> _groups = {};
   final Map<String, CatalogBoardSummary> _boards = {};
+  final Map<String, int> _readWatermarks = {};
   CatalogScreenCapability? _screenCapability;
 
   /// Persistent epoch. Unchanged on normal restart; bumped only on [reset].
@@ -843,6 +902,7 @@ class CatalogSyncLog {
     _bots.clear();
     _groups.clear();
     _boards.clear();
+    _readWatermarks.clear();
     _screenCapability = null;
   }
 
@@ -1002,8 +1062,13 @@ class CatalogSyncLog {
     );
   }
 
+  static String _watermarkKey(SyncStreamScope scope, String streamId) =>
+      '${scope.name}\x00$streamId';
+
   /// Records a monotonically advancing read watermark inside the catalog log.
   ///
+  /// Enforces monotonic deduplication for every scope and entity (including
+  /// boards, bots, catalog, and sessions/groups not currently loaded).
   /// Returns `null` if [watermarkSeq] does not advance the known watermark.
   CatalogOp? recordReadWatermark({
     required SyncStreamScope scope,
@@ -1011,19 +1076,36 @@ class CatalogSyncLog {
     required int watermarkSeq,
     int? tsMs,
   }) {
+    final key = _watermarkKey(scope, streamId);
+    var currentWatermark = _readWatermarks[key] ?? 0;
+
     if (scope == SyncStreamScope.session) {
       final current = _sessions[streamId];
       if (current != null) {
-        if (watermarkSeq <= current.readWatermark) return null;
+        if (current.readWatermark > currentWatermark) {
+          currentWatermark = current.readWatermark;
+        }
+        if (watermarkSeq <= currentWatermark) return null;
         _sessions[streamId] = current.copyWith(readWatermark: watermarkSeq);
+      } else if (watermarkSeq <= currentWatermark) {
+        return null;
       }
     } else if (scope == SyncStreamScope.group) {
       final current = _groups[streamId];
       if (current != null) {
-        if (watermarkSeq <= current.readWatermark) return null;
+        if (current.readWatermark > currentWatermark) {
+          currentWatermark = current.readWatermark;
+        }
+        if (watermarkSeq <= currentWatermark) return null;
         _groups[streamId] = current.copyWith(readWatermark: watermarkSeq);
+      } else if (watermarkSeq <= currentWatermark) {
+        return null;
       }
+    } else if (watermarkSeq <= currentWatermark) {
+      return null;
     }
+
+    _readWatermarks[key] = watermarkSeq;
     return _append(
       (seq, ts) => CatalogOp(
         catalogSeq: seq,
@@ -1083,6 +1165,7 @@ class CatalogSyncLog {
     Map<String, String> clientEtags = const {},
     int windowSize = defaultWindowSize,
     int startIndex = 0,
+    SlidingSyncPosition? afterPosition,
     String? projectIdFilter,
     Set<CatalogSessionStatus>? statusFilter,
     int maxDeltaOps = 256,
@@ -1144,6 +1227,8 @@ class CatalogSyncLog {
       buildSlidingWindow(
         windowSize: windowSize,
         startIndex: startIndex,
+        afterPosition: afterPosition,
+        knownEpoch: clientEpoch,
         projectIdFilter: projectIdFilter,
         statusFilter: statusFilter,
         changedEtags: changedEtags,
@@ -1156,9 +1241,15 @@ class CatalogSyncLog {
   /// Sessions are ordered by: running / needsInput first, then unread, then
   /// pinned, then error, then idle, then archived; ties break by newest
   /// `updatedAtMs` descending and then `id` ascending.
+  ///
+  /// Prefer passing [afterPosition] (and [knownEpoch]) for deterministic
+  /// keyset pagination that never duplicates or skips sessions when rows are
+  /// inserted, removed, or reprioritized between page fetches.
   SlidingSyncWindow buildSlidingWindow({
     int windowSize = defaultWindowSize,
     int startIndex = 0,
+    SlidingSyncPosition? afterPosition,
+    int? knownEpoch,
     String? projectIdFilter,
     Set<CatalogSessionStatus>? statusFilter,
     Map<String, String> clientEtags = const {},
@@ -1166,6 +1257,8 @@ class CatalogSyncLog {
   }) {
     assert(windowSize > 0, 'windowSize must be positive');
     final safeStart = startIndex < 0 ? 0 : startIndex;
+    final useKeyset =
+        afterPosition != null && (knownEpoch == null || knownEpoch == _epoch);
 
     final filtered = <CatalogSessionSummary>[];
     var unreadCount = 0;
@@ -1190,24 +1283,45 @@ class CatalogSyncLog {
       }
     }
 
-    filtered.sort((a, b) {
-      final p = a.slidingPriority.compareTo(b.slidingPriority);
-      if (p != 0) return p;
-      final t = b.updatedAtMs.compareTo(a.updatedAtMs);
-      if (t != 0) return t;
-      return a.id.compareTo(b.id);
-    });
-
-    final total = filtered.length;
-    final clampedStart = safeStart > total ? total : safeStart;
-    final end = (clampedStart + windowSize) > total
-        ? total
-        : clampedStart + windowSize;
-    final slice = List<CatalogSessionSummary>.unmodifiable(
-      filtered.sublist(clampedStart, end),
+    filtered.sort(
+      (a, b) =>
+          SlidingSyncPosition.fromSession(a)
+              .compareTo(SlidingSyncPosition.fromSession(b)),
     );
 
-    final includeSidecars = clampedStart == 0;
+    final total = filtered.length;
+    int resolvedStart;
+    List<CatalogSessionSummary> remaining;
+
+    if (useKeyset) {
+      var firstAfter = 0;
+      while (firstAfter < total &&
+          SlidingSyncPosition.fromSession(filtered[firstAfter])
+                  .compareTo(afterPosition) <=
+              0) {
+        firstAfter += 1;
+      }
+      resolvedStart = firstAfter;
+      remaining = filtered.sublist(firstAfter);
+    } else {
+      final epochMismatch = knownEpoch != null && knownEpoch != _epoch;
+      final effectiveStart = epochMismatch ? 0 : safeStart;
+      resolvedStart = effectiveStart > total ? total : effectiveStart;
+      remaining = filtered.sublist(resolvedStart);
+    }
+
+    final takeCount = remaining.length > windowSize
+        ? windowSize
+        : remaining.length;
+    final slice = List<CatalogSessionSummary>.unmodifiable(
+      remaining.sublist(0, takeCount),
+    );
+    final nextIndex = resolvedStart + takeCount;
+    final nextCursorPosition = slice.isNotEmpty
+        ? SlidingSyncPosition.fromSession(slice.last)
+        : afterPosition;
+
+    final includeSidecars = resolvedStart == 0 && !useKeyset;
     final resolvedChangedEtags = changedEtags ?? _etags.diff(clientEtags);
 
     return SlidingSyncWindow(
@@ -1229,16 +1343,17 @@ class CatalogSyncLog {
       cursor: SlidingSyncCursor(
         epoch: _epoch,
         catalogSeq: _catalogSeq,
-        startIndex: clampedStart,
-        nextIndex: end,
+        startIndex: resolvedStart,
+        nextIndex: nextIndex,
         totalSessions: total,
-        hasMore: end < total,
+        hasMore: nextIndex < total,
+        afterPosition: nextCursorPosition,
       ),
     );
   }
 
   /// Exports a JSON-serializable snapshot so normal host restarts preserve
-  /// [epoch], [catalogSeq], entities, static ETags, and the ring buffer.
+  /// [epoch], [catalogSeq], entities, static ETags, watermarks, and ring.
   Map<String, Object?> exportSnapshot() => {
     'epoch': _epoch,
     'catalogSeq': _catalogSeq,
@@ -1249,6 +1364,7 @@ class CatalogSyncLog {
     'bots': [for (final b in _bots.values) b.toJson()],
     'groups': [for (final g in _groups.values) g.toJson()],
     'boards': [for (final bd in _boards.values) bd.toJson()],
+    'readWatermarks': Map<String, int>.from(_readWatermarks),
     if (_screenCapability != null)
       'screenCapability': _screenCapability!.toJson(),
     'ring': [for (final op in _ring) op.toJson()],
@@ -1298,6 +1414,14 @@ class CatalogSyncLog {
       final item = CatalogBoardSummary.fromJson(raw as Map<String, Object?>);
       log._boards[item.boardKey] = item;
     }
+    final rawWatermarks = snapshot['readWatermarks'];
+    if (rawWatermarks is Map<String, Object?>) {
+      for (final entry in rawWatermarks.entries) {
+        if (entry.value is num) {
+          log._readWatermarks[entry.key] = (entry.value as num).toInt();
+        }
+      }
+    }
     if (snapshot['screenCapability'] is Map<String, Object?>) {
       log._screenCapability = CatalogScreenCapability.fromJson(
         snapshot['screenCapability'] as Map<String, Object?>,
@@ -1305,6 +1429,9 @@ class CatalogSyncLog {
     }
     for (final raw in (snapshot['ring'] as List<Object?>?) ?? const []) {
       log._ring.addLast(CatalogOp.fromJson(raw as Map<String, Object?>));
+    }
+    while (log._ring.length > log.maxRingSize) {
+      log._ring.removeFirst();
     }
     return log;
   }

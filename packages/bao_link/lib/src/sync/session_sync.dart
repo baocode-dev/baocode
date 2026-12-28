@@ -395,6 +395,8 @@ class SessionSyncResponse {
     required this.epoch,
     required this.headSeq,
     required this.eventSeq,
+    this.tailRev = 0,
+    this.resetTail = false,
     required List<Uint8List> keptChunkHashes,
     required List<SealedChunk> missingChunks,
     required List<ChatItemRecord> tailItems,
@@ -411,13 +413,22 @@ class SessionSyncResponse {
   final int headSeq;
   final int eventSeq;
 
+  /// Monotonic tail revision counter echoed back as `knownTailRev` on
+  /// subsequent sync calls so finalized/mutated tail items are never skipped.
+  final int tailRev;
+
+  /// `true` when a rewind/truncate or split chunk invalidated the client's
+  /// prior `tailSeq` or `knownChunkHashes`; clients should replace their local
+  /// tail with [tailItems].
+  final bool resetTail;
+
   /// Opaque 32-byte chunk hashes the client already holds (0 bytes resent).
   final List<Uint8List> keptChunkHashes;
 
   /// Immutable chunks the client is missing (bounded when paginated).
   final List<SealedChunk> missingChunks;
 
-  /// Active-tail items with `seq > tailSeq` or currently mutable items.
+  /// Active-tail items required to bring the client up to date.
   final List<ChatItemRecord> tailItems;
 
   /// Metadata for older missing chunks not inlined in this response.
@@ -426,8 +437,7 @@ class SessionSyncResponse {
   final bool hasMoreBefore;
   final int serverSyncUs;
 
-  /// Total bytes saved relative to resending kept chunk payloads is tracked
-  /// implicitly by checking [keptChunkHashes] vs [missingChunks].
+  /// Total number of cached chunks reused with zero payload bytes sent.
   int get reusedChunkCount => keptChunkHashes.length;
 }
 
@@ -467,6 +477,8 @@ class SessionSyncEngine {
   int _nextChunkNumber = 1;
   int _nextSeq = 1;
   int _eventSeq = 0;
+  int _tailRev = 0;
+  int _lastTruncateRev = 0;
 
   final List<SealedChunk> _sealedChunks = [];
   final Map<String, SealedChunk> _sealedByHash = {};
@@ -474,10 +486,15 @@ class SessionSyncEngine {
 
   final List<ChatItemRecord> _tailItems = [];
   final Map<String, int> _tailIndexByItemId = {};
+  final Map<String, int> _tailItemRev = {};
+  final Set<String> _mutatedInTail = {};
 
   final Queue<SessionDeltaOp> _events = Queue<SessionDeltaOp>();
 
   int get eventSeq => _eventSeq;
+
+  /// Monotonic tail mutation revision returned in [SessionSyncResponse].
+  int get tailRev => _tailRev;
 
   /// Highest item sequence currently present in this session (`0` if empty).
   int get headSeq {
@@ -529,6 +546,15 @@ class SessionSyncEngine {
     }
   }
 
+  int _markTailItemChanged(String itemId, {required bool isUpdate}) {
+    final rev = ++_tailRev;
+    _tailItemRev[itemId] = rev;
+    if (isUpdate) {
+      _mutatedInTail.add(itemId);
+    }
+    return rev;
+  }
+
   /// Appends a new item (or replaces an existing active-tail item with the
   /// same `itemId`) and emits [ItemUpsert] plus any resulting
   /// [ChunkSealedEvent]s.
@@ -546,6 +572,7 @@ class SessionSyncEngine {
       final previous = _tailItems[existingIdx];
       final updated = item.copyWith(seq: previous.seq);
       _tailItems[existingIdx] = updated;
+      _markTailItemChanged(updated.itemId, isUpdate: true);
       final op = ItemPatch(
         sessionId: sessionId,
         epoch: epoch,
@@ -560,22 +587,26 @@ class SessionSyncEngine {
       return emitted;
     }
 
-    final assignedSeq = item.seq > 0 ? item.seq : _nextSeq;
-    if (assignedSeq >= _nextSeq) {
-      _nextSeq = assignedSeq + 1;
+    if (item.seq > 0 && item.seq < _nextSeq) {
+      throw ArgumentError.value(
+        item.seq,
+        'item.seq',
+        'Explicit item sequence must be monotonic (>= $_nextSeq).',
+      );
     }
+    final assignedSeq = item.seq > 0 ? item.seq : _nextSeq;
+    _nextSeq = assignedSeq + 1;
 
-    // Seal finalized prior turn before appending an item from a new turn.
-    if (sealOnTurnBoundary &&
-        _tailItems.isNotEmpty &&
-        _tailItems.last.turnId != item.turnId &&
-        _tailItems.every((e) => !e.mutableTail)) {
-      emitted.addAll(_sealPrefix(_tailItems.length, tsMs: ts));
+    // Seal any complete finalized prior turns (bounded by chunkSize and turn
+    // boundaries) before appending an item from a new turn.
+    if (sealOnTurnBoundary && _tailItems.isNotEmpty) {
+      emitted.addAll(_sealPriorTurnsBefore(item.turnId, tsMs: ts));
     }
 
     final record = item.copyWith(seq: assignedSeq);
     _tailIndexByItemId[record.itemId] = _tailItems.length;
     _tailItems.add(record);
+    _markTailItemChanged(record.itemId, isUpdate: false);
 
     final op = ItemUpsert(
       sessionId: sessionId,
@@ -617,6 +648,7 @@ class SessionSyncEngine {
       bytes: bytes,
       newDeltaSeq: nextDelta,
     );
+    _markTailItemChanged(itemId, isUpdate: true);
 
     final op = ItemTextDelta(
       sessionId: sessionId,
@@ -647,7 +679,8 @@ class SessionSyncEngine {
     tsMs: tsMs,
   );
 
-  /// Updates an active-tail item in place by stable `itemId`.
+  /// Updates an active-tail item in place by stable `itemId` and triggers
+  /// auto-sealing if finalizing the item completes an eligible chunk.
   ItemPatch patchItem(ChatItemRecord item, {int? tsMs}) {
     if (_sealedItemIds.contains(item.itemId)) {
       throw StateError(
@@ -660,18 +693,21 @@ class SessionSyncEngine {
         'Unknown active-tail item "${item.itemId}" in session "$sessionId".',
       );
     }
+    final ts = tsMs ?? _nowMs();
     final previous = _tailItems[idx];
     final updated = item.copyWith(seq: previous.seq);
     _tailItems[idx] = updated;
+    _markTailItemChanged(updated.itemId, isUpdate: true);
     final op = ItemPatch(
       sessionId: sessionId,
       epoch: epoch,
       eventSeq: ++_eventSeq,
-      tsMs: tsMs ?? _nowMs(),
+      tsMs: ts,
       item: updated,
       prevDeltaSeq: previous.deltaSeq,
     );
     _recordEvent(op);
+    _maybeSeal(tsMs: ts);
     return op;
   }
 
@@ -695,6 +731,7 @@ class SessionSyncEngine {
       finishedAtMs: finishedAtMs ?? ts,
     );
     _tailItems[idx] = updated;
+    _markTailItemChanged(updated.itemId, isUpdate: true);
     final patch = ItemPatch(
       sessionId: sessionId,
       epoch: epoch,
@@ -729,6 +766,29 @@ class SessionSyncEngine {
     return events;
   }
 
+  List<ChunkSealedEvent> _sealPriorTurnsBefore(
+    String incomingTurnId, {
+    required int tsMs,
+  }) {
+    final events = <ChunkSealedEvent>[];
+    while (_tailItems.isNotEmpty && _tailItems.first.turnId != incomingTurnId) {
+      final firstTurn = _tailItems.first.turnId;
+      var turnEnd = 0;
+      while (turnEnd < _tailItems.length &&
+          _tailItems[turnEnd].turnId == firstTurn) {
+        if (_tailItems[turnEnd].mutableTail) return events;
+        turnEnd += 1;
+      }
+      var remaining = turnEnd;
+      while (remaining > 0) {
+        final take = remaining >= chunkSize ? chunkSize : remaining;
+        events.addAll(_sealPrefix(take, tsMs: tsMs));
+        remaining -= take;
+      }
+    }
+    return events;
+  }
+
   List<ChunkSealedEvent> _maybeSeal({required int tsMs}) {
     final events = <ChunkSealedEvent>[];
     while (true) {
@@ -737,16 +797,16 @@ class SessionSyncEngine {
           !_tailItems[finalizedCount].mutableTail) {
         finalizedCount += 1;
       }
-      if (finalizedCount >= chunkSize) {
-        events.addAll(_sealPrefix(chunkSize, tsMs: tsMs));
-        continue;
-      }
       if (sealOnTurnBoundary && finalizedCount > 0) {
         final firstTurn = _tailItems.first.turnId;
         var turnEnd = 0;
         while (turnEnd < finalizedCount &&
             _tailItems[turnEnd].turnId == firstTurn) {
           turnEnd += 1;
+        }
+        if (turnEnd >= chunkSize) {
+          events.addAll(_sealPrefix(chunkSize, tsMs: tsMs));
+          continue;
         }
         // Only auto-seal on a true turn boundary: all items in the first turn
         // must be finalized and followed by an item from a different turn.
@@ -756,6 +816,11 @@ class SessionSyncEngine {
           events.addAll(_sealPrefix(turnEnd, tsMs: tsMs));
           continue;
         }
+        break;
+      }
+      if (finalizedCount >= chunkSize) {
+        events.addAll(_sealPrefix(chunkSize, tsMs: tsMs));
+        continue;
       }
       break;
     }
@@ -782,6 +847,8 @@ class SessionSyncEngine {
     _sealedByHash[meta.chunkHashHex] = chunk;
     for (final item in items) {
       _sealedItemIds.add(item.itemId);
+      _tailItemRev.remove(item.itemId);
+      _mutatedInTail.remove(item.itemId);
     }
 
     final event = ChunkSealedEvent(
@@ -800,23 +867,25 @@ class SessionSyncEngine {
   /// All preceding immutable [SealedChunk] blocks whose `endSeq <= afterSeq`
   /// are preserved verbatim with unchanged opaque hashes. If [afterSeq] falls
   /// inside a sealed chunk, only that boundary chunk is split and unsealed;
-  /// every earlier chunk remains untouched.
+  /// every earlier chunk remains untouched. Removed item IDs are always emitted
+  /// in deterministic ascending sequence order.
   SessionTruncate truncateAfter(
     int afterSeq, {
     String afterTurnId = '',
     int? tsMs,
   }) {
-    final removedIds = <String>[];
-
-    // Drop tail items strictly after afterSeq.
+    final removedTailIds = <String>[];
     for (var i = _tailItems.length - 1; i >= 0; i--) {
       if (_tailItems[i].seq > afterSeq) {
-        removedIds.add(_tailItems[i].itemId);
-        _tailItems.removeAt(i);
+        final removed = _tailItems.removeAt(i);
+        removedTailIds.add(removed.itemId);
+        _tailItemRev.remove(removed.itemId);
+        _mutatedInTail.remove(removed.itemId);
       }
     }
 
-    // Remove or split sealed chunks only if afterSeq cuts into them.
+    final removedChunks = <SealedChunk>[];
+    List<String> splitChunkRemovedIds = const [];
     while (_sealedChunks.isNotEmpty &&
         _sealedChunks.last.meta.endSeq > afterSeq) {
       final chunk = _sealedChunks.removeLast();
@@ -825,25 +894,38 @@ class SessionSyncEngine {
         _sealedItemIds.remove(item.itemId);
       }
       if (chunk.meta.startSeq > afterSeq) {
-        for (var i = chunk.items.length - 1; i >= 0; i--) {
-          removedIds.add(chunk.items[i].itemId);
-        }
+        removedChunks.add(chunk);
       } else {
-        // Partially retained boundary chunk moves back into tail.
+        // Partially retained boundary chunk moves back into tail and is marked
+        // mutated so reconnecting clients with an older tailSeq always receive
+        // its surviving items instead of dropping them.
         final surviving = <ChatItemRecord>[];
+        final splitRemoved = <String>[];
         for (final item in chunk.items) {
           if (item.seq <= afterSeq) {
             surviving.add(item);
+            _markTailItemChanged(item.itemId, isUpdate: true);
           } else {
-            removedIds.add(item.itemId);
+            splitRemoved.add(item.itemId);
           }
         }
+        splitChunkRemovedIds = splitRemoved;
         _tailItems.insertAll(0, surviving);
       }
     }
 
+    // Build removedItemIds strictly in ascending chronological order:
+    // split boundary chunk -> wholly removed chunks (oldest..newest) -> tail.
+    final removedIds = <String>[
+      ...splitChunkRemovedIds,
+      for (var i = removedChunks.length - 1; i >= 0; i--)
+        for (final item in removedChunks[i].items) item.itemId,
+      ...removedTailIds.reversed,
+    ];
+
     _rebuildTailIndex();
     _nextSeq = headSeq + 1;
+    _lastTruncateRev = ++_tailRev;
 
     final op = SessionTruncate(
       sessionId: sessionId,
@@ -852,21 +934,26 @@ class SessionSyncEngine {
       tsMs: tsMs ?? _nowMs(),
       afterSeq: afterSeq,
       afterTurnId: afterTurnId,
-      removedItemIds: removedIds.reversed.toList(),
+      removedItemIds: removedIds,
       keptChunks: [for (final c in _sealedChunks) c.meta],
     );
     _recordEvent(op);
     return op;
   }
 
-  /// Synchronizes a client holding [knownChunkHashes] and [tailSeq].
+  /// Synchronizes a client holding [knownChunkHashes], [tailSeq], and optional
+  /// [knownTailRev].
   ///
   /// Matched sealed chunks are acknowledged in `keptChunkHashes` with 0 payload
-  /// bytes sent. Only missing chunks and tail items with `seq > tailSeq` (or
-  /// still mutable) are returned.
+  /// bytes sent. If a rewind/truncate invalidated the client's `tailSeq` or a
+  /// previously cached chunk hash was split/removed, `resetTail` is `true` and
+  /// all current tail items are returned so no messages are ever dropped.
+  /// Passing [knownTailRev] also guarantees finalized/patched tail items with
+  /// `seq <= tailSeq` are re-delivered cleanly.
   SessionSyncResponse syncSession({
     required Iterable<Uint8List> knownChunkHashes,
     required int tailSeq,
+    int? knownTailRev,
     int? maxInlineChunks,
   }) {
     final stopwatch = Stopwatch()..start();
@@ -878,14 +965,26 @@ class SessionSyncEngine {
 
     final keptHashes = <Uint8List>[];
     final missingAll = <SealedChunk>[];
+    var matchedCount = 0;
 
     for (final chunk in _sealedChunks) {
       if (knownHex.contains(chunk.meta.chunkHashHex)) {
         keptHashes.add(chunk.meta.chunkHash);
+        matchedCount += 1;
       } else {
         missingAll.add(chunk);
       }
     }
+
+    final hasStaleChunkHash = matchedCount < knownHex.length;
+    final currentHead = headSeq;
+    final tailAheadOfHead = tailSeq > currentHead;
+    final truncatedSinceClient =
+        knownTailRev != null && _lastTruncateRev > knownTailRev;
+    final resetTail =
+        tailAheadOfHead ||
+        truncatedSinceClient ||
+        (hasStaleChunkHash && _lastTruncateRev > 0);
 
     List<SealedChunk> inlineMissing;
     List<SealedChunkMeta> olderMetas;
@@ -903,17 +1002,26 @@ class SessionSyncEngine {
       olderMetas = const [];
     }
 
-    final tailSlice = <ChatItemRecord>[
-      for (final item in _tailItems)
-        if (item.seq > tailSeq || item.mutableTail) item,
-    ];
+    final tailSlice = resetTail
+        ? List<ChatItemRecord>.from(_tailItems)
+        : <ChatItemRecord>[
+            for (final item in _tailItems)
+              if (item.seq > tailSeq ||
+                  item.mutableTail ||
+                  (knownTailRev != null
+                      ? (_tailItemRev[item.itemId] ?? 0) > knownTailRev
+                      : _mutatedInTail.contains(item.itemId)))
+                item,
+          ];
 
     stopwatch.stop();
     return SessionSyncResponse(
       sessionId: sessionId,
       epoch: epoch,
-      headSeq: headSeq,
+      headSeq: currentHead,
       eventSeq: _eventSeq,
+      tailRev: _tailRev,
+      resetTail: resetTail,
       keptChunkHashes: keptHashes,
       missingChunks: inlineMissing,
       tailItems: tailSlice,
@@ -940,7 +1048,7 @@ class SessionSyncEngine {
 /// RTT-adaptive coalescer for streaming [ItemTextDelta] operations.
 ///
 /// - On clean LAN links (RTT <= 50 ms): 50 ms coalescing window.
-/// - On high-latency links (RTT > 300 ms): widens to 150–250 ms to merge
+/// - On high-latency links (RTT > 300 ms): widens to 150-250 ms to merge
 ///   adjacent `ItemTextDelta` frames sharing `(sessionId, itemId, fieldPath)`.
 /// - Causal ordering is strictly preserved: non-delta ops or deltas targeting
 ///   a different `(itemId, fieldPath)` flush prior pending deltas immediately.
@@ -952,7 +1060,15 @@ class AdaptiveDeltaCoalescer {
     this.highLatencyRttThreshold = const Duration(milliseconds: 300),
     Duration initialRtt = const Duration(milliseconds: 20),
     int Function()? nowMs,
-  }) : _rtt = initialRtt,
+  }) : assert(
+         lanWindow < highLatencyRttThreshold,
+         'lanWindow must be strictly less than highLatencyRttThreshold',
+       ),
+       assert(
+         highLatencyBaseWindow <= maxWindow,
+         'highLatencyBaseWindow must be <= maxWindow',
+       ),
+       _rtt = initialRtt,
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final Duration lanWindow;
@@ -962,7 +1078,15 @@ class AdaptiveDeltaCoalescer {
   final int Function() _nowMs;
 
   Duration _rtt;
-  ItemTextDelta? _pending;
+  String? _pendingSessionId;
+  int _pendingEpoch = 0;
+  int _pendingEventSeq = 0;
+  int _pendingTsMs = 0;
+  String _pendingItemId = '';
+  int _pendingSeq = 0;
+  String _pendingFieldPath = '';
+  int _pendingPrevDeltaSeq = 0;
+  int _pendingDeltaSeq = 0;
   BytesBuilder? _pendingBytes;
   int? _windowOpenedAtMs;
 
@@ -978,7 +1102,7 @@ class AdaptiveDeltaCoalescer {
   }
 
   /// Whether there is an unflushed pending delta buffered.
-  bool get hasPending => _pending != null;
+  bool get hasPending => _pendingSessionId != null;
 
   /// Computes the adaptive coalescing window for a given [rtt].
   Duration windowForRtt(Duration rtt) {
@@ -991,7 +1115,8 @@ class AdaptiveDeltaCoalescer {
     if (rttMs <= lanMs) return lanWindow;
     if (rttMs <= thresholdMs) {
       // Smoothly ramp from lanWindow (50ms) to highLatencyBaseWindow (150ms).
-      final ratio = (rttMs - lanMs) / (thresholdMs - lanMs);
+      final span = thresholdMs - lanMs;
+      final ratio = span <= 0 ? 1.0 : (rttMs - lanMs) / span;
       final ms = (lanMs + (baseHighMs - lanMs) * ratio).round();
       return Duration(milliseconds: ms);
     }
@@ -1003,46 +1128,44 @@ class AdaptiveDeltaCoalescer {
 
   /// Submits [op] into the coalescer and returns any ops ready to send now.
   ///
-  /// Adjacent compatible [ItemTextDelta] ops are merged into a single frame
-  /// while the current window has not elapsed.
+  /// Adjacent compatible [ItemTextDelta] ops append into a single
+  /// [BytesBuilder] in O(deltaLen) time and are materialized only when flushed.
   List<SessionDeltaOp> add(SessionDeltaOp op, {int? nowMs}) {
     final now = nowMs ?? _nowMs();
     final ready = <SessionDeltaOp>[];
 
-    if (_pending != null && _windowExpired(now)) {
+    if (hasPending && _windowExpired(now)) {
       ready.add(_drainPending()!);
     }
 
     if (op is! ItemTextDelta) {
-      if (_pending != null) {
+      if (hasPending) {
         ready.add(_drainPending()!);
       }
       ready.add(op);
       return ready;
     }
 
-    final pending = _pending;
-    if (pending != null && _canMerge(pending, op)) {
+    if (hasPending && _canMergeWithPending(op)) {
       _pendingBytes!.add(op._bytes);
-      _pending = ItemTextDelta(
-        sessionId: op.sessionId,
-        epoch: op.epoch,
-        eventSeq: op.eventSeq,
-        tsMs: op.tsMs,
-        itemId: op.itemId,
-        seq: op.seq,
-        fieldPath: op.fieldPath,
-        prevDeltaSeq: pending.prevDeltaSeq,
-        deltaSeq: op.deltaSeq,
-        bytes: _pendingBytes!.toBytes(),
-      );
+      _pendingEventSeq = op.eventSeq;
+      _pendingTsMs = op.tsMs;
+      _pendingDeltaSeq = op.deltaSeq;
       return ready;
     }
 
-    if (pending != null) {
+    if (hasPending) {
       ready.add(_drainPending()!);
     }
-    _pending = op;
+    _pendingSessionId = op.sessionId;
+    _pendingEpoch = op.epoch;
+    _pendingEventSeq = op.eventSeq;
+    _pendingTsMs = op.tsMs;
+    _pendingItemId = op.itemId;
+    _pendingSeq = op.seq;
+    _pendingFieldPath = op.fieldPath;
+    _pendingPrevDeltaSeq = op.prevDeltaSeq;
+    _pendingDeltaSeq = op.deltaSeq;
     _pendingBytes = BytesBuilder(copy: false)..add(op._bytes);
     _windowOpenedAtMs = now;
     return ready;
@@ -1051,7 +1174,7 @@ class AdaptiveDeltaCoalescer {
   /// Flushes the buffered delta if the adaptive window has expired by [nowMs].
   List<SessionDeltaOp> flushIfDue({int? nowMs}) {
     final now = nowMs ?? _nowMs();
-    if (_pending == null || !_windowExpired(now)) return const [];
+    if (!hasPending || !_windowExpired(now)) return const [];
     return [_drainPending()!];
   }
 
@@ -1062,12 +1185,12 @@ class AdaptiveDeltaCoalescer {
     return [drained];
   }
 
-  bool _canMerge(ItemTextDelta a, ItemTextDelta b) {
-    return a.sessionId == b.sessionId &&
-        a.epoch == b.epoch &&
-        a.itemId == b.itemId &&
-        a.fieldPath == b.fieldPath &&
-        a.deltaSeq == b.prevDeltaSeq;
+  bool _canMergeWithPending(ItemTextDelta next) {
+    return _pendingSessionId == next.sessionId &&
+        _pendingEpoch == next.epoch &&
+        _pendingItemId == next.itemId &&
+        _pendingFieldPath == next.fieldPath &&
+        _pendingDeltaSeq == next.prevDeltaSeq;
   }
 
   bool _windowExpired(int nowMs) {
@@ -1077,8 +1200,22 @@ class AdaptiveDeltaCoalescer {
   }
 
   ItemTextDelta? _drainPending() {
-    final drained = _pending;
-    _pending = null;
+    final sessionId = _pendingSessionId;
+    if (sessionId == null) return null;
+    final bytes = _pendingBytes!.takeBytes();
+    final drained = ItemTextDelta(
+      sessionId: sessionId,
+      epoch: _pendingEpoch,
+      eventSeq: _pendingEventSeq,
+      tsMs: _pendingTsMs,
+      itemId: _pendingItemId,
+      seq: _pendingSeq,
+      fieldPath: _pendingFieldPath,
+      prevDeltaSeq: _pendingPrevDeltaSeq,
+      deltaSeq: _pendingDeltaSeq,
+      bytes: bytes,
+    );
+    _pendingSessionId = null;
     _pendingBytes = null;
     _windowOpenedAtMs = null;
     return drained;
