@@ -1741,6 +1741,8 @@
   "explorerExcludeSettingPlaceholder": "ví dụ. .git, node_modules, *.log",
   "explorerCompactFoldersSetting": "Thư mục thu gọn",
   "explorerCompactFoldersSettingDescription": "Hiển thị thư mục dạng thu gọn, gộp các thư mục chỉ có một thư mục con thành một dòng (ví dụ: java/com/example). (explorer.compactFolders)",
+  "editorPreviewSetting": "Tab xem trước",
+  "editorPreviewSettingDescription": "Mở tệp được bấm trong trình khám phá bằng tab xem trước, được thay bằng tệp mở tiếp theo cho đến khi ghim bằng nhấp đúp hoặc chỉnh sửa. (workbench.editor.enablePreview)",
   "gitAutoFetchSetting": "Tự động fetch Git",
   "gitAutoFetchSettingDescription": "Định kỳ fetch remote của nhánh hiện tại trong nền để hiển thị commit mới mà không cần fetch thủ công. (git.autofetchInterval)",
   "gitAutoFetchOff": "Tắt",

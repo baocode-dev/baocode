@@ -10748,6 +10748,18 @@ abstract class AppLocalizations {
   /// **'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)'**
   String get explorerCompactFoldersSettingDescription;
 
+  /// No description provided for @editorPreviewSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview editors'**
+  String get editorPreviewSetting;
+
+  /// No description provided for @editorPreviewSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)'**
+  String get editorPreviewSettingDescription;
+
   /// No description provided for @gitAutoFetchSetting.
   ///
   /// In en, this message translates to:

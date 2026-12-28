@@ -6707,6 +6707,13 @@ class AppLocalizationsVi extends AppLocalizations {
       'Hiển thị thư mục dạng thu gọn, gộp các thư mục chỉ có một thư mục con thành một dòng (ví dụ: java/com/example). (explorer.compactFolders)';
 
   @override
+  String get editorPreviewSetting => 'Tab xem trước';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      'Mở tệp được bấm trong trình khám phá bằng tab xem trước, được thay bằng tệp mở tiếp theo cho đến khi ghim bằng nhấp đúp hoặc chỉnh sửa. (workbench.editor.enablePreview)';
+
+  @override
   String get gitAutoFetchSetting => 'Tự động fetch Git';
 
   @override
