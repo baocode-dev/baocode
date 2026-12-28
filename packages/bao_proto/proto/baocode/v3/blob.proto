@@ -2,7 +2,6 @@ syntax = "proto3";
 
 package baocode.v3;
 
-option go_package = "github.com/baocode-dev/baocode/proto/baocode/v3;baocodev3";
 option java_package = "dev.baocode.proto.v3";
 option java_multiple_files = true;
 
@@ -39,8 +38,14 @@ enum BlobPool {
   BLOB_POOL_SERVER_BINARY = 4;
 }
 
-// BlobCompression specifies on-the-wire chunk encoding for BlobGet/BlobPut.
-// Binary media and archives MUST use BLOB_COMPRESSION_RAW.
+// BlobCompression specifies the outer-header encoding applied to the chunk
+// payload stream on STREAM_KIND_BLOB.
+//
+// Wire framing invariant: individual chunk frames that follow the opening
+// header ALWAYS carry 6B frame header flags with
+//   codec = COMPRESSION_CODEC_RAW (00), FRAME_FLAG_RAW_PAYLOAD = 1, dict_id = 0.
+// Compression or zstd_patch decoding is governed solely by this outer field so
+// chunks are never double-compressed.
 enum BlobCompression {
   BLOB_COMPRESSION_UNSPECIFIED = 0;
   BLOB_COMPRESSION_RAW = 1;
@@ -51,6 +56,15 @@ enum BlobCompression {
   BLOB_COMPRESSION_ZSTD_PATCH = 3;
 }
 
+// RemoteServerCodec identifies compression used when streaming a remote server
+// binary archive (#1130 / #1732).
+enum RemoteServerCodec {
+  REMOTE_SERVER_CODEC_UNSPECIFIED = 0;
+  REMOTE_SERVER_CODEC_ZST = 1;
+  REMOTE_SERVER_CODEC_GZ = 2;
+  REMOTE_SERVER_CODEC_ZST_PATCH = 3;
+}
+
 // BlobRef is the ~120-byte content-addressed placeholder that replaces all
 // inline large payloads inside control/push/session messages:
 //   - images & attachments
@@ -59,9 +73,9 @@ enum BlobCompression {
 //   - deep nested sub-agent trees
 //   - avatars, project icons, group images
 //
-// Replacing inline bytes with BlobRef eliminates base64 +33% expansion, keeps
-// open(80) payloads at 10-30 KiB, and prevents cache truncation from breaking
-// session history digests.
+// SECURITY: Holding a BlobRef hash does NOT grant access by itself. Hosts MUST
+// verify the requested sha256 is reachable from an AuthGuard scope granted to
+// the requesting peer on every blob.stat and blob.get call.
 message BlobRef {
   // Raw 32-byte SHA-256 digest of the canonical original content.
   bytes sha256 = 1;
@@ -85,7 +99,7 @@ message BlobRef {
   // of a diff) for skeleton display before full blob fetch.
   string preview = 7;
 
-  // Optional original filename hint for download UX.
+  // Display-only filename hint. Hosts MUST NEVER use this as a filesystem path.
   string filename = 8;
 
   // Optional suggested cache pool for client storage accounting.
@@ -94,7 +108,9 @@ message BlobRef {
   // Optional line count for text/diff blobs.
   uint32 line_count = 10;
 
-  // Optional POSIX file mode (e.g. 0755) for executable server distribution.
+  // Advisory executable intent only. Hosts MUST clamp mode bits strictly
+  // (e.g. 0644 data / 0755 verified executable binary), stripping setuid,
+  // setgid, sticky, and world-writable bits.
   uint32 posix_mode = 11;
 
   // Optional flag indicating preview text was truncated from the full blob.
@@ -103,11 +119,19 @@ message BlobRef {
 
 // BlobStatRequest checks which blobs the peer already holds completely or
 // partially (batch instant-dedup & resumable upload negotiation).
+//
+// SECURITY / ISOLATION:
+//   - `have` MUST only include hashes reachable from scopes currently granted
+//     to the requesting peer (unreachable hashes MUST be reported as `missing`
+//     to prevent cross-peer/cross-project existence probing).
+//   - `partial` MUST be strictly scoped to the requesting peer's own
+//     `(peer_device_id, sha256)` `.part` staging files.
 message BlobStatRequest {
   repeated bytes sha256_list = 1;
 }
 
-// BlobPartialInfo reports bytes durably persisted for an incomplete upload.
+// BlobPartialInfo reports bytes durably persisted for an incomplete upload
+// owned strictly by the requesting peer.
 message BlobPartialInfo {
   bytes sha256 = 1;
   uint64 received_offset = 2;
@@ -115,124 +139,122 @@ message BlobPartialInfo {
 }
 
 // BlobStatResponse classifies requested hashes into present, partial, or
-// missing.
+// missing relative to the requesting peer's authorized scope and staging area.
 message BlobStatResponse {
-  // Hashes already stored completely and verified on disk.
   repeated bytes have = 1;
-
-  // Hashes with resumable `.part.<hex>` staging files on disk.
   repeated BlobPartialInfo partial = 2;
-
-  // Hashes absent from storage that must be transferred.
   repeated bytes missing = 3;
 }
 
-// BlobGetRequest initiates a streaming download over STREAM_KIND_BLOB (P3 -50).
+// BlobGetRequest initiates a streaming download over STREAM_KIND_BLOB (LOW -> -50).
+//
+// SECURITY: Host MUST verify the requested sha256 is reachable from a scope
+// granted to the caller; otherwise return ERROR_CODE_BLOB_NOT_FOUND (do not
+// leak existence).
 message BlobGetRequest {
-  // SHA-256 digest of the canonical original blob.
   bytes sha256 = 1;
-
-  // Requested representation (thumb / preview / orig).
   BlobVariant variant = 2;
-
-  // Optional byte offset for range resume (0 = start).
   uint64 offset = 3;
-
-  // Optional byte length cap (0 = through end of blob).
   uint64 length = 4;
-
-  // Desired transfer compression; hosts ignore ZSTD for pre-compressed media.
   BlobCompression preferred_compression = 5;
-
-  // Optional base SHA-256 already held by requester to allow zstd_patch delta.
   bytes base_sha256 = 6;
 }
 
 // BlobGetHeader is the first response frame on STREAM_KIND_BLOB, followed by
-// raw binary chunk frames (recommended chunk size: 64-128 KiB on weak links,
-// up to 512 KiB-1 MiB on LAN).
+// raw chunk frames (flags.codec = RAW, FRAME_FLAG_RAW_PAYLOAD = 1, dict_id = 0).
 message BlobGetHeader {
   bytes sha256 = 1;
   BlobVariant variant = 2;
-
-  // Total size of the served representation (may be smaller than BlobRef.size
-  // when variant is THUMB/PREVIEW or compression is ZSTD/ZSTD_PATCH).
   uint64 total_size = 3;
-
-  // Starting byte offset echoed from request.
   uint64 offset = 4;
-
-  // Actual MIME type of the served bytes (e.g. "image/webp" for THUMB).
   string mime = 5;
 
-  // Encoding applied to the chunk stream that follows.
+  // Encoding applied to the chunk byte stream as a whole.
   BlobCompression compression = 6;
-
-  // Base SHA-256 used when compression == BLOB_COMPRESSION_ZSTD_PATCH.
   bytes base_sha256 = 7;
 
-  // Recommended chunk size in bytes chosen by sender for current path RTT.
+  // Recommended chunk size (64-128 KiB weak links, 512 KiB-1 MiB LAN).
   uint32 chunk_size = 8;
-
-  // Uncompressed final SHA-256 to verify after reassembly/decompression/patch.
   bytes expected_sha256 = 9;
 }
 
-// BlobPutHeader initiates a resumable upload over STREAM_KIND_BLOB (P3 -50).
-// Raw binary chunk frames follow immediately, terminated by FIN.
-// Hosts persist partial state in `.part.<hex>` for at least 24 hours, verify
-// the final SHA-256, and atomically rename into the CAS directory.
+// BlobPutHeader initiates a resumable upload over STREAM_KIND_BLOB (LOW -> -50).
+// Raw chunk frames follow (flags.codec = RAW, FRAME_FLAG_RAW_PAYLOAD = 1,
+// dict_id = 0), terminated by FIN.
+//
+// ISOLATION: Staging files MUST be isolated per `(peer_device_id, sha256)`
+// until final SHA-256 verification succeeds and the blob is atomically
+// committed. Correlation with a queued mutation uses FrameEnvelope.client_op_id
+// or an explicit follow-up RPC after commit.
 message BlobPutHeader {
-  // Expected SHA-256 digest of the final uncompressed target content.
   bytes sha256 = 1;
-
-  // Total uncompressed byte length of the final target content.
   uint64 total_size = 2;
-
-  // Starting byte offset when resuming an incomplete transfer (0 = fresh).
   uint64 offset = 3;
-
-  // MIME content type.
   string mime = 4;
-
-  // On-the-wire encoding for incoming chunks.
   BlobCompression compression = 5;
-
-  // Base blob SHA-256 when compression == BLOB_COMPRESSION_ZSTD_PATCH.
   bytes base_sha256 = 6;
-
-  // Target cache pool classification.
   BlobPool pool = 7;
 
-  // Optional executable POSIX permission bits (e.g. 0755 for server binaries).
+  // Clamped by host to 0644/0755; setuid/setgid/sticky/world-writable rejected.
   uint32 posix_mode = 8;
 
-  // Optional filename hint (never used as an unchecked filesystem path).
+  // Display-only hint; never interpolated into a filesystem path.
   string filename = 9;
+  uint32 chunk_size = 10;
 
-  // Optional idempotency op ID correlating this upload with a queued outbox
-  // message or server deployment.
-  bytes client_op_id = 10;
-
-  // Optional chunk size hint (64-128 KiB default).
-  uint32 chunk_size = 11;
+  // Tag 11 reserved (client_op_id moved exclusively to FrameEnvelope).
+  reserved 11;
+  reserved "client_op_id";
 }
 
-// BlobPutAck confirms receipt and verification after a BlobPut upload finishes.
+// ServerUploadHeader initiates a resumable or delta-patched remote server
+// binary push over STREAM_KIND_BLOB (LOW -> -50).
+//
+// SECURITY: Host MUST validate `server_version` against
+// `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$` (rejecting `..`, `/`, `\`) and
+// `platform` against strict allowlisted targets before constructing any cache
+// path. Host clamps `posix_mode` to 0755 on Unix.
+message ServerUploadHeader {
+  string server_version = 1;
+  string platform = 2;
+  bytes target_sha256 = 3;
+  uint64 total_size = 4;
+  uint64 offset = 5;
+  RemoteServerCodec codec = 6;
+  string base_version = 7;
+  bytes base_sha256 = 8;
+  uint32 posix_mode = 9;
+}
+
+// RemoteBlobHeader opens a file/artifact transfer scoped to a remote host
+// session over STREAM_KIND_BLOB (subject to files.project / files.host
+// AuthGuard validation on `remote_path`).
+message RemoteBlobHeader {
+  string session_id = 1;
+  string remote_path = 2;
+  bool is_upload = 3;
+  BlobRef blob = 4;
+  uint64 offset = 5;
+}
+
+// BlobStreamOpen is the canonical, self-describing opening header frame
+// written immediately after the 0x04 StreamKind prefix on STREAM_KIND_BLOB.
+message BlobStreamOpen {
+  oneof open {
+    BlobGetRequest get = 1;
+    BlobPutHeader put = 2;
+    ServerUploadHeader server_upload = 3;
+    RemoteBlobHeader remote_blob = 4;
+  }
+}
+
+// BlobPutAck confirms receipt and verification after a BlobPut,
+// ServerUploadHeader, or RemoteBlobHeader upload finishes.
 message BlobPutAck {
   bool ok = 1;
   bytes sha256 = 2;
-
-  // Total bytes durably written (equals total_size on verified completion, or
-  // the resumable offset if interrupted/partially accepted).
   uint64 persisted_bytes = 3;
-
-  // True if the blob was already present (deduplicated / instant hit).
   bool already_had = 4;
-
-  // Optional human-readable error message when ok == false.
   string error_message = 5;
-
-  // If patch application failed, instructs sender to fall back to full upload.
   bool fallback_full_upload = 6;
 }

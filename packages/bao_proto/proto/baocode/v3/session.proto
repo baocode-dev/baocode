@@ -2,7 +2,6 @@ syntax = "proto3";
 
 package baocode.v3;
 
-option go_package = "github.com/baocode-dev/baocode/proto/baocode/v3;baocodev3";
 option java_package = "dev.baocode.proto.v3";
 option java_multiple_files = true;
 
@@ -85,8 +84,8 @@ message UserMessageBody {
   repeated BlobRef images = 2;
   repeated BlobRef attachments = 3;
 
-  // Client UUIDv7 echoed verbatim for deterministic persistent outbox
-  // reconciliation (replaces fragile text-matching heuristics).
+  // Echoed verbatim from the originating FrameEnvelope.client_op_id for
+  // deterministic persistent outbox reconciliation.
   bytes client_op_id = 4;
 }
 
@@ -164,8 +163,6 @@ message InteractionBody {
   BlobRef preview_blob = 6;
   repeated InteractionOption options = 7;
   InteractionStatus status = 8;
-
-  // Device ID that first resolved this interaction (First-Writer-Wins, #520).
   bytes resolved_by_device_id = 9;
   string chosen_option_id = 10;
   int64 resolved_at_ms = 11;
@@ -174,24 +171,13 @@ message InteractionBody {
 // ChatItem is the canonical, stable-ID conversation record stored inside
 // immutable chunks and streamed in the active tail.
 message ChatItem {
-  // Stable server-assigned identifier (never shifts when earlier items load or
-  // truncate).
   string item_id = 1;
-
-  // Monotonic per-session sequence number assigned by the authoritative host.
   uint64 seq = 2;
-
-  // Logical turn identifier used for efficient edit/rewind truncation.
   string turn_id = 3;
-
   ChatRole role = 4;
   int64 created_at_ms = 5;
   int64 finished_at_ms = 6;
-
-  // Current streaming revision within this item (incremented per delta/patch).
   uint64 delta_seq = 7;
-
-  // True while this item is actively streaming or mutating.
   bool mutable_tail = 8;
 
   oneof body {
@@ -209,16 +195,17 @@ message ChatItem {
 }
 
 // ChunkMeta describes an immutable sealed history chunk without its items.
-// Clients compare chunk_hash values against their local SQLite store; matching
-// hashes require zero bytes to retransmit.
+//
+// `chunk_hash` is a HOST-GENERATED OPAQUE 32-byte immutable version/content
+// identifier (because Protobuf serialization is not guaranteed deterministic
+// across languages). Clients cache it verbatim in SQLite, send it back in
+// known_chunk_hashes, and MUST NOT recompute it from decoded ChatItem bytes.
 message ChunkMeta {
   string chunk_id = 1;
   uint64 start_seq = 2;
   uint64 end_seq = 3;
 
-  // Raw 32-byte SHA-256 hash computed over the canonical encoded items (which
-  // reference large payloads strictly via BlobRef, guaranteeing client caches
-  // never break chunk hashes).
+  // Host-generated opaque 32-byte immutable chunk identifier.
   bytes chunk_hash = 4;
 
   uint32 item_count = 5;
@@ -251,55 +238,40 @@ message SessionMetaSnapshot {
 }
 
 // SessionSyncRequest opens or resynchronizes a session using immutable chunk
-// hashes and a tail sequence cursor.
+// IDs and a tail sequence cursor (carried over STREAM_KIND_RPC when exceeding
+// SyncHello's 4 KiB Control budget).
 message SessionSyncRequest {
   string session_id = 1;
   uint64 known_epoch = 2;
   uint64 tail_seq = 3;
 
-  // SHA-256 hashes of sealed chunks cached locally (ordered newest-first).
+  // Opaque 32-byte ChunkMeta.chunk_hash tokens cached locally (newest-first).
   repeated bytes known_chunk_hashes = 4;
 
-  // Desired initial viewport items when no cached chunks hit (default 20-80).
   uint32 viewport_items = 5;
-
-  // When true, the host serves history read-only and MUST NOT eagerly spawn
-  // an agent CLI process solely to satisfy the open request.
   bool read_only = 6;
 }
 
 // SessionSyncResponse delivers only missing chunks, tail items, and compact
-// metadata after validating the client's cached chunk hashes.
+// metadata after validating the client's cached chunk IDs.
 message SessionSyncResponse {
   string session_id = 1;
   uint64 epoch = 2;
   uint64 head_seq = 3;
-
-  // Sealed chunk hashes that matched and remain valid on the client.
   repeated bytes kept_chunk_hashes = 4;
-
-  // Missing sealed chunks sent newest-first up to viewport_items.
   repeated SessionChunk missing_chunks = 5;
-
-  // Unsealed active tail items (seq > last sealed chunk end_seq).
   repeated ChatItem tail_items = 6;
-
-  // Full index of available older chunk descriptors for lazy pagination.
   repeated ChunkMeta older_chunks = 7;
-
   bool has_more_before = 8;
   SessionMetaSnapshot meta = 9;
   uint32 server_sync_us = 10;
 }
 
-// ChunkRangeRequest fetches missing immutable history chunks (e.g. "earlier"
-// pagination after checking local SQLite).
+// ChunkRangeRequest fetches missing immutable history chunks.
 message ChunkRangeRequest {
   string session_id = 1;
   uint64 epoch = 2;
   repeated string chunk_ids = 3;
-
-  // Alternative cursor-based fetch: return chunks ending strictly before seq.
   uint64 before_seq = 4;
   uint32 max_chunks = 5;
 }
@@ -337,7 +309,7 @@ message TruncateEvent {
   repeated string removed_item_ids = 3;
 }
 
-// SessionEvent is delivered on STREAM_KIND_PUSH (P1 +50) for subscribed
+// SessionEvent is delivered on STREAM_KIND_PUSH (HIGH -> +50) for subscribed
 // sessions.
 message SessionEvent {
   string session_id = 1;
@@ -358,7 +330,7 @@ message SessionEvent {
 }
 
 // OutboxOpKind identifies durable client-side queued mutations (stored in
-// local SQLite outbox and keyed by UUIDv7 client_op_id).
+// local SQLite outbox and keyed by UUIDv7 FrameEnvelope.client_op_id).
 enum OutboxOpKind {
   OUTBOX_OP_KIND_UNSPECIFIED = 0;
   OUTBOX_OP_KIND_SEND_MESSAGE = 1;
@@ -371,13 +343,14 @@ enum OutboxOpKind {
   OUTBOX_OP_KIND_SESSION_CONFIG = 8;
 }
 
-// SendMessageRequest submits a prompt to a session (idempotent by UUIDv7
-// client_op_id). Attachments MUST be uploaded first via blob.put and referenced
-// as BlobRef.
+// SendMessageRequest submits a prompt to a session.
+// Idempotency key is carried exclusively in FrameEnvelope.client_op_id.
 message SendMessageRequest {
-  bytes client_op_id = 1; // 16-byte UUIDv7
-  string session_id = 2;  // empty when creating a new session
-  string project_id = 3;  // required when session_id is empty
+  reserved 1;
+  reserved "client_op_id";
+
+  string session_id = 2;
+  string project_id = 3;
   string text = 4;
   repeated BlobRef images = 5;
   repeated BlobRef attachments = 6;
@@ -387,19 +360,24 @@ message SendMessageRequest {
   string bot_id = 10;
 }
 
-// EnqueueMessageRequest atomically enqueues a message (optionally held) so
-// weak links cannot drift across separate send/move/hold RPCs.
+// EnqueueMessageRequest atomically enqueues a message (optionally held).
+// Idempotency key is carried exclusively in FrameEnvelope.client_op_id.
 message EnqueueMessageRequest {
-  bytes client_op_id = 1;
+  reserved 1;
+  reserved "client_op_id";
+
   string session_id = 2;
   string text = 3;
   repeated BlobRef images = 4;
   bool held = 5;
-  uint32 target_index = 6; // 0 = append at end
+
+  // Unset = append at end of queue; 0 = insert at head; k = insert at index k.
+  optional uint32 target_index = 6;
 }
 
 // QueueMutation atomically reorders, updates hold state, or removes a queued
 // item using optimistic expected_rev CAS (#520).
+// Idempotency key is carried exclusively in FrameEnvelope.client_op_id.
 message QueueMutation {
   enum Action {
     ACTION_UNSPECIFIED = 0;
@@ -409,7 +387,9 @@ message QueueMutation {
     ACTION_SEND_NOW = 4;
   }
 
-  bytes client_op_id = 1;
+  reserved 1;
+  reserved "client_op_id";
+
   string session_id = 2;
   string queue_id = 3;
   Action action = 4;
@@ -419,10 +399,12 @@ message QueueMutation {
 }
 
 // InteractionAnswerRequest resolves a pending approval/question card.
-// Host enforces First-Writer-Wins (#520): if already resolved by another peer,
-// host returns ERROR_CODE_ALREADY_RESOLVED with the winning resolution.
+// Host enforces First-Writer-Wins (#520).
+// Idempotency key is carried exclusively in FrameEnvelope.client_op_id.
 message InteractionAnswerRequest {
-  bytes client_op_id = 1;
+  reserved 1;
+  reserved "client_op_id";
+
   string session_id = 2;
   string interaction_id = 3;
   string chosen_option_id = 4;
@@ -441,8 +423,11 @@ message InteractionResolution {
 }
 
 // SendGroupMessageRequest sends an idempotent message to a bot group chat.
+// Idempotency key is carried exclusively in FrameEnvelope.client_op_id.
 message SendGroupMessageRequest {
-  bytes client_op_id = 1;
+  reserved 1;
+  reserved "client_op_id";
+
   string group_id = 2;
   string text = 3;
   repeated BlobRef images = 4;
@@ -450,8 +435,11 @@ message SendGroupMessageRequest {
 }
 
 // SessionConfigPatch mutates pin/rename/model/mode using CAS expected_rev.
+// Idempotency key is carried exclusively in FrameEnvelope.client_op_id.
 message SessionConfigPatch {
-  bytes client_op_id = 1;
+  reserved 1;
+  reserved "client_op_id";
+
   string session_id = 2;
   uint64 expected_rev = 3;
 
@@ -477,7 +465,7 @@ message OutboxEntry {
 }
 
 // OpReceipt is persisted by the host in SQLite (keyed by peer_id +
-// client_op_id) and returned to reconcile the client's outbox exactly once.
+// FrameEnvelope.client_op_id) and returned to reconcile the client's outbox.
 message OpReceipt {
   bytes client_op_id = 1;
   bool accepted = 2;

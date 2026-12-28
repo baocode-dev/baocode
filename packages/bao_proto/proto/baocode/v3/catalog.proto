@@ -2,11 +2,11 @@ syntax = "proto3";
 
 package baocode.v3;
 
-option go_package = "github.com/baocode-dev/baocode/proto/baocode/v3;baocodev3";
 option java_package = "dev.baocode.proto.v3";
 option java_multiple_files = true;
 
 import "baocode/v3/blob.proto";
+import "baocode/v3/envelope.proto";
 
 // SessionStatus represents the live execution state of an agent session.
 enum SessionStatus {
@@ -46,14 +46,8 @@ message ProjectIcon {
   }
 
   Kind kind = 1;
-
-  // Emoji glyph, codicon name, or brand logo identifier.
   string value = 2;
-
-  // Optional theme color token (for codicon).
   string color = 3;
-
-  // Content-addressed blob reference when kind == KIND_IMAGE_BLOB.
   BlobRef blob = 4;
 }
 
@@ -65,17 +59,11 @@ message ProjectInfo {
   string branch = 4;
   ProjectIcon icon = 5;
   bool pinned = 6;
-
-  // Optional remote host location URI (e.g. "peer://<id>/<path>", "ssh://...").
   string location_uri = 7;
-
-  // Last catalog revision touching this project.
   uint64 rev = 8;
 }
 
 // SessionSummary is the compact catalog row for an agent session.
-// Model choices lists are strictly excluded and fetched via ModelChoiceCatalog
-// with ETag caching.
 message SessionSummary {
   string id = 1;
   string alias = 2;
@@ -85,29 +73,14 @@ message SessionSummary {
   SessionStatus status = 6;
   bool unread = 7;
   bool pinned = 8;
-
-  // Selected IDs only (~50 bytes total); full descriptions live in
-  // ModelChoiceCatalog.
   string model_id = 9;
   string mode_id = 10;
   string permission_mode = 11;
-
-  // Multi-client (#520) read watermark (highest sequence read across peers).
   uint64 read_watermark = 12;
-
-  // Latest message/turn sequence on the authoritative host.
   uint64 head_seq = 13;
-
-  // Revision for optimistic CAS updates (rename/pin/reorder).
   uint64 rev = 14;
-
-  // Optional short one-line preview of the latest turn.
   string last_preview = 15;
-
-  // Optional device_id holding an active remote write lock (#520).
   bytes active_writer_device_id = 16;
-
-  // Whether the session belongs to a bot conversation.
   string bot_id = 17;
 }
 
@@ -121,7 +94,7 @@ message BotProactiveConfig {
 // BotNotice is a lightweight event emitted by a bot without waking its turn.
 message BotNotice {
   uint64 id = 1;
-  string kind = 2; // "waiting", "failed", "done", "running"
+  string kind = 2;
   string session_id = 3;
   string title = 4;
   string project_name = 5;
@@ -130,8 +103,6 @@ message BotNotice {
 }
 
 // BotSummary carries the mutable runtime fields pushed in CatalogDelta.
-// Heavy static persona prose (identity/style/signature) is split into
-// BotPersona and cached independently via ETag.
 message BotSummary {
   string id = 1;
   string name = 2;
@@ -149,14 +120,11 @@ message BotSummary {
   string last_line = 14;
   int64 updated_at_ms = 15;
   repeated BotNotice notices = 16;
-
-  // ETag matching the corresponding BotPersona entry.
   string persona_etag = 17;
   uint64 rev = 18;
 }
 
-// BotPersona holds static/rarely-changed prompt fields separated from catalog
-// hot pushes via ETag caching.
+// BotPersona holds static/rarely-changed prompt fields separated via ETag.
 message BotPersona {
   string bot_id = 1;
   string gender = 2;
@@ -170,23 +138,16 @@ message BotPersona {
 message GroupMessage {
   uint64 seq = 1;
   int64 at_ms = 2;
-
-  // Bot ID, "user", or "@app".
   string from = 3;
   string text = 4;
-
-  // Content-addressed image attachments (no inline base64).
   repeated BlobRef images = 5;
-
-  // Optional quoted message seq.
   uint64 ref_seq = 6;
 
-  // Client UUIDv7 echoed for exact outbox reconciliation.
+  // Echoed from originating FrameEnvelope.client_op_id for outbox reconcile.
   bytes client_op_id = 7;
 }
 
 // GroupSummary carries mutable runtime group metadata pushed in CatalogDelta.
-// Static rules text is separated into GroupRules via ETag.
 message GroupSummary {
   string id = 1;
   string name = 2;
@@ -195,20 +156,12 @@ message GroupSummary {
   uint32 unread = 5;
   GroupMessage last_message = 6;
   int64 updated_at_ms = 7;
-
-  // Bot currently holding the floor baton (one bot speaks at a time).
   string holder_bot_id = 8;
   uint32 passes_left = 9;
   uint32 max_passes = 10;
   uint32 gap_seconds = 11;
-
-  // Multi-client (#520) read watermark (merged via max).
   uint64 read_watermark = 12;
-
-  // Highest sequence number persisted by host.
   uint64 head_seq = 13;
-
-  // ETag matching the corresponding GroupRules entry.
   string rules_etag = 14;
   uint64 rev = 15;
 }
@@ -292,8 +245,9 @@ message ExtensionCatalog {
 // ReadWatermarkUpdate synchronizes read progress across multiple concurrent
 // clients (#520). Convergence rule: host and clients always take max(seq).
 message ReadWatermarkUpdate {
-  // "session", "group", or "board".
-  string stream_kind = 1;
+  // Logical entity scope (renamed from stream_kind to avoid collision with
+  // envelope.StreamKind).
+  SyncStreamScope scope = 1;
   string stream_id = 2;
   uint64 watermark_seq = 3;
 }
@@ -315,7 +269,7 @@ message CatalogOp {
     string group_remove_id = 17;
     ScreenCapability screen_capability = 18;
     ReadWatermarkUpdate read_watermark = 19;
-    string etag_invalidated = 20; // "models", "bots_persona", "groups_rules", etc.
+    string etag_invalidated = 20;
     string board_upsert_key = 21;
     string board_remove_key = 22;
   }
@@ -328,40 +282,26 @@ message CatalogDelta {
   uint64 from_seq = 2;
   uint64 to_seq = 3;
   repeated CatalogOp ops = 4;
-
-  // True if additional batches remain before reaching current head_seq.
   bool has_more = 5;
 }
 
 // ViewportRange selects a slice of catalog items for Matrix-style Sliding Sync.
 message ViewportRange {
   uint32 start_index = 1;
-  uint32 end_index = 2; // inclusive
+  uint32 end_index = 2;
 }
 
 // SlidingSyncRequest requests a compact first-screen viewport snapshot or
 // paginates deeper into historical sessions when scrolling.
 message SlidingSyncRequest {
-  // Expected epoch (0 on cold fresh sync).
   uint64 known_epoch = 1;
-
-  // Requested session viewport ranges sorted by host recency/pinned/unread.
-  // Default first-screen request: [{0, 19}] (Top 20 active/unread/running).
   repeated ViewportRange ranges = 2;
-
-  // Optional project filter (empty = all projects).
   string project_id_filter = 3;
-
-  // Optional status filter (empty = all statuses).
   repeated SessionStatus status_filter = 4;
-
-  // Include projects, bots, and group summaries in response.
   bool include_projects = 5;
   bool include_bots = 6;
   bool include_groups = 7;
   bool include_screen_capability = 8;
-
-  // Optional token for fetching static ETag-separated sub-resources inline.
   bool include_static_if_stale = 9;
 }
 
@@ -369,20 +309,14 @@ message SlidingSyncRequest {
 message SlidingSyncWindow {
   uint64 epoch = 1;
   uint64 catalog_seq = 2;
-
-  // Total counts across all sessions (for scrollbars/pagination).
   uint32 total_sessions = 3;
   uint32 unread_sessions = 4;
   uint32 running_sessions = 5;
-
-  // Viewport slice of sessions matching requested ranges.
   repeated SessionSummary sessions = 6;
   repeated ProjectInfo projects = 7;
   repeated BotSummary bots = 8;
   repeated GroupSummary groups = 9;
   ScreenCapability screen_capability = 10;
-
-  // Current ETags for sub-resources not inlined here.
   string models_etag = 11;
   string bots_persona_etag = 12;
   string groups_rules_etag = 13;
@@ -393,14 +327,8 @@ message SlidingSyncWindow {
 // GroupOpenRequest fetches incremental group chat messages since a local seq.
 message GroupOpenRequest {
   string group_id = 1;
-
-  // Return messages with seq > since_seq. Use 0 for initial tail window.
   uint64 since_seq = 2;
-
-  // Maximum messages to return when paginating or initializing (default 50).
   uint32 limit = 3;
-
-  // Optional upper bound seq (exclusive) when paging backward into history.
   uint64 before_seq = 4;
 }
 

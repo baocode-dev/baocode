@@ -28,7 +28,7 @@ flowchart LR
   end
 
   subgraph L2["L2 Identity & Mesh Security (#1130)"]
-    Mesh["Ed25519 Symmetric Peer + Signed Roster Log + SAS + AuthGuard"]
+    Mesh["Ed25519 Symmetric Peer + SignedEnvelope DAG + SAS + AuthGuard"]
   end
 
   subgraph L3["L3 Parallel Services (Single QUIC Connection)"]
@@ -76,7 +76,7 @@ Values map 1:1 to `baocode.v3.StreamKind` in [`envelope.proto`](../packages/bao_
 
 ### 2.2 Standard Framed Header (6 Bytes)
 
-Used on `Control`, `Push`, `Rpc`, and header legs of `Blob` / `RawTunnel` / `Media`:
+Used on `Control`, `Push`, `Rpc`, and framed header/chunk legs of `Blob` / `RawTunnel` / `Media`:
 
 ```text
  0                   1                   2                   3
@@ -96,42 +96,43 @@ Used on `Control`, `Push`, `Rpc`, and header legs of `Blob` / `RawTunnel` / `Med
 | Bits | Mask | Name | Semantics |
 |---|---|---|---|
 | `0..1` | `0x03` | `CODEC` | `00` = `RAW`, `01` = `ZSTD` (no dict), `10` = `ZSTD_DICT` (uses `dict_id`), `11` = reserved (reject with `ERROR_CODE_UNSUPPORTED_CODEC`) |
-| `2` | `0x04` | `RAW_PAYLOAD` | Body is raw binary bytes instead of a serialized `FrameEnvelope` (blob chunk legs, media fast path) |
-| `3` | `0x08` | `IDEMPOTENT` | Safe for QUIC 0-RTT early data and automatic reconnect replay |
+| `2` | `0x04` | `RAW_PAYLOAD` | Body is raw binary bytes instead of a serialized `FrameEnvelope` (mandatory on `STREAM_KIND_BLOB` chunk frames and media fast path) |
+| `3` | `0x08` | `IDEMPOTENT` | Advisory client hint only. **Hosts MUST NOT trust this bit to admit QUIC 0-RTT early data** (see Section 5.1) |
 | `4` | `0x10` | `END_OF_STREAM` | Logical end-of-stream marker when a stream carries multiple RPC exchanges |
-| `5` | `0x20` | `MICRO_CONTROL` | Micro Ping/Pong control bypass on `STREAM_KIND_CONTROL` (see Section 2.3) |
+| `5` | `0x20` | `MICRO_CONTROL` | Micro Ping/Pong bypass on `STREAM_KIND_CONTROL`: body is strictly **9 bytes** (see Section 2.3) |
 | `6..7` | `0xC0` | `RESERVED` | Must be `0` on send |
 
 - `dict_id` (`u8`): `0` when `CODEC != ZSTD_DICT`. When `CODEC == ZSTD_DICT`, identifies the pre-trained Zstd dictionary (`1` = `dict_v1`). `1..239` are release-versioned static dictionaries; `240..255` are reserved for session-scoped tests.
 
-### 2.3 Micro Control `PING` / `PONG` Fast Path
+### 2.3 Micro Control `PING` / `PONG` Fast Path (9-Byte Body, 15 Bytes Total)
 
-To replace heavyweight `state` probes that falsely triggered reconnect storms on weak links, `baocode/v3` sends fixed micro control frames on `STREAM_KIND_CONTROL` (P0 `+100`) with `FRAME_FLAG_MICRO_CONTROL` (`0x20`) set:
+To replace heavyweight `state` probes that falsely triggered reconnect storms on weak links, `baocode/v3` sends fixed **15-byte wire frames** (6B frame header + 9B body) on `STREAM_KIND_CONTROL` (`CRITICAL` / P0 `+100`) with `FRAME_FLAG_MICRO_CONTROL` (`0x20`):
 
 ```text
  0                   1                   2                   3
  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                     body_len = 9 (0x00000009)                 |
+|                     body_len = 9 (0x00000009)                 |  4 B
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-| flags = 0x20  | dict_id = 0x00|  msg_type     | monotonic_us  |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+               +
-|                    monotonic_us (u64 BE, 8 bytes)             |
+| flags = 0x20  | dict_id = 0x00|   msg_type    | monotonic_us  |  4 B
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+  (byte 0)     +
+|                     monotonic_us (bytes 1..4)                 |  4 B
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-| (last byte)   |
-+-+-+-+-+-+-+-+-+
+|              monotonic_us (bytes 5..7)        |                  3 B
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
 
-- `msg_type`: `0x01` = `PING`, `0x02` = `PONG` (compact 9-byte body carrying the 8-byte `u64_be monotonic_us` timestamp; an 8-byte headerless variant with `body_len = 8` may be used only inside `FrameEnvelope` when `Ping`/`Pong` is already tagged by protobuf `oneof`).
+- Total body length: `1 byte (msg_type) + 8 bytes (u64 BE monotonic_us) = 9 bytes` (15 bytes total including the 6-byte frame header).
+- `msg_type`: `0x01` = `PING`, `0x02` = `PONG`.
 - The responder echoes `monotonic_us` verbatim with zero heap allocation or protobuf decoding.
-- Adaptive probe timeout: **`max(3000 ms, 3 * srtt)`** (with exponential safety margin on high jitter), eliminating false disconnects on 300–800 ms RTT links.
+- Adaptive probe timeout: **`max(3000 ms, 3 * srtt)`** (with safety margin on high jitter), eliminating false disconnects on 300–800 ms RTT links.
 
-### 2.4 `STREAM_KIND_RAW_TUNNEL` Opening & Framing
+### 2.4 `STREAM_KIND_RAW_TUNNEL` Self-Describing Opening & Framing
 
-Used by `RemoteHostBroker` (`#1130`) for PTYs, LSP/Agent/Plugin processes, and 1:1 bidirectional TCP port forwarding:
+Used by `RemoteHostBroker` (`#1130`) for PTYs, LSP/Agent/Plugin processes, and 1:1 bidirectional TCP port forwarding. The first framed message MUST be `RawTunnelOpen` (`oneof` wrapper in [`remote_broker.proto`](../packages/bao_proto/proto/baocode/v3/remote_broker.proto)) so receivers decode unambiguously with zero field-tag collisions:
 
 ```text
-Client -> Host:  [0x05][6B header + RawPtyHeader | RawProcHeader | RawTunnelHeader]
+Client -> Host:  [0x05][6B header + RawTunnelOpen { pty | proc | tunnel }]
 Host   -> Client: [6B header + RawTunnelAck]   (or error & reset)
 Thereafter:
   - RawTunnel (TCP): 0-byte framing overhead; pure raw TCP bytes mapped directly to QUIC FIN/RESET.
@@ -139,40 +140,43 @@ Thereafter:
   - RawProc:         [u8 fd_tag][u32_be len][bytes]  (0x01=stdout, 0x02=stderr, 0x03=stdin, 0x04=exit).
 ```
 
-This eliminates the `+33%` Base64 expansion, JSON-RPC envelope overhead, and global pause windows (8 MiB TCP / 32 MiB process) of legacy single-stream bridging.
+### 2.5 `STREAM_KIND_BLOB` Self-Describing Opening & Framing
 
-### 2.5 `STREAM_KIND_BLOB` Layout
+The first framed message after `0x04` MUST be `BlobStreamOpen` (`oneof` wrapper in [`blob.proto`](../packages/bao_proto/proto/baocode/v3/blob.proto)) covering `get`, `put`, `server_upload`, and `remote_blob`.
+
+**Single-layer compression invariant**: Every chunk frame that follows the opening header MUST set `flags.codec = COMPRESSION_CODEC_RAW (00)`, `FRAME_FLAG_RAW_PAYLOAD = 1`, and `dict_id = 0`. Stream-level compression or `zstd_patch` delta decoding is governed **exclusively** by the outer header's `compression` / `codec` field, preventing double-compression and 2-bit flag overflow:
 
 ```text
-Get:  [0x04][6B header + BlobGetRequest]
-      <- [6B header + BlobGetHeader]
-      <- [6B header (RAW_PAYLOAD=1, codec=RAW|ZSTD|ZSTD_PATCH) + chunk] ... [FIN]
+Get:  [0x04][6B header + BlobStreamOpen { get: BlobGetRequest }]
+      <- [6B header + BlobGetHeader { compression = RAW|ZSTD|ZSTD_PATCH, ... }]
+      <- [6B header (flags = RAW_PAYLOAD|RAW, dict_id = 0) + chunk] ... [FIN]
 
-Put:  [0x04][6B header + BlobPutHeader]
-      -> [6B header (RAW_PAYLOAD=1, codec=RAW|ZSTD|ZSTD_PATCH) + chunk] ... [FIN]
+Put / ServerUpload / RemoteBlob:
+      [0x04][6B header + BlobStreamOpen { put | server_upload | remote_blob }]
+      -> [6B header (flags = RAW_PAYLOAD|RAW, dict_id = 0) + chunk] ... [FIN]
       <- [6B header + BlobPutAck]
 ```
 
-Recommended chunk size adapts to path RTT/throughput: **64–128 KiB** on constrained/high-latency links (fast progress, granular resume, quick cancellation) and **512 KiB–1 MiB** on clean LAN links.
+Recommended chunk size adapts to path RTT/throughput: **64–128 KiB** on constrained/high-latency links and **512 KiB–1 MiB** on clean LAN links.
 
 ---
 
 ## 3. Zstd Pre-Trained Dictionary Specification
 
-Standard stateless DEFLATE skips payloads under 1 KiB, leaving streaming deltas, RPC headers, and catalog summaries (150 B – 2 KiB) completely uncompressed. Replacing `flate2` with `zstd` (level 1–3) plus a versioned pre-trained dictionary reduces small-frame payloads by **50%–70%** and speeds up larger text frames by **3x–5x**.
+Standard stateless DEFLATE skips payloads under 1 KiB, leaving streaming deltas, RPC headers, and catalog summaries (150 B – 2 KiB) uncompressed. Replacing `flate2` with `zstd` (level 1–3) plus a versioned pre-trained dictionary reduces small-frame payloads by **50%–70%** and speeds up larger text frames by **3x–5x**.
 
 ### 3.1 Compression Policy
 
 | Payload Class | Codec Flag | Threshold | Execution Thread |
 |---|---|---|---|
-| Control Ping/Pong, Ack, Cancel, frames `< 256 B` | `RAW` (`00`) | `< 256 B` | Async IO thread |
+| Control micro Ping/Pong, Ack, Cancel, frames `< 256 B` | `RAW` (`00`) | `< 256 B` | Async IO thread |
 | Structured v3 Protobuf frames `256 B .. 16 KiB` | `ZSTD_DICT` (`10`) | `>= 256 B` (keep only if saved `>= 16 B`) | Async IO thread |
 | Large text/diff/file-walk frames `> 16 KiB` | `ZSTD` (`01`) or `ZSTD_DICT` (`10`) | `>= 256 B` (keep only if saved `>= 16 B`) | Offloaded to `spawn_blocking` when `> 32 KiB` |
-| Already-compressed media (JPEG, WebP, PNG, MP4, H.264, ZIP, GZ, ZST) | `RAW` (`00`) | Always skip | Zero-copy passthrough |
+| `STREAM_KIND_BLOB` chunk frames & already-compressed media | `RAW` (`00`) | Always skip | Zero-copy passthrough (outer header governs any Zstd/patch) |
 
 ### 3.2 `dict_v1` Corpus Collection & Training
 
-- **Target dictionary size**: **32 KiB** minimum, **64 KiB** maximum (`--maxdict=32768` recommended baseline for mobile binary size and instant warm-up).
+- **Target dictionary size**: **32 KiB** minimum, **64 KiB** maximum (`--maxdict=32768` recommended baseline).
 - **Corpus composition** (minimum 1,000 representative samples, total 5–20 MiB raw serialized Protobuf v3 payloads):
   - 30% streaming assistant markdown deltas & tool-call summaries (`SessionEvent`)
   - 25% code diffs, file paths, and compiler/test output previews (`CodeDiffBody`, `ToolCallBody`)
@@ -189,30 +193,28 @@ Standard stateless DEFLATE skips payloads under 1 KiB, leaving streaming deltas,
 
 ### 3.3 Versioning, Integrity & Hot Fallback
 
-- Dictionaries are immutable once released under a `DictionaryId` (`DICTIONARY_ID_V1 = 1`). Never mutate the bytes behind an existing ID.
+- Dictionaries are immutable once released under a `DictionaryId` (`DICTIONARY_ID_V1 = 1`).
 - Both peers exchange `supported_dicts` and `active_dict_sha256` inside `SyncHello` / `SyncHelloAck`.
-- **Mismatch / unknown ID handling**:
-  - If a peer advertises a `DictionaryId` the receiver lacks, the connection negotiates the highest shared ID or `DICTIONARY_ID_NONE` (falling back cleanly to stateless `COMPRESSION_CODEC_ZSTD`).
-  - If `active_dict_sha256` mismatches for the same `dict_id` (e.g., corrupted local cache), receivers emit `ERROR_CODE_UNKNOWN_DICT_ID` on the control stream and disable `ZSTD_DICT` for that connection until updated.
-- **Hot updates**: Future dictionaries (`dict_v2`, etc.) are distributed out-of-band as normal releases or fetched as verified CAS blobs (`blob.get` with `expected_sha256`), then activated on subsequent connections without breaking older peers holding only `dict_v1`.
+- On unknown ID or SHA-256 mismatch, receivers emit `ERROR_CODE_UNKNOWN_DICT_ID` on the control stream and fall back cleanly to stateless `COMPRESSION_CODEC_ZSTD` for that connection.
+- Future dictionaries (`dict_v2`, etc.) ship via releases or verified CAS blobs (`blob.get` with `expected_sha256`) and activate on subsequent connections.
 
 ---
 
 ## 4. Four-Level QUIC Priority Scheduling & Backpressure
 
-The Rust transport layer exposes `open_uni`/`accept_uni`, `SendStream::set_priority(i32)`, and **byte-bounded send queues** (replacing unbounded `mpsc::unbounded_channel` queues so slow links propagate authentic backpressure upstream).
+`QuicPriority` uses **non-negative logical enum values** in Protobuf (`LOW=1`, `NORMAL=2`, `HIGH=3`, `CRITICAL=4`) to avoid 10-byte negative varints; the Rust transport layer maps them onto signed QUIC `SendStream::set_priority(i32)` values and enforces byte-bounded send queues (replacing unbounded channels):
 
-| Tier | QUIC Priority | Stream Kinds & Traffic | Max Frame | Queue Watermark | Backpressure Policy |
-|---|---|---|---|---|---|
-| **P0** | `+100` (`CRITICAL`) | `Control`: `SyncHello`/`Ack`, 8B `Ping`/`Pong`, `Cancel`, `Ack`, `Stop`, approval decisions, `PolicyChangedEvent`; Screen **input control** stream | **4 KiB** | 64 KiB | Never blocked by lower tiers; reject oversized frames immediately |
-| **P1** | `+50` (`HIGH`) | `Push`: active session deltas, catalog deltas, board events & presence; `Rpc`: `open`/`earlier`/`state_delta`; `#1130` `RawPty` | 1 MiB (chunked) | 256 KiB / stream | Adaptive coalescing by RTT (LAN ~50 ms, weak link `>300 ms` RTT widens to 150–250 ms) |
-| **P2** | `0` (`NORMAL`) | `Rpc`: `files`/`read`/`git`/search; `#1130` `RawProc` (LSP/Agent/Plugin) & `RawTunnel` (TCP port forwards) | 4 MiB | 512 KiB / stream | Native QUIC flow control; `Cancel` + stream reset aborts immediately |
-| **P3** | `-50` (`LOW`) | `Blob`: images, avatars, icons, large diffs/outputs, `baocode-server` binary uploads; `Media`: remote screen **video** frames | 1 MiB chunk | 1 MiB / stream | `Blob`: resumable `.part.<hex>` + SHA-256; `Media`: `FrameAck` closed-loop AIMD + 2-frame decoder bound + backoff IDR |
+| Logical Enum (`QuicPriority`) | Tier | Transport Priority | Stream Kinds & Traffic | Max Frame | Queue Watermark | Backpressure Policy |
+|---|---|---|---|---|---|---|
+| `CRITICAL` (`4`) | **P0** | **`+100`** | `Control`: `SyncHello`/`Ack`, 9B micro `Ping`/`Pong`, `Cancel`, `Ack`, `Stop`, approval decisions, `PolicyChangedEvent`; Screen **input control** | **4 KiB** | 64 KiB | Never blocked by lower tiers; reject oversized frames immediately |
+| `HIGH` (`3`) | **P1** | **`+50`** | `Push`: active session deltas, catalog deltas, board events & presence; `Rpc`: `open`/`earlier`/`state_delta`; `#1130` `RawPty` | 1 MiB (chunked) | 256 KiB / stream | Adaptive coalescing by RTT (LAN ~50 ms, weak link `>300 ms` RTT widens to 150–250 ms) |
+| `NORMAL` (`2`) | **P2** | **`0`** | `Rpc`: `files`/`read`/`git`/search; `#1130` `RawProc` (LSP/Agent/Plugin) & `RawTunnel` (TCP port forwards) | 4 MiB | 512 KiB / stream | Native QUIC flow control; `Cancel` + stream reset aborts immediately |
+| `LOW` (`1`) | **P3** | **`-50`** | `Blob`: images, avatars, icons, large diffs/outputs, `baocode-server` uploads; `Media`: remote screen **video** frames | 1 MiB chunk | 1 MiB / stream | `Blob`: peer-isolated `.part` + SHA-256; `Media`: `FrameAck` closed-loop AIMD + 2-frame decoder bound + backoff IDR |
 
-Transport tuning invariants accompanying priority scheduling:
-- **`AdaptiveController`**: Selects **CUBIC** when `min_rtt < 12 ms` and loss `< 0.2%` (preserving full LAN throughput ≥ 270 Mbps), and smoothly switches to **BBR3** (preserving `cwnd`) when `min_rtt >= 15 ms` or loss `>= 0.3%` (preventing loss collapse: ≥ 30 Mbps at 80 ms / 1% loss).
+Transport tuning invariants:
+- **`AdaptiveController`**: Selects **CUBIC** when `min_rtt < 12 ms` and loss `< 0.2%` (LAN ≥ 270 Mbps), and smoothly switches to **BBR3** (preserving `cwnd`) when `min_rtt >= 15 ms` or loss `>= 0.3%` (≥ 30 Mbps at 80 ms / 1% loss).
 - `initial_window` raised to 32–48 KiB, `initial_rtt` lowered to 120 ms, `AckFrequencyConfig` enabled.
-- `max_concurrent_bidi_streams` raised from 100 to **512–1024** to support simultaneous PTYs, LSPs, and TCP port forwards.
+- `max_concurrent_bidi_streams` raised from 100 to **512–1024**.
 - Worker pool scaled to hardware (mobile 2–4, desktop 4–8 Tokio workers).
 
 ---
@@ -222,6 +224,17 @@ Transport tuning invariants accompanying priority scheduling:
 ### 5.1 Cold Start (0-RTT & 1-RTT Merged `SyncHello`)
 
 Local SQLite WAL metadata renders immediately (< 100 ms TTFP) with zero network dependency while `IrohEndpoint` binds concurrently.
+
+**Control 4 KiB budget for `SyncHello`**:
+- Max **3** active `subscriptions` cursors.
+- Max **16** `known_chunk_hashes` (512 B) per cursor.
+- Max **8** `roster_head_ids` (256 B).
+- Max **8** entries each in `routes.relays`, `routes.addrs`, and `routes.public_hosts`.
+- Larger cursor sets MUST overflow into follow-up `SessionSyncRequest` / `RosterSyncRequest` calls on `STREAM_KIND_RPC`.
+
+**Authoritative 0-RTT trust rule**:
+- Hosts determine early-data status **exclusively from the TLS/QUIC transport stack** — there is no client-supplied `is_early_data` field, and `FRAME_FLAG_IDEMPOTENT` / `FrameEnvelope.idempotent` are advisory hints only.
+- On real TLS 0-RTT early data, hosts enforce a **strict read-only method allowlist** (e.g., `SyncHello` without pairing fields, `SessionSyncRequest` with `read_only=true`). Any 0-RTT frame carrying `pairing_nonce`, `pairing_token`, `pairing_request = true`, or any mutating operation is immediately rejected with `SYNC_HELLO_STATUS_RETRY_1RTT`.
 
 ```mermaid
 sequenceDiagram
@@ -233,24 +246,22 @@ sequenceDiagram
   Note over UI,Net: Parallel critical path (0 ms network block)
   UI->>UI: Read lightweight meta (<50 KiB) & render cached screen (<100 ms)
   Net->>Net: Load cached home relay + persisted TLS 0-RTT ticket
-  Net->>Host: QUIC ClientHello (ALPN: baocode/v3) + optional 0-RTT SyncHello (idempotent)
-  Note right of Net: SyncHello carries: capabilities, dict_v1 hash,<br/>(catalog_epoch, catalog_seq), ETagCursor,<br/>active session known_chunk_hashes + tail_seq, read_only=true
+  Net->>Host: QUIC ClientHello (ALPN: baocode/v3) + optional 0-RTT SyncHello (<=4 KiB)
 
-  alt 0-RTT accepted (resumed paired peer)
+  alt Host TLS stack reports early-data AND passes read-only allowlist (no pairing_*)
     Host-->>Net: ServerHello + Frame 1: SyncHelloAck (<3 KiB, early_data_accepted=true)
-  else Fresh 1-RTT or retry_1rtt
-    Host-->>Net: ServerHello (1-RTT TLS 1.3 mutual Ed25519)
-    Net->>Host: SyncHello (STREAM_KIND_CONTROL, P0)
+  else Fresh 1-RTT or rejected early data (e.g. pairing_* or mutating RPC)
+    Host-->>Net: ServerHello (1-RTT TLS 1.3 mutual Ed25519) or SYNC_HELLO_STATUS_RETRY_1RTT
+    Net->>Host: SyncHello (STREAM_KIND_CONTROL, CRITICAL +100)
     Host-->>Net: Frame 1: SyncHelloAck (<3 KiB)
   end
 
   Net->>UI: Transition to ONLINE immediately on SyncHelloAck
-  Host-->>Net: Frame 2 (P1 Push/Rpc): CatalogDelta (or SlidingSyncWindow) + SessionSyncResponse
-  Note right of Host: Unmatched chunks & active tail only;<br/>no inline base64 images, no CLI spawn when read_only=true
+  Host-->>Net: Frame 2 (HIGH +50 Push/Rpc): CatalogDelta (or SlidingSyncWindow) + SessionSyncResponse
 
   opt Missing thumbnail/image/overflow blobs
-    Net->>Host: BlobGetRequest (variant=THUMB, P3 STREAM_KIND_BLOB)
-    Host-->>Net: BlobGetHeader + raw WebP/JPEG chunks -> local CAS LRU
+    Net->>Host: BlobStreamOpen { get: BlobGetRequest (variant=THUMB) } (LOW -50)
+    Host-->>Net: BlobGetHeader + raw-flagged chunks -> local CAS LRU
   end
 ```
 
@@ -265,10 +276,10 @@ sequenceDiagram
 
   Client->>Transport: App resumed / OS network change detected
   Transport->>Transport: force_network_change() (even if IP unchanged)
-  Transport->>Host: 9-byte Micro PING (P0 STREAM_KIND_CONTROL, monotonic_us)
+  Transport->>Host: 15B wire / 9B body Micro PING (CONTROL, monotonic_us)
 
   alt Connection alive (RTT within max(3000 ms, 3 * srtt))
-    Host-->>Transport: 9-byte Micro PONG (echo monotonic_us)
+    Host-->>Transport: 15B wire / 9B body Micro PONG (echo monotonic_us)
     Transport->>Client: Update srtt, mark live (0 reconnect, 0 state dump!)
     Client->>Host: AwayStateUpdate(away=false, client_catalog_seq)
     Host-->>Client: Incremental CatalogDelta / SessionEvent since dirty rev
@@ -288,8 +299,8 @@ sequenceDiagram
   participant Broker as Host B RemoteHostBroker
   participant Server as Host B baocode-server (Pure Dart)
 
-  A->>Broker: RemoteOpenSessionRequest (version, expected_sha256, session_id, prefer_raw_mux)
-  Broker->>Broker: AuthGuard checks capability "remote.host"
+  A->>Broker: RemoteOpenSessionRequest (validated server_version & platform, expected_sha256)
+  Broker->>Broker: AuthGuard checks "remote.host" & strict path charset validation
 
   alt L1 CACHE_HIT (99% of reconnects)
     Broker->>Server: Reuse/start ~/.baocode-server/<version>/ (0 bytes uploaded)
@@ -297,21 +308,21 @@ sequenceDiagram
     Broker->>Broker: Hard-link local build into cache (0 bytes transferred)
   else L3 NEED_UPLOAD
     Broker-->>A: ready=false, cache_tier=NEED_UPLOAD, partial_offset, existing_versions
-    A->>Broker: STREAM_KIND_BLOB (P3): ServerUploadHeader (zst | gz | zst_patch) + raw chunks
-    Broker->>Broker: Resume from offset, verify target SHA-256, chmod 0755, atomic rename
+    A->>Broker: STREAM_KIND_BLOB: BlobStreamOpen { server_upload } + raw chunks
+    Broker->>Broker: Peer-isolated .part resume, verify SHA-256, clamp mode to 0755, atomic rename
   end
 
   Broker->>Server: Start/attach daemon (P0: loopback TCP | P1: --mux-port)
   Broker-->>A: RemoteOpenSessionResponse (ready=true, RemoteHello, caps)
 
   par Concurrent isolated QUIC streams
-    A->>Broker: P1 STREAM_KIND_RAW_TUNNEL (RawPtyHeader) <-> raw PTY bytes
+    A->>Broker: HIGH (+50) STREAM_KIND_RAW_TUNNEL: RawTunnelOpen { pty } <-> PTY bytes
   and
-    A->>Broker: P2 STREAM_KIND_RAW_TUNNEL (RawProcHeader) <-> [1B fd][len][bytes]
+    A->>Broker: NORMAL (0) STREAM_KIND_RAW_TUNNEL: RawTunnelOpen { proc } <-> [1B fd][len][bytes]
   and
-    A->>Broker: P2 STREAM_KIND_RAW_TUNNEL (RawTunnelHeader) <-> raw TCP bytes
+    A->>Broker: NORMAL (0) STREAM_KIND_RAW_TUNNEL: RawTunnelOpen { tunnel } <-> raw TCP (SSRF-scoped)
   and
-    A->>Broker: P3 STREAM_KIND_BLOB (RemoteBlobHeader) <-> resumable file transfer
+    A->>Broker: LOW (-50) STREAM_KIND_BLOB: BlobStreamOpen { remote_blob } <-> resumable file
   end
 ```
 
@@ -319,21 +330,23 @@ sequenceDiagram
 
 ## 6. Sync, Consistency & Idempotency Contract
 
-1. **ETag-separated static dictionaries**: `ModelChoiceCatalog`, `BotPersonaCatalog`, `GroupRulesCatalog`, `ProjectIconCatalog`, and `ExtensionCatalog` are completely removed from hot `state` / `open` responses and cached independently by ETag.
-2. **Catalog `(epoch, catalog_seq)` delta stream**: Host maintains a persistent `epoch` (stable across normal restarts) and a ring buffer of `CatalogOp` entries (≥ 5,000 ops). When a client's cursor expires or on cold pair, **Sliding Sync** serves only the top-20 active/unread/running sessions first and paginates older ranges lazily.
+1. **ETag-separated static dictionaries**: `ModelChoiceCatalog`, `BotPersonaCatalog`, `GroupRulesCatalog`, `ProjectIconCatalog`, and `ExtensionCatalog` are removed from hot `state` / `open` responses and cached independently by ETag.
+2. **Catalog `(epoch, catalog_seq)` delta stream**: Host maintains a persistent `epoch` and a ring buffer of `CatalogOp` entries (≥ 5,000 ops). Cold pairs or expired cursors fall back to **Sliding Sync** (top-20 active/unread/running sessions first, lazy pagination afterward).
 3. **Immutable chunk caching + `BlobRef` offloading**:
-   - All images, tool/terminal outputs `> 4 KiB`, diffs `> 80 lines`, deep sub-agent trees, avatars, icons, and group images are replaced with ~120 B `BlobRef(sha256, size, mime, width, height, thumb, preview)`.
-   - Finalized session history is sealed into immutable `SessionChunk(chunk_id, start_seq, end_seq, chunk_hash)`. Because canonical items reference only `BlobRef`, client disk cache limits **never mutate chunk contents or break chunk hash matching**.
-   - Active streaming uses stable `(item_id, delta_seq, field, append_utf8)` deltas (`ItemTextDelta` / `ItemPatch`), eliminating fragile array-index resync loops.
-   - `read_only=true` opens must **not** eagerly spawn agent CLI processes, and hosts wait for initial history replay before returning `SessionSyncResponse`.
-4. **End-to-end persistent idempotency**: Every client mutation carries a 16-byte **UUIDv7 `client_op_id`** persisted in the client's local SQLite `outbox` before transmission. The host persists `(peer_id, client_op_id) -> OpReceipt` in SQLite and echoes `client_op_id` inside resulting items/group messages/board events for exact reconciliation.
+   - Large payloads (`> 4 KiB` tool outputs, `> 80 line` diffs, images, avatars, icons, deep sub-agent trees) are replaced with ~120 B `BlobRef`.
+   - `ChunkMeta.chunk_hash` is a **host-generated opaque 32-byte immutable chunk identifier** (because Protobuf serialization is not deterministic across languages). Clients cache it verbatim and **MUST NOT** recompute it from decoded `ChatItem` bytes.
+   - Streaming uses stable `(item_id, delta_seq, field, append_utf8)` deltas (`ItemTextDelta` / `ItemPatch`).
+   - `read_only=true` opens MUST NOT eagerly spawn agent CLI processes, and hosts wait for initial history replay before responding.
+   - **Blob CAS authorization & isolation**: Every `blob.get` and `blob.stat` MUST verify the requested `sha256` is reachable from an AuthGuard scope granted to the requesting peer. Unreachable hashes are returned as `missing` in `blob.stat` (never leaking existence) and rejected with `ERROR_CODE_BLOB_NOT_FOUND` in `blob.get`. All `.part` staging files and resume offsets are strictly isolated per `(peer_device_id, sha256)` until verified and atomically committed. `filename` is display-only and never used as a filesystem path.
+4. **Single-source-of-truth persistent idempotency**: `FrameEnvelope.client_op_id` (16-byte UUIDv7) is the sole authoritative wire idempotency key for mutating RPC requests (removed from individual request bodies and reserved). Hosts persist `(peer_device_id, FrameEnvelope.client_op_id) -> OpReceipt` in SQLite and echo `client_op_id` in resulting items/group messages/board events.
 5. **Multi-client conflict convergence (`#520`)**:
    - Appends (messages, queue items, board posts): host-authoritative monotonic `seq`.
-   - Approvals (`InteractionAnswerRequest`): **First-Writer-Wins**; late responders receive `ERROR_CODE_ALREADY_RESOLVED` carrying the winning resolution.
-   - Config/pin/rename/queue edits: CAS via `expected_rev` (returns `ERROR_CODE_REVISION_CONFLICT` on mismatch).
-   - Read progress (`ReadWatermarkUpdate`): always converges via **`max(seq)`**.
-   - Remote co-editing on Host B: `RemoteSessionLock` puts the local viewer in read-only spectator mode with live tailing and warns before dual-writing.
-6. **Orchestrator board sync (`#1785`)**: Reuses the exact same `(epoch, since_seq)` engine (`BoardSubscribeRequest` / `BoardDelta`) with non-persisted ephemeral `MemberPresence` frames and UUIDv7 idempotent `BoardPostRequest` / `BoardControlRequest`.
+   - Approvals (`InteractionAnswerRequest`): **First-Writer-Wins**; late responders receive `ERROR_CODE_ALREADY_RESOLVED`.
+   - Queue insertion (`EnqueueMessageRequest.target_index`): `optional uint32` where **unset = append at end**, **`0` = insert at head**, **`k` = insert at index `k`**.
+   - Config/pin/rename/queue edits: CAS via `expected_rev`.
+   - Read progress (`ReadWatermarkUpdate`, typed by `SyncStreamScope`): converges via **`max(seq)`**.
+   - Remote co-editing on Host B: `RemoteSessionLock` enables read-only spectator mode with live tailing.
+6. **Orchestrator board sync (`#1785`)**: Reuses `(epoch, since_seq)` with discriminated `OrchestratorEvent` (`oneof payload`) and ephemeral `MemberPresence` frames.
 
 ---
 
@@ -360,12 +373,12 @@ stateDiagram-v2
 | v2 | v3 | `baocode/link/2` | Served by frozen compatibility adapter; zero forced upgrade |
 | v2 | v2 | `baocode/link/2` | Unchanged legacy behavior |
 
-**Deprecation gates for `baocode/link/2`**: Retire the v2 compatibility path only after at least **2 stable releases** with dual-end v3 telemetry showing ≥ 95% of active connections negotiating `baocode/v3`, zero unresolved v3 `resync` regressions, and verified NetBench SLO compliance.
+**Deprecation gates for `baocode/link/2`**: Retire the v2 adapter only after ≥ 2 stable releases showing ≥ 95% of active connections negotiating `baocode/v3`, zero unresolved v3 `resync` regressions, and verified `NetBench` SLO compliance.
 
 ### 7.2 Relay Evolution Summary
 
-- **P0 immediate wins**: System `proxy_url` + `NO_PROXY` passthrough with direct 150 ms head-start + HTTP CONNECT / SOCKS5 racing (`#1471`); filter `utun/tun/wintun` and `198.18.0.0/15` plus custom `PathSelector` fast failover (`#1572`); kernel `fq + bbr`, `tcp_slow_start_after_idle=0`, `tcp_notsent_lowat=131072`; TLS session ticket persistence; persisted `last_good_home_relay`.
-- **P1/M3 pipeline & UDP/QUIC Datagram relay**: Split relay read/write loops with batched flush, CoDel drop instead of 2 s hard disconnect, 10 ms rate-limiter buckets with tiered limits, graceful `Restarting` frame; add **UDP/QUIC Datagram relay** (RFC 9298 MASQUE-style) for symmetric-NAT UDP-reachable paths so loss recovery stays inside end-to-end QUIC; WSS 443 remains as firewall fallback.
+- **P0 immediate wins**: System `proxy_url` + `NO_PROXY` passthrough with direct 150 ms head-start + HTTP CONNECT / SOCKS5 racing (`#1471`); filter `utun/tun/wintun` and `198.18.0.0/15` plus custom `PathSelector` fast failover (`#1572`); kernel `fq + bbr` (guarded by kernel capability check), `tcp_slow_start_after_idle=0`, `tcp_notsent_lowat=131072`; TLS session ticket persistence; persisted `last_good_home_relay`.
+- **P1/M3 pipeline & UDP/QUIC Datagram relay**: Split relay read/write loops with batched flush, CoDel drop instead of 2 s hard disconnect, 10 ms rate-limiter buckets, graceful `Restarting` frame; add **UDP/QUIC Datagram relay** (RFC 9298 MASQUE-style) for symmetric-NAT UDP-reachable paths; WSS 443 remains as firewall fallback.
 - **P2 multi-region dynamic directory**: 3–4 regional nodes distributed via an Ed25519-signed configuration endpoint tagging nodes `active` / `draining` / `retired`.
 
 ---
@@ -374,12 +387,21 @@ stateDiagram-v2
 
 ### 8.1 Mandatory P0 Security Fixes
 
-1. **Dual-end explicit approval on every pairing path**: QR, invite link, LAN discovery, and 8-char code all require explicit approval by the receiving host (or a paired `admin` mobile). Silent QR auto-approval is prohibited.
-2. **DoS-resistant pending queue**: Replace single-slot pending state with a bounded queue (cap 8, per-`EndpointId` rate limit, priority slot for valid one-time `pair_token`). Unauthenticated connections time out after **5 s** and never register persistent `hold_open` hole-punch retries until authenticated.
-3. **Strict filesystem scoping**: Arbitrary host path access is disabled by default (`files.project` scopes strictly inside registered project roots; `files.host` requires separate high-risk explicit authorization).
-4. **Complete revocation & unpair cleanup**: Self-unpair and host revocation stop active screen streams, flush revocation frames before closing sockets, and terminate all bound raw/agent/tunnel streams within milliseconds.
+1. **Dual-end explicit approval on every pairing path**: QR, invite link, LAN discovery, and 8-char short code all require explicit approval by the receiving host (or a paired `admin` mobile). Silent QR auto-approval is prohibited.
+2. **DoS-resistant pending queue**: Bounded pending queue (cap 8, per-`EndpointId` rate limit, priority slot for valid one-time `pair_token`). Unauthenticated connections time out after **5 s** and never register persistent `hold_open` hole-punch retries until authenticated.
+3. **Strict filesystem, SSRF & cache-path scoping**:
+   - `files.project` scopes strictly inside registered project roots; `files.host` requires separate high-risk explicit authorization.
+   - `RawTunnelHeader.MODE_CONNECT` requires dedicated scope **`remote.tunnel.connect`** (not broad `remote.host`), defaulting to **loopback (`127.0.0.1` / `::1`) only**; non-loopback targets require explicit host allowlisting, and link-local metadata endpoints (`169.254.169.254`) are blocked by default.
+   - `server_version` MUST match `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$` (rejecting `..`, `/`, `\`); `platform` MUST match allowlisted target IDs; `posix_mode` is clamped by the host (e.g. `0644` / `0755`, stripping setuid/setgid/sticky/world-writable bits).
+4. **Complete revocation & unpair cleanup**: Self-unpair and host revocation stop active screen streams, flush revocation frames before closing sockets, and terminate bound raw/agent/tunnel streams within milliseconds.
 5. **Private key protection**: Atomic `0600` creation on Unix; DPAPI / user-restricted ACL on Windows.
-6. **Symmetric SAS & advert identity**: Key LAN discovery by unique `advert.id` (never display name). Derive 6-digit SAS symmetrically from lexicographically sorted public keys and nonces:
+6. **Cross-language deterministic signing (`SignedEnvelope`)**: Because peers reuse their QUIC/TLS Ed25519 identity key for application signatures and Protobuf serialization is not deterministic across languages, `RosterEvent`, `PresenceBeacon`, `GoingOfflineNotice`, and `ApprovalSignature` wrap an **opaque `bytes body`** signed with an explicit domain-separation prefix:
+   ```text
+   sig = Ed25519.sign(sk, utf8(domain) || u32_be(len(body)) || body)
+   event_id = SHA256("baocode/roster-event/v1" || u32_be(len(body)) || body)
+   ```
+   Domains: `"baocode/roster-event/v1"`, `"baocode/presence-beacon/v1"`, `"baocode/going-offline/v1"` (includes `group_id` + 16-byte random `nonce` against replay), `"baocode/approval-sig/v1"`.
+7. **Symmetric SAS & advert identity**: Key LAN discovery by unique `advert.id` (never display name). Derive 6-digit SAS symmetrically from lexicographically sorted public keys and nonces:
    ```text
    pk_low, pk_high       = sort_lex(pk_a, pk_b)
    nonce_low, nonce_high = sort_lex(nonce_a, nonce_b)
@@ -387,24 +409,32 @@ stateDiagram-v2
    sas_code              = format("%03u-%03u", u24(digest[0..3]) % 1000, u24(digest[3..6]) % 1000)
    ```
 
-### 8.2 Decentralized Mesh Group & `AuthGuard`
+### 8.2 Decentralized Mesh Group, Rendezvous & `AuthGuard`
 
-- **Dual-dial glare tie-breaking**: When peers A and B dial simultaneously, the outbound connection whose initiator has the lexicographically lower `device_id` wins; the loser receives `SYNC_HELLO_STATUS_GLARE_CLOSED` and closes cleanly.
-- **4 pairing paths**: (1) LAN mDNS `_baocode._tcp` (`v=3, k=<pub>, r=<role>, p=<0|1>, g=<groupHash8>`), (2) remote 8-char Crockford Base32 short code via relay ephemeral in-memory `POST/GET /v1/rendezvous` (XChaCha20-Poly1305 AEAD with `HKDF("enc"||code)`, TTL 5 min, single-use, 3-error burn — relay cannot read or forge keys), (3) phone-assisted QR delegation (`MEMBER_ADD`), (4) `baocode://pair` invite link.
-- **Signed causal Roster log**: Ed25519-signed DAG (`GROUP_CREATE`, `MEMBER_ADD`, `MEMBER_REVOKE`, self-signed `MEMBER_UPDATE_ROUTES`). Enforces **Revoke-Wins** tombstones, `admin` vs `member` governance (`headless_daemon` defaults to `member`), and **`CONFLICT_HOLD`** on concurrent mutual admin revocations.
-- **Authoritative local `AuthGuard` (`state/mesh_policy.json`)**: Every RPC and stream open is checked locally against granted scopes (`session.read`, `session.interact`, `files.project`, `files.host`, `remote.host`, `remote.host.readonly`, `remote.local_tools`, `remote.ssh_jump`, `agent.cross_invoke`, `bot.mesh`, `screen.view`, `screen.control`, `secrets.sync`, `group.admin`).
-  - **`remote.ssh_jump` hard invariant**: `max_hops = 1` enforced on the wire and in host code; requests with `hop_count > 1` or targeting another BaoCode peer are rejected with `ERROR_CODE_HOP_LIMIT_EXCEEDED`.
-  - **Progressive escalation**: Unauthorized calls return `ERROR_CODE_PERMISSION_REQUIRED`, triggering `CapabilityRequest` → local dialog or remote mobile `ApprovalTicket` → immediate `PolicyChangedEvent`.
-- **Host runtime modes**: `online_interactive`, `online_headless` (Phase 1 tray/menu bar keep-alive; Phase 2 `baocode-hostd`), `sleeping` (via signed `GoingOfflineNotice`), and `offline`.
+- **Dual-dial glare tie-breaking**: Lexicographically lower `device_id` wins; loser receives `SYNC_HELLO_STATUS_GLARE_CLOSED` and closes cleanly.
+- **4 pairing paths**:
+  1. LAN mDNS `_baocode._tcp` (`v=3, k=<pub>, r=<role>, p=<0|1>, g=<groupHash8>`).
+  2. Remote **8-char Crockford Base32 short code** via the relay's ephemeral RAM-only mailbox (aligned with `relay` specification):
+     - Endpoints: `PUT /v1/rendezvous/{mailbox_id}?slot=<0|1>` (max 4,096 B, `409 Conflict` on overwrite), `GET /v1/rendezvous/{mailbox_id}?slot=<0|1>&wait=30` (burn-on-read once both slots are read), and `DELETE /v1/rendezvous/{mailbox_id}?slot=<0|1>` (explicit abort).
+     - Parameters: **TTL 180 s**, RAM-only, zero path/IP logging at `info`/`debug`, bounded entry cap, per-IP token bucket.
+     - **Honest cryptographic boundary & KDF**: An 8-character code holds only ~40 bits of entropy — a deterministic lookup key + AEAD **cannot** resist offline brute-forcing by a malicious relay alone, so this spec does **not** claim the relay can never inspect or tamper with a short-code bootstrap. M3 prefers **PAKE (`RENDEZVOUS_KDF_PAKE_CPACE` / `SPAKE2`)** for transcript-level resistance against offline guessing, with **Argon2id + per-mailbox random salt** (`mailbox_id = base64url(KDF(code, salt, info="baocode/rendezvous/id/v1"), 16B)`, `mailbox_key = KDF(code, salt, info="baocode/rendezvous/key/v1", 32B)`, XChaCha20-Poly1305 with AAD `"baocode/rendezvous/v1" || mailbox_id || u8(slot)`) as bootstrap fallback. **In all modes, true MITM resistance relies on mandatory dual-end 6-digit SAS verification + explicit human approval.**
+  3. Phone-assisted QR delegation (`MEMBER_ADD`).
+  4. `baocode://pair` invite link.
+- **Signed causal Roster log**: `SignedEnvelope`-wrapped DAG (`GROUP_CREATE`, `MEMBER_ADD`, `MEMBER_REVOKE`, self-signed `MEMBER_UPDATE_ROUTES`). Enforces **Revoke-Wins** tombstones, `admin` vs `member` governance (`headless_daemon` defaults to `member`), and **`CONFLICT_HOLD`** on concurrent mutual admin revocations.
+- **Authoritative local `AuthGuard` (`state/mesh_policy.json`)**: Scopes include `session.read`, `session.interact`, `files.project`, `files.host`, `remote.host`, `remote.host.readonly`, `remote.tunnel.connect`, `remote.local_tools`, `remote.ssh_jump`, `agent.cross_invoke`, `bot.mesh`, `screen.view`, `screen.control`, `secrets.sync`, `group.admin`.
+  - **`CapabilityGrant.max_hops` semantics**: `0` = no transitive forwarding allowed (default); `1` = strict single-hop permitted (for `remote.ssh_jump`); `> 1` = invalid and rejected.
+  - **`remote.ssh_jump` structural single-hop guarantee**: Does **not** rely on any client-supplied hop counter (removed from `SshJumpRequest`). Host B enforces single-hop structurally by connecting raw TCP only to an allowlisted non-BaoCode legacy SSH host and refusing to dial outbound BaoCode peers or chain another `SshJumpRequest`.
+  - Progressive escalation: unauthorized calls return `ERROR_CODE_PERMISSION_REQUIRED`, triggering `CapabilityRequest` → local dialog or remote mobile `ApprovalTicket` → immediate `PolicyChangedEvent`.
+- **Host runtime modes**: `online_interactive`, `online_headless` (Phase 1 tray/menu bar keep-alive; Phase 2 `baocode-hostd`), `sleeping` (via signed `GoingOfflineNotice` with `group_id` + `nonce`), and `offline`.
 
 ---
 
 ## 9. `NetBench` Weak-Network Benchmark & SLO Gates
 
-`NetBench` reproduces real-world impaired networks across two tiers (following the existing median + `baseline.json` + `--check` regression gate pattern):
+`NetBench` reproduces real-world impaired networks across two tiers:
 
 1. **Cross-platform userspace harness (`ImpairedUdpProxy`)**: Rootless UDP proxy fixture usable in `dart test` on macOS, Windows, and Linux. Injects fixed delay, normal jitter, independent or Gilbert-Elliott burst loss, token-bucket bandwidth cap, MTU limits, blackhole outages, and NAT port/IP remapping.
-2. **Linux CI kernel-level harness**: Extends `relay/tests/nat/run.sh` (5 `ip netns` namespaces + live `baocode-relay`) with `tc qdisc netem` (`delay 250ms 40ms distribution normal loss 2%`) and `tbf rate 1mbit`.
+2. **Linux CI kernel-level harness**: Extends `relay/tests/nat/run.sh` (5 `ip netns` namespaces + live `baocode-relay`) with bidirectional `tc qdisc netem` + `tbf rate 1mbit` shaping on both client and relay egress.
 
 ### 9.1 Reference Network Profiles
 
@@ -420,7 +450,7 @@ Each run executes 3 iterations, records P50/P95 into `netbench_summary.json`, an
 2. `cold_start_fresh`: Fresh sync with 50 sessions + 200 items including images and large stdout.
 3. `resume_network_switch`: 30 s blackhole followed by source IP/port change (WiFi ↔ cellular).
 4. `session_switch_burst`: Rapid alternation between cached and uncached sessions.
-5. `hol_isolation`: 5 control RPCs/s executed concurrently against a 10 MiB blob download.
+5. `hol_isolation`: 5 control RPCs/s executed concurrently against a **10 MiB** blob download.
 6. `flaky_loss_reconnect`: 5% packet loss + intermittent drops verifying zero lost/duplicated ops and minimal `resync`.
 
 ### 9.3 Acceptance SLI / SLO Gates (Harsh Weak Network, P95)
@@ -429,10 +459,10 @@ Each run executes 3 iterations, records P50/P95 into `netbench_summary.json`, an
 |---|---|---|---|
 | Cold-start local first screen (TTFP) | 0.5–1.5 s | **< 100 ms** | SQLite WAL lightweight meta, 0 network block |
 | Cold-start online incremental sync (TTFS) | 4.5–12.5 s+ | **< 1.2 s** | 0-RTT/1-RTT `SyncHello` + delta sync |
-| Background-to-foreground resume | 2–12 s | **< 1.0 s** | 9B `PING` + dynamic timeout + `force_network_change` |
-| Session switch (cached / cold viewport) | 1–5 s / 3–10 s | **< 50 ms / < 700 ms (≤ 1 RTT)** | Immutable chunk cache + `BlobRef` skeleton |
+| Background-to-foreground resume | 2–12 s | **< 1.0 s** | 9B micro `PING` + dynamic timeout + `force_network_change` |
+| Session switch (cached / cold viewport) | 1–5 s / 3–10 s | **< 50 ms / < 700 ms (≤ 1 RTT)** | Opaque chunk cache + `BlobRef` skeleton |
 | Mixed-scenario effective byte savings | 1.0x | **≥ 70% reduction** | `BlobRef` + chunk dedup + Protobuf + `dict_v1` |
-| HOL isolation (control latency during 5 MB download) | seconds to timeout | **< 1.5 × RTT** | 4-level QUIC stream priority + raw stream split |
+| HOL isolation (control latency during 10 MiB download) | seconds to timeout | **< 1.5 × RTT** | 4-level QUIC stream priority + raw stream split |
 | Lossy direct throughput (50 Mbps, 80 ms, 1% loss) | 1.5 Mbps | **≥ 30 Mbps (LAN ≥ 270 Mbps)** | `AdaptiveController` (CUBIC + BBR3) |
 | Desktop UI main-thread sync cost | tens–hundreds ms spikes | **< 4 ms / frame** | Async IO + Rust compression offload |
 
@@ -441,7 +471,7 @@ Each run executes 3 iterations, records P50/P95 into `netbench_summary.json`, an
 1. Frame-level raw vs wire byte counts, codec, `dict_id`, and encode/decode timing (`FrameStats`).
 2. QUIC `Connection::stats()` export (loss count, retransmits, `cwnd`, path switch latency, 0-RTT hit rate).
 3. Host-side `SyncHub` / `RemoteHostBroker` timing histograms (`server_hello_us`, `server_sync_us`, `broker_open_us`).
-4. Client sync efficiency counters (`resync` count/reason, chunk hash hit rate, duplicate bytes saved, `attempt_id` correlation).
+4. Client sync efficiency counters (`resync` count/reason, chunk ID hit rate, duplicate bytes saved, `attempt_id` correlation).
 
 ---
 
@@ -449,19 +479,21 @@ Each run executes 3 iterations, records P50/P95 into `netbench_summary.json`, an
 
 | File | Responsibility |
 |---|---|
-| [`envelope.proto`](../packages/bao_proto/proto/baocode/v3/envelope.proto) | `StreamKind`, `QuicPriority`, `CompressionCodec`, `FrameFlagBits`, `DictionaryId`, `ErrorCode`, `Ping`/`Pong`, `Cancel`, `Ack`, `FrameEnvelope`, `FrameStats` |
-| [`handshake.proto`](../packages/bao_proto/proto/baocode/v3/handshake.proto) | `AlpnProtocol`, `AlpnDowngradeState`, `ClientProfile`, `HostRunState`, `CapabilityBit`, `SyncHello`/`SyncHelloAck`, `RelayHint`, `EtagCursor`, `ActiveChunkCursor`, `AwayStateUpdate` |
-| [`catalog.proto`](../packages/bao_proto/proto/baocode/v3/catalog.proto) | `(epoch, catalog_seq)` `CatalogOp`/`CatalogDelta`, ETag-separated catalogs (`ModelChoiceCatalog`, `BotPersonaCatalog`, `GroupRulesCatalog`, `ProjectIconCatalog`, `ExtensionCatalog`), `SlidingSyncRequest`/`Window`, `GroupOpenRequest`/`Response` |
-| [`session.proto`](../packages/bao_proto/proto/baocode/v3/session.proto) | Immutable `SessionChunk`/`ChunkMeta`, `SessionSyncRequest`/`Response`, `ItemTextDelta`/`ItemPatch`/`TruncateEvent`, `OutboxEntry`/`OpReceipt` (UUIDv7), `#520` `InteractionAnswerRequest`/`Resolution` (FWW) & `SessionConfigPatch` (CAS) |
-| [`blob.proto`](../packages/bao_proto/proto/baocode/v3/blob.proto) | `BlobRef`, `BlobVariant`, `BlobPool`, `BlobCompression`, `BlobStatRequest`/`Response`, `BlobGetRequest`/`Header`, `BlobPutHeader`/`Ack` |
-| [`orchestrator.proto`](../packages/bao_proto/proto/baocode/v3/orchestrator.proto) | `#1785` `OrchestratorEvent`, `MemberPresence`, `BoardSubscribeRequest`/`BoardDelta`, `BoardPostRequest`, `BoardControlRequest`/`Response` |
-| [`mesh.proto`](../packages/bao_proto/proto/baocode/v3/mesh.proto) | `#1130` `DeviceRecord`, `GovernanceRole`, `RosterEvent` DAG, `SasChallenge`, `RendezvousOffer`/`Envelope`, `ApprovalTicket`, `PresenceBeacon`, `GoingOfflineNotice`, `CapabilityGrant`/`Policy`/`Request`/`Decision`, `PolicyChangedEvent` |
-| [`remote_broker.proto`](../packages/bao_proto/proto/baocode/v3/remote_broker.proto) | `#1130`/`#1732` `RemoteOpenSessionRequest`/`Response`, `ServerCacheTier`, `ServerUploadHeader`, `OfflineBundleManifest`, `RawPtyHeader`/`PtyControlFrame`, `RawProcHeader`, `RawTunnelHeader`/`Ack`, `RemoteBlobHeader`, `RemoteSessionLock`, `SshJumpRequest`/`Response` |
+| [`envelope.proto`](../packages/bao_proto/proto/baocode/v3/envelope.proto) | `StreamKind`, `QuicPriority` (non-negative), `CompressionCodec`, `FrameFlagBits`, `DictionaryId`, `SyncStreamScope`, `ErrorCode`, 9B micro `Ping`/`Pong`, `Cancel`, `Ack`, `FrameEnvelope`, `FrameStats` |
+| [`handshake.proto`](../packages/bao_proto/proto/baocode/v3/handshake.proto) | `AlpnProtocol`, `AlpnDowngradeState`, `ClientProfile`, `HostRunState`, `CapabilityBit` (bit indices `1..63`), `SyncHello` (4 KiB budget) / `SyncHelloAck`, `RelayHint`, `EtagCursor`, `ActiveChunkCursor`, `AwayStateUpdate` |
+| [`catalog.proto`](../packages/bao_proto/proto/baocode/v3/catalog.proto) | `(epoch, catalog_seq)` `CatalogOp`/`CatalogDelta`, ETag-separated catalogs, `SlidingSyncRequest`/`Window`, `ReadWatermarkUpdate` (`SyncStreamScope`), `GroupOpenRequest`/`Response` |
+| [`session.proto`](../packages/bao_proto/proto/baocode/v3/session.proto) | Opaque `ChunkMeta.chunk_hash`, `SessionChunk`, `SessionSyncRequest`/`Response`, `ItemTextDelta`/`ItemPatch`/`TruncateEvent`, `OutboxEntry`/`OpReceipt` (single-source `FrameEnvelope.client_op_id`), `#520` FWW & `optional target_index` |
+| [`blob.proto`](../packages/bao_proto/proto/baocode/v3/blob.proto) | `BlobRef`, `BlobStreamOpen` (`oneof`), `BlobVariant`, `BlobPool`, `BlobCompression`, `RemoteServerCodec`, `BlobStatRequest`/`Response`, `BlobGetRequest`/`Header`, `BlobPutHeader`/`Ack`, `ServerUploadHeader`, `RemoteBlobHeader`, CAS auth & `.part` isolation |
+| [`orchestrator.proto`](../packages/bao_proto/proto/baocode/v3/orchestrator.proto) | `#1785` `OrchestratorEvent` (`oneof payload`), `MemberPresence`, `BoardSubscribeRequest`/`BoardDelta`, `BoardPostRequest`, `BoardControlRequest`/`Response` |
+| [`mesh.proto`](../packages/bao_proto/proto/baocode/v3/mesh.proto) | `#1130` `SignedEnvelope`, `DeviceRecord`, `GovernanceRole`, `RosterEvent` DAG, `SasChallenge`, `RendezvousKdf`/`Offer`/`Envelope`, `ApprovalTicket`/`Signature`, `PresenceBeacon`, `GoingOfflineNotice` (`group_id` + `nonce`), `CapabilityGrant`/`Policy`/`Request`/`Decision`, `PolicyChangedEvent` |
+| [`remote_broker.proto`](../packages/bao_proto/proto/baocode/v3/remote_broker.proto) | `#1130`/`#1732` `RemoteOpenSessionRequest`/`Response`, `ServerCacheTier`, `OfflineBundleManifest`, `RawTunnelOpen` (`oneof`), `RawPtyHeader`/`PtyControlFrame`, `RawProcHeader`, `RawTunnelHeader`/`Ack` (SSRF-scoped), `RemoteSessionLock`, structural single-hop `SshJumpRequest`/`Response` |
 
 ### Evolution Rules
 
 - Use `proto3` syntax under `package baocode.v3;`; keep imports rooted at `packages/bao_proto/proto`.
-- Every enum starts with `<ENUM>_UNSPECIFIED = 0;`.
+- Every enum starts with `<ENUM>_UNSPECIFIED = 0;`, with a narrow explicit exemption for fixed-width wire-mapped enums whose zero value carries wire meaning: `CompressionCodec` (`0b00 = RAW`), `FrameFlagBits` (`0x00 = NONE`), and `DictionaryId` (`0x00 = NONE`).
+- Keep enum values non-negative; map signed transport APIs (such as QUIC `set_priority`) in code and documentation.
+- Express bitmasks as bit-index enums (`1..63`) shifted into `uint64` masks (`1ULL << bit`).
 - Never reuse or renumber removed field tags; always add `reserved` declarations.
 - Wall-clock timestamps use UTC Unix epoch milliseconds (`int64 *_ms`); monotonic probes and server timings use microseconds (`uint64 *_us` / `uint32 *_us`).
 - Validate every schema edit with `protoc --descriptor_set_out=... --include_imports` prior to merge.

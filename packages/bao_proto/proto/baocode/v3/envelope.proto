@@ -2,7 +2,6 @@ syntax = "proto3";
 
 package baocode.v3;
 
-option go_package = "github.com/baocode-dev/baocode/proto/baocode/v3;baocodev3";
 option java_package = "dev.baocode.proto.v3";
 option java_multiple_files = true;
 
@@ -14,79 +13,86 @@ option java_multiple_files = true;
 enum StreamKind {
   STREAM_KIND_UNSPECIFIED = 0;
 
-  // Control stream (bidi, persistent, P0 +100).
+  // Control stream (bidi, persistent, logical CRITICAL -> transport +100).
   // Carries strictly bounded <= 4 KiB control signals only: SyncHello,
-  // SyncHelloAck, Ping/Pong, Cancel, Ack, Stop, approval responses, and
-  // policy/revocation signals.
+  // SyncHelloAck, 9-byte micro Ping/Pong, Cancel, Ack, Stop, approval
+  // responses, and policy/revocation signals.
   STREAM_KIND_CONTROL = 1;
 
-  // Push stream (uni or bidi per subscription/session, P1 +50).
+  // Push stream (uni or bidi per subscription/session, HIGH -> +50).
   // Delivers server-to-client streaming item deltas, catalog deltas,
   // orchestrator board events, and ephemeral presence updates.
   STREAM_KIND_PUSH = 2;
 
-  // RPC stream (short-lived bidi, one logical RPC per stream, P1 +50 or P2 0).
-  // Isolates open/earlier/state_delta/files/read/git calls so slow responses
-  // never block control signals or other concurrent RPCs.
+  // RPC stream (short-lived bidi, one logical RPC per stream, HIGH +50 or
+  // NORMAL 0). Isolates open/earlier/state_delta/files/read/git calls so slow
+  // responses never block control signals or other concurrent RPCs.
   STREAM_KIND_RPC = 3;
 
-  // Blob stream (bidi, P3 -50).
-  // Content-addressed resumable bulk transfer using raw chunks and SHA-256
-  // verification (attachments, avatars, icons, large diffs/outputs, and
-  // remote server binary distribution).
+  // Blob stream (bidi, LOW -> -50).
+  // Starts with a framed BlobStreamOpen header (from blob.proto). Chunk frames
+  // that follow MUST use flags.codec = COMPRESSION_CODEC_RAW and
+  // FRAME_FLAG_RAW_PAYLOAD = 1; any compression or zstd_patch is declared
+  // exclusively by the opening header.
   STREAM_KIND_BLOB = 4;
 
-  // Raw tunnel stream (bidi, P1 +50 for PTY, P2 0 for LSP/Proc/TCP).
-  // Exchanges a single framed opening header, then switches directly to
-  // unframed QUIC byte streaming (bypassing envelope framing and compression).
+  // Raw tunnel stream (bidi, HIGH +50 for PTY, NORMAL 0 for LSP/Proc/TCP).
+  // Starts with a single framed RawTunnelOpen header (from remote_broker.proto)
+  // and RawTunnelAck, then switches to raw/minimal-tagged byte streaming
+  // (bypassing FrameEnvelope and compression).
   STREAM_KIND_RAW_TUNNEL = 5;
 
-  // Media stream (uni/bidi or QUIC datagram companion, P3 -50 video, P0 +100
-  // separate input control). Carries remote screen frames with end-to-end
-  // FrameAck congestion feedback.
+  // Media stream (uni/bidi or QUIC datagram companion, LOW -50 video,
+  // CRITICAL +100 separate input control). Carries remote screen frames with
+  // end-to-end FrameAck congestion feedback.
   STREAM_KIND_MEDIA = 6;
 }
 
-// QuicPriority maps logical traffic classes onto native QUIC SendStream
-// priorities (higher integer = higher scheduling priority).
+// QuicPriority defines non-negative logical priority tiers (avoiding negative
+// proto3 varint wire encoding).
 //
-// Wire transport implementations pass the enum numeric values directly to the
-// underlying QUIC stack (e.g. SendStream::set_priority).
+// Transport mapping passed to QUIC SendStream::set_priority(i32):
+//   QUIC_PRIORITY_LOW      (1) ->  -50 (P3)
+//   QUIC_PRIORITY_NORMAL   (2) ->    0 (P2)
+//   QUIC_PRIORITY_HIGH     (3) ->  +50 (P1)
+//   QUIC_PRIORITY_CRITICAL (4) -> +100 (P0)
 enum QuicPriority {
-  // P2 (0): Standard RPCs (files/read/git), raw LSP/Proc streams, and raw TCP
-  // port-forwarding tunnels.
-  QUIC_PRIORITY_NORMAL = 0;
+  QUIC_PRIORITY_UNSPECIFIED = 0;
 
-  // P3 (-50): Background CAS blob transfers, server binary uploads, and
-  // remote screen video frames.
-  QUIC_PRIORITY_LOW = -50;
+  // P3 (transport -50): Background CAS blob transfers, server binary uploads,
+  // and remote screen video frames.
+  QUIC_PRIORITY_LOW = 1;
 
-  // P1 (+50): Active session push deltas, catalog deltas, open/earlier/state
-  // RPC streams, and interactive raw PTY streams.
-  QUIC_PRIORITY_HIGH = 50;
+  // P2 (transport 0): Standard RPCs (files/read/git), raw LSP/Proc streams,
+  // and raw TCP port-forwarding tunnels.
+  QUIC_PRIORITY_NORMAL = 2;
 
-  // P0 (+100): Control stream (Ping/Pong, Cancel, Ack, Stop, approval
-  // decisions, policy revocations) and dedicated screen input control stream.
-  QUIC_PRIORITY_CRITICAL = 100;
+  // P1 (transport +50): Active session push deltas, catalog deltas,
+  // open/earlier/state RPC streams, and interactive raw PTY streams.
+  QUIC_PRIORITY_HIGH = 3;
+
+  // P0 (transport +100): Control stream (Ping/Pong, Cancel, Ack, Stop,
+  // approval decisions, policy revocations) and dedicated screen input stream.
+  QUIC_PRIORITY_CRITICAL = 4;
 }
 
 // CompressionCodec specifies the payload compression applied inside a framed
 // envelope. Values occupy bits 0..1 of the 1-byte frame header flags field.
+//
+// Wire bit-field exemption: value 0 maps directly to wire bits 0b00 (RAW).
 enum CompressionCodec {
   // 0b00: Uncompressed raw protobuf (or already-compressed binary payload).
-  // Always used for media, images, archives, and payloads below threshold
-  // (default < 256 bytes).
+  // Always used for media, images, archives, blob chunk frames, and payloads
+  // below threshold (default < 256 bytes).
   COMPRESSION_CODEC_RAW = 0;
 
   // 0b01: Standard stateless Zstd compression (level 1-3, no dictionary).
-  // Typically used for large text blobs, diffs, or file walks (> 16 KiB) where
-  // dictionary priming offers marginal gain over raw Zstd.
+  // Typically used for large text/diff/file-walk frames (> 16 KiB).
   COMPRESSION_CODEC_ZSTD = 1;
 
   // 0b10: Zstd compression with a negotiated pre-trained dictionary identified
   // by the frame header dict_id byte (e.g. dict_v1 = 1).
-  // Targets 256 B - 16 KiB structured payloads (streaming deltas, RPCs,
-  // catalog summaries, markdown, code diffs).
+  // Targets 256 B - 16 KiB structured payloads.
   COMPRESSION_CODEC_ZSTD_DICT = 2;
 
   // 0b11: Reserved for future codec negotiation; decoders MUST reject with
@@ -98,7 +104,8 @@ enum CompressionCodec {
 // standard 6-byte v3 frame header:
 //   [u32_be body_len][u8 flags][u8 dict_id][body...]
 //
-// Bits 0..1 hold CompressionCodec (mask 0x03).
+// Wire bitmask exemption: value 0 means no flags set. Bits 0..1 hold
+// CompressionCodec (mask 0x03).
 enum FrameFlagBits {
   FRAME_FLAG_NONE = 0;
 
@@ -106,35 +113,48 @@ enum FrameFlagBits {
   FRAME_FLAG_CODEC_MASK = 3; // 0x03
 
   // Bit 2: Payload is raw binary bytes rather than a serialized Protobuf
-  // FrameEnvelope (used on blob chunk legs and media fast-path frames).
+  // FrameEnvelope (mandatory on STREAM_KIND_BLOB chunk frames and media
+  // fast-path frames).
   FRAME_FLAG_RAW_PAYLOAD = 4; // 0x04
 
-  // Bit 3: Request is explicitly safe to replay (idempotent) for QUIC 0-RTT
-  // early data and automatic reconnect retry.
+  // Bit 3: Advisory client hint that a request is safe to replay.
+  // SECURITY: Hosts MUST NOT trust this bit to admit QUIC 0-RTT early data.
+  // 0-RTT admission is determined solely by TLS stack early-data status and
+  // a strict server-side read-only method allowlist.
   FRAME_FLAG_IDEMPOTENT = 8; // 0x08
 
   // Bit 4: Logical end-of-stream marker for multi-frame RPC/push exchanges on
   // a reused stream (does not replace QUIC FIN on short-lived streams).
   FRAME_FLAG_END_OF_STREAM = 16; // 0x10
 
-  // Bit 5: Micro control frame bypass. When set on a 1-byte prefix frame on
-  // STREAM_KIND_CONTROL, body is a fixed 8-byte Ping/Pong timestamp payload
-  // without protobuf envelope overhead.
+  // Bit 5: Micro control frame bypass on STREAM_KIND_CONTROL.
+  // Body is ALWAYS exactly 9 bytes: [u8 msg_type][u64_be monotonic_us] where
+  // msg_type is 0x01 for PING and 0x02 for PONG (total 15 bytes with the
+  // 6-byte frame header).
   FRAME_FLAG_MICRO_CONTROL = 32; // 0x20
 
-  // Bits 6..7: Reserved, MUST be zero on send and ignored by decoders only if
-  // negotiated via forward-compatibility capability bit.
+  // Bits 6..7: Reserved, MUST be zero on send.
 }
 
 // DictionaryId identifies well-known pre-trained Zstd dictionaries carried
 // in the dict_id byte of the 6-byte v3 frame header when codec is
 // COMPRESSION_CODEC_ZSTD_DICT.
 //
-// ID 0 means "no dictionary". IDs 1..239 are release-versioned static
-// dictionaries; IDs 240..255 are reserved for session-scoped dynamic tests.
+// Wire byte exemption: value 0 means no dictionary. IDs 1..239 are
+// release-versioned static dictionaries; IDs 240..255 are reserved for
+// session-scoped tests.
 enum DictionaryId {
   DICTIONARY_ID_NONE = 0;
   DICTIONARY_ID_V1 = 1;
+}
+
+// SyncStreamScope identifies the logical entity family addressed by sync
+// cursors and read watermarks (distinct from transport-level StreamKind).
+enum SyncStreamScope {
+  SYNC_STREAM_SCOPE_UNSPECIFIED = 0;
+  SYNC_STREAM_SCOPE_SESSION = 1;
+  SYNC_STREAM_SCOPE_GROUP = 2;
+  SYNC_STREAM_SCOPE_BOARD = 3;
 }
 
 // ErrorCode is the canonical v3 protocol error code space shared across
@@ -215,14 +235,10 @@ message ProtocolError {
   string required_capability = 6;
 }
 
-// Ping represents the 8-byte monotonic timestamp keepalive / RTT probe.
-//
-// On the wire on STREAM_KIND_CONTROL, Ping SHOULD be sent as a micro-control
-// frame with a 1-byte type tag (0x01 = PING, 0x02 = PONG) plus the 8-byte
-// big-endian monotonic timestamp (see docs/protocol-v3.md Section 2.3):
-//   [0x00, 0x00, 0x00, 0x09][FRAME_FLAG_MICRO_CONTROL][0x00][0x01][u64_be monotonic_us]
-// This Protobuf message defines the canonical semantic equivalent for RPC
-// tooling, diagnostics, and framed control envelopes.
+// Ping represents the semantic equivalent of the 9-byte micro-control PING
+// frame on STREAM_KIND_CONTROL (see docs/protocol-v3.md Section 2.3):
+//   [u32_be 9][flags=0x20][dict_id=0x00][0x01][u64_be monotonic_us]
+// Total size on wire: 15 bytes (6B header + 1B type tag + 8B timestamp).
 message Ping {
   // Sender's monotonic clock timestamp in microseconds. Echoed verbatim in Pong
   // so the sender computes exact RTT without wall-clock skew.
@@ -232,8 +248,8 @@ message Ping {
   uint32 seq = 2;
 }
 
-// Pong replies to Ping with the echoed sender timestamp and optional responder
-// metadata.
+// Pong replies to Ping with the echoed sender timestamp. On the micro-control
+// fast path, msg_type is 0x02 followed by the 8-byte echoed monotonic_us.
 message Pong {
   // Echoed verbatim from Ping.monotonic_us.
   uint64 echo_monotonic_us = 1;
@@ -248,39 +264,22 @@ message Pong {
 // Cancel is a first-class control signal requesting immediate termination of an
 // in-flight RPC, push subscription, or blob transfer.
 //
-// Always sent on STREAM_KIND_CONTROL (P0 +100). If the target operation owns a
-// dedicated QUIC stream, the sender SHOULD also reset that stream after
-// sending Cancel.
+// Always sent on STREAM_KIND_CONTROL (CRITICAL -> +100). If the target
+// operation owns a dedicated QUIC stream, the sender SHOULD also reset that
+// stream after sending Cancel.
 message Cancel {
-  // Request identifier previously issued in FrameEnvelope.request_id.
   uint64 target_request_id = 1;
-
-  // Optional subscription identifier if cancelling a push stream rather than
-  // a single RPC.
   uint64 target_subscription_id = 2;
-
-  // Human-readable or diagnostic reason (e.g. "timeout", "user_navigated").
   string reason = 3;
 }
 
 // Ack provides application-level delivery acknowledgment and flow-control
 // window updates on push streams and resumable control channels.
 message Ack {
-  // Logical stream or subscription identifier being acknowledged.
   uint64 subscription_id = 1;
-
-  // Highest contiguous sequence number durably applied by the receiver.
   uint64 acked_seq = 2;
-
-  // Optional credit grant indicating how many additional frames or events the
-  // receiver is ready to accept before pausing (0 = unchanged).
   uint32 credit_frames = 3;
-
-  // Optional byte-level receive window credit (0 = unchanged).
   uint64 credit_bytes = 4;
-
-  // Optional receiver-observed RTT estimate in milliseconds (for adaptive
-  // batching / Mosh-style coalescing).
   uint32 rtt_ms = 5;
 }
 
@@ -304,12 +303,14 @@ message FrameEnvelope {
   // signals and responses.
   string method = 4;
 
-  // True when the encoded message is safe to execute on QUIC 0-RTT early data
-  // or replay automatically after transport drop.
+  // Advisory hint only. SECURITY: Hosts MUST ignore this field when deciding
+  // QUIC 0-RTT early-data admission and rely solely on the TLS stack's actual
+  // early-data indicator plus a strict read-only method allowlist.
   bool idempotent = 5;
 
-  // Client-generated UUIDv7 (16 raw bytes) for end-to-end persistent
-  // idempotency on mutating operations (outbox reconciliation).
+  // SINGLE SOURCE OF TRUTH for end-to-end persistent idempotency on mutating
+  // RPC requests: client-generated UUIDv7 (16 raw bytes). Hosts key the SQLite
+  // idempotency ledger by (peer_device_id, FrameEnvelope.client_op_id).
   bytes client_op_id = 6;
 
   // Unix epoch timestamp in milliseconds (UTC) when emitted, optional.
@@ -318,10 +319,6 @@ message FrameEnvelope {
   // End-of-stream marker when multiple frames share a single logical RPC.
   bool end_of_stream = 8;
 
-  // Payload body. Inline control primitives use strongly typed fields; larger
-  // domain messages are encoded in payload_bytes as the corresponding proto
-  // message type implied by `method` (or stream header), avoiding double
-  // reflection overhead and allowing zero-copy routing inside the host broker.
   oneof body {
     Ping ping = 16;
     Pong pong = 17;
