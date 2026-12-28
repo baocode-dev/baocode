@@ -232,24 +232,48 @@ class FileStashDisk implements StashDisk {
   }
 
   @override
-  Future<Map<String, String>> moveAssets(int from, int to) async {
+  Future<void> copyAssets(int from, int to, Map<String, String> copies) async {
     final source = _assets(from);
-    final moved = <String, String>{};
-    if (!await source.exists()) return moved;
+    if (!await source.exists()) return;
     final target = await _assetFolder(to);
     await for (final entity in source.list(followLinks: false)) {
       final name = p.basename(entity.path);
       final free = freeAssetName(
         name,
         (n) =>
-            FileSystemEntity.typeSync(p.join(target.path, n)) !=
+            FileSystemEntity.typeSync(
+              p.join(target.path, n),
+              followLinks: false,
+            ) !=
             FileSystemEntityType.notFound,
       );
-      await entity.rename(p.join(target.path, free));
-      moved['$from/$name'] = '$to/$free';
+      copies['$from/$name'] = '$to/$free';
+      await _copy(entity, p.join(target.path, free));
     }
-    await source.delete(recursive: true);
-    return moved;
+  }
+
+  Future<void> _copy(FileSystemEntity source, String path) async {
+    if (source is File) {
+      await source.copy(path);
+    } else if (source is Link) {
+      await Link(path).create(await source.target());
+    } else if (source is Directory) {
+      await Directory(path).create();
+      await for (final child in source.list(followLinks: false)) {
+        await _copy(child, p.join(path, p.basename(child.path)));
+      }
+    }
+  }
+
+  @override
+  Future<void> discardAssets(Iterable<String> paths) async {
+    for (final path in paths) {
+      try {
+        await File(p.join(root, path)).delete(recursive: true);
+      } on FileSystemException {
+        // A failed copy may have left no file.
+      }
+    }
   }
 
   @override

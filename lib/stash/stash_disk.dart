@@ -51,9 +51,13 @@ abstract interface class StashDisk {
   /// The file's size, or null when there is none at [path].
   Future<int?> sizeOf(String path);
 
-  /// [from]'s pictures and files into [to]'s folder: the paths they had
-  /// (as the text gives them) and those they have now.
-  Future<Map<String, String>> moveAssets(int from, int to);
+  /// Copies [from]'s pictures and files into [to]'s folder for a merge.
+  /// Records each old and new path in [copies] as it goes, so even a
+  /// partial copy can be undone.
+  Future<void> copyAssets(int from, int to, Map<String, String> copies);
+
+  /// Removes just the copies made for a failed merge.
+  Future<void> discardAssets(Iterable<String> paths);
 
   /// The bytes of what the text gives as [path].
   Future<Uint8List?> readAsset(String path);
@@ -153,15 +157,17 @@ class MemoryStashDisk implements StashDisk {
   Future<int?> sizeOf(String path) async => sizes[path] ?? assets[path]?.length;
 
   @override
-  Future<Map<String, String>> moveAssets(int from, int to) async {
-    final moved = <String, String>{};
+  Future<void> copyAssets(int from, int to, Map<String, String> copies) async {
     for (final path in [...assets.keys.where((k) => k.startsWith('$from/'))]) {
-      final name = path.substring('$from/'.length);
-      final free = freeAssetName(name, (n) => assets.containsKey('$to/$n'));
-      assets['$to/$free'] = assets.remove(path)!;
-      moved[path] = '$to/$free';
+      copies[path] = await copyAsset(to, path);
     }
-    return moved;
+  }
+
+  @override
+  Future<void> discardAssets(Iterable<String> paths) async {
+    for (final path in paths) {
+      assets.remove(path);
+    }
   }
 
   @override
