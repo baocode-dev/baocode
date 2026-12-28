@@ -27,9 +27,30 @@ class ServerMux {
     required this.tcp,
     required this.attachProcess,
     String? token,
+    this.allowTunnelTarget = isLoopbackTunnelTarget,
+    this.blobIdleTimeout = defaultBlobIdleTimeout,
     void Function(String message)? log,
   }) : token = token ?? _generateToken(),
        _log = log ?? ((_) {});
+
+  /// Default idle timeout while receiving bytes for `blob write`.
+  static const defaultBlobIdleTimeout = Duration(seconds: 60);
+
+  /// Flush cadence for streaming raw blob reads (every 256 KiB).
+  static const _blobFlushIntervalBytes = 256 * 1024;
+
+  /// Default SSRF-safe tunnel policy: only loopback hosts (`127.0.0.1`,
+  /// `::1`, `localhost`, or `127.0.0.0/8`) are reachable via `tunnel connect`.
+  static bool isLoopbackTunnelTarget(String host, int port) {
+    final normalized = host.trim().toLowerCase();
+    if (normalized == 'localhost' ||
+        normalized == '::1' ||
+        normalized == '[::1]') {
+      return true;
+    }
+    final ip = InternetAddress.tryParse(normalized);
+    return ip != null && ip.isLoopback;
+  }
 
   final ServerPty pty;
   final ServerTcp tcp;
@@ -37,9 +58,16 @@ class ServerMux {
     int procId, {
     required void Function(int fd, List<int> data) onOutput,
     required void Function(int code) onExit,
+    void Function()? onDetach,
   })
   attachProcess;
   final String token;
+
+  /// Policy predicate validating `(host, port)` for `tunnel connect`.
+  final bool Function(String host, int port) allowTunnelTarget;
+
+  /// Maximum idle gap between consecutive chunks in `blob write`.
+  final Duration blobIdleTimeout;
   final void Function(String message) _log;
 
   ServerSocket? _server;
@@ -169,6 +197,7 @@ class ServerMux {
           finish();
         }
       },
+      onDetach: finish,
     );
     if (attachment == null) {
       await _sendLine(socket, 'ERR not_found');
@@ -245,6 +274,7 @@ class ServerMux {
           finish();
         }
       },
+      onDetach: finish,
     );
     if (attachment == null) {
       await _sendLine(socket, 'ERR not_found');
@@ -304,6 +334,11 @@ class ServerMux {
         await _sendLine(socket, 'ERR bad_port');
         return;
       }
+      if (!allowTunnelTarget(host, port)) {
+        _log('mux: denied tunnel connect to $host:$port');
+        await _sendLine(socket, 'ERR tunnel_target_denied');
+        return;
+      }
       try {
         target = await Socket.connect(
           host,
@@ -339,11 +374,13 @@ class ServerMux {
     reader.handoff();
 
     final done = Completer<void>();
+    var clientHalfDone = false;
+    var targetHalfDone = false;
     void finish() {
       if (!done.isCompleted) done.complete();
     }
 
-    // Raw 1:1 bidirectional TCP relay — no framing, no Base64, no 8 MiB pause.
+    // Raw 1:1 bidirectional TCP relay with full TCP half-close support.
     final clientToTarget = reader.rest.listen(
       (chunk) {
         try {
@@ -353,8 +390,12 @@ class ServerMux {
         }
       },
       onDone: () {
+        clientHalfDone = true;
         unawaited(
-          target.close().catchError((Object _) {}).whenComplete(finish),
+          target.flush().catchError((Object _) {}).then((_) async {
+            await target.close().catchError((Object _) {});
+            if (targetHalfDone) finish();
+          }),
         );
       },
       onError: (Object _) => finish(),
@@ -368,7 +409,13 @@ class ServerMux {
     }
 
     void targetDone() {
-      unawaited(socket.flush().catchError((Object _) {}).whenComplete(finish));
+      targetHalfDone = true;
+      unawaited(
+        socket.flush().catchError((Object _) {}).then((_) async {
+          await socket.close().catchError((Object _) {});
+          if (clientHalfDone) finish();
+        }),
+      );
     }
 
     final StreamSubscription<Uint8List> targetToClient;
@@ -470,10 +517,16 @@ class ServerMux {
     crypto.Digest? digest;
     final digestSink = _DigestSink((d) => digest = d);
     final hasher = crypto.sha256.startChunkedConversion(digestSink);
+    var sinceFlush = 0;
     if (bytesToSend > 0) {
       await for (final chunk in file.openRead(offset, offset + bytesToSend)) {
         hasher.add(chunk);
         socket.add(chunk);
+        sinceFlush += chunk.length;
+        if (sinceFlush >= _blobFlushIntervalBytes) {
+          await socket.flush();
+          sinceFlush = 0;
+        }
       }
     }
     hasher.close();
@@ -489,24 +542,30 @@ class ServerMux {
     int length,
     String? expectedSha256,
   ) async {
-    final target = File(path);
-    final atomic = offset == 0;
-    final File writeFile;
-    if (atomic) {
-      await target.parent.create(recursive: true);
-      final suffix = _generateToken().substring(0, 8);
-      writeFile = File('${target.path}.mux-$suffix.part');
-    } else {
-      writeFile = target;
+    if (expectedSha256 != null &&
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(expectedSha256)) {
+      await _sendLine(socket, 'ERR bad_sha256');
+      return;
     }
+    final target = File(path);
+    await target.parent.create(recursive: true);
+    final suffix = _generateToken().substring(0, 8);
+    final partFile = File('${target.path}.mux-$suffix.part');
     RandomAccessFile? raf;
     var committed = false;
     try {
-      raf = await writeFile.open(
-        mode: atomic ? FileMode.writeOnly : FileMode.append,
-      );
-      if (!atomic) {
-        await raf.setPosition(offset);
+      if (offset == 0) {
+        raf = await partFile.open(mode: FileMode.writeOnly);
+      } else {
+        if (!await target.exists() || await target.length() != offset) {
+          await _sendLine(socket, 'ERR offset_mismatch');
+          return;
+        }
+        // Stage into an isolated sibling file and append sequentially without
+        // POSIX `O_APPEND` + `setPosition`, ensuring rollback safety on error
+        // or SHA-256 mismatch.
+        await target.copy(partFile.path);
+        raf = await partFile.open(mode: FileMode.writeOnlyAppend);
       }
       await _sendLine(socket, 'OK');
       reader.handoff();
@@ -516,7 +575,7 @@ class ServerMux {
       final hasher = crypto.sha256.startChunkedConversion(digestSink);
       var remaining = length;
       if (remaining > 0) {
-        await for (final chunk in reader.rest) {
+        await for (final chunk in reader.rest.timeout(blobIdleTimeout)) {
           final take = min(chunk.length, remaining);
           final slice = take == chunk.length
               ? chunk
@@ -541,11 +600,11 @@ class ServerMux {
         await _sendLine(socket, 'ERR sha256_mismatch');
         return;
       }
-      if (atomic) {
-        await writeFile.rename(target.path);
-      }
+      await partFile.rename(target.path);
       committed = true;
       await _sendLine(socket, 'OK $actualSha');
+    } on TimeoutException {
+      await _sendLine(socket, 'ERR timeout');
     } on Object catch (error) {
       await _sendLine(socket, 'ERR write_failed $error');
     } finally {
@@ -554,9 +613,9 @@ class ServerMux {
       } on Object {
         // Ignore close error.
       }
-      if (atomic && !committed) {
+      if (!committed) {
         try {
-          if (await writeFile.exists()) await writeFile.delete();
+          if (await partFile.exists()) await partFile.delete();
         } on Object {
           // Best-effort cleanup.
         }

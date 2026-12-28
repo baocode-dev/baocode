@@ -28,13 +28,13 @@ class ServerSession {
     this.heartbeat = defaultHeartbeat,
     bool? tcp,
     this.muxPort,
-    this.muxToken,
   }) : tcp = tcp ?? Platform.isWindows;
 
   /// From the command line: `--session <id>` or `--daemon <id>`, with
-  /// `--grace <seconds>`, `--heartbeat <ms>`, `--run <dir>`,
-  /// `--mux-port <port>`, and `--mux-token <token>`; null without an id, or
-  /// with one that could not be a session's.
+  /// `--grace <seconds>`, `--heartbeat <ms>`, `--run <dir>`, and
+  /// `--mux-port <port>`; null without an id, or with one that could not be a
+  /// session's. Mux tokens are always generated inside the daemon and written
+  /// to `<id>.mux` with `0600` permissions — never passed on the command line.
   static ServerSession? fromArguments(List<String> arguments, String home) {
     String? option(String name) {
       final at = arguments.indexOf(name);
@@ -58,7 +58,6 @@ class ServerSession {
           : Duration(milliseconds: millis),
       tcp: arguments.contains('--tcp') || Platform.isWindows,
       muxPort: muxPort,
-      muxToken: option('--mux-token'),
     );
   }
 
@@ -93,9 +92,6 @@ class ServerSession {
   /// Optional loopback port for `baocode-server`'s binary multiplexing server
   /// (`--mux-port`, `0` = ephemeral). Null leaves mux disabled.
   final int? muxPort;
-
-  /// Optional bearer token for the binary multiplexing server (`--mux-token`).
-  final String? muxToken;
 
   /// Where, with [tcp], the daemon says its port and token:
   /// `<port> <token>`.
@@ -335,7 +331,6 @@ class ServerSession {
       '${heartbeat.inMilliseconds}',
       if (tcp) '--tcp',
       if (muxPort != null) ...['--mux-port', '$muxPort'],
-      if (muxToken != null) ...['--mux-token', muxToken!],
       ...arguments,
     ], mode: ProcessStartMode.detached);
     return process.pid;
@@ -555,22 +550,40 @@ class ServerSession {
     final peer = RpcPeer(channel.messages, channel.send);
     final server = serve(peer)..attachChannel(channel);
     if (muxPort != null) {
-      unawaited(
-        server.muxReady.then((_) async {
+      unawaited(() async {
+        try {
+          await server.muxReady;
           final port = server.muxPort;
           final token = server.muxToken;
           if (port == null || token == null) return;
-          final file = File(muxPath);
-          await file.parent.create(recursive: true);
-          final partial = File('$muxPath.${_token().substring(0, 8)}');
-          await partial.writeAsString('$port $token', flush: true);
           if (!Platform.isWindows) {
-            await Process.run('chmod', ['600', partial.path]);
+            await _prepareFolder(muxPath);
+          } else {
+            await File(muxPath).parent.create(recursive: true);
           }
-          await partial.rename(muxPath);
+          final partial = File('$muxPath.${_token().substring(0, 8)}');
+          var renamed = false;
+          try {
+            await partial.writeAsString('$port $token', flush: true);
+            if (!Platform.isWindows) {
+              await Process.run('chmod', ['600', partial.path]);
+            }
+            await partial.rename(muxPath);
+            renamed = true;
+          } finally {
+            if (!renamed) {
+              try {
+                if (await partial.exists()) await partial.delete();
+              } on Object {
+                // Best-effort cleanup.
+              }
+            }
+          }
           say('mux listening on 127.0.0.1:$port');
-        }),
-      );
+        } on Object catch (error) {
+          say('mux failed to start: $error');
+        }
+      }());
     }
     Socket? current;
     Timer? waiting;

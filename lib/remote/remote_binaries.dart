@@ -34,7 +34,7 @@ class DirectoryServerBinaries implements RemoteServerBinaries {
     final file = File(p.join(directory, 'VERSION'));
     if (!file.existsSync()) return null;
     final version = file.readAsStringSync().trim();
-    if (version.isEmpty || version.contains(RegExp(r'[^A-Za-z0-9._+-]'))) {
+    if (!_isSafeBundleVersion(version)) {
       return null;
     }
     return version;
@@ -551,13 +551,24 @@ class RemoteBundleException implements Exception {
   String toString() => 'RemoteBundleException: $message';
 }
 
+final _strictVersionPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$');
+final _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
+final _octalPattern = RegExp(r'^[0-7]+$');
+
+bool _isSafeBundleVersion(String version) =>
+    _strictVersionPattern.hasMatch(version) &&
+    version != '.' &&
+    version != '..' &&
+    !version.contains('..');
+
 /// Imports and verifies an offline `baocode-remote-bundle-<VERSION>.tar`
 /// archive (produced by `tool/bundle_remote_servers.dart` or POSIX `tar`) into
 /// `<cacheDir>/<version>/`.
 ///
-/// Every entry path, manifest version, `SHA256SUMS` line (when present), and
-/// platform `.gz` size + SHA-256 digest is verified BEFORE any file is written
-/// to [cacheDir]. Throws [RemoteBundleException] on any tampering or mismatch.
+/// Every entry type/path, manifest version, platform allowlist, mandatory
+/// `SHA256SUMS`, and platform `.gz` size + SHA-256 digest is verified BEFORE
+/// any file is written to [cacheDir]. Throws [RemoteBundleException] on any
+/// tampering, unsafe tar entry, or mismatch.
 Future<RemoteServerBundleImportResult> importRemoteServerBundle(
   String bundlePath, {
   required String cacheDir,
@@ -572,13 +583,17 @@ Future<RemoteServerBundleImportResult> importRemoteServerBundle(
 
   final versionBytes = entries['VERSION'];
   final manifestBytes = entries[DownloadedServerBinaries.fileName];
+  final sumsBytes = entries['SHA256SUMS'];
   if (versionBytes == null || manifestBytes == null) {
     throw const RemoteBundleException(
       'Bundle is missing VERSION or servers.json',
     );
   }
+  if (sumsBytes == null) {
+    throw const RemoteBundleException('Bundle is missing required SHA256SUMS');
+  }
   final version = utf8.decode(versionBytes).trim();
-  if (version.isEmpty || version.contains(RegExp(r'[^A-Za-z0-9._+-]'))) {
+  if (!_isSafeBundleVersion(version)) {
     throw RemoteBundleException('Invalid bundle VERSION "$version"');
   }
   if (expectedVersion != null && version != expectedVersion) {
@@ -588,7 +603,13 @@ Future<RemoteServerBundleImportResult> importRemoteServerBundle(
   }
   final Map<String, Object?> manifest;
   try {
-    manifest = jsonDecode(utf8.decode(manifestBytes)) as Map<String, Object?>;
+    final decoded = jsonDecode(utf8.decode(manifestBytes));
+    if (decoded is! Map<String, Object?>) {
+      throw const RemoteBundleException('servers.json must be a JSON object');
+    }
+    manifest = decoded;
+  } on RemoteBundleException {
+    rethrow;
   } on Object catch (error) {
     throw RemoteBundleException('Invalid servers.json: $error');
   }
@@ -598,29 +619,32 @@ Future<RemoteServerBundleImportResult> importRemoteServerBundle(
     );
   }
 
-  // Verify SHA256SUMS when present (covers VERSION, servers.json, and .gz).
-  if (entries['SHA256SUMS'] case final sumsBytes?) {
-    for (final raw in const LineSplitter().convert(utf8.decode(sumsBytes))) {
-      final line = raw.trim();
-      if (line.isEmpty) continue;
-      final sep = line.indexOf('  ');
-      if (sep != 64) {
-        throw RemoteBundleException('Malformed SHA256SUMS line: $line');
-      }
-      final expectedSha = line.substring(0, 64).toLowerCase();
-      final name = line.substring(66);
-      final content = entries[name];
-      if (content == null) {
-        throw RemoteBundleException(
-          'SHA256SUMS references missing file: $name',
-        );
-      }
-      final actualSha = await _sha256HexAside(content);
-      if (actualSha != expectedSha) {
-        throw RemoteBundleException(
-          'SHA-256 mismatch for $name (expected $expectedSha, got $actualSha)',
-        );
-      }
+  // Verify mandatory SHA256SUMS (covers VERSION, servers.json, and all .gz).
+  final sumsCovered = <String>{};
+  for (final raw in const LineSplitter().convert(utf8.decode(sumsBytes))) {
+    final line = raw.trim();
+    if (line.isEmpty) continue;
+    final sep = line.indexOf('  ');
+    if (sep != 64) {
+      throw RemoteBundleException('Malformed SHA256SUMS line: $line');
+    }
+    final expectedSha = line.substring(0, 64).toLowerCase();
+    if (!_sha256HexPattern.hasMatch(expectedSha)) {
+      throw RemoteBundleException('Invalid SHA-256 digest in SHA256SUMS');
+    }
+    final name = line.substring(66);
+    if (!sumsCovered.add(name)) {
+      throw RemoteBundleException('Duplicate entry in SHA256SUMS: $name');
+    }
+    final content = entries[name];
+    if (content == null) {
+      throw RemoteBundleException('SHA256SUMS references missing file: $name');
+    }
+    final actualSha = await _sha256HexAside(content);
+    if (actualSha != expectedSha) {
+      throw RemoteBundleException(
+        'SHA-256 mismatch for $name (expected $expectedSha, got $actualSha)',
+      );
     }
   }
 
@@ -629,16 +653,30 @@ Future<RemoteServerBundleImportResult> importRemoteServerBundle(
     throw const RemoteBundleException('servers.json contains no files');
   }
 
+  final allowedPlatforms = DirectoryServerBinaries.platforms.toSet();
+  final requiredSums = <String>{'VERSION', DownloadedServerBinaries.fileName};
+
   // Verify every referenced archive before modifying the cache directory.
   final verified = <String, Uint8List>{};
   for (final MapEntry(:key, :value) in filesMap.entries) {
     final platform = key.contains('-') ? key : 'linux-$key';
+    if (!allowedPlatforms.contains(platform)) {
+      throw RemoteBundleException('Unsupported platform in manifest: $key');
+    }
+    if (verified.containsKey(platform)) {
+      throw RemoteBundleException(
+        'Duplicate platform entry in manifest: $platform',
+      );
+    }
     if (value is! Map<String, Object?>) {
       throw RemoteBundleException('Invalid manifest entry for $platform');
     }
     final size = value['size'];
     final sha = value['sha256'];
-    if (size is! int || sha is! String || sha.length != 64) {
+    if (size is! int ||
+        size < 0 ||
+        sha is! String ||
+        !_sha256HexPattern.hasMatch(sha.toLowerCase())) {
       throw RemoteBundleException('Incomplete manifest entry for $platform');
     }
     final gzName = 'baocode-server-$platform.gz';
@@ -658,17 +696,47 @@ Future<RemoteServerBundleImportResult> importRemoteServerBundle(
         'got $actualSha)',
       );
     }
+    requiredSums.add(gzName);
     verified[platform] = content;
   }
 
-  final versionDir = Directory(p.join(cacheDir, version));
+  for (final name in requiredSums) {
+    if (!sumsCovered.contains(name)) {
+      throw RemoteBundleException(
+        'SHA256SUMS is missing required entry: $name',
+      );
+    }
+  }
+
+  final normalizedCache = p.normalize(cacheDir);
+  final versionDir = Directory(p.normalize(p.join(normalizedCache, version)));
+  if (!p.isWithin(normalizedCache, versionDir.path)) {
+    throw RemoteBundleException('Resolved cache path escapes cacheDir');
+  }
   await versionDir.create(recursive: true);
   final imported = <String>[];
   for (final MapEntry(:key, :value) in verified.entries) {
-    final target = File(p.join(versionDir.path, 'baocode-server-$key.gz'));
+    final target = File(
+      p.normalize(p.join(versionDir.path, 'baocode-server-$key.gz')),
+    );
+    if (!p.isWithin(versionDir.path, target.path)) {
+      throw RemoteBundleException('Resolved archive path escapes versionDir');
+    }
     final part = File('${target.path}.part');
-    await part.writeAsBytes(value, flush: true);
-    await part.rename(target.path);
+    var renamed = false;
+    try {
+      await part.writeAsBytes(value, flush: true);
+      await part.rename(target.path);
+      renamed = true;
+    } finally {
+      if (!renamed) {
+        try {
+          if (await part.exists()) await part.delete();
+        } on Object {
+          // Best-effort cleanup.
+        }
+      }
+    }
     imported.add(key);
   }
   return RemoteServerBundleImportResult(
@@ -698,23 +766,38 @@ Map<String, Uint8List> _decodeBundleTar(Uint8List bytes) {
     final rawName = _readTarString(header, 0, 100);
     final prefix = _readTarString(header, 345, 155);
     final fullName = prefix.isEmpty ? rawName : '$prefix/$rawName';
-    if (fullName.startsWith('/') ||
+    if (fullName.isEmpty ||
+        fullName.startsWith('/') ||
+        fullName.endsWith('/') ||
+        fullName.contains('/') ||
         fullName.contains('\\') ||
-        fullName.split('/').any((seg) => seg == '..' || seg.isEmpty)) {
+        fullName == '.' ||
+        fullName == '..' ||
+        fullName.contains('..')) {
       throw RemoteBundleException('Unsafe tar entry path: $fullName');
     }
     final typeFlag = header[156];
-    final size = _readTarOctal(header, 124, 12);
-    if (size < 0 || offset + size > bytes.length) {
-      throw RemoteBundleException('Truncated tar entry: $fullName');
-    }
-    if (typeFlag == 0 || typeFlag == 0x30 /* '0' */ ) {
-      entries[fullName] = Uint8List.fromList(
-        Uint8List.sublistView(bytes, offset, offset + size),
+    if (typeFlag != 0 && typeFlag != 0x30 /* '0' regular file */ ) {
+      throw RemoteBundleException(
+        'Unsupported tar entry type ($typeFlag) for $fullName '
+        '(symlinks, hardlinks, and special files are rejected)',
       );
     }
+    if (entries.containsKey(fullName)) {
+      throw RemoteBundleException('Duplicate tar entry: $fullName');
+    }
+    final size = _readTarOctal(header, 124, 12);
+    if (size < 0 || size > bytes.length - offset) {
+      throw RemoteBundleException('Truncated tar entry: $fullName');
+    }
+    entries[fullName] = Uint8List.fromList(
+      Uint8List.sublistView(bytes, offset, offset + size),
+    );
     offset += size;
     final pad = (512 - (size % 512)) % 512;
+    if (pad > bytes.length - offset) {
+      throw RemoteBundleException('Truncated tar padding for $fullName');
+    }
     offset += pad;
   }
   return entries;
@@ -732,9 +815,12 @@ String _readTarString(Uint8List bytes, int offset, int length) {
 int _readTarOctal(Uint8List bytes, int offset, int length) {
   final text = _readTarString(bytes, offset, length).trim();
   if (text.isEmpty) return 0;
-  try {
-    return int.parse(text, radix: 8);
-  } on FormatException {
+  if (!_octalPattern.hasMatch(text)) {
     throw RemoteBundleException('Invalid octal value in tar header: $text');
   }
+  final value = int.parse(text, radix: 8);
+  if (value < 0) {
+    throw RemoteBundleException('Negative octal value in tar header: $text');
+  }
+  return value;
 }

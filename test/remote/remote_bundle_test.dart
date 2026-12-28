@@ -189,7 +189,162 @@ void main() {
     );
 
     final gz = Uint8List.fromList(gzip.encode(utf8.encode('ok')));
+    final verBytes = Uint8List.fromList(utf8.encode('1.0.0\n'));
+    final manifestBytes = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'version': '1.0.0',
+          'files': {
+            'linux-x64': {
+              'url': 'https://dl.baocode.dev/x.gz',
+              'size': gz.length,
+              'sha256': '${crypto.sha256.convert(gz)}',
+            },
+          },
+        }),
+      ),
+    );
+    final sumsBytes = Uint8List.fromList(
+      utf8.encode(
+        '${crypto.sha256.convert(verBytes)}  VERSION\n'
+        '${crypto.sha256.convert(manifestBytes)}  servers.json\n'
+        '${crypto.sha256.convert(gz)}  baocode-server-linux-x64.gz\n',
+      ),
+    );
     final validTar = encodeTar({
+      'VERSION': verBytes,
+      'servers.json': manifestBytes,
+      'SHA256SUMS': sumsBytes,
+      'baocode-server-linux-x64.gz': gz,
+    });
+    final mismatchPath = p.join(temp.path, 'mismatch.tar');
+    File(mismatchPath).writeAsBytesSync(validTar);
+    await expectLater(
+      importRemoteServerBundle(
+        mismatchPath,
+        cacheDir: cacheDir,
+        expectedVersion: '9.9.9',
+      ),
+      throwsA(
+        isA<RemoteBundleException>().having(
+          (e) => e.message,
+          'message',
+          contains('does not match expected'),
+        ),
+      ),
+    );
+  });
+
+  Uint8List encodeTarEntry(
+    String key,
+    Uint8List value, {
+    int typeFlag = 0x30,
+    String? sizeOverride,
+  }) {
+    final out = BytesBuilder(copy: false);
+    final header = Uint8List(512);
+    final name = utf8.encode(key);
+    header.setRange(0, name.length, name);
+    void octal(int offset, int len, int v) {
+      final s = v.toRadixString(8).padLeft(len - 1, '0');
+      header.setRange(offset, offset + s.length, ascii.encode(s));
+    }
+
+    octal(100, 8, 0x1A4);
+    if (sizeOverride != null) {
+      header.setRange(
+        124,
+        124 + sizeOverride.length,
+        ascii.encode(sizeOverride),
+      );
+    } else {
+      octal(124, 12, value.length);
+    }
+    for (var i = 148; i < 156; i++) {
+      header[i] = 0x20;
+    }
+    header[156] = typeFlag;
+    header.setRange(257, 263, ascii.encode('ustar\u0000'));
+    header.setRange(263, 265, ascii.encode('00'));
+    var sum = 0;
+    for (final b in header) {
+      sum += b;
+    }
+    header.setRange(
+      148,
+      154,
+      ascii.encode(sum.toRadixString(8).padLeft(6, '0')),
+    );
+    header[154] = 0;
+    header[155] = 0x20;
+    out
+      ..add(header)
+      ..add(value);
+    final pad = (512 - (value.length % 512)) % 512;
+    if (pad > 0) out.add(Uint8List(pad));
+    return out.takeBytes();
+  }
+
+  test('rejects symlink, hardlink, duplicate, negative octal, missing SHA256SUMS, and invalid platform', () async {
+    Future<void> expectRejected(String name, Uint8List bytes) async {
+      final path = p.join(temp.path, name);
+      File(path).writeAsBytesSync(bytes);
+      await expectLater(
+        importRemoteServerBundle(path, cacheDir: cacheDir),
+        throwsA(isA<RemoteBundleException>()),
+        reason: 'expected $name to be rejected',
+      );
+    }
+
+    final trailer = Uint8List(1024);
+    // Symlink ('2')
+    final symlinkTar =
+        (BytesBuilder(copy: false)
+              ..add(encodeTarEntry('link', Uint8List(0), typeFlag: 0x32))
+              ..add(trailer))
+            .takeBytes();
+    await expectRejected('symlink.tar', symlinkTar);
+
+    // Hardlink ('1')
+    final hardlinkTar =
+        (BytesBuilder(copy: false)
+              ..add(encodeTarEntry('hardlink', Uint8List(0), typeFlag: 0x31))
+              ..add(trailer))
+            .takeBytes();
+    await expectRejected('hardlink.tar', hardlinkTar);
+
+    // Duplicate entry
+    final dupTar =
+        (BytesBuilder(copy: false)
+              ..add(
+                encodeTarEntry(
+                  'VERSION',
+                  Uint8List.fromList(utf8.encode('1.0.0\n')),
+                ),
+              )
+              ..add(
+                encodeTarEntry(
+                  'VERSION',
+                  Uint8List.fromList(utf8.encode('1.0.0\n')),
+                ),
+              )
+              ..add(trailer))
+            .takeBytes();
+    await expectRejected('dup.tar', dupTar);
+
+    // Negative octal size
+    final negTar =
+        (BytesBuilder(copy: false)
+              ..add(
+                encodeTarEntry('VERSION', Uint8List(0), sizeOverride: '-0001'),
+              )
+              ..add(trailer))
+            .takeBytes();
+    await expectRejected('neg.tar', negTar);
+
+    // Missing mandatory SHA256SUMS
+    final gz = Uint8List.fromList(gzip.encode(utf8.encode('ok')));
+    final noSumsTar = encodeTar({
       'VERSION': Uint8List.fromList(utf8.encode('1.0.0\n')),
       'servers.json': Uint8List.fromList(
         utf8.encode(
@@ -207,15 +362,56 @@ void main() {
       ),
       'baocode-server-linux-x64.gz': gz,
     });
-    final mismatchPath = p.join(temp.path, 'mismatch.tar');
-    File(mismatchPath).writeAsBytesSync(validTar);
-    await expectLater(
-      importRemoteServerBundle(
-        mismatchPath,
-        cacheDir: cacheDir,
-        expectedVersion: '9.9.9',
+    await expectRejected('nosums.tar', noSumsTar);
+
+    // Unknown platform in manifest
+    final verBytes = Uint8List.fromList(utf8.encode('1.0.0\n'));
+    final badManifestBytes = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'version': '1.0.0',
+          'files': {
+            'evil-../../x64': {
+              'url': 'https://dl.baocode.dev/x.gz',
+              'size': gz.length,
+              'sha256': '${crypto.sha256.convert(gz)}',
+            },
+          },
+        }),
       ),
-      throwsA(isA<RemoteBundleException>()),
+    );
+    final badSums = Uint8List.fromList(
+      utf8.encode(
+        '${crypto.sha256.convert(verBytes)}  VERSION\n'
+        '${crypto.sha256.convert(badManifestBytes)}  servers.json\n',
+      ),
+    );
+    await expectRejected(
+      'badplatform.tar',
+      encodeTar({
+        'VERSION': verBytes,
+        'servers.json': badManifestBytes,
+        'SHA256SUMS': badSums,
+      }),
+    );
+
+    // Version containing '..'
+    final dotdotVer = Uint8List.fromList(utf8.encode('1..0\n'));
+    final dotdotManifest = Uint8List.fromList(
+      utf8.encode(jsonEncode({'version': '1..0', 'files': {}})),
+    );
+    await expectRejected(
+      'dotdot.tar',
+      encodeTar({
+        'VERSION': dotdotVer,
+        'servers.json': dotdotManifest,
+        'SHA256SUMS': Uint8List.fromList(
+          utf8.encode(
+            '${crypto.sha256.convert(dotdotVer)}  VERSION\n'
+            '${crypto.sha256.convert(dotdotManifest)}  servers.json\n',
+          ),
+        ),
+      }),
     );
   });
 

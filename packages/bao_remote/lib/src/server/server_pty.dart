@@ -240,9 +240,15 @@ class ServerPty {
       pty.exitCode.then((code) {
         _ptys.remove(id);
         final onExit = pty._muxOnExit;
+        final onDetach = pty._muxOnDetach;
         pty._muxOnData = null;
         pty._muxOnExit = null;
-        onExit?.call(code);
+        pty._muxOnDetach = null;
+        if (onExit != null) {
+          onExit(code);
+        } else {
+          onDetach?.call();
+        }
         _peer.notify(RemoteProtocol.ptyExit, {'id': id, 'code': code});
       }),
     );
@@ -265,11 +271,15 @@ class ServerPty {
     int id, {
     required void Function(Uint8List data) onData,
     required void Function(int code) onExit,
+    void Function()? onDetach,
   }) {
     final pty = _ptys[id];
     if (pty == null) return null;
+    final previousDetach = pty._muxOnDetach;
     pty._muxOnData = onData;
     pty._muxOnExit = onExit;
+    pty._muxOnDetach = onDetach;
+    previousDetach?.call();
     pty.disableFlow();
     return PtyMuxAttachment._(pty, onData: onData, onExit: onExit);
   }
@@ -310,6 +320,7 @@ sealed class _Terminal {
   bool _flow = false;
   void Function(Uint8List data)? _muxOnData;
   void Function(int code)? _muxOnExit;
+  void Function()? _muxOnDetach;
 
   set flow(bool on) {
     _flow = on;
@@ -442,6 +453,9 @@ class PtyMuxAttachment {
     if (_detached) return;
     _detached = true;
     if (identical(_pty._muxOnData, _onData)) _pty._muxOnData = null;
-    if (identical(_pty._muxOnExit, _onExit)) _pty._muxOnExit = null;
+    if (identical(_pty._muxOnExit, _onExit)) {
+      _pty._muxOnExit = null;
+      _pty._muxOnDetach = null;
+    }
   }
 }

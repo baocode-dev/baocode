@@ -75,10 +75,6 @@ Future<void> main(List<String> arguments) async {
   final muxPort = rawMuxPort != null && rawMuxPort >= 0 && rawMuxPort <= 65535
       ? rawMuxPort
       : null;
-  final muxTokenAt = arguments.indexOf('--mux-token');
-  final muxToken = muxTokenAt >= 0 && muxTokenAt + 1 < arguments.length
-      ? arguments[muxTokenAt + 1]
-      : null;
   Directory(dataDir).createSync(recursive: true);
   // A key Claude Code is given stays in memory where there is a place for
   // it, not on disk. A session's daemon outlives the login, whose
@@ -130,7 +126,6 @@ Future<void> main(List<String> arguments) async {
                     cliExecutable: _cliExecutable,
                     sessionId: session.id,
                     muxPort: session.muxPort,
-                    muxToken: session.muxToken,
                     log: say,
                   ),
                   log: say,
@@ -200,16 +195,17 @@ Future<void> main(List<String> arguments) async {
     version: _version,
     cliExecutable: _cliExecutable,
     muxPort: muxPort,
-    muxToken: muxToken,
     log: log,
   );
   if (muxPort != null) {
     unawaited(
       server.muxReady.then((_) {
         if (server.muxPort case final port?) {
-          log('BAOCODE-MUX $port ${server.muxToken}');
+          // Never log the bearer token; clients receive it over the
+          // authenticated RPC initialize response (RemoteHello.muxToken).
+          log('mux listening on 127.0.0.1:$port');
         }
-      }),
+      }, onError: (Object error) => log('mux failed to start: $error')),
     );
   }
   if (_cliExecutable case final executable?) {

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show newUuid;
 import 'package:bao_agent/encoding.dart';
+import 'package:crypto/crypto.dart' as crypto;
 
 import '../claude/claude_history_page.dart';
 import '../claude/claude_release.dart';
@@ -127,7 +128,15 @@ class RemotePty {
     }, onError: (Object _) {});
     unawaited(
       channel.exitCode.then((code) {
-        if (code != null) _exit(code);
+        if (code != null) {
+          _exit(code);
+        } else if (identical(_mux, channel)) {
+          // Unexpected mux socket drop: release the dead channel so subsequent
+          // writes/resizes/kills fall back cleanly to the JSON-RPC channel.
+          unawaited(_muxSub?.cancel());
+          _muxSub = null;
+          _mux = null;
+        }
       }),
     );
   }
@@ -790,10 +799,16 @@ class RemoteClient {
         ? length
         : (first.size - offset).clamp(0, first.size);
     final controller = StreamController<Uint8List>();
+    final digestCompleter = Completer<String>();
     unawaited(() async {
+      crypto.Digest? computed;
+      final hasher = crypto.sha256.startChunkedConversion(
+        _ClientDigestSink((d) => computed = d),
+      );
       try {
         var sent = 0;
         if (first.bytes.isNotEmpty) {
+          hasher.add(first.bytes);
           controller.add(first.bytes);
           sent += first.bytes.length;
         }
@@ -801,11 +816,19 @@ class RemoteClient {
           final want = (totalToRead - sent).clamp(0, 1 << 20);
           final chunk = await readRange(path, offset + sent, want);
           if (chunk.bytes.isEmpty) break;
+          hasher.add(chunk.bytes);
           controller.add(chunk.bytes);
           sent += chunk.bytes.length;
         }
+        hasher.close();
+        if (!digestCompleter.isCompleted) {
+          digestCompleter.complete('${computed!}');
+        }
       } on Object catch (error, stack) {
         controller.addError(error, stack);
+        if (!digestCompleter.isCompleted) {
+          digestCompleter.completeError(error, stack);
+        }
       } finally {
         await controller.close();
       }
@@ -814,14 +837,14 @@ class RemoteClient {
       length: totalToRead,
       totalSize: first.size,
       stream: controller.stream,
-      sha256: Future.value(''),
+      sha256: digestCompleter.future,
     );
   }
 
   /// Writes a byte stream to [path] under [root] using raw binary [mux]
   /// streaming when available, falling back to `fs/writeBytes` /
-  /// `fs/appendBytes` otherwise.
-  Future<String?> writeBlob(
+  /// `fs/appendBytes` with real SHA-256 computation and verification otherwise.
+  Future<String> writeBlob(
     String root,
     String path,
     Stream<List<int>> data, {
@@ -829,6 +852,7 @@ class RemoteClient {
     int offset = 0,
     String? expectedSha256,
   }) async {
+    final normalizedExpected = expectedSha256?.toLowerCase();
     final transport = mux;
     if (transport != null) {
       return transport.writeBlob(
@@ -836,22 +860,50 @@ class RemoteClient {
         data,
         length: length,
         offset: offset,
-        expectedSha256: expectedSha256,
+        expectedSha256: normalizedExpected,
       );
     }
-    var current = offset;
-    var firstChunk = offset == 0;
-    await for (final chunk in data) {
-      if (firstChunk) {
-        await writeBytes(root, path, chunk);
-        firstChunk = false;
-      } else {
-        await appendBytes(root, path, current, chunk);
+    final useTemp = offset == 0 && normalizedExpected != null;
+    final writePath = useTemp ? '$path.rpc-${newUuid()}.part' : path;
+    crypto.Digest? computed;
+    final hasher = crypto.sha256.startChunkedConversion(
+      _ClientDigestSink((d) => computed = d),
+    );
+    var current = useTemp ? 0 : offset;
+    var firstChunk = useTemp || offset == 0;
+    try {
+      await for (final chunk in data) {
+        hasher.add(chunk);
+        if (firstChunk) {
+          await writeBytes(root, writePath, chunk);
+          firstChunk = false;
+        } else {
+          await appendBytes(root, writePath, current, chunk);
+        }
+        current += chunk.length;
       }
-      current += chunk.length;
+      if (firstChunk) await writeBytes(root, writePath, const []);
+      hasher.close();
+      final actualSha = '${computed!}';
+      if (normalizedExpected != null && actualSha != normalizedExpected) {
+        if (useTemp) {
+          await delete(root, writePath).catchError((Object _) {});
+        }
+        throw MuxException(
+          'Blob write SHA-256 mismatch (expected $normalizedExpected, '
+          'got $actualSha)',
+        );
+      }
+      if (useTemp) {
+        await rename(root, writePath, path);
+      }
+      return actualSha;
+    } on Object {
+      if (useTemp) {
+        await delete(root, writePath).catchError((Object _) {});
+      }
+      rethrow;
     }
-    if (firstChunk) await writeBytes(root, path, const []);
-    return null;
   }
 
   /// How many bytes the files at [paths] take, folders' too; counted only
@@ -2204,6 +2256,18 @@ class RemoteClient {
 }
 
 /// An item of a stream, kept until the stream has a listener.
+class _ClientDigestSink implements Sink<crypto.Digest> {
+  _ClientDigestSink(this._onDigest);
+
+  final void Function(crypto.Digest digest) _onDigest;
+
+  @override
+  void add(crypto.Digest data) => _onDigest(data);
+
+  @override
+  void close() {}
+}
+
 class _StreamEvent {
   const _StreamEvent.data(this.data) : error = null, done = false;
   const _StreamEvent.error(Object this.error) : data = null, done = false;

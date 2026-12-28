@@ -482,8 +482,16 @@ class TcpMuxClient implements MuxTransport {
       '${MuxProtocol.encodePath(path)} $offset $length $expected',
     );
     try {
+      var sinceFlush = 0;
       await for (final chunk in data) {
-        if (chunk.isNotEmpty) socket.add(chunk);
+        if (chunk.isNotEmpty) {
+          socket.add(chunk);
+          sinceFlush += chunk.length;
+          if (sinceFlush >= 256 * 1024) {
+            await socket.flush();
+            sinceFlush = 0;
+          }
+        }
       }
       await socket.flush();
       final reply = await reader.readLine(timeout: connectTimeout);

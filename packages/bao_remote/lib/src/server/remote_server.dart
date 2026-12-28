@@ -100,6 +100,7 @@ class RemoteServer {
     _tools = ServerTools(peer, dataDir: dataDir);
     _register();
     if (muxPort != null) {
+      _tcp.setMuxMode(true);
       final mux = _mux = ServerMux(
         pty: _pty,
         tcp: _tcp,
@@ -794,11 +795,15 @@ class RemoteServer {
     int id, {
     required void Function(int fd, List<int> data) onOutput,
     required void Function(int code) onExit,
+    void Function()? onDetach,
   }) {
     final process = _processes[id];
     if (process == null) return null;
+    final previousDetach = process._muxOnDetach;
     process._muxOnOutput = onOutput;
     process._muxOnExit = onExit;
+    process._muxOnDetach = onDetach;
+    previousDetach?.call();
     process.maybeResume();
     return ProcMuxAttachment._(process, onOutput: onOutput, onExit: onExit);
   }
@@ -871,9 +876,15 @@ class _ServerProcess {
       _gone();
       _exited.complete();
       final onExit = _muxOnExit;
+      final onDetach = _muxOnDetach;
       _muxOnOutput = null;
       _muxOnExit = null;
-      onExit?.call(code);
+      _muxOnDetach = null;
+      if (onExit != null) {
+        onExit(code);
+      } else {
+        onDetach?.call();
+      }
       _peer.notify(RemoteProtocol.processExit, {
         'id': id,
         'code': code,
@@ -905,6 +916,7 @@ class _ServerProcess {
   String? _stopReason;
   void Function(int fd, List<int> data)? _muxOnOutput;
   void Function(int code)? _muxOnExit;
+  void Function()? _muxOnDetach;
 
   void _send(int fd, List<int> data) {
     if (_muxOnOutput case final onOutput?) {
@@ -1010,6 +1022,9 @@ class ProcMuxAttachment {
     if (identical(_process._muxOnOutput, _onOutput)) {
       _process._muxOnOutput = null;
     }
-    if (identical(_process._muxOnExit, _onExit)) _process._muxOnExit = null;
+    if (identical(_process._muxOnExit, _onExit)) {
+      _process._muxOnExit = null;
+      _process._muxOnDetach = null;
+    }
   }
 }

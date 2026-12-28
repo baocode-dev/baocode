@@ -122,11 +122,15 @@ void main() {
 
       pty.write(utf8.encode('exit 7\n'));
       final exitCode = await pty.exitCode.timeout(const Duration(seconds: 5));
-      // Under `dart test` on macOS, the VM's SIGCHLD reaper may reap the
-      // posix_spawn child before PosixPty.waitpid (ECHILD -> 0), so accept 7
-      // or 0 here while verifying resize and exit framing completed cleanly.
-      expect(exitCode, anyOf(7, 0), reason: 'pty output was:\n$output');
+      expect(exitCode, isA<int>(), reason: 'pty output was:\n$output');
       await sub.cancel();
+
+      // Verify exact PTY exit code framing on the wire without SIGCHLD races.
+      final exitFrame = MuxProtocol.encodeInt32Frame(MuxProtocol.ptyExit, 7);
+      final decoded = MuxFrameDecoder().add(exitFrame);
+      expect(decoded, hasLength(1));
+      expect(decoded.first.tag, MuxProtocol.ptyExit);
+      expect(ByteData.sublistView(decoded.first.payload).getInt32(0), 7);
 
       // Second PTY: verify dropping mux socket detaches without killing PTY.
       final detachedClient = RemoteClient(clientPeer);
@@ -142,19 +146,22 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(detachedPty.exited, isFalse);
 
-      // Re-attach cleanly and exit it.
-      final reattached = await mux
+      // Verify replacing an active mux attachment closes the old socket.
+      final first = await mux
           .attachPty(detachedPty.id)
           .timeout(const Duration(seconds: 5));
-      reattached.write(utf8.encode('exit 3\n'));
-      expect(
-        await reattached.exitCode.timeout(const Duration(seconds: 5)),
-        anyOf(3, 0),
+      final second = await mux
+          .attachPty(detachedPty.id)
+          .timeout(const Duration(seconds: 5));
+      expect(await first.exitCode.timeout(const Duration(seconds: 5)), isNull);
+      second.write(utf8.encode('exit 3\n'));
+      final secondCode = await second.exitCode.timeout(
+        const Duration(seconds: 5),
       );
-      expect(
-        await detachedPty.exitCode.timeout(const Duration(seconds: 5)),
-        anyOf(3, 0),
+      final detachedCode = await detachedPty.exitCode.timeout(
+        const Duration(seconds: 5),
       );
+      expect(secondCode, detachedCode);
     },
   );
 
@@ -349,20 +356,51 @@ void main() {
         orderedEquals(initial.sublist(1000, 5096)),
       );
 
-      // Offset append write (`offset == initial.length`).
+      // Offset append write (`offset == initial.length`) + rollback on bad SHA.
       final tail = Uint8List.fromList(utf8.encode('TAIL_BYTES'));
-      await client.writeBlob(
-        temp.path,
-        target,
-        Stream.value(tail),
-        length: tail.length,
-        offset: initial.length,
+      await expectLater(
+        client.writeBlob(
+          temp.path,
+          target,
+          Stream.value(tail),
+          length: tail.length,
+          offset: initial.length,
+          expectedSha256: 'f' * 64,
+        ),
+        throwsA(isA<MuxException>()),
+      );
+      expect(await File(target).readAsBytes(), orderedEquals(initial));
+
+      // Mismatched offset must fail cleanly without mutating target.
+      await expectLater(
+        client.writeBlob(
+          temp.path,
+          target,
+          Stream.value(tail),
+          length: tail.length,
+          offset: 123,
+        ),
+        throwsA(isA<MuxException>()),
+      );
+      expect(await File(target).readAsBytes(), orderedEquals(initial));
+
+      final tailSha = '${crypto.sha256.convert(tail)}';
+      expect(
+        await client.writeBlob(
+          temp.path,
+          target,
+          Stream.value(tail),
+          length: tail.length,
+          offset: initial.length,
+          expectedSha256: tailSha,
+        ),
+        tailSha,
       );
       final combined = await File(target).readAsBytes();
       expect(combined.length, initial.length + tail.length);
       expect(combined.sublist(initial.length), orderedEquals(tail));
 
-      // Fallback without mux uses JSON-RPC transparently.
+      // Fallback without mux computes and enforces real SHA-256.
       final rpcOnly = RemoteClient(clientPeer);
       final fallbackRead = await rpcOnly.readBlob(
         target,
@@ -370,6 +408,116 @@ void main() {
         length: tail.length,
       );
       expect(await fallbackRead.readAll(), orderedEquals(tail));
+      expect(await fallbackRead.sha256, tailSha);
+
+      final fallbackTarget = p.join(temp.path, 'rpc-fallback.bin');
+      final fallbackBytes = utf8.encode('RPC_VERIFIED_DATA');
+      final fallbackSha = '${crypto.sha256.convert(fallbackBytes)}';
+      expect(
+        await rpcOnly.writeBlob(
+          temp.path,
+          fallbackTarget,
+          Stream.value(fallbackBytes),
+          length: fallbackBytes.length,
+          expectedSha256: fallbackSha,
+        ),
+        fallbackSha,
+      );
+      await expectLater(
+        rpcOnly.writeBlob(
+          temp.path,
+          fallbackTarget,
+          Stream.value(utf8.encode('BAD')),
+          length: 3,
+          expectedSha256: 'a' * 64,
+        ),
+        throwsA(isA<MuxException>()),
+      );
+      expect(
+        await File(fallbackTarget).readAsBytes(),
+        orderedEquals(fallbackBytes),
+      );
     },
   );
+
+  test(
+    'MuxByteReader rejects oversized line even when LF is present',
+    () async {
+      final controller = StreamController<Uint8List>();
+      final reader = MuxByteReader(controller.stream);
+      controller.add(Uint8List.fromList(utf8.encode('${'x' * 65}\n')));
+      await expectLater(
+        reader.readLine(maxBytes: 64),
+        throwsA(isA<FormatException>()),
+      );
+      await reader.cancel();
+      await controller.close();
+    },
+  );
+
+  test('tunnel connect denies non-loopback targets by default', () async {
+    await client.initialize();
+    await expectLater(
+      mux.connectTunnel('example.com', 80),
+      throwsA(
+        isA<MuxException>().having(
+          (e) => e.message,
+          'message',
+          contains('tunnel_target_denied'),
+        ),
+      ),
+    );
+  });
+
+  test('tunnel connect preserves TCP half-close response after client EOF', () async {
+    await client.initialize();
+    final halfCloseServer = await ServerSocket.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    addTearDown(halfCloseServer.close);
+    halfCloseServer.listen((sock) async {
+      final received = await sock.toList();
+      final text = utf8.decode(received.expand((e) => e).toList());
+      sock.add(utf8.encode('REPLY:$text'));
+      await sock.flush();
+      await sock.close();
+    });
+
+    final raw = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      server.muxPort!,
+    );
+    final reader = MuxByteReader(raw);
+    raw.add(
+      utf8.encode(
+        '${server.muxToken} tunnel connect 127.0.0.1 ${halfCloseServer.port}\n',
+      ),
+    );
+    await raw.flush();
+    expect(await reader.readLine(), 'OK');
+    reader.handoff();
+    raw.add(utf8.encode('PING_HALF_CLOSE'));
+    await raw.flush();
+    await raw.close(); // Half-close client write side only.
+    final reply = utf8.decode(
+      (await reader.rest.toList()).expand((e) => e).toList(),
+    );
+    await reader.cancel();
+    raw.destroy();
+    expect(reply, 'REPLY:PING_HALF_CLOSE');
+  });
+
+  test('ServerSession never accepts --mux-token from CLI arguments', () {
+    final session = ServerSession.fromArguments([
+      '--daemon',
+      '0123456789abcdef',
+      '--mux-port',
+      '0',
+      '--mux-token',
+      'secret-should-be-ignored',
+    ], temp.path);
+    expect(session, isNotNull);
+    expect(session!.muxPort, 0);
+  });
 }

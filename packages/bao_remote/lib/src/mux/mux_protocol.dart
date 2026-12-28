@@ -205,11 +205,14 @@ class MuxByteReader {
     final all = _buffer.takeBytes();
     final nl = all.indexOf(0x0A);
     if (nl < 0) {
-      _buffer.add(all);
-      if (_buffer.length > maxBytes) {
+      if (all.length > maxBytes) {
         throw const FormatException('Mux header line too long');
       }
+      _buffer.add(all);
       return null;
+    }
+    if (nl > maxBytes) {
+      throw const FormatException('Mux header line too long');
     }
     var end = nl;
     if (end > 0 && all[end - 1] == 0x0D) end--;

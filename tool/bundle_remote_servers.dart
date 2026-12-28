@@ -17,6 +17,25 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+const _allowedPlatforms = {
+  'linux-x64',
+  'linux-arm64',
+  'linux-riscv64',
+  'darwin-x64',
+  'darwin-arm64',
+  'windows-x64',
+  'windows-arm64',
+};
+final _strictVersionPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$');
+final _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
+final _octalPattern = RegExp(r'^[0-7]+$');
+
+bool _isSafeVersion(String version) =>
+    _strictVersionPattern.hasMatch(version) &&
+    version != '.' &&
+    version != '..' &&
+    !version.contains('..');
+
 const _usage = '''
 Usage:
   dart run tool/bundle_remote_servers.dart pack [--from <dir>] [--out <tar>] [--platforms <p1,p2,...>]
@@ -66,11 +85,14 @@ Future<void> _pack(List<String> args) async {
     throw StateError('Missing servers.json in $fromDir');
   }
   final version = versionFile.readAsStringSync().trim();
-  if (version.isEmpty || version.contains(RegExp(r'[^A-Za-z0-9._+-]'))) {
+  if (!_isSafeVersion(version)) {
     throw FormatException('Invalid VERSION "$version"');
   }
-  final manifest =
-      jsonDecode(manifestFile.readAsStringSync()) as Map<String, Object?>;
+  final decodedManifest = jsonDecode(manifestFile.readAsStringSync());
+  if (decodedManifest is! Map<String, Object?>) {
+    throw const FormatException('servers.json must be a JSON object');
+  }
+  final manifest = decodedManifest;
   if (manifest['version'] != version) {
     throw FormatException(
       'servers.json version "${manifest['version']}" != VERSION "$version"',
@@ -87,15 +109,22 @@ Future<void> _pack(List<String> args) async {
   final checksums = <String>[];
 
   for (final MapEntry(:key, :value) in allFiles.entries) {
+    if (!_allowedPlatforms.contains(key)) {
+      throw FormatException('Unsupported platform "$key"');
+    }
     if (filter != null && !filter.contains(key)) continue;
     if (value is! Map<String, Object?>) {
       throw FormatException('Invalid entry for platform "$key"');
     }
-    final size = value['size'] as int?;
-    final sha = (value['sha256'] as String?)?.toLowerCase();
-    if (size == null || sha == null || sha.length != 64) {
+    final size = value['size'];
+    final sha = value['sha256'];
+    if (size is! int ||
+        size < 0 ||
+        sha is! String ||
+        !_sha256HexPattern.hasMatch(sha.toLowerCase())) {
       throw FormatException('Incomplete metadata for platform "$key"');
     }
+    final expectedSha = sha.toLowerCase();
     final gzName = 'baocode-server-$key.gz';
     final gzFile = File('$fromDir$sep$gzName');
     if (!gzFile.existsSync()) {
@@ -108,9 +137,9 @@ Future<void> _pack(List<String> args) async {
         '$gzName size mismatch (expected $size, got ${bytes.length})',
       );
     }
-    if (actualSha != sha) {
+    if (actualSha != expectedSha) {
       throw FormatException(
-        '$gzName SHA-256 mismatch (expected $sha, got $actualSha)',
+        '$gzName SHA-256 mismatch (expected $expectedSha, got $actualSha)',
       );
     }
     selectedFiles[key] = value;
@@ -157,8 +186,16 @@ Future<void> _pack(List<String> args) async {
   final outFile = File(outPath);
   await outFile.parent.create(recursive: true);
   final part = File('$outPath.part');
-  await part.writeAsBytes(tarBytes, flush: true);
-  await part.rename(outPath);
+  var renamed = false;
+  try {
+    await part.writeAsBytes(tarBytes, flush: true);
+    await part.rename(outPath);
+    renamed = true;
+  } finally {
+    if (!renamed && await part.exists()) {
+      await part.delete();
+    }
+  }
 
   final bundleSha = '${crypto.sha256.convert(tarBytes)}';
   stdout
@@ -179,54 +216,76 @@ Future<void> _verify(String bundlePath) async {
 
   final versionBytes = entries['VERSION'];
   final manifestBytes = entries['servers.json'];
+  final sumsBytes = entries['SHA256SUMS'];
   if (versionBytes == null || manifestBytes == null) {
     throw const FormatException('Bundle is missing VERSION or servers.json');
   }
+  if (sumsBytes == null) {
+    throw const FormatException('Bundle is missing required SHA256SUMS');
+  }
   final version = utf8.decode(versionBytes).trim();
-  if (version.isEmpty || version.contains(RegExp(r'[^A-Za-z0-9._+-]'))) {
+  if (!_isSafeVersion(version)) {
     throw FormatException('Invalid VERSION "$version"');
   }
-  final manifest =
-      jsonDecode(utf8.decode(manifestBytes)) as Map<String, Object?>;
+  final decodedManifest = jsonDecode(utf8.decode(manifestBytes));
+  if (decodedManifest is! Map<String, Object?>) {
+    throw const FormatException('servers.json must be a JSON object');
+  }
+  final manifest = decodedManifest;
   if (manifest['version'] != version) {
     throw FormatException(
       'servers.json version "${manifest['version']}" != VERSION "$version"',
     );
   }
-  if (entries['SHA256SUMS'] case final sumsBytes?) {
-    for (final raw in const LineSplitter().convert(utf8.decode(sumsBytes))) {
-      final line = raw.trim();
-      if (line.isEmpty) continue;
-      final sep = line.indexOf('  ');
-      if (sep != 64) {
-        throw FormatException('Malformed SHA256SUMS line: $line');
-      }
-      final expected = line.substring(0, 64).toLowerCase();
-      final name = line.substring(66);
-      final content = entries[name];
-      if (content == null) {
-        throw FormatException('SHA256SUMS references missing file: $name');
-      }
-      final actual = '${crypto.sha256.convert(content)}';
-      if (actual != expected) {
-        throw FormatException(
-          'SHA-256 mismatch for $name (expected $expected, got $actual)',
-        );
-      }
+  final sumsCovered = <String>{};
+  for (final raw in const LineSplitter().convert(utf8.decode(sumsBytes))) {
+    final line = raw.trim();
+    if (line.isEmpty) continue;
+    final sep = line.indexOf('  ');
+    if (sep != 64) {
+      throw FormatException('Malformed SHA256SUMS line: $line');
+    }
+    final expected = line.substring(0, 64).toLowerCase();
+    if (!_sha256HexPattern.hasMatch(expected)) {
+      throw FormatException('Invalid SHA-256 digest in SHA256SUMS: $expected');
+    }
+    final name = line.substring(66);
+    if (!sumsCovered.add(name)) {
+      throw FormatException('Duplicate entry in SHA256SUMS: $name');
+    }
+    final content = entries[name];
+    if (content == null) {
+      throw FormatException('SHA256SUMS references missing file: $name');
+    }
+    final actual = '${crypto.sha256.convert(content)}';
+    if (actual != expected) {
+      throw FormatException(
+        'SHA-256 mismatch for $name (expected $expected, got $actual)',
+      );
     }
   }
-  final files = (manifest['files'] as Map<String, Object?>?) ?? const {};
-  if (files.isEmpty) {
+  final files = manifest['files'];
+  if (files is! Map<String, Object?> || files.isEmpty) {
     throw const FormatException('servers.json contains no files.');
   }
+  final requiredSums = <String>{'VERSION', 'servers.json'};
   final platforms = <String>[];
   for (final MapEntry(:key, :value) in files.entries) {
+    if (!_allowedPlatforms.contains(key)) {
+      throw FormatException('Unsupported platform in manifest: $key');
+    }
+    if (platforms.contains(key)) {
+      throw FormatException('Duplicate platform in manifest: $key');
+    }
     if (value is! Map<String, Object?>) {
       throw FormatException('Invalid manifest entry for $key');
     }
-    final size = value['size'] as int?;
-    final sha = (value['sha256'] as String?)?.toLowerCase();
-    if (size == null || sha == null || sha.length != 64) {
+    final size = value['size'];
+    final sha = value['sha256'];
+    if (size is! int ||
+        size < 0 ||
+        sha is! String ||
+        !_sha256HexPattern.hasMatch(sha.toLowerCase())) {
       throw FormatException('Incomplete manifest entry for $key');
     }
     final gzName = 'baocode-server-$key.gz';
@@ -240,12 +299,18 @@ Future<void> _verify(String bundlePath) async {
       );
     }
     final actual = '${crypto.sha256.convert(content)}';
-    if (actual != sha) {
+    if (actual != sha.toLowerCase()) {
       throw FormatException(
-        '$gzName SHA-256 mismatch (expected $sha, got $actual)',
+        '$gzName SHA-256 mismatch (expected ${sha.toLowerCase()}, got $actual)',
       );
     }
+    requiredSums.add(gzName);
     platforms.add(key);
+  }
+  for (final name in requiredSums) {
+    if (!sumsCovered.contains(name)) {
+      throw FormatException('SHA256SUMS is missing required entry: $name');
+    }
   }
   stdout
     ..writeln('Verified bundle: $bundlePath')
@@ -321,23 +386,37 @@ Map<String, Uint8List> _decodeTar(Uint8List bytes) {
     final rawName = _readCString(header, 0, 100);
     final prefix = _readCString(header, 345, 155);
     final fullName = prefix.isEmpty ? rawName : '$prefix/$rawName';
-    if (fullName.startsWith('/') ||
+    if (fullName.isEmpty ||
+        fullName.startsWith('/') ||
+        fullName.endsWith('/') ||
+        fullName.contains('/') ||
         fullName.contains('\\') ||
-        fullName.split('/').any((seg) => seg == '..' || seg.isEmpty)) {
+        fullName == '.' ||
+        fullName == '..' ||
+        fullName.contains('..')) {
       throw FormatException('Unsafe tar entry path: $fullName');
     }
     final typeFlag = header[156];
-    final size = _readOctal(header, 124, 12);
-    if (offset + size > bytes.length) {
-      throw FormatException('Truncated tar entry: $fullName');
-    }
-    if (typeFlag == 0 || typeFlag == 0x30 /* '0' */ ) {
-      entries[fullName] = Uint8List.fromList(
-        Uint8List.sublistView(bytes, offset, offset + size),
+    if (typeFlag != 0 && typeFlag != 0x30 /* '0' regular file */ ) {
+      throw FormatException(
+        'Unsupported tar entry type ($typeFlag) for $fullName',
       );
     }
+    if (entries.containsKey(fullName)) {
+      throw FormatException('Duplicate tar entry: $fullName');
+    }
+    final size = _readOctal(header, 124, 12);
+    if (size < 0 || size > bytes.length - offset) {
+      throw FormatException('Truncated tar entry: $fullName');
+    }
+    entries[fullName] = Uint8List.fromList(
+      Uint8List.sublistView(bytes, offset, offset + size),
+    );
     offset += size;
     final pad = (512 - (size % 512)) % 512;
+    if (pad > bytes.length - offset) {
+      throw FormatException('Truncated tar padding for $fullName');
+    }
     offset += pad;
   }
   return entries;
@@ -355,5 +434,12 @@ String _readCString(Uint8List bytes, int offset, int length) {
 int _readOctal(Uint8List bytes, int offset, int length) {
   final text = _readCString(bytes, offset, length).trim();
   if (text.isEmpty) return 0;
-  return int.parse(text, radix: 8);
+  if (!_octalPattern.hasMatch(text)) {
+    throw FormatException('Invalid octal value in tar header: $text');
+  }
+  final value = int.parse(text, radix: 8);
+  if (value < 0) {
+    throw FormatException('Negative octal value in tar header: $text');
+  }
+  return value;
 }
