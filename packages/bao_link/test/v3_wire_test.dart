@@ -925,7 +925,7 @@ void main() {
           );
 
           // Multi-byte UTF-8 traceId still fits within 4,096 B when trimmed.
-          final traceId = '追踪' * 40;
+          final traceId = '\u{1F50D}' * 40;
           final res = await client.sendSyncHello(
             huge,
             autoTrim: true,
@@ -1179,6 +1179,55 @@ void main() {
         s4.close();
       },
     );
+
+    test('concurrent close() during delayed sendFrame causes zero unhandled zone '
+        'errors across ping, sendSyncHello, and callRpc', () async {
+      final zoneErrors = <Object>[];
+      await runZonedGuarded(
+        () async {
+          final (clientConn, serverConn) = MemoryV3Connection.pair(
+            latency: const Duration(milliseconds: 40),
+          );
+          final client = V3Peer(connection: clientConn);
+          final server = V3Peer(connection: serverConn);
+
+          final pendingPing = expectLater(
+            client.ping(timeout: const Duration(seconds: 5)),
+            throwsA(isA<V3ClosedException>()),
+          );
+          final pendingHello = expectLater(
+            client.sendSyncHello(
+              _baseSyncHello(),
+              timeout: const Duration(seconds: 5),
+            ),
+            throwsA(isA<V3ClosedException>()),
+          );
+          final pendingRpc = expectLater(
+            client.callRpc(
+              'delayed.op',
+              _utf8('payload'),
+              timeout: const Duration(seconds: 5),
+            ),
+            throwsA(isA<V3ClosedException>()),
+          );
+
+          // Close while all three sendFrame() awaits are suspended on latency.
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          await client.close();
+
+          // Wait past transport latency to ensure delayed completions settle.
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+
+          await Future.wait([pendingPing, pendingHello, pendingRpc]);
+
+          await server.close();
+        },
+        (error, _) {
+          zoneErrors.add(error);
+        },
+      );
+      expect(zoneErrors, isEmpty);
+    });
   });
 }
 

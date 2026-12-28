@@ -674,6 +674,9 @@ class V3Peer {
     final effectiveTimeout = timeout ?? _pingTracker.probeTimeout;
     final timestampUs = _pingTracker.nextTimestampUs();
     final completer = Completer<Duration>();
+    // Prevent unhandled zone errors if close() fails completer while awaiting
+    // sendFrame() below; callers still receive the error via `completer.future`.
+    completer.future.ignore();
     final timer = Timer(effectiveTimeout, () {
       final pending = _pendingPings.remove(timestampUs);
       if (pending != null && !pending.completer.isCompleted) {
@@ -730,6 +733,9 @@ class V3Peer {
     final reqId = _nextRequestId++;
     final effectiveTimeout = timeout ?? _pingTracker.probeTimeout;
     final completer = Completer<FrameEnvelope>();
+    // Prevent unhandled zone errors if close() fails completer while awaiting
+    // _sendControlEnvelope() below; callers still receive it via responseFuture.
+    completer.future.ignore();
     final responseFuture = completer.future;
     final timer = Timer(effectiveTimeout, () {
       final pending = _pendingControlRequests.remove(reqId);
@@ -837,6 +843,9 @@ class V3Peer {
       cancelToken.throwIfCancelled();
     }
     final completer = Completer<V3RpcResponse>();
+    // Prevent unhandled zone errors if close()/cancel() fails completer while
+    // awaiting sendFrame() below; callers still receive it via completer.future.
+    completer.future.ignore();
     var finished = false;
     Timer? timer;
     StreamSubscription<V3Frame>? sub;
