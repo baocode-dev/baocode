@@ -832,6 +832,527 @@ void main() {
       proto.quicPriorityToTransport(proto.QuicPriority.QUIC_PRIORITY_HIGH),
     );
   });
+
+  group('security & edge-case regressions', () {
+    test('H1: interaction.respond blocks omitted/forged sessionId and filters '
+        'resolution broadcasts by allowedSessions', () async {
+      final resolved = <String>[];
+      final service = V3WorkspaceService(
+        workspace: workspace,
+        syncHub: syncHub,
+        blobStore: blobStore,
+        blobAuthorizer: blobAuthorizer,
+        onResolveInteraction: (peerId, sessionId, interactionId, params) async {
+          resolved.add('$peerId:$sessionId:$interactionId');
+        },
+      );
+      addTearDown(service.dispose);
+
+      service.registerPendingInteraction('int-secret', 'secret-s');
+      service.registerSession('allowed-s');
+
+      final peerRestricted = devId('f');
+      final peerAllowed = devId('9');
+      grantPeerScopes(peerRestricted);
+      grantPeerScopes(peerAllowed);
+
+      final (restrictedClientConn, restrictedServerConn) =
+          MemoryV3Connection.pair(a: peerRestricted, b: 'host');
+      final (allowedClientConn, allowedServerConn) = MemoryV3Connection.pair(
+        a: peerAllowed,
+        b: 'host',
+      );
+      service.createPeer(
+        peerRestricted,
+        restrictedServerConn,
+        authGuard: authGuard,
+        allowedSessions: {'allowed-s'},
+      );
+      service.createPeer(
+        peerAllowed,
+        allowedServerConn,
+        authGuard: authGuard,
+        allowedSessions: {'secret-s'},
+      );
+
+      final restrictedPushes = <Map<String, Object?>>[];
+      final allowedPushes = <Map<String, Object?>>[];
+      final restrictedClient = V3Peer(
+        connection: restrictedClientConn,
+        onPush: (m) => restrictedPushes.add(_decodeJson(m.payload)),
+      );
+      final allowedClient = V3Peer(
+        connection: allowedClientConn,
+        onPush: (m) => allowedPushes.add(_decodeJson(m.payload)),
+      );
+      addTearDown(() async {
+        await restrictedClient.close();
+        await allowedClient.close();
+      });
+
+      // Omitted sessionId must fail closed.
+      await expectLater(
+        () => _rpcJson(restrictedClient, 'interaction.respond', {
+          'interactionId': 'int-secret',
+          'chosenOptionId': 'allow',
+        }),
+        throwsA(
+          isA<V3ProtocolException>().having(
+            (e) => e.code,
+            'code',
+            proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+          ),
+        ),
+      );
+
+      // Forged allowed sessionId must fail closed.
+      await expectLater(
+        () => _rpcJson(restrictedClient, 'interaction.respond', {
+          'interactionId': 'int-secret',
+          'sessionId': 'allowed-s',
+          'chosenOptionId': 'allow',
+        }),
+        throwsA(
+          isA<V3ProtocolException>().having(
+            (e) => e.code,
+            'code',
+            proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+          ),
+        ),
+      );
+      expect(resolved, isEmpty);
+
+      // Authorized peer succeeds and restricted peer receives NO broadcast.
+      final win = await _rpcJson(allowedClient, 'interaction.respond', {
+        'interactionId': 'int-secret',
+        'chosenOptionId': 'allow',
+        'freeformText': 'sensitive note',
+      });
+      await pumpEventQueue();
+      expect(win['wonRace'], isTrue);
+      expect(resolved, ['$peerAllowed:secret-s:int-secret']);
+      expect(
+        restrictedPushes.where((p) => p['kind'] == 'interaction_resolved'),
+        isEmpty,
+      );
+      expect(
+        allowedPushes.where((p) => p['kind'] == 'interaction_resolved'),
+        hasLength(1),
+      );
+    });
+
+    test('H2: authorizer mismatch throws and STREAM_KIND_BLOB rejects 0-RTT & '
+        'read-only blob.put', () async {
+      expect(
+        () => V3WorkspaceService(
+          workspace: workspace,
+          syncHub: syncHub,
+          blobStore: blobStore,
+          blobAuthorizer: V3BlobScopeAuthorizer(),
+        ),
+        throwsArgumentError,
+      );
+
+      final service = V3WorkspaceService(
+        workspace: workspace,
+        syncHub: syncHub,
+        blobStore: blobStore,
+        blobAuthorizer: blobAuthorizer,
+      );
+      addTearDown(service.dispose);
+
+      final payload = Uint8List.fromList(utf8.encode('blocked upload'));
+      final digest = sha256Hex(payload);
+      const transfer = BlobTransferSession();
+
+      // Read-only peer (sessionRead only, no sessionInteract).
+      final readOnlyPeer = devId('2');
+      grantPeerScopes(readOnlyPeer, interact: false);
+      final (roClientConn, roServerConn) = MemoryV3Connection.pair(
+        a: readOnlyPeer,
+        b: 'host',
+      );
+      service.createPeer(readOnlyPeer, roServerConn, authGuard: authGuard);
+      final roClient = V3Peer(connection: roClientConn);
+      addTearDown(roClient.close);
+
+      final roPutStream =
+          await roClient.openBlobStream(raw: true) as V3IncomingRawStream;
+      await expectLater(
+        () => transfer.put(
+          V3RawBlobByteChannel.outbound(roPutStream.stream),
+          sha256: digest,
+          totalSize: payload.length,
+          openFromOffset: (_) => Stream.value(payload),
+          pool: BlobPool.chatMedia,
+        ),
+        throwsA(isA<BlobException>()),
+      );
+      expect(blobStore.lookupMeta(digest), isNull);
+
+      // 0-RTT early-data peer even WITH sessionInteract cannot blob.put.
+      final earlyPeer = devId('3');
+      grantPeerScopes(earlyPeer, interact: true);
+      final (earlyClientConn, earlyServerConn) = MemoryV3Connection.pair(
+        a: earlyPeer,
+        b: 'host',
+        isEarlyData: true,
+        handshakeConfirmed: false,
+      );
+      service.createPeer(earlyPeer, earlyServerConn, authGuard: authGuard);
+      final earlyClient = V3Peer(connection: earlyClientConn);
+      addTearDown(earlyClient.close);
+
+      final earlyPutStream =
+          await earlyClient.openBlobStream(raw: true) as V3IncomingRawStream;
+      await expectLater(
+        () => transfer.put(
+          V3RawBlobByteChannel.outbound(earlyPutStream.stream),
+          sha256: digest,
+          totalSize: payload.length,
+          openFromOffset: (_) => Stream.value(payload),
+          pool: BlobPool.chatMedia,
+        ),
+        throwsA(isA<BlobException>()),
+      );
+      expect(blobStore.lookupMeta(digest), isNull);
+    });
+
+    test(
+      'H3 & M4: catalog.sync 0-RTT alias, unknown readOnly IDs, and malformed '
+      'parameters map to INVALID_ARGUMENT / NOT_FOUND',
+      () async {
+        final service = V3WorkspaceService(
+          workspace: workspace,
+          syncHub: syncHub,
+          blobStore: blobStore,
+          blobAuthorizer: blobAuthorizer,
+        );
+        addTearDown(service.dispose);
+
+        final peerId = devId('4');
+        grantPeerScopes(peerId);
+        final (earlyClientConn, earlyServerConn) = MemoryV3Connection.pair(
+          a: peerId,
+          b: 'host',
+          isEarlyData: true,
+          handshakeConfirmed: false,
+        );
+        service.createPeer(peerId, earlyServerConn, authGuard: authGuard);
+        final client = V3Peer(connection: earlyClientConn);
+        addTearDown(client.close);
+
+        // catalog.sync works over 0-RTT (matches V3HandshakeGuard allowlist).
+        final catRes = await _rpcJson(client, 'catalog.sync', {
+          'clientEpoch': 0,
+          'clientSeq': 0,
+        });
+        expect(catRes['kind'], 'catalog_sliding_window');
+
+        // Unknown session under readOnly / 0-RTT (protobuf SessionSyncRequest)
+        // returns NOT_FOUND without allocating a session engine.
+        await expectLater(
+          () => client.callRpc(
+            'session.sync',
+            proto.SessionSyncRequest(
+              sessionId: 'never-created',
+              readOnly: true,
+            ).writeToBuffer(),
+          ),
+          throwsA(
+            isA<V3ProtocolException>().having(
+              (e) => e.code,
+              'code',
+              proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+            ),
+          ),
+        );
+
+        // Switch to 1-RTT connection for parameter validation checks.
+        final peer1Rtt = devId('5');
+        grantPeerScopes(peer1Rtt);
+        final (cConn, sConn) = MemoryV3Connection.pair(a: peer1Rtt, b: 'host');
+        service.createPeer(peer1Rtt, sConn, authGuard: authGuard);
+        final c1 = V3Peer(connection: cConn);
+        addTearDown(c1.close);
+
+        for (final badParams in [
+          {'windowSize': 0},
+          {'windowSize': -5},
+          {'startIndex': -1},
+        ]) {
+          await expectLater(
+            () => _rpcJson(c1, 'sync.catalog', badParams),
+            throwsA(
+              isA<V3ProtocolException>().having(
+                (e) => e.code,
+                'code',
+                proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+              ),
+            ),
+          );
+        }
+
+        await expectLater(
+          () => _rpcJson(c1, 'orchestrator.subscribe', {
+            'boardKey': 'b-1',
+            'limit': 0,
+          }),
+          throwsA(
+            isA<V3ProtocolException>().having(
+              (e) => e.code,
+              'code',
+              proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+            ),
+          ),
+        );
+
+        // Malformed JSON and invalid hex chunk hash map to INVALID_ARGUMENT.
+        await expectLater(
+          () => c1.callRpc(
+            'sync.catalog',
+            Uint8List.fromList(utf8.encode('{bad json')),
+          ),
+          throwsA(
+            isA<V3ProtocolException>().having(
+              (e) => e.code,
+              'code',
+              proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+            ),
+          ),
+        );
+        await expectLater(
+          () => _rpcJson(c1, 'session.sync', {
+            'sessionId': 's-hex',
+            'knownChunkHashes': ['z' * 64],
+          }),
+          throwsA(
+            isA<V3ProtocolException>().having(
+              (e) => e.code,
+              'code',
+              proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'H4: V3FramedBlobByteChannel preserves non-prefix 0x04 chunks and guards '
+      'frame size / maxBytes',
+      () async {
+        final (aRaw, bRaw) = MemoryV3FramedStream.pair();
+        final outCh = V3FramedBlobByteChannel.outbound(aRaw);
+        final inCh = V3FramedBlobByteChannel.inbound(bRaw, prefixByte: 0x04);
+        addTearDown(() {
+          outCh.dispose();
+          inCh.dispose();
+        });
+
+        // First non-empty write does NOT start with 0x04 -> clears flag.
+        final firstFrame = BlobTransferCodec.encodeRawChunkFrame([1, 2, 3]);
+        final secondFrame = Uint8List.fromList([
+          0x04,
+          0x00,
+          0x00,
+          0x00,
+          0x01,
+          0x00,
+        ]);
+        await outCh.write(firstFrame);
+        await expectLater(
+          () => outCh.write(secondFrame),
+          throwsA(isA<BlobProtocolException>()),
+        );
+
+        // Oversized frame body length fails with BlobProtocolException.
+        final oversized = Uint8List.fromList([
+          0x7F,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+        ]);
+        final (a2, b2) = MemoryV3FramedStream.pair();
+        final out2 = V3FramedBlobByteChannel.outbound(a2);
+        addTearDown(() {
+          out2.dispose();
+          b2.reset();
+        });
+        await expectLater(
+          () => out2.write(oversized),
+          throwsA(isA<BlobProtocolException>()),
+        );
+
+        // Verify V3RawBlobByteChannel preserves 0x04 on non-first writes.
+        final (rA, rB) = MemoryV3RawStream.pair();
+        final rawOut = V3RawBlobByteChannel.outbound(rA);
+        final rawIn = V3RawBlobByteChannel.inbound(rB, prefixByte: 0x04);
+        addTearDown(() {
+          rawOut.dispose();
+          rawIn.dispose();
+        });
+        await rawOut.write([0x11, 0x22]);
+        await rawOut.write([0x04, 0x99]);
+        await rawOut.finish();
+        expect(await rawIn.read(), [0x04]); // inbound prepended prefix
+        expect(await rawIn.read(), [0x11, 0x22]);
+        expect(await rawIn.read(), [0x04, 0x99]);
+
+        // read(maxBytes <= 0) throws ArgumentError.
+        expect(() => inCh.read(maxBytes: 0), throwsArgumentError);
+      },
+    );
+
+    test('H5: peer revocation closes underlying V3Peer and resets active blob '
+        'stream', () async {
+      final service = V3WorkspaceService(
+        workspace: workspace,
+        syncHub: syncHub,
+        blobStore: blobStore,
+        blobAuthorizer: blobAuthorizer,
+      );
+      addTearDown(service.dispose);
+
+      final peerId = devId('7');
+      grantPeerScopes(peerId);
+      final (clientConn, serverConn) = MemoryV3Connection.pair(
+        a: peerId,
+        b: 'host',
+      );
+      final serverPeer = service.createPeer(
+        peerId,
+        serverConn,
+        authGuard: authGuard,
+      );
+      final client = V3Peer(connection: clientConn);
+      addTearDown(client.close);
+
+      // Open a blob stream and hold it open (send only prefix, no finish).
+      final openBlob =
+          await client.openBlobStream(raw: true) as V3IncomingRawStream;
+      await pumpEventQueue();
+
+      // Revoke peer -> server closes V3Peer, detaches, and resets blob stream.
+      policyStore.revoke(peerId, reason: 'manual_revoke');
+      await pumpEventQueue();
+
+      expect(service.attachedPeerCount, 0);
+      expect(serverPeer.isClosed, isTrue);
+      expect(openBlob.stream.isClosed, isTrue);
+
+      // Composite non-peerRevoked revocation (screen.view + session.read via
+      // endSession) must trigger BOTH handlers without short-circuiting.
+      final compositePeerId = devId('8');
+      policyStore.grant(
+        compositePeerId,
+        CapabilityGrant(
+          scope: MeshScope.screenView,
+          duration: CapabilityGrantDuration.session,
+        ),
+      );
+      policyStore.grant(
+        compositePeerId,
+        CapabilityGrant(
+          scope: MeshScope.sessionRead,
+          duration: CapabilityGrantDuration.session,
+        ),
+      );
+      final (c2, s2) = MemoryV3Connection.pair(a: compositePeerId, b: 'host');
+      final sp2 = service.createPeer(compositePeerId, s2, authGuard: authGuard);
+      final cl2 = V3Peer(connection: c2);
+      addTearDown(cl2.close);
+      policyStore.endSession(compositePeerId);
+      await pumpEventQueue();
+      expect(service.attachedPeerCount, 0);
+      expect(sp2.isClosed, isTrue);
+    });
+
+    test('M1 & M5: ChatCodecV3.parseBlobRef tolerates malformed input and '
+        'ScreenHostService closes inputChannel on early failure', () async {
+      expect(
+        ChatCodecV3.parseBlobRef({
+          'sha256': 'a' * 64,
+          'size': 10,
+          'mime': 'image/png',
+          'thumb': '!!!not-base64!!!',
+        }),
+        isNull,
+      );
+      expect(
+        ChatCodecV3.parseBlobRef({
+          'sha256': 'a' * 64,
+          'size': 'wrong-type',
+          'mime': 'image/png',
+        }),
+        isNull,
+      );
+      expect(
+        ChatCodecV3.parseBlobRef({
+          'sha256': 'a' * 64,
+          'size': -5,
+          'mime': 'image/png',
+        }),
+        isNull,
+      );
+      final validUntyped = <dynamic, dynamic>{
+        'sha256': 'b' * 64,
+        'size': 42,
+        'mime': 'text/plain',
+      };
+      expect(ChatCodecV3.parseBlobRef(validUntyped)?.size, 42);
+
+      // ScreenHostService closes caller-supplied inputChannel on early error.
+      final host = _StubBaoScreenHost();
+      final screenService = ScreenHostService(host: host)..setAllowView(false);
+      addTearDown(() async {
+        screenService.dispose();
+        await host.dispose();
+      });
+      final (cConn, sConn) = MemoryLinkConnection.pair(
+        a: LinkIdentity.generate().id,
+        b: LinkIdentity.generate().id,
+      );
+      final sFuture = LinkPeer.accept(sConn);
+      final client = await LinkPeer.connect(cConn);
+      final server = await sFuture;
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+      LinkChannel? serverVideo;
+      LinkChannel? serverInput;
+      server.onChannel = (method, params, channel) async {
+        if (method == 'in') {
+          serverInput = channel;
+        } else {
+          serverVideo = channel;
+        }
+        return {'ok': true};
+      };
+      final inClient = await client.openChannel('in', const {});
+      final vidClient = await client.openChannel('vid', const {});
+      addTearDown(() async {
+        await inClient.close();
+        await vidClient.close();
+      });
+      await pumpEventQueue();
+
+      await expectLater(
+        () => screenService.handleChannel(
+          server,
+          'Phone',
+          const {},
+          serverVideo!,
+          inputChannel: serverInput,
+        ),
+        throwsA(isA<LinkRemoteException>()),
+      );
+      await pumpEventQueue();
+      expect(serverInput!.isClosed, isTrue);
+    });
+  });
 }
 
 class _DummyKernel implements AgentKernel {

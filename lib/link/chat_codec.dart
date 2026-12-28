@@ -908,10 +908,18 @@ abstract final class ChatCodecV3 {
 
   /// Decodes a [BlobRef] map stored under a v3 item field, or returns `null`.
   static BlobRef? parseBlobRef(Object? raw) {
-    if (raw is! Map<String, Object?>) return null;
+    if (raw is! Map) return null;
+    final normalized = <String, Object?>{
+      for (final entry in raw.entries)
+        if (entry.key is String) entry.key as String: entry.value,
+    };
     try {
-      return BlobRef.fromJson(raw);
+      return BlobRef.fromJson(normalized);
     } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    } on ArgumentError {
       return null;
     }
   }

@@ -667,218 +667,225 @@ class ScreenHostService extends ChangeNotifier {
     LinkChannel channel, {
     LinkChannel? inputChannel,
   }) async {
-    if (_disposed || !_allowView) {
-      throw const LinkRemoteException(
-        'disabled',
-        'Remote screen viewing is disabled on desktop',
-      );
-    }
-    final host = _ensureHost();
-    if (host == null) {
-      throw const LinkRemoteException(
-        'unsupported',
-        'Remote screen capture is not available on this platform',
-      );
-    }
-
-    var perms = await refreshPermissions();
-    if (_disposed || !_allowView) {
-      throw const LinkRemoteException(
-        'disabled',
-        'Remote screen viewing is disabled on desktop',
-      );
-    }
-    if (!perms.screen && !_autoPromptedScreen) {
-      _autoPromptedScreen = true;
-      perms = await requestPermissions(screen: true, input: false);
+    var ownsInput = false;
+    LinkChannel? resolvedInput = inputChannel;
+    try {
       if (_disposed || !_allowView) {
         throw const LinkRemoteException(
           'disabled',
           'Remote screen viewing is disabled on desktop',
         );
       }
-    }
-    if (!perms.screen) {
-      throw LinkRemoteException(
-        'permissionRequired',
-        jsonEncode({
-          'screen': perms.screen,
-          'input': perms.input,
-          'platform': perms.platform,
-        }),
-      );
-    }
+      final host = _ensureHost();
+      if (host == null) {
+        throw const LinkRemoteException(
+          'unsupported',
+          'Remote screen capture is not available on this platform',
+        );
+      }
 
-    _virtualDisplayDisableTimer?.cancel();
-    _virtualDisplayDisableTimer = null;
+      var perms = await refreshPermissions();
+      if (_disposed || !_allowView) {
+        throw const LinkRemoteException(
+          'disabled',
+          'Remote screen viewing is disabled on desktop',
+        );
+      }
+      if (!perms.screen && !_autoPromptedScreen) {
+        _autoPromptedScreen = true;
+        perms = await requestPermissions(screen: true, input: false);
+        if (_disposed || !_allowView) {
+          throw const LinkRemoteException(
+            'disabled',
+            'Remote screen viewing is disabled on desktop',
+          );
+        }
+      }
+      if (!perms.screen) {
+        throw LinkRemoteException(
+          'permissionRequired',
+          jsonEncode({
+            'screen': perms.screen,
+            'input': perms.input,
+            'platform': perms.platform,
+          }),
+        );
+      }
 
-    var displays = await host.listDisplays();
-    var activatedVddThisCall = false;
-    if (displays.isEmpty && _autoVirtualDisplay) {
-      _virtualDisplayActivating = true;
-      try {
-        final vdd = await refreshVirtualDisplayStatus();
-        if (vdd.readyForAutoToggle) {
-          final enableRes = await host.setVirtualDisplayEnabled(true);
-          if (enableRes.ok) {
-            _virtualDisplayOwned = true;
-            activatedVddThisCall = true;
-            displays = await _waitForDisplays(host);
-            if (displays.isEmpty) {
-              await _disableOwnedVirtualDisplayNow(host);
-              activatedVddThisCall = false;
-            } else {
-              unawaited(refreshVirtualDisplayStatus());
+      _virtualDisplayDisableTimer?.cancel();
+      _virtualDisplayDisableTimer = null;
+
+      var displays = await host.listDisplays();
+      var activatedVddThisCall = false;
+      if (displays.isEmpty && _autoVirtualDisplay) {
+        _virtualDisplayActivating = true;
+        try {
+          final vdd = await refreshVirtualDisplayStatus();
+          if (vdd.readyForAutoToggle) {
+            final enableRes = await host.setVirtualDisplayEnabled(true);
+            if (enableRes.ok) {
+              _virtualDisplayOwned = true;
+              activatedVddThisCall = true;
+              displays = await _waitForDisplays(host);
+              if (displays.isEmpty) {
+                await _disableOwnedVirtualDisplayNow(host);
+                activatedVddThisCall = false;
+              } else {
+                unawaited(refreshVirtualDisplayStatus());
+              }
             }
           }
+        } finally {
+          _virtualDisplayActivating = false;
         }
-      } finally {
-        _virtualDisplayActivating = false;
       }
-    }
-    if (displays.isEmpty) {
-      throw const LinkRemoteException('noDisplay', 'No displays available');
-    }
-    final requestedDisplay = params['displayId'] ?? params['display'];
-    final selected = _pickDisplay(displays, requestedDisplay);
-
-    final myGeneration = ++_generation;
-    await _closeActiveSession();
-
-    if (_disposed ||
-        myGeneration != _generation ||
-        channel.isClosed ||
-        peer.isClosed ||
-        !_allowView) {
-      if (activatedVddThisCall && _activeSession == null) {
-        await _disableOwnedVirtualDisplayNow(host);
-      }
-      throw const LinkRemoteException(
-        'cancelled',
-        'Remote screen session was cancelled',
-      );
-    }
-
-    final initialMode = ScreenMode.fromName(params['mode'] as String?);
-    if (initialMode == ScreenMode.control &&
-        allowControl &&
-        !perms.input &&
-        !_autoPromptedInput) {
-      _autoPromptedInput = true;
-      unawaited(requestPermissions(screen: false, input: true));
-    }
-    final linkPath = await peer.connection.path();
-    final screenPath = _toScreenLinkPath(linkPath.kind);
-    final rateController = ScreenRateController(
-      mode: initialMode,
-      path: screenPath,
-      maxInFlight: 1,
-      maxInFlightFrames: maxInFlightFrames,
-      idrSafeInFlight: idrSafeInFlight,
-      idrCooldown: idrCooldown,
-      clockMs: rateClockMs,
-    );
-
-    final initialOverride = _parseInitialConfigOverride(params);
-    if (initialOverride != null) {
-      rateController.applyClientConfig(initialOverride);
-    }
-
-    final profile = rateController.currentProfile;
-    final capture = await host.startCapture(
-      displayId: selected.id,
-      maxWidth: profile.maxWidth,
-      maxHeight: profile.maxHeight,
-      fps: profile.fps,
-      bitrateKbps: profile.bitrateKbps,
-    );
-
-    if (!capture.ok) {
-      if (activatedVddThisCall && _activeSession == null) {
-        await _disableOwnedVirtualDisplayNow(host);
-      }
-      if (capture.error == 'no_displays_found') {
+      if (displays.isEmpty) {
         throw const LinkRemoteException('noDisplay', 'No displays available');
       }
-      throw LinkRemoteException(
-        'failed',
-        capture.error ?? 'Failed to start screen capture',
-      );
-    }
+      final requestedDisplay = params['displayId'] ?? params['display'];
+      final selected = _pickDisplay(displays, requestedDisplay);
 
-    if (_disposed ||
-        myGeneration != _generation ||
-        channel.isClosed ||
-        peer.isClosed ||
-        !_allowView) {
-      await host.stopCapture();
-      if (activatedVddThisCall && _activeSession == null) {
-        await _disableOwnedVirtualDisplayNow(host);
+      final myGeneration = ++_generation;
+      await _closeActiveSession();
+
+      if (_disposed ||
+          myGeneration != _generation ||
+          channel.isClosed ||
+          peer.isClosed ||
+          !_allowView) {
+        if (activatedVddThisCall && _activeSession == null) {
+          await _disableOwnedVirtualDisplayNow(host);
+        }
+        throw const LinkRemoteException(
+          'cancelled',
+          'Remote screen session was cancelled',
+        );
       }
-      throw const LinkRemoteException(
-        'cancelled',
-        'Remote screen session was superseded',
-      );
-    }
 
-    LinkChannel? resolvedInput = inputChannel;
-    if (resolvedInput == null && onOpenInputChannel != null) {
-      try {
-        resolvedInput = await onOpenInputChannel!(peer, channel);
-      } on Object {
-        resolvedInput = null;
+      final initialMode = ScreenMode.fromName(params['mode'] as String?);
+      if (initialMode == ScreenMode.control &&
+          allowControl &&
+          !perms.input &&
+          !_autoPromptedInput) {
+        _autoPromptedInput = true;
+        unawaited(requestPermissions(screen: false, input: true));
       }
-    }
+      final linkPath = await peer.connection.path();
+      final screenPath = _toScreenLinkPath(linkPath.kind);
+      final rateController = ScreenRateController(
+        mode: initialMode,
+        path: screenPath,
+        maxInFlight: 1,
+        maxInFlightFrames: maxInFlightFrames,
+        idrSafeInFlight: idrSafeInFlight,
+        idrCooldown: idrCooldown,
+        clockMs: rateClockMs,
+      );
 
-    if (_disposed ||
-        myGeneration != _generation ||
-        channel.isClosed ||
-        peer.isClosed ||
-        !_allowView) {
-      if (resolvedInput != null && !identical(resolvedInput, channel)) {
+      final initialOverride = _parseInitialConfigOverride(params);
+      if (initialOverride != null) {
+        rateController.applyClientConfig(initialOverride);
+      }
+
+      final profile = rateController.currentProfile;
+      final capture = await host.startCapture(
+        displayId: selected.id,
+        maxWidth: profile.maxWidth,
+        maxHeight: profile.maxHeight,
+        fps: profile.fps,
+        bitrateKbps: profile.bitrateKbps,
+      );
+
+      if (!capture.ok) {
+        if (activatedVddThisCall && _activeSession == null) {
+          await _disableOwnedVirtualDisplayNow(host);
+        }
+        if (capture.error == 'no_displays_found') {
+          throw const LinkRemoteException('noDisplay', 'No displays available');
+        }
+        throw LinkRemoteException(
+          'failed',
+          capture.error ?? 'Failed to start screen capture',
+        );
+      }
+
+      if (_disposed ||
+          myGeneration != _generation ||
+          channel.isClosed ||
+          peer.isClosed ||
+          !_allowView) {
+        await host.stopCapture();
+        if (activatedVddThisCall && _activeSession == null) {
+          await _disableOwnedVirtualDisplayNow(host);
+        }
+        throw const LinkRemoteException(
+          'cancelled',
+          'Remote screen session was superseded',
+        );
+      }
+
+      if (resolvedInput == null && onOpenInputChannel != null) {
+        try {
+          resolvedInput = await onOpenInputChannel!(peer, channel);
+        } on Object {
+          resolvedInput = null;
+        }
+      }
+
+      if (_disposed ||
+          myGeneration != _generation ||
+          channel.isClosed ||
+          peer.isClosed ||
+          !_allowView) {
+        await host.stopCapture();
+        if (activatedVddThisCall && _activeSession == null) {
+          await _disableOwnedVirtualDisplayNow(host);
+        }
+        throw const LinkRemoteException(
+          'cancelled',
+          'Remote screen session was superseded',
+        );
+      }
+
+      final session = _ActiveScreenSession(
+        service: this,
+        host: host,
+        peer: peer,
+        deviceName: deviceName,
+        channel: channel,
+        inputChannel: identical(resolvedInput, channel) ? null : resolvedInput,
+        displays: displays,
+        activeDisplay: selected,
+        rateController: rateController,
+      );
+      ownsInput = true;
+      _activeSession = session;
+      session.start();
+      _syncBanner(session);
+      _notify();
+
+      // Queued behind the channel's handshake-ready gate so it is delivered as
+      // the first binary packet right after the JSON reply below.
+      session.sendStatus();
+
+      return {
+        'ok': true,
+        'codec': 'h264',
+        'canControl': session.canControlNow,
+        'activeDisplay': selected.id,
+        'mode': rateController.mode.name,
+        'width': capture.width > 0 ? capture.width : selected.width,
+        'height': capture.height > 0 ? capture.height : selected.height,
+        'displays': [for (final d in displays) d.toJson()],
+        'permissions': perms.toJson(),
+      };
+    } finally {
+      if (!ownsInput &&
+          resolvedInput != null &&
+          !identical(resolvedInput, channel)) {
         unawaited(resolvedInput.close());
       }
-      await host.stopCapture();
-      if (activatedVddThisCall && _activeSession == null) {
-        await _disableOwnedVirtualDisplayNow(host);
-      }
-      throw const LinkRemoteException(
-        'cancelled',
-        'Remote screen session was superseded',
-      );
     }
-
-    final session = _ActiveScreenSession(
-      service: this,
-      host: host,
-      peer: peer,
-      deviceName: deviceName,
-      channel: channel,
-      inputChannel: identical(resolvedInput, channel) ? null : resolvedInput,
-      displays: displays,
-      activeDisplay: selected,
-      rateController: rateController,
-    );
-    _activeSession = session;
-    session.start();
-    _syncBanner(session);
-    _notify();
-
-    // Queued behind the channel's handshake-ready gate so it is delivered as
-    // the first binary packet right after the JSON reply below.
-    session.sendStatus();
-
-    return {
-      'ok': true,
-      'codec': 'h264',
-      'canControl': session.canControlNow,
-      'activeDisplay': selected.id,
-      'mode': rateController.mode.name,
-      'width': capture.width > 0 ? capture.width : selected.width,
-      'height': capture.height > 0 ? capture.height : selected.height,
-      'displays': [for (final d in displays) d.toJson()],
-      'permissions': perms.toJson(),
-    };
   }
 
   /// Immediately terminates any active remote screen session, stops capture,
@@ -1170,7 +1177,12 @@ class _ActiveScreenSession {
         onError: (Object _) => unawaited(close()),
         onDone: () => unawaited(close()),
       );
-      unawaited(dedicatedInput.done.then((_) => close()));
+      unawaited(
+        dedicatedInput.done.then(
+          (_) => close(),
+          onError: (Object _) => close(),
+        ),
+      );
     }
     _framesSub = host.frames.listen(_onFrame, onError: (Object _) {});
     _incomingSub = channel.incoming.listen(

@@ -227,17 +227,49 @@ class V3WorkspaceService {
     this.staticResourceLoader,
     this.throttle = const Duration(milliseconds: 100),
     int Function()? nowMs,
-  }) : blobAuthorizer =
-           blobAuthorizer ??
-           (blobStore.authorizer is V3BlobScopeAuthorizer
-               ? blobStore.authorizer as V3BlobScopeAuthorizer
-               : V3BlobScopeAuthorizer(nowMs: nowMs)),
+  }) : blobAuthorizer = _resolveAuthorizer(blobStore, blobAuthorizer),
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
        _blobTransfer = BlobTransferSession(
          store: blobStore,
          uploadPolicy: blobUploadPolicy,
          uploadPolicyForPeer: blobUploadPolicyForPeer,
+       ),
+       _blobTransferReadOnly = BlobTransferSession(
+         store: blobStore,
+         uploadPolicy: _denyBlobUploadPolicy,
+         uploadPolicyForPeer: (_) => _denyBlobUploadPolicy,
        );
+
+  static const BlobUploadPolicy _denyBlobUploadPolicy = BlobUploadPolicy(
+    allowedPools: {},
+    allowExecutable: false,
+    allowUnboundedPool: false,
+    maxBlobSizeBytes: 0,
+  );
+
+  static V3BlobScopeAuthorizer _resolveAuthorizer(
+    CasBlobStore blobStore,
+    V3BlobScopeAuthorizer? supplied,
+  ) {
+    if (supplied != null) {
+      if (!identical(supplied, blobStore.authorizer)) {
+        throw ArgumentError.value(
+          supplied,
+          'blobAuthorizer',
+          'must be the exact same instance as blobStore.authorizer',
+        );
+      }
+      return supplied;
+    }
+    if (blobStore.authorizer is V3BlobScopeAuthorizer) {
+      return blobStore.authorizer as V3BlobScopeAuthorizer;
+    }
+    throw ArgumentError.value(
+      blobStore.authorizer,
+      'blobStore.authorizer',
+      'must be a V3BlobScopeAuthorizer',
+    );
+  }
 
   final Workspace workspace;
   final SyncHub syncHub;
@@ -256,9 +288,16 @@ class V3WorkspaceService {
   final Duration throttle;
   final int Function() _nowMs;
   final BlobTransferSession _blobTransfer;
+  final BlobTransferSession _blobTransferReadOnly;
 
   final Map<String, _AttachedV3Peer> _peers = {};
   final Map<String, String> _avatarHashByKey = {};
+  final Map<String, String> _sessionByInteraction = {};
+  final Set<String> _knownSessions = {};
+  final Set<String> _knownBoards = {};
+  CatalogScreenCapability? _lastScreenCapability;
+  Future<int>? _activeProjection;
+  bool _reprojectPending = false;
   Timer? _catalogTimer;
   bool _started = false;
   bool _disposed = false;
@@ -313,12 +352,64 @@ class V3WorkspaceService {
   // Host-to-SyncHub Projections
   // ---------------------------------------------------------------------------
 
+  /// Registers an authoritative pending interaction-to-session mapping so
+  /// `interaction.respond` and resolution broadcasts enforce strict
+  /// `allowedSessions` isolation.
+  void registerPendingInteraction(String interactionId, String sessionId) {
+    if (interactionId.isEmpty || sessionId.isEmpty) return;
+    _knownSessions.add(sessionId);
+    _sessionByInteraction[interactionId] = sessionId;
+    syncHub.interactions.registerPending(interactionId, sessionId: sessionId);
+  }
+
+  /// Marks [sessionId] as an existing session visible to read-only queries.
+  void registerSession(String sessionId) {
+    if (sessionId.isNotEmpty) {
+      _knownSessions.add(sessionId);
+    }
+  }
+
+  /// Marks [boardKey] as an existing Orchestrator board visible to read-only
+  /// queries.
+  void registerBoard(String boardKey) {
+    if (boardKey.isNotEmpty) {
+      _knownBoards.add(boardKey);
+    }
+  }
+
   /// Projects current [Workspace], [Bots], [BotGroups], and [ScreenHostService]
   /// metadata into [SyncHub.catalog] and publishes only changed deltas.
+  ///
+  /// Concurrent calls are serialized so async avatar writes never interleave
+  /// catalog operations.
   ///
   /// Avatars and icons are stored once into [BlobPool.avatarsIcons] and
   /// referenced by `sha256` handle rather than embedded as raw bytes.
   Future<int> projectCatalog() async {
+    if (_disposed) return 0;
+    final inFlight = _activeProjection;
+    if (inFlight != null) {
+      _reprojectPending = true;
+      return inFlight;
+    }
+    final completer = Completer<int>();
+    _activeProjection = completer.future;
+    var totalEmitted = 0;
+    try {
+      do {
+        _reprojectPending = false;
+        totalEmitted += await _projectCatalogOnce();
+      } while (_reprojectPending && !_disposed);
+      completer.complete(totalEmitted);
+    } on Object catch (error, stack) {
+      completer.completeError(error, stack);
+    } finally {
+      _activeProjection = null;
+    }
+    return completer.future;
+  }
+
+  Future<int> _projectCatalogOnce() async {
     if (_disposed) return 0;
     var emitted = 0;
     final catalog = syncHub.catalog;
@@ -374,6 +465,7 @@ class V3WorkspaceService {
     for (final thread in threads.take(WorkspaceBridge.maxSessions)) {
       final sessionId = WorkspaceBridge.idOf(thread);
       liveSessionIds.add(sessionId);
+      _knownSessions.add(sessionId);
       final title = thread.localizedTitle(l10n);
       final updatedAtMs = thread.updatedAt.millisecondsSinceEpoch;
       final status = _catalogSessionStatus(
@@ -392,7 +484,7 @@ class V3WorkspaceService {
       final alias = WorkspaceBridge.aliasOf(thread) ?? '';
       final pending = thread.pendingInteraction;
       if (pending != null) {
-        syncHub.interactions.registerPending(pending.id, sessionId: sessionId);
+        registerPendingInteraction(pending.id, sessionId);
       }
 
       final existing = catalog.sessions[sessionId];
@@ -553,7 +645,8 @@ class V3WorkspaceService {
     }
 
     final screenCap = WorkspaceBridge.catalogScreenCapabilityOf(screenHost);
-    if (screenCap != null) {
+    if (screenCap != null && !_sameScreenCapability(screenCap)) {
+      _lastScreenCapability = screenCap;
       final op = catalog.updateScreenCapability(screenCap, tsMs: now);
       syncHub.publishCatalogOp(op);
       emitted++;
@@ -639,6 +732,7 @@ class V3WorkspaceService {
       clientOpId: clientOpId,
     );
 
+    _knownSessions.add(sessionId);
     final engine = syncHub.sessionEngine(sessionId);
     final ops = engine.appendItem(record, tsMs: _nowMs());
     for (final op in ops) {
@@ -655,24 +749,30 @@ class V3WorkspaceService {
     Map<String, Object?> payload = const {},
     String clientOpId = '',
     int? tsMs,
-  }) => syncHub.appendAndPublishBoardEvent(
-    boardKey: boardKey,
-    type: type,
-    payload: payload,
-    clientOpId: clientOpId,
-    tsMs: tsMs ?? _nowMs(),
-  );
+  }) {
+    _knownBoards.add(boardKey);
+    return syncHub.appendAndPublishBoardEvent(
+      boardKey: boardKey,
+      type: type,
+      payload: payload,
+      clientOpId: clientOpId,
+      tsMs: tsMs ?? _nowMs(),
+    );
+  }
 
   /// Publishes an ephemeral `#1785` member presence update (never persisted,
   /// never queued for away peers).
   void publishBoardPresence(MemberPresence presence) {
+    _knownBoards.add(presence.boardKey);
     syncHub.publishPresence(presence);
   }
 
-  /// Broadcasts an [InteractionResolution] dismissal event to all active peers
-  /// (`#520`). Wire this to `InteractionArbiter.onResolved` or call via
-  /// [resolveInteraction].
+  /// Broadcasts an [InteractionResolution] dismissal event to active peers
+  /// authorized for the resolution's owning session (`#520`).
   void broadcastInteractionResolved(InteractionResolution resolution) {
+    final targetSession = resolution.sessionId.isNotEmpty
+        ? resolution.sessionId
+        : _sessionByInteraction[resolution.interactionId];
     final bytes = Uint8List.fromList(
       utf8.encode(
         jsonEncode({'kind': 'interaction_resolved', ...resolution.toJson()}),
@@ -680,6 +780,13 @@ class V3WorkspaceService {
     );
     for (final attached in _peers.values) {
       if (attached.away) continue;
+      final allowed = attached.allowedSessions;
+      if (allowed != null &&
+          (targetSession == null ||
+              targetSession.isEmpty ||
+              !allowed.contains(targetSession))) {
+        continue;
+      }
       attached.enqueuePush(
         V3PushSubscriptions.interaction,
         bytes,
@@ -815,13 +922,16 @@ class V3WorkspaceService {
         if (event.peerDeviceId != normalizedPeer) return;
         if (event.peerRevoked) {
           unawaited(screenHost?.stopForPeer(peerId));
-          unawaited(detachPeer(peerId));
-        } else if (event.revokedCapabilities.contains(MeshScope.screenView) ||
+          unawaited(detachPeer(peerId, closePeer: true));
+          return;
+        }
+        if (event.revokedCapabilities.contains(MeshScope.screenView) ||
             event.revokedCapabilities.contains(MeshScope.screenControl)) {
           unawaited(screenHost?.stopForPeer(peerId));
-        } else if (event.revokedCapabilities.contains(MeshScope.sessionRead)) {
+        }
+        if (event.revokedCapabilities.contains(MeshScope.sessionRead)) {
           blobAuthorizer.revokePeer(peerId);
-          unawaited(detachPeer(peerId));
+          unawaited(detachPeer(peerId, closePeer: true));
         }
       });
     }
@@ -862,14 +972,17 @@ class V3WorkspaceService {
   }
 
   /// Detaches [peerId], removes all [SyncHub] subscriptions, revokes active
-  /// blob grants, and cleans up its push stream.
-  Future<void> detachPeer(String peerId) async {
+  /// blob grants, resets active blob streams, and cleans up its push stream.
+  ///
+  /// When [closePeer] is `true`, also closes the underlying [V3Peer] so a
+  /// revoked peer cannot continue issuing RPCs over the same connection.
+  Future<void> detachPeer(String peerId, {bool closePeer = false}) async {
     final attached = _peers.remove(peerId);
     syncHub.unregisterPeer(peerId);
     blobAuthorizer.revokePeer(peerId);
     await screenHost?.stopForPeer(peerId);
     if (attached != null) {
-      await attached.dispose();
+      await attached.dispose(closePeer: closePeer);
     }
   }
 
@@ -914,18 +1027,20 @@ class V3WorkspaceService {
     final catalog = syncHub.catalog;
 
     final attached = _peers[peerId];
-    if (attached != null) {
-      attached.away = hello.away;
-    }
-    if (_peers.containsKey(peerId)) {
-      syncHub.setPeerAway(peerId, away: hello.away);
-      syncHub.subscribe(
-        peerId: peerId,
-        streamId: kCatalogStreamId,
-        streamKind: SyncStreamKind.catalog,
-        ackedSeq: clientSeq,
-        ackedEpoch: clientEpoch > 0 ? clientEpoch : catalog.epoch,
-      );
+    if (!context.isEarlyData) {
+      if (attached != null) {
+        attached.away = hello.away;
+      }
+      if (_peers.containsKey(peerId)) {
+        syncHub.setPeerAway(peerId, away: hello.away);
+        syncHub.subscribe(
+          peerId: peerId,
+          streamId: kCatalogStreamId,
+          streamKind: SyncStreamKind.catalog,
+          ackedSeq: clientSeq,
+          ackedEpoch: clientEpoch > 0 ? clientEpoch : catalog.epoch,
+        );
+      }
     }
 
     final canDelta = catalog.canServeDelta(clientEpoch, clientSeq);
@@ -962,6 +1077,15 @@ class V3WorkspaceService {
           Uint8List.fromList(utf8.encode(jsonEncode(payload))),
           method: 'sync.catalog',
         );
+        if (!context.isEarlyData) {
+          syncHub.ack(
+            peerId,
+            kCatalogStreamId,
+            result.catalogSeq,
+            streamKind: SyncStreamKind.catalog,
+            epoch: result.epoch,
+          );
+        }
       }
 
       // Process inline ActiveChunkCursors for merged 1-RTT / 0-RTT startup.
@@ -973,6 +1097,7 @@ class V3WorkspaceService {
           peerId,
           attached,
           cursor,
+          isEarlyData: context.isEarlyData,
           allowedSessions: allowedSessions,
         );
       }
@@ -1015,26 +1140,34 @@ class V3WorkspaceService {
     String peerId,
     _AttachedV3Peer attached,
     proto.ActiveChunkCursor cursor, {
+    required bool isEarlyData,
     Set<String>? allowedSessions,
   }) async {
     final streamId = cursor.streamId;
     if (streamId.isEmpty) return;
 
     if (cursor.scope == proto.SyncStreamScope.SYNC_STREAM_SCOPE_BOARD) {
+      if ((isEarlyData || cursor.readOnly) && !_hasKnownBoard(streamId)) {
+        return;
+      }
+      _knownBoards.add(streamId);
       final board = syncHub.boardStream(streamId);
-      syncHub.subscribe(
-        peerId: peerId,
-        streamId: streamId,
-        streamKind: SyncStreamKind.board,
-        ackedSeq: cursor.tailSeq.toInt(),
-        ackedEpoch: cursor.epoch.toInt() > 0
-            ? cursor.epoch.toInt()
-            : board.epoch,
-      );
       final delta = board.eventsSince(
         cursor.tailSeq.toInt(),
         includePresence: true,
       );
+      if (!isEarlyData && !cursor.readOnly) {
+        final targetSeq = delta.truncated
+            ? cursor.tailSeq.toInt()
+            : delta.toSeq;
+        syncHub.subscribe(
+          peerId: peerId,
+          streamId: streamId,
+          streamKind: SyncStreamKind.board,
+          ackedSeq: targetSeq,
+          ackedEpoch: board.epoch,
+        );
+      }
       attached.enqueuePush(
         V3PushSubscriptions.board,
         Uint8List.fromList(
@@ -1049,6 +1182,10 @@ class V3WorkspaceService {
     if (allowedSessions != null && !allowedSessions.contains(streamId)) {
       return;
     }
+    if ((isEarlyData || cursor.readOnly) && !_hasKnownSession(streamId)) {
+      return;
+    }
+    _knownSessions.add(streamId);
     final engine = syncHub.sessionEngine(streamId);
     final knownHashes = [
       for (final h in cursor.knownChunkHashes) Uint8List.fromList(h),
@@ -1057,14 +1194,16 @@ class V3WorkspaceService {
       knownChunkHashes: knownHashes,
       tailSeq: cursor.tailSeq.toInt(),
     );
-    syncHub.subscribe(
-      peerId: peerId,
-      streamId: streamId,
-      streamKind: SyncStreamKind.session,
-      ackedSeq: sync.eventSeq,
-      ackedEpoch: sync.epoch,
-    );
-    blobAuthorizer.allowPeerSession(peerId, streamId);
+    if (!isEarlyData) {
+      syncHub.subscribe(
+        peerId: peerId,
+        streamId: streamId,
+        streamKind: SyncStreamKind.session,
+        ackedSeq: sync.eventSeq,
+        ackedEpoch: sync.epoch,
+      );
+      blobAuthorizer.allowPeerSession(peerId, streamId);
+    }
 
     final payload = {
       'kind': 'session_sync',
@@ -1098,6 +1237,7 @@ class V3WorkspaceService {
     Set<String>? allowedSessions,
   }) async {
     switch (request.method) {
+      case 'catalog.sync':
       case 'sync.catalog':
         _requireScope(authGuard, peerId, MeshScope.sessionRead);
         return _rpcSyncCatalog(request);
@@ -1226,6 +1366,18 @@ class V3WorkspaceService {
         (params['windowSize'] as num?)?.toInt() ??
         CatalogSyncLog.defaultWindowSize;
     final startIndex = (params['startIndex'] as num?)?.toInt() ?? 0;
+    if (windowSize <= 0) {
+      throw const V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'windowSize must be positive',
+      );
+    }
+    if (startIndex < 0) {
+      throw const V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'startIndex must be non-negative',
+      );
+    }
     final projectFilter = params['projectIdFilter'] as String?;
     final includeStatic = params['includeStaticResources'] == true;
     final clientEtags = <String, String>{
@@ -1325,13 +1477,35 @@ class V3WorkspaceService {
       knownTailRev = (params['knownTailRev'] as num?)?.toInt();
       readOnly = params['readOnly'] == true;
       maxInlineChunks = (params['maxInlineChunks'] as num?)?.toInt();
-      knownChunkHashes = [
-        for (final raw in (params['knownChunkHashes'] as List?) ?? const [])
-          if (raw is String && raw.length == kChunkHashLength * 2)
-            hexToBytes(raw),
-      ];
+      if (maxInlineChunks != null && maxInlineChunks < 0) {
+        throw const V3ProtocolException(
+          proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+          'maxInlineChunks must be non-negative',
+        );
+      }
+      knownChunkHashes = [];
+      final rawHashes = params['knownChunkHashes'];
+      if (rawHashes is List) {
+        for (final raw in rawHashes) {
+          if (raw is! String || !isValidSha256Hex(raw)) {
+            throw const V3ProtocolException(
+              proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+              'Invalid knownChunkHashes entry',
+            );
+          }
+          knownChunkHashes.add(hexToBytes(raw));
+        }
+      }
     } else {
-      final protoReq = proto.SessionSyncRequest.fromBuffer(request.payload);
+      final proto.SessionSyncRequest protoReq;
+      try {
+        protoReq = proto.SessionSyncRequest.fromBuffer(request.payload);
+      } on Object catch (error) {
+        throw V3ProtocolException(
+          proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+          'Invalid SessionSyncRequest protobuf: $error',
+        );
+      }
       sessionId = protoReq.sessionId;
       tailSeq = protoReq.tailSeq.toInt();
       knownTailRev = null;
@@ -1362,7 +1536,14 @@ class V3WorkspaceService {
         requiredCapability: MeshScope.sessionRead,
       );
     }
+    if ((readOnly || request.isEarlyData) && !_hasKnownSession(sessionId)) {
+      throw V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+        'No session $sessionId',
+      );
+    }
 
+    _knownSessions.add(sessionId);
     final engine = syncHub.sessionEngine(sessionId);
     final sync = engine.syncSession(
       knownChunkHashes: knownChunkHashes,
@@ -1371,7 +1552,7 @@ class V3WorkspaceService {
       maxInlineChunks: maxInlineChunks,
     );
 
-    if (!readOnly && _peers.containsKey(peerId)) {
+    if (!readOnly && !request.isEarlyData && _peers.containsKey(peerId)) {
       syncHub.subscribe(
         peerId: peerId,
         streamId: sessionId,
@@ -1379,8 +1560,8 @@ class V3WorkspaceService {
         ackedSeq: sync.eventSeq,
         ackedEpoch: sync.epoch,
       );
+      blobAuthorizer.allowPeerSession(peerId, sessionId);
     }
-    blobAuthorizer.allowPeerSession(peerId, sessionId);
 
     return _encodeJson({
       'sessionId': sync.sessionId,
@@ -1487,22 +1668,36 @@ class V3WorkspaceService {
   }) async {
     final params = _decodeJsonMap(request.payload);
     final interactionId = params['interactionId'] as String? ?? '';
-    final sessionId = params['sessionId'] as String? ?? '';
+    final clientSessionId = params['sessionId'] as String? ?? '';
     if (interactionId.isEmpty) {
       throw const V3ProtocolException(
         proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
         'interactionId is required',
       );
     }
-    if (allowedSessions != null &&
-        sessionId.isNotEmpty &&
-        !allowedSessions.contains(sessionId)) {
-      throw V3ProtocolException(
-        proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
-        'Peer is not authorized for session $sessionId',
-        requiredCapability: MeshScope.sessionInteract,
+    final authoritativeSessionId = _authoritativeSessionForInteraction(
+      interactionId,
+    );
+    if (allowedSessions != null) {
+      if (authoritativeSessionId == null ||
+          authoritativeSessionId.isEmpty ||
+          !allowedSessions.contains(authoritativeSessionId)) {
+        throw V3ProtocolException(
+          proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+          'Peer is not authorized for interaction $interactionId',
+          requiredCapability: MeshScope.sessionInteract,
+        );
+      }
+    }
+    if (authoritativeSessionId != null &&
+        clientSessionId.isNotEmpty &&
+        clientSessionId != authoritativeSessionId) {
+      throw const V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'sessionId does not match interaction owner',
       );
     }
+    final sessionId = authoritativeSessionId ?? clientSessionId;
     final chosenOptionId = params['chosenOptionId'] as String? ?? '';
     final freeformText = params['freeformText'] as String? ?? '';
     final approved = params['approved'] as bool? ?? true;
@@ -1570,6 +1765,12 @@ class V3WorkspaceService {
     }
     final sinceSeq = (params['sinceSeq'] as num?)?.toInt() ?? 0;
     final limit = (params['limit'] as num?)?.toInt() ?? 256;
+    if (limit <= 0) {
+      throw const V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'limit must be positive',
+      );
+    }
     final readOnly = params['readOnly'] == true;
     if (request.isEarlyData && !readOnly) {
       throw const V3ProtocolException(
@@ -1578,14 +1779,21 @@ class V3WorkspaceService {
         retryable: true,
       );
     }
+    if ((readOnly || request.isEarlyData) && !_hasKnownBoard(boardKey)) {
+      throw V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+        'No board $boardKey',
+      );
+    }
 
+    _knownBoards.add(boardKey);
     final board = syncHub.boardStream(boardKey);
     final delta = board.eventsSince(
       sinceSeq,
       limit: limit,
       includePresence: true,
     );
-    if (!readOnly && _peers.containsKey(peerId)) {
+    if (!readOnly && !request.isEarlyData && _peers.containsKey(peerId)) {
       syncHub.subscribe(
         peerId: peerId,
         streamId: boardKey,
@@ -1712,22 +1920,85 @@ class V3WorkspaceService {
       }
     }
 
-    final BlobByteChannel channel = switch (stream) {
+    // Forbid blob.put writes during QUIC 0-RTT early data or for read-only
+    // peers lacking sessionInteract.
+    final canUpload =
+        !stream.isEarlyData &&
+        (authGuard == null ||
+            _checkScope(
+              authGuard,
+              peerId,
+              MeshScope.sessionInteract,
+              consumeOnce: false,
+            ) is AuthAllowed);
+    final transfer = canUpload ? _blobTransfer : _blobTransferReadOnly;
+
+    final _ManagedBlobChannel channel = switch (stream) {
       V3IncomingRawStream(:final prefixByte, stream: final raw) =>
         V3RawBlobByteChannel.inbound(raw, prefixByte: prefixByte),
       V3IncomingFramedStream(:final prefixByte, stream: final framed) =>
         V3FramedBlobByteChannel.inbound(framed, prefixByte: prefixByte),
     };
-    unawaited(
-      _blobTransfer.serve(channel, peerId: peerId).catchError((Object _) {
-        channel.reset();
-      }),
-    );
+    final attached = _peers[peerId];
+    attached?.addBlobChannel(channel);
+    unawaited(() async {
+      var failed = false;
+      try {
+        await transfer.serve(channel, peerId: peerId);
+      } on Object {
+        failed = true;
+      } finally {
+        attached?.removeBlobChannel(channel);
+        if (failed) {
+          channel.reset();
+        } else {
+          channel.dispose();
+        }
+      }
+    }());
   }
 
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
+
+  bool _hasKnownSession(String sessionId) =>
+      _knownSessions.contains(sessionId) ||
+      syncHub.catalog.sessions.containsKey(sessionId) ||
+      _findThread(sessionId) != null;
+
+  bool _hasKnownBoard(String boardKey) =>
+      _knownBoards.contains(boardKey) ||
+      syncHub.catalog.boards.containsKey(boardKey);
+
+  String? _authoritativeSessionForInteraction(String interactionId) {
+    final resolved = syncHub.interactions.resolutionFor(interactionId);
+    if (resolved != null && resolved.sessionId.isNotEmpty) {
+      return resolved.sessionId;
+    }
+    final tracked = _sessionByInteraction[interactionId];
+    if (tracked != null && tracked.isNotEmpty) {
+      return tracked;
+    }
+    for (final thread in workspace.threads) {
+      if (thread.pendingInteraction?.id == interactionId) {
+        final sessionId = WorkspaceBridge.idOf(thread);
+        _sessionByInteraction[interactionId] = sessionId;
+        return sessionId;
+      }
+    }
+    return null;
+  }
+
+  bool _sameScreenCapability(CatalogScreenCapability next) {
+    final prev = _lastScreenCapability;
+    if (prev == null) return false;
+    return prev.enabled == next.enabled &&
+        prev.canControl == next.canControl &&
+        prev.permissionScreen == next.permissionScreen &&
+        prev.permissionInput == next.permissionInput &&
+        prev.viewing == next.viewing;
+  }
 
   AgentThread? _findThread(String sessionId) {
     for (final thread in workspace.threads) {
@@ -1810,7 +2081,15 @@ class V3WorkspaceService {
 
   static Map<String, Object?> _decodeJsonMap(Uint8List payload) {
     if (payload.isEmpty) return const {};
-    final decoded = jsonDecode(utf8.decode(payload));
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(payload));
+    } on FormatException catch (error) {
+      throw V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'Invalid JSON payload: ${error.message}',
+      );
+    }
     if (decoded is! Map<String, Object?>) {
       throw const V3ProtocolException(
         proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
@@ -1836,6 +2115,10 @@ class V3WorkspaceService {
       connection.negotiatedAlpn == proto.alpnV3;
 }
 
+abstract interface class _ManagedBlobChannel implements BlobByteChannel {
+  void dispose();
+}
+
 final class _AttachedV3Peer {
   _AttachedV3Peer({
     required this.peerId,
@@ -1853,10 +2136,23 @@ final class _AttachedV3Peer {
   bool away;
   final void Function()? unsubscribeRevocation;
 
+  final Set<_ManagedBlobChannel> _activeBlobChannels = {};
   V3RoutedFramedStream? _pushStream;
   Future<V3RoutedFramedStream>? _openingPush;
   Future<void> _sendChain = Future<void>.value();
   bool _disposed = false;
+
+  void addBlobChannel(_ManagedBlobChannel channel) {
+    if (_disposed) {
+      channel.reset();
+      return;
+    }
+    _activeBlobChannels.add(channel);
+  }
+
+  void removeBlobChannel(_ManagedBlobChannel channel) {
+    _activeBlobChannels.remove(channel);
+  }
 
   void enqueuePush(
     int subscriptionId,
@@ -1907,18 +2203,29 @@ final class _AttachedV3Peer {
     }
   }
 
-  Future<void> dispose() async {
+  Future<void> dispose({bool closePeer = false}) async {
     if (_disposed) return;
     _disposed = true;
     unsubscribeRevocation?.call();
+    final blobs = List<_ManagedBlobChannel>.of(_activeBlobChannels);
+    _activeBlobChannels.clear();
+    for (final blob in blobs) {
+      blob.reset();
+    }
     final stream = _pushStream;
     _pushStream = null;
     if (stream != null && !stream.isClosed) {
       stream.reset();
     }
     await _sendChain;
+    if (closePeer && !peer.isClosed) {
+      await peer.close();
+    }
   }
 }
+
+const int _blobReadHighWatermarkBytes = 512 * 1024;
+const int _blobReadLowWatermarkBytes = 128 * 1024;
 
 /// Adapts a [V3RawStream] into a [BlobByteChannel] for [BlobTransferSession].
 ///
@@ -1926,7 +2233,7 @@ final class _AttachedV3Peer {
 /// prefix consumed by `V3Router`) and [outbound] on the client side (strips
 /// the leading `0x04` prefix written by `BlobTransferSession`, because
 /// `V3Router.openBlob` already prefixes it).
-class V3RawBlobByteChannel implements BlobByteChannel {
+class V3RawBlobByteChannel implements _ManagedBlobChannel {
   V3RawBlobByteChannel._(
     this._stream, {
     int? prependPrefixByte,
@@ -1935,7 +2242,12 @@ class V3RawBlobByteChannel implements BlobByteChannel {
        _stripOutboundPrefix = stripFirstPrefixByte {
     _sub = _stream.bytes.listen(
       (chunk) {
+        if (_disposed) return;
         _queue.addLast(chunk);
+        _bufferedBytes += chunk.length;
+        if (_bufferedBytes >= _blobReadHighWatermarkBytes && !_sub.isPaused) {
+          _sub.pause();
+        }
         _wakeWaiter();
       },
       onError: (Object error, StackTrace stack) {
@@ -1969,12 +2281,14 @@ class V3RawBlobByteChannel implements BlobByteChannel {
   final V3RawStream _stream;
   late final StreamSubscription<Uint8List> _sub;
   final Queue<Uint8List> _queue = Queue<Uint8List>();
+  int _bufferedBytes = 0;
   Completer<void>? _waiter;
   int? _prependPrefix;
   bool _stripOutboundPrefix;
   Object? _error;
   bool _done = false;
   bool _finished = false;
+  bool _disposed = false;
 
   void _wakeWaiter() {
     final waiter = _waiter;
@@ -1986,6 +2300,9 @@ class V3RawBlobByteChannel implements BlobByteChannel {
 
   @override
   Future<Uint8List?> read({int maxBytes = 65536}) async {
+    if (maxBytes <= 0) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be positive');
+    }
     final prefix = _prependPrefix;
     if (prefix != null) {
       _prependPrefix = null;
@@ -2001,21 +2318,29 @@ class V3RawBlobByteChannel implements BlobByteChannel {
       await waiter.future;
     }
     final next = _queue.removeFirst();
-    if (next.length <= maxBytes) return next;
-    _queue.addFirst(Uint8List.sublistView(next, maxBytes));
-    return Uint8List.fromList(Uint8List.sublistView(next, 0, maxBytes));
+    final Uint8List out;
+    if (next.length <= maxBytes) {
+      out = next;
+    } else {
+      _queue.addFirst(Uint8List.sublistView(next, maxBytes));
+      out = Uint8List.fromList(Uint8List.sublistView(next, 0, maxBytes));
+    }
+    _bufferedBytes -= out.length;
+    if (_bufferedBytes <= _blobReadLowWatermarkBytes &&
+        _sub.isPaused &&
+        !_disposed) {
+      _sub.resume();
+    }
+    return out;
   }
 
   @override
   Future<void> write(List<int> data) async {
     var slice = data;
     if (_stripOutboundPrefix && slice.isNotEmpty) {
-      if (slice.length == 1 && slice[0] == BlobTransferCodec.streamKindBlob) {
-        _stripOutboundPrefix = false;
-        return;
-      }
+      _stripOutboundPrefix = false;
       if (slice[0] == BlobTransferCodec.streamKindBlob) {
-        _stripOutboundPrefix = false;
+        if (slice.length == 1) return;
         slice = slice.sublist(1);
       }
     }
@@ -2031,17 +2356,27 @@ class V3RawBlobByteChannel implements BlobByteChannel {
   }
 
   @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _prependPrefix = null;
+    _queue.clear();
+    _bufferedBytes = 0;
+    _done = true;
+    unawaited(_sub.cancel());
+    _wakeWaiter();
+  }
+
+  @override
   void reset() {
     _finished = true;
-    unawaited(_sub.cancel());
+    dispose();
     _stream.reset();
-    _done = true;
-    _wakeWaiter();
   }
 }
 
 /// Adapts a [V3FramedStream] into a [BlobByteChannel] for [BlobTransferSession].
-class V3FramedBlobByteChannel implements BlobByteChannel {
+class V3FramedBlobByteChannel implements _ManagedBlobChannel {
   V3FramedBlobByteChannel._(
     this._stream, {
     int? prependPrefixByte,
@@ -2050,8 +2385,13 @@ class V3FramedBlobByteChannel implements BlobByteChannel {
        _stripOutboundPrefix = stripFirstPrefixByte {
     _sub = _stream.frames.listen(
       (frame) {
+        if (_disposed) return;
         final wire = frame.encodeWire();
         _readQueue.addLast(wire);
+        _bufferedBytes += wire.length;
+        if (_bufferedBytes >= _blobReadHighWatermarkBytes && !_sub.isPaused) {
+          _sub.pause();
+        }
         _wakeWaiter();
       },
       onError: (Object error, StackTrace stack) {
@@ -2085,13 +2425,16 @@ class V3FramedBlobByteChannel implements BlobByteChannel {
   final V3FramedStream _stream;
   late final StreamSubscription<V3Frame> _sub;
   final Queue<Uint8List> _readQueue = Queue<Uint8List>();
+  int _bufferedBytes = 0;
   final BytesBuilder _writeBuf = BytesBuilder(copy: false);
+  Future<void> _writeChain = Future<void>.value();
   Completer<void>? _waiter;
   int? _prependPrefix;
   bool _stripOutboundPrefix;
   Object? _error;
   bool _done = false;
   bool _finished = false;
+  bool _disposed = false;
 
   void _wakeWaiter() {
     final waiter = _waiter;
@@ -2103,6 +2446,9 @@ class V3FramedBlobByteChannel implements BlobByteChannel {
 
   @override
   Future<Uint8List?> read({int maxBytes = 65536}) async {
+    if (maxBytes <= 0) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be positive');
+    }
     final prefix = _prependPrefix;
     if (prefix != null) {
       _prependPrefix = null;
@@ -2118,22 +2464,37 @@ class V3FramedBlobByteChannel implements BlobByteChannel {
       await waiter.future;
     }
     final next = _readQueue.removeFirst();
-    if (next.length <= maxBytes) return next;
-    _readQueue.addFirst(Uint8List.sublistView(next, maxBytes));
-    return Uint8List.fromList(Uint8List.sublistView(next, 0, maxBytes));
+    final Uint8List out;
+    if (next.length <= maxBytes) {
+      out = next;
+    } else {
+      _readQueue.addFirst(Uint8List.sublistView(next, maxBytes));
+      out = Uint8List.fromList(Uint8List.sublistView(next, 0, maxBytes));
+    }
+    _bufferedBytes -= out.length;
+    if (_bufferedBytes <= _blobReadLowWatermarkBytes &&
+        _sub.isPaused &&
+        !_disposed) {
+      _sub.resume();
+    }
+    return out;
   }
 
   @override
-  Future<void> write(List<int> data) async {
+  Future<void> write(List<int> data) {
+    final copy = Uint8List.fromList(data);
+    final next = _writeChain.then((_) => _writeSerialized(copy));
+    _writeChain = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> _writeSerialized(Uint8List data) async {
     var slice = data;
     if (_stripOutboundPrefix && slice.isNotEmpty) {
-      if (slice.length == 1 && slice[0] == BlobTransferCodec.streamKindBlob) {
-        _stripOutboundPrefix = false;
-        return;
-      }
+      _stripOutboundPrefix = false;
       if (slice[0] == BlobTransferCodec.streamKindBlob) {
-        _stripOutboundPrefix = false;
-        slice = slice.sublist(1);
+        if (slice.length == 1) return;
+        slice = Uint8List.sublistView(slice, 1);
       }
     }
     if (slice.isEmpty) return;
@@ -2142,6 +2503,12 @@ class V3FramedBlobByteChannel implements BlobByteChannel {
     while (_writeBuf.length >= BlobTransferCodec.frameHeaderLength) {
       final all = _writeBuf.takeBytes();
       final bodyLen = (all[0] << 24) | (all[1] << 16) | (all[2] << 8) | all[3];
+      if (bodyLen > BlobTransferCodec.maxFrameBodyLength) {
+        throw BlobProtocolException(
+          'Blob frame body length $bodyLen exceeds maximum '
+          '${BlobTransferCodec.maxFrameBodyLength}',
+        );
+      }
       final frameTotal = BlobTransferCodec.frameHeaderLength + bodyLen;
       if (all.length < frameTotal) {
         _writeBuf.add(all);
@@ -2165,17 +2532,28 @@ class V3FramedBlobByteChannel implements BlobByteChannel {
 
   @override
   Future<void> finish() async {
+    await _writeChain;
     if (_finished) return;
     _finished = true;
     await _stream.finish();
   }
 
   @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _prependPrefix = null;
+    _readQueue.clear();
+    _bufferedBytes = 0;
+    _done = true;
+    unawaited(_sub.cancel());
+    _wakeWaiter();
+  }
+
+  @override
   void reset() {
     _finished = true;
-    unawaited(_sub.cancel());
+    dispose();
     _stream.reset();
-    _done = true;
-    _wakeWaiter();
   }
 }
