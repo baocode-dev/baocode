@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" role="img" aria-label="风向">
+  <rect width="40" height="40" rx="10" fill="#142436"/>
+  <path d="M8 15h18a5 5 0 1 0-5-5M8 21h24M8 27h14a4 4 0 1 1-4 4" fill="none" stroke="#5eead4" stroke-width="2.5" stroke-linecap="round"/>
+</svg>
