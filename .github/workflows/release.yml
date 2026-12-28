@@ -62,10 +62,8 @@ jobs:
           esac
           echo "editions=$editions" >> "$GITHUB_OUTPUT"
 
-  # No remote protocol changes in this fork. Pin the published server list
-  # built from the upstream commit whose server sources this tree has
-  # (845971ee, BaoCode 2.0.15, RemoteProtocol.version 15): an app and a server of another
-  # protocol version do not talk. Verify its digest and every target.
+  # The pinned upstream server speaks RemoteProtocol 15. It may lack local
+  # server changes. Verify its manifest digest and all targets before packaging.
   remote:
     name: Check remote server downloads
     needs: check

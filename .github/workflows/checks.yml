@@ -1,14 +1,15 @@
 # Keeps the code analyzable and its tests passing.
 #
-#   A pull request, a push to main   flutter analyze (infos too), and the
-#                                    Dart files changed formatted
-#   Each night, Actions → Checks →   the tests: the app's in shards, each
-#   Run workflow                     package's on its own
+#   A pull request, a push to main   flutter analyze (infos too), the Dart
+#                                    files changed formatted, and the tests
+#                                    for the changed modules/packages
+#   Each night, Actions → Checks →   the full tests: the app's in shards,
+#   Run workflow                     each package's on its own
 #
 # On Linux, the cheapest runner and the one least queued: the tests whose
 # platform matters run under TargetPlatformVariant anyway. The whole suite
-# is too slow for every pull request; a night's failure mails whoever last
-# changed the schedule.
+# is too slow for every pull request; the quick job runs only what changed,
+# and a night's failure mails whoever last changed the schedule.
 name: Checks
 
 on:
@@ -76,6 +77,101 @@ jobs:
             echo "::error::Not formatted: run dart format on the files above"
             exit 1
           fi
+
+  quick:
+    name: Quick tests
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+      - id: iroh
+        uses: ./.github/actions/bao-iroh-prebuilt
+      - if: steps.iroh.outputs.hit != 'true'
+        uses: ./.github/actions/setup-rust
+      - run: flutter pub get
+      - name: Run tests for the changed modules and packages
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        shell: python
+        run: |
+          import os
+          import subprocess
+          from pathlib import Path
+
+          # Checkout uses the merge commit for PRs. For a push include every
+          # commit in the range, even when its base is outside the shallow clone.
+          def known(ref):
+              return bool(ref and set(ref) != {'0'}) and subprocess.run(
+                  ['git', 'rev-parse', '--quiet', '--verify', ref + '^{commit}'],
+                  stdout=subprocess.DEVNULL,
+              ).returncode == 0
+
+          ref = os.environ['BEFORE']
+          if os.environ['EVENT'] == 'pull_request':
+              ref = 'HEAD^1' if known('HEAD^2') else os.environ['BASE']
+          if ref and set(ref) != {'0'} and not known(ref):
+              subprocess.run(['git', 'fetch', '--no-tags', '--depth=1', 'origin', ref])
+          smoke = not known(ref)
+          if smoke:
+              ref = 'HEAD^1'
+
+          roots, packages = set(), set()
+          if known(ref):
+              names = subprocess.check_output(
+                  ['git', 'diff', '--name-only', '-z', '--no-renames', ref, 'HEAD']
+              )
+              for name in names.split(b'\0'):
+                  if not name:
+                      continue
+                  file = Path(os.fsdecode(name))
+                  parts = file.parts
+                  if str(file) in ('pubspec.yaml', 'pubspec.lock', 'analysis_options.yaml',
+                                   'test/flutter_test_config.dart', '.github/workflows/checks.yml'):
+                      smoke = True
+                  elif parts[0] == 'test' and file.name.endswith('_test.dart') and file.is_file():
+                      roots.add(file)
+                  elif parts[0] in ('lib', 'test') and len(parts) >= 2:
+                      module = parts[1] if len(parts) > 2 else file.stem
+                      directory = Path('test') / module
+                      direct = Path('test') / (module + '_test.dart')
+                      if directory.is_dir() and any(directory.rglob('*_test.dart')):
+                          roots.add(directory)
+                      elif not direct.is_file():
+                          smoke = True
+                      if direct.is_file():
+                          roots.add(direct)
+                  elif parts[0] == 'packages' and len(parts) > 2:
+                      package = Path(*parts[:2])
+                      if (package / 'test').is_dir():
+                          packages.add(package)
+                  elif parts[0] == 'tool':
+                      roots.add(Path('test/tool'))
+
+          if smoke:
+              roots.update(map(Path, ['test/update/version_test.dart', 'test/tool', 'test/l10n']))
+              packages.update(map(Path, ['packages/bao_remote', 'packages/bao_screen']))
+          # Pass paths as distinct arguments and avoid running a test twice
+          # when its containing directory was selected too.
+          targets = [str(p) for p in sorted(roots) if roots.isdisjoint(p.parents)]
+          if targets:
+              print('Root test targets', targets, flush=True)
+              subprocess.run(['flutter', 'test', '--no-pub', *targets], check=True)
+          for package in sorted(packages):
+              print('Package tests', package, flush=True)
+              subprocess.run(['flutter', 'test', '--no-pub'], cwd=package, check=True)
+          if not targets and not packages:
+              print('No matching Dart tests.')
 
   kernels:
     name: Kernels
@@ -150,6 +246,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Every workspace package with a test/ directory, plus the app in four
+        # shards. packages/bao_remote uses package:test; flutter test runs it too.
         include:
           - { dir: ., shard: '0' }
           - { dir: ., shard: '1' }
@@ -162,6 +260,8 @@ jobs:
           - { dir: packages/bao_link }
           - { dir: packages/bao_markdown }
           - { dir: packages/bao_pty }
+          - { dir: packages/bao_remote }
+          - { dir: packages/bao_screen }
           - { dir: packages/bao_websearch }
           - { dir: packages/bao_xterm }
     steps:
@@ -185,7 +285,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           if [ -n "$SHARD" ]; then
-            flutter test --total-shards 4 --shard-index "$SHARD"
+            flutter test --no-pub --total-shards 4 --shard-index "$SHARD"
           else
-            flutter test
+            flutter test --no-pub
           fi
