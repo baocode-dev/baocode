@@ -14,6 +14,8 @@ import 'package:bao_link/v3.dart';
 import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/client.dart' show RemoteProtocol, RemoteTarget;
 import 'package:bao_remote/server.dart' show RemoteServer, RpcPeer;
+import 'package:baocode/bots/bot_folders.dart';
+import 'package:baocode/bots/bots.dart';
 import 'package:baocode/link/desktop_v3_runtime.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/link_platform.dart';
@@ -1417,11 +1419,21 @@ void main() {
       );
       expect(forwarded, ['ping:', 'open:sess-allowed', 'send:sess-allowed']);
 
-      // Disallowed session, missing session, files, and global state fail closed.
+      // Disallowed session, missing session, bot/project smuggling, draft, files,
+      // and global state fail closed.
       for (final req in [
         makeReq(LinkMethods.open, const {'session': 'sess-other'}),
         makeReq(LinkMethods.send, const {'session': 'sess-other'}),
         makeReq(LinkMethods.open, const {}),
+        makeReq(LinkMethods.draft, const {'project': '/demo'}),
+        makeReq(LinkMethods.send, const {
+          'session': 'sess-allowed',
+          'bot': 'bot-1',
+        }),
+        makeReq(LinkMethods.polishPrompt, const {
+          'session': 'sess-allowed',
+          'project': '/demo',
+        }),
         makeReq(LinkMethods.read, const {'project': '/demo', 'path': 'a.txt'}),
         makeReq(LinkMethods.state, const {}),
       ]) {
@@ -1454,7 +1466,15 @@ void main() {
           authorizer: V3BlobScopeAuthorizer(),
         );
         await blobStore.init();
+        final bots = Bots(workspace: workspace, folders: MemoryBotFolders());
+        await bots.start();
+        final allowedBot = bots.save(
+          name: 'Allowed',
+          identity: '',
+          abilities: const {},
+        );
         addTearDown(() async {
+          bots.dispose();
           await blobStore.close();
           workspace.dispose();
         });
@@ -1464,6 +1484,7 @@ void main() {
           workspace: workspace,
           syncHub: syncHub,
           blobStore: blobStore,
+          bots: bots,
           fallbackRpcHandler: (peerId, method, params) async {
             forwarded.add('$method:${params['project'] ?? ''}');
             return {'ok': true};
@@ -1492,7 +1513,7 @@ void main() {
             allowlistedPeer,
             CapabilityGrant(
               scope: MeshScope.filesProject,
-              allowlist: const ['/demo'],
+              allowlist: ['/demo', allowedBot.folder],
               duration: CapabilityGrantDuration.permanent,
             ),
           );
@@ -1567,13 +1588,32 @@ void main() {
             ),
           ),
         );
+        // `files` and `folder` ignore `params['bot']` in WorkspaceBridge, so
+        // supplying an allowed bot alongside `/secret` must be rejected.
+        for (final method in const [LinkMethods.files, LinkMethods.folder]) {
+          await expectLater(
+            allowlistedCallbacks.onRpc(
+              makeReq(method, {'bot': allowedBot.id, 'project': '/secret'}),
+            ),
+            throwsA(
+              isA<V3ProtocolException>().having(
+                (e) => e.code,
+                'code',
+                pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+              ),
+            ),
+          );
+        }
         await allowlistedCallbacks.onRpc(
           makeReq(LinkMethods.files, const {'project': '/demo'}),
         );
         await allowlistedCallbacks.onRpc(
           makeReq(LinkMethods.read, const {'project': 'demo'}),
         );
-        expect(forwarded, ['files:/demo', 'read:demo']);
+        await allowlistedCallbacks.onRpc(
+          makeReq(LinkMethods.read, {'bot': allowedBot.id}),
+        );
+        expect(forwarded, ['files:/demo', 'read:demo', 'read:']);
       },
     );
 

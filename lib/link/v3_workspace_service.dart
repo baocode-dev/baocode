@@ -1311,6 +1311,15 @@ class V3WorkspaceService {
                 requiredCapability: MeshScope.sessionRead,
               );
             }
+            if (params['bot'] != null || params['project'] != null) {
+              throw V3ProtocolException(
+                proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+                'Legacy method ${request.method} cannot target bot or project for session-scoped peers',
+                requiredCapability: requiredScopeForLegacyMethod(
+                  request.method,
+                ),
+              );
+            }
             final sessionId = params['session'];
             if (sessionId is! String || !allowedSessions.contains(sessionId)) {
               throw V3ProtocolException(
@@ -1324,7 +1333,7 @@ class V3WorkspaceService {
           }
           final scope = requiredScopeForLegacyMethod(request.method);
           final Object? detail = scope == MeshScope.filesProject
-              ? _resolveLegacyProjectDetail(params)
+              ? _resolveLegacyProjectDetail(request.method, params)
               : null;
           _requireScope(authGuard, peerId, scope, detail: detail);
           final Object? result;
@@ -1373,7 +1382,6 @@ class V3WorkspaceService {
     LinkMethods.output,
     LinkMethods.watchOutput,
     LinkMethods.unwatchOutput,
-    LinkMethods.draft,
     LinkMethods.polishPrompt,
     LinkMethods.cancelPolishPrompt,
   };
@@ -1414,17 +1422,26 @@ class V3WorkspaceService {
     _ => MeshScope.sessionInteract,
   };
 
-  String? _resolveLegacyProjectDetail(Map<String, Object?> params) {
-    final botRef = params['bot'];
-    if (botRef is String && botRef.isNotEmpty) {
-      final botList = bots?.bots ?? const [];
-      for (final bot in botList) {
-        if (bot.id == botRef) return bot.folder;
+  String? _resolveLegacyProjectDetail(
+    String method,
+    Map<String, Object?> params,
+  ) {
+    // WorkspaceBridge handles `files` and `folder` solely via `params['project']`
+    // and ignores `params['bot']`, so never let a bot parameter satisfy allowlist.
+    final usesBotFolder =
+        method != LinkMethods.files && method != LinkMethods.folder;
+    if (usesBotFolder) {
+      final botRef = params['bot'];
+      if (botRef is String && botRef.isNotEmpty) {
+        final botList = bots?.bots ?? const [];
+        for (final bot in botList) {
+          if (bot.id == botRef) return bot.folder;
+        }
+        throw V3ProtocolException(
+          proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+          'Unknown bot $botRef',
+        );
       }
-      throw V3ProtocolException(
-        proto.ErrorCode.ERROR_CODE_NOT_FOUND,
-        'Unknown bot $botRef',
-      );
     }
     final projRef = params['project'];
     if (projRef is String && projRef.isNotEmpty) {
