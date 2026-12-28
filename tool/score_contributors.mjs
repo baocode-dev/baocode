@@ -881,7 +881,7 @@ export function renderContributorsMarkdown(ledger) {
       const highlight = top
         ? `[#${top.number}](https://github.com/${repo}/pull/${top.number}) ${truncateText(top.title, 48)}`
         : c.issueCount > 0
-          ? `${c.issueCount} accepted issue${c.issueCount === 1 ? '' : 's'}`
+          ? `${c.issueCount} accepted issue${c.issueCount === 1 ? '' : 's'}${c.rootCauseIssueCount > 0 ? ` (${c.rootCauseIssueCount} root-cause)` : ''}`
           : '—';
       lines.push(
         `| ${rank} | ${profile} | **${c.tier}** | **${formatNumber(c.totalPoints)}** | ${c.prCount} | ${c.issueCount} | ${formatNumber(c.avgQuality)} | ${formatNumber(c.avgDesign)} | ${formatPercent(c.cleanMergeRate)} | ${specs} | ${highlight} |`,

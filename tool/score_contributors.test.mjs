@@ -495,6 +495,11 @@ test('renderContributorsMarkdown: deterministic output and Markdown escaping', (
           author: 'alice',
           title: 'fix(chat): handle pipe | char\nin title',
         }),
+        makeIssue({
+          number: 902,
+          author: 'bob',
+          tier: 'issue_root_cause',
+        }),
       ],
     },
     { now: '2026-12-28T00:00:00.000Z' },
@@ -505,6 +510,7 @@ test('renderContributorsMarkdown: deterministic output and Markdown escaping', (
   assert.match(md1, /\[@alice\]\(https:\/\/github\.com\/alice\)/);
   assert.match(md1, /handle pipe \\\| char in title/);
   assert.match(md1, /\[#901\]\(https:\/\/github\.com\/baocode-dev\/baocode\/pull\/901\)/);
+  assert.match(md1, /1 accepted issue \(1 root-cause\)/);
 });
 
 test('CLI upsert + recompute --check end-to-end in isolated temp dir', async () => {
