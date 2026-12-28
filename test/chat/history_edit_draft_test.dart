@@ -753,8 +753,8 @@ void main() {
       first.replace(first.length, first.length, ' newer draft');
       await tester.pump();
 
-      // End the active turn and promote the queued message into history items.
-      session.stop();
+      // End the active turn cleanly so the queued message promotes into history.
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
       await tester.pump();
       cli.push({
         'type': 'command_lifecycle',

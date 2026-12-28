@@ -494,6 +494,9 @@ class PluginKernel
   bool get interruptStopsBackgroundTasks => true;
 
   @override
+  bool get holdsQueuedOnError => false;
+
+  @override
   Future<bool> cancelQueued(String turnId) async {
     if (_disposed || !_created) return false;
     try {
