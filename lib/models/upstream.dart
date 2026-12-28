@@ -16,6 +16,7 @@ class RemoteModel {
     this.efforts,
     this.images,
     this.kind,
+    this.fast = false,
   });
 
   final String id;
@@ -31,6 +32,9 @@ class RemoteModel {
   /// What it is for, where the upstream says (OpenRouter's output
   /// modalities, SiliconFlow's type); else it goes by its name.
   final ModelKind? kind;
+
+  /// Whether the upstream advertises the `priority` service tier (Fast).
+  final bool fast;
 }
 
 /// How [ModelProvider.baseUrl] is read, as each protocol's SDK has it:
@@ -577,10 +581,25 @@ List<RemoteModel> parseModelList(Object? json) {
           _ => null,
         },
         kind: _kindOf(item),
+        fast: _hasPriorityTier(item['service_tiers']),
       ),
     );
   }
   return models;
+}
+
+/// Whether `service_tiers` advertises the `priority` tier (Magpie's Fast).
+bool _hasPriorityTier(Object? raw) {
+  if (raw is! List) return false;
+  for (final entry in raw) {
+    final id = switch (entry) {
+      final String value => value,
+      {'id': final String value} => value,
+      _ => null,
+    };
+    if (id?.trim().toLowerCase() == 'priority') return true;
+  }
+  return false;
 }
 
 /// What a listed model is for, where its entry says: magpie's `kind`, what
@@ -639,6 +658,7 @@ List<ProviderModel> mergeModelList(
           contextWindow: () => remote.contextWindow,
           efforts: () => remote.efforts,
           images: remote.images ?? true,
+          fast: remote.fast,
           kind: () => _listedKind(remote),
           enabled: enable.contains(model.id) ? true : null,
         )
@@ -672,6 +692,7 @@ List<ProviderModel> mergeModelList(
         contextWindow: remote.contextWindow,
         efforts: remote.efforts,
         images: remote.images ?? true,
+        fast: remote.fast,
         enabled: enable.contains(remote.id),
         kind: _listedKind(remote),
       ),

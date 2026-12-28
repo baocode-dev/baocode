@@ -220,8 +220,7 @@ Future<void> downloadFrom(
 /// messages on the same connection are not held up long behind it.
 const _rangeLength = 512 * 1024;
 
-/// Writes [from], a file of [files]' host, to [to] here: a stretch at a
-/// time where it can be, nothing left of it when given up or failed.
+/// Downloads [from] beside [to]. Only a complete, closed file replaces [to].
 Future<void> _download(
   IdeHostFiles files,
   String from,
@@ -229,40 +228,92 @@ Future<void> _download(
   FileProgress? onFile,
   Future<void>? cancel,
 }) async {
-  final file = File(to);
-  await file.parent.create(recursive: true);
-  if (files is! IdeRangeFiles) {
-    await file.writeAsBytes(await files.readBytes(from));
-    return;
-  }
-  final ranges = files as IdeRangeFiles;
   var cancelled = false;
   unawaited(cancel?.then((_) => cancelled = true));
-  final sink = file.openWrite();
-  var done = false;
-  try {
+  void check() {
+    if (cancelled) throw const TransferCancelledException();
+  }
+
+  Future<int> receive(RandomAccessFile output) async {
+    check();
+    final ranges = files is IdeRangeFiles ? files as IdeRangeFiles : null;
+    if (ranges == null) {
+      final bytes = await files.readBytes(from);
+      check();
+      await output.writeFrom(bytes);
+      return bytes.length;
+    }
+    int? expected;
     var offset = 0;
-    while (true) {
-      if (cancelled) throw const TransferCancelledException();
+    do {
       final (:bytes, :size) = await ranges.readRange(
         from,
         offset,
         _rangeLength,
         cancel: cancel,
       );
-      if (cancelled) throw const TransferCancelledException();
-      sink.add(bytes);
+      check();
+      expected ??= size;
+      if (size != expected ||
+          bytes.length > expected - offset ||
+          bytes.length > _rangeLength) {
+        throw FileSystemException('Inconsistent download size', from);
+      }
+      if (bytes.isEmpty && offset < expected) {
+        throw FileSystemException('Unexpected end of file', from);
+      }
+      await output.writeFrom(bytes);
+      check();
       offset += bytes.length;
-      onFile?.call(offset, size);
-      if (bytes.isEmpty || offset >= size) break;
+      onFile?.call(offset, expected);
+    } while (offset < expected);
+    return expected;
+  }
+
+  final parent = await File(to).parent.create(recursive: true);
+  final staging = await parent.createTemp('.baocode-download-');
+  try {
+    final part = File(p.join(staging.path, 'part'));
+    final output = await part.open(mode: FileMode.write);
+    final int expected;
+    try {
+      expected = await receive(output);
+      await output.flush();
+    } on Object {
+      check();
+      rethrow;
+    } finally {
+      await output.close();
     }
-    done = true;
-  } on Object {
-    if (cancelled) throw const TransferCancelledException();
-    rethrow;
+    final staged = await part.stat();
+    if (staged.size != expected) {
+      throw FileSystemException('Incomplete download', from);
+    }
+
+    // A rename installs the staged file's permissions along with its bytes.
+    final type = await FileSystemEntity.type(to, followLinks: false);
+    if (type == FileSystemEntityType.file &&
+        (Platform.isMacOS || Platform.isLinux)) {
+      final current = await FileStat.stat(to);
+      if (current.type != type) throw IdeFileConflictException(to);
+      final mode = current.mode & 0x1ff;
+      if (mode != (staged.mode & 0x1ff)) {
+        final result = await Process.run('/bin/chmod', [
+          mode.toRadixString(8),
+          part.path,
+        ]);
+        if (result.exitCode != 0) throw IdeFileAccessDeniedException(to);
+      }
+    }
+    check();
+    if (type == FileSystemEntityType.file ||
+        type == FileSystemEntityType.notFound) {
+      await part.rename(to);
+    } else {
+      throw FileSystemException('Expected a regular file', to);
+    }
   } finally {
-    await sink.close();
-    if (!done) await file.delete().catchError((Object _) => file);
+    await staging.delete(recursive: true).catchError((Object _) => staging);
   }
 }
 

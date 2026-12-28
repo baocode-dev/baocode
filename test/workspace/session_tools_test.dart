@@ -8,6 +8,7 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -16,6 +17,7 @@ import 'package:path/path.dart' as p;
 
 void main() {
   final launches = <ClaudeLaunch>[];
+  var fails = false;
   late KernelDescriptor kernel;
   kernel = KernelDescriptor(
     id: 'claude-code',
@@ -26,6 +28,7 @@ void main() {
       kernel,
       context,
       start: (launch) async {
+        if (fails) throw const ClaudeUnavailable('Could not start');
         launches.add(launch);
         return _OwnSession(
           await MockClaudeCodeTransport.start(launch),
@@ -40,6 +43,7 @@ void main() {
 
   setUp(() {
     launches.clear();
+    fails = false;
     on = true;
     SessionToolsSetting.current = () => on;
     // As Git spells it (macOS's temp folder is a link).
@@ -295,6 +299,25 @@ void main() {
     );
   });
 
+  test('one whose agent did not start has failed, though a message waits '
+      'behind the one it was to answer', () async {
+    final boss = await lead();
+    fails = true;
+    final tests = workspace.startAgent(workspace.projectAt(app));
+    tests.session
+      ..send(const ComposerMessage(text: 'run the tests'))
+      ..send(const ComposerMessage(text: 'and the docs'));
+    await until(() => tests.session.health.status == KernelHealthStatus.failed);
+    expect(tests.session.queued.single.$2.text, 'and the docs');
+    expect(
+      await call('session_wait', {
+        'session': SessionTools.idOf(tests),
+        'seconds': 10,
+      }, from: boss.id),
+      contains('stopped on an error: Could not start'),
+    );
+  });
+
   test('one waiting on the user says what for; not written to then; '
       'stopped by the lead, not reported', () async {
     final boss = await lead(permission: 'default');
@@ -508,59 +531,56 @@ void main() {
     );
   });
 
-  test(
-    'session_new nests child under caller (same or cross-project, one level '
-    'deep) and persists once its id arrives',
-    () async {
-      final otherRoot = Directory.systemTemp
-          .createTempSync('session-tools-other')
-          .resolveSymbolicLinksSync();
-      addTearDown(() => Directory(otherRoot).deleteSync(recursive: true));
-      final otherDir = p.join(otherRoot, 'other');
-      Directory(otherDir).createSync();
-      await workspace.openFolder(otherDir);
-      final other = workspace.projectAt(otherDir);
+  test('session_new nests child under caller (same or cross-project, one level '
+      'deep) and persists once its id arrives', () async {
+    final otherRoot = Directory.systemTemp
+        .createTempSync('session-tools-other')
+        .resolveSymbolicLinksSync();
+    addTearDown(() => Directory(otherRoot).deleteSync(recursive: true));
+    final otherDir = p.join(otherRoot, 'other');
+    Directory(otherDir).createSync();
+    await workspace.openFolder(otherDir);
+    final other = workspace.projectAt(otherDir);
 
-      final boss = await lead();
-      final childAnswer = await call('session_new', {
-        'text': 'child task (quick)',
-        'title': 'Child',
-      }, from: boss.id);
-      final child = started(childAnswer);
-      // Nested immediately, even before its session id is assigned.
-      expect(workspace.parentOf(child), same(boss));
-      expect(workspace.asidesOf(boss), contains(same(child)));
-      expect(workspace.asidesAt(boss), isEmpty);
+    final boss = await lead();
+    final childAnswer = await call('session_new', {
+      'text': 'child task (quick)',
+      'title': 'Child',
+    }, from: boss.id);
+    final child = started(childAnswer);
+    // Nested immediately, even before its session id is assigned.
+    expect(workspace.parentOf(child), same(boss));
+    expect(workspace.asidesOf(boss), contains(same(child)));
+    expect(workspace.asidesAt(boss), isEmpty);
 
-      await until(() => child.id != null);
-      expect(workspace.parentOf(child), same(boss));
-      expect(workspace.asidesByParent[boss], contains(same(child)));
+    await until(() => child.id != null);
+    expect(workspace.parentOf(child), same(boss));
+    expect(workspace.asidesByParent[boss], contains(same(child)));
 
-      // Cross-project child also nests under the same parent.
-      final crossAnswer = await call('session_new', {
-        'text': 'cross project task (quick)',
-        'project': 'other',
-        'title': 'Cross',
-      }, from: boss.id);
-      final cross = started(crossAnswer);
-      expect(cross.project, other);
-      expect(workspace.parentOf(cross), same(boss));
+    // Cross-project child also nests under the same parent.
+    final crossAnswer = await call('session_new', {
+      'text': 'cross project task (quick)',
+      'project': 'other',
+      'title': 'Cross',
+    }, from: boss.id);
+    final cross = started(crossAnswer);
+    expect(cross.project, other);
+    expect(workspace.parentOf(cross), same(boss));
 
-      // Child started by a child stays one level deep under the root parent.
-      final grandAnswer = await call('session_new', {
-        'text': 'grandchild task (quick)',
-        'title': 'Grand',
-      }, from: child.id);
-      final grand = started(grandAnswer);
-      expect(workspace.parentOf(grand), same(boss));
-      expect(workspace.asidesOf(boss), [same(child), same(cross), same(grand)]);
+    // Child started by a child stays one level deep under the root parent.
+    final grandAnswer = await call('session_new', {
+      'text': 'grandchild task (quick)',
+      'title': 'Grand',
+    }, from: child.id);
+    final grand = started(grandAnswer);
+    expect(workspace.parentOf(grand), same(boss));
+    expect(workspace.asidesOf(boss), [same(child), same(cross), same(grand)]);
 
-      // Detaching promotes it back to a top-level conversation.
-      workspace.detach(cross);
-      expect(workspace.parentOf(cross), isNull);
-      expect(workspace.asidesOf(boss), [same(child), same(grand)]);
-    },
-  );
+    // Detaching promotes it back to a top-level conversation.
+    workspace.detach(cross);
+    expect(workspace.parentOf(cross), isNull);
+    expect(workspace.asidesOf(boss), [same(child), same(grand)]);
+  });
 }
 
 /// The mock's, each launch under a session id of its own. A message with

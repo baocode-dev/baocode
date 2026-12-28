@@ -1269,14 +1269,26 @@ class ClaudeCodeKernel
   }
 
   /// Runs [write] once ready and after the writes before it; a failure to
-  /// start ends the turn.
-  void _whenReady(void Function(ClaudeCodeTransport transport) write) {
+  /// start ends the turn. That of a message ([id]) stopped, taken back or
+  /// held here again since is left out, and starts nothing.
+  void _whenReady(
+    void Function(ClaudeCodeTransport transport) write, {
+    String? id,
+  }) {
+    bool leftOut() =>
+        id != null &&
+        _turn != id &&
+        (!_queued.contains(id) || _held.containsKey(id));
     _writes = _writes
-        .then((_) => _ensureStarted())
+        .then((_) async {
+          if (!leftOut()) await _ensureStarted();
+        })
         .then((_) {
+          if (leftOut()) return;
           if (_transport case final transport?) write(transport);
         })
         .catchError((Object error) {
+          if (_transport == null) _keepQueue();
           if (_turn case final turn?) {
             if (_transport == null &&
                 _turnKernels.isNotEmpty &&
@@ -1336,7 +1348,7 @@ class ClaudeCodeKernel
   bool get _working =>
       _turn != null ||
       _cliWorking ||
-      _queued.isNotEmpty ||
+      (_queued.isNotEmpty && !_queueKept) ||
       _permissions.isNotEmpty ||
       _starting != null;
 
@@ -1472,6 +1484,7 @@ class ClaudeCodeKernel
 
   /// Starts a turn with [turn], or queues it behind the one running.
   void _submit(KernelTurn turn) {
+    _queueKept = false;
     final busy = _turn != null;
     final hold = busy && _holds;
     if (busy) {
@@ -1519,19 +1532,44 @@ class ClaudeCodeKernel
   /// turn: one of them waits there at a time (see [_holds]), the rest here.
   final Map<String, bool> _held = {};
 
+  /// Whether the CLI did not start with messages queued: they stay in
+  /// [_held], the user's to send or take back, until their next message.
+  bool _queueKept = false;
+
   /// Whether a message queued now waits in [_held]: while another waits in
-  /// the CLI, unless messages join the turn running (then all wait there,
-  /// but for one sent now, to be taken up alone).
+  /// the CLI (or for it to start), unless messages join the turn running
+  /// (then all wait there, but for one sent now, to be taken up alone).
   bool get _holds {
     final waiting = _queued.where((id) => !_held.containsKey(id));
     return waiting.any((id) => _sent[id]?.now ?? false) ||
-        (waiting.isNotEmpty && _queuedMessages == QueuedMessages.afterTurn);
+        (waiting.isNotEmpty &&
+            (!_running || _queuedMessages == QueuedMessages.afterTurn));
+  }
+
+  /// Holds here again all that is queued, the CLI it was given gone: before
+  /// those held already, as they were sent.
+  void _holdQueued() {
+    final held = {
+      for (final id in _queued)
+        if (!_held.containsKey(id)) id: _inAsk,
+      ..._held,
+    };
+    _held
+      ..clear()
+      ..addAll(held);
+  }
+
+  /// The CLI did not start: it was given nothing of what is queued, and will
+  /// never say it took it up.
+  void _keepQueue() {
+    _holdQueued();
+    _queueKept = _held.isNotEmpty;
   }
 
   /// Gives the CLI the messages held for it, as far as [_holds] lets it: one
   /// waiting there was taken up, or taken back.
   void _release() {
-    if (_rewindingCount > 0) return;
+    if (_rewindingCount > 0 || _queueKept) return;
     while (_held.isNotEmpty && !_holds) {
       final MapEntry(key: id, value: ask) = _held.entries.first;
       _held.remove(id);
@@ -1615,7 +1653,9 @@ class ClaudeCodeKernel
       // Queued behind the turn running: stopped once it is sent, so it is
       // taken up next, as when the user stops the turn.
       if (turn.now && _queued.contains(turn.id) && !spareBackground) cancel();
-    });
+      // Those held while the CLI started, or since one that did not.
+      _release();
+    }, id: turn.id);
   }
 
   /// What [turn] starts with: its text, but where that was given ahead.
@@ -1820,18 +1860,10 @@ class ClaudeCodeKernel
 
   void _restartStuck() {
     final turn = _turn;
-    final given = {
-      for (final id in _queued)
-        if (!_held.containsKey(id)) id: _inAsk,
-    };
     _teardown();
     _translator.endTasks();
     _setHealth(KernelHealth.idle);
-    // Before those held already, as they were sent.
-    final held = {...given, ..._held};
-    _held
-      ..clear()
-      ..addAll(held);
+    _holdQueued();
     if (_sent[turn] case final sent?) _write(sent, ask: _inAsk);
     _release();
   }
@@ -1854,7 +1886,13 @@ class ClaudeCodeKernel
       emit(ItemRemoved(nextSeq, turnId));
       return true;
     }
-    if (!_running) return false;
+    if (!_running) {
+      // Waiting for the CLI to start: not given it yet, and now not to be.
+      _queued.remove(turnId);
+      emit(ItemRemoved(nextSeq, turnId));
+      _release();
+      return true;
+    }
     try {
       final response = await _control!.request('cancel_async_message', {
         'message_uuid': turnId,
@@ -3841,11 +3879,15 @@ class ClaudeCodeKernel
       );
       _endTurn(interrupted: true);
     }
-    for (final id in _queued) {
-      emit(ItemRemoved(nextSeq, id));
+    if (wasReady) {
+      for (final id in _queued) {
+        emit(ItemRemoved(nextSeq, id));
+      }
+      _queued.clear();
+      _held.clear();
+    } else {
+      _keepQueue();
     }
-    _queued.clear();
-    _held.clear();
     _translator.endTasks();
     if (_disposed) return;
     if (code == 0 && wasReady) {
@@ -4980,11 +5022,11 @@ class ClaudeCodeKernel
       if (provider.protocolOf(info).proxied)
         for (final effort in info.effortLevels)
           requestedModel(provider, info, effort: effort),
-      if (provider.protocolOf(info)
-          case ProviderProtocol.openaiResponses || ProviderProtocol.codex) ...[
+      if (provider.supportsFast(info)) ...[
         requestedModel(provider, info, fast: true),
-        for (final effort in info.effortLevels)
-          requestedModel(provider, info, effort: effort, fast: true),
+        if (provider.protocolOf(info).proxied)
+          for (final effort in info.effortLevels)
+            requestedModel(provider, info, effort: effort, fast: true),
       ],
     ],
   }.toList();
@@ -5444,12 +5486,9 @@ class ClaudeCodeKernel
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
-  /// about otherwise is approved in [_permission]. Local plugins keep that
-  /// mapping for the same reason, while remote-workspace plugins receive the
-  /// real `bypassPermissions` mode so their remote MCP server tracks it.
-  String get _cliApproval =>
-      !(_onPlugin && RemoteLocation.isRemote(_cwd)) &&
-          _approval == 'bypassPermissions'
+  /// about otherwise is approved in [_permission]. Plugins do not share
+  /// that CLI restriction and receive the real `bypassPermissions` mode.
+  String get _cliApproval => !_onPlugin && _approval == 'bypassPermissions'
       ? 'acceptEdits'
       : _approval;
 
@@ -5674,11 +5713,9 @@ class ClaudeCodeKernel
         return _pluginFastOptions(ref.pluginId, ref.modelId);
       }
       return switch (_providers.resolve(model)) {
-        (final provider, final info)
-            when provider.protocolOf(info) ==
-                    ProviderProtocol.openaiResponses ||
-                provider.protocolOf(info) == ProviderProtocol.codex =>
-          const [KernelOption('fast', 'Fast', Icons.bolt_rounded, '')],
+        (final provider, final info) when provider.supportsFast(info) => const [
+          KernelOption('fast', 'Fast', Icons.bolt_rounded, ''),
+        ],
         _ => const [],
       };
     },

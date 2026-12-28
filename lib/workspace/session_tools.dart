@@ -866,8 +866,11 @@ abstract final class SessionTools {
     return switch (thread.status) {
       ThreadStatus.needsInput => _State.waiting,
       ThreadStatus.running => _State.running,
-      // Taken up next.
-      _ when thread.session.queued.isNotEmpty => _State.running,
+      // Taken up next, unless its agent did not start.
+      _
+          when thread.session.queued.isNotEmpty &&
+              thread.session.health.status != KernelHealthStatus.failed =>
+        _State.running,
       _ when BotTools.statusOf(thread) == 'failed' => _State.failed,
       _ => _State.done,
     };
