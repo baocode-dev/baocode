@@ -5,15 +5,15 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-28T06:05:29.979Z",
+  "updatedAt": "2026-12-28T06:42:08.908Z",
   "summary": {
     "totalContributors": 94,
-    "totalContributions": 315,
-    "totalPrs": 159,
-    "totalMergedPrs": 159,
+    "totalContributions": 316,
+    "totalPrs": 160,
+    "totalMergedPrs": 160,
     "totalIssues": 156,
     "totalRootCauseIssues": 38,
-    "totalPoints": 11753,
+    "totalPoints": 11803.4,
     "tiers": {
       "S": 8,
       "A": 15,
@@ -499,6 +499,59 @@
       ]
     },
     {
+      "login": "zkldwxz",
+      "tier": "A",
+      "totalPoints": 307.6,
+      "prPoints": 295.6,
+      "issuePoints": 12,
+      "prCount": 5,
+      "mergedPrCount": 5,
+      "supersededPrCount": 0,
+      "issueCount": 1,
+      "rootCauseIssueCount": 1,
+      "avgQuality": 77.8,
+      "avgDesign": 15.6,
+      "cleanMergeRate": 0.6,
+      "specialties": [
+        "chat",
+        "l10n",
+        "workbench"
+      ],
+      "lastActiveAt": "2026-12-28T06:41:48Z",
+      "highlights": [
+        {
+          "id": "pr#1790",
+          "number": 1790,
+          "title": "feat(models): support session Fast toggle for Magpie Messages",
+          "points": 85,
+          "quality": 85,
+          "tier": "standard",
+          "polish": "clean",
+          "summary": "为宣告priority层级的Magpie模型开放Fast开关，抽象清晰含4个测试文件"
+        },
+        {
+          "id": "pr#1815",
+          "number": 1815,
+          "title": "feat(chat): filter archived sub-conversations and add strip fold and menu",
+          "points": 75.6,
+          "quality": 84,
+          "tier": "standard",
+          "polish": "minor",
+          "summary": "按 #1791 约定范围干净实现子对话已归档过滤、优先级排序、紧凑折叠头及复用现有归档/撤销删除的右键菜单，测试与三语文案完整；维护者补充了行右键删除项隔离与已有序零分配快路径微调。"
+        },
+        {
+          "id": "pr#1817",
+          "number": 1817,
+          "title": "fix(chat): avoid evaluating chat commands and scanning history on every keystroke",
+          "points": 50.4,
+          "quality": 84,
+          "tier": "small",
+          "polish": "clean",
+          "summary": "将按键分发改为调用期局部惰性构表并把历史提示存在性检查改为倒序早停，消除长对话每键全量扫描且无脏缓存风险，改动克制干净并附精准计数回归测试。"
+        }
+      ]
+    },
+    {
       "login": "xhdyycx",
       "tier": "S",
       "totalPoints": 298.7,
@@ -548,59 +601,6 @@
           "tier": "standard",
           "polish": "minor",
           "summary": "修外部拿到'指挥官'而非规范UUID的串线bug；但测试含大量格式噪音。"
-        }
-      ]
-    },
-    {
-      "login": "zkldwxz",
-      "tier": "A",
-      "totalPoints": 257.2,
-      "prPoints": 245.2,
-      "issuePoints": 12,
-      "prCount": 4,
-      "mergedPrCount": 4,
-      "supersededPrCount": 0,
-      "issueCount": 1,
-      "rootCauseIssueCount": 1,
-      "avgQuality": 76.3,
-      "avgDesign": 15.3,
-      "cleanMergeRate": 0.5,
-      "specialties": [
-        "l10n",
-        "chat",
-        "kernels"
-      ],
-      "lastActiveAt": "2026-12-28T06:04:08Z",
-      "highlights": [
-        {
-          "id": "pr#1790",
-          "number": 1790,
-          "title": "feat(models): support session Fast toggle for Magpie Messages",
-          "points": 85,
-          "quality": 85,
-          "tier": "standard",
-          "polish": "clean",
-          "summary": "为宣告priority层级的Magpie模型开放Fast开关，抽象清晰含4个测试文件"
-        },
-        {
-          "id": "pr#1815",
-          "number": 1815,
-          "title": "feat(chat): filter archived sub-conversations and add strip fold and menu",
-          "points": 75.6,
-          "quality": 84,
-          "tier": "standard",
-          "polish": "minor",
-          "summary": "按 #1791 约定范围干净实现子对话已归档过滤、优先级排序、紧凑折叠头及复用现有归档/撤销删除的右键菜单，测试与三语文案完整；维护者补充了行右键删除项隔离与已有序零分配快路径微调。"
-        },
-        {
-          "id": "pr#1469",
-          "number": 1469,
-          "title": "fix(remote): leave Magpie bridge sessions out of the Claude session list",
-          "points": 46.2,
-          "quality": 77,
-          "tier": "small",
-          "polish": "clean",
-          "summary": "上提magpieDirectory至AppPaths并按校验和过滤Magpie桥接会话，克制零返工"
         }
       ]
     },
@@ -2649,6 +2649,43 @@
     }
   ],
   "contributions": [
+    {
+      "id": "pr#1817",
+      "kind": "pr",
+      "number": 1817,
+      "author": "zkldwxz",
+      "title": "fix(chat): avoid evaluating chat commands and scanning history on every keystroke",
+      "state": "merged",
+      "mergedAt": "2026-12-28T06:41:48Z",
+      "mergeSha": "5d82f8c1bd74",
+      "filesChanged": 4,
+      "additions": 248,
+      "deletions": 16,
+      "testFilesCount": 1,
+      "files": [
+        "lib/chat/chat_keys.dart",
+        "lib/chat/composer/composer.dart",
+        "lib/workbench.dart",
+        "test/chat/chat_keys_test.dart"
+      ],
+      "linkedIssues": [],
+      "rubric": {
+        "impact": 15,
+        "design": 17,
+        "craft": 17,
+        "verification": 16,
+        "scope": 19
+      },
+      "tier": "small",
+      "polish": "clean",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "将按键分发改为调用期局部惰性构表并把历史提示存在性检查改为倒序早停，消除长对话每键全量扫描且无脏缓存风险，改动克制干净并附精准计数回归测试。",
+      "quality": 84,
+      "multiplier": 0.6,
+      "polishFactor": 1,
+      "points": 50.4
+    },
     {
       "id": "pr#1815",
       "kind": "pr",
