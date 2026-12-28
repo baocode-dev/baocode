@@ -26,6 +26,7 @@ enum Editor {
   ),
   cursor('Cursor', 'cursor', macApp: 'Cursor', icon: Codicons.cursor),
   zed('Zed', 'zed', macApp: 'Zed', icon: Codicons.zap),
+  winc('Winc', 'winc', macApp: 'Winc', icon: Codicons.code),
   xcode('Xcode', null, macApp: 'Xcode', icon: Codicons.tools, macOSOnly: true),
   folder(
     'Finder',
