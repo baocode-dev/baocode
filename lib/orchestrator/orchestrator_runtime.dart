@@ -849,17 +849,14 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (trimmedName.isEmpty) {
       throw ArgumentError.value(name, 'name', 'Worker name must not be empty');
     }
-    final lowerName = trimmedName.toLowerCase();
-    if (trimmedName == orchestratorCoordinatorName ||
-        lowerName == 'coordinator' ||
-        lowerName == 'all' ||
-        isOrchestratorSystemName(trimmedName)) {
+    if (_isReservedMemberName(trimmedName)) {
       throw OrchestratorGateException(
         code: 'reserved_member_name',
         message: 'Cannot spawn worker with reserved name "$trimmedName".',
         nextAction: 'Allocate a unique short name via allocateShortName().',
       );
     }
+    final lowerName = trimmedName.toLowerCase();
     final trimmedSid = sessionId.trim();
     final canonicalAgent = canonicalOrchestratorAgentId(agent);
     final normalizedFiles = [
@@ -2132,14 +2129,20 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Allocates a unique readable short name (e.g. `前端`, `前端-2`) derived from
   /// [rawName], accounting for both current board members and active in-flight
   /// spawn reservations.
+  static bool _isReservedMemberName(String name) {
+    final trimmed = name.trim();
+    final lower = trimmed.toLowerCase();
+    return trimmed == orchestratorCoordinatorName ||
+        lower == 'coordinator' ||
+        lower == 'all' ||
+        trimmed == '所有人' ||
+        trimmed == '全体' ||
+        isOrchestratorSystemName(trimmed);
+  }
+
   String allocateShortName(String rawName) {
     var base = rawName.trim().replaceAll(RegExp(r'\s+'), '-');
-    final lowerBase = base.toLowerCase();
-    if (base.isEmpty ||
-        base == orchestratorCoordinatorName ||
-        lowerBase == 'coordinator' ||
-        isOrchestratorSystemName(base) ||
-        lowerBase == 'all') {
+    if (base.isEmpty || _isReservedMemberName(base)) {
       base = '成员';
     }
     final taken = {

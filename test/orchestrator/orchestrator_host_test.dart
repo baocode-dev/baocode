@@ -2295,5 +2295,121 @@ void main() {
       expect(coordKernel.receivedTurns, hasLength(1));
       expect(coordKernel.receivedTurns.single.text, contains('[error]'));
     });
+
+    test('odd backtick and tilde in error text never flip code-span parsing or wake failing worker', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: 'worker-bt',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Task',
+      );
+      host.attachWorkerThread('worker-bt', wThread);
+
+      wThread.session.send(const ComposerMessage(text: 'go'));
+      await Future<void>.delayed(Duration.zero);
+      final wTurnsBefore = wKernel.receivedTurns.length;
+      wKernel.emitError('HTTP 500: unmatched ` backtick and ~~~ fence');
+      wKernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(coordKernel.receivedTurns, hasLength(1));
+      expect(wKernel.receivedTurns, hasLength(wTurnsBefore));
+
+      final systemPost = runtime.snapshot.messages.singleWhere(
+        (m) => isOrchestratorSystemName(m.from),
+      );
+      expect(systemPost.mentions, [orchestratorCoordinatorName]);
+      expect(systemPost.isAll, isFalse);
+      expect(
+        systemPost.text.substring(orchestratorCoordinatorName.length + 1),
+        isNot(contains('@')),
+      );
+      expect(systemPost.text, isNot(contains('~~~')));
+    });
+
+    test('suppressed old NoticeItem from paused/stopped turn does not mask next silent interrupted crash', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      // Turn 1 stopped by user with a stale error notice -> suppressed & consumed.
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+      await Future<void>.delayed(Duration.zero);
+      wKernel.emitError('STALE_STOPPED_ERROR');
+      wThread.session.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, isEmpty);
+
+      // Turn 2 starts and crashes silently with NO UserMessageItem and NO new NoticeItem.
+      wKernel.send(const KernelTurn(id: 'turn-2-crash', text: 'resume'));
+      wKernel.setHealth(
+        const KernelHealth(
+          KernelHealthStatus.failed,
+          message: 'FRESH_TURN_2_CRASH',
+        ),
+      );
+      wKernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(coordKernel.receivedTurns, hasLength(1));
+      expect(
+        coordKernel.receivedTurns.single.text,
+        contains('FRESH_TURN_2_CRASH'),
+      );
+      expect(
+        coordKernel.receivedTurns.single.text,
+        isNot(contains('STALE_STOPPED_ERROR')),
+      );
+
+      // Also verify paused turn consumption: pause -> error notice -> resume ->
+      // silent TurnEnded(interrupted: true) without new item emits fresh crash.
+      coordKernel.finishLastTurn(reply: 'Ack');
+      await Future<void>.delayed(Duration.zero);
+      await runtime.pauseMember('后端');
+      wKernel.send(const KernelTurn(id: 'turn-3-paused', text: 'paused'));
+      wKernel.emitError('STALE_PAUSED_ERROR');
+      wKernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordKernel.receivedTurns, hasLength(1));
+
+      await runtime.resumeMember('后端');
+      wKernel.send(const KernelTurn(id: 'turn-4-crash', text: 'resume'));
+      wKernel.setHealth(
+        const KernelHealth(
+          KernelHealthStatus.failed,
+          message: 'FRESH_TURN_4_CRASH',
+        ),
+      );
+      wKernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(coordKernel.receivedTurns, hasLength(2));
+      expect(
+        coordKernel.receivedTurns.last.text,
+        contains('FRESH_TURN_4_CRASH'),
+      );
+      expect(
+        coordKernel.receivedTurns.last.text,
+        isNot(contains('STALE_PAUSED_ERROR')),
+      );
+    });
   });
 }

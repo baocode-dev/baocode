@@ -1034,8 +1034,18 @@ void main() {
 
     expect(rt.allocateShortName('system'), '成员');
     expect(rt.allocateShortName('System'), '成员');
+    expect(rt.allocateShortName('所有人'), '成员');
+    expect(rt.allocateShortName('全体'), '成员');
 
-    for (final reserved in ['system', 'System', 'coordinator', 'all', '指挥官']) {
+    for (final reserved in [
+      'system',
+      'System',
+      'coordinator',
+      'all',
+      '指挥官',
+      '所有人',
+      '全体',
+    ]) {
       await expectLater(
         () => rt.recordSpawn(
           name: reserved,
