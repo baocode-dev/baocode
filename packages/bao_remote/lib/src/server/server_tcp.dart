@@ -7,6 +7,17 @@ import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_server.dart';
 
+/// An accepted TCP socket whose ownership has been transferred from
+/// [ServerTcp]'s Base64 JSON-RPC relay to a raw binary mux tunnel, keeping the
+/// existing single-subscription [StreamSubscription] alive so no bytes are lost
+/// and the underlying [Socket] remains readable.
+class ClaimedTcpSocket {
+  const ClaimedTcpSocket(this.socket, this.subscription);
+
+  final Socket socket;
+  final StreamSubscription<Uint8List> subscription;
+}
+
 /// Ports of this machine forwarded to the app's: what connects to one is
 /// told to the app ([RemoteProtocol.tcpOpen]), which connects on its side;
 /// the bytes go both ways as [RemoteProtocol.tcpData] until either side
@@ -66,11 +77,25 @@ class ServerTcp {
   final RpcPeer _peer;
   final Map<int, ServerSocket> _listeners = {};
   final Map<int, Socket> _connections = {};
+  final Map<int, int> _connectionListeners = {};
   final Map<int, StreamSubscription<Uint8List>> _subscriptions = {};
+  final Map<int, Timer> _pendingClaims = {};
   final Set<int> _paused = {};
   ResumableChannel? _channel;
+  bool _muxMode = false;
   int _nextId = 0;
   int _nextConnection = 0;
+
+  /// When enabled (because `ServerMux` is active), accepted sockets wait
+  /// briefly in a paused state for `tunnel claim` before falling back to
+  /// Base64 JSON-RPC relay, preventing torn byte streams across both paths.
+  void setMuxMode(bool enabled) {
+    _muxMode = enabled;
+  }
+
+  /// Grace window for a mux client to claim an accepted socket before falling
+  /// back to JSON-RPC `tcp/data` relay.
+  static const muxClaimGrace = Duration(seconds: 5);
 
   void attachChannel(ResumableChannel channel) {
     _channel?.removeDrainListener(_maybeResume);
@@ -97,15 +122,53 @@ class ServerTcp {
     }
   }
 
+  /// Transfers ownership of an accepted socket (`connId` on `listenerId`) to
+  /// a raw binary mux tunnel, detaching it from Base64 JSON-RPC relay and
+  /// global channel backpressure while keeping its existing stream subscription
+  /// alive (Dart sockets cannot be re-listened to after `cancel()`).
+  /// Returns null if not found or mismatched.
+  ClaimedTcpSocket? claimConnection(int listenerId, int connId) {
+    if (_connectionListeners[connId] != listenerId) return null;
+    _pendingClaims.remove(connId)?.cancel();
+    final socket = _connections.remove(connId);
+    final subscription = _subscriptions.remove(connId);
+    if (socket == null || subscription == null) {
+      socket?.destroy();
+      if (subscription != null) unawaited(subscription.cancel());
+      return null;
+    }
+    _connectionListeners.remove(connId);
+    _paused.remove(connId);
+    if (!subscription.isPaused) subscription.pause();
+    return ClaimedTcpSocket(socket, subscription);
+  }
+
   void _accepted(int listener, Socket socket) {
     final conn = ++_nextConnection;
     _connections[conn] = socket;
+    _connectionListeners[conn] = listener;
+    if (_muxMode) {
+      _relay(conn, socket, startPaused: true);
+      _pendingClaims[conn] = Timer(muxClaimGrace, () {
+        _pendingClaims.remove(conn);
+        if (_connections.containsKey(conn) && !_shouldPause) {
+          _paused.remove(conn);
+          _subscriptions[conn]?.resume();
+        }
+      });
+      _peer.notify(RemoteProtocol.tcpOpen, {
+        'listener': listener,
+        'conn': conn,
+        'mux': true,
+      });
+      return;
+    }
     _peer.notify(RemoteProtocol.tcpOpen, {'listener': listener, 'conn': conn});
     _relay(conn, socket);
   }
 
   /// [socket]'s bytes to the app as [conn]'s, until it closes.
-  void _relay(int conn, Socket socket) {
+  void _relay(int conn, Socket socket, {bool startPaused = false}) {
     // Reset by the other end: told by listen's onError, not to go unhandled
     // (which would end the server, and with it a session's all).
     unawaited(socket.done.then<void>((_) {}, onError: (Object _) {}));
@@ -124,13 +187,19 @@ class ServerTcp {
       onDone: () => _close(conn, tell: true),
     );
     _subscriptions[conn] = sub;
-    if (_shouldPause && _paused.add(conn)) {
-      sub.pause();
+    if (startPaused || (_shouldPause && _paused.add(conn))) {
+      if (startPaused) {
+        sub.pause();
+      } else {
+        sub.pause();
+      }
     }
   }
 
   void _close(int conn, {required bool tell}) {
+    _pendingClaims.remove(conn)?.cancel();
     _paused.remove(conn);
+    _connectionListeners.remove(conn);
     unawaited(_subscriptions.remove(conn)?.cancel());
     final socket = _connections.remove(conn);
     if (socket == null) return;
@@ -141,6 +210,10 @@ class ServerTcp {
   Future<void> closeAll() async {
     _channel?.removeDrainListener(_maybeResume);
     _channel = null;
+    for (final timer in _pendingClaims.values) {
+      timer.cancel();
+    }
+    _pendingClaims.clear();
     for (final conn in [..._connections.keys]) {
       _close(conn, tell: false);
     }

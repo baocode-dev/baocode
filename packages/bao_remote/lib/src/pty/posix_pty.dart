@@ -219,6 +219,10 @@ class PosixPty {
     if (!_exitCode.isCompleted) _counts[0] = total;
   }
 
+  /// Removes any read-window limit (used when attached over a raw mux stream
+  /// where TCP provides kernel-level backpressure).
+  void disableFlow() => allow(_unlimited);
+
   /// Sends [signal] (a hangup by default) to the process and its group.
   void kill([int signal = 1]) {
     if (_exitCode.isCompleted) return;

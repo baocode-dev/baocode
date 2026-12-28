@@ -226,6 +226,10 @@ class ServerPty {
     // An app that acknowledges what it took in: none read past it.
     pty.flow = args['flow'] == true;
     pty.output.listen((data) {
+      if (pty._muxOnData case final onData?) {
+        onData(data);
+        return;
+      }
       _peer.notify(RemoteProtocol.ptyOutput, {
         'id': id,
         'data': encodeBytes(data),
@@ -235,6 +239,16 @@ class ServerPty {
     unawaited(
       pty.exitCode.then((code) {
         _ptys.remove(id);
+        final onExit = pty._muxOnExit;
+        final onDetach = pty._muxOnDetach;
+        pty._muxOnData = null;
+        pty._muxOnExit = null;
+        pty._muxOnDetach = null;
+        if (onExit != null) {
+          onExit(code);
+        } else {
+          onDetach?.call();
+        }
         _peer.notify(RemoteProtocol.ptyExit, {'id': id, 'code': code});
       }),
     );
@@ -246,6 +260,28 @@ class ServerPty {
       'nonce': nonce,
       'flow': pty.flow,
     };
+  }
+
+  /// Attaches a raw binary mux stream to active terminal [id].
+  ///
+  /// While attached, output bytes are delivered straight to [onData] (bypassing
+  /// Base64 JSON-RPC) and manual `pty/ack` flow limits are lifted so TCP
+  /// handles backpressure natively. Returns null if [id] is not running.
+  PtyMuxAttachment? attachMux(
+    int id, {
+    required void Function(Uint8List data) onData,
+    required void Function(int code) onExit,
+    void Function()? onDetach,
+  }) {
+    final pty = _ptys[id];
+    if (pty == null) return null;
+    final previousDetach = pty._muxOnDetach;
+    pty._muxOnData = onData;
+    pty._muxOnExit = onExit;
+    pty._muxOnDetach = onDetach;
+    previousDetach?.call();
+    pty.disableFlow();
+    return PtyMuxAttachment._(pty, onData: onData, onExit: onExit);
   }
 
   /// Hangs up every terminal, and kills those still there after [timeout].
@@ -282,10 +318,25 @@ sealed class _Terminal {
   /// unacknowledged.
   bool get flow => _flow;
   bool _flow = false;
+  void Function(Uint8List data)? _muxOnData;
+  void Function(int code)? _muxOnExit;
+  void Function()? _muxOnDetach;
+
   set flow(bool on) {
     _flow = on;
     if (on) _flowed();
   }
+
+  /// Disables manual `pty/ack` flow limits (used when attached over a raw mux
+  /// TCP stream where the kernel handles backpressure).
+  void disableFlow() {
+    _flow = false;
+    _unacked = 0;
+    _clearFlowLimit();
+  }
+
+  /// Clears any backend-specific read-window pause.
+  void _clearFlowLimit();
 
   /// [count] bytes more of its output sent.
   void sent(int count) {
@@ -332,6 +383,9 @@ class _PosixTerminal extends _Terminal {
   /// held at the source, not after what was read waits to be sent.
   @override
   void _flowed() => _pty.allow(_acked + RemoteProtocol.ptyHighWatermark);
+
+  @override
+  void _clearFlowLimit() => _pty.disableFlow();
 }
 
 class _WindowsTerminal extends _Terminal {
@@ -369,6 +423,39 @@ class _WindowsTerminal extends _Terminal {
     } else if (_paused && _unacked < RemoteProtocol.ptyLowWatermark) {
       _paused = false;
       _pty.resume();
+    }
+  }
+
+  @override
+  void _clearFlowLimit() {
+    if (_paused) {
+      _paused = false;
+      _pty.resume();
+    }
+  }
+}
+
+/// Active raw binary mux attachment to a running terminal in [ServerPty].
+class PtyMuxAttachment {
+  PtyMuxAttachment._(this._pty, {required this._onData, required this._onExit});
+
+  final _Terminal _pty;
+  final void Function(Uint8List data) _onData;
+  final void Function(int code) _onExit;
+  bool _detached = false;
+
+  void write(List<int> data) => _pty.write(data);
+  void resize(int columns, int rows) => _pty.resize(columns, rows);
+  void kill([int signal = 1]) => _pty.kill(signal);
+
+  /// Detaches this mux stream without killing the underlying terminal.
+  void detach() {
+    if (_detached) return;
+    _detached = true;
+    if (identical(_pty._muxOnData, _onData)) _pty._muxOnData = null;
+    if (identical(_pty._muxOnExit, _onExit)) {
+      _pty._muxOnExit = null;
+      _pty._muxOnDetach = null;
     }
   }
 }

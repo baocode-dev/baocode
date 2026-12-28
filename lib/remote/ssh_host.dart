@@ -25,21 +25,27 @@ import 'ssh_passwords.dart';
 export '../kernel/claude_code/claude_install_progress.dart'
     show ClaudeInstallProgress;
 
+/// Backwards-compatible aliases while callers migrate to [RemoteHost],
+/// [RemoteHosts], and [RemoteHostState].
+typedef SshHost = RemoteHost;
+typedef SshHosts = RemoteHosts;
+typedef SshHostState = RemoteHostState;
+
 /// Where a host's connection is.
-enum SshHostState {
+enum RemoteHostState {
   /// Not asked for yet, or closed.
   idle,
   connecting,
   connected,
 
-  /// Lost, and being made again (see [SshHost.retryAt]): the session
+  /// Lost, and being made again (see [RemoteHost.retryAt]): the session
   /// there kept meanwhile (what is asked waits), unless it is gone too.
   reconnecting,
 
-  /// Could not be made: [SshHost.error] says why. Retried only when asked
-  /// ([SshHost.reconnect]) where retrying alone would not help (a refused
+  /// Could not be made: [RemoteHost.error] says why. Retried only when asked
+  /// ([RemoteHost.reconnect]) where retrying alone would not help (a refused
   /// key or password, signing in cancelled, an unknown host key, an
-  /// unsupported host): [SshHost.ready] throws that again meanwhile.
+  /// unsupported host): [RemoteHost.ready] throws that again meanwhile.
   failed,
 }
 
@@ -59,21 +65,31 @@ typedef SshCodeHandler = Future<String?> Function(
   List<String> args,
 );
 
-/// A host reached over SSH, and its projects' services ([ProjectHost]).
+/// A remote host reached over SSH, WSL, or a registered [RemoteHostConnector]
+/// (such as a peer link), and its projects' services ([ProjectHost]).
 /// The connection is made when first asked for, and shared by all that
 /// host's projects. Lost, it is made again to the same session there
-/// (see [SshConnection]): what ran goes on. A session gone, a new one is
-/// made (after 1, 2, 4… seconds, up to a minute), and [reconnected] says so.
-class SshHost extends ChangeNotifier implements ProjectHost {
-  SshHost(
+/// (see [RemoteTransportConnection]): what ran goes on. A session gone, a new
+/// one is made (after 1, 2, 4… seconds, up to a minute), and [reconnected]
+/// says so.
+class RemoteHost extends ChangeNotifier implements ProjectHost {
+  RemoteHost(
     this.host, {
-    required this._connect,
+    SshConnector? connect,
     this._connectWithMode,
     this._interactiveByDefault,
+    RemoteHostConnector? connector,
+    RemoteHostConnector? Function()? connectorFor,
     this.maxBackoff = _max,
     this.downAfter = _downAfter,
     this.onCode,
-  });
+  }) : _connect = connect,
+       _connector = connector,
+       _connectorFor = connectorFor,
+       assert(
+         connect != null || connector != null || connectorFor != null,
+         'RemoteHost requires either connect, connector, or connectorFor',
+       );
 
   static const _max = Duration(minutes: 1);
   static const _downAfter = Duration(seconds: 10);
@@ -133,7 +149,11 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   TerminalBackend terminals(TerminalBackend local) =>
       _terminals ??= remoteTerminalBackend(this);
   TerminalBackend? _terminals;
-  final SshConnector _connect;
+  final SshConnector? _connect;
+  final RemoteHostConnector? _connector;
+  final RemoteHostConnector? Function()? _connectorFor;
+  RemoteHostConnector? get _activeConnector =>
+      _connector ?? _connectorFor?.call();
   final Future<SshConnection> Function(
     SshTarget target, {
     void Function(String message)? onProgress,
@@ -150,8 +170,8 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   /// (see [RemoteClient.onCode]), asking [client] of its paths.
   final SshCodeHandler? onCode;
 
-  SshHostState get state => _state;
-  SshHostState _state = SshHostState.idle;
+  RemoteHostState get state => _state;
+  RemoteHostState _state = RemoteHostState.idle;
 
   /// What connecting is at (`Installing the BaoCode server…`).
   String? get progress => _progress;
@@ -161,24 +181,24 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   Object? get error => _error;
   Object? _error;
 
-  /// When the next attempt is, while [SshHostState.reconnecting].
+  /// When the next attempt is, while [RemoteHostState.reconnecting].
   DateTime? get retryAt => _retryAt;
   DateTime? _retryAt;
 
-  /// Whether the host is to be shown as not reachable: [SshHostState.failed],
-  /// or [SshHostState.reconnecting] for longer than [downAfter] (what is
-  /// asked of it meanwhile waits, and the user is to know). A connection
-  /// lost a moment is still just being made again.
+  /// Whether the host is to be shown as not reachable:
+  /// [RemoteHostState.failed], or [RemoteHostState.reconnecting] for longer
+  /// than [downAfter] (what is asked of it meanwhile waits, and the user is
+  /// to know). A connection lost a moment is still just being made again.
   bool get down =>
-      _state == SshHostState.failed ||
-      (_state == SshHostState.reconnecting && _losing && _downTimer == null);
+      _state == RemoteHostState.failed ||
+      (_state == RemoteHostState.reconnecting && _losing && _downTimer == null);
 
   /// Running from when the connection was lost until [downAfter]; null
   /// once it has run (or while not reconnecting).
   Timer? _downTimer;
   bool _losing = false;
 
-  SshConnection? _connection;
+  RemoteTransportConnection? _connection;
   StreamSubscription<void>? _changes;
   Future<RemoteClient>? _connecting;
   Timer? _retry;
@@ -214,7 +234,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   }
 
   ({
-    SshHostState state,
+    RemoteHostState state,
     bool down,
     RemoteClient? client,
     Object? error,
@@ -222,7 +242,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     int? retrySecond,
   })
   _lastNotified = (
-    state: SshHostState.idle,
+    state: RemoteHostState.idle,
     down: false,
     client: null,
     error: null,
@@ -262,14 +282,14 @@ class SshHost extends ChangeNotifier implements ProjectHost {
 
   /// The client, connecting if need be; throws what connecting failed with
   /// (again, without trying, after a failure trying would not help: see
-  /// [SshHostState.failed]).
+  /// [RemoteHostState.failed]).
   Future<RemoteClient> get ready {
     if (_connection case final connection? when connection.stalled) {
       return Future.error(connection.lastError ?? StateError('$host: lost'));
     }
     if (client case final client?) return Future.value(client);
     if (_connecting case final connecting?) return connecting;
-    if (_state == SshHostState.failed && _permanent) {
+    if (_state == RemoteHostState.failed && _permanent) {
       return Future.error(_error ?? StateError('$host: not connected'));
     }
     return _connecting = _attempt();
@@ -301,7 +321,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   /// Attempts at a first connection, when the network is what failed it.
   static const _firstAttempts = 3;
 
-  void _adopt(SshConnection connection, {required bool wasLost}) {
+  void _adopt(RemoteTransportConnection connection, {required bool wasLost}) {
     _connection = connection;
     if (onCode case final onCode?) {
       final client = connection.client;
@@ -312,7 +332,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     _error = null;
     _progress = null;
     _retryAt = null;
-    _set(SshHostState.connected);
+    _set(RemoteHostState.connected);
     unawaited(_changes?.cancel());
     _changes = connection.changes.listen((_) => _linkChanged(connection));
     unawaited(connection.done.then((_) => _lost(connection)));
@@ -320,15 +340,18 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   }
 
   Future<RemoteClient> _attempt({bool? interactive}) async {
-    final wasLost = _connection != null || _state == SshHostState.reconnecting;
+    final wasLost =
+        _connection != null || _state == RemoteHostState.reconnecting;
     final allowInteractive =
         interactive ?? (!wasLost && (_interactiveByDefault?.call() ?? true));
+    final connector = _activeConnector;
     _retryAt = null;
-    _set(wasLost ? SshHostState.reconnecting : SshHostState.connecting);
+    _set(wasLost ? RemoteHostState.reconnecting : RemoteHostState.connecting);
     try {
       final connection = await _connectPatiently(
         wasLost,
         interactive: allowInteractive,
+        connector: connector,
       );
       if (_closed) {
         unawaited(connection.close());
@@ -340,25 +363,27 @@ class SshHost extends ChangeNotifier implements ProjectHost {
       _error = error;
       _progress = null;
       _failures++;
-      final permanent = switch (error) {
-        SshConnectException(:final failure, :final prompted) =>
-          prompted ||
-              switch (failure) {
-                SshFailure.authentication ||
-                SshFailure.hostKey ||
-                SshFailure.hostKeyChanged ||
-                SshFailure.unsupported ||
-                SshFailure.noSsh ||
-                SshFailure.wsl => true,
-                _ => false,
-              },
-        _ => false,
-      };
+      final permanent =
+          (connector?.isPermanentFailure(error) ?? false) ||
+          switch (error) {
+            SshConnectException(:final failure, :final prompted) =>
+              prompted ||
+                  switch (failure) {
+                    SshFailure.authentication ||
+                    SshFailure.hostKey ||
+                    SshFailure.hostKeyChanged ||
+                    SshFailure.unsupported ||
+                    SshFailure.noSsh ||
+                    SshFailure.wsl => true,
+                    _ => false,
+                  },
+            _ => false,
+          };
       _permanent = permanent;
       if (wasLost && !permanent && !_closed) {
         _scheduleRetry();
       } else {
-        _set(SshHostState.failed);
+        _set(RemoteHostState.failed);
       }
       rethrow;
     } finally {
@@ -368,18 +393,26 @@ class SshHost extends ChangeNotifier implements ProjectHost {
 
   /// A first connection made again after a failure of the network's
   /// (a weak one's): up to [_firstAttempts], 1 and 2 seconds apart.
-  Future<SshConnection> _connectPatiently(
+  Future<RemoteTransportConnection> _connectPatiently(
     bool wasLost, {
     required bool interactive,
+    RemoteHostConnector? connector,
   }) async {
     for (var attempt = 1; ; attempt++) {
       try {
-        final target = SshTarget.parse(host);
         void progress(String message) {
           _progress = message;
           _notifyIfChanged();
         }
 
+        if (connector != null) {
+          return await connector.connect(
+            host,
+            onProgress: progress,
+            interactive: interactive,
+          );
+        }
+        final target = SshTarget.parse(host);
         if (_connectWithMode case final connectWithMode?) {
           return await connectWithMode(
             target,
@@ -387,7 +420,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
             interactive: interactive,
           );
         }
-        return await _connect(target, onProgress: progress);
+        return await _connect!(target, onProgress: progress);
       } on SshConnectException catch (error) {
         if (wasLost ||
             _closed ||
@@ -406,8 +439,8 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   }
 
   /// The connection lost, made again, or stalled (see
-  /// [SshConnection.stalled]), its session kept all along.
-  void _linkChanged(SshConnection connection) {
+  /// [RemoteTransportConnection.stalled]), its session kept all along.
+  void _linkChanged(RemoteTransportConnection connection) {
     if (!identical(connection, _connection) ||
         _closed ||
         connection.client.peer.isClosed) {
@@ -416,19 +449,19 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     if (connection.linked) {
       _error = null;
       _retryAt = null;
-      _set(SshHostState.connected);
+      _set(RemoteHostState.connected);
     } else if (connection.stalled) {
       _error = connection.lastError;
       _retryAt = null;
-      _set(SshHostState.failed);
+      _set(RemoteHostState.failed);
     } else {
       _error = connection.lastError ?? _error;
       _retryAt = connection.retryAt;
-      _set(SshHostState.reconnecting);
+      _set(RemoteHostState.reconnecting);
     }
   }
 
-  void _lost(SshConnection connection) {
+  void _lost(RemoteTransportConnection connection) {
     if (!identical(connection, _connection)) {
       if (_closed) {
         if (connection.takeReplacement() case final next?) {
@@ -448,7 +481,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
       return;
     }
     _error = connection.log.isEmpty ? null : connection.log;
-    _set(SshHostState.reconnecting);
+    _set(RemoteHostState.reconnecting);
     _scheduleRetry(immediately: true);
   }
 
@@ -468,7 +501,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   void _scheduleRetry({bool immediately = false}) {
     final delay = retryDelay(_failures, maxBackoff, immediately: immediately);
     _retryAt = DateTime.now().add(delay);
-    _set(SshHostState.reconnecting);
+    _set(RemoteHostState.reconnecting);
     _retry?.cancel();
     _retry = Timer(delay, () {
       _retry = null;
@@ -477,15 +510,15 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     });
   }
 
-  void _set(SshHostState state) {
+  void _set(RemoteHostState state) {
     if (state != _state) {
       appEvent(
-        'ssh',
+        RemoteLocation.isPeer(host) ? 'peer' : 'ssh',
         '${SshLauncher.hostTag(host)} state ${_state.name} -> ${state.name}'
-            '${state == SshHostState.failed ? ' (permanent=$_permanent)' : ''}',
+        '${state == RemoteHostState.failed ? ' (permanent=$_permanent)' : ''}',
       );
     }
-    if (state == SshHostState.reconnecting) {
+    if (state == RemoteHostState.reconnecting) {
       if (!_losing) {
         _losing = true;
         _downTimer = Timer(downAfter, () {
@@ -511,7 +544,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     _connection = null;
     unawaited(_changes?.cancel());
     _changes = null;
-    _set(SshHostState.idle);
+    _set(RemoteHostState.idle);
     await connection?.close();
   }
 
@@ -523,26 +556,52 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   }
 }
 
-/// The hosts of the open remote projects, one connection each.
-class SshHosts extends ChangeNotifier {
-  SshHosts({
+/// The hosts of the open remote projects, one connection each. Supports
+/// built-in SSH / WSL connections as well as pluggable [RemoteHostConnector]
+/// backends (e.g. `peer:<peerId>`).
+class RemoteHosts extends ChangeNotifier {
+  RemoteHosts({
     SshConnector? connect,
     SshPasswords? passwords,
+    List<RemoteHostConnector>? connectors,
     this.configFile,
     this.configIncludes,
     this.controlDir,
-    this.downAfter = SshHost._downAfter,
+    this.downAfter = RemoteHost._downAfter,
   }) : _connectOverride = connect,
        passwords = passwords ?? SshPasswords() {
+    if (connectors != null) _connectors.addAll(connectors);
     this.passwords.savedIdOf = _savedPasswordId;
   }
 
   /// The app's; replaced under test.
-  static SshHosts instance = SshHosts();
+  static RemoteHosts instance = RemoteHosts();
 
   final SshConnector? _connectOverride;
+  final List<RemoteHostConnector> _connectors = [];
 
-  /// Each host's [SshHost.downAfter].
+  /// Registers a pluggable [RemoteHostConnector] (e.g. for `peer:<peerId>`
+  /// hosts). Newly registered connectors take precedence over earlier ones
+  /// and built-in SSH/WSL dialing.
+  void registerConnector(RemoteHostConnector connector) {
+    _connectors.remove(connector);
+    _connectors.add(connector);
+  }
+
+  /// Removes a previously registered [connector].
+  bool unregisterConnector(RemoteHostConnector connector) =>
+      _connectors.remove(connector);
+
+  /// Returns the registered connector handling [host], if any.
+  RemoteHostConnector? connectorFor(String host) {
+    for (var i = _connectors.length - 1; i >= 0; i--) {
+      final connector = _connectors[i];
+      if (connector.supports(host)) return connector;
+    }
+    return null;
+  }
+
+  /// Each host's [RemoteHost.downAfter].
   final Duration downAfter;
 
   /// Opens what the `code` command was given in the hosts' terminals (the
@@ -551,7 +610,7 @@ class SshHosts extends ChangeNotifier {
 
   /// What `ssh` asks while signing in to the hosts.
   final SshPasswords passwords;
-  final Map<String, SshHost> _hosts = {};
+  final Map<String, RemoteHost> _hosts = {};
 
   /// Hosts that have asked for a non-keepable (one-time / OTP) prompt in this
   /// run. When their tunnel drops without jump-host multiplexing, automatic
@@ -764,11 +823,12 @@ class SshHosts extends ChangeNotifier {
   }
 
   /// The host named [host] (connected when first asked for).
-  SshHost operator [](String host) => _hosts.putIfAbsent(host, () {
-    final made = SshHost(
+  RemoteHost operator [](String host) => _hosts.putIfAbsent(host, () {
+    final made = RemoteHost(
       host,
       connect: _connectTo,
       connectWithMode: _connectToWithMode,
+      connectorFor: () => connectorFor(host),
       interactiveByDefault: () {
         final active = activeHost;
         return active == null || active() == host;
@@ -784,11 +844,11 @@ class SshHosts extends ChangeNotifier {
     return made;
   });
 
-  Iterable<SshHost> get hosts => _hosts.values;
+  Iterable<RemoteHost> get hosts => _hosts.values;
 
   /// The hosts connected now.
-  Iterable<SshHost> get connected =>
-      _hosts.values.where((host) => host.state == SshHostState.connected);
+  Iterable<RemoteHost> get connected =>
+      _hosts.values.where((host) => host.state == RemoteHostState.connected);
 
   Future<SshConnection> _connectTo(
     SshTarget target, {
@@ -802,6 +862,14 @@ class SshHosts extends ChangeNotifier {
   }) {
     if (_connectOverride case final connect?) {
       return connect(target, onProgress: onProgress);
+    }
+    if (RemoteLocation.isPeer(target.text)) {
+      return Future.error(
+        SshConnectException(
+          SshFailure.unreachable,
+          'No peer link connector registered for ${target.text}',
+        ),
+      );
     }
     // A WSL distribution: wsl.exe, no ssh, nothing to sign in to.
     if (target.wslDistro != null) {

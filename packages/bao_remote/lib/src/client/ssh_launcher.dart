@@ -13,6 +13,7 @@ import '../protocol.dart';
 import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_client.dart';
+import 'remote_transport.dart';
 import 'ssh_askpass.dart';
 
 export 'ssh_askpass.dart' show SshPrompt, SshPrompter;
@@ -208,6 +209,16 @@ abstract interface class DownloadableRemoteServerBinaries
   RemoteServerDownload? downloadFor(String platform);
 }
 
+/// Optional capability for [RemoteServerBinaries] that can report whether a
+/// verified build for [platform] is already available locally without network
+/// access, allowing [SshLauncher] to skip remote `curl`/`wget` probing.
+abstract interface class CachedRemoteServerBinaries
+    implements RemoteServerBinaries {
+  /// Returns true when a verified build for [platform] is already cached
+  /// locally and ready for immediate upload.
+  Future<bool> hasCached(String platform);
+}
+
 /// Starts processes, as [Process.start] does: replaced under test.
 typedef SshProcessStarter = Future<Process> Function(
   String executable,
@@ -220,7 +231,7 @@ typedef SshProcessStarter = Future<Process> Function(
 /// (cut, or silent: see [ResumableChannel]) is made again, again and again
 /// while it cannot be, [linked] false meanwhile; what was asked waits for
 /// it, and what runs there carries on. [done] once the session is gone.
-class SshConnection {
+class SshConnection implements RemoteTransportConnection {
   SshConnection._(this.target, this.client, _SessionKeeper keeper)
     : _keeper = keeper,
       _ended = keeper.close;
@@ -232,27 +243,38 @@ class SshConnection {
       _ended = ended ?? (() async {});
 
   final SshTarget target;
+
+  @override
+  String get host => target.text;
+
+  @override
   final RemoteClient client;
   final _SessionKeeper? _keeper;
   final Future<void> Function() _ended;
 
+  @override
   RemoteHello get hello => client.hello!;
 
   /// Completes once the session is gone: its server ended, or no longer
   /// there when connected again.
+  @override
   Future<void> get done => client.peer.done;
 
   /// Whether the connection is up.
+  @override
   bool get linked => _keeper?.channel.linked ?? !client.peer.isClosed;
 
   /// Whether connecting again stopped, for what would fail again alone (a
   /// refused password, cancelled: see [lastError]) until [retryNow].
+  @override
   bool get stalled => _keeper?.stalled ?? false;
 
   /// When the next attempt to connect again is, while not [linked].
+  @override
   DateTime? get retryAt => _keeper?.retryAt;
 
   /// Why the last attempt to connect again failed.
+  @override
   SshConnectException? get lastError => _keeper?.lastError;
 
   /// A fresh session opened over the same SSH connection when a reconnect
@@ -262,6 +284,7 @@ class SshConnection {
 
   /// Takes ownership of [replacement] so [close] on this ended connection will
   /// not close the adopted replacement.
+  @override
   SshConnection? takeReplacement() {
     final next = _keeper?.replacement;
     _keeper?.replacement = null;
@@ -269,13 +292,16 @@ class SshConnection {
   }
 
   /// Each change of [linked], [stalled] and [retryAt].
+  @override
   Stream<void> get changes => _keeper?.changes.stream ?? const Stream.empty();
 
   /// Connects again now, while not [linked]; completes once linked, or
   /// fails with why not (the session gone: [RpcClosed]).
+  @override
   Future<void> retryNow() => _keeper?.retryNow() ?? Future.value();
 
   /// The last lines `ssh` and the server said on stderr.
+  @override
   String get log => _keeper?.stderr.join('\n') ?? '';
 
   /// Active subscriber count on the underlying channel's `linkChanges`
@@ -286,6 +312,7 @@ class SshConnection {
       _keeper?.channel.debugLinkListenerCount ?? 0;
 
   /// Ends the server (and all it runs), then `ssh`.
+  @override
   Future<void> close() async {
     _keeper?.closing = true;
     if (linked) {
@@ -1335,6 +1362,7 @@ class SshLauncher {
     this.silence = const Duration(seconds: 120),
     bool? useDynamicForward,
     this.allowLoopbackHttpDownload = false,
+    this.offlineOnly = false,
     this.onMuxError,
     this.onRedialSignedIn,
     this.onRedialFailed,
@@ -1408,6 +1436,11 @@ class SshLauncher {
   /// direct server download during tests. Production defaults to HTTPS-only.
   @visibleForTesting
   final bool allowLoopbackHttpDownload;
+
+  /// When true, skips remote `curl`/`wget` direct download probing and uploads
+  /// the server binary directly from local binaries or cache (for air-gapped or
+  /// intranet hosts).
+  final bool offlineOnly;
 
   /// Hard upper bound (200 MB) for direct remote server downloads so a bad or
   /// compromised origin cannot fill the remote `$HOME` directory.
@@ -2693,7 +2726,22 @@ exit 2
       var installMethod = 'none';
       if (state == 'BAOCODE-NEED') {
         var installedByDownload = false;
-        final download = hasGzip && binaries is DownloadableRemoteServerBinaries
+        final hasLocalCache =
+            !offlineOnly &&
+            binaries is CachedRemoteServerBinaries &&
+            await (binaries as CachedRemoteServerBinaries).hasCached(platform);
+        final skipDirectDownload = offlineOnly || hasLocalCache;
+        if (skipDirectDownload) {
+          _log(
+            target,
+            'skipping direct download (session=$shortId, platform=$platform, '
+            'offlineOnly=$offlineOnly, cached=$hasLocalCache)',
+          );
+        }
+        final download =
+            !skipDirectDownload &&
+                hasGzip &&
+                binaries is DownloadableRemoteServerBinaries
             ? _validDownload(
                 (binaries as DownloadableRemoteServerBinaries).downloadFor(
                   platform,

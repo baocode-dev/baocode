@@ -68,6 +68,13 @@ Future<void> main(List<String> arguments) async {
   final dataDir = at >= 0 && at + 1 < arguments.length
       ? arguments[at + 1]
       : defaultDataDir;
+  final muxAt = arguments.indexOf('--mux-port');
+  final rawMuxPort = muxAt >= 0 && muxAt + 1 < arguments.length
+      ? int.tryParse(arguments[muxAt + 1])
+      : null;
+  final muxPort = rawMuxPort != null && rawMuxPort >= 0 && rawMuxPort <= 65535
+      ? rawMuxPort
+      : null;
   Directory(dataDir).createSync(recursive: true);
   // A key Claude Code is given stays in memory where there is a place for
   // it, not on disk. A session's daemon outlives the login, whose
@@ -118,6 +125,7 @@ Future<void> main(List<String> arguments) async {
                     version: _version,
                     cliExecutable: _cliExecutable,
                     sessionId: session.id,
+                    muxPort: session.muxPort,
                     log: say,
                   ),
                   log: say,
@@ -186,8 +194,20 @@ Future<void> main(List<String> arguments) async {
     dataDir: dataDir,
     version: _version,
     cliExecutable: _cliExecutable,
+    muxPort: muxPort,
     log: log,
   );
+  if (muxPort != null) {
+    unawaited(
+      server.muxReady.then((_) {
+        if (server.muxPort case final port?) {
+          // Never log the bearer token; clients receive it over the
+          // authenticated RPC initialize response (RemoteHello.muxToken).
+          log('mux listening on 127.0.0.1:$port');
+        }
+      }, onError: (Object error) => log('mux failed to start: $error')),
+    );
+  }
   if (_cliExecutable case final executable?) {
     unawaited(pruneServerBuildsForExecutable(executable));
   }
