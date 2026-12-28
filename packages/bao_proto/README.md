@@ -1,34 +1,58 @@
 # bao_proto
 
-Canonical Protocol v3 (`baocode/v3`) Protobuf schema definitions for BaoCode.
+Canonical Protocol v3 (`baocode/v3`) Protobuf schemas, generated pure-Dart
+runtime messages, and wire-format helpers for BaoCode.
+
+Zero Flutter dependencies — `bao_link`, `bao_remote`, desktop, and mobile can
+all import `package:bao_proto/bao_proto.dart` directly.
 
 The full wire-format, Zstd dictionary, QUIC priority scheduling, handshake,
 coexistence, Mesh security, and `NetBench` specification lives in
 [`docs/protocol-v3.md`](../../docs/protocol-v3.md).
 
-## Schema Layout
+## Layout
 
 ```text
 proto/baocode/v3/
   envelope.proto       # StreamKind, QuicPriority, compression/dict flags, SyncStreamScope, 9B micro Ping/Pong, Cancel, Ack, FrameEnvelope, ErrorCode
-  handshake.proto      # SyncHello (4 KiB budget) / SyncHelloAck, CapabilityBit indices, ClientProfile, HostRunState, dual-ALPN state machine
+  handshake.proto      # SyncHello (4 KiB budget + trimming order) / SyncHelloAck, CapabilityBit indices, ClientProfile, HostRunState, dual-ALPN state machine
   catalog.proto        # (epoch, catalog_seq) delta log, ETag-separated static objects, Sliding Sync viewport
   session.proto        # Opaque ChunkMeta.chunk_hash sync, stable item_id deltas, FrameEnvelope.client_op_id outbox, #520 FWW/max-watermark
   blob.proto           # Content-addressed BlobRef, BlobStreamOpen (oneof), ServerUploadHeader, RemoteBlobHeader, CAS auth/isolation
   orchestrator.proto   # #1785 event-sourced OrchestratorEvent (oneof), ephemeral presence, controlled RPCs
-  mesh.proto           # #1130 SignedEnvelope, RosterEvent DAG, SAS, Rendezvous (PAKE/Argon2id), ApprovalTicket, AuthGuard scopes
+  mesh.proto           # #1130 SignedEnvelope, RosterEvent DAG, SAS, Rendezvous (PAKE/Argon2id, 3 slots), ApprovalTicket, AuthGuard scopes
   remote_broker.proto  # #1130 / #1732 RemoteOpenSession, 3-tier cache, offline bundle, RawTunnelOpen (oneof), structural single-hop SSH jump
+lib/
+  bao_proto.dart       # Unified barrel export (generated messages + enums + helpers)
+  src/wire.dart        # 6B frame header & 9B/15B micro Ping/Pong codecs, priority & capability helpers
+  src/crypto_helpers.dart # Frozen Argon2id/slot constants, Crockford normalizer, SignedEnvelope/AAD/SAS input builders
+  src/generated/       # Output of tool/generate.sh (do not edit by hand)
+tool/
+  generate.sh          # Validates schemas with --include_imports and regenerates lib/src/generated/
+test/
+  bao_proto_test.dart  # Round-trip and wire/helper unit tests
 ```
 
-## Validation
+## Regenerating Dart Bindings
 
-Verify syntax and imports with `protoc`:
+Install `protoc_plugin` once:
 
 ```bash
-protoc -I packages/bao_proto/proto \
-  --descriptor_set_out=/tmp/baocode_v3.pb \
-  --include_imports \
-  packages/bao_proto/proto/baocode/v3/*.proto
+dart pub global activate protoc_plugin
+```
+
+Then validate and regenerate:
+
+```bash
+./tool/generate.sh
+```
+
+## Verification
+
+```bash
+dart pub get
+dart analyze --fatal-infos
+dart test
 ```
 
 ## Evolution Rules

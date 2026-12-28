@@ -153,6 +153,19 @@ message ActiveChunkCursor {
 //   - String caps: DeviceSummary name <= 64 B, os_kind <= 16 B,
 //     os_version <= 32 B, app_version <= 32 B; ETag <= 64 B each;
 //     ActiveChunkCursor.stream_id <= 128 B; attempt_id <= 64 B.
+//   - Client-side priority trimming (worst-case sum of caps is ~5.5 KiB > 4 KiB;
+//     clients MUST trim before sending until the encoded FrameEnvelope fits
+//     within 4,096 bytes):
+//       1. Trim `device.routes` (`public_hosts`, then `addrs`, then extra
+//          `relays` beyond the primary home relay).
+//       2. Spill excess `subscriptions` cursors (and trim `known_chunk_hashes`
+//          oldest-first) to follow-up `SessionSyncRequest` calls on
+//          STREAM_KIND_RPC.
+//       3. Trim `roster_head_ids` (spill to `RosterSyncRequest` on
+//          STREAM_KIND_RPC).
+//       4. Drop lowest-priority/unchanged `etags` (re-fetch via RPC); never
+//          drop `proto_version`, `capabilities`, `device.device_id`,
+//          `catalog_epoch`, or `catalog_seq`.
 //   - Additional subscriptions or larger hash lists MUST use STREAM_KIND_RPC.
 //
 // 0-RTT SECURITY INVARIANT:

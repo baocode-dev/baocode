@@ -53,14 +53,23 @@ enum RendezvousKdf {
   RENDEZVOUS_KDF_UNSPECIFIED = 0;
 
   // Password-Authenticated Key Exchange (CPace / SPAKE2) — preferred M3 wire
-  // mechanism so neither a passive nor active relay can offline brute-force
-  // the short pairing code.
+  // mechanism. PAKE prevents a passive or active relay from recovering the
+  // negotiated session key or forging an exchange without participating online.
+  // NOTE: Because lookup slots are derived from the short code with fixed
+  // domain-separated salts via Argon2id, any captured slot still acts as a
+  // ~40-bit offline oracle against a malicious relay. True MITM resistance
+  // always relies on mandatory dual-end 6-digit SAS verification + explicit
+  // human approval.
   RENDEZVOUS_KDF_PAKE_CPACE = 1;
   RENDEZVOUS_KDF_PAKE_SPAKE2 = 2;
 
-  // Memory-hard Argon2id + per-mailbox random salt fallback bootstrap.
-  // NOTE: Short pairing codes (~40 bits entropy) STILL require mandatory
-  // dual-end 6-digit SAS verification + explicit human approval to resist MITM.
+  // Memory-hard Argon2id bootstrap fallback (lookup slot derived with a fixed
+  // domain-separated salt via Argon2id v=0x13, m=65536 KiB, t=3, p=1, out=16;
+  // envelope AEAD key derived with the per-envelope random 16-byte `salt` in
+  // RendezvousEnvelope.salt to prevent cross-pairing precomputation).
+  // NOTE: The lookup slot remains a ~40-bit offline oracle if captured by an
+  // active/malicious relay. Mandatory dual-end 6-digit SAS verification +
+  // explicit human approval are required to resist MITM.
   RENDEZVOUS_KDF_ARGON2ID = 3;
 }
 
@@ -243,19 +252,32 @@ message RendezvousOffer {
 //   DELETE /v1/rendezvous?slot=<32-hex>          (explicit abort / 3-error burn)
 // Default TTL: 180 seconds, RAM only, never logged, per-IP token bucket.
 //
-// Bidirectional exchanges (init + resp, including PAKE two-leg handshakes)
-// use two independent, uncorrelated 128-bit slots derived from the short code
-// with distinct fixed domain-separation salts:
-//   slot_init = hex128(Argon2id(code, salt="baocode/rendezvous/slot/init/v1", out=16))
-//   slot_resp = hex128(Argon2id(code, salt="baocode/rendezvous/slot/resp/v1", out=16))
+// Short-code normalization (Crockford Base32) MUST be applied identically on
+// both peers before UTF-8 encoding as the Argon2id password input:
+//   1. Strip ASCII hyphens ('-') and ASCII whitespace (' ', '\t', '\r', '\n').
+//   2. Uppercase ASCII letters ('a'..'z' -> 'A'..'Z').
+//   3. Map lookalike characters: 'I'/'L' -> '1', 'O' -> '0'.
+//   4. Validate alphabet [0-9A-HJKMNP-TV-Z] (exact length 8).
+//
+// Frozen Argon2id parameters for slot derivation:
+//   v=0x13 (19), m=65536 KiB (64 MiB), t=3, p=1, out=16 bytes (128-bit)
+//
+// Multi-leg exchanges (including 2- and 3-round PAKE key confirmation or
+// encrypted initiator offer delivery) use three independent, uncorrelated
+// 128-bit burn-on-read slots derived with distinct fixed domain-separation
+// salts:
+//   slot_init    = hex128(Argon2id(code, salt="baocode/rendezvous/slot/init/v1",    v=0x13, m=65536, t=3, p=1, out=16))
+//   slot_resp    = hex128(Argon2id(code, salt="baocode/rendezvous/slot/resp/v1",    v=0x13, m=65536, t=3, p=1, out=16))
+//   slot_confirm = hex128(Argon2id(code, salt="baocode/rendezvous/slot/confirm/v1", v=0x13, m=65536, t=3, p=1, out=16))
 message RendezvousEnvelope {
-  // Tag 1 reserved (unified with relay single-slot ?slot=<32-hex> API).
-  reserved 1;
+  // Tag 1 reserved ("mailbox_id", unified with relay single-slot ?slot=<32-hex> API).
+  // Tag 2 reserved (retired when changing slot from uint32 to 32-char hex string).
+  reserved 1, 2;
   reserved "mailbox_id";
 
   // 32 lowercase hex characters encoding the opaque 128-bit slot identifier
-  // (`slot_init` or `slot_resp`).
-  string slot = 2;
+  // (`slot_init`, `slot_resp`, or `slot_confirm`).
+  string slot = 9;
 
   RendezvousKdf kdf = 3;
 
@@ -263,7 +285,7 @@ message RendezvousEnvelope {
   // derivation to prevent precomputation; optional context for PAKE).
   bytes salt = 4;
 
-  // Optional PAKE protocol message (CPace/SPAKE2) for two-leg key exchange.
+  // Optional PAKE protocol message (CPace/SPAKE2) for multi-leg (2- or 3-round) key exchange.
   bytes pake_msg = 5;
 
   // 24-byte random XChaCha20-Poly1305 nonce.

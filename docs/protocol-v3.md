@@ -231,6 +231,11 @@ Local SQLite WAL metadata renders immediately (< 100 ms TTFP) with zero network 
 - Max **8** `roster_head_ids` (256 B).
 - Max **8** entries each in `routes.relays`, `routes.addrs`, and `routes.public_hosts` (≤ 128 B per relay/public_host, ≤ 64 B per addr).
 - Single-string caps: `DeviceSummary.name` ≤ 64 B, `os_kind` ≤ 16 B, `os_version` ≤ 32 B, `app_version` ≤ 32 B; `EtagCursor` fields ≤ 64 B each; `ActiveChunkCursor.stream_id` ≤ 128 B; `attempt_id` ≤ 64 B.
+- **Client-side priority trimming (mandatory)**: The worst-case sum of the individual field caps above reaches ~5.5 KiB (exceeding the 4,096-byte Control limit). Before writing `SyncHello` to `STREAM_KIND_CONTROL`, clients MUST trim fields in this order until the serialized `FrameEnvelope` fits within 4,096 bytes:
+  1. Trim `device.routes` (`public_hosts`, then `addrs`, then extra `relays` beyond the primary home relay).
+  2. Spill excess `subscriptions` cursors (and trim `known_chunk_hashes` from oldest to newest) to follow-up `SessionSyncRequest` calls on `STREAM_KIND_RPC`.
+  3. Trim `roster_head_ids` (spill to `RosterSyncRequest` on `STREAM_KIND_RPC`).
+  4. Drop lowest-priority/unchanged `etags` (re-fetched via RPC). Never drop `proto_version`, `capabilities`, `device.device_id`, `catalog_epoch`, or `catalog_seq`.
 - Larger cursor sets MUST overflow into follow-up `SessionSyncRequest` / `RosterSyncRequest` calls on `STREAM_KIND_RPC`; oversized `SyncHello` frames are rejected with `ERROR_CODE_FRAME_TOO_LARGE`.
 
 **Authoritative 0-RTT trust rule**:
@@ -418,10 +423,14 @@ stateDiagram-v2
   2. Remote **8-char Crockford Base32 short code** via the relay's ephemeral RAM-only single-slot mailbox (aligned 1:1 with `relay` `docs/relay-evolution-v3.md`):
      - Endpoints: `PUT /v1/rendezvous?slot=<32-hex>` (max 4,096 B, `201 Created`, `409 Conflict` on overwrite), `GET /v1/rendezvous?slot=<32-hex>&wait=30` (single-use **burn-on-read**, `200 OK` or `404 Not Found`), and `DELETE /v1/rendezvous?slot=<32-hex>` (explicit wipe on cancel, timeout, or 3-error burn, `204 No Content`).
      - Parameters: **TTL 180 s**, RAM-only, zero query-param/IP logging at `info`/`debug`, bounded slot cap (e.g., 10,000 entries ≈ ≤ 50 MiB), per-IP token bucket.
-     - **Dual independent slots for two-leg exchanges (incl. PAKE)**: Initiator and responder derive two uncorrelated 128-bit slots (`32` lowercase hex chars each) using distinct fixed domain-separation salts:
-       - `slot_init = hex128(Argon2id(code, salt="baocode/rendezvous/slot/init/v1", out=16))`
-       - `slot_resp = hex128(Argon2id(code, salt="baocode/rendezvous/slot/resp/v1", out=16))`
-     - **Honest cryptographic boundary & Argon2id salt split**: Separating lookup derivation from envelope encryption eliminates any chicken-and-egg problem: the lookup `slot` uses the fixed domain-separated salt above with Argon2id to raise offline brute-force cost (while candidly remaining a ~40-bit offline oracle if captured by an active/malicious relay), and the envelope's AEAD key (in `ARGON2ID` bootstrap mode) uses the **per-envelope random 16-byte `salt`** inside `RendezvousEnvelope.salt` (preventing precomputation across pairings) with XChaCha20-Poly1305 and AAD `"baocode/rendezvous/v1" || slot`. M3 prefers **PAKE (`RENDEZVOUS_KDF_PAKE_CPACE` / `SPAKE2`)** over the two independent slots. **In all modes, true MITM resistance relies on mandatory dual-end 6-digit SAS verification + explicit human approval.**
+     - **Crockford Base32 short-code normalization (mandatory)**: Before passing the 8-char pairing code (UTF-8) to Argon2id, both peers MUST strip ASCII hyphens (`-`) and ASCII whitespace (` `, `\t`, `\r`, `\n`), uppercase ASCII letters (`a`–`z` → `A`–`Z`), map `I`/`L` → `1` and `O` → `0`, and validate `[0-9A-HJKMNP-TV-Z]` (exact length 8).
+     - **Frozen Argon2id parameters**: `v=0x13` (19), `m=65536 KiB` (64 MiB), `t=3` iterations, `p=1` lane, `out=16` bytes (128-bit).
+     - **Three independent domain-separated slots (for 2- and 3-round PAKE exchanges)**: Peers derive up to three uncorrelated 128-bit burn-on-read slots (`32` lowercase hex chars each) using distinct fixed domain-separation salts — zero relay API changes required:
+       - `slot_init    = hex128(Argon2id(code, salt="baocode/rendezvous/slot/init/v1",    v=0x13, m=65536, t=3, p=1, out=16))`
+       - `slot_resp    = hex128(Argon2id(code, salt="baocode/rendezvous/slot/resp/v1",    v=0x13, m=65536, t=3, p=1, out=16))`
+       - `slot_confirm = hex128(Argon2id(code, salt="baocode/rendezvous/slot/confirm/v1", v=0x13, m=65536, t=3, p=1, out=16))`
+       `slot_confirm` carries an optional 3rd-leg PAKE key-confirmation message or encrypted initiator `RendezvousOffer`.
+     - **Honest cryptographic boundary & Argon2id salt split**: Separating lookup derivation from envelope encryption eliminates any chicken-and-egg problem: lookup slots use the fixed domain-separated salts above with Argon2id to raise offline brute-force cost (**while candidly remaining a ~40-bit offline oracle if captured by an active/malicious relay — in both PAKE and `ARGON2ID` modes**), and the envelope's AEAD key (in `ARGON2ID` bootstrap mode) uses the **per-envelope random 16-byte `salt`** inside `RendezvousEnvelope.salt` (preventing precomputation across pairings) with XChaCha20-Poly1305 and AAD `"baocode/rendezvous/v1" || slot`. M3 prefers **PAKE (`RENDEZVOUS_KDF_PAKE_CPACE` / `SPAKE2`)** over the independent slots so a relay cannot recover the negotiated session key without participating online. **In all modes, true MITM resistance relies on mandatory dual-end 6-digit SAS verification + explicit human approval.**
   3. Phone-assisted QR delegation (`MEMBER_ADD`).
   4. `baocode://pair` invite link.
 - **Signed causal Roster log**: `SignedEnvelope`-wrapped DAG (`GROUP_CREATE`, `MEMBER_ADD`, `MEMBER_REVOKE`, self-signed `MEMBER_UPDATE_ROUTES`). Enforces **Revoke-Wins** tombstones, `admin` vs `member` governance (`headless_daemon` defaults to `member`), and **`CONFLICT_HOLD`** on concurrent mutual admin revocations.
@@ -501,3 +510,4 @@ Each run executes 3 iterations, records P50/P95 into `netbench_summary.json`, an
 - Never reuse or renumber removed field tags; always add `reserved` declarations.
 - Wall-clock timestamps use UTC Unix epoch milliseconds (`int64 *_ms`); monotonic probes and server timings use microseconds (`uint64 *_us` / `uint32 *_us`).
 - Validate every schema edit with `protoc --descriptor_set_out=... --include_imports` prior to merge.
+- Regenerate Dart bindings with `packages/bao_proto/tool/generate.sh` and verify `dart analyze --fatal-infos` and `dart test` in `packages/bao_proto/`.

@@ -30,6 +30,7 @@ workspace:
   - packages/bao_iroh
   - packages/bao_link
   - packages/bao_markdown
+  - packages/bao_proto
   - packages/bao_pty
   - packages/bao_remote
   - packages/bao_sampler
