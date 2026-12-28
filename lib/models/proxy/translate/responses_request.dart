@@ -16,6 +16,9 @@ import 'util.dart';
 /// Longest name or `call_id` the Responses API takes.
 const _nameLimit = 64;
 
+/// Smallest `max_output_tokens` the OpenAI Responses API accepts.
+const _minMaxOutputTokens = 16;
+
 /// What summary of its reasoning a GPT model is asked for, to show as its
 /// thinking: unasked, it gives none, its reasoning only encrypted.
 const reasoningSummary = 'auto';
@@ -35,6 +38,15 @@ Map<String, Object?> convertClaudeRequestToResponses(
   final root = JsonValue.of(request);
   final toolNameMap = buildShortToolNameMap(root);
   final out = <String, Object?>{'model': model, 'input': <Object?>[]};
+  final maxTokens = root.get('max_tokens');
+  if (maxTokens.type == JsonType.number) {
+    final limit = maxTokens.integer;
+    if (limit > 0) {
+      out['max_output_tokens'] = limit < _minMaxOutputTokens
+          ? _minMaxOutputTokens
+          : limit;
+    }
+  }
   final inputItems = <Map<String, Object?>>[];
 
   // The system prompt as a developer message.

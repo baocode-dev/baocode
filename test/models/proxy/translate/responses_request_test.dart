@@ -734,4 +734,39 @@ void main() {
     expect(name.isString, isTrue);
     expect(name.string, '123');
   });
+
+  group('max_output_tokens', () {
+    test('maps positive max_tokens to max_output_tokens', () {
+      for (final limit in [16, 128, 4096, 32000]) {
+        final out = convert(
+          '{"max_tokens":$limit,"messages":[{"role":"user","content":"hi"}]}',
+        );
+        expect(out.get('max_output_tokens').integer, limit, reason: '$limit');
+      }
+    });
+
+    test('clamps positive max_tokens below 16 to OpenAI minimum', () {
+      for (final limit in [1, 8, 15, 15.9]) {
+        final out = convert(
+          '{"max_tokens":$limit,"messages":[{"role":"user","content":"hi"}]}',
+        );
+        expect(out.get('max_output_tokens').integer, 16, reason: '$limit');
+      }
+    });
+
+    test('omits max_output_tokens when missing, non-positive, or invalid', () {
+      for (final input in [
+        '{"messages":[{"role":"user","content":"hi"}]}',
+        '{"max_tokens":null,"messages":[{"role":"user","content":"hi"}]}',
+        '{"max_tokens":0,"messages":[{"role":"user","content":"hi"}]}',
+        '{"max_tokens":0.9,"messages":[{"role":"user","content":"hi"}]}',
+        '{"max_tokens":-10,"messages":[{"role":"user","content":"hi"}]}',
+        '{"max_tokens":true,"messages":[{"role":"user","content":"hi"}]}',
+        '{"max_tokens":"4096","messages":[{"role":"user","content":"hi"}]}',
+      ]) {
+        final out = convert(input);
+        expect(out.get('max_output_tokens').exists, isFalse, reason: input);
+      }
+    });
+  });
 }
