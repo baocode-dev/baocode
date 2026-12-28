@@ -298,6 +298,16 @@ class MonacoSyntaxService {
   ) async {
     final languageId = await _assets.languageIdForName(language);
     if (languageId == null) return null;
+    return colorizeLanguage(languageId, code, styleForToken);
+  }
+
+  /// [code] in a known Monarch [languageId], styled a line at a time without
+  /// re-reading the language manifest to resolve an alias.
+  Future<List<List<TextSpan>>> colorizeLanguage(
+    String languageId,
+    String code,
+    TextStyle? Function(String tokenType) styleForToken,
+  ) async {
     final document = DocumentSnapshot(code);
     final lines = await tokenize(document, languageId);
     final styled = styledLines(document, lines, styleForToken);
