@@ -243,8 +243,11 @@ final class IrohPeerMuxClient implements MuxTransport {
         }
         throw FormatException('bad_tunnel_mode: $mode');
       case MuxProtocol.kindBlob:
-        if (parts.length < 3) throw const FormatException('bad_blob_args');
+        if (parts.length < 6) throw const FormatException('bad_blob_args');
         final op = parts[2];
+        if (op == MuxProtocol.blobWrite && parts.length < 7) {
+          throw const FormatException('bad_blob_write_args');
+        }
         final path = MuxProtocol.decodePath(parts[3]);
         final offset = int.parse(parts[4]);
         final length = int.parse(parts[5]);
@@ -254,8 +257,7 @@ final class IrohPeerMuxClient implements MuxTransport {
           'path': path,
           'offset': offset,
           'length': length,
-          if (op == MuxProtocol.blobWrite && parts.length >= 7)
-            'expectedSha256': parts[6],
+          if (op == MuxProtocol.blobWrite) 'expectedSha256': parts[6],
         };
         return _openExtTunnel(
           RawTunnelExtKind.blob,
@@ -382,6 +384,33 @@ final class IrohPeerMuxClient implements MuxTransport {
     await toLocal.cancel();
   }
 
+  Stream<Uint8List> _trackedRest(V3RawStream raw, V3RawStreamReader reader) {
+    final controller = StreamController<Uint8List>();
+    late final StreamSubscription<Uint8List> sub;
+    void cleanup() {
+      _rawStreams.remove(raw);
+      unawaited(reader.cancel());
+    }
+
+    sub = reader.rest.listen(
+      (chunk) {
+        if (!controller.isClosed) controller.add(chunk);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!controller.isClosed) controller.addError(error, stack);
+      },
+      onDone: () {
+        cleanup();
+        if (!controller.isClosed) unawaited(controller.close());
+      },
+    );
+    controller.onCancel = () async {
+      await sub.cancel();
+      cleanup();
+    };
+    return controller.stream;
+  }
+
   /// Opens a direct [V3RawStream] carrying a canonical [pb.RawTunnelOpen]
   /// header, returning the hand-off byte stream after verifying `RawTunnelAck`.
   /// Useful for zero-hop TCP half-close tunnels and SSH jump streams.
@@ -402,7 +431,11 @@ final class IrohPeerMuxClient implements MuxTransport {
       );
     }
     reader.handoff();
-    return (stream: raw, bytes: reader.rest, boundAddr: ack.boundAddr);
+    return (
+      stream: raw,
+      bytes: _trackedRest(raw, reader),
+      boundAddr: ack.boundAddr,
+    );
   }
 
   /// Opens a raw single-hop SSH jump stream for an approved [tunnelId].
@@ -422,7 +455,11 @@ final class IrohPeerMuxClient implements MuxTransport {
       );
     }
     reader.handoff();
-    return (stream: raw, bytes: reader.rest, boundAddr: ack.boundAddr);
+    return (
+      stream: raw,
+      bytes: _trackedRest(raw, reader),
+      boundAddr: ack.boundAddr,
+    );
   }
 
   @override
@@ -492,6 +529,7 @@ final class IrohPeerBackend implements RemoteTransportConnection {
     required this._rpcStream,
     required this._rpcReader,
     required this._rpcSub,
+    required this._linesController,
     required this._connector,
     this.healthCheckInterval,
   }) {
@@ -521,6 +559,7 @@ final class IrohPeerBackend implements RemoteTransportConnection {
   final V3RawStream _rpcStream;
   final V3RawStreamReader _rpcReader;
   final StreamSubscription<String> _rpcSub;
+  final StreamController<String> _linesController;
   final IrohPeerConnector _connector;
   final Duration? healthCheckInterval;
 
@@ -681,6 +720,10 @@ final class IrohPeerBackend implements RemoteTransportConnection {
     await _rpcSub.cancel();
     await _rpcReader.cancel();
     _rpcStream.reset();
+    if (!_linesController.isClosed) {
+      await _linesController.close();
+    }
+    client.peer.close();
     await muxClient?.close();
     if (!_changes.isClosed) {
       unawaited(_changes.close());
@@ -693,6 +736,11 @@ final class IrohPeerBackend implements RemoteTransportConnection {
     _closed = true;
     _healthTimer?.cancel();
     _healthTimer = null;
+    final unconsumed = _replacement;
+    _replacement = null;
+    if (unconsumed != null) {
+      await unconsumed.close();
+    }
     if (!v3Peer.isClosed) {
       try {
         await v3Peer
@@ -792,178 +840,204 @@ final class IrohPeerConnector extends RemoteHostConnector {
     final requestedPlatform = targetPlatform ?? currentHostServerPlatform();
     final resolvedProjectRoot = projectRoot ?? this.projectRoot;
 
-    // Resolve optional local server artifact ahead of time so the initial
-    // 1-RTT openSession call can carry expected_sha256 for instant cache hit
-    // or hardlink validation.
-    final localArtifact = await serverBinaryProvider?.call(
-      serverVersion,
-      requestedPlatform,
-    );
+    V3RawStream? rpcStream;
+    V3RawStreamReader? rpcReader;
+    StreamSubscription<String>? rpcSub;
+    StreamController<String>? linesController;
+    IrohPeerMuxClient? muxClient;
+    RemoteClient? client;
 
-    pb.RemoteOpenSessionResponse response = await _sendOpenSession(
-      v3Peer,
-      pb.RemoteOpenSessionRequest(
-        serverVersion: serverVersion,
-        platform: requestedPlatform,
-        expectedSha256: localArtifact == null
-            ? const <int>[]
-            : hexToBytes(localArtifact.sha256Hex),
-        sessionId: resolvedSessionId,
-        resume: resume,
-        preferRawMux: preferRawMux,
-        projectRoot: resolvedProjectRoot,
-      ),
-    );
-
-    if (!response.ready &&
-        response.cacheTier ==
-            pb.ServerCacheTier.SERVER_CACHE_TIER_NEED_UPLOAD) {
-      onProgress?.call('Uploading remote server binary to $peerId');
-      final artifact =
-          localArtifact ??
-          await serverBinaryProvider?.call(
-            serverVersion,
-            response.hostPlatform.isEmpty
-                ? requestedPlatform
-                : response.hostPlatform,
-          );
-      if (artifact == null) {
-        throw IrohPeerConnectException(
-          pb.ErrorCode.ERROR_CODE_OFFLINE_BUNDLE_MISSING,
-          'Missing local baocode-server binary for '
-          '${response.hostPlatform.isEmpty ? requestedPlatform : response.hostPlatform} '
-          'version $serverVersion',
-        );
-      }
-
-      await _uploadServerBinary(
-        v3Peer,
-        artifact,
-        resumeOffset: response.partialOffset.toInt(),
+    try {
+      // Resolve optional local server artifact ahead of time so the initial
+      // 1-RTT openSession call can carry expected_sha256 for instant cache hit
+      // or hardlink validation.
+      final localArtifact = await serverBinaryProvider?.call(
+        serverVersion,
+        requestedPlatform,
       );
 
-      response = await _sendOpenSession(
+      pb.RemoteOpenSessionResponse response = await _sendOpenSession(
         v3Peer,
         pb.RemoteOpenSessionRequest(
           serverVersion: serverVersion,
-          platform: artifact.platform,
-          expectedSha256: hexToBytes(artifact.sha256Hex),
+          platform: requestedPlatform,
+          expectedSha256: localArtifact == null
+              ? const <int>[]
+              : hexToBytes(localArtifact.sha256Hex),
           sessionId: resolvedSessionId,
           resume: resume,
           preferRawMux: preferRawMux,
           projectRoot: resolvedProjectRoot,
         ),
       );
-    }
 
-    if (!response.ready) {
-      throw IrohPeerConnectException(
-        response.hasError()
-            ? response.error.code
-            : pb.ErrorCode.ERROR_CODE_SERVER_START_FAILED,
-        response.hasError() && response.error.message.isNotEmpty
-            ? response.error.message
-            : 'Remote broker did not return a ready session',
-        requiredCapability: response.hasError()
-            ? response.error.requiredCapability
-            : '',
-      );
-    }
+      if (!response.ready &&
+          response.cacheTier ==
+              pb.ServerCacheTier.SERVER_CACHE_TIER_NEED_UPLOAD) {
+        onProgress?.call('Uploading remote server binary to $peerId');
+        final neededPlatform = response.hostPlatform.isEmpty
+            ? requestedPlatform
+            : response.hostPlatform;
+        final artifact =
+            (localArtifact != null && localArtifact.platform == neededPlatform)
+            ? localArtifact
+            : await serverBinaryProvider?.call(serverVersion, neededPlatform);
+        if (artifact == null) {
+          throw IrohPeerConnectException(
+            pb.ErrorCode.ERROR_CODE_OFFLINE_BUNDLE_MISSING,
+            'Missing local baocode-server binary for '
+            '$neededPlatform version $serverVersion',
+          );
+        }
+        if (response.hostPlatform.isNotEmpty &&
+            artifact.platform != response.hostPlatform) {
+          throw IrohPeerConnectException(
+            pb.ErrorCode.ERROR_CODE_SERVER_VERSION_MISMATCH,
+            'Server binary platform mismatch: host requires '
+            '${response.hostPlatform}, got ${artifact.platform}',
+          );
+        }
 
-    onProgress?.call('Opening raw RPC tunnel to $peerId');
-    final rpcIncoming = await v3Peer.openRawTunnelStream(
-      priority: pb.QuicPriority.QUIC_PRIORITY_HIGH,
-      raw: true,
-    );
-    final rpcStream = (rpcIncoming as V3IncomingRawStream).stream;
-    final rpcReader = V3RawStreamReader(rpcStream);
-    await rpcStream.write(
-      encodeRawTunnelExtHeader(RawTunnelExtKind.rpc, {
-        'sessionId': resolvedSessionId,
-      }),
-    );
-    final rpcAck = pb.RawTunnelAck.fromBuffer(
-      await rpcReader.readLengthPrefixedFrame(),
-    );
-    if (!rpcAck.ok) {
-      await rpcReader.cancel();
-      rpcStream.reset();
-      throw IrohPeerConnectException(
-        rpcAck.error.code,
-        rpcAck.error.message,
-        requiredCapability: rpcAck.error.requiredCapability,
-      );
-    }
-    rpcReader.handoff();
-
-    final linesController = StreamController<String>();
-    final lineBuf = StringBuffer();
-    final rpcSub = utf8.decoder
-        .bind(rpcReader.rest)
-        .listen(
-          (chunk) {
-            lineBuf.write(chunk);
-            final text = lineBuf.toString();
-            var start = 0;
-            while (true) {
-              final nl = text.indexOf('\n', start);
-              if (nl < 0) break;
-              final line = text.substring(start, nl).trimRight();
-              if (line.isNotEmpty && !linesController.isClosed) {
-                linesController.add(line);
-              }
-              start = nl + 1;
-            }
-            lineBuf
-              ..clear()
-              ..write(text.substring(start));
-          },
-          onError: (Object error) {
-            if (!linesController.isClosed) linesController.addError(error);
-          },
-          onDone: () {
-            final tail = lineBuf.toString().trim();
-            if (tail.isNotEmpty && !linesController.isClosed) {
-              linesController.add(tail);
-            }
-            if (!linesController.isClosed) unawaited(linesController.close());
-          },
+        await _uploadServerBinary(
+          v3Peer,
+          artifact,
+          resumeOffset: response.partialOffset.toInt(),
         );
 
-    final rpcPeer = RpcPeer(linesController.stream, (line) {
-      unawaited(
-        rpcStream
-            .write(Uint8List.fromList(utf8.encode('$line\n')))
-            .catchError((Object _) {}),
-      );
-    });
-
-    final muxClient = response.hello.rawMuxActive
-        ? await IrohPeerMuxClient.start(
-            v3Peer: v3Peer,
+        response = await _sendOpenSession(
+          v3Peer,
+          pb.RemoteOpenSessionRequest(
+            serverVersion: serverVersion,
+            platform: artifact.platform,
+            expectedSha256: hexToBytes(artifact.sha256Hex),
             sessionId: resolvedSessionId,
-          )
-        : null;
+            resume: resume,
+            preferRawMux: preferRawMux,
+            projectRoot: resolvedProjectRoot,
+          ),
+        );
+      }
 
-    final client = RemoteClient(rpcPeer, mux: muxClient);
-    final hello = await client.initialize();
+      if (!response.ready) {
+        throw IrohPeerConnectException(
+          response.hasError()
+              ? response.error.code
+              : pb.ErrorCode.ERROR_CODE_SERVER_START_FAILED,
+          response.hasError() && response.error.message.isNotEmpty
+              ? response.error.message
+              : 'Remote broker did not return a ready session',
+          requiredCapability: response.hasError()
+              ? response.error.requiredCapability
+              : '',
+        );
+      }
 
-    return IrohPeerBackend._(
-      host: RemoteTarget.peerHost(peerId),
-      peerId: peerId,
-      sessionId: resolvedSessionId,
-      v3Peer: v3Peer,
-      client: client,
-      hello: hello,
-      brokerHello: response.hello,
-      cacheTier: response.cacheTier,
-      muxClient: muxClient,
-      rpcStream: rpcStream,
-      rpcReader: rpcReader,
-      rpcSub: rpcSub,
-      connector: this,
-      healthCheckInterval: healthCheckInterval,
-    );
+      onProgress?.call('Opening raw RPC tunnel to $peerId');
+      final rpcIncoming = await v3Peer.openRawTunnelStream(
+        priority: pb.QuicPriority.QUIC_PRIORITY_HIGH,
+        raw: true,
+      );
+      rpcStream = (rpcIncoming as V3IncomingRawStream).stream;
+      rpcReader = V3RawStreamReader(rpcStream);
+      await rpcStream.write(
+        encodeRawTunnelExtHeader(RawTunnelExtKind.rpc, {
+          'sessionId': resolvedSessionId,
+        }),
+      );
+      final rpcAck = pb.RawTunnelAck.fromBuffer(
+        await rpcReader.readLengthPrefixedFrame(),
+      );
+      if (!rpcAck.ok) {
+        throw IrohPeerConnectException(
+          rpcAck.error.code,
+          rpcAck.error.message,
+          requiredCapability: rpcAck.error.requiredCapability,
+        );
+      }
+      rpcReader.handoff();
+
+      final activeRpcStream = rpcStream;
+      final activeLines = linesController = StreamController<String>();
+      final lineBuf = StringBuffer();
+      rpcSub = utf8.decoder
+          .bind(rpcReader.rest)
+          .listen(
+            (chunk) {
+              lineBuf.write(chunk);
+              final text = lineBuf.toString();
+              var start = 0;
+              while (true) {
+                final nl = text.indexOf('\n', start);
+                if (nl < 0) break;
+                final line = text.substring(start, nl).trimRight();
+                if (line.isNotEmpty && !activeLines.isClosed) {
+                  activeLines.add(line);
+                }
+                start = nl + 1;
+              }
+              lineBuf
+                ..clear()
+                ..write(text.substring(start));
+            },
+            onError: (Object error) {
+              if (!activeLines.isClosed) activeLines.addError(error);
+            },
+            onDone: () {
+              final tail = lineBuf.toString().trim();
+              if (tail.isNotEmpty && !activeLines.isClosed) {
+                activeLines.add(tail);
+              }
+              if (!activeLines.isClosed) unawaited(activeLines.close());
+            },
+          );
+
+      final rpcPeer = RpcPeer(activeLines.stream, (line) {
+        unawaited(
+          activeRpcStream
+              .write(Uint8List.fromList(utf8.encode('$line\n')))
+              .catchError((Object _) {}),
+        );
+      });
+
+      muxClient = response.hello.rawMuxActive
+          ? await IrohPeerMuxClient.start(
+              v3Peer: v3Peer,
+              sessionId: resolvedSessionId,
+            )
+          : null;
+
+      client = RemoteClient(rpcPeer, mux: muxClient);
+      final hello = await client.initialize();
+
+      return IrohPeerBackend._(
+        host: RemoteTarget.peerHost(peerId),
+        peerId: peerId,
+        sessionId: resolvedSessionId,
+        v3Peer: v3Peer,
+        client: client,
+        hello: hello,
+        brokerHello: response.hello,
+        cacheTier: response.cacheTier,
+        muxClient: muxClient,
+        rpcStream: activeRpcStream,
+        rpcReader: rpcReader,
+        rpcSub: rpcSub,
+        linesController: activeLines,
+        connector: this,
+        healthCheckInterval: healthCheckInterval,
+      );
+    } on Object {
+      await muxClient?.close();
+      client?.peer.close();
+      await rpcSub?.cancel();
+      await rpcReader?.cancel();
+      rpcStream?.reset();
+      if (linesController != null && !linesController.isClosed) {
+        await linesController.close();
+      }
+      await v3Peer.close();
+      rethrow;
+    }
   }
 
   Future<pb.RemoteOpenSessionResponse> _sendOpenSession(

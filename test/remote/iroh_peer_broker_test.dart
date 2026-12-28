@@ -547,12 +547,28 @@ void main() {
         shellIntegration: false,
       );
       final ptyOutput = StringBuffer();
-      final ptySub = pty.output.listen(
-        (chunk) => ptyOutput.write(utf8.decode(chunk, allowMalformed: true)),
+      final ptySawToken = Completer<void>();
+      final ptyOutputDone = Completer<void>();
+      pty.output.listen(
+        (chunk) {
+          ptyOutput.write(utf8.decode(chunk, allowMalformed: true));
+          if (!ptySawToken.isCompleted &&
+              ptyOutput.toString().contains('PTY_OK_TOKEN')) {
+            ptySawToken.complete();
+          }
+        },
+        onDone: () {
+          if (!ptyOutputDone.isCompleted) ptyOutputDone.complete();
+        },
+        onError: (Object _) {
+          if (!ptyOutputDone.isCompleted) ptyOutputDone.complete();
+        },
       );
-      pty.write(utf8.encode('echo PTY_OK_TOKEN\nexit 0\n'));
+      pty.write(utf8.encode('echo PTY_OK_TOKEN\n'));
+      await ptySawToken.future.timeout(const Duration(seconds: 5));
+      pty.write(utf8.encode('exit 0\n'));
       final ptyCode = await pty.exitCode.timeout(const Duration(seconds: 5));
-      await ptySub.cancel();
+      await ptyOutputDone.future.timeout(const Duration(seconds: 5));
       expect(ptyCode, 0);
       expect(ptyOutput.toString(), contains('PTY_OK_TOKEN'));
 
@@ -565,17 +581,31 @@ void main() {
       );
       final stdoutBuf = StringBuffer();
       final stderrBuf = StringBuffer();
-      final outSub = proc.stdout.listen(
+      final outDone = Completer<void>();
+      final errDone = Completer<void>();
+      proc.stdout.listen(
         (chunk) => stdoutBuf.write(utf8.decode(chunk, allowMalformed: true)),
+        onDone: () {
+          if (!outDone.isCompleted) outDone.complete();
+        },
+        onError: (Object _) {
+          if (!outDone.isCompleted) outDone.complete();
+        },
       );
-      final errSub = proc.stderr.listen(
+      proc.stderr.listen(
         (chunk) => stderrBuf.write(utf8.decode(chunk, allowMalformed: true)),
+        onDone: () {
+          if (!errDone.isCompleted) errDone.complete();
+        },
+        onError: (Object _) {
+          if (!errDone.isCompleted) errDone.complete();
+        },
       );
       proc.write(utf8.encode('PING_PROC\n'));
       await proc.closeStdin();
       final procCode = await proc.exitCode.timeout(const Duration(seconds: 5));
-      await outSub.cancel();
-      await errSub.cancel();
+      await outDone.future.timeout(const Duration(seconds: 5));
+      await errDone.future.timeout(const Duration(seconds: 5));
       expect(procCode, 0);
       expect(stdoutBuf.toString(), contains('OUT:PING_PROC'));
       expect(stderrBuf.toString(), contains('ERR:PING_PROC'));
@@ -1048,6 +1078,579 @@ void main() {
       final creds = await readMuxCredentialsFile(muxFile.path);
       expect(creds.port, 12345);
       expect(creds.token, 'secret-token');
+    });
+  });
+
+  group('Security and lifecycle regressions (#345)', () {
+    late File serverBin;
+    late String serverSha;
+
+    setUp(() {
+      serverBin = File(
+        p.join(
+          cacheDir.path,
+          '2.0.19',
+          ServerBinaryCacheResolver.binaryFileName(platform),
+        ),
+      );
+      serverBin.parent.createSync(recursive: true);
+      final bytes = utf8.encode('#!/bin/sh\nexit 0\n');
+      serverBin.writeAsBytesSync(bytes);
+      serverSha = _sha256Hex(bytes);
+    });
+
+    test(
+      'timed grant expires immediately once broker clock passes expiresAtMs',
+      () async {
+        var nowMs = 100000;
+        policyStore.grant(
+          peerA,
+          CapabilityGrant(
+            scope: MeshScope.remoteHost,
+            grantedAtMs: nowMs,
+            expiresAtMs: nowMs + 60000,
+          ),
+        );
+
+        final resolver = ServerBinaryCacheResolver(
+          cacheDir: cacheDir,
+          casStore: casStore,
+        );
+        final broker = RemoteHostBroker(
+          authGuard: authGuard,
+          cacheResolver: resolver,
+          casStore: casStore,
+          clockMs: () => nowMs,
+          sessionLauncher:
+              ({
+                required peerId,
+                required sessionId,
+                required serverVersion,
+                required binaryPath,
+                required resume,
+                required preferRawMux,
+                required projectRoot,
+              }) async {
+                final handle = await _InProcessServerHandle.start(
+                  sessionId: sessionId,
+                  serverVersion: serverVersion,
+                  dataDir: serverDataDir.path,
+                );
+                launchedHandles.add(handle);
+                return handle;
+              },
+        );
+        addTearDown(broker.dispose);
+
+        // Valid before expiration.
+        final ok = await broker.handleOpenSession(
+          peerA,
+          pb.RemoteOpenSessionRequest(
+            serverVersion: '2.0.19',
+            platform: platform,
+            sessionId: 'timed-ok',
+          ),
+        );
+        expect(ok.ready, isTrue);
+
+        // Advance clock past expiration -> immediately rejected.
+        nowMs += 60000;
+        await expectLater(
+          broker.handleOpenSession(
+            peerA,
+            pb.RemoteOpenSessionRequest(
+              serverVersion: '2.0.19',
+              platform: platform,
+              sessionId: 'timed-expired',
+            ),
+          ),
+          throwsA(
+            isA<V3ProtocolException>().having(
+              (e) => e.code,
+              'code',
+              pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+            ),
+          ),
+        );
+      },
+    );
+
+    test('sshJump without resolver blocks SSRF/IMDS/private IPs, rejects length-delimited hop_count, protects tickets from probing, and caps pending queue', () async {
+      policyStore.grant(peerA, CapabilityGrant(scope: MeshScope.remoteHost));
+      policyStore.grant(
+        peerA,
+        CapabilityGrant(
+          scope: MeshScope.remoteSshJump,
+          allowlist: const ['bastion'],
+          maxHops: 1,
+        ),
+      );
+      policyStore.grant(
+        otherPeer,
+        CapabilityGrant(
+          scope: MeshScope.remoteSshJump,
+          allowlist: const ['bastion'],
+          maxHops: 1,
+        ),
+      );
+
+      final mockSsh = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(mockSsh.close);
+      mockSsh.listen((socket) {
+        socket.listen(socket.add, onDone: () => unawaited(socket.close()));
+      });
+
+      final env = createSetup(
+        serverBinaryProvider: (version, plat) async =>
+            LocalServerBinaryArtifact.fromFile(
+              version: version,
+              platform: plat,
+              file: serverBin,
+              sha256Hex: serverSha,
+            ),
+      );
+      addTearDown(() async {
+        await env.broker.dispose();
+        for (final p in List.of(env.peersToClose)) {
+          await p.close();
+        }
+      });
+
+      final backend = await env.connector.connectPeer('peer:$peerB');
+      addTearDown(backend.close);
+
+      // Length-delimited field 4 smuggling must be rejected.
+      final base = pb.SshJumpRequest(
+        targetAlias: 'bastion',
+        targetHost: '127.0.0.1',
+        targetPort: mockSsh.port,
+      ).writeToBuffer();
+      final smuggled =
+          (BytesBuilder(copy: false)
+                ..add(base)
+                ..addByte((4 << 3) | 2) // field 4, wire type length-delimited
+                ..addByte(1)
+                ..addByte(0x01))
+              .takeBytes();
+      final ldReply = await backend.v3Peer.callRpc(
+        RemoteBrokerMethods.sshJump,
+        smuggled,
+      );
+      final ldRes = pb.SshJumpResponse.fromBuffer(ldReply.payload);
+      expect(ldRes.ok, isFalse);
+      expect(ldRes.error.code, pb.ErrorCode.ERROR_CODE_HOP_LIMIT_EXCEEDED);
+
+      // Without sshJumpResolver, IMDS / unspecified / private IPs and
+      // ungranted loopback targets are all blocked.
+      for (final badHost in [
+        '169.254.169.254',
+        '0.0.0.0',
+        '10.0.0.5',
+        '127.0.0.1',
+      ]) {
+        final res = await backend.requestSshJump(
+          pb.SshJumpRequest(
+            targetAlias: 'bastion',
+            targetHost: badHost,
+            targetPort: mockSsh.port,
+          ),
+        );
+        expect(res.ok, isFalse, reason: 'Expected $badHost to be denied');
+      }
+
+      // Grant loopback tunnel connect -> valid single-hop ticket is issued.
+      policyStore.grant(
+        peerA,
+        CapabilityGrant(scope: MeshScope.remoteTunnelConnect),
+      );
+      final issued = await backend.requestSshJump(
+        pb.SshJumpRequest(
+          targetAlias: 'bastion',
+          targetHost: '127.0.0.1',
+          targetPort: mockSsh.port,
+        ),
+      );
+      expect(issued.ok, isTrue);
+
+      // Non-owner peer probing the ticket must fail WITHOUT consuming it.
+      final (oConnA, oConnB) = MemoryV3Connection.pair(a: otherPeer, b: peerB);
+      final oV3B = env.broker.attachConnection(oConnB, peerId: otherPeer);
+      final oV3A = V3Peer(connection: oConnA);
+      addTearDown(() async {
+        await oV3A.close();
+        await oV3B.close();
+      });
+      final oIncoming = await oV3A.openRawTunnelStream(raw: true);
+      final oRaw = (oIncoming as V3IncomingRawStream).stream;
+      final oReader = V3RawStreamReader(oRaw);
+      await oRaw.write(
+        encodeRawTunnelExtHeader(RawTunnelExtKind.sshJump, {
+          'tunnelId': issued.tunnelId,
+        }),
+      );
+      final oAck = pb.RawTunnelAck.fromBuffer(
+        await oReader.readLengthPrefixedFrame(),
+      );
+      await oReader.cancel();
+      expect(oAck.ok, isFalse);
+
+      // Legitimate owner can still redeem the intact ticket.
+      final jump = await backend.openSshJumpStream(issued.tunnelId);
+      await jump.stream.write(Uint8List.fromList(utf8.encode('OK')));
+      expect(utf8.decode(await jump.bytes.first), 'OK');
+      await jump.stream.finish();
+
+      // Pending ticket queue is bounded by maxPendingSshJumps.
+      for (var i = 0; i < RemoteHostBroker.maxPendingSshJumps; i++) {
+        final r = await backend.requestSshJump(
+          pb.SshJumpRequest(
+            targetAlias: 'bastion',
+            targetHost: '127.0.0.1',
+            targetPort: mockSsh.port,
+          ),
+        );
+        expect(r.ok, isTrue);
+      }
+      final overflow = await backend.requestSshJump(
+        pb.SshJumpRequest(
+          targetAlias: 'bastion',
+          targetHost: '127.0.0.1',
+          targetPort: mockSsh.port,
+        ),
+      );
+      expect(overflow.ok, isFalse);
+      expect(overflow.error.code, pb.ErrorCode.ERROR_CODE_RATE_LIMITED);
+    });
+
+    test('blob mux tunnel rejects protocol line injection, negative ranges, and control chars in path', () async {
+      policyStore.grant(peerA, CapabilityGrant(scope: MeshScope.remoteHost));
+      final env = createSetup(
+        serverBinaryProvider: (version, plat) async =>
+            LocalServerBinaryArtifact.fromFile(
+              version: version,
+              platform: plat,
+              file: serverBin,
+              sha256Hex: serverSha,
+            ),
+      );
+      addTearDown(() async {
+        await env.broker.dispose();
+        for (final p in List.of(env.peersToClose)) {
+          await p.close();
+        }
+      });
+
+      final backend = await env.connector.connectPeer('peer:$peerB');
+      addTearDown(backend.close);
+
+      Future<pb.RawTunnelAck> sendBlobMeta(Map<String, Object?> meta) async {
+        final incoming = await backend.v3Peer.openRawTunnelStream(raw: true);
+        final raw = (incoming as V3IncomingRawStream).stream;
+        final reader = V3RawStreamReader(raw);
+        await raw.write(encodeRawTunnelExtHeader(RawTunnelExtKind.blob, meta));
+        final ack = pb.RawTunnelAck.fromBuffer(
+          await reader.readLengthPrefixedFrame(),
+        );
+        await reader.cancel();
+        raw.reset();
+        return ack;
+      }
+
+      final badPayloads = [
+        {
+          'sessionId': backend.sessionId,
+          'op': 'write',
+          'path': '/tmp/safe.bin',
+          'offset': 0,
+          'length': 1,
+          'expectedSha256': '${'a' * 64}\nINJECTED',
+        },
+        {
+          'sessionId': backend.sessionId,
+          'op': 'write',
+          'path': '/tmp/safe.bin',
+          'offset': 0,
+          'length': 1,
+          'expectedSha256': 'A' * 64,
+        },
+        {
+          'sessionId': backend.sessionId,
+          'op': 'write',
+          'path': '/tmp/safe.bin',
+          'offset': -1,
+          'length': 1,
+          'expectedSha256': '-',
+        },
+        {
+          'sessionId': backend.sessionId,
+          'op': 'write',
+          'path': '/tmp/safe.bin',
+          'offset': 0,
+          'length': -5,
+          'expectedSha256': '-',
+        },
+        {
+          'sessionId': backend.sessionId,
+          'op': 'read',
+          'path': '/tmp/bad\npath',
+          'offset': 0,
+          'length': -1,
+        },
+      ];
+
+      for (final meta in badPayloads) {
+        final ack = await sendBlobMeta(meta);
+        expect(ack.ok, isFalse, reason: 'Expected rejection for $meta');
+        expect(ack.error.code, pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT);
+      }
+    });
+
+    test('single-scope revocation with uppercase peerId kills active TCP and SSH jump tunnels while keeping session alive', () async {
+      policyStore.grant(peerA, CapabilityGrant(scope: MeshScope.remoteHost));
+      policyStore.grant(
+        peerA,
+        CapabilityGrant(scope: MeshScope.remoteTunnelConnect),
+      );
+      policyStore.grant(
+        peerA,
+        CapabilityGrant(
+          scope: MeshScope.remoteSshJump,
+          allowlist: const ['bastion'],
+          maxHops: 1,
+        ),
+      );
+
+      final echoServer = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(echoServer.close);
+      final tcpClosed = Completer<void>();
+      final jumpClosed = Completer<void>();
+      var acceptCount = 0;
+      echoServer.listen((socket) {
+        final current = ++acceptCount;
+        final target = current == 1 ? tcpClosed : jumpClosed;
+        socket.listen(
+          socket.add,
+          onDone: () {
+            if (!target.isCompleted) target.complete();
+            unawaited(socket.close());
+          },
+          onError: (Object _) {
+            if (!target.isCompleted) target.complete();
+          },
+        );
+      });
+
+      final env = createSetup(
+        serverBinaryProvider: (version, plat) async =>
+            LocalServerBinaryArtifact.fromFile(
+              version: version,
+              platform: plat,
+              file: serverBin,
+              sha256Hex: serverSha,
+            ),
+        sshJumpResolver: (alias, reqHost, reqPort) async => alias == 'bastion'
+            ? (host: '127.0.0.1', port: echoServer.port)
+            : null,
+      );
+      addTearDown(() async {
+        await env.broker.dispose();
+        for (final p in List.of(env.peersToClose)) {
+          await p.close();
+        }
+      });
+
+      final backend = await env.connector.connectPeer('peer:$peerB');
+      addTearDown(backend.close);
+
+      final tcpTun = await backend.openRawTunnel(
+        pb.RawTunnelOpen(
+          tunnel: pb.RawTunnelHeader(
+            sessionId: backend.sessionId,
+            mode: pb.RawTunnelHeader_Mode.MODE_CONNECT,
+            targetHost: '127.0.0.1',
+            targetPort: echoServer.port,
+          ),
+        ),
+      );
+      final jumpRes = await backend.requestSshJump(
+        pb.SshJumpRequest(targetAlias: 'bastion'),
+      );
+      expect(jumpRes.ok, isTrue);
+      final jumpTun = await backend.openSshJumpStream(jumpRes.tunnelId);
+
+      // Revoke only remote.tunnel.connect using uppercase peerId.
+      policyStore.revoke(
+        peerA.toUpperCase(),
+        scope: MeshScope.remoteTunnelConnect,
+      );
+      await tcpClosed.future.timeout(const Duration(seconds: 5));
+      expect(tcpTun.stream.isClosed, isTrue);
+      // Session and SSH jump stay alive.
+      expect(backend.v3Peer.isClosed, isFalse);
+      expect(jumpTun.stream.isClosed, isFalse);
+
+      // Revoke only remote.ssh_jump using uppercase peerId.
+      policyStore.revoke(peerA.toUpperCase(), scope: MeshScope.remoteSshJump);
+      await jumpClosed.future.timeout(const Duration(seconds: 5));
+      expect(jumpTun.stream.isClosed, isTrue);
+      // Base session remains usable.
+      final root = projectDir.resolveSymbolicLinksSync();
+      expect(await backend.client.list(root, root), isEmpty);
+    });
+
+    test('readMuxCredentialsFile rejects symlinks and LOCAL_HARDLINK never mutates 0644 source mode', () async {
+      final realMux = File(p.join(temp.path, 'real.mux'))
+        ..writeAsStringSync('12345 secret');
+      await Process.run('chmod', ['600', realMux.path]);
+      final linkPath = p.join(temp.path, 'link.mux');
+      Link(linkPath).createSync(realMux.path);
+      await expectLater(
+        readMuxCredentialsFile(linkPath),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      final src = File(p.join(temp.path, 'src-0644-bin'))
+        ..writeAsBytesSync(utf8.encode('bin-0644'));
+      await Process.run('chmod', ['644', src.path]);
+      final isolatedCache = Directory(p.join(temp.path, 'isolated-cache'))
+        ..createSync();
+      final resolver = ServerBinaryCacheResolver(
+        cacheDir: isolatedCache,
+        localBinaryCandidates: {platform: src.path},
+      );
+      final res = await resolver.resolve(
+        peerId: peerA,
+        version: '2.0.19',
+        platform: platform,
+      );
+      expect(res.tier, pb.ServerCacheTier.SERVER_CACHE_TIER_LOCAL_HARDLINK);
+      expect(File(res.binaryPath!).statSync().mode & 0x1FF, 0x1ED);
+      // Original 0644 source file must remain 0644.
+      expect(src.statSync().mode & 0x1FF, 0x1A4);
+    });
+
+    test('connectPeer cleans up v3Peer on cross-platform mismatch and split JSON-RPC lines trigger #520 tracker', () async {
+      policyStore.grant(peerA, CapabilityGrant(scope: MeshScope.remoteHost));
+
+      // 1. Cross-platform artifact mismatch closes v3Peer cleanly.
+      V3Peer? openedClientPeer;
+      final mismatchCache = Directory(p.join(temp.path, 'mismatch-cache'))
+        ..createSync();
+      final mismatchBroker = RemoteHostBroker(
+        authGuard: authGuard,
+        cacheResolver: ServerBinaryCacheResolver(
+          cacheDir: mismatchCache,
+          casStore: casStore,
+        ),
+        casStore: casStore,
+        sessionLauncher: ({
+          required peerId,
+          required sessionId,
+          required serverVersion,
+          required binaryPath,
+          required resume,
+          required preferRawMux,
+          required projectRoot,
+        }) async => throw StateError('should not launch'),
+      );
+      addTearDown(mismatchBroker.dispose);
+
+      final wrongFile = File(p.join(temp.path, 'wrong-plat'))
+        ..writeAsBytesSync(utf8.encode('wrong'));
+      final wrongPlatform = platform == 'linux-x64'
+          ? 'darwin-arm64'
+          : 'linux-x64';
+      final mismatchConnector = IrohPeerConnector(
+        serverVersion: '2.0.19',
+        targetPlatform: wrongPlatform,
+        serverBinaryProvider: (version, plat) async =>
+            LocalServerBinaryArtifact.fromFile(
+              version: version,
+              platform: wrongPlatform,
+              file: wrongFile,
+              sha256Hex: _sha256Hex(utf8.encode('wrong')),
+            ),
+        peerFactory: (peerId, {onProgress}) async {
+          final (connA, connB) = MemoryV3Connection.pair(a: peerA, b: peerB);
+          mismatchBroker.attachConnection(connB, peerId: peerA);
+          final v3A = V3Peer(connection: connA);
+          openedClientPeer = v3A;
+          return v3A;
+        },
+      );
+      await expectLater(
+        mismatchConnector.connectPeer('peer:$peerB'),
+        throwsA(
+          isA<IrohPeerConnectException>().having(
+            (e) => e.code,
+            'code',
+            pb.ErrorCode.ERROR_CODE_SERVER_VERSION_MISMATCH,
+          ),
+        ),
+      );
+      expect(openedClientPeer?.isClosed, isTrue);
+
+      // 2. Old superseded connection closing does not tear down new session,
+      //    and split JSON-RPC method frames still flip #520 tracker.
+      final env = createSetup(
+        serverBinaryProvider: (version, plat) async =>
+            LocalServerBinaryArtifact.fromFile(
+              version: version,
+              platform: plat,
+              file: serverBin,
+              sha256Hex: serverSha,
+            ),
+      );
+      addTearDown(() async {
+        await env.broker.dispose();
+        for (final p in List.of(env.peersToClose)) {
+          await p.close();
+        }
+      });
+
+      final (oldA, oldB) = MemoryV3Connection.pair(a: peerA, b: peerB);
+      env.broker.attachConnection(oldB, peerId: peerA);
+      final backend = await env.connector.connectPeer('peer:$peerB');
+      addTearDown(backend.close);
+
+      // Close old superseded connection -> new session stays intact.
+      oldA.close();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(backend.v3Peer.isClosed, isFalse);
+      expect(tracker.entriesForSession(backend.sessionId), isNotEmpty);
+
+      // Send a JSON-RPC fs/write line split across two chunks mid-method.
+      final rpcIn = await backend.v3Peer.openRawTunnelStream(raw: true);
+      final rpcRaw = (rpcIn as V3IncomingRawStream).stream;
+      final rpcReader = V3RawStreamReader(rpcRaw);
+      await rpcRaw.write(
+        encodeRawTunnelExtHeader(RawTunnelExtKind.rpc, {
+          'sessionId': backend.sessionId,
+        }),
+      );
+      final ack = pb.RawTunnelAck.fromBuffer(
+        await rpcReader.readLengthPrefixedFrame(),
+      );
+      expect(ack.ok, isTrue);
+      await rpcRaw.write(
+        Uint8List.fromList(utf8.encode('{"jsonrpc":"2.0","id":99,"meth')),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await rpcRaw.write(
+        Uint8List.fromList(
+          utf8.encode('od":"fs/write","params":{"path":"/none"}}\n'),
+        ),
+      );
+      await _waitUntil(() => tracker.hasActiveWriter(backend.sessionId));
+      expect(
+        tracker.entriesForSession(backend.sessionId).single.kind,
+        RemoteActivityKind.writing,
+      );
+      await rpcReader.cancel();
+      rpcRaw.reset();
     });
   });
 }

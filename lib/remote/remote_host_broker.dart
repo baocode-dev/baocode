@@ -734,15 +734,40 @@ final class ServerBinaryCacheResolver {
     try {
       if (await tmp.exists()) await tmp.delete();
       var linked = false;
+      var needsChmod = false;
       if (!Platform.isWindows) {
-        final result = await Process.run('ln', [source.path, tmp.path]);
-        linked = result.exitCode == 0;
+        final srcStat = await source.stat();
+        final srcMode = srcStat.mode & 0x1FF;
+        // Only hardlink when the source already has strict 0755 mode so we
+        // never mutate the original inode's permissions via chmod.
+        if (srcMode == 0x1ED) {
+          final result = await Process.run('ln', [source.path, tmp.path]);
+          linked = result.exitCode == 0;
+        }
       }
       if (!linked) {
         await source.copy(tmp.path);
+        needsChmod = !Platform.isWindows;
       }
-      if (!Platform.isWindows) {
-        await Process.run('chmod', ['755', tmp.path]);
+      if (needsChmod) {
+        final absPath = p.normalize(p.absolute(tmp.path));
+        if (!absPath.startsWith('/')) {
+          throw FileSystemException(
+            'Refusing chmod on non-absolute path',
+            absPath,
+          );
+        }
+        final args = Platform.isLinux
+            ? ['--', '755', absPath]
+            : ['755', absPath];
+        final chmodResult = await Process.run('chmod', args);
+        if (chmodResult.exitCode != 0) {
+          throw FileSystemException(
+            'chmod 755 failed (exit ${chmodResult.exitCode}): '
+            '${chmodResult.stderr}',
+            absPath,
+          );
+        }
       }
       await tmp.rename(target.path);
     } finally {
@@ -824,12 +849,18 @@ typedef RemoteSessionLauncher = Future<RemoteBrokerSessionHandle> Function({
 /// Reads `<port> <token>` from a `.mux` credential file, verifying strict
 /// owner-only `0600` permissions on POSIX.
 Future<({int port, String token})> readMuxCredentialsFile(String path) async {
+  if (await FileSystemEntity.isLink(path)) {
+    throw FileSystemException('Refusing symlink mux credential file', path);
+  }
   final file = File(path);
   if (!await file.exists()) {
     throw FileSystemException('Mux credential file not found', path);
   }
   if (!Platform.isWindows) {
     final stat = await file.stat();
+    if (stat.type == FileSystemEntityType.link) {
+      throw FileSystemException('Refusing symlink mux credential file', path);
+    }
     final mode = stat.mode & 0x1FF;
     if ((mode & 0x077) != 0) {
       throw FileSystemException(
@@ -925,6 +956,8 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
       final args = [
         '--daemon',
         sessionId,
+        '--run',
+        runDir,
         '--data',
         dataDir,
         if (preferRawMux) ...['--mux-port', '0'],
@@ -934,6 +967,9 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
         args,
         mode: ProcessStartMode.detachedWithStdio,
       );
+      // Drain child stdout/stderr continuously to prevent pipe-buffer deadlock.
+      unawaited(proc.stdout.drain<void>().catchError((Object _) {}));
+      unawaited(proc.stderr.drain<void>().catchError((Object _) {}));
     }
 
     final deadline = DateTime.now().add(const Duration(seconds: 15));
@@ -1019,11 +1055,33 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    final proc = _process;
+    if (proc == null) {
+      // Resumed daemon handle: request graceful shutdown over the control
+      // socket so close/revoke terminates the remote server cleanly.
+      try {
+        final sock = await Socket.connect(
+          InternetAddress(_socketPath, type: InternetAddressType.unix),
+          0,
+          timeout: const Duration(seconds: 1),
+        );
+        unawaited(sock.done.then<void>((_) {}, onError: (Object _) {}));
+        sock.add(
+          utf8.encode(
+            '${jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': RemoteProtocol.shutdown, 'params': {}})}\n',
+          ),
+        );
+        await sock.flush().timeout(const Duration(seconds: 1));
+        sock.destroy();
+      } on Object {
+        // Daemon may already be gone.
+      }
+    }
     for (final socket in [..._sockets]) {
       socket.destroy();
     }
     _sockets.clear();
-    _process?.kill(ProcessSignal.sigterm);
+    proc?.kill(ProcessSignal.sigterm);
   }
 }
 
@@ -1117,21 +1175,32 @@ final class RemoteHostBroker {
     this.sshJumpResolver,
     this.maxServerUploadBytes = 256 * 1024 * 1024,
     this.sshJumpTokenTtl = const Duration(seconds: 30),
+    this.rawTunnelHeaderTimeout = const Duration(seconds: 10),
+    int Function()? clockMs,
     this.log,
-  }) : _blobSession = casStore == null
-           ? null
-           : BlobTransferSession(
-               store: casStore,
-               uploadPolicyForPeer: (peerId) => _uploadPolicyForPeer(
-                 authGuard,
-                 peerId,
-                 maxServerUploadBytes,
-               ),
-             ) {
+  }) : _clockMs =
+           clockMs ?? (() => DateTime.now().toUtc().millisecondsSinceEpoch) {
+    _blobSession = casStore == null
+        ? null
+        : BlobTransferSession(
+            store: casStore,
+            uploadPolicyForPeer: (peerId) => _uploadPolicyForPeer(
+              authGuard,
+              peerId,
+              maxServerUploadBytes,
+              _nowMs(),
+            ),
+          );
     _unsubscribeRevocation = authGuard.store.addRevocationListener(
       _onPolicyRevoked,
     );
   }
+
+  /// Maximum queued unconsumed SSH jump tickets retained at once.
+  static const int maxPendingSshJumps = 128;
+
+  /// Maximum single JSON-RPC line buffered while inferring #520 activity.
+  static const int _maxActivityLineBytes = 1024 * 1024;
 
   final AuthGuard authGuard;
   final ServerBinaryCacheResolver cacheResolver;
@@ -1145,27 +1214,40 @@ final class RemoteHostBroker {
   final SshJumpEndpointResolver? sshJumpResolver;
   final int maxServerUploadBytes;
   final Duration sshJumpTokenTtl;
+  final Duration rawTunnelHeaderTimeout;
+  final int Function() _clockMs;
   final void Function(String message)? log;
 
-  final BlobTransferSession? _blobSession;
+  late final BlobTransferSession? _blobSession;
   late final void Function() _unsubscribeRevocation;
 
   final Map<String, V3Peer> _attachedPeers = {};
   final Map<String, Map<String, _ActiveBrokerSession>> _sessionsByPeer = {};
   final Map<String, Set<void Function()>> _peerTeardownHooks = {};
+  final Map<String, Set<void Function()>> _peerTcpTunnelHooks = {};
+  final Map<String, Set<void Function()>> _peerSshJumpHooks = {};
   final Map<String, _PendingSshJump> _pendingSshJumps = {};
   bool _disposed = false;
 
   static final Random _rng = Random.secure();
+  static final RegExp _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
+  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f]');
+
+  int _nowMs() => _clockMs();
+
+  void _evictExpiredSshJumps([DateTime? now]) {
+    final current = now ?? DateTime.fromMillisecondsSinceEpoch(_nowMs());
+    _pendingSshJumps.removeWhere((_, jump) => current.isAfter(jump.expiresAt));
+  }
 
   static BlobUploadPolicy _uploadPolicyForPeer(
     AuthGuard guard,
     String peerId,
     int maxBytes,
+    int nowMs,
   ) {
     final policy = guard.store.policyFor(peerId.toLowerCase());
     final grant = policy?.grants[MeshScope.remoteHost];
-    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
     final allowed =
         policy != null &&
         !policy.revoked &&
@@ -1208,9 +1290,8 @@ final class RemoteHostBroker {
     _attachedPeers[resolvedPeerId] = peer;
     unawaited(
       connection.closed.then((_) {
-        if (identical(_attachedPeers[resolvedPeerId], peer)) {
-          _attachedPeers.remove(resolvedPeerId);
-        }
+        if (!identical(_attachedPeers[resolvedPeerId], peer)) return;
+        _attachedPeers.remove(resolvedPeerId);
         unawaited(_teardownPeer(resolvedPeerId, closePeer: false));
       }),
     );
@@ -1218,25 +1299,30 @@ final class RemoteHostBroker {
   }
 
   void _onPolicyRevoked(PolicyChangedEvent event) {
-    if (event.peerRevoked ||
-        event.revokedCapabilities.contains(MeshScope.remoteHost) ||
-        event.revokedCapabilities.contains(MeshScope.remoteTunnelConnect) ||
-        event.revokedCapabilities.contains(MeshScope.remoteSshJump)) {
-      if (event.peerRevoked) {
-        unawaited(revokePeer(event.peerDeviceId, reason: event.reason));
-      } else {
-        // Scope revocation: terminate live hooks for safety and close sessions
-        // if remote.host itself was removed.
-        _pendingSshJumps.removeWhere(
-          (_, jump) =>
-              jump.peerId == event.peerDeviceId &&
-              event.revokedCapabilities.contains(MeshScope.remoteSshJump),
-        );
-        if (event.revokedCapabilities.contains(MeshScope.remoteHost)) {
-          unawaited(_teardownPeer(event.peerDeviceId, closePeer: false));
-        }
-      }
+    final peerId = event.peerDeviceId.toLowerCase();
+    if (event.peerRevoked) {
+      unawaited(revokePeer(peerId, reason: event.reason));
+      return;
     }
+    if (event.revokedCapabilities.contains(MeshScope.remoteTunnelConnect)) {
+      _killScopeHooks(_peerTcpTunnelHooks, peerId);
+    }
+    if (event.revokedCapabilities.contains(MeshScope.remoteSshJump)) {
+      _pendingSshJumps.removeWhere((_, jump) => jump.peerId == peerId);
+      _killScopeHooks(_peerSshJumpHooks, peerId);
+    }
+    if (event.revokedCapabilities.contains(MeshScope.remoteHost)) {
+      unawaited(_teardownPeer(peerId, closePeer: false));
+    }
+  }
+
+  void _killScopeHooks(Map<String, Set<void Function()>> map, String peerId) {
+    final hooks = map.remove(peerId);
+    if (hooks == null) return;
+    for (final hook in [...hooks]) {
+      hook();
+    }
+    hooks.clear();
   }
 
   /// Immediately revokes [peerId] in [authGuard], tears down every active
@@ -1254,6 +1340,8 @@ final class RemoteHostBroker {
   Future<void> _teardownPeer(String peerId, {required bool closePeer}) async {
     final normalized = peerId.toLowerCase();
     _pendingSshJumps.removeWhere((_, jump) => jump.peerId == normalized);
+    _killScopeHooks(_peerTcpTunnelHooks, normalized);
+    _killScopeHooks(_peerSshJumpHooks, normalized);
 
     final hooks = _peerTeardownHooks.remove(normalized);
     if (hooks != null) {
@@ -1330,7 +1418,12 @@ final class RemoteHostBroker {
     Object? detail,
     int requiredMaxHops = 0,
   }) async {
-    var decision = authGuard.authorize(peerId, scope, detail: detail);
+    var decision = authGuard.authorize(
+      peerId,
+      scope,
+      detail: detail,
+      nowMs: _nowMs(),
+    );
     if (decision is AuthAllowed) return decision;
     final denied = decision as PermissionRequired;
     if (denied.canPrompt && onApprovalRequired != null) {
@@ -1350,10 +1443,15 @@ final class RemoteHostBroker {
             duration: approval.duration,
             allowlist: approval.allowlist,
             maxHops: requiredMaxHops == 1 ? 1 : approval.maxHops,
-            grantedAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+            grantedAtMs: _nowMs(),
           ),
         );
-        decision = authGuard.authorize(peerId, scope, detail: detail);
+        decision = authGuard.authorize(
+          peerId,
+          scope,
+          detail: detail,
+          nowMs: _nowMs(),
+        );
         if (decision is AuthAllowed) return decision;
         final reDenied = decision as PermissionRequired;
         throw _permissionException(reDenied);
@@ -1491,6 +1589,14 @@ final class RemoteHostBroker {
   /// Handles `remote.closeSession`.
   Future<Uint8List> handleCloseSession(String peerId, Uint8List payload) async {
     final normalizedPeer = peerId.toLowerCase();
+    final policy = authGuard.store.policyFor(normalizedPeer);
+    if (policy != null && policy.revoked) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_REVOKED,
+        'peer_revoked',
+        requiredCapability: MeshScope.remoteHost,
+      );
+    }
     final decoded = jsonDecode(utf8.decode(payload));
     final sessionId = decoded is Map<String, Object?>
         ? (decoded['sessionId'] as String? ?? '')
@@ -1518,14 +1624,16 @@ final class RemoteHostBroker {
     final normalizedPeer = peerId.toLowerCase();
 
     // Reject reserved field 4 (`hop_count`) if a peer tries to smuggle a hop
-    // counter indicating multi-hop forwarding.
+    // counter indicating multi-hop forwarding (any wire type).
     final hopField = request.unknownFields.getField(4);
     if (hopField != null) {
-      final hasNonZero =
+      final hasSmuggledHop =
           hopField.varints.any((v) => v.toInt() > 0) ||
           hopField.fixed32s.any((v) => v > 0) ||
-          hopField.fixed64s.any((v) => v.toInt() > 0);
-      if (hasNonZero) {
+          hopField.fixed64s.any((v) => v.toInt() > 0) ||
+          hopField.lengthDelimited.any((b) => b.isNotEmpty) ||
+          hopField.groups.isNotEmpty;
+      if (hasSmuggledHop) {
         return pb.SshJumpResponse(
           ok: false,
           error: pb.ProtocolError(
@@ -1580,6 +1688,10 @@ final class RemoteHostBroker {
 
     String targetHost = request.targetHost.trim();
     int targetPort = request.targetPort;
+    if (targetPort <= 0 || targetPort > 65535) {
+      targetPort = 22;
+    }
+
     if (sshJumpResolver != null) {
       final resolved = await sshJumpResolver!(alias, targetHost, targetPort);
       if (resolved == null) {
@@ -1593,17 +1705,85 @@ final class RemoteHostBroker {
       }
       targetHost = resolved.host;
       targetPort = resolved.port;
-    } else if (targetHost.isEmpty) {
+    } else {
+      if (targetHost.isEmpty) {
+        return pb.SshJumpResponse(
+          ok: false,
+          error: pb.ProtocolError(
+            code: pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+            message: 'SSH jump target host is required',
+          ),
+        );
+      }
+      // Without a host-curated alias resolver, enforce full SSRF /
+      // remote.tunnel.connect policy on the peer-supplied targetHost/port.
+      final resolvedIps = await _resolveOnce(targetHost);
+      if (resolvedIps == null || resolvedIps.isEmpty) {
+        return pb.SshJumpResponse(
+          ok: false,
+          error: pb.ProtocolError(
+            code: pb.ErrorCode.ERROR_CODE_UNREACHABLE,
+            message: 'Failed to resolve SSH jump host: $targetHost',
+          ),
+        );
+      }
+      final tunnelCheck = authGuard.authorize(
+        normalizedPeer,
+        MeshScope.remoteTunnelConnect,
+        detail: TunnelTarget(
+          host: targetHost,
+          port: targetPort,
+          resolvedIps: resolvedIps,
+        ),
+        nowMs: _nowMs(),
+      );
+      if (tunnelCheck is PermissionRequired) {
+        return pb.SshJumpResponse(
+          ok: false,
+          error: _permissionException(tunnelCheck).toProto(),
+        );
+      }
+      targetHost = (tunnelCheck as AuthAllowed).validatedIps.first;
+    }
+
+    // Also block unspecified / metadata / link-local targets even when
+    // returned by a host-side resolver.
+    final checkIps = await _resolveOnce(targetHost);
+    if (checkIps == null || checkIps.isEmpty) {
       return pb.SshJumpResponse(
         ok: false,
         error: pb.ProtocolError(
-          code: pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
-          message: 'SSH jump target host is required',
+          code: pb.ErrorCode.ERROR_CODE_UNREACHABLE,
+          message: 'Failed to resolve SSH jump host: $targetHost',
         ),
       );
     }
-    if (targetPort <= 0 || targetPort > 65535) {
-      targetPort = 22;
+    for (final rawIp in checkIps) {
+      final parsed = ParsedIp.tryParse(rawIp);
+      if (parsed == null ||
+          parsed.isUnspecified ||
+          parsed.isMetadataOrLinkLocal) {
+        return pb.SshJumpResponse(
+          ok: false,
+          error: pb.ProtocolError(
+            code: pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+            message: 'Blocked SSH jump target IP: $rawIp',
+            requiredCapability: MeshScope.remoteSshJump,
+          ),
+        );
+      }
+    }
+
+    final now = DateTime.fromMillisecondsSinceEpoch(_nowMs());
+    _evictExpiredSshJumps(now);
+    if (_pendingSshJumps.length >= maxPendingSshJumps) {
+      return pb.SshJumpResponse(
+        ok: false,
+        error: pb.ProtocolError(
+          code: pb.ErrorCode.ERROR_CODE_RATE_LIMITED,
+          message: 'Too many pending SSH jump requests',
+        ),
+      );
     }
 
     final tunnelId = _randomHex(16);
@@ -1611,11 +1791,21 @@ final class RemoteHostBroker {
       tunnelId: tunnelId,
       peerId: normalizedPeer,
       alias: alias,
-      host: targetHost,
+      host: checkIps.first,
       port: targetPort,
-      expiresAt: DateTime.now().add(sshJumpTokenTtl),
+      expiresAt: now.add(sshJumpTokenTtl),
     );
     return pb.SshJumpResponse(ok: true, tunnelId: tunnelId);
+  }
+
+  Future<List<String>?> _resolveOnce(String host) async {
+    if (ParsedIp.tryParse(host) != null) return [host];
+    try {
+      final addresses = await dnsResolver(host);
+      return [for (final addr in addresses) addr.address];
+    } on Object {
+      return null;
+    }
   }
 
   /// Serves an incoming `STREAM_KIND_BLOB` stream via [BlobTransferSession].
@@ -1683,18 +1873,26 @@ final class RemoteHostBroker {
     void kill() => stream.reset();
     _registerPeerTeardown(peerId, kill);
     try {
-      final lenBytes = await reader.readExact(4);
+      final lenBytes = await reader
+          .readExact(4)
+          .timeout(rawTunnelHeaderTimeout);
       final marker = ByteData.sublistView(lenBytes).getUint32(0, Endian.big);
 
       if (marker == rawTunnelExtMarker) {
-        final extKind = (await reader.readExact(1))[0];
-        final metaLenBytes = await reader.readExact(4);
+        final extKind = (await reader
+            .readExact(1)
+            .timeout(rawTunnelHeaderTimeout))[0];
+        final metaLenBytes = await reader
+            .readExact(4)
+            .timeout(rawTunnelHeaderTimeout);
         final metaLen = ByteData.sublistView(metaLenBytes)
             .getUint32(0, Endian.big);
         if (metaLen > maxRawTunnelHeaderBytes) {
           throw FormatException('Extension header too large: $metaLen');
         }
-        final metaRaw = await reader.readExact(metaLen);
+        final metaRaw = await reader
+            .readExact(metaLen)
+            .timeout(rawTunnelHeaderTimeout);
         final meta = (jsonDecode(utf8.decode(metaRaw)) as Map)
             .cast<String, Object?>();
         switch (extKind) {
@@ -1717,7 +1915,9 @@ final class RemoteHostBroker {
       if (marker == 0 || marker > maxRawTunnelHeaderBytes) {
         throw FormatException('Invalid RawTunnelOpen header length: $marker');
       }
-      final openBytes = await reader.readExact(marker);
+      final openBytes = await reader
+          .readExact(marker)
+          .timeout(rawTunnelHeaderTimeout);
       final open = pb.RawTunnelOpen.fromBuffer(openBytes);
       switch (open.whichOpen()) {
         case pb.RawTunnelOpen_Open.pty:
@@ -1786,18 +1986,51 @@ final class RemoteHostBroker {
         if (!done.isCompleted) done.complete();
       }
 
-      final toServer = reader.rest.listen(
-        (chunk) {
-          if (chunk.isEmpty) return;
-          final inferred = _inferActivityFromRpcBytes(chunk);
+      final activityBuf = StringBuffer();
+      var droppingLongLine = false;
+      void inspectActivity(Uint8List chunk) {
+        if (activeTracker == null) return;
+        final text = utf8.decode(chunk, allowMalformed: true);
+        var start = 0;
+        while (start < text.length) {
+          final nl = text.indexOf('\n', start);
+          if (nl < 0) {
+            if (!droppingLongLine) {
+              if (activityBuf.length + (text.length - start) >
+                  _maxActivityLineBytes) {
+                activityBuf.clear();
+                droppingLongLine = true;
+              } else {
+                activityBuf.write(text.substring(start));
+              }
+            }
+            break;
+          }
+          if (droppingLongLine) {
+            droppingLongLine = false;
+            start = nl + 1;
+            continue;
+          }
+          activityBuf.write(text.substring(start, nl));
+          final line = activityBuf.toString();
+          activityBuf.clear();
+          final inferred = _inferActivityFromRpcLine(line);
           if (inferred != null) {
-            activeTracker?.markActive(
+            activeTracker!.markActive(
               peerId: peerId,
               sessionId: sessionId,
               projectRoot: session.projectRoot,
               kind: inferred,
             );
           }
+          start = nl + 1;
+        }
+      }
+
+      final toServer = reader.rest.listen(
+        (chunk) {
+          if (chunk.isEmpty) return;
+          inspectActivity(chunk);
           unawaited(rpcChannel.write(chunk).catchError((Object _) => finish()));
         },
         onDone: finish,
@@ -1824,27 +2057,36 @@ final class RemoteHostBroker {
     }
   }
 
-  RemoteActivityKind? _inferActivityFromRpcBytes(Uint8List chunk) {
-    final text = utf8.decode(chunk, allowMalformed: true);
-    if (text.contains('"${RemoteProtocol.claudeStart}"') ||
-        text.contains('"${RemoteProtocol.claudeAppend}"') ||
-        text.contains('"${RemoteProtocol.ptyStart}"') ||
-        text.contains('"${RemoteProtocol.ptyWrite}"')) {
-      return RemoteActivityKind.runningAgent;
+  RemoteActivityKind? _inferActivityFromRpcLine(String line) {
+    if (line.isEmpty) return null;
+    String? method;
+    try {
+      final decoded = jsonDecode(line);
+      if (decoded is Map<String, Object?>) {
+        final rawMethod = decoded['method'];
+        if (rawMethod is String) method = rawMethod;
+      }
+    } on Object {
+      // Ignore malformed lines; server JSON-RPC parser handles protocol errors.
+      return null;
     }
-    if (text.contains('"${RemoteProtocol.fsWrite}"') ||
-        text.contains('"${RemoteProtocol.fsWriteEncoded}"') ||
-        text.contains('"${RemoteProtocol.fsWriteBytes}"') ||
-        text.contains('"${RemoteProtocol.fsAppendBytes}"') ||
-        text.contains('"${RemoteProtocol.fsCreate}"') ||
-        text.contains('"${RemoteProtocol.fsDelete}"') ||
-        text.contains('"${RemoteProtocol.fsRename}"') ||
-        text.contains('"${RemoteProtocol.fsCopy}"') ||
-        text.contains('"${RemoteProtocol.toolWrite}"') ||
-        text.contains('"${RemoteProtocol.pluginWrite}"')) {
-      return RemoteActivityKind.writing;
-    }
-    return null;
+    return switch (method) {
+      RemoteProtocol.claudeStart ||
+      RemoteProtocol.claudeAppend ||
+      RemoteProtocol.ptyStart ||
+      RemoteProtocol.ptyWrite => RemoteActivityKind.runningAgent,
+      RemoteProtocol.fsWrite ||
+      RemoteProtocol.fsWriteEncoded ||
+      RemoteProtocol.fsWriteBytes ||
+      RemoteProtocol.fsAppendBytes ||
+      RemoteProtocol.fsCreate ||
+      RemoteProtocol.fsDelete ||
+      RemoteProtocol.fsRename ||
+      RemoteProtocol.fsCopy ||
+      RemoteProtocol.toolWrite ||
+      RemoteProtocol.pluginWrite => RemoteActivityKind.writing,
+      _ => null,
+    };
   }
 
   Future<(Socket, Stream<Uint8List>)> _openMuxSocket(
@@ -1900,6 +2142,15 @@ final class RemoteHostBroker {
           headerBuf.add(all);
           return;
         }
+        if (nl > MuxProtocol.maxHeaderBytes) {
+          if (!headerReady.isCompleted) {
+            headerReady.completeError(
+              const FormatException('Mux response line too long'),
+            );
+          }
+          socket.destroy();
+          return;
+        }
         final end = (nl > 0 && all[nl - 1] == 0x0D) ? nl - 1 : nl;
         final line = utf8.decode(Uint8List.sublistView(all, 0, end));
         handedOff = true;
@@ -1923,6 +2174,8 @@ final class RemoteHostBroker {
         if (!controller.isClosed) unawaited(controller.close());
       },
     );
+
+    controller.onCancel = sub.cancel;
 
     try {
       final reply = await headerReady.future.timeout(
@@ -2107,6 +2360,7 @@ final class RemoteHostBroker {
       socket: socket,
       socketIncoming: socket,
       ack: pb.RawTunnelAck(ok: true, boundAddr: '$canonicalIp:$port'),
+      scopeHooks: _peerTcpTunnelHooks,
     );
   }
 
@@ -2119,24 +2373,69 @@ final class RemoteHostBroker {
     await _authorizeOrPrompt(peerId, MeshScope.remoteHost);
     final sessionId = meta['sessionId'] as String? ?? '';
     final session = _requireSession(peerId, sessionId);
-    final op = meta['op'] as String? ?? '';
-    final rawPath = meta['path'] as String? ?? '';
-    final offset = (meta['offset'] as num?)?.toInt() ?? 0;
-    final length = (meta['length'] as num?)?.toInt() ?? -1;
+    final op = meta['op'];
+    final rawPath = meta['path'];
+    final rawOffset = meta['offset'];
+    final rawLength = meta['length'];
+
+    if (op is! String ||
+        rawPath is! String ||
+        rawPath.isEmpty ||
+        _controlCharsPattern.hasMatch(rawPath)) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'Invalid blob mux op or path',
+      );
+    }
+    if (rawOffset is! int || rawOffset < 0) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'Invalid blob mux offset',
+      );
+    }
+    if (rawLength is! int) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'Invalid blob mux length',
+      );
+    }
     final encodedPath = MuxProtocol.encodePath(rawPath);
 
     final String command;
-    String? extraReply;
     if (op == MuxProtocol.blobRead) {
+      if (rawLength < -1) {
+        throw const V3ProtocolException(
+          pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+          'Invalid blob read length',
+        );
+      }
       command =
           '${MuxProtocol.kindBlob} ${MuxProtocol.blobRead} '
-          '$encodedPath $offset $length';
+          '$encodedPath $rawOffset $rawLength';
     } else if (op == MuxProtocol.blobWrite) {
-      final expectedSha = meta['expectedSha256'] as String? ?? '-';
+      if (rawLength < 0) {
+        throw const V3ProtocolException(
+          pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+          'Invalid blob write length',
+        );
+      }
+      final rawExpectedSha = meta['expectedSha256'];
+      final String expectedSha;
+      if (rawExpectedSha == null) {
+        expectedSha = '-';
+      } else if (rawExpectedSha is String &&
+          (rawExpectedSha == '-' ||
+              _sha256HexPattern.hasMatch(rawExpectedSha))) {
+        expectedSha = rawExpectedSha;
+      } else {
+        throw const V3ProtocolException(
+          pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+          'Invalid expectedSha256 for blob write',
+        );
+      }
       command =
           '${MuxProtocol.kindBlob} ${MuxProtocol.blobWrite} '
-          '$encodedPath $offset $length $expectedSha';
-      extraReply = '';
+          '$encodedPath $rawOffset $rawLength $expectedSha';
     } else {
       throw const V3ProtocolException(
         pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
@@ -2168,7 +2467,7 @@ final class RemoteHostBroker {
       reader: reader,
       socket: socket,
       socketIncoming: socket,
-      ack: pb.RawTunnelAck(ok: true, boundAddr: extraReply ?? ''),
+      ack: pb.RawTunnelAck(ok: true),
     );
   }
 
@@ -2178,36 +2477,75 @@ final class RemoteHostBroker {
     V3RawStreamReader reader,
     Map<String, Object?> meta,
   ) async {
+    final now = DateTime.fromMillisecondsSinceEpoch(_nowMs());
+    _evictExpiredSshJumps(now);
+
     final tunnelId = meta['tunnelId'] as String? ?? '';
-    final pending = _pendingSshJumps.remove(tunnelId);
-    if (pending == null ||
-        pending.peerId != peerId ||
-        DateTime.now().isAfter(pending.expiresAt)) {
+    // Peek BEFORE removing so an unauthorized peer cannot probe and delete
+    // another peer's valid ticket.
+    final pending = _pendingSshJumps[tunnelId];
+    if (pending == null || pending.peerId != peerId) {
       throw const V3ProtocolException(
         pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
         'Invalid or expired SSH jump tunnel token',
         requiredCapability: MeshScope.remoteSshJump,
       );
     }
+    if (now.isAfter(pending.expiresAt)) {
+      _pendingSshJumps.remove(tunnelId);
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+        'Invalid or expired SSH jump tunnel token',
+        requiredCapability: MeshScope.remoteSshJump,
+      );
+    }
+    _pendingSshJumps.remove(tunnelId);
 
-    // Re-check policy at stream open time in case revoked after RPC approval.
+    // Re-check policy at stream open time in case revoked or expired after RPC
+    // approval.
     final recheck = authGuard.authorize(
       peerId,
       MeshScope.remoteSshJump,
       detail: SshJumpTarget(hostAlias: pending.alias, isBaoCodePeer: false),
+      nowMs: _nowMs(),
     );
     if (recheck is PermissionRequired) {
       throw _permissionException(recheck);
     }
 
-    final resolvedIps = ParsedIp.tryParse(pending.host) != null
-        ? [pending.host]
-        : [for (final addr in await dnsResolver(pending.host)) addr.address];
-    if (resolvedIps.isEmpty) {
+    final resolvedIps = await _resolveOnce(pending.host);
+    if (resolvedIps == null || resolvedIps.isEmpty) {
       throw V3ProtocolException(
         pb.ErrorCode.ERROR_CODE_UNREACHABLE,
         'Failed to resolve SSH jump host: ${pending.host}',
       );
+    }
+    for (final rawIp in resolvedIps) {
+      final parsed = ParsedIp.tryParse(rawIp);
+      if (parsed == null ||
+          parsed.isUnspecified ||
+          parsed.isMetadataOrLinkLocal) {
+        throw V3ProtocolException(
+          pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+          'Blocked SSH jump target IP: $rawIp',
+          requiredCapability: MeshScope.remoteSshJump,
+        );
+      }
+    }
+    if (sshJumpResolver == null) {
+      final tunnelCheck = authGuard.authorize(
+        peerId,
+        MeshScope.remoteTunnelConnect,
+        detail: TunnelTarget(
+          host: pending.host,
+          port: pending.port,
+          resolvedIps: resolvedIps,
+        ),
+        nowMs: _nowMs(),
+      );
+      if (tunnelCheck is PermissionRequired) {
+        throw _permissionException(tunnelCheck);
+      }
     }
     final canonicalIp = resolvedIps.first;
     final dial =
@@ -2231,6 +2569,7 @@ final class RemoteHostBroker {
       socket: socket,
       socketIncoming: socket,
       ack: pb.RawTunnelAck(ok: true, boundAddr: '$canonicalIp:${pending.port}'),
+      scopeHooks: _peerSshJumpHooks,
     );
   }
 
@@ -2242,6 +2581,7 @@ final class RemoteHostBroker {
     required Socket socket,
     required Stream<Uint8List> socketIncoming,
     required pb.RawTunnelAck ack,
+    Map<String, Set<void Function()>>? scopeHooks,
   }) async {
     final done = Completer<void>();
     var streamHalfDone = false;
@@ -2261,6 +2601,7 @@ final class RemoteHostBroker {
 
     session?.teardownHooks.add(kill);
     _registerPeerTeardown(peerId, kill);
+    scopeHooks?.putIfAbsent(peerId, () => {}).add(kill);
     unawaited(socket.done.then<void>((_) {}, onError: (Object _) {}));
 
     try {
@@ -2318,6 +2659,11 @@ final class RemoteHostBroker {
     } finally {
       session?.teardownHooks.remove(kill);
       _unregisterPeerTeardown(peerId, kill);
+      final set = scopeHooks?[peerId];
+      if (set != null) {
+        set.remove(kill);
+        if (set.isEmpty) scopeHooks!.remove(peerId);
+      }
       socket.destroy();
     }
   }
