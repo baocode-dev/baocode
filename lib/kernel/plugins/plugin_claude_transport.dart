@@ -4912,6 +4912,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
+  bool get _emitEvents => _turn?.cancelled != true;
+
   void _onRemoteCallStarted(RemoteMcpCallStart call) {
     if (_closed) return;
     _settledRemoteCallIds.remove(call.callId);
@@ -4935,7 +4937,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (!_isClaudeStream && !entry.observedByPlugin) {
       entry.synthTimer = Timer(_remoteStartSynthDelay, () {
         if (_closed || entry.observedByPlugin || entry.synthesized) return;
-        _synthesizeRemoteEntry(entry);
+        _synthesizeRemoteEntry(entry, emitEvents: _emitEvents);
       });
     }
   }
@@ -4967,14 +4969,14 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     entry.result = result;
     if (entry.observedByPlugin) return;
     if (entry.synthesized && !entry.resultConsumed) {
-      _finishSynthesizedRemoteEntry(entry);
+      _finishSynthesizedRemoteEntry(entry, emitEvents: _emitEvents);
       return;
     }
     if (!_isClaudeStream) {
       final target = entry;
       target.synthTimer = Timer(_remoteFinishSynthDelay, () {
         if (_closed || target.observedByPlugin || target.resultConsumed) return;
-        _synthesizeRemoteEntry(target);
+        _synthesizeRemoteEntry(target, emitEvents: _emitEvents);
       });
     }
   }

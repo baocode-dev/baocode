@@ -4844,5 +4844,152 @@ void main() {
       plugin.push(TurnEnded(plugin.nextSeq, 'turn-b'));
       await pump();
     });
+
+    test('cancelling A suppresses synthesized remote MCP tool_use/tool_result '
+        'timers and late finishes while persisting to SessionStore', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-rmcp-leak-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      final store = SessionStore(sessionId: 'sess-1836-rmcp', cwd: temp.path);
+      late RemoteWorkspaceHostCallbacks hostCb;
+      late _FakePluginKernel plugin;
+      final transport = await PluginClaudeTransport.start(
+        const ClaudeLaunch(cwd: '/tmp'),
+        pluginId: 'demo',
+        label: 'Demo Plugin',
+        store: store,
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+        ),
+        createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final emittedAfterCancel = <Map<String, Object?>>[];
+      var capturing = false;
+      final sub = transport.messages.listen((m) {
+        if (capturing) emittedAfterCancel.add(m);
+      });
+      addTearDown(sub.cancel);
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-a',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'A'},
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Start remote call 1 (will synthesize via _remoteStartSynthDelay).
+      hostCb.onCallStarted(
+        const RemoteMcpCallStart(
+          callId: 'rmcp-1',
+          toolName: 'Read',
+          claudeToolName: 'Read',
+          input: {'file_path': '/srv/repo/a.txt'},
+        ),
+      );
+
+      // Cancel A and queue B before TurnEnded(A) arrives.
+      capturing = true;
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'req-int',
+        'request': {'subtype': 'interrupt'},
+      });
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-b',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'B'},
+          ],
+        },
+      });
+
+      // Wait for _remoteStartSynthDelay (250ms) to synthesize rmcp-1 while A is cancelled.
+      await Future<void>.delayed(const Duration(milliseconds: 320));
+      // Finish rmcp-1 (hits _finishSynthesizedRemoteEntry while A is cancelled).
+      hostCb.onCallFinished(
+        const RemoteMcpCallResult(
+          callId: 'rmcp-1',
+          toolName: 'Read',
+          claudeToolName: 'Read',
+          input: {'file_path': '/srv/repo/a.txt'},
+          content: [
+            {'type': 'text', 'text': 'file A'},
+          ],
+          output: 'file A',
+          isError: false,
+        ),
+      );
+      // Finish unsynthesized rmcp-2 (hits _remoteFinishSynthDelay while A is cancelled).
+      hostCb.onCallFinished(
+        const RemoteMcpCallResult(
+          callId: 'rmcp-2',
+          toolName: 'Read',
+          claudeToolName: 'Read',
+          input: {'file_path': '/srv/repo/b.txt'},
+          content: [
+            {'type': 'text', 'text': 'file B'},
+          ],
+          output: 'file B',
+          isError: false,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      // Outer stream must not receive any leaked tool_use or tool_result.
+      final leakedToolUse = emittedAfterCancel.where((m) {
+        if (m['type'] != 'assistant') return false;
+        final content = (m['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_use');
+      });
+      final leakedToolResult = emittedAfterCancel.where((m) {
+        if (m['type'] != 'user') return false;
+        final content = (m['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_result');
+      });
+      expect(leakedToolUse, isEmpty);
+      expect(leakedToolResult, isEmpty);
+
+      // SessionStore still persisted both synthesized tool_use and tool_result entries.
+      final storedToolUse = store.chain.where((entry) {
+        if (entry['type'] != 'assistant') return false;
+        final content = (entry['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_use');
+      });
+      final storedToolResult = store.chain.where((entry) {
+        if (entry['type'] != 'user') return false;
+        final content = (entry['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_result');
+      });
+      expect(storedToolUse, hasLength(2));
+      expect(storedToolResult, hasLength(2));
+
+      // Finish A and verify B runs and ends cleanly.
+      plugin.push(TurnEnded(plugin.nextSeq, 'turn-a', interrupted: true));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(plugin.sentTurns.map((t) => t.id), ['turn-a', 'turn-b']);
+      plugin.push(TurnEnded(plugin.nextSeq, 'turn-b'));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    });
   });
 }
