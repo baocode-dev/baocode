@@ -82,16 +82,14 @@ class IoGalleryHttp implements GalleryHttp {
     this.stallTimeout = const Duration(seconds: 60),
     String Function(Uri url)? findProxy,
   }) : _findProxy = findProxy ?? NetworkProxy.instance.findProxy,
-       _tracksNetworkProxy = findProxy == null {
-    if (_tracksNetworkProxy) {
-      NetworkProxy.instance.routeChanges.addListener(_resetClient);
-    }
+       _proxy = findProxy == null ? NetworkProxy.instance : null {
+    _proxy?.routeChanges.addListener(_resetClient);
   }
 
   final String userAgent;
   final Duration connectionTimeout;
   final String Function(Uri url) _findProxy;
-  final bool _tracksNetworkProxy;
+  final NetworkProxy? _proxy;
   HttpClient? _client;
 
   HttpClient get _http => _client ??= HttpClient()
@@ -177,9 +175,7 @@ class IoGalleryHttp implements GalleryHttp {
   }
 
   void close() {
-    if (_tracksNetworkProxy) {
-      NetworkProxy.instance.routeChanges.removeListener(_resetClient);
-    }
+    _proxy?.routeChanges.removeListener(_resetClient);
     final old = _client;
     _client = null;
     old?.close(force: true);

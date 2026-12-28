@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'capabilities/capability_analysis.dart';
-import 'gallery/extension_management_backend.dart';
+import 'gallery/installed_extension.dart';
 import 'vsix/extension_files.dart';
 import 'vsix/vsix_reader.dart';
 import 'vsix/zip_reader.dart';

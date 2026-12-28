@@ -266,6 +266,7 @@ class ThemeExtensions
     _themes?.customizationsResolver = null;
     _themes = null;
     model.dispose();
+    gallery.dispose();
     await _changes.close();
     await enablement.dispose();
   }

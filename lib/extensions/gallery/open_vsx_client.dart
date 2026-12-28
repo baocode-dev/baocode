@@ -124,11 +124,17 @@ class OpenVsxClient {
     this.cacheTtl = const Duration(minutes: 5),
     this.maxVersionPages = 5,
     this.versionPageSize = 200,
-  }) : http = http ?? IoGalleryHttp(),
+  }) : _ownsHttp = http == null,
+       http = http ?? IoGalleryHttp(),
        baseUri = baseUri ?? Uri.parse('https://open-vsx.org'),
        targetPlatform = targetPlatform ?? ExtensionTargetPlatform.current;
 
   final GalleryHttp http;
+  final bool _ownsHttp;
+
+  void dispose() {
+    if (_ownsHttp && http is IoGalleryHttp) (http as IoGalleryHttp).close();
+  }
 
   /// The registry: `https://open-vsx.org`.
   final Uri baseUri;
