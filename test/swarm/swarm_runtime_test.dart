@@ -161,6 +161,140 @@ void main() {
     return (lead, workers);
   }
 
+  group('Swarm launch and addressing regressions', () {
+    test('skip next time leaves a sent-back roster pending', () async {
+      runtime.dispose();
+      await begin(confirmBeforeLaunch: true);
+      final lead = await asked('/swarm audit');
+      Future<String> propose(String name) => swarm(lead.id, {
+        'action': 'propose',
+        'workers': [
+          {'name': name, 'brief': 'review $name'},
+        ],
+      });
+      expect(await propose('parser'), contains('Proposed draft'));
+      final it = runtime.swarms[lead.id]!;
+      runtime.setAutoLaunch(true);
+      agentOf(lead).reply('Please confirm');
+      await until(() => !lead.session.isStreaming);
+      runtime.sendBackDraft(it, 'Review only the lexer');
+      await until(() => agentOf(lead).heard.length == 2);
+      final response = await propose('lexer');
+      expect(it.board.liveWorkers, isEmpty, reason: response);
+      expect(it.draft!.round, 2);
+      expect(it.draft!.activeWorkers.single.name, 'lexer');
+      final more = await swarm(lead.id, {
+        'action': 'add',
+        'name': 'checker',
+        'brief': 'check lexer',
+      });
+      expect(more, startsWith('Staged @checker'));
+      expect(it.draft!.activeWorkers.length, 2);
+      expect(_Agent.started, hasLength(1));
+
+      // A separate swarm does use the newly saved preference.
+      final next = await asked('/swarm another task');
+      expect(
+        await swarm(next.id, {
+          'action': 'propose',
+          'workers': [
+            {'name': 'reader', 'brief': 'review'},
+          ],
+        }),
+        startsWith('Auto-launched'),
+      );
+      expect(runtime.swarms[next.id]!.board.liveWorkers.single.name, 'reader');
+      expect(it.board.liveWorkers, isEmpty);
+    });
+
+    test('an unknown mention never becomes a broadcast', () async {
+      final (lead, workers) = await swarmOf(['parser', 'docs']);
+      final it = runtime.swarms[lead.id]!;
+      for (final worker in workers) {
+        agentOf(worker).reply('Waiting.');
+        await until(() => !worker.session.isStreaming);
+      }
+      await while_();
+      final before = [
+        for (final worker in workers) agentOf(worker).heard.length,
+      ];
+      final head = it.board.head;
+      expect(
+        () => runtime.postFromUser(it, '@parsr please recheck'),
+        throwsA(isA<SwarmRefusal>()),
+      );
+      await while_();
+      expect(it.board.head, head);
+      expect([
+        for (final worker in workers) agentOf(worker).heard.length,
+      ], before);
+    });
+
+    test('a missing model requires a new choice before launch', () async {
+      runtime.dispose();
+      await begin(confirmBeforeLaunch: true);
+      final lead = await asked('/swarm check');
+      final response = await swarm(lead.id, {
+        'action': 'propose',
+        'workers': [
+          {'name': 'parser', 'brief': 'check'},
+        ],
+      });
+      expect(response, contains('Proposed draft'));
+      final it = runtime.swarms[lead.id]!;
+      // Simulate a previously selected model going away before confirmation.
+      runtime.updateDraft(it, (draft) {
+        draft.workers.single
+          ..modelId = 'unavailable'
+          ..modelLabel = 'Gone';
+      });
+      await runtime.launchDraft(it);
+      expect(
+        it.draft!.launched,
+        isFalse,
+        reason: '${it.draft!.launchedSummary}',
+      );
+      expect(it.board.liveWorkers, isEmpty);
+      expect(it.draft!.error, contains('Gone'));
+      expect(_Agent.started, hasLength(1));
+      runtime.updateDraft(it, (draft) {
+        draft.workers.single
+          ..modelId = 'haiku'
+          ..modelLabel = 'Haiku';
+      });
+      await runtime.launchDraft(it);
+      expect(it.draft!.launched, isTrue);
+      expect(it.draft!.error, isNull);
+      expect(
+        runtime
+            .threadOf(it, 'parser')!
+            .session
+            .selected(KernelChoiceKind.model),
+        'haiku',
+      );
+    });
+
+    test(
+      'a roster can exceed eight workers but keeps the per-call guard',
+      () async {
+        runtime.dispose();
+        await begin(confirmBeforeLaunch: true);
+        final lead = await asked('/swarm review');
+        Future<String> propose(int count) => swarm(lead.id, {
+          'action': 'propose',
+          'workers': [
+            for (var i = 0; i < count; i++)
+              {'name': 'reader-$i', 'brief': 'read'},
+          ],
+        });
+        expect(await propose(9), startsWith('Proposed draft'));
+        expect(await propose(601), contains('At most 600'));
+        expect(runtime.swarms[lead.id]!.draft!.activeWorkers, hasLength(9));
+        expect(_Agent.started, hasLength(1));
+      },
+    );
+  });
+
   test('a shared worker starts inside its own worktree', () async {
     Future<void> git(List<String> args) async {
       final result = await Process.run('git', args, workingDirectory: folder);
@@ -1011,12 +1145,17 @@ void main() {
       expect(it.draft!.launched, isTrue);
       final bili = runtime.threadOf(it, 'bili')!;
       expect(bili.session.selected(KernelChoiceKind.model), 'haiku');
-      await until(() => _Agent.started.length == 2 && agentOf(bili).heard.isNotEmpty);
+      await until(
+        () => _Agent.started.length == 2 && agentOf(bili).heard.isNotEmpty,
+      );
       expect(
         agentOf(bili).given.single,
         contains('check bili with user redline'),
       );
-      expect(agentOf(bili).heard.single, contains('[swarm] start on your part'));
+      expect(
+        agentOf(bili).heard.single,
+        contains('[swarm] start on your part'),
+      );
       expect(
         agentOf(bili).heard.single,
         isNot(contains('check bili with user redline')),

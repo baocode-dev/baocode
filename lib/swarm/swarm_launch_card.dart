@@ -63,8 +63,9 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
   }
 
   Future<void> _loadModels() async {
-    final options = await widget.runtime.workerModelOptions(widget.swarm);
-    if (!mounted) return;
+    final swarm = widget.swarm;
+    final options = await widget.runtime.workerModelOptions(swarm);
+    if (!mounted || widget.swarm != swarm) return;
     setState(() {
       _models = options;
       _loadedModels = true;
@@ -114,10 +115,12 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
     widget.runtime.updateDraft(widget.swarm, (draft) {
       final used = {for (final w in draft.workers) w.name};
       var name = 'checker';
-      while (used.contains(name) || widget.swarm.board.members.containsKey(name)) {
+      while (used.contains(name) ||
+          widget.swarm.board.members.containsKey(name)) {
         name = 'worker-${_addedCounter++}';
       }
-      final id = 'custom-${DateTime.now().microsecondsSinceEpoch}-${_addedCounter++}';
+      final id =
+          'custom-${DateTime.now().microsecondsSinceEpoch}-${_addedCounter++}';
       final first = draft.workers.firstOrNull;
       draft.workers.add(
         SwarmDraftWorker(
@@ -348,9 +351,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                   label: l10n.swarmDraftAddWorker,
                   icon: Codicons.add,
                   secondary: true,
-                  onPressed: !draft.launching
-                      ? _addCustomWorker
-                      : null,
+                  onPressed: !draft.launching ? _addCustomWorker : null,
                 ),
               ],
             ),
@@ -404,21 +405,23 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                         label: l10n.swarmDraftAllShared,
                         onTap: active.isEmpty || draft.launching
                             ? null
-                            : () => widget.runtime.updateDraft(widget.swarm, (d) {
-                                for (final w in d.workers) {
-                                  if (w.enabled) w.copies = false;
-                                }
-                              }),
+                            : () =>
+                                  widget.runtime.updateDraft(widget.swarm, (d) {
+                                    for (final w in d.workers) {
+                                      if (w.enabled) w.copies = false;
+                                    }
+                                  }),
                       ),
                       _TextLinkButton(
                         label: l10n.swarmDraftAllBranch,
                         onTap: active.isEmpty || draft.launching
                             ? null
-                            : () => widget.runtime.updateDraft(widget.swarm, (d) {
-                                for (final w in d.workers) {
-                                  if (w.enabled) w.copies = true;
-                                }
-                              }),
+                            : () =>
+                                  widget.runtime.updateDraft(widget.swarm, (d) {
+                                    for (final w in d.workers) {
+                                      if (w.enabled) w.copies = true;
+                                    }
+                                  }),
                       ),
                     ],
                   ),
@@ -464,7 +467,10 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                   Expanded(
                     child: Text(
                       error,
-                      style: TextStyle(color: AppColors.removed, fontSize: 11.5),
+                      style: TextStyle(
+                        color: AppColors.removed,
+                        fontSize: 11.5,
+                      ),
                     ),
                   ),
                 ],
@@ -615,7 +621,12 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
                       spinning: draft.launching,
                       onPressed: active.isEmpty || draft.launching
                           ? null
-                          : () => widget.runtime.launchDraft(widget.swarm),
+                          : () async {
+                              await widget.runtime.launchDraft(widget.swarm);
+                              if (mounted && draft.error != null) {
+                                await _loadModels();
+                              }
+                            },
                     ),
                   ],
                 ),
@@ -636,9 +647,7 @@ class _SwarmLaunchCardState extends State<SwarmLaunchCard> {
     final editing = _editingBriefs.contains(worker.id);
     final color = _draftColor(worker.name);
     final shortModel = worker.modelLabel.split(' · ').first;
-    final preview = worker.brief
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+    final preview = worker.brief.replaceAll(RegExp(r'\s+'), ' ').trim();
 
     return Opacity(
       opacity: worker.enabled ? 1 : 0.48,
@@ -911,7 +920,10 @@ class _ModelMenuButton extends StatelessWidget {
                   const SizedBox(width: 8),
                   Text(
                     deniedLabel,
-                    style: TextStyle(color: AppColors.textFaint, fontSize: 10.5),
+                    style: TextStyle(
+                      color: AppColors.textFaint,
+                      fontSize: 10.5,
+                    ),
                   ),
                 ],
               ],
@@ -981,11 +993,7 @@ class _WorkspaceToggle extends StatelessWidget {
 }
 
 class _TextLinkButton extends StatelessWidget {
-  const _TextLinkButton({
-    required this.label,
-    this.accent = false,
-    this.onTap,
-  });
+  const _TextLinkButton({required this.label, this.accent = false, this.onTap});
 
   final String label;
   final bool accent;

@@ -366,7 +366,10 @@ String _memberSubtitle(
 ) => [
   does,
   // Without who serves it, there to tell models of one name apart.
-  if (member.isCoordinator) l10n.swarmLead else ?member.model?.split(' · ').first,
+  if (member.isCoordinator)
+    l10n.swarmLead
+  else
+    ?member.model?.split(' · ').first,
 ].join(' · ');
 
 Color _memberColor(String name) {
@@ -836,7 +839,9 @@ class _MemberRibbon extends StatelessWidget {
       for (final member in board.members.values)
         if (member.killed) member,
     ];
-    final active = selectedMember == null ? null : board.members[selectedMember];
+    final active = selectedMember == null
+        ? null
+        : board.members[selectedMember];
     final activeThread = active == null
         ? null
         : runtime.threadOf(swarm, active.name);
@@ -1232,10 +1237,7 @@ class _Feed extends StatelessWidget {
                 ),
         ),
         if (board.liveWorkers.isNotEmpty)
-          _BossComposer(
-            controller: bossController,
-            onSubmit: onSubmitBossPost,
-          ),
+          _BossComposer(controller: bossController, onSubmit: onSubmitBossPost),
       ],
     );
   }
@@ -1805,7 +1807,10 @@ class _WorkerControlDrawer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final allowed = [for (final m in models) if (m.refusal == null) m.option];
+    final allowed = [
+      for (final m in models)
+        if (m.refusal == null) m.option,
+    ];
 
     return Container(
       margin: const EdgeInsets.fromLTRB(4, 2, 4, 6),
@@ -1906,11 +1911,27 @@ class _WorkerControlDrawer extends StatelessWidget {
   }
 }
 
-class _BossComposer extends StatelessWidget {
+class _BossComposer extends StatefulWidget {
   const _BossComposer({required this.controller, required this.onSubmit});
 
   final TextEditingController controller;
   final VoidCallback onSubmit;
+
+  @override
+  State<_BossComposer> createState() => _BossComposerState();
+}
+
+class _BossComposerState extends State<_BossComposer> {
+  String? _error;
+
+  void _submit() {
+    try {
+      widget.onSubmit();
+      if (_error != null) setState(() => _error = null);
+    } on SwarmRefusal catch (error) {
+      setState(() => _error = error.message);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1926,12 +1947,17 @@ class _BossComposer extends StatelessWidget {
           Expanded(
             child: TextField(
               key: const ValueKey('swarm-boss-input'),
-              controller: controller,
-              onSubmitted: (_) => onSubmit(),
+              controller: widget.controller,
+              onSubmitted: (_) => _submit(),
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
               style: TextStyle(color: AppColors.textPrimary, fontSize: 12),
               decoration: InputDecoration(
                 isDense: true,
                 hintText: l10n.swarmBossInputHint,
+                errorText: _error,
+                errorMaxLines: 3,
                 hintStyle: TextStyle(color: AppColors.textFaint, fontSize: 12),
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 10,
@@ -1959,7 +1985,7 @@ class _BossComposer extends StatelessWidget {
             key: const ValueKey('swarm-boss-send'),
             label: l10n.swarmSend,
             icon: Codicons.send,
-            onPressed: onSubmit,
+            onPressed: _submit,
           ),
         ],
       ),

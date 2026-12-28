@@ -125,7 +125,7 @@ abstract final class SwarmTools {
       // Initial coordinator launch stages into the confirmation card when enabled.
       if (by == SwarmBoard.coordinator &&
           swarm.board.liveWorkers.isEmpty &&
-          runtime.confirmBeforeLaunch) {
+          runtime.needsConfirmation(swarm)) {
         final draft = runtime.stageDraft(swarm, by, [
           for (final worker in workers)
             (
@@ -212,7 +212,9 @@ abstract final class SwarmTools {
           >[];
       for (final entry in rawWorkers) {
         if (entry is! Map) {
-          throw const SwarmRefusal('Each worker in `workers` must be an object.');
+          throw const SwarmRefusal(
+            'Each worker in `workers` must be an object.',
+          );
         }
         final map = entry.cast<String, Object?>();
         final name = _nameIn(map);
@@ -237,7 +239,7 @@ abstract final class SwarmTools {
           copies: copies,
         ));
       }
-      if (!runtime.confirmBeforeLaunch) {
+      if (!runtime.needsConfirmation(swarm)) {
         final briefs = await runtime.addBatch(swarm, by, [
           for (final w in staged)
             (name: w.name, brief: w.brief, model: w.model, copies: w.copies),

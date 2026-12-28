@@ -124,6 +124,21 @@ void main() {
     expect(const SwarmPolicy().refusesName('nonsense'), isNull);
   });
 
+  test('older catalogs cannot replace the roster and board instructions', () {
+    expect(SwarmPolicy.api, 3);
+    for (final api in [1, 2]) {
+      final policy = SwarmPolicy.of({
+        'api': api,
+        'coordinator': ['add'],
+        'worker': ['legacy'],
+        'workerTools': ['Read'],
+      });
+      expect(policy.coordinator, contains('action:"propose"'));
+      expect(policy.worker, contains('@user'));
+      expect(policy.workerTools, contains('Skill'));
+    }
+  });
+
   test('the catalog has the last word, where it is for this engine', () {
     const own = SwarmPolicy();
     SwarmPolicy of(Map<String, Object?> feature) => SwarmPolicy.of(feature);

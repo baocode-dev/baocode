@@ -7,11 +7,7 @@ import '../chat_session.dart';
 /// it is turned off, with nothing in the chat screen naming the feature.
 @immutable
 class ChatDockPanel {
-  const ChatDockPanel({
-    required this.id,
-    required this.build,
-    this.changes,
-  });
+  const ChatDockPanel({required this.id, required this.build, this.changes});
 
   final String id;
 

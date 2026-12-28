@@ -13,7 +13,6 @@ import '../kernel/edit_refusals.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/plugins/plugin_model_ref.dart';
 import '../remote/remote_location.dart';
-import '../theme/codicons.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'swarm_board.dart';
@@ -125,6 +124,11 @@ class SwarmRuntime extends ChangeNotifier {
   /// Whether initial swarm launch waits for the user to confirm the roster.
   bool get confirmBeforeLaunch => _confirmBeforeLaunch;
 
+  /// A preference change applies to the next roster. Sending a draft back
+  /// for revision keeps that draft pending even while its worker list is empty.
+  bool needsConfirmation(Swarm swarm) =>
+      confirmBeforeLaunch || swarm.draft?.launched == false;
+
   /// Whether new swarms skip confirmation and launch immediately.
   bool get autoLaunch => !_confirmBeforeLaunch;
 
@@ -149,7 +153,8 @@ class SwarmRuntime extends ChangeNotifier {
     TurnNotes.register(feature, _noteFor);
     ClaudeSdkTools.refuse(feature, _refuses);
     EditRefusals.register(feature, _keepsFrom);
-    if (_confirmBeforeLaunch && await (files?.readAutoLaunch() ?? Future.value(false))) {
+    if (_confirmBeforeLaunch &&
+        await (files?.readAutoLaunch() ?? Future.value(false))) {
       _confirmBeforeLaunch = false;
     }
     final kept = await files?.load() ?? const {};
@@ -491,6 +496,9 @@ class SwarmRuntime extends ChangeNotifier {
     _checkRunning(swarm);
     final board = swarm.board;
     board.alive(by);
+    if (swarm.draft?.launching == true) {
+      throw const SwarmRefusal('The roster is already launching.');
+    }
     final names = [for (final w in workers) w.name];
     board.checkNew(names);
     final draft = (swarm.draft == null || swarm.draft!.launched)
@@ -559,28 +567,17 @@ class SwarmRuntime extends ChangeNotifier {
         final matched = options
             .where((o) => o.option.id == worker.modelId)
             .firstOrNull;
-        final KernelOption resolved;
-        if (matched != null) {
-          if (matched.refusal case final why?) throw SwarmRefusal(why);
-          resolved = matched.option;
-        } else {
-          final fallback = options
-              .where((o) => o.refusal == null)
-              .firstOrNull
-              ?.option;
-          resolved =
-              fallback ??
-              KernelOption(
-                worker.modelId,
-                worker.modelLabel,
-                Codicons.organization,
-                '',
-              );
+        if (matched == null) {
+          throw SwarmRefusal(
+            'The model "${worker.modelLabel}" for @$name is no longer '
+            'available. Choose another model before launching.',
+          );
         }
+        if (matched.refusal case final why?) throw SwarmRefusal(why);
         specs.add((
           name: name,
           brief: brief,
-          model: resolved,
+          model: matched.option,
           copies: worker.copies,
         ));
       }
@@ -641,22 +638,9 @@ class SwarmRuntime extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  /// Direct user message posted onto the board from the Swarm panel.
-  /// Defaults to `@all` when no member is explicitly mentioned so the message
-  /// wakes the team instead of going unread.
-  SwarmPost postFromUser(Swarm swarm, String text) {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) throw const SwarmRefusal('text is empty.');
-    final probe = SwarmPost(
-      seq: 0,
-      agent: SwarmBoard.user,
-      text: trimmed,
-      at: DateTime.now(),
-    );
-    final called = swarm.board.calledOn(probe);
-    final body = called.isEmpty ? '@all $trimmed' : trimmed;
-    return post(swarm, SwarmBoard.user, body).post;
-  }
+  /// The board checks the intended recipients before waking anyone.
+  SwarmPost postFromUser(Swarm swarm, String text) =>
+      post(swarm, SwarmBoard.user, text).post;
 
   /// Switches a worker's model from the user UI, stopping its current turn
   /// first if it is mid-flight, then resuming on the new model.

@@ -312,7 +312,12 @@ void main() {
       tester,
     ) async {
       final swarm = add('a', 'Three-platform audit');
-      const model = KernelOption('deepseek', 'DeepSeek', Codicons.organization, '');
+      const model = KernelOption(
+        'deepseek',
+        'DeepSeek',
+        Codicons.organization,
+        '',
+      );
       runtime.stageDraft(swarm, SwarmBoard.coordinator, [
         (
           name: 'bili',
@@ -357,11 +362,16 @@ void main() {
       // Send back with feedback folds round 1 cleanly.
       await tester.tap(find.text('Send back'));
       await tester.pump();
-      await tester.enterText(find.byType(TextField).last, 'Merge into 1 worker');
+      await tester.enterText(
+        find.byType(TextField).last,
+        'Merge into 1 worker',
+      );
       await tester.tap(find.text('Send feedback'));
       await tester.pump();
       expect(
-        find.textContaining('Roster round 1 (2) · Sent back: Merge into 1 worker'),
+        find.textContaining(
+          'Roster round 1 (2) · Sent back: Merge into 1 worker',
+        ),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);
@@ -373,6 +383,16 @@ void main() {
       final swarm = add('a', 'Audit', workers: ['bili', 'xhs']);
       await show(tester, 'a');
 
+      // A typo keeps the message editable and never posts to @all.
+      final field = find.byKey(const ValueKey('swarm-boss-input'));
+      final head = swarm.board.head;
+      await tester.enterText(field, '@bilii check');
+      await tester.tap(find.byKey(const ValueKey('swarm-boss-send')));
+      await tester.pumpAndSettle();
+      expect(swarm.board.head, head);
+      expect(tester.widget<TextField>(field).controller!.text, '@bilii check');
+      expect(find.textContaining('@bilii is no member'), findsOneWidget);
+
       // Post directly as the user from the board composer.
       await tester.enterText(
         find.byKey(const ValueKey('swarm-boss-input')),
@@ -380,6 +400,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('swarm-boss-send')));
       await tester.pump();
+      expect(find.textContaining('@bilii is no member'), findsNothing);
       expect(find.text('You'), findsOneWidget);
       expect(swarm.board.posts.last.agent, SwarmBoard.user);
       expect(swarm.board.posts.last.text, '@bili check first 15 seconds');
@@ -413,9 +434,8 @@ void main() {
       ChatDockPanels.register(
         ChatDockPanel(
           id: 'test-feature',
-          build: (_, s) => s.sessionId == 'dock-test'
-              ? const Text('Docked card')
-              : null,
+          build: (_, s) =>
+              s.sessionId == 'dock-test' ? const Text('Docked card') : null,
         ),
       );
       addTearDown(() => ChatDockPanels.unregister('test-feature'));
