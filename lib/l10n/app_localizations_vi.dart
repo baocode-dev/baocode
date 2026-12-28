@@ -3963,6 +3963,22 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String get explorerSymbolicLink => 'Liên kết tượng trưng';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return 'Liên kết tượng trưng → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => 'Liên kết tượng trưng bị hỏng';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return 'Liên kết tượng trưng bị hỏng → $target';
+  }
+
+  @override
   String get explorerNameRequired => 'Tên tệp hoặc thư mục phải được cung cấp.';
 
   @override

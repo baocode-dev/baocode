@@ -2582,6 +2582,24 @@
       }
     }
   },
+  "explorerSymbolicLink": "Symbolic link",
+  "explorerSymbolicLinkTarget": "Symbolic link → {target}",
+  "@explorerSymbolicLinkTarget": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "explorerBrokenSymbolicLink": "Broken symbolic link",
+  "explorerBrokenSymbolicLinkTarget": "Broken symbolic link → {target}",
+  "@explorerBrokenSymbolicLinkTarget": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
   "explorerNameRequired": "A file or folder name must be provided.",
   "explorerNameStartsWithSlash": "A file or folder name cannot start with a slash.",
   "explorerNameExists": "A file or folder {name} already exists at this location. Please choose a different name.",
