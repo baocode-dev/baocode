@@ -4752,6 +4752,8 @@
   "explorerExcludeSettingPlaceholder": "e.g. .git, node_modules, *.log",
   "explorerCompactFoldersSetting": "Compact folders",
   "explorerCompactFoldersSettingDescription": "Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)",
+  "editorPreviewSetting": "Preview editors",
+  "editorPreviewSettingDescription": "Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)",
   "gitAutoFetchSetting": "Git auto-fetch",
   "gitAutoFetchSettingDescription": "Periodically fetch the current branch's remote in the background so incoming commits appear without a manual Fetch. (git.autofetchInterval)",
   "gitAutoFetchOff": "Off",

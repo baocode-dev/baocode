@@ -6527,6 +6527,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)';
 
   @override
+  String get editorPreviewSetting => 'Preview editors';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      'Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)';
+
+  @override
   String get gitAutoFetchSetting => 'Git auto-fetch';
 
   @override

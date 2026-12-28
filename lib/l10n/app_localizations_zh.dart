@@ -6140,6 +6140,13 @@ class AppLocalizationsZh extends AppLocalizations {
       '以紧凑形式显示文件夹，将仅包含单个子文件夹的层级合并为一行（例如 java/com/example）。（explorer.compactFolders）';
 
   @override
+  String get editorPreviewSetting => '预览标签';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      '在资源管理器中单击文件时以预览标签打开，再次打开其他文件会替换它；双击标签或编辑后固定。（workbench.editor.enablePreview）';
+
+  @override
   String get gitAutoFetchSetting => 'Git 自动获取';
 
   @override

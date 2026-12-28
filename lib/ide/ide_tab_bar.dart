@@ -103,6 +103,7 @@ class IdeTabBar extends StatefulWidget {
     required this.onSelect,
     required this.onClose,
     required this.onAction,
+    this.onDoubleTap,
     this.local = true,
     this.markdownPreview,
     this.onMarkdownPreview,
@@ -129,6 +130,9 @@ class IdeTabBar extends StatefulWidget {
   final ValueChanged<IdeDocument> onSelect;
   final ValueChanged<IdeDocument> onClose;
   final void Function(IdeDocument doc, IdeTabAction action) onAction;
+
+  /// A double click, which pins a preview tab.
+  final ValueChanged<IdeDocument>? onDoubleTap;
 
   /// Whether the active tab, a markdown file's, shows its preview (true)
   /// or its source (false); null for other tabs, which have no switch.
@@ -375,6 +379,12 @@ class _IdeTabBarState extends State<IdeTabBar>
                             onClose: () => widget.onClose(doc),
                             onMenu: (position) =>
                                 _showMenu(doc, position: position),
+                            // Only a preview joins the double-tap arena, so a normal
+                            // tab's close button still wins its tap.
+                            onDoubleTap:
+                                doc.preview && widget.onDoubleTap != null
+                                ? () => widget.onDoubleTap!(doc)
+                                : null,
                           ),
                         ),
                       ),
@@ -522,6 +532,7 @@ class _Tab extends StatelessWidget {
     required this.onSelect,
     required this.onClose,
     required this.onMenu,
+    this.onDoubleTap,
   });
 
   final IdeDocument doc;
@@ -530,6 +541,7 @@ class _Tab extends StatelessWidget {
   final VoidCallback onSelect;
   final VoidCallback onClose;
   final ValueChanged<Offset> onMenu;
+  final VoidCallback? onDoubleTap;
 
   @override
   Widget build(BuildContext context) {
@@ -547,10 +559,19 @@ class _Tab extends StatelessWidget {
       icon: FileIcon(doc.path, size: 16),
       label: doc.deleted ? l10n.tabDeleted(doc.title) : doc.title,
       description: tabDescription,
-      // Upstream strikes a deleted file's label through.
-      labelStyle: doc.deleted
-          ? const TextStyle(decoration: TextDecoration.lineThrough)
-          : null,
+      // Upstream strikes a deleted file's label through, and a preview's
+      // is italic.
+      labelStyle: switch ((doc.preview, doc.deleted)) {
+        (false, false) => null,
+        (true, false) => const TextStyle(fontStyle: FontStyle.italic),
+        (false, true) => const TextStyle(
+          decoration: TextDecoration.lineThrough,
+        ),
+        (true, true) => const TextStyle(
+          fontStyle: FontStyle.italic,
+          decoration: TextDecoration.lineThrough,
+        ),
+      },
       active: active,
       mark: doc.dirty
           ? (color) => Center(
@@ -574,6 +595,7 @@ class _Tab extends StatelessWidget {
       onSelect: onSelect,
       onClose: onClose,
       onMenu: onMenu,
+      onDoubleTap: onDoubleTap,
     );
   }
 }
