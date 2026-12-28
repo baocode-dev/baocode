@@ -16,11 +16,13 @@ crate-type = ["staticlib", "cdylib"]
 # The version both apps and the relay (baocode-relay) speak: kept the same.
 # No n0 defaults: no fast-apple-datapath (private Apple calls, kept out of
 # the App Store build), no metrics.
-iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring", "portmapper"] }
+iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring", "portmapper", "unstable-custom-transports"] }
 noq-proto = { version = "=1.4.0", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+zstd = { version = "0.13", default-features = false, features = ["zdict_builder"] }
+sha2 = { version = "0.11", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2.5"

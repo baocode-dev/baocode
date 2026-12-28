@@ -208,6 +208,114 @@ class IrohRelayStatus {
   final String? denied;
 }
 
+/// Diagnostics exported by the native `BaoPathSelector` (#1572).
+class IrohPathSelectorStats {
+  const IrohPathSelectorStats({
+    this.blackholeSwitches = 0,
+    this.virtualIpDemotions = 0,
+    this.penalizedPaths = 0,
+    this.forceNetworkChanges = 0,
+  });
+
+  factory IrohPathSelectorStats.fromJson(Map<String, Object?> json) =>
+      IrohPathSelectorStats(
+        blackholeSwitches: (json['blackholeSwitches'] as num?)?.toInt() ?? 0,
+        virtualIpDemotions: (json['virtualIpDemotions'] as num?)?.toInt() ?? 0,
+        penalizedPaths: (json['penalizedPaths'] as num?)?.toInt() ?? 0,
+        forceNetworkChanges:
+            (json['forceNetworkChanges'] as num?)?.toInt() ?? 0,
+      );
+
+  final int blackholeSwitches;
+  final int virtualIpDemotions;
+  final int penalizedPaths;
+  final int forceNetworkChanges;
+}
+
+/// Honest status of TLS 0-RTT session-ticket caching on an endpoint.
+class IrohSessionCacheInfo {
+  const IrohSessionCacheInfo({
+    this.mode = 'in_memory_per_endpoint',
+    this.path,
+    this.crossProcessTickets = false,
+    this.note = '',
+  });
+
+  factory IrohSessionCacheInfo.fromJson(Map<String, Object?> json) =>
+      IrohSessionCacheInfo(
+        mode: json['mode'] as String? ?? 'in_memory_per_endpoint',
+        path: json['path'] as String?,
+        crossProcessTickets: json['crossProcessTickets'] == true,
+        note: json['note'] as String? ?? '',
+      );
+
+  final String mode;
+  final String? path;
+  final bool crossProcessTickets;
+  final String note;
+}
+
+/// Result returned by [IrohEndpoint.forceNetworkChange].
+class IrohForceNetworkChangeResult {
+  const IrohForceNetworkChangeResult({
+    this.triggered = true,
+    this.penaltiesCleared = 0,
+    this.relaysRefreshed = 0,
+    this.upstreamMajorForceAvailable = false,
+    this.pathSelector,
+  });
+
+  factory IrohForceNetworkChangeResult.fromJson(Map<String, Object?> json) =>
+      IrohForceNetworkChangeResult(
+        triggered: json['triggered'] == true,
+        penaltiesCleared: (json['penaltiesCleared'] as num?)?.toInt() ?? 0,
+        relaysRefreshed: (json['relaysRefreshed'] as num?)?.toInt() ?? 0,
+        upstreamMajorForceAvailable:
+            json['upstreamMajorForceAvailable'] == true,
+        pathSelector: switch (json['pathSelector']) {
+          final Map<String, Object?> m => IrohPathSelectorStats.fromJson(m),
+          _ => null,
+        },
+      );
+
+  final bool triggered;
+  final int penaltiesCleared;
+  final int relaysRefreshed;
+  final bool upstreamMajorForceAvailable;
+  final IrohPathSelectorStats? pathSelector;
+}
+
+/// Result returned by [IrohConnection.handshakeConfirmed].
+class IrohHandshakeConfirmation {
+  const IrohHandshakeConfirmation({
+    required this.confirmed,
+    required this.zeroRttStatus,
+    this.zeroRttAttempted = false,
+    this.remote = '',
+    this.alpn = '',
+    this.error,
+  });
+
+  factory IrohHandshakeConfirmation.fromJson(Map<String, Object?> json) =>
+      IrohHandshakeConfirmation(
+        confirmed: json['confirmed'] == true,
+        zeroRttStatus: json['zeroRttStatus'] as String? ?? 'unknown',
+        zeroRttAttempted: json['zeroRttAttempted'] == true,
+        remote: json['remote'] as String? ?? '',
+        alpn: json['alpn'] as String? ?? '',
+        error: json['error'] as String?,
+      );
+
+  final bool confirmed;
+  final String zeroRttStatus;
+  final bool zeroRttAttempted;
+  final String remote;
+  final String alpn;
+  final String? error;
+
+  bool get zeroRttAccepted => zeroRttStatus == 'accepted';
+}
+
 /// Where an endpoint can be reached now.
 class IrohEndpointInfo {
   const IrohEndpointInfo({
@@ -216,6 +324,8 @@ class IrohEndpointInfo {
     this.relays = const [],
     this.home = const [],
     this.bound = const [],
+    this.pathSelector,
+    this.sessionCache,
   });
 
   factory IrohEndpointInfo.fromJson(Map<String, Object?> json) =>
@@ -229,6 +339,14 @@ class IrohEndpointInfo {
               IrohRelayStatus.fromJson(status),
         ],
         bound: [...?(json['bound'] as List?)?.whereType<String>()],
+        pathSelector: switch (json['pathSelector']) {
+          final Map<String, Object?> m => IrohPathSelectorStats.fromJson(m),
+          _ => null,
+        },
+        sessionCache: switch (json['sessionCache']) {
+          final Map<String, Object?> m => IrohSessionCacheInfo.fromJson(m),
+          _ => null,
+        },
       );
 
   final String id;
@@ -243,6 +361,12 @@ class IrohEndpointInfo {
   /// The sockets it is bound to.
   final List<String> bound;
 
+  /// Diagnostics from the custom virtual/blackhole path selector.
+  final IrohPathSelectorStats? pathSelector;
+
+  /// Honest status of TLS 0-RTT session-ticket caching.
+  final IrohSessionCacheInfo? sessionCache;
+
   IrohAddr get addr => IrohAddr(id, relays: relays, addrs: addrs);
 }
 
@@ -254,7 +378,51 @@ abstract final class IrohStreamPriority {
   static const int bulk = -50;
 }
 
-/// Cumulative framing/compression statistics from the native frame codec.
+/// Protocol v3 (`baocode/v3`) 6-byte frame header flag constants.
+abstract final class IrohFrameV3Flags {
+  static const int codecMask = 0x03;
+  static const int codecRaw = 0x00;
+  static const int codecZstd = 0x01;
+  static const int codecZstdDict = 0x02;
+  static const int rawPayload = 0x04;
+
+  /// Advisory client hint only. Hosts MUST NOT trust this bit to admit
+  /// QUIC 0-RTT early data; check [IrohV3Frame.isEarlyData] instead.
+  static const int idempotent = 0x08;
+  static const int endOfStream = 0x10;
+  static const int microControl = 0x20;
+  static const int dictIdNone = 0;
+  static const int dictIdV1 = 1;
+  static const int microPingType = 0x01;
+  static const int microPongType = 0x02;
+}
+
+/// A decoded Protocol v3 frame along with wire header metadata and
+/// TLS-authoritative early-data status.
+class IrohV3Frame {
+  const IrohV3Frame({
+    required this.payload,
+    required this.flags,
+    required this.dictId,
+    required this.isEarlyData,
+  });
+
+  final Uint8List payload;
+  final int flags;
+  final int dictId;
+
+  /// Authoritative TLS/QUIC early-data status from `noq::RecvStream::is_0rtt()`.
+  final bool isEarlyData;
+
+  int get codec => flags & IrohFrameV3Flags.codecMask;
+  bool get isRawPayload => (flags & IrohFrameV3Flags.rawPayload) != 0;
+  bool get isIdempotent => (flags & IrohFrameV3Flags.idempotent) != 0;
+  bool get isEndOfStream => (flags & IrohFrameV3Flags.endOfStream) != 0;
+  bool get isMicroControl => (flags & IrohFrameV3Flags.microControl) != 0;
+}
+
+/// Cumulative framing/compression statistics from the native frame codecs
+/// (both legacy `baocode/link/2` deflate and `baocode/v3` Zstd + `dict_v1`).
 class IrohFrameStats {
   const IrohFrameStats({
     this.encodeRawBytes = 0,
@@ -267,6 +435,19 @@ class IrohFrameStats {
     this.decodeRawBytes = 0,
     this.decodeFrames = 0,
     this.compressionRatio = 1.0,
+    this.v3EncodeRawBytes = 0,
+    this.v3EncodeWireBytes = 0,
+    this.v3EncodeFrames = 0,
+    this.v3EncodeCompressedFrames = 0,
+    this.v3EncodeDictFrames = 0,
+    this.v3EncodeRawPassthroughBytes = 0,
+    this.v3EncodeRawPassthroughFrames = 0,
+    this.v3DecodeWireBytes = 0,
+    this.v3DecodeRawBytes = 0,
+    this.v3DecodeFrames = 0,
+    this.v3CompressionRatio = 1.0,
+    this.v3DictId = IrohFrameV3Flags.dictIdV1,
+    this.v3DictSha256 = '',
   });
 
   factory IrohFrameStats.fromJson(Map<String, Object?> json) => IrohFrameStats(
@@ -283,6 +464,22 @@ class IrohFrameStats {
     decodeRawBytes: (json['decodeRawBytes'] as num?)?.toInt() ?? 0,
     decodeFrames: (json['decodeFrames'] as num?)?.toInt() ?? 0,
     compressionRatio: (json['compressionRatio'] as num?)?.toDouble() ?? 1.0,
+    v3EncodeRawBytes: (json['v3EncodeRawBytes'] as num?)?.toInt() ?? 0,
+    v3EncodeWireBytes: (json['v3EncodeWireBytes'] as num?)?.toInt() ?? 0,
+    v3EncodeFrames: (json['v3EncodeFrames'] as num?)?.toInt() ?? 0,
+    v3EncodeCompressedFrames:
+        (json['v3EncodeCompressedFrames'] as num?)?.toInt() ?? 0,
+    v3EncodeDictFrames: (json['v3EncodeDictFrames'] as num?)?.toInt() ?? 0,
+    v3EncodeRawPassthroughBytes:
+        (json['v3EncodeRawPassthroughBytes'] as num?)?.toInt() ?? 0,
+    v3EncodeRawPassthroughFrames:
+        (json['v3EncodeRawPassthroughFrames'] as num?)?.toInt() ?? 0,
+    v3DecodeWireBytes: (json['v3DecodeWireBytes'] as num?)?.toInt() ?? 0,
+    v3DecodeRawBytes: (json['v3DecodeRawBytes'] as num?)?.toInt() ?? 0,
+    v3DecodeFrames: (json['v3DecodeFrames'] as num?)?.toInt() ?? 0,
+    v3CompressionRatio: (json['v3CompressionRatio'] as num?)?.toDouble() ?? 1.0,
+    v3DictId: (json['v3DictId'] as num?)?.toInt() ?? IrohFrameV3Flags.dictIdV1,
+    v3DictSha256: json['v3DictSha256'] as String? ?? '',
   );
 
   final int encodeRawBytes;
@@ -295,6 +492,19 @@ class IrohFrameStats {
   final int decodeRawBytes;
   final int decodeFrames;
   final double compressionRatio;
+  final int v3EncodeRawBytes;
+  final int v3EncodeWireBytes;
+  final int v3EncodeFrames;
+  final int v3EncodeCompressedFrames;
+  final int v3EncodeDictFrames;
+  final int v3EncodeRawPassthroughBytes;
+  final int v3EncodeRawPassthroughFrames;
+  final int v3DecodeWireBytes;
+  final int v3DecodeRawBytes;
+  final int v3DecodeFrames;
+  final double v3CompressionRatio;
+  final int v3DictId;
+  final String v3DictSha256;
 }
 
 /// Selected-path QUIC transport and congestion-controller statistics.
@@ -364,6 +574,9 @@ class IrohConnectionStats {
     this.lostBytes = 0,
     this.lossRate = 0.0,
     this.selected,
+    this.isEarlyData = false,
+    this.zeroRttStatus = '',
+    this.pathSelector,
   });
 
   factory IrohConnectionStats.fromJson(Map<String, Object?> json) =>
@@ -379,6 +592,12 @@ class IrohConnectionStats {
           final Map<String, Object?> path => IrohPathStats.fromJson(path),
           _ => null,
         },
+        isEarlyData: json['isEarlyData'] == true,
+        zeroRttStatus: json['zeroRttStatus'] as String? ?? '',
+        pathSelector: switch (json['pathSelector']) {
+          final Map<String, Object?> m => IrohPathSelectorStats.fromJson(m),
+          _ => null,
+        },
       );
 
   final String remote;
@@ -389,6 +608,9 @@ class IrohConnectionStats {
   final int lostBytes;
   final double lossRate;
   final IrohPathStats? selected;
+  final bool isEarlyData;
+  final String zeroRttStatus;
+  final IrohPathSelectorStats? pathSelector;
 }
 
 /// An iroh endpoint: this device on the network, as its key.
@@ -417,6 +639,8 @@ class IrohEndpoint {
     List<String>? alpns,
     String? proxyUrl,
     bool holdOpen = true,
+    bool enable0Rtt = false,
+    String? sessionCachePath,
     List<String> relays = const [],
     int port = 0,
     bool strictPort = false,
@@ -435,6 +659,9 @@ class IrohEndpoint {
         if (proxyUrl != null && proxyUrl.trim().isNotEmpty)
           'proxyUrl': proxyUrl.trim(),
         'holdOpen': holdOpen,
+        'enable0Rtt': enable0Rtt,
+        if (sessionCachePath != null && sessionCachePath.trim().isNotEmpty)
+          'sessionCachePath': sessionCachePath.trim(),
         'relays': relays,
         'port': port,
         'strictPort': strictPort,
@@ -503,6 +730,29 @@ class IrohEndpoint {
     return IrohConnection._(handle, remote, alpn: negotiated);
   }
 
+  /// Attempts a QUIC 0-RTT connection using any cached TLS ticket on this
+  /// endpoint, falling back transparently to a 1-RTT handshake if unavailable.
+  Future<IrohConnection> connect0Rtt(
+    IrohAddr addr, {
+    String? alpn,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final args = utf8.encode(
+      jsonEncode({
+        ...addr.toJson(),
+        if (alpn != null && alpn.trim().isNotEmpty) 'alpn': alpn.trim(),
+        'timeoutMs': timeout.inMilliseconds,
+      }),
+    );
+    final (handle, data) = await Iroh._done(
+      (req) => Iroh._withBytes(
+        args,
+        (pointer, len) => biEndpointConnect0Rtt(req, _handle, pointer, len),
+      ),
+    );
+    return _connectionFromJson(handle, data);
+  }
+
   /// The connections taken, as they come; done once it closes. Only for
   /// one bound with `accept`; listened to once.
   late final Stream<IrohConnection> incoming = Iroh._taking(
@@ -511,8 +761,7 @@ class IrohEndpoint {
       final (handle, data) = await Iroh._done(
         (req) => biEndpointAccept(req, _handle),
       );
-      final (remote, negotiated) = _peerInfoOf(data);
-      return IrohConnection._(handle, remote, alpn: negotiated);
+      return _connectionFromJson(handle, data);
     },
     (connection) => connection.close(),
   );
@@ -522,6 +771,14 @@ class IrohEndpoint {
   void networkChanged() {
     if (!_closed) biEndpointNetworkChange(_handle);
   }
+
+  /// Forces path re-evaluation even when the OS IP address appears unchanged
+  /// (clears stale blackhole penalties, calls `network_change`, and refreshes
+  /// configured relays immediately).
+  Future<IrohForceNetworkChangeResult> forceNetworkChange() async =>
+      IrohForceNetworkChangeResult.fromJson(
+        await Iroh._json((req) => biEndpointForceNetworkChange(req, _handle)),
+      );
 
   Future<void> close() async {
     if (_closed) return;
@@ -533,6 +790,21 @@ class IrohEndpoint {
     }
     Iroh._handles.detach(this);
     biRelease(_handle);
+  }
+
+  static IrohConnection _connectionFromJson(int handle, Uint8List data) {
+    final json = jsonDecode(utf8.decode(data));
+    if (json is Map<String, Object?>) {
+      return IrohConnection._(
+        handle,
+        json['remote'] as String? ?? '',
+        alpn: json['alpn'] as String? ?? '',
+        zeroRttAttempted: json['zeroRttAttempted'] == true,
+        initialZeroRttStatus:
+            json['zeroRttStatus'] as String? ?? 'completed1Rtt',
+      );
+    }
+    return IrohConnection._(handle, '');
   }
 
   static (String, String) _peerInfoOf(Uint8List data) {
@@ -599,7 +871,13 @@ class IrohPathInfo {
 /// A connection with another endpoint: authenticated both ways, encrypted
 /// end to end, over whichever path is best now.
 class IrohConnection {
-  IrohConnection._(this._handle, this.remote, {this.alpn = ''}) {
+  IrohConnection._(
+    this._handle,
+    this.remote, {
+    this.alpn = '',
+    this.zeroRttAttempted = false,
+    String initialZeroRttStatus = 'completed1Rtt',
+  }) : _zeroRttStatus = initialZeroRttStatus {
     Iroh._handles.attach(this, _handle, detach: this);
     _closed = () async {
       try {
@@ -617,11 +895,37 @@ class IrohConnection {
 
   final int _handle;
 
-  /// The other end's id (hex).
+  /// The other end's id (hex). May be empty on an unconfirmed incoming 0-RTT
+  /// connection until [handshakeConfirmed] completes.
   final String remote;
 
   /// The ALPN negotiated during the TLS handshake.
   final String alpn;
+
+  /// Whether 0-RTT was attempted on this connection.
+  final bool zeroRttAttempted;
+
+  String _zeroRttStatus;
+
+  /// Last observed 0-RTT state (`pending`, `accepted`, `rejected`,
+  /// `notAttempted`, `completed1Rtt`, `failed`).
+  String get zeroRttStatus => _zeroRttStatus;
+
+  /// Whether this connection negotiated Protocol v3 (`baocode/v3`).
+  bool get isV3 => alpn == 'baocode/v3';
+
+  /// Whether the TLS handshake is still pending (pre-confirmation 0-RTT).
+  bool get isEarlyData => biConnectionIsEarlyData(_handle) == 1;
+
+  /// Completes once the TLS handshake is confirmed (immediately for 1-RTT).
+  Future<IrohHandshakeConfirmation> get handshakeConfirmed async {
+    final json = await Iroh._json(
+      (req) => biConnectionHandshakeConfirmed(req, _handle),
+    );
+    final result = IrohHandshakeConfirmation.fromJson(json);
+    _zeroRttStatus = result.zeroRttStatus;
+    return result;
+  }
 
   late final Future<String> _closed;
   bool _isClosed = false;
@@ -643,6 +947,24 @@ class IrohConnection {
       (req) => biConnectionOpen(req, _handle),
     );
     return IrohStream._(handle);
+  }
+
+  /// A new Protocol v3 6-byte framed stream both ways (Zstd + `dict_v1`).
+  Future<IrohStreamV3> openV3() async {
+    final (handle, data) = await Iroh._done(
+      (req) => biConnectionOpenV3(req, _handle),
+    );
+    final isEarly = data.isNotEmpty && (Iroh._map(data)['isEarlyData'] == true);
+    return IrohStreamV3._(handle, isEarlyData: isEarly);
+  }
+
+  /// Accepts the next incoming stream as a Protocol v3 6-byte framed stream.
+  Future<IrohStreamV3> acceptV3() async {
+    final (handle, data) = await Iroh._done(
+      (req) => biConnectionAcceptV3(req, _handle),
+    );
+    final isEarly = data.isNotEmpty && (Iroh._map(data)['isEarlyData'] == true);
+    return IrohStreamV3._(handle, isEarlyData: isEarly);
   }
 
   /// A new unframed raw byte stream both ways (bypasses framing and deflate).
@@ -818,6 +1140,115 @@ class IrohStream {
 
   /// Lets go of it: a read under way ends; what was sent is still written
   /// to the end, then finished.
+  void release() {
+    if (_released) return;
+    _released = true;
+    Iroh._handles.detach(this);
+    biRelease(_handle);
+  }
+}
+
+/// A bidirectional stream using the Protocol v3 (`baocode/v3`) 6-byte frame
+/// header and Zstd + `dict_v1` codec.
+class IrohStreamV3 {
+  IrohStreamV3._(this._handle, {required this.isEarlyData}) {
+    Iroh._handles.attach(this, _handle, detach: this);
+  }
+
+  final int _handle;
+  bool _released = false;
+
+  /// Authoritative TLS/QUIC early-data status of this stream (`is_0rtt()`).
+  final bool isEarlyData;
+
+  /// Sets the QUIC send-stream priority (see [IrohStreamPriority]).
+  bool setPriority(int priority) =>
+      !_released && biStreamSetPriority(_handle, priority) == biOk;
+
+  /// Sends [message] using v3 compression policy (Zstd + `dict_v1` for
+  /// `256 B..=16 KiB`, stateless Zstd above `16 KiB`, raw below `256 B`).
+  Future<void> send(List<int> message, {int flags = 0}) async {
+    final bytes = message is Uint8List ? message : Uint8List.fromList(message);
+    await Iroh._done(
+      (req) => Iroh._withBytes(
+        bytes,
+        (pointer, len) => biStreamV3Send(req, _handle, pointer, len, flags),
+      ),
+    );
+  }
+
+  /// Sends [message] without compression (`CODEC_RAW`, `dict_id = 0`).
+  Future<void> sendRaw(List<int> message, {int flags = 0}) async {
+    final bytes = message is Uint8List ? message : Uint8List.fromList(message);
+    await Iroh._done(
+      (req) => Iroh._withBytes(
+        bytes,
+        (pointer, len) => biStreamV3SendRaw(req, _handle, pointer, len, flags),
+      ),
+    );
+  }
+
+  /// Sends a 9-byte micro `PING` frame (15 bytes total on wire).
+  Future<void> sendMicroPing(int monotonicUs) => send(
+    _encodeMicroBody(IrohFrameV3Flags.microPingType, monotonicUs),
+    flags: IrohFrameV3Flags.microControl,
+  );
+
+  /// Sends a 9-byte micro `PONG` frame (15 bytes total on wire).
+  Future<void> sendMicroPong(int monotonicUs) => send(
+    _encodeMicroBody(IrohFrameV3Flags.microPongType, monotonicUs),
+    flags: IrohFrameV3Flags.microControl,
+  );
+
+  static Uint8List _encodeMicroBody(int msgType, int monotonicUs) {
+    final data = ByteData(9);
+    data.setUint8(0, msgType);
+    data.setUint64(1, monotonicUs, Endian.big);
+    return data.buffer.asUint8List();
+  }
+
+  /// Receives the next v3 frame (with wire `flags`, `dictId`, and
+  /// TLS-authoritative `isEarlyData`), or `null` on clean EOF.
+  Future<IrohV3Frame?> receive() async {
+    try {
+      final (packed, data) = await Iroh._done(
+        (req) => biStreamV3Recv(req, _handle),
+      );
+      return IrohV3Frame(
+        payload: data,
+        flags: packed & 0xFF,
+        dictId: (packed >> 8) & 0xFF,
+        isEarlyData: ((packed >> 16) & 0x01) != 0,
+      );
+    } on IrohClosedException catch (error) {
+      if (error.reason == 'finished') return null;
+      rethrow;
+    }
+  }
+
+  /// Frames as they arrive until clean EOF. Listened to once.
+  late final Stream<IrohV3Frame> frames = Iroh._taking(
+    () => !_released,
+    () async {
+      final frame = await receive();
+      if (frame == null) throw const IrohClosedException('finished');
+      return frame;
+    },
+    (_) {},
+  );
+
+  Future<void> finish() async {
+    try {
+      await Iroh._done((req) => biStreamFinish(req, _handle));
+    } on IrohClosedException {
+      // Gone already.
+    }
+  }
+
+  void reset() {
+    if (!_released) biStreamReset(_handle);
+  }
+
   void release() {
     if (_released) return;
     _released = true;
