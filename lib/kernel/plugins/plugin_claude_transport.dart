@@ -1308,14 +1308,18 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
 
     final interrupted = turn.cancelled || (ended?.interrupted ?? false);
+    final emitEvents = !turn.cancelled;
     _closeOpen(
       stopReason: interrupted ? null : 'end_turn',
-      emitEvents: !turn.cancelled,
+      emitEvents: emitEvents,
     );
-    _flushPendingRemoteCalls();
+    _flushPendingRemoteCalls(emitEvents: emitEvents);
     _cancelAllInteractions();
     final error = turn.error;
-    _settleCalls(interrupted: interrupted || error != null);
+    _settleCalls(
+      interrupted: interrupted || error != null,
+      emitEvents: emitEvents,
+    );
     _pruneRemoteCalls();
     if (interrupted) {
       _store.append({
@@ -1446,7 +1450,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (_plugin?.health.status == KernelHealthStatus.failed) {
       _disposePlugin();
     }
-    if (error == null && (!interrupted || turn.cancelled)) _next();
+    if (turn.cancelled || (error == null && !interrupted)) _next();
   }
 
   Future<String?> _writeHandoffTranscript(
@@ -2529,20 +2533,26 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     'usage': const {'input_tokens': 0, 'output_tokens': 0},
   };
 
-  void _emitAssistant(String id, List<Map<String, Object?>> content) {
+  void _emitAssistant(
+    String id,
+    List<Map<String, Object?>> content, {
+    bool emitEvents = true,
+  }) {
     final message = _assistantMessage(id, content);
     final entry = _store.append({
       'type': 'assistant',
       'kernelId': pluginId,
       'message': message,
     });
-    _emit({
-      'type': 'assistant',
-      'kernelId': pluginId,
-      'message': entry['message'],
-      'parent_tool_use_id': null,
-      'uuid': entry['uuid'],
-    });
+    if (emitEvents) {
+      _emit({
+        'type': 'assistant',
+        'kernelId': pluginId,
+        'message': entry['message'],
+        'parent_tool_use_id': null,
+        'uuid': entry['uuid'],
+      });
+    }
   }
 
   void _handleToolCallItem(
@@ -2904,6 +2914,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     Map<String, Object?>? structured,
     List<ImageAttachment> images = const [],
     List<String> imageFiles = const [],
+    bool emitEvents = true,
   }) {
     if (call.done) return;
     call.done = true;
@@ -2930,13 +2941,15 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       'message': message,
       'toolUseResult': ?structured,
     });
-    _emit({
-      'type': 'user',
-      'message': entry['message'],
-      'parent_tool_use_id': null,
-      'uuid': entry['uuid'],
-      'tool_use_result': ?structured,
-    });
+    if (emitEvents) {
+      _emit({
+        'type': 'user',
+        'message': entry['message'],
+        'parent_tool_use_id': null,
+        'uuid': entry['uuid'],
+        'tool_use_result': ?structured,
+      });
+    }
   }
 
   static Object _buildToolResultContent({
@@ -3001,7 +3014,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     return text.isEmpty && isError ? '(no output)' : text;
   }
 
-  void _settleCalls({required bool interrupted}) {
+  void _settleCalls({required bool interrupted, bool emitEvents = true}) {
     for (final call in _calls.values) {
       if (call.told && !call.done) {
         final remoteEntry = call.remoteCallId != null
@@ -3018,6 +3031,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             structured: _structuredForRemote(remoteResult),
             images: call.lastImages,
             imageFiles: call.lastImageFiles,
+            emitEvents: emitEvents,
           );
           continue;
         }
@@ -3035,10 +3049,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           isError: interrupted,
           images: call.lastImages,
           imageFiles: call.lastImageFiles,
+          emitEvents: emitEvents,
         );
       }
     }
-    _settleRemoteCalls(interrupted: interrupted);
+    _settleRemoteCalls(interrupted: interrupted, emitEvents: emitEvents);
   }
 
   static ({String name, Map<String, Object?> input}) _claudeToolFor(
@@ -4828,7 +4843,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     _settledRemoteCallIds.add(callId);
   }
 
-  void _settleRemoteCalls({required bool interrupted}) {
+  void _settleRemoteCalls({required bool interrupted, bool emitEvents = true}) {
     for (final entry in List.of(_remoteCalls)) {
       entry.synthTimer?.cancel();
       entry.synthTimer = null;
@@ -4852,6 +4867,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
               ? '[Tool call interrupted: no result]'
               : '(no output)',
           isError: interrupted,
+          emitEvents: emitEvents,
         );
       } else if (entry.result == null) {
         // Retire unsynthesized in-flight calls once the turn ends so a late
@@ -4963,12 +4979,15 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
-  void _synthesizeRemoteEntry(_RemoteCallEntry entry) {
+  void _synthesizeRemoteEntry(
+    _RemoteCallEntry entry, {
+    bool emitEvents = true,
+  }) {
     if (_closed || entry.observedByPlugin) return;
     entry.synthTimer?.cancel();
     entry.synthTimer = null;
     if (!entry.synthesized) {
-      if (!_isClaudeStream) _closeOpen();
+      if (!_isClaudeStream) _closeOpen(emitEvents: emitEvents);
       entry.synthesized = true;
       final claudeId =
           entry.claudeId ?? _makeToolId('rmcp_${entry.start.callId}');
@@ -4984,14 +5003,17 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           'name': entry.start.claudeToolName,
           'input': emitInput,
         },
-      ]);
+      ], emitEvents: emitEvents);
     }
     if (entry.result != null && !entry.resultConsumed) {
-      _finishSynthesizedRemoteEntry(entry);
+      _finishSynthesizedRemoteEntry(entry, emitEvents: emitEvents);
     }
   }
 
-  void _finishSynthesizedRemoteEntry(_RemoteCallEntry entry) {
+  void _finishSynthesizedRemoteEntry(
+    _RemoteCallEntry entry, {
+    bool emitEvents = true,
+  }) {
     final result = entry.result;
     final claudeId = entry.claudeId;
     if (result == null || claudeId == null || entry.resultConsumed) return;
@@ -5010,14 +5032,15 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       contentBlocks: _remoteImageOrTextBlocks(result),
       isError: result.isError,
       structured: _structuredForRemote(result),
+      emitEvents: emitEvents,
     );
   }
 
-  void _flushPendingRemoteCalls() {
+  void _flushPendingRemoteCalls({bool emitEvents = true}) {
     for (final entry in List.of(_remoteCalls)) {
       if (entry.observedByPlugin || entry.resultConsumed) continue;
       if (entry.result != null) {
-        _synthesizeRemoteEntry(entry);
+        _synthesizeRemoteEntry(entry, emitEvents: emitEvents);
       }
     }
   }

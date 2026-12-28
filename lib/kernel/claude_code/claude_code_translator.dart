@@ -1211,7 +1211,7 @@ class ClaudeTranslator {
       : TurnUsage(
           inputTokens: _turnInput,
           outputTokens: _turnOutput,
-          tokensPerSecond: _meter.averageSpeed,
+          tokensPerSecond: averageSpeed,
         );
 
   /// How fast the turn wrote, on average, as streamed: for a turn whose

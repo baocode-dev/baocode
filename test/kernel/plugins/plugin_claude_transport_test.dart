@@ -4649,5 +4649,200 @@ void main() {
       expect(reported, isNotEmpty);
       expect(reported.last.output.tokens, 20);
     });
+
+    test('cancelling A when turn.error is set still advances _next() to run '
+        'queued B cleanly', () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'pct-1836-err-cancel-',
+      );
+      addTearDown(() => temp.delete(recursive: true));
+
+      final plugins = <_FakePluginKernel>[];
+      late PluginClaudeTransport transport;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (ctx) => ClaudeCodeKernel(
+          descriptor,
+          ctx,
+          providers: ModelProviders.memory(),
+          start: (launch) async {
+            transport = await PluginClaudeTransport.start(
+              launch,
+              pluginId: 'demo',
+              label: 'Demo Plugin',
+              store: SessionStore(sessionId: 'sess-1836-err', cwd: temp.path),
+              createKernel: (kctx) {
+                final k = _FakePluginKernel(kctx);
+                plugins.add(k);
+                return k;
+              },
+            );
+            return transport;
+          },
+        ),
+      );
+
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: temp.path,
+          settings: const {'model': '@plugin:demo/default'},
+        ),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      Future<void> pump() =>
+          Future<void>.delayed(const Duration(milliseconds: 40));
+
+      final turnA = session.send(const ComposerMessage(text: 'A'))!;
+      await pump();
+      expect(plugins, hasLength(1));
+      expect(plugins.first.sentTurns.map((t) => t.id), [turnA]);
+
+      // Plugin fails during A before user cancels A and immediately sends B.
+      plugins.first.push(
+        ItemUpserted(
+          plugins.first.nextSeq,
+          'err-a',
+          const NoticeItem(NoticeKind.error, 'plugin crashed'),
+        ),
+      );
+      plugins.first.setHealth(
+        const KernelHealth(KernelHealthStatus.failed, message: 'crashed'),
+      );
+      await pump();
+
+      session.stop();
+      await pump();
+
+      final turnB = session.send(const ComposerMessage(text: 'B'))!;
+      expect(session.isStreaming, isTrue);
+      await pump();
+
+      // A finishes with error/interrupted; transport must dispose failed plugin
+      // and still call _next() to dispatch B on a fresh plugin instance.
+      plugins.first.push(
+        TurnEnded(plugins.first.nextSeq, turnA, interrupted: true),
+      );
+      await pump();
+
+      expect(plugins.length, greaterThanOrEqualTo(2));
+      expect(plugins.last.sentTurns.map((t) => t.id), [turnB]);
+      expect(session.isStreaming, isTrue);
+
+      plugins.last.push(TurnEnded(plugins.last.nextSeq, turnB));
+      await pump();
+      expect(session.isStreaming, isFalse);
+    });
+
+    test('cancelling A with an open tool call suppresses leaked tool_result '
+        'events toward B while persisting settled state', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-1836-tool-leak-');
+      addTearDown(() => temp.delete(recursive: true));
+
+      final store = SessionStore(sessionId: 'sess-1836-tool', cwd: temp.path);
+      late _FakePluginKernel plugin;
+      final transport = await PluginClaudeTransport.start(
+        const ClaudeLaunch(cwd: '/tmp'),
+        pluginId: 'demo',
+        label: 'Demo Plugin',
+        store: store,
+        createKernel: (kctx) => plugin = _FakePluginKernel(kctx),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final emittedAfterCancel = <Map<String, Object?>>[];
+      var capturing = false;
+      final sub = transport.messages.listen((m) {
+        if (capturing) emittedAfterCancel.add(m);
+      });
+      addTearDown(sub.cancel);
+
+      Future<void> pump() =>
+          Future<void>.delayed(const Duration(milliseconds: 30));
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-a',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'A'},
+          ],
+        },
+      });
+      await pump();
+
+      // Open a tool call in A without completing it.
+      plugin.push(
+        ItemUpserted(
+          plugin.nextSeq,
+          'tool-a',
+          const ToolCallItem(
+            tool: 'Read',
+            kind: ToolKind.read,
+            target: '/tmp/a.txt',
+            path: '/tmp/a.txt',
+            status: ToolStatus.running,
+          ),
+          streaming: true,
+        ),
+      );
+      await pump();
+
+      // Cancel A and queue B before A emits TurnEnded.
+      capturing = true;
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'req-int',
+        'request': {'subtype': 'interrupt'},
+      });
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-b',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'B'},
+          ],
+        },
+      });
+      await pump();
+
+      plugin.push(TurnEnded(plugin.nextSeq, 'turn-a', interrupted: true));
+      await pump();
+
+      // No settled tool_result for A should have been emitted to outer stream.
+      final leakedToolResults = emittedAfterCancel.where((m) {
+        if (m['type'] != 'user') return false;
+        final content = (m['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_result');
+      });
+      expect(leakedToolResults, isEmpty);
+
+      // SessionStore still persisted the settled interrupted tool_result.
+      final storedToolResults = store.chain.where((entry) {
+        if (entry['type'] != 'user') return false;
+        final content = (entry['message'] as Map?)?['content'];
+        return content is List &&
+            content.any((b) => b is Map && b['type'] == 'tool_result');
+      });
+      expect(storedToolResults, hasLength(1));
+
+      // B was dispatched and finishes normally.
+      expect(plugin.sentTurns.map((t) => t.id), ['turn-a', 'turn-b']);
+      plugin.push(TurnEnded(plugin.nextSeq, 'turn-b'));
+      await pump();
+    });
   });
 }

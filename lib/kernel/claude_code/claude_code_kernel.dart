@@ -326,6 +326,7 @@ class ClaudeCodeKernel
   final ProviderEnvironment _providerEnvironment;
   final Duration interruptTimeout;
   Timer? _cancelWatchdog;
+  String? _cancelWatchdogTurnId;
 
   static Future<String?> _usageOn() async => null;
 
@@ -1323,6 +1324,7 @@ class ClaudeCodeKernel
   void _clearCancelWatchdog() {
     _cancelWatchdog?.cancel();
     _cancelWatchdog = null;
+    _cancelWatchdogTurnId = null;
   }
 
   void _teardown() {
@@ -2023,7 +2025,7 @@ class ClaudeCodeKernel
     if (turn == null) return;
     _stoppedTurns.add(turn);
     _endTurn(interrupted: true);
-    _interruptAndRecover();
+    _interruptAndRecover(turnId: turn);
   }
 
   @override
@@ -2039,11 +2041,12 @@ class ClaudeCodeKernel
   /// process if it fails to acknowledge or remains stuck in `running` state
   /// past [_interruptTimeout], re-dispatching any follow-up turn onto a fresh
   /// process.
-  void _interruptAndRecover() {
+  void _interruptAndRecover({String? turnId}) {
     final transport = _transport;
     final control = _control;
     if (!_running || transport == null || control == null) return;
     _clearCancelWatchdog();
+    _cancelWatchdogTurnId = turnId;
     unawaited(
       control
           .request('interrupt', const {}, interruptTimeout)
@@ -2051,14 +2054,16 @@ class ClaudeCodeKernel
             (_) {
               if (_disposed ||
                   !identical(_transport, transport) ||
-                  !_cliWorking) {
+                  !_cliWorking ||
+                  (turnId != null && _cancelWatchdogTurnId != turnId)) {
                 return;
               }
-              _clearCancelWatchdog();
+              _cancelWatchdog?.cancel();
               _cancelWatchdog = Timer(interruptTimeout, () {
                 if (_disposed ||
                     !identical(_transport, transport) ||
-                    !_cliWorking) {
+                    !_cliWorking ||
+                    (turnId != null && _cancelWatchdogTurnId != turnId)) {
                   return;
                 }
                 _recoverFromStuckInterrupt(transport);
@@ -3434,7 +3439,14 @@ class ClaudeCodeKernel
   }
 
   void _result(Map<String, Object?> message) {
-    _clearCancelWatchdog();
+    final stale = _isStaleResult(message);
+    final resultTurnId = message['turn_id'];
+    final matchesWatchdog =
+        !stale ||
+        (resultTurnId is String &&
+            resultTurnId.isNotEmpty &&
+            resultTurnId == _cancelWatchdogTurnId);
+    if (matchesWatchdog) _clearCancelWatchdog();
     // The session's cost so far: the turn's is what it grew by (all of it
     // when it fell, the CLI having started over). On the first result of a
     // resumed session without an explicit turn_cost_usd, treat total_cost_usd
@@ -3449,7 +3461,7 @@ class ClaudeCodeKernel
       }
       _reportStats();
     }
-    if (_isStaleResult(message)) {
+    if (stale) {
       if (_turn == null) {
         unawaited(_refreshContext(completed: _custom == null || _onPlugin));
       }
