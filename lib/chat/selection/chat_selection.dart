@@ -64,6 +64,10 @@ abstract interface class ChatTextLeaf {
   /// Its text; offsets count in it.
   String get text;
 
+  /// Character offsets in [text] omitted when copying (e.g. visual
+  /// [inlineCodePad] spacers).
+  Set<int> get ignoredOffsets => const {};
+
   /// What a copy of [start] to [end] takes: [text]'s, but for what shows in
   /// place of a character (a formula's TeX for its placeholder).
   String copyOf(int start, int end);
@@ -108,6 +112,9 @@ class AtomicChatTextLeaf implements ChatTextLeaf {
   String get text => '￼';
 
   @override
+  Set<int> get ignoredOffsets => const {};
+
+  @override
   String copyOf(int start, int end) => start < end ? _copied : '';
 
   @override
@@ -135,10 +142,12 @@ class AtomicChatTextLeaf implements ChatTextLeaf {
 class _ParagraphLeaf implements ChatTextLeaf {
   _ParagraphLeaf(this.paragraph)
     : text = paragraph.text.toPlainText(includeSemanticsLabels: false),
-      _ignoredOffsets = _collectIgnoredOffsets(paragraph.text);
+      ignoredOffsets = _collectIgnoredOffsets(paragraph.text);
 
   final RenderParagraph paragraph;
-  final Set<int> _ignoredOffsets;
+
+  @override
+  final Set<int> ignoredOffsets;
 
   /// Character offsets occupied by [inlineCodePad] spacers inside
   /// [InlineCodeSpan]s: kept in [text] so offsets stay aligned with
@@ -152,7 +161,7 @@ class _ParagraphLeaf implements ChatTextLeaf {
           final isCode = inCode || span is InlineCodeSpan;
           final len = text?.length ?? 0;
           if (isCode &&
-              children == null &&
+              (children == null || children.isEmpty) &&
               len == 1 &&
               text == inlineCodePad.text &&
               span.style == inlineCodePad.style) {
@@ -192,7 +201,7 @@ class _ParagraphLeaf implements ChatTextLeaf {
     start = start.clamp(0, text.length);
     end = end.clamp(start, text.length);
     final part = text.substring(start, end);
-    final hasIgnored = _ignoredOffsets.isNotEmpty;
+    final hasIgnored = ignoredOffsets.isNotEmpty;
     if (!part.contains('￼') && !hasIgnored) return part;
     // Each placeholder's own text, in order: what is in its widget.
     final hasPlaceholder = part.contains('￼');
@@ -210,7 +219,7 @@ class _ParagraphLeaf implements ChatTextLeaf {
     final buffer = StringBuffer();
     for (var i = 0; i < part.length; i++) {
       final offset = start + i;
-      if (hasIgnored && _ignoredOffsets.contains(offset)) continue;
+      if (hasIgnored && ignoredOffsets.contains(offset)) continue;
       final unit = part[i];
       if (unit == '￼') {
         buffer.write(placeholder < shown.length ? shown[placeholder] : '');
@@ -479,11 +488,18 @@ List<ChatTextLeaf> chatTextLeaves(RenderObject root) => [
 class ChatItemText {
   const ChatItemText(this.pieces, {this.rich = const []});
 
-  /// Each piece's text, its copy, how it joins the one before, and what
-  /// each placeholder character in its text copies as (a chip's label, a
-  /// formula's TeX), in order.
+  /// Each piece's text, its copy, how it joins the one before, what each
+  /// placeholder character in its text copies as (a chip's label, a
+  /// formula's TeX) in order, and character offsets omitted when copying
+  /// (visual inline-code spacers).
   final List<
-    ({String text, String copied, String join, List<String> placeholders})
+    ({
+      String text,
+      String copied,
+      String join,
+      List<String> placeholders,
+      Set<int> ignored,
+    })
   >
   pieces;
 
@@ -531,6 +547,7 @@ class ChatItemText {
             piece.text,
             piece.placeholders,
             richPlaceholders,
+            piece.ignored,
             0,
             piece.text.length,
             rich: true,
@@ -545,6 +562,7 @@ class ChatItemText {
           piece.text,
           piece.placeholders,
           richPlaceholders,
+          piece.ignored,
           from,
           to,
           rich: rich,
@@ -570,11 +588,13 @@ class ChatItemText {
     return (text: buffer.toString(), hasRich: hasRich);
   }
 
-  // A part of a piece: its text's, each placeholder in it as it copies.
+  // A part of a piece: its text's, each placeholder in it as it copies,
+  // omitting any [ignored] spacer offsets.
   static ({String text, bool hasRich}) _slice(
     String text,
     List<String> placeholders,
     List<String Function()?> richPlaceholders,
+    Set<int> ignored,
     int from,
     int to, {
     required bool rich,
@@ -582,11 +602,15 @@ class ChatItemText {
     from = from.clamp(0, text.length);
     to = to.clamp(from, text.length);
     final part = text.substring(from, to);
-    if (!part.contains('￼')) return (text: part, hasRich: false);
+    if (!part.contains('￼') && ignored.isEmpty) {
+      return (text: part, hasRich: false);
+    }
     var next = '￼'.allMatches(text.substring(0, from)).length;
     final buffer = StringBuffer();
     var hasRich = false;
-    for (final unit in part.split('')) {
+    for (var i = 0; i < part.length; i++) {
+      if (ignored.contains(from + i)) continue;
+      final unit = part[i];
       if (unit == '￼') {
         if (rich &&
             next < richPlaceholders.length &&
@@ -1450,7 +1474,13 @@ class RenderChatSelectionItem extends RenderProxyBox {
     final found = _findLeaves(this);
     final pieces =
         <
-          ({String text, String copied, String join, List<String> placeholders})
+          ({
+            String text,
+            String copied,
+            String join,
+            List<String> placeholders,
+            Set<int> ignored,
+          })
         >[];
     final rich =
         <
@@ -1475,6 +1505,7 @@ class RenderChatSelectionItem extends RenderProxyBox {
           for (var i = 0; i < leaf.text.length; i++)
             if (leaf.text.codeUnitAt(i) == 0xFFFC) leaf.copyOf(i, i + 1),
         ],
+        ignored: leaf.ignoredOffsets,
       ));
       rich.add((copied: leaf.richCopy, placeholders: leaf.richPlaceholders()));
       previous = box ?? previous;
