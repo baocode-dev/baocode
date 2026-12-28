@@ -1360,9 +1360,7 @@ abstract final class SessionTools {
     AgentThread thread,
   ) {
     final bridge = orchestratorBridge;
-    if (bridge == null ||
-        callerSessionId == null ||
-        callerSessionId.isEmpty) {
+    if (bridge == null || callerSessionId == null || callerSessionId.isEmpty) {
       return null;
     }
     final raw = idOf(thread);
@@ -1415,7 +1413,7 @@ abstract final class SessionTools {
     final targetId = idOf(thread);
     final fromLabel =
         bot ??
-        (callerInOrch
+        (callerInOrch && bridge.isSameOrchestration(targetId, callerId)
             ? bridge.displayNameForSession(targetId, callerId)
             : null) ??
         from?.title ??
