@@ -180,7 +180,7 @@ void main() {
 
   test('replacement preserves private and executable file modes', () async {
     for (final mode in ['600', '750']) {
-      final result = await Process.run('/bin/chmod', [mode, target.path]);
+      final result = await Process.run('chmod', ['--', mode, target.path]);
       expect(result.exitCode, 0, reason: result.stderr.toString());
       await save(_WholeFile());
       expectOnlyTarget('new');
@@ -188,16 +188,44 @@ void main() {
     }
   }, testOn: 'mac-os || linux');
 
-  test('a symbolic link and its target are preserved', () async {
-    final link = Link(p.join(folder.path, 'link'))..createSync(target.path);
+  test(
+    'a symbolic link fails fast without transferring and preserves target',
+    () async {
+      final link = Link(p.join(folder.path, 'link'))..createSync(target.path);
+      var transferred = false;
+      await expectLater(
+        saveCopyTo(
+          _WholeFile(onRead: () => transferred = true),
+          '/doc',
+          link.path,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(transferred, isFalse);
+      expect(link.targetSync(), target.path);
+      link.deleteSync();
+      expectOnlyTarget();
+    },
+    skip: Platform.isWindows,
+  );
+
+  test('a directory target fails fast without transferring', () async {
+    final dir = Directory(p.join(folder.path, 'dir'))..createSync();
+    var transferred = false;
     await expectLater(
-      saveCopyTo(_WholeFile(), '/doc', link.path),
+      saveCopyTo(
+        _WholeFile(onRead: () => transferred = true),
+        '/doc',
+        dir.path,
+      ),
       throwsA(isA<FileSystemException>()),
     );
-    expect(link.targetSync(), target.path);
-    link.deleteSync();
+    expect(transferred, isFalse);
+    expect(dir.existsSync(), isTrue);
+    expect(dir.listSync(), isEmpty);
+    dir.deleteSync();
     expectOnlyTarget();
-  }, skip: Platform.isWindows);
+  });
 
   for (final stage in ['write', 'short write', 'flush', 'close', 'rename']) {
     test('failure at $stage preserves the destination and cleans up', () async {

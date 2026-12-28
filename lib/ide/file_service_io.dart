@@ -299,6 +299,17 @@ Future<void> _download(
     return expected;
   }
 
+  void ensureRegularOrAbsent(FileSystemEntityType type) {
+    if (type != FileSystemEntityType.file &&
+        type != FileSystemEntityType.notFound) {
+      throw FileSystemException('Expected a regular file', to);
+    }
+  }
+
+  // Fail fast before staging or transferring when [to] is already a symlink,
+  // directory, or other non-regular entry.
+  ensureRegularOrAbsent(await FileSystemEntity.type(to, followLinks: false));
+
   final parent = await File(to).parent.create(recursive: true);
   final staging = await parent.createTemp('.baocode-download-');
   try {
@@ -327,7 +338,8 @@ Future<void> _download(
       if (current.type != type) throw IdeFileConflictException(to);
       final mode = current.mode & 0x1ff;
       if (mode != (staged.mode & 0x1ff)) {
-        final result = await Process.run('/bin/chmod', [
+        final result = await Process.run('chmod', [
+          '--',
           mode.toRadixString(8),
           part.path,
         ]);
@@ -335,12 +347,8 @@ Future<void> _download(
       }
     }
     check();
-    if (type == FileSystemEntityType.file ||
-        type == FileSystemEntityType.notFound) {
-      await part.rename(to);
-    } else {
-      throw FileSystemException('Expected a regular file', to);
-    }
+    ensureRegularOrAbsent(type);
+    await part.rename(to);
   } finally {
     await staging.delete(recursive: true).catchError((Object _) => staging);
   }
