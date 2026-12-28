@@ -445,8 +445,8 @@ extension MarkdownTableEditing on MarkdownController {
     for (var r = 0; r < cells.length; r++) {
       for (var c = 0; c < cells[r].length; c++) {
         table.rows[row + r][column + c] = cells[r][c]
-            .replaceAll(RegExp(r'[\r\n]+'), ' ')
             .trim()
+            .replaceAll(RegExp('\r\n|\r|\n'), '<br>')
             .replaceAll(r'\|', '|')
             .replaceAll('|', r'\|');
       }
@@ -561,6 +561,7 @@ class _MdTableState extends State<MdTable> implements MdTableEditing {
 
   /// The cell being typed in: its row (the head's 0) and column.
   (int, int)? _cell;
+  _CellSource? _cellSource;
   MarkdownController? _cellController;
   final _cellFocus = FocusNode(debugLabel: 'table cell');
   final _cellKey = GlobalKey<MarkdownEditorState>();
@@ -708,7 +709,14 @@ class _MdTableState extends State<MdTable> implements MdTableEditing {
     if (!held) _cellFocusChanged();
   }
 
-  void _cellChanged() => _host?.tableCellChanged();
+  void _cellChanged() {
+    final adjusted = _cellSource?.takeAdjustedSelection();
+    if (adjusted != null) {
+      _cellController?.selection = adjusted;
+      return;
+    }
+    _host?.tableCellChanged();
+  }
 
   @override
   void focusAt(int offset) {
@@ -754,10 +762,10 @@ class _MdTableState extends State<MdTable> implements MdTableEditing {
     final moved = _cell != (row, column) || _cellController == null;
     if (moved) {
       final old = _cellController;
-      _cellController = MarkdownController.of(
-        _CellSource(controller, id, row, column),
-        inline: true,
-      )..addListener(_cellChanged);
+      final source = _CellSource(controller, id, row, column);
+      _cellSource = source;
+      _cellController = MarkdownController.of(source, inline: true)
+        ..addListener(_cellChanged);
       if (old != null) {
         old.removeListener(_cellChanged);
         WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
@@ -790,6 +798,7 @@ class _MdTableState extends State<MdTable> implements MdTableEditing {
   void _closeCell() {
     final old = _cellController;
     if (old == null && _cell == null) return;
+    _cellSource = null;
     _cellController = null;
     _cell = null;
     _held = false;
@@ -903,8 +912,11 @@ class _MdTableState extends State<MdTable> implements MdTableEditing {
       case LogicalKeyboardKey.tab:
         _step(keyboard.isShiftPressed ? -1 : 1, grow: !keyboard.isShiftPressed);
       case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
-        // No line breaks in a cell.
-        if (!keyboard.isShiftPressed) _vertical(1, grow: true);
+        if (keyboard.isShiftPressed) {
+          _insertLineBreak(cell);
+        } else {
+          _vertical(1, grow: true);
+        }
       case LogicalKeyboardKey.escape:
         _leave(after: true);
       case LogicalKeyboardKey.arrowUp when !keyboard.isShiftPressed:
@@ -927,6 +939,21 @@ class _MdTableState extends State<MdTable> implements MdTableEditing {
         return KeyEventResult.ignored;
     }
     return KeyEventResult.handled;
+  }
+
+  /// Inserts `<br>` in [cell] as a single Undo step, keeping the GFM row
+  /// on one line.
+  void _insertLineBreak(MarkdownController cell) {
+    final selection = cell.selection;
+    if (!selection.isValid) return;
+    cell.breakUndo();
+    cell.replace(
+      selection.start,
+      selection.end,
+      '<br>',
+      selection: TextSelection.collapsed(offset: selection.start + 4),
+    );
+    cell.breakUndo();
   }
 
   // --- Cells picked ------------------------------------------------------------------
@@ -1935,7 +1962,7 @@ class _PickedPainter extends CustomPainter {
 
 /// A cell's text in its table's: what the cell's editor edits, there.
 /// Its Undo is the table's editor's; a `|` typed in it is escaped, a line
-/// break a space.
+/// break written as `<br>`.
 class _CellSource implements MarkdownTextSource {
   _CellSource(this.table, this.lineId, this.row, this.column);
 
@@ -1943,6 +1970,16 @@ class _CellSource implements MarkdownTextSource {
   final int lineId;
   final int row;
   final int column;
+
+  /// Selection adjusted for expansions inside [edit] (`\n` -> `<br>`,
+  /// `|` -> `\|`), applied once the cell controller finishes `replace`.
+  TextSelection? _adjustedSelection;
+
+  TextSelection? takeAdjustedSelection() {
+    final selection = _adjustedSelection;
+    _adjustedSelection = null;
+    return selection;
+  }
 
   TextRange? get _range => table.tableCellRange(lineId, row, column);
 
@@ -1998,12 +2035,19 @@ class _CellSource implements MarkdownTextSource {
     final range = _range;
     if (range == null) return;
     final cleaned = text
-        .replaceAll(RegExp('\r\n|\r|\n'), ' ')
+        .replaceAll(RegExp('\r\n|\r|\n'), '<br>')
         .replaceAllMapped(RegExp(r'(?<!\\)\|'), (_) => r'\|');
     final at = range.start;
+    final delta = cleaned.length - text.length;
+    _adjustedSelection = delta == 0
+        ? null
+        : TextSelection(
+            baseOffset: after.baseOffset + delta,
+            extentOffset: after.extentOffset + delta,
+          );
     final selection = TextSelection(
-      baseOffset: at + after.baseOffset + cleaned.length - text.length,
-      extentOffset: at + after.extentOffset + cleaned.length - text.length,
+      baseOffset: at + after.baseOffset + delta,
+      extentOffset: at + after.extentOffset + delta,
     );
     if (join) {
       table.amend(at + start, at + end, cleaned, selection: selection);
