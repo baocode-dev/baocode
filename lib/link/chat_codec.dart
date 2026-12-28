@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:bao_link/blob.dart';
 
 import '../chat/chat_models.dart';
 import '../chat/reply_suggestions.dart';
@@ -665,4 +668,320 @@ abstract final class ChatCodec {
   static String _tail(String text) => text.length <= maxOutput
       ? text
       : '…\n${text.substring(text.length - maxOutput)}';
+
+  /// Protocol v3 slim encoder delegating to [ChatCodecV3.encodeItem].
+  static Future<Map<String, Object?>> encodeItemV3(
+    ChatItem item, {
+    CasBlobStore? blobStore,
+    String Function(String id) session = _same,
+    int textOffloadThresholdBytes =
+        BlobSummaryExtractor.textOffloadThresholdBytes,
+    int diffOffloadThresholdLines =
+        BlobSummaryExtractor.diffOffloadThresholdLines,
+    int diffPreviewLines = BlobSummaryExtractor.diffPreviewLines,
+    int maxInlineAgentDepth = ChatCodecV3.defaultMaxInlineAgentDepth,
+    void Function(BlobRef ref)? onBlob,
+  }) => ChatCodecV3.encodeItem(
+    item,
+    blobStore: blobStore,
+    session: session,
+    textOffloadThresholdBytes: textOffloadThresholdBytes,
+    diffOffloadThresholdLines: diffOffloadThresholdLines,
+    diffPreviewLines: diffPreviewLines,
+    maxInlineAgentDepth: maxInlineAgentDepth,
+    onBlob: onBlob,
+  );
+}
+
+/// Protocol v3 item encoder that offloads heavy payloads into a [CasBlobStore]
+/// and replaces them with compact [BlobRef] handles (~120 B JSON).
+///
+/// Legacy v2 [ChatCodec.encode] / [ChatCodec.decode] remain completely
+/// unchanged.
+abstract final class ChatCodecV3 {
+  /// Default nesting depth at which [AgentItem.children] are spilled into a
+  /// lazy-fetched CAS blob.
+  static const int defaultMaxInlineAgentDepth = 1;
+
+  /// Encodes [item] using v3 blob-offloading rules when [blobStore] is set.
+  ///
+  /// Offload rules:
+  /// - Inline images -> [BlobPool.chatMedia] + `BlobRef` (no base64 data).
+  /// - Tool/terminal output > 4 KiB UTF-8 -> [BlobPool.chatMedia] + truncated
+  ///   preview + compact `BlobRef`.
+  /// - Diffs > 80 lines -> [BlobPool.chatMedia] + leading preview lines +
+  ///   summary + compact `BlobRef`.
+  /// - Subagent histories at `depth >= maxInlineAgentDepth` ->
+  ///   [BlobPool.chatMedia] + compact `BlobRef` for lazy fetch.
+  static Future<Map<String, Object?>> encodeItem(
+    ChatItem item, {
+    CasBlobStore? blobStore,
+    String Function(String id) session = _identity,
+    int textOffloadThresholdBytes =
+        BlobSummaryExtractor.textOffloadThresholdBytes,
+    int diffOffloadThresholdLines =
+        BlobSummaryExtractor.diffOffloadThresholdLines,
+    int diffPreviewLines = BlobSummaryExtractor.diffPreviewLines,
+    int maxInlineAgentDepth = defaultMaxInlineAgentDepth,
+    void Function(BlobRef ref)? onBlob,
+    int depth = 0,
+  }) async {
+    final map = ChatCodec.encode(item, session: session);
+    if (blobStore == null) {
+      return map;
+    }
+
+    switch (item) {
+      case UserMessageItem(:final images):
+        if (images.isNotEmpty) {
+          map['images'] = await _offloadImages(
+            images,
+            blobStore: blobStore,
+            onBlob: onBlob,
+          );
+        }
+      case ToolCallItem(:final output, :final images, :final status):
+        if (output != null &&
+            BlobSummaryExtractor.shouldOffloadText(
+              output,
+              thresholdBytes: textOffloadThresholdBytes,
+            )) {
+          final ref = await _storeTextBlob(
+            blobStore,
+            output,
+            mime: 'text/plain',
+            filename: _safeFilename(item.tool ?? 'tool-output', '.txt'),
+            onBlob: onBlob,
+          );
+          final excerpt = BlobSummaryExtractor.extractTextPreview(output);
+          map['output'] = excerpt.text;
+          map['outputBlob'] = ref.toJson();
+          map['outputTruncated'] = true;
+        }
+        if (images.isNotEmpty && status != ToolStatus.failed) {
+          map['images'] = await _offloadImages(
+            images,
+            blobStore: blobStore,
+            onBlob: onBlob,
+          );
+        }
+      case TerminalItem(:final output):
+        if (BlobSummaryExtractor.shouldOffloadText(
+          output,
+          thresholdBytes: textOffloadThresholdBytes,
+        )) {
+          final ref = await _storeTextBlob(
+            blobStore,
+            output,
+            mime: 'text/plain',
+            filename: 'terminal-output.txt',
+            onBlob: onBlob,
+          );
+          final excerpt = BlobSummaryExtractor.extractTextPreview(
+            output,
+            headBytes: 256,
+            tailBytes: 1024,
+          );
+          map['output'] = excerpt.text;
+          map['outputBlob'] = ref.toJson();
+          map['outputTruncated'] = true;
+        }
+      case CodeDiffItem(:final lines, :final fileName):
+        if (lines.length > diffOffloadThresholdLines) {
+          final fullJsonLines = [
+            for (final line in lines)
+              [line.type.index, line.lineNumber, line.text],
+          ];
+          final fullBytes = Uint8List.fromList(
+            utf8.encode(jsonEncode(fullJsonLines)),
+          );
+          final committed = await blobStore.putLocal(
+            fullBytes,
+            mime: 'text/x-diff',
+            pool: BlobPool.chatMedia,
+          );
+          final ref = BlobRef(
+            sha256: committed.sha256,
+            size: committed.size,
+            mime: 'text/x-diff',
+            filename: fileName.isEmpty ? null : fileName,
+            pool: BlobPool.chatMedia,
+            lineCount: lines.length,
+            truncated: true,
+          );
+          onBlob?.call(ref);
+          final previewCount = diffPreviewLines < lines.length
+              ? diffPreviewLines
+              : lines.length;
+          map['lines'] = fullJsonLines.sublist(0, previewCount);
+          map['diffBlob'] = ref.toJson();
+          map['lineCount'] = lines.length;
+          map['truncated'] = true;
+        }
+      case AgentItem(:final children):
+        if (children.isNotEmpty) {
+          final encodedChildren = <Map<String, Object?>>[
+            for (final child in children)
+              await encodeItem(
+                child,
+                blobStore: blobStore,
+                session: session,
+                textOffloadThresholdBytes: textOffloadThresholdBytes,
+                diffOffloadThresholdLines: diffOffloadThresholdLines,
+                diffPreviewLines: diffPreviewLines,
+                maxInlineAgentDepth: maxInlineAgentDepth,
+                onBlob: onBlob,
+                depth: depth + 1,
+              ),
+          ];
+          if (depth >= maxInlineAgentDepth) {
+            final bytes = Uint8List.fromList(
+              utf8.encode(jsonEncode(encodedChildren)),
+            );
+            final committed = await blobStore.putLocal(
+              bytes,
+              mime: 'application/json',
+              pool: BlobPool.chatMedia,
+            );
+            final ref = BlobRef(
+              sha256: committed.sha256,
+              size: committed.size,
+              mime: 'application/json',
+              pool: BlobPool.chatMedia,
+              truncated: true,
+            );
+            onBlob?.call(ref);
+            map.remove('children');
+            map['childrenBlob'] = ref.toJson();
+            map['childCount'] = children.length;
+          } else {
+            map['children'] = encodedChildren;
+          }
+        }
+      case AssistantTextItem():
+      case ThinkingItem():
+      case NoticeItem():
+      case KernelSwitchItem():
+      case PlanItem():
+      case LiveStatusItem():
+        break;
+    }
+    return map;
+  }
+
+  /// Stores avatar or project icon [bytes] into [BlobPool.avatarsIcons] and
+  /// returns its compact [BlobRef] so catalog/state frames never resend raw
+  /// image bytes.
+  static Future<BlobRef> storeAvatarOrIcon(
+    CasBlobStore store,
+    Uint8List bytes, {
+    required String mime,
+    int? width,
+    int? height,
+    Uint8List? thumb,
+    String? filename,
+    void Function(BlobRef ref)? onBlob,
+  }) async {
+    final committed = await store.putLocal(
+      bytes,
+      mime: mime,
+      pool: BlobPool.avatarsIcons,
+    );
+    final safeThumb =
+        (thumb != null &&
+            thumb.length <= BlobSummaryExtractor.maxInlineThumbBytes)
+        ? thumb
+        : null;
+    final ref = BlobRef(
+      sha256: committed.sha256,
+      size: committed.size,
+      mime: mime,
+      width: width,
+      height: height,
+      thumb: safeThumb,
+      filename: filename,
+      pool: BlobPool.avatarsIcons,
+    );
+    onBlob?.call(ref);
+    return ref;
+  }
+
+  /// Decodes a [BlobRef] map stored under a v3 item field, or returns `null`.
+  static BlobRef? parseBlobRef(Object? raw) {
+    if (raw is! Map) return null;
+    final normalized = <String, Object?>{
+      for (final entry in raw.entries)
+        if (entry.key is String) entry.key as String: entry.value,
+    };
+    try {
+      return BlobRef.fromJson(normalized);
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  static Future<List<Map<String, Object?>>> _offloadImages(
+    List<ImageAttachment> images, {
+    required CasBlobStore blobStore,
+    void Function(BlobRef ref)? onBlob,
+  }) async {
+    final out = <Map<String, Object?>>[];
+    for (final image in images) {
+      final committed = await blobStore.putLocal(
+        image.bytes,
+        mime: image.mediaType,
+        pool: BlobPool.chatMedia,
+      );
+      final ref = BlobRef(
+        sha256: committed.sha256,
+        size: committed.size,
+        mime: image.mediaType,
+        filename: image.name,
+        pool: BlobPool.chatMedia,
+      );
+      onBlob?.call(ref);
+      out.add({
+        'ref': ref.toJson(),
+        if (image.number != null) 'n': image.number,
+      });
+    }
+    return out;
+  }
+
+  static Future<BlobRef> _storeTextBlob(
+    CasBlobStore blobStore,
+    String text, {
+    required String mime,
+    String? filename,
+    void Function(BlobRef ref)? onBlob,
+  }) async {
+    final bytes = Uint8List.fromList(utf8.encode(text));
+    final committed = await blobStore.putLocal(
+      bytes,
+      mime: mime,
+      pool: BlobPool.chatMedia,
+    );
+    final ref = BlobRef(
+      sha256: committed.sha256,
+      size: committed.size,
+      mime: mime,
+      filename: filename,
+      pool: BlobPool.chatMedia,
+      lineCount: BlobSummaryExtractor.countLines(text),
+      truncated: true,
+    );
+    onBlob?.call(ref);
+    return ref;
+  }
+
+  static String _safeFilename(String base, String ext) {
+    final cleaned = base.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    return cleaned.isEmpty ? 'output$ext' : '$cleaned$ext';
+  }
+
+  static String _identity(String id) => id;
 }
