@@ -1102,9 +1102,11 @@ class _SessionKeeper {
   void _schedule() {
     if (closing || stalled || channel.isClosed || channel.linked) return;
     if (_dialing != null) return;
-    final seconds = _failures == 0
+    final maxSeconds = maxBackoff.inSeconds;
+    final exp = _failures - 1;
+    final seconds = _failures <= 0
         ? 0
-        : min(pow(2, _failures - 1).toInt(), maxBackoff.inSeconds);
+        : (exp >= 30 || (1 << exp) >= maxSeconds ? maxSeconds : (1 << exp));
     final delay = Duration(seconds: seconds);
     retryAt = DateTime.now().add(delay);
     _changed();
@@ -1275,11 +1277,12 @@ class SshLauncher {
   void _killProcessTree(Process process) {
     if (_usesRealProcess && Platform.isWindows) {
       unawaited(
-        runCommandOnProcessIsolate(
-          'taskkill',
-          ['/PID', '${process.pid}', '/T', '/F'],
-          timeout: const Duration(seconds: 5),
-        )
+        runCommandOnProcessIsolate('taskkill', [
+              '/PID',
+              '${process.pid}',
+              '/T',
+              '/F',
+            ], timeout: const Duration(seconds: 5))
             .catchError((Object _) => ProcessResult(process.pid, 1, '', ''))
             .whenComplete(() {
               try {
@@ -1375,11 +1378,9 @@ class SshLauncher {
 
   Future<void> _checkForced() => _checked ??= () async {
     try {
-      final result = await runCommandOnProcessIsolate(
-        ssh,
-        const ['-V'],
-        timeout: const Duration(seconds: 5),
-      );
+      final result = await runCommandOnProcessIsolate(ssh, const [
+        '-V',
+      ], timeout: const Duration(seconds: 5));
       _version = '${result.stderr}${result.stdout}'.trim();
       _forced = takesForcedAskpass(_version!);
     } on Object {
@@ -1603,11 +1604,13 @@ class SshLauncher {
     }
     for (final entry in entries) {
       try {
-        await runCommandOnProcessIsolate(
-          ssh,
-          ['-O', 'exit', '-S', entry.path, '_'],
-          timeout: const Duration(seconds: 2),
-        );
+        await runCommandOnProcessIsolate(ssh, [
+          '-O',
+          'exit',
+          '-S',
+          entry.path,
+          '_',
+        ], timeout: const Duration(seconds: 2));
       } on Object {
         // Already gone.
       }
@@ -3257,11 +3260,9 @@ Future<String?> chooseSsh(
   }
   if (system == null) return bundled;
   try {
-    final result = await runCommandOnProcessIsolate(
-      system,
-      const ['-V'],
-      timeout: const Duration(seconds: 5),
-    );
+    final result = await runCommandOnProcessIsolate(system, const [
+      '-V',
+    ], timeout: const Duration(seconds: 5));
     final version = '${result.stderr}${result.stdout}';
     return SshLauncher.takesForcedAskpass(version) ? system : bundled;
   } on Object {
