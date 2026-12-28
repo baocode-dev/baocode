@@ -5,15 +5,15 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-28T04:24:07.084Z",
+  "updatedAt": "2026-12-28T06:05:29.979Z",
   "summary": {
     "totalContributors": 94,
-    "totalContributions": 314,
-    "totalPrs": 158,
-    "totalMergedPrs": 158,
+    "totalContributions": 315,
+    "totalPrs": 159,
+    "totalMergedPrs": 159,
     "totalIssues": 156,
     "totalRootCauseIssues": 38,
-    "totalPoints": 11677.4,
+    "totalPoints": 11753,
     "tiers": {
       "S": 8,
       "A": 15,
@@ -552,6 +552,59 @@
       ]
     },
     {
+      "login": "zkldwxz",
+      "tier": "A",
+      "totalPoints": 257.2,
+      "prPoints": 245.2,
+      "issuePoints": 12,
+      "prCount": 4,
+      "mergedPrCount": 4,
+      "supersededPrCount": 0,
+      "issueCount": 1,
+      "rootCauseIssueCount": 1,
+      "avgQuality": 76.3,
+      "avgDesign": 15.3,
+      "cleanMergeRate": 0.5,
+      "specialties": [
+        "l10n",
+        "chat",
+        "kernels"
+      ],
+      "lastActiveAt": "2026-12-28T06:04:08Z",
+      "highlights": [
+        {
+          "id": "pr#1790",
+          "number": 1790,
+          "title": "feat(models): support session Fast toggle for Magpie Messages",
+          "points": 85,
+          "quality": 85,
+          "tier": "standard",
+          "polish": "clean",
+          "summary": "为宣告priority层级的Magpie模型开放Fast开关，抽象清晰含4个测试文件"
+        },
+        {
+          "id": "pr#1815",
+          "number": 1815,
+          "title": "feat(chat): filter archived sub-conversations and add strip fold and menu",
+          "points": 75.6,
+          "quality": 84,
+          "tier": "standard",
+          "polish": "minor",
+          "summary": "按 #1791 约定范围干净实现子对话已归档过滤、优先级排序、紧凑折叠头及复用现有归档/撤销删除的右键菜单，测试与三语文案完整；维护者补充了行右键删除项隔离与已有序零分配快路径微调。"
+        },
+        {
+          "id": "pr#1469",
+          "number": 1469,
+          "title": "fix(remote): leave Magpie bridge sessions out of the Claude session list",
+          "points": 46.2,
+          "quality": 77,
+          "tier": "small",
+          "polish": "clean",
+          "summary": "上提magpieDirectory至AppPaths并按校验和过滤Magpie桥接会话，克制零返工"
+        }
+      ]
+    },
+    {
       "login": "cniu6",
       "tier": "B",
       "totalPoints": 221.7,
@@ -654,59 +707,6 @@
           "tier": "small",
           "polish": "clean",
           "summary": "工作区窗口标题、菜单与切换列表改显示真实名称并监听改名，克制且附单测"
-        }
-      ]
-    },
-    {
-      "login": "zkldwxz",
-      "tier": "A",
-      "totalPoints": 181.6,
-      "prPoints": 169.6,
-      "issuePoints": 12,
-      "prCount": 3,
-      "mergedPrCount": 3,
-      "supersededPrCount": 0,
-      "issueCount": 1,
-      "rootCauseIssueCount": 1,
-      "avgQuality": 73.7,
-      "avgDesign": 14.7,
-      "cleanMergeRate": 0.667,
-      "specialties": [
-        "kernels",
-        "remote",
-        "orchestrator"
-      ],
-      "lastActiveAt": "2026-12-28T02:43:29Z",
-      "highlights": [
-        {
-          "id": "pr#1790",
-          "number": 1790,
-          "title": "feat(models): support session Fast toggle for Magpie Messages",
-          "points": 85,
-          "quality": 85,
-          "tier": "standard",
-          "polish": "clean",
-          "summary": "为宣告priority层级的Magpie模型开放Fast开关，抽象清晰含4个测试文件"
-        },
-        {
-          "id": "pr#1469",
-          "number": 1469,
-          "title": "fix(remote): leave Magpie bridge sessions out of the Claude session list",
-          "points": 46.2,
-          "quality": 77,
-          "tier": "small",
-          "polish": "clean",
-          "summary": "上提magpieDirectory至AppPaths并按校验和过滤Magpie桥接会话，克制零返工"
-        },
-        {
-          "id": "pr#1696",
-          "number": 1696,
-          "title": "fix(claude): guard swarm history restore on resumed sessions",
-          "points": 38.4,
-          "quality": 59,
-          "tier": "standard",
-          "polish": "major",
-          "summary": "作者仅补4行swarm恢复守卫，维护者扩展索引与翻译器重写705行才彻底解决"
         }
       ]
     },
@@ -2649,6 +2649,55 @@
     }
   ],
   "contributions": [
+    {
+      "id": "pr#1815",
+      "kind": "pr",
+      "number": 1815,
+      "author": "zkldwxz",
+      "title": "feat(chat): filter archived sub-conversations and add strip fold and menu",
+      "state": "merged",
+      "mergedAt": "2026-12-28T06:04:08Z",
+      "mergeSha": "c6a7bb6bbdad",
+      "filesChanged": 14,
+      "additions": 1051,
+      "deletions": 14,
+      "testFilesCount": 2,
+      "files": [
+        "lib/chat/chat_screen.dart",
+        "lib/chat/panels/activity_strip.dart",
+        "lib/chat/session_links.dart",
+        "lib/l10n/app_en.arb",
+        "lib/l10n/app_localizations.dart",
+        "lib/l10n/app_localizations_en.dart",
+        "lib/l10n/app_localizations_vi.dart",
+        "lib/l10n/app_localizations_zh.dart",
+        "lib/l10n/app_vi.arb",
+        "lib/l10n/app_zh.arb",
+        "lib/workbench.dart",
+        "lib/workspace/session_links_host.dart",
+        "test/chat/activity_strip_handed_test.dart",
+        "test/workspace/session_tools_test.dart"
+      ],
+      "linkedIssues": [
+        1791
+      ],
+      "rubric": {
+        "impact": 15,
+        "design": 17,
+        "craft": 17,
+        "verification": 18,
+        "scope": 17
+      },
+      "tier": "standard",
+      "polish": "minor",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "按 #1791 约定范围干净实现子对话已归档过滤、优先级排序、紧凑折叠头及复用现有归档/撤销删除的右键菜单，测试与三语文案完整；维护者补充了行右键删除项隔离与已有序零分配快路径微调。",
+      "quality": 84,
+      "multiplier": 1,
+      "polishFactor": 0.9,
+      "points": 75.6
+    },
     {
       "id": "pr#1801",
       "kind": "pr",

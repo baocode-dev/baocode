@@ -4,7 +4,7 @@
 
 Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-dev/baocode) are scored by **Value × Taste × Craftsmanship** — never by LOC or raw PR count. See [`docs/contributor-scoring.md`](docs/contributor-scoring.md) for the full rubric and anti-gaming rules.
 
-> **Snapshot (2026-12-28)**: **94** community contributors · **158** credited PRs · **156** accepted issues (**38** root-cause) · **11677.4** total points · Tiers: S=8, A=15, B=19, C=52
+> **Snapshot (2026-12-28)**: **94** community contributors · **159** credited PRs · **156** accepted issues (**38** root-cause) · **11753** total points · Tiers: S=8, A=15, B=19, C=52
 
 ## Community Leaderboard
 
@@ -20,9 +20,9 @@ Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-de
 | 8 | [@clddup](https://github.com/clddup) | **S** | **340** | 6 | 3 | 82.8 | 16.7 | 67% | `chat`, `l10n`, `kernels` | [#1716](https://github.com/baocode-dev/baocode/pull/1716) fix(plugins): preserve inline diffs for plugin … |
 | 9 | [@ShutUpAI](https://github.com/ShutUpAI) | **S** | **323.8** | 4 | 1 | 86 | 17.5 | 25% | `editor`, `l10n`, `platform` | [#1346](https://github.com/baocode-dev/baocode/pull/1346) fix(terminal): use installed UTF-8 locales on m… |
 | 10 | [@xhdyycx](https://github.com/xhdyycx) | **S** | **298.7** | 3 | 5 | 81.3 | 16.3 | 0% | `workbench`, `kernels`, `orchestrator` | [#1786](https://github.com/baocode-dev/baocode/pull/1786) fix(plugins): prevent cold-start enabledPlugins… |
-| 11 | [@cniu6](https://github.com/cniu6) | **B** | **221.7** | 6 | 0 | 56.3 | 12.7 | 50% | `settings`, `docs`, `l10n` | [#21](https://github.com/baocode-dev/baocode/pull/21) feat(models): native streaming tests with compa… |
-| 12 | [@hatricks-s](https://github.com/hatricks-s) | **S** | **194.9** | 3 | 1 | 79 | 16.3 | 33% | `browser`, `l10n`, `platform` | [#1440](https://github.com/baocode-dev/baocode/pull/1440) fix(proxy): give a reply whose upstream repeats… |
-| 13 | [@zkldwxz](https://github.com/zkldwxz) | **A** | **181.6** | 3 | 1 | 73.7 | 14.7 | 67% | `kernels`, `remote`, `orchestrator` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
+| 11 | [@zkldwxz](https://github.com/zkldwxz) | **A** | **257.2** | 4 | 1 | 76.3 | 15.3 | 50% | `l10n`, `chat`, `kernels` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
+| 12 | [@cniu6](https://github.com/cniu6) | **B** | **221.7** | 6 | 0 | 56.3 | 12.7 | 50% | `settings`, `docs`, `l10n` | [#21](https://github.com/baocode-dev/baocode/pull/21) feat(models): native streaming tests with compa… |
+| 13 | [@hatricks-s](https://github.com/hatricks-s) | **S** | **194.9** | 3 | 1 | 79 | 16.3 | 33% | `browser`, `l10n`, `platform` | [#1440](https://github.com/baocode-dev/baocode/pull/1440) fix(proxy): give a reply whose upstream repeats… |
 | 14 | [@APLaS-Plus](https://github.com/APLaS-Plus) | **B** | **170.4** | 4 | 1 | 69 | 13.8 | 0% | `remote`, `chat`, `ci-tooling` | [#835](https://github.com/baocode-dev/baocode/pull/835) feat(remote): support Linux on RISC-V for SSH r… |
 | 15 | [@XUN1973](https://github.com/XUN1973) | **A** | **168** | 2 | 1 | 82 | 17 | 50% | `remote` | [#1713](https://github.com/baocode-dev/baocode/pull/1713) fix(link): look names up through the system on … |
 | 16 | [@ikushare](https://github.com/ikushare) | **A** | **161.6** | 2 | 0 | 80.5 | 15.5 | 50% | `kernels`, `settings` | [#1615](https://github.com/baocode-dev/baocode/pull/1615) fix(mcp): restore tool discovery behind Streama… |
