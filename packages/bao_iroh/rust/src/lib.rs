@@ -78,6 +78,11 @@ const MAX_RAW_READ_LEN: usize = 4 << 20;
 const TUNED_INITIAL_RTT: Duration = Duration::from_millis(120);
 const TUNED_MAX_CONCURRENT_BIDI_STREAMS: u32 = 512;
 
+/// Maximum unauthenticated inbound connections allowed to await handshake
+/// completion concurrently when `enable_0rtt` is enabled.
+const MAX_PENDING_INCOMING_HANDSHAKES: usize = 64;
+const INCOMING_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+
 #[derive(Clone)]
 enum Obj {
     Endpoint(Arc<EndpointObj>),
@@ -210,10 +215,20 @@ impl HandshakeState {
     }
 }
 
+type EarlyStreamTuple = (SendStream, RecvStream, bool);
+
 struct ConnectionObj {
     inner: ConnInner,
     confirmed: watch::Receiver<HandshakeState>,
     zero_rtt_attempted: bool,
+    /// Set to `true` when the server observes at least one incoming stream
+    /// flagged by the TLS/QUIC stack as 0-RTT (`recv.is_0rtt() == true`).
+    saw_early_data_stream: Arc<AtomicBool>,
+    /// Bounded buffer (at most 1 pre-captured stream) populated by the
+    /// `accepted_0rtt` watcher while the TLS handshake is still in progress so
+    /// fast LAN/loopback handshakes do not lose the arrival-time `is_0rtt()`.
+    early_streams: Arc<Mutex<Option<EarlyStreamTuple>>>,
+    early_ready: Arc<tokio::sync::Notify>,
     path_selector: Arc<path_selector::BaoPathSelector>,
     /// Whether `hold_open` is permitted for this connection.
     hold_open_allowed: Arc<AtomicBool>,
@@ -234,6 +249,9 @@ impl ConnectionObj {
             inner: ConnInner::Completed(connection),
             confirmed,
             zero_rtt_attempted: false,
+            saw_early_data_stream: Arc::new(AtomicBool::new(false)),
+            early_streams: Arc::new(Mutex::new(None)),
+            early_ready: Arc::new(tokio::sync::Notify::new()),
             path_selector,
             hold_open_allowed: Arc::new(AtomicBool::new(false)),
             hold_open_started: AtomicBool::new(false),
@@ -250,6 +268,9 @@ impl ConnectionObj {
             inner: ConnInner::Outgoing0Rtt(connection.clone()),
             confirmed,
             zero_rtt_attempted: true,
+            saw_early_data_stream: Arc::new(AtomicBool::new(false)),
+            early_streams: Arc::new(Mutex::new(None)),
+            early_ready: Arc::new(tokio::sync::Notify::new()),
             path_selector,
             hold_open_allowed: Arc::new(AtomicBool::new(false)),
             hold_open_started: AtomicBool::new(false),
@@ -278,6 +299,9 @@ impl ConnectionObj {
             inner: ConnInner::Completed(connection),
             confirmed,
             zero_rtt_attempted: false,
+            saw_early_data_stream: Arc::new(AtomicBool::new(false)),
+            early_streams: Arc::new(Mutex::new(None)),
+            early_ready: Arc::new(tokio::sync::Notify::new()),
             path_selector,
             hold_open_allowed: Arc::new(AtomicBool::new(allow_hold_open)),
             hold_open_started: AtomicBool::new(false),
@@ -295,31 +319,112 @@ impl ConnectionObj {
         connected: Connected,
         path_selector: Arc<path_selector::BaoPathSelector>,
         allow_hold_open: bool,
-    ) -> Arc<Self> {
+        handshake_permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> (Arc<Self>, impl Future<Output = ()> + Send + 'static) {
         let (tx, confirmed) = watch::channel(HandshakeState::Pending);
+        let saw_early_data_stream = Arc::new(AtomicBool::new(false));
+        let early_streams = Arc::new(Mutex::new(None));
+        let early_ready = Arc::new(tokio::sync::Notify::new());
         let obj = Arc::new(Self {
             inner: ConnInner::Incoming0Rtt(connection.clone()),
             confirmed,
-            zero_rtt_attempted: true,
+            // Server cannot know whether a peer sent 0-RTT early data until a
+            // stream arrives with `recv.is_0rtt() == true`.
+            zero_rtt_attempted: false,
+            saw_early_data_stream: saw_early_data_stream.clone(),
+            early_streams: early_streams.clone(),
+            early_ready: early_ready.clone(),
             path_selector,
             hold_open_allowed: Arc::new(AtomicBool::new(allow_hold_open)),
             hold_open_started: AtomicBool::new(false),
             accept_ctx: Some((endpoint, connected)),
         });
         let obj_weak = Arc::downgrade(&obj);
-        runtime().spawn(async move {
-            let next = match connection.handshake_completed().await {
-                Ok(conn) => HandshakeState::ZeroRttAccepted(conn),
-                Err(e) => HandshakeState::Failed(e.to_string()),
+        let fut = async move {
+            let _permit = handshake_permit;
+            let deadline = tokio::time::sleep(INCOMING_HANDSHAKE_TIMEOUT);
+            tokio::pin!(deadline);
+            let handshake = connection.handshake_completed();
+            tokio::pin!(handshake);
+            let mut captured = false;
+            let next = loop {
+                tokio::select! {
+                    biased;
+                    stream = connection.accept_bi(), if !captured => {
+                        captured = true;
+                        if let Ok((send, recv)) = stream {
+                            let is_early = recv.is_0rtt();
+                            if is_early {
+                                saw_early_data_stream.store(true, Ordering::Release);
+                            }
+                            *early_streams.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some((send, recv, is_early));
+                            early_ready.notify_one();
+                        }
+                    }
+                    res = &mut handshake => {
+                        break match res {
+                            Ok(conn) => {
+                                if saw_early_data_stream.load(Ordering::Acquire) {
+                                    HandshakeState::ZeroRttAccepted(conn)
+                                } else {
+                                    HandshakeState::Completed1Rtt(conn)
+                                }
+                            }
+                            Err(e) => HandshakeState::Failed(e.to_string()),
+                        };
+                    }
+                    _ = &mut deadline => {
+                        connection.close(VarInt::from_u32(0), b"handshake timeout");
+                        break HandshakeState::Failed("handshake timed out".into());
+                    }
+                }
             };
             tx.send_replace(next);
             if let Some(obj) = obj_weak.upgrade()
+                && obj.completed_connection().is_some()
                 && obj.hold_open_allowed.load(Ordering::Acquire)
             {
                 obj.ensure_hold_open_started();
             }
-        });
-        obj
+        };
+        (obj, fut)
+    }
+
+    async fn accept_bi_with_early(
+        &self,
+    ) -> Result<(SendStream, RecvStream, bool), ConnectionError> {
+        loop {
+            let notified = self.early_ready.notified();
+            if let Some(item) = self
+                .early_streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                self.record_accepted_stream(item.2);
+                return Ok(item);
+            }
+            tokio::select! {
+                _ = notified => continue,
+                res = self.inner.accept_bi() => {
+                    let (send, recv) = res?;
+                    let is_early = recv.is_0rtt();
+                    self.record_accepted_stream(is_early);
+                    return Ok((send, recv, is_early));
+                }
+            }
+        }
+    }
+
+    fn record_accepted_stream(&self, is_early_data: bool) {
+        if is_early_data {
+            self.saw_early_data_stream.store(true, Ordering::Release);
+        }
+    }
+
+    fn is_zero_rtt_attempted(&self) -> bool {
+        self.zero_rtt_attempted || self.saw_early_data_stream.load(Ordering::Acquire)
     }
 
     fn completed_connection(&self) -> Option<Connection> {
@@ -817,7 +922,7 @@ struct BindConfig {
     hold_open: bool,
     /// Enable QUIC 0-RTT early data on accepted connections (`accept().into_0rtt()`).
     /// Defaults to `false` to preserve legacy `baocode/link/2` behavior.
-    #[serde(default)]
+    #[serde(default, rename = "enable0Rtt")]
     enable_0rtt: bool,
     /// Optional path for persistent TLS 0-RTT ticket cache configuration.
     /// Note: `iroh 1.4.1` keeps `TlsConfig.session_store` private, so tickets
@@ -843,6 +948,11 @@ struct BindConfig {
     /// this endpoint alongside discovered addresses.
     #[serde(default)]
     external_addrs: Vec<String>,
+    /// Optional allowlist of direct IP `SocketAddr`s permitted by
+    /// [`path_selector::BaoPathSelector`] (used for strict proxy routing and
+    /// deterministic `NetBench` testing). Empty means all valid direct IPs.
+    #[serde(default)]
+    allowed_direct_addrs: Vec<String>,
     /// Takes connections ([bi_endpoint_accept]).
     #[serde(default)]
     accept: bool,
@@ -1008,7 +1118,16 @@ async fn bind(
         .max_concurrent_bidi_streams(VarInt::from_u32(TUNED_MAX_CONCURRENT_BIDI_STREAMS))
         .congestion_controller_factory(Arc::new(adaptive_cc::AdaptiveControllerConfig::default()))
         .build();
-    let path_selector = Arc::new(path_selector::BaoPathSelector::new());
+    let allowed_direct: Vec<SocketAddr> = config
+        .allowed_direct_addrs
+        .iter()
+        .filter_map(|s| s.parse::<SocketAddr>().ok())
+        .collect();
+    let path_selector = Arc::new(if allowed_direct.is_empty() {
+        path_selector::BaoPathSelector::new()
+    } else {
+        path_selector::BaoPathSelector::with_allowed_direct_addrs(allowed_direct)
+    });
     let mut net_report = NetReportConfig::default();
     net_report.captive_portal_check = false;
     let mut builder = Endpoint::builder(presets::Minimal)
@@ -1060,28 +1179,44 @@ async fn accept_loop(
     sender: mpsc::UnboundedSender<Arc<ConnectionObj>>,
 ) {
     let connected = Connected::default();
+    let pending_handshakes = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_INCOMING_HANDSHAKES));
     while let Some(incoming) = endpoint.accept().await {
         let sender = sender.clone();
-        let (endpoint, connected, path_selector) =
-            (endpoint.clone(), connected.clone(), path_selector.clone());
-        runtime().spawn(async move {
-            if enable_0rtt {
+        let (endpoint, connected, path_selector, pending_handshakes) = (
+            endpoint.clone(),
+            connected.clone(),
+            path_selector.clone(),
+            pending_handshakes.clone(),
+        );
+        if enable_0rtt {
+            let Ok(permit) = pending_handshakes.try_acquire_owned() else {
+                // Drop excess unauthenticated incoming handshakes under load.
+                drop(incoming);
+                continue;
+            };
+            runtime().spawn(async move {
                 if let Ok(accepting) = incoming.accept() {
                     let zrtt = accepting.into_0rtt();
-                    let obj = ConnectionObj::accepted_0rtt(
+                    let (obj, watch_fut) = ConnectionObj::accepted_0rtt(
                         zrtt,
                         endpoint,
                         connected,
                         path_selector,
                         default_hold_open,
+                        permit,
                     );
                     let _ = sender.send(obj);
+                    // Poll inline (no extra spawn hop) so early-data streams
+                    // are captured while `is_handshaking()` is still true.
+                    watch_fut.await;
                 }
-                return;
-            }
+            });
+            continue;
+        }
+        runtime().spawn(async move {
             // One that never finishes its handshake holds up no other.
             if let Ok(Ok(connection)) =
-                tokio::time::timeout(Duration::from_secs(20), incoming).await
+                tokio::time::timeout(INCOMING_HANDSHAKE_TIMEOUT, incoming).await
             {
                 let obj = ConnectionObj::accepted(
                     connection,
@@ -1372,7 +1507,7 @@ pub extern "C" fn bi_endpoint_accept(req: i64, handle: i64) {
             .ok_or_else(|| Fail::End("closed".into()))?;
         let remote = conn_obj.remote_hex();
         let alpn = conn_obj.alpn_string();
-        let zero_rtt_attempted = conn_obj.zero_rtt_attempted;
+        let zero_rtt_attempted = conn_obj.is_zero_rtt_attempted();
         let zero_rtt_status = conn_obj.confirmed.borrow().status_str();
         let handle = keep(generation(), Obj::Connection(conn_obj))
             .ok_or_else(|| Fail::End("restarted".into()))?;
@@ -1388,6 +1523,20 @@ pub extern "C" fn bi_endpoint_accept(req: i64, handle: i64) {
     });
 }
 
+fn unhex_vec(text: &str) -> Result<Vec<u8>, Fail> {
+    let text = text.trim();
+    if text.len() % 2 != 0 {
+        return Err(Fail::Err("odd hex length".into()));
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for i in (0..text.len()).step_by(2) {
+        let byte = u8::from_str_radix(&text[i..i + 2], 16)
+            .map_err(|_| Fail::Err("invalid hex byte".into()))?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectArgs {
@@ -1400,13 +1549,21 @@ struct ConnectArgs {
     addrs: Vec<String>,
     #[serde(default = "connect_timeout")]
     timeout_ms: u64,
+    /// Optional hex-encoded v3 payload sent immediately on a bidi stream
+    /// inside the 0-RTT flight (eliminates extra FFI hops before early data).
+    #[serde(default)]
+    initial_v3_hex: Option<String>,
+    #[serde(default)]
+    initial_v3_flags: u8,
 }
 
 fn connect_timeout() -> u64 {
     15_000
 }
 
-fn parse_connect_args(args: &[u8]) -> Result<(EndpointAddr, Option<Vec<u8>>, u64), Fail> {
+fn parse_connect_args(
+    args: &[u8],
+) -> Result<(EndpointAddr, Option<Vec<u8>>, u64, Option<(Vec<u8>, u8)>), Fail> {
     let args: ConnectArgs = serde_json::from_slice(args).map_err(err)?;
     let id = PublicKey::from_bytes(&unhex32(&args.id)?).map_err(err)?;
     let mut parts = Vec::new();
@@ -1429,7 +1586,16 @@ fn parse_connect_args(args: &[u8]) -> Result<(EndpointAddr, Option<Vec<u8>>, u64
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.as_bytes().to_vec());
-    Ok((EndpointAddr::from_parts(id, parts), alpn, args.timeout_ms))
+    let initial_v3 = match args.initial_v3_hex.as_deref() {
+        Some(h) if !h.trim().is_empty() => Some((unhex_vec(h)?, args.initial_v3_flags)),
+        _ => None,
+    };
+    Ok((
+        EndpointAddr::from_parts(id, parts),
+        alpn,
+        args.timeout_ms,
+        initial_v3,
+    ))
 }
 
 /// Connects to the endpoint the JSON at [args] says: `{"id", "alpn"?, "relays",
@@ -1440,7 +1606,7 @@ pub unsafe extern "C" fn bi_endpoint_connect(req: i64, handle: i64, args: *const
     let args = unsafe { bytes(args, len) }.to_vec();
     spawn(req, async move {
         let obj = endpoint_of(handle)?;
-        let (addr, alpn_override, timeout_ms) = parse_connect_args(&args)?;
+        let (addr, alpn_override, timeout_ms, _) = parse_connect_args(&args)?;
         let alpn = alpn_override.unwrap_or_else(|| obj.alpn.clone());
         let connection = tokio::time::timeout(
             Duration::from_millis(timeout_ms),
@@ -1480,10 +1646,17 @@ pub unsafe extern "C" fn bi_endpoint_connect_0rtt(
     let args = unsafe { bytes(args, len) }.to_vec();
     spawn(req, async move {
         let obj = endpoint_of(handle)?;
-        let (addr, alpn_override, timeout_ms) = parse_connect_args(&args)?;
+        let (addr, alpn_override, timeout_ms, initial_v3) = parse_connect_args(&args)?;
+        // Pre-encode optional initial v3 frame before starting the handshake so
+        // it can be sent in the same flight immediately after `into_0rtt()`.
+        let initial_encoded = match initial_v3 {
+            Some((payload, flags)) => Some(frame_v3::encode(&payload, flags).map_err(Fail::Err)?),
+            None => None,
+        };
         let alpn = alpn_override.unwrap_or_else(|| obj.alpn.clone());
-        let connecting = tokio::time::timeout(
-            Duration::from_millis(timeout_ms),
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+        let connecting = tokio::time::timeout_at(
+            deadline,
             obj.endpoint
                 .connect_with_opts(addr, &alpn, Default::default()),
         )
@@ -1492,6 +1665,17 @@ pub unsafe extern "C" fn bi_endpoint_connect_0rtt(
         .map_err(err)?;
         match connecting.into_0rtt() {
             Ok(zrtt) => {
+                let initial_stream_handle = if let Some(encoded) = initial_encoded {
+                    let (mut send, recv) =
+                        zrtt.open_bi().await.map_err(|e| Fail::End(e.to_string()))?;
+                    send.write_all(&encoded)
+                        .await
+                        .map_err(|e| Fail::End(e.to_string()))?;
+                    let (s_obj, _) = stream_v3_obj(send, recv);
+                    Some(keep(generation(), s_obj).ok_or_else(|| Fail::End("restarted".into()))?)
+                } else {
+                    None
+                };
                 let conn_obj = ConnectionObj::outbound_0rtt(zrtt, obj.path_selector.clone());
                 let remote = conn_obj.remote_hex();
                 let negotiated = {
@@ -1504,22 +1688,22 @@ pub unsafe extern "C" fn bi_endpoint_connect_0rtt(
                 };
                 let handle = keep(generation(), Obj::Connection(conn_obj))
                     .ok_or_else(|| Fail::End("restarted".into()))?;
-                Ok((
-                    json_bytes(json!({
-                        "remote": remote,
-                        "alpn": negotiated,
-                        "zeroRttAttempted": true,
-                        "zeroRttStatus": "pending",
-                    })),
-                    handle,
-                ))
+                let mut reply = json!({
+                    "remote": remote,
+                    "alpn": negotiated,
+                    "zeroRttAttempted": true,
+                    "zeroRttStatus": "pending",
+                });
+                if let Some(sh) = initial_stream_handle {
+                    reply["initialStreamHandle"] = json!(sh);
+                }
+                Ok((json_bytes(reply), handle))
             }
             Err(connecting) => {
-                let connection =
-                    tokio::time::timeout(Duration::from_millis(timeout_ms), connecting)
-                        .await
-                        .map_err(|_| Fail::Err("timed out".into()))?
-                        .map_err(err)?;
+                let connection = tokio::time::timeout_at(deadline, connecting)
+                    .await
+                    .map_err(|_| Fail::Err("timed out".into()))?
+                    .map_err(err)?;
                 let remote = hex(connection.remote_id().as_bytes());
                 let negotiated = String::from_utf8_lossy(connection.alpn()).into_owned();
                 let handle = keep(
@@ -1600,8 +1784,11 @@ pub extern "C" fn bi_endpoint_close(req: i64, handle: i64) {
 
 // --- Connections ------------------------------------------------------------------
 
-fn stream_v3_obj(send: SendStream, recv: RecvStream) -> (Obj, bool) {
-    let is_early_data = recv.is_0rtt();
+fn stream_v3_obj_with_early(
+    send: SendStream,
+    recv: RecvStream,
+    is_early_data: bool,
+) -> (Obj, bool) {
     let (tx, queue) = mpsc::channel(STREAM_OUT_CAPACITY);
     let (reset, reset_seen) = watch::channel(false);
     let (priority, priority_seen) = watch::channel(0);
@@ -1618,6 +1805,11 @@ fn stream_v3_obj(send: SendStream, recv: RecvStream) -> (Obj, bool) {
         })),
         is_early_data,
     )
+}
+
+fn stream_v3_obj(send: SendStream, recv: RecvStream) -> (Obj, bool) {
+    let is_early_data = recv.is_0rtt();
+    stream_v3_obj_with_early(send, recv, is_early_data)
 }
 
 fn stream_obj(send: SendStream, recv: RecvStream) -> Obj {
@@ -1959,9 +2151,8 @@ pub extern "C" fn bi_connection_open(req: i64, handle: i64) {
 pub extern "C" fn bi_connection_accept(req: i64, handle: i64) {
     spawn(req, async move {
         let conn_obj = connection_obj_of(handle)?;
-        let (send, recv) = conn_obj
-            .inner
-            .accept_bi()
+        let (send, recv, _) = conn_obj
+            .accept_bi_with_early()
             .await
             .map_err(|e| Fail::End(e.to_string()))?;
         let handle = keep(generation(), stream_obj(send, recv))
@@ -1993,12 +2184,11 @@ pub extern "C" fn bi_connection_open_v3(req: i64, handle: i64) {
 pub extern "C" fn bi_connection_accept_v3(req: i64, handle: i64) {
     spawn(req, async move {
         let conn_obj = connection_obj_of(handle)?;
-        let (send, recv) = conn_obj
-            .inner
-            .accept_bi()
+        let (send, recv, is_early) = conn_obj
+            .accept_bi_with_early()
             .await
             .map_err(|e| Fail::End(e.to_string()))?;
-        let (obj, is_early_data) = stream_v3_obj(send, recv);
+        let (obj, is_early_data) = stream_v3_obj_with_early(send, recv, is_early);
         let handle = keep(generation(), obj).ok_or_else(|| Fail::End("restarted".into()))?;
         Ok((json_bytes(json!({ "isEarlyData": is_early_data })), handle))
     });
@@ -2106,7 +2296,7 @@ pub extern "C" fn bi_connection_handshake_confirmed(req: i64, handle: i64) {
         let mut payload = json!({
             "confirmed": confirmed,
             "zeroRttStatus": state.status_str(),
-            "zeroRttAttempted": conn_obj.zero_rtt_attempted,
+            "zeroRttAttempted": conn_obj.is_zero_rtt_attempted(),
             "remote": conn_obj.remote_hex(),
             "alpn": conn_obj.alpn_string(),
         });
@@ -2117,9 +2307,12 @@ pub extern "C" fn bi_connection_handshake_confirmed(req: i64, handle: i64) {
     });
 }
 
-/// Returns [OK] with `value = 1` if the connection's TLS handshake is still
-/// pending (pre-confirmation 0-RTT), `value = 0` once confirmed, or [END] if
-/// the handle is missing.
+/// Synchronously reports whether the connection's TLS handshake is still
+/// pending (pre-confirmation 0-RTT): returns `1` while pending, `0` once
+/// confirmed, or [END] (`2`) if the handle is missing.
+///
+/// Note: callers MUST compare explicitly against `1` / `0` / `END` (not `ERR`,
+/// which also has numeric value `1`).
 #[unsafe(no_mangle)]
 pub extern "C" fn bi_connection_is_early_data(handle: i64) -> i32 {
     let Ok(obj) = connection_obj_of(handle) else {
@@ -2165,9 +2358,8 @@ pub extern "C" fn bi_connection_open_raw(req: i64, handle: i64) {
 pub extern "C" fn bi_connection_accept_raw(req: i64, handle: i64) {
     spawn(req, async move {
         let conn_obj = connection_obj_of(handle)?;
-        let (send, recv) = conn_obj
-            .inner
-            .accept_bi()
+        let (send, recv, _) = conn_obj
+            .accept_bi_with_early()
             .await
             .map_err(|e| Fail::End(e.to_string()))?;
         let handle = keep(generation(), raw_stream_obj(send, recv))
@@ -2710,7 +2902,7 @@ mod tests {
         assert!(legacy.hold_open);
 
         let multi: BindConfig = serde_json::from_str(
-            r#"{"alpns":["baocode/v3","baocode/link/2","baocode/v3",""],"holdOpen":false}"#,
+            r#"{"alpns":["baocode/v3","baocode/link/2","baocode/v3",""],"holdOpen":false,"enable0Rtt":true}"#,
         )
         .unwrap();
         assert_eq!(
@@ -2718,6 +2910,7 @@ mod tests {
             vec![b"baocode/v3".to_vec(), b"baocode/link/2".to_vec()]
         );
         assert!(!multi.hold_open);
+        assert!(multi.enable_0rtt);
 
         let empty: BindConfig = serde_json::from_str(r#"{"alpns":[]}"#).unwrap();
         assert!(effective_alpns(&empty).is_err());
@@ -2765,6 +2958,7 @@ mod tests {
             ip: true,
             portmap: false,
             external_addrs: Vec::new(),
+            allowed_direct_addrs: Vec::new(),
             accept: true,
             keep_alive_ms: 5_000,
             idle_timeout_ms: 20_000,
@@ -2782,6 +2976,7 @@ mod tests {
             ip: true,
             portmap: false,
             external_addrs: Vec::new(),
+            allowed_direct_addrs: Vec::new(),
             accept: false,
             keep_alive_ms: 5_000,
             idle_timeout_ms: 20_000,
@@ -2903,6 +3098,7 @@ mod tests {
             ip: true,
             portmap: false,
             external_addrs: Vec::new(),
+            allowed_direct_addrs: Vec::new(),
             accept: true,
             keep_alive_ms: 5_000,
             idle_timeout_ms: 20_000,
@@ -2920,6 +3116,7 @@ mod tests {
             ip: true,
             portmap: false,
             external_addrs: Vec::new(),
+            allowed_direct_addrs: Vec::new(),
             accept: false,
             keep_alive_ms: 5_000,
             idle_timeout_ms: 20_000,
@@ -2967,6 +3164,81 @@ mod tests {
             }
         };
         assert!(saw_error, "peer saw clean EOF instead of stream reset");
+
+        c_conn.close(VarInt::from_u32(0), b"done");
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn accepted_0rtt_reports_completed1rtt_for_pure_1rtt_connection() {
+        let server_cfg = BindConfig {
+            alpn: "baocode/v3".into(),
+            alpns: None,
+            proxy_url: None,
+            hold_open: false,
+            enable_0rtt: true,
+            session_cache_path: None,
+            relays: Vec::new(),
+            port: 0,
+            strict_port: false,
+            ip: true,
+            portmap: false,
+            external_addrs: Vec::new(),
+            allowed_direct_addrs: Vec::new(),
+            accept: true,
+            keep_alive_ms: 5_000,
+            idle_timeout_ms: 20_000,
+        };
+        let client_cfg = BindConfig {
+            alpn: "baocode/v3".into(),
+            alpns: None,
+            proxy_url: None,
+            hold_open: false,
+            enable_0rtt: false,
+            session_cache_path: None,
+            relays: Vec::new(),
+            port: 0,
+            strict_port: false,
+            ip: true,
+            portmap: false,
+            external_addrs: Vec::new(),
+            allowed_direct_addrs: Vec::new(),
+            accept: false,
+            keep_alive_ms: 5_000,
+            idle_timeout_ms: 20_000,
+        };
+        let alpns = effective_alpns(&server_cfg).unwrap();
+        let (server, server_selector) = bind(&[51u8; 32], &server_cfg, &alpns, 0).await.unwrap();
+        let (client, _) = bind(&[52u8; 32], &client_cfg, &alpns, 0).await.unwrap();
+        let port = server.bound_sockets()[0].port();
+        let addr = EndpointAddr::from_parts(
+            server.id(),
+            [TransportAddr::Ip(SocketAddr::from(([127, 0, 0, 1], port)))],
+        );
+        let permit = Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap();
+        let accept_fut = async {
+            let incoming = server.accept().await.unwrap();
+            let zrtt = incoming.accept().unwrap().into_0rtt();
+            let (obj, watch_fut) = ConnectionObj::accepted_0rtt(
+                zrtt,
+                server.clone(),
+                Connected::default(),
+                server_selector.clone(),
+                false,
+                permit,
+            );
+            tokio::spawn(watch_fut);
+            obj
+        };
+        let (c_conn, s_obj) = tokio::join!(client.connect(addr, b"baocode/v3"), accept_fut);
+        let c_conn = c_conn.unwrap();
+        let mut rx = s_obj.confirmed.clone();
+        let state = rx.wait_for(|s| !s.is_pending()).await.unwrap().clone();
+        assert_eq!(state.status_str(), "completed1Rtt");
+        assert!(!s_obj.is_zero_rtt_attempted());
 
         c_conn.close(VarInt::from_u32(0), b"done");
         client.close().await;

@@ -410,6 +410,7 @@ mod tests {
             ip: true,
             portmap: false,
             external_addrs: Vec::new(),
+            allowed_direct_addrs: Vec::new(),
             accept,
             keep_alive_ms: 5_000,
             idle_timeout_ms: 20_000,

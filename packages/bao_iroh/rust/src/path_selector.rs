@@ -7,17 +7,21 @@
 //! - Demotes direct paths in RFC 2544 benchmark / Fake-IP space
 //!   (`198.18.0.0/15`, including IPv4-mapped IPv6 `::ffff:198.18.0.0/111`)
 //!   below relay paths so TUN/proxy fake-IP interfaces cannot hijack traffic.
+//!   (Note: `iroh`'s `FourTuple` exposes socket IP addresses only, not OS
+//!   interface names.)
 //! - Monitors `PathStats::black_holes_detected` and sustained zero-response
 //!   packet sends on direct IP paths, immediately penalizing dead direct paths
 //!   and failing over to an available relay path with exponential cooldown
-//!   (`5s -> 15s -> 30s -> 60s`).
-//! - Provides tunnel interface name classification (`utun*`, `tun*`, `tap*`,
-//!   `wintun*`, `ppp*`, `ipsec*`, `wg*`, `tailscale*`) and exposes counters for
-//!   diagnostics/telemetry.
+//!   (`5s -> 15s -> 30s -> 60s`), resetting baselines automatically when a new
+//!   connection restarts counters from zero.
+//! - Bounds tracked path-health state to [`MAX_HEALTH_ENTRIES`] with stale
+//!   eviction so long-running endpoints do not leak memory across NAT rebinds.
+//! - Optionally restricts direct IP selection to `allowed_direct_addrs` for
+//!   strict proxy routing or deterministic `NetBench` proxy testing.
 
 use std::{
-    collections::HashMap,
-    net::{IpAddr, Ipv4Addr},
+    collections::{HashMap, HashSet},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
@@ -47,6 +51,12 @@ const BLACKHOLE_SILENT_DURATION: Duration = Duration::from_millis(2_500);
 /// Exponential cooldown steps when penalizing a blackholed direct path.
 const PENALTY_STEPS_SECS: &[u64] = &[5, 15, 30, 60];
 
+/// Upper bound on tracked path entries to prevent unbounded memory growth.
+const MAX_HEALTH_ENTRIES: usize = 1024;
+
+/// Unpenalized entries idle longer than this are eligible for eviction first.
+const STALE_HEALTH_AGE: Duration = Duration::from_secs(300);
+
 /// Returns `true` if `ip` belongs to the RFC 2544 benchmarking range
 /// `198.18.0.0/15` (commonly reused as Fake-IP space by TUN/VPN proxies),
 /// including IPv4-mapped IPv6 addresses (`::ffff:198.18.0.0/111`).
@@ -62,30 +72,6 @@ fn is_benchmark_v4(v4: Ipv4Addr) -> bool {
     octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
 }
 
-/// Returns `true` if `name` matches a common virtual/tunnel network interface
-/// prefix across macOS, iOS, Linux, Android, and Windows.
-#[allow(dead_code)]
-pub fn is_tunnel_interface_name(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
-    const PREFIXES: &[&str] = &[
-        "utun",
-        "tun",
-        "tap",
-        "wintun",
-        "ppp",
-        "ipsec",
-        "wg",
-        "tailscale",
-        "wireguard",
-        "feth",
-        "vmnet",
-        "clash",
-        "mihomo",
-        "surge",
-    ];
-    PREFIXES.iter().any(|p| lower.starts_with(p))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PathTier {
     /// Healthy direct IPv4/IPv6 or custom transport.
@@ -94,13 +80,17 @@ enum PathTier {
     Backup,
     /// Demoted Fake-IP / `198.18.0.0/15` or currently penalized blackhole path.
     Demoted,
+    /// Explicitly excluded by `allowed_direct_addrs` (never selected).
+    Disallowed,
 }
 
 #[derive(Debug, Clone)]
 struct PathHealth {
     last_black_holes: u64,
     last_rx_datagrams: u64,
+    last_sent_packets: u64,
     last_rx_at: Instant,
+    last_seen_at: Instant,
     sent_at_last_rx: u64,
     penalty_until: Option<Instant>,
     penalty_level: usize,
@@ -111,10 +101,31 @@ impl PathHealth {
         Self {
             last_black_holes: black_holes,
             last_rx_datagrams: rx_datagrams,
+            last_sent_packets: sent_packets,
             last_rx_at: now,
+            last_seen_at: now,
             sent_at_last_rx: sent_packets,
             penalty_until: None,
             penalty_level: 0,
+        }
+    }
+
+    fn reset_counters(
+        &mut self,
+        now: Instant,
+        black_holes: u64,
+        rx_datagrams: u64,
+        sent_packets: u64,
+    ) {
+        self.last_black_holes = black_holes;
+        self.last_rx_datagrams = rx_datagrams;
+        self.last_sent_packets = sent_packets;
+        self.last_rx_at = now;
+        self.last_seen_at = now;
+        self.sent_at_last_rx = sent_packets;
+        if !self.is_penalized(now) {
+            self.penalty_until = None;
+            self.penalty_level = 0;
         }
     }
 
@@ -126,6 +137,25 @@ impl PathHealth {
         let secs = PENALTY_STEPS_SECS[self.penalty_level.min(PENALTY_STEPS_SECS.len() - 1)];
         self.penalty_until = Some(now + Duration::from_secs(secs));
         self.penalty_level = self.penalty_level.saturating_add(1);
+    }
+}
+
+fn ensure_capacity(map: &mut HashMap<FourTuple, PathHealth>, now: Instant) {
+    if map.len() < MAX_HEALTH_ENTRIES {
+        return;
+    }
+    map.retain(|_, h| {
+        h.is_penalized(now) || now.saturating_duration_since(h.last_seen_at) < STALE_HEALTH_AGE
+    });
+    while map.len() >= MAX_HEALTH_ENTRIES {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, h)| (h.is_penalized(now), h.last_seen_at))
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest);
     }
 }
 
@@ -143,6 +173,7 @@ pub struct PathSelectorStats {
 #[derive(Debug, Default)]
 pub struct BaoPathSelector {
     health: Mutex<HashMap<FourTuple, PathHealth>>,
+    allowed_direct_addrs: Option<HashSet<SocketAddr>>,
     blackhole_switches: AtomicU64,
     virtual_ip_demotions: AtomicU64,
     force_network_changes: AtomicU64,
@@ -153,11 +184,21 @@ impl BaoPathSelector {
         Self::default()
     }
 
-    /// Clears stale penalties when the caller explicitly forces a network
-    /// change (e.g. foreground resume or cellular/Wi-Fi handoff with the same
-    /// IP address). Returns the number of penalized entries cleared.
+    pub fn with_allowed_direct_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> Self {
+        let set: HashSet<SocketAddr> = addrs.into_iter().collect();
+        Self {
+            allowed_direct_addrs: (!set.is_empty()).then_some(set),
+            ..Self::default()
+        }
+    }
+
+    /// Clears stale penalties and resets silence baselines when the caller
+    /// explicitly forces a network change (e.g. foreground resume or
+    /// cellular/Wi-Fi handoff with the same IP address). Returns the number of
+    /// penalized entries cleared.
     pub fn on_force_network_change(&self) -> usize {
         self.force_network_changes.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
         let mut map = self.health.lock().unwrap_or_else(|e| e.into_inner());
         let mut cleared = 0usize;
         for entry in map.values_mut() {
@@ -165,6 +206,11 @@ impl BaoPathSelector {
                 cleared += 1;
             }
             entry.penalty_level = 0;
+            // Reset silence window so the very next `select()` does not
+            // immediately re-penalize before fresh probes have a chance to land.
+            entry.last_rx_at = now;
+            entry.last_seen_at = now;
+            entry.sent_at_last_rx = entry.last_sent_packets;
         }
         cleared
     }
@@ -198,29 +244,51 @@ impl BaoPathSelector {
         sent_packets: u64,
         rtt: Duration,
     ) -> (PathTier, i128) {
-        let is_ip = network_path.is_ip();
         let mut rtt_bias: i128 = 0;
         if network_path.addr_kind() == AddrKind::IpV6 {
             rtt_bias -= IPV6_RTT_ADVANTAGE.as_nanos() as i128;
         }
         let biased_rtt = (rtt.as_nanos() as i128).saturating_add(rtt_bias);
 
-        if !is_ip {
-            return (PathTier::Backup, biased_rtt);
+        let ip_addr = match network_path.remote() {
+            Addr::Relay(..) => return (PathTier::Backup, biased_rtt),
+            Addr::Custom(..) => return (PathTier::Primary, biased_rtt),
+            Addr::Ip(addr) => addr,
+        };
+
+        // Optional direct-address allowlist (strict proxy routing / NetBench).
+        // Skip disallowed direct paths entirely rather than demoting them so
+        // they are never selected as a fallback when no other path is ready yet.
+        if let Some(allowed) = self.allowed_direct_addrs.as_ref()
+            && !allowed.contains(&ip_addr)
+        {
+            return (PathTier::Disallowed, biased_rtt);
         }
 
         // Demote RFC 2544 / Fake-IP addresses below relays immediately.
-        if let Addr::Ip(addr) = network_path.remote()
-            && is_virtual_or_benchmark_ip(addr.ip())
-        {
+        if is_virtual_or_benchmark_ip(ip_addr.ip()) {
             self.virtual_ip_demotions.fetch_add(1, Ordering::Relaxed);
             return (PathTier::Demoted, biased_rtt);
         }
 
         let mut map = self.health.lock().unwrap_or_else(|e| e.into_inner());
+        if !map.contains_key(network_path) {
+            ensure_capacity(&mut map, now);
+        }
         let entry = map
             .entry(network_path.clone())
             .or_insert_with(|| PathHealth::new(now, black_holes, rx_datagrams, sent_packets));
+
+        // New connection to the same FourTuple starts `noq` counters at 0.
+        if rx_datagrams < entry.last_rx_datagrams
+            || sent_packets < entry.sent_at_last_rx
+            || black_holes < entry.last_black_holes
+        {
+            entry.reset_counters(now, black_holes, rx_datagrams, sent_packets);
+        } else {
+            entry.last_seen_at = now;
+            entry.last_sent_packets = sent_packets;
+        }
 
         let mut newly_penalized = false;
         if rx_datagrams > entry.last_rx_datagrams {
@@ -270,6 +338,9 @@ impl BaoPathSelector {
         let mut current_key: Option<(PathTier, i128)> = None;
         for &(path, black_holes, rx_datagrams, sent_packets, rtt) in candidates {
             let key = self.classify(now, path, black_holes, rx_datagrams, sent_packets, rtt);
+            if key.0 == PathTier::Disallowed {
+                continue;
+            }
             if current == Some(path) && current_key.is_none_or(|c| key < c) {
                 current_key = Some(key);
             }
@@ -311,6 +382,9 @@ impl PathSelector for BaoPathSelector {
                 stats.sent_packets,
                 stats.rtt,
             );
+            if key.0 == PathTier::Disallowed {
+                continue;
+            }
             if Some(network_path) == current && current_key.is_none_or(|c| key < c) {
                 current_key = Some(key);
             }
@@ -358,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_virtual_benchmark_ips_and_tunnel_names() {
+    fn detects_virtual_benchmark_ips() {
         assert!(is_virtual_or_benchmark_ip(IpAddr::V4(Ipv4Addr::new(
             198, 18, 0, 1
         ))));
@@ -377,13 +451,96 @@ mod tests {
             192, 168, 1, 10
         ))));
         assert!(!is_virtual_or_benchmark_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+    }
 
-        for name in ["utun0", "utun5", "tun0", "wintun", "wg0", "tailscale0"] {
-            assert!(is_tunnel_interface_name(name), "{name}");
+    #[test]
+    fn resets_baseline_on_counter_drop_and_force_change() {
+        let sel = BaoPathSelector::new();
+        let direct = ip_v4_path(192, 0, 2, 77, 45001);
+        let relay = relay_path();
+        let t0 = Instant::now();
+
+        // High counters from connection 1.
+        let _ = sel.select_from_slice(
+            t0,
+            None,
+            &[
+                (&direct, 2, 100, 120, Duration::from_millis(10)),
+                (&relay, 0, 5, 5, Duration::from_millis(80)),
+            ],
+        );
+
+        // Connection 2 starts fresh from lower counters -> baseline resets cleanly,
+        // so subsequent blackhole increment 0 -> 1 is detected immediately.
+        let _ = sel.select_from_slice(
+            t0 + Duration::from_millis(100),
+            Some(&direct),
+            &[
+                (&direct, 0, 2, 3, Duration::from_millis(10)),
+                (&relay, 0, 6, 6, Duration::from_millis(80)),
+            ],
+        );
+        let switched = sel.select_from_slice(
+            t0 + Duration::from_millis(200),
+            Some(&direct),
+            &[
+                (&direct, 1, 2, 10, Duration::from_millis(10)),
+                (&relay, 0, 7, 7, Duration::from_millis(80)),
+            ],
+        );
+        assert_eq!(switched.as_ref(), Some(&relay));
+        assert_eq!(sel.stats().blackhole_switches, 1);
+
+        // After forced network change, silence timer and sent baseline are reset
+        // so an immediate re-evaluation does not instantly re-penalize.
+        assert_eq!(sel.on_force_network_change(), 1);
+        let stayed = sel.select_from_slice(
+            t0 + Duration::from_secs(10),
+            Some(&direct),
+            &[
+                (&direct, 1, 2, 10, Duration::from_millis(10)),
+                (&relay, 0, 8, 8, Duration::from_millis(80)),
+            ],
+        );
+        assert!(stayed.is_none());
+        assert_eq!(sel.stats().penalized_paths, 0);
+    }
+
+    #[test]
+    fn health_map_stays_bounded_under_many_ephemeral_ports() {
+        let sel = BaoPathSelector::new();
+        let t0 = Instant::now();
+        for i in 0..(MAX_HEALTH_ENTRIES + 200) {
+            let port = (10_000 + (i % 50_000)) as u16;
+            let p = ip_v4_path(192, 0, 2, 1, port);
+            let _ = sel.classify(
+                t0 + Duration::from_millis(i as u64),
+                &p,
+                0,
+                1,
+                1,
+                Duration::from_millis(10),
+            );
         }
-        for name in ["en0", "eth0", "wlan0", "lo0"] {
-            assert!(!is_tunnel_interface_name(name), "{name}");
-        }
+        assert!(sel.health.lock().unwrap().len() <= MAX_HEALTH_ENTRIES);
+    }
+
+    #[test]
+    fn allowed_direct_addrs_demotes_other_direct_ips() {
+        let allowed_addr: SocketAddr = "127.0.0.1:49999".parse().unwrap();
+        let sel = BaoPathSelector::with_allowed_direct_addrs([allowed_addr]);
+        let proxy = FourTuple::from_remote(Addr::Ip(allowed_addr));
+        let other = ip_v4_path(127, 0, 0, 1, 50000);
+        let t0 = Instant::now();
+        let picked = sel.select_from_slice(
+            t0,
+            Some(&other),
+            &[
+                (&other, 0, 5, 5, Duration::from_millis(1)),
+                (&proxy, 0, 5, 5, Duration::from_millis(60)),
+            ],
+        );
+        assert_eq!(picked.as_ref(), Some(&proxy));
     }
 
     #[test]

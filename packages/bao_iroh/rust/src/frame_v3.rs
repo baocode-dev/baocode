@@ -24,7 +24,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 use zstd::{
-    bulk::{Compressor, Decompressor},
+    bulk::Compressor,
     dict::{DecoderDictionary, EncoderDictionary},
 };
 
@@ -190,14 +190,14 @@ pub fn encode(payload: &[u8], extra_flags: u8) -> Result<Vec<u8>, String> {
 
     let (codec, dict_id, body) = if payload.len() <= DICT_SIZE_MAX {
         match compress_with_dict(payload) {
-            Some(compressed) if compressed.len() + MIN_SAVINGS < payload.len() => {
+            Some(compressed) if compressed.len() + MIN_SAVINGS <= payload.len() => {
                 (CODEC_ZSTD_DICT, DICT_ID_V1, compressed)
             }
             _ => (CODEC_RAW, DICT_ID_NONE, payload.to_vec()),
         }
     } else {
         match compress_stateless(payload) {
-            Some(compressed) if compressed.len() + MIN_SAVINGS < payload.len() => {
+            Some(compressed) if compressed.len() + MIN_SAVINGS <= payload.len() => {
                 (CODEC_ZSTD, DICT_ID_NONE, compressed)
             }
             _ => (CODEC_RAW, DICT_ID_NONE, payload.to_vec()),
@@ -406,32 +406,30 @@ fn compress_with_dict(payload: &[u8]) -> Option<Vec<u8>> {
     compressor.compress(payload).ok()
 }
 
-/// Fast decompression path with strict `MAX_MESSAGE` bomb guard.
+/// Rejects declared Zstd content sizes above `MAX_MESSAGE` using `u64`
+/// arithmetic so 32-bit targets (e.g. `armv7-linux-androideabi`) cannot wrap
+/// values >= 4 GiB via `as usize`.
+fn check_declared_content_size(declared: Option<u64>) -> Result<(), String> {
+    if let Some(size) = declared
+        && size > MAX_MESSAGE as u64
+    {
+        return Err(format!(
+            "v3 frame declares {size} bytes, over {MAX_MESSAGE}"
+        ));
+    }
+    Ok(())
+}
+
+/// Safe streaming decompression with strict `MAX_MESSAGE` guard.
+/// Never preallocates based on the untrusted frame header's content size,
+/// preventing small frames claiming 32 MiB from causing OOM spikes.
 fn decompress_bounded(
     body: &[u8],
     dict: Option<&DecoderDictionary<'static>>,
 ) -> Result<Vec<u8>, String> {
-    // Fast bounded bulk attempt when frame header declares exact size <= MAX_MESSAGE.
-    let declared = zstd::zstd_safe::get_frame_content_size(body)
-        .ok()
-        .flatten()
-        .map(|n| n as usize);
-    if let Some(size) = declared {
-        if size > MAX_MESSAGE {
-            return Err(format!("v3 frame inflates past {MAX_MESSAGE} bytes"));
-        }
-        let res = match dict {
-            Some(d) => Decompressor::with_prepared_dictionary(d)
-                .map_err(|e| format!("zstd dict init failed: {e}"))?
-                .decompress(body, size),
-            None => Decompressor::new()
-                .map_err(|e| format!("zstd init failed: {e}"))?
-                .decompress(body, size),
-        };
-        return res.map_err(|e| format!("zstd decompress failed: {e}"));
-    }
+    let declared = zstd::zstd_safe::get_frame_content_size(body).ok().flatten();
+    check_declared_content_size(declared)?;
 
-    // Fallback streaming decoder for frames without declared content size.
     let mut out = Vec::with_capacity(body.len().saturating_mul(4).min(64 * 1024));
     match dict {
         Some(d) => {
@@ -577,7 +575,8 @@ pub(crate) mod tests {
     }
 
     /// Reproducible offline training command:
-    /// `cargo test --lib train_dict_v1 -- --ignored --nocapture`
+    /// `cargo test --lib --features dict-train train_dict_v1 -- --ignored --nocapture`
+    #[cfg(feature = "dict-train")]
     #[test]
     #[ignore]
     fn train_dict_v1() {
@@ -755,5 +754,27 @@ pub(crate) mod tests {
         let zeros = vec![0u8; MAX_MESSAGE + 1024];
         let bomb = compress_stateless(&zeros).unwrap();
         assert!(decode(CODEC_ZSTD, 0, bomb).is_err());
+
+        // 32-bit overflow guard: values >= 4 GiB must be rejected via u64 check.
+        assert!(check_declared_content_size(Some((1u64 << 32) + 100)).is_err());
+        assert!(check_declared_content_size(Some(MAX_MESSAGE as u64 + 1)).is_err());
+        assert!(check_declared_content_size(Some(MAX_MESSAGE as u64)).is_ok());
+
+        // Crafted Zstd frame header declaring 32 MiB with truncated body must fail
+        // cleanly without preallocating 32 MiB.
+        let mut fake_32mib = vec![0x28, 0xB5, 0x2F, 0xFD]; // Zstd magic
+        fake_32mib.push(0xA0); // FHD: FCS_Field_Size = 4 bytes (single_segment=0)
+        fake_32mib.push(0x00); // window descriptor
+        fake_32mib.extend_from_slice(&(MAX_MESSAGE as u32).to_le_bytes()); // declares 32 MiB
+        fake_32mib.extend_from_slice(&[0x01, 0x00, 0x00]); // tiny invalid/truncated block
+        assert!(decode(CODEC_ZSTD, 0, fake_32mib).is_err());
+
+        // Crafted Zstd frame header declaring > 4 GiB (8-byte FCS) rejected early.
+        let mut fake_over_4gib = vec![0x28, 0xB5, 0x2F, 0xFD];
+        fake_over_4gib.push(0xE0); // FHD: FCS_Field_Size = 8 bytes
+        fake_over_4gib.push(0x00); // window descriptor
+        fake_over_4gib.extend_from_slice(&((1u64 << 32) + 64).to_le_bytes());
+        fake_over_4gib.extend_from_slice(&[0x01, 0x00, 0x00]);
+        assert!(decode(CODEC_ZSTD, 0, fake_over_4gib).is_err());
     }
 }

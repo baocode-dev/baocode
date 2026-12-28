@@ -648,6 +648,7 @@ class IrohEndpoint {
     bool ip = true,
     bool portmap = true,
     List<String> externalAddrs = const [],
+    List<String> allowedDirectAddrs = const [],
     Duration keepAlive = const Duration(seconds: 5),
     Duration idleTimeout = const Duration(seconds: 20),
   }) async {
@@ -669,6 +670,8 @@ class IrohEndpoint {
         'ip': ip,
         'portmap': portmap,
         if (externalAddrs.isNotEmpty) 'externalAddrs': externalAddrs,
+        if (allowedDirectAddrs.isNotEmpty)
+          'allowedDirectAddrs': allowedDirectAddrs,
         'keepAliveMs': keepAlive.inMilliseconds,
         'idleTimeoutMs': idleTimeout.inMilliseconds,
       }),
@@ -751,6 +754,45 @@ class IrohEndpoint {
       ),
     );
     return _connectionFromJson(handle, data);
+  }
+
+  /// Attempts a QUIC 0-RTT connection and, when a cached TLS ticket is
+  /// available, sends [initialV3Payload] (with [initialV3Flags]) immediately
+  /// inside the 0-RTT flight before returning across FFI.
+  Future<(IrohConnection, IrohStreamV3?)> connect0RttV3(
+    IrohAddr addr, {
+    required List<int> initialV3Payload,
+    int initialV3Flags = 0,
+    String? alpn,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final hexPayload = [
+      for (final b in initialV3Payload) b.toRadixString(16).padLeft(2, '0'),
+    ].join();
+    final args = utf8.encode(
+      jsonEncode({
+        ...addr.toJson(),
+        if (alpn != null && alpn.trim().isNotEmpty) 'alpn': alpn.trim(),
+        'timeoutMs': timeout.inMilliseconds,
+        'initialV3Hex': hexPayload,
+        'initialV3Flags': initialV3Flags,
+      }),
+    );
+    final (handle, data) = await Iroh._done(
+      (req) => Iroh._withBytes(
+        args,
+        (pointer, len) => biEndpointConnect0Rtt(req, _handle, pointer, len),
+      ),
+    );
+    final conn = _connectionFromJson(handle, data);
+    final json = jsonDecode(utf8.decode(data));
+    final streamHandle = json is Map<String, Object?>
+        ? (json['initialStreamHandle'] as num?)?.toInt()
+        : null;
+    final stream = streamHandle == null
+        ? null
+        : IrohStreamV3._(streamHandle, isEarlyData: false);
+    return (conn, stream);
   }
 
   /// The connections taken, as they come; done once it closes. Only for

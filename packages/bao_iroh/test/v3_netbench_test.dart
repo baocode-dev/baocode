@@ -189,6 +189,10 @@ void main() {
     expect(stats.v3DictId, IrohFrameV3Flags.dictIdV1);
     expect(stats.v3DictSha256, hasLength(64));
 
+    // Clean loopback must stay on Cubic.
+    final connStats = await cConn.stats();
+    expect(connStats.selected?.ccMode, 'cubic');
+
     await cStream.finish();
     expect(await sStream.receive(), isNull);
     cStream.release();
@@ -205,18 +209,7 @@ void main() {
       enable0Rtt: true,
       portmap: false,
     );
-    final client = await IrohEndpoint.bind(
-      secret: _secret(),
-      alpn: _v3Alpn,
-      sessionCachePath: '/tmp/bao-test-tickets.bin',
-      portmap: false,
-    );
     addTearDown(server.close);
-    addTearDown(client.close);
-
-    final cInfo = await client.info();
-    expect(cInfo.sessionCache?.mode, 'in_memory_per_endpoint');
-    expect(cInfo.sessionCache?.crossProcessTickets, isFalse);
 
     final port = int.parse(
       _loopback(await server.info())
@@ -224,13 +217,26 @@ void main() {
           .split(':')
           .last,
     );
-    // Add modest RTT so the 0-RTT stream frame arrives before the 1-RTT
-    // handshake completes on loopback.
+    // Pin client direct selection to the 80ms RTT proxy so iroh cannot
+    // bypass it onto cached loopback/LAN between connection 1 and connection 2.
     final proxy = await _DartImpairedUdpProxy.start(
       port,
-      rtt: const Duration(milliseconds: 80),
+      rtt: const Duration(milliseconds: 200),
     );
     addTearDown(proxy.close);
+    final client = await IrohEndpoint.bind(
+      secret: _secret(),
+      alpn: _v3Alpn,
+      sessionCachePath: '/tmp/bao-test-tickets.bin',
+      allowedDirectAddrs: ['127.0.0.1:${proxy.port}'],
+      portmap: false,
+    );
+    addTearDown(client.close);
+
+    final cInfo = await client.info();
+    expect(cInfo.sessionCache?.mode, 'in_memory_per_endpoint');
+    expect(cInfo.sessionCache?.crossProcessTickets, isFalse);
+
     final addr = IrohAddr(server.id, addrs: ['127.0.0.1:${proxy.port}']);
     final incomingIt = StreamIterator(server.incoming);
 
@@ -245,23 +251,26 @@ void main() {
       await st.sendMicroPong(
         ByteData.sublistView(f!.payload).getUint64(1, Endian.big),
       );
-      await s1.handshakeConfirmed;
-      return (s1, f.isEarlyData);
+      final sConf = await s1.handshakeConfirmed;
+      return (s1, f.isEarlyData, sConf);
     }();
     final st1 = await c1.openV3();
     await st1.sendMicroPing(1);
     expect((await st1.receive())!.isMicroControl, isTrue);
-    final (s1, firstEarly) = await s1StreamFut;
+    final (s1, firstEarly, sConf1) = await s1StreamFut;
     expect(firstEarly, isFalse);
+    // Pure 1-RTT connection accepted under enable0Rtt=true must NOT report 0-RTT.
+    expect(sConf1.zeroRttAccepted, isFalse);
+    expect(sConf1.zeroRttStatus, 'completed1Rtt');
     // Allow NewSessionTicket delivery across the 80ms RTT before closing.
     await Future<void>.delayed(const Duration(milliseconds: 250));
     st1.release();
     c1.close();
     await s1.closed;
 
-    // Second connection on same endpoint: real 0-RTT!
-    final c2 = await client.connect0Rtt(addr, alpn: _v3Alpn);
-    expect(c2.zeroRttAttempted, isTrue);
+    // Pre-start the server accept loop BEFORE dialing c2 (matching production
+    // hosts) so accept_bi() runs while the TLS handshake is still in progress
+    // and noq reports recv.is_0rtt() == true.
     final s2StreamFut = () async {
       await incomingIt.moveNext();
       final s2 = incomingIt.current;
@@ -273,19 +282,26 @@ void main() {
       final conf = await s2.handshakeConfirmed;
       return (s2, st.isEarlyData, f.isEarlyData, conf);
     }();
-    final st2 = await c2.openV3();
-    await st2.sendMicroPing(2);
+    final pingBody = ByteData(9)
+      ..setUint8(0, IrohFrameV3Flags.microPingType)
+      ..setUint64(1, 2, Endian.big);
+    final (c2, st2Maybe) = await client.connect0RttV3(
+      addr,
+      alpn: _v3Alpn,
+      initialV3Payload: pingBody.buffer.asUint8List(),
+      initialV3Flags: IrohFrameV3Flags.microControl,
+    );
+    expect(c2.zeroRttAttempted, isTrue);
+    final st2 = st2Maybe!;
     final conf2 = await c2.handshakeConfirmed;
     expect(conf2.confirmed, isTrue);
     expect(conf2.zeroRttAccepted, isTrue);
     expect((await st2.receive())!.isMicroControl, isTrue);
     final (s2, streamEarly, frameEarly, sConf2) = await s2StreamFut;
-    // Frame-level flag always matches the TLS-authoritative stream flag.
-    // On loopback, iroh's RemoteStateActor caches the server's direct addr from
-    // connection 1 so connection 2's 1-RTT can finish between Dart FFI hops;
-    // exact `recv.is_0rtt() == true` is asserted in Rust netbench.rs.
-    expect(frameEarly, streamEarly);
+    expect(streamEarly, isTrue);
+    expect(frameEarly, isTrue);
     expect(sConf2.confirmed, isTrue);
+    expect(sConf2.zeroRttAccepted, isTrue);
 
     st2.release();
     c2.close();
@@ -293,66 +309,69 @@ void main() {
     await incomingIt.cancel();
   });
 
-  test('forceNetworkChange triggers and exposes pathSelector telemetry', () async {
-    final server = await IrohEndpoint.bind(
-      secret: _secret(),
-      alpn: _v3Alpn,
-      accept: true,
-      portmap: false,
-    );
-    final client = await IrohEndpoint.bind(
-      secret: _secret(),
-      alpn: _v3Alpn,
-      portmap: false,
-    );
-    addTearDown(server.close);
-    addTearDown(client.close);
+  test(
+    'forceNetworkChange triggers and impaired UDP switches CC to bbr3',
+    () async {
+      final server = await IrohEndpoint.bind(
+        secret: _secret(),
+        alpn: _v3Alpn,
+        accept: true,
+        portmap: false,
+      );
+      addTearDown(server.close);
 
-    final forced = await client.forceNetworkChange();
-    expect(forced.triggered, isTrue);
-    expect(forced.upstreamMajorForceAvailable, isFalse);
-    expect(forced.pathSelector?.forceNetworkChanges, greaterThanOrEqualTo(1));
+      final port = int.parse(
+        _loopback(await server.info())
+            .firstWhere((a) => a.startsWith('127.'))
+            .split(':')
+            .last,
+      );
+      final proxy = await _DartImpairedUdpProxy.start(
+        port,
+        rtt: const Duration(milliseconds: 120),
+        lossRate: 0.01,
+      );
+      addTearDown(proxy.close);
 
-    final port = int.parse(
-      _loopback(await server.info())
-          .firstWhere((a) => a.startsWith('127.'))
-          .split(':')
-          .last,
-    );
-    final proxy = await _DartImpairedUdpProxy.start(
-      port,
-      rtt: const Duration(milliseconds: 120),
-      lossRate: 0.01,
-    );
-    addTearDown(proxy.close);
+      final client = await IrohEndpoint.bind(
+        secret: _secret(),
+        alpn: _v3Alpn,
+        allowedDirectAddrs: ['127.0.0.1:${proxy.port}'],
+        portmap: false,
+      );
+      addTearDown(client.close);
 
-    final accepted = server.incoming.first;
-    final cConn = await client.connect(
-      IrohAddr(server.id, addrs: ['127.0.0.1:${proxy.port}']),
-      alpn: _v3Alpn,
-    );
-    final sConn = await accepted;
+      final forced = await client.forceNetworkChange();
+      expect(forced.triggered, isTrue);
+      expect(forced.upstreamMajorForceAvailable, isFalse);
+      expect(forced.pathSelector?.forceNetworkChanges, greaterThanOrEqualTo(1));
 
-    final cStream = await cConn.openV3();
-    final sStreamFut = sConn.acceptV3();
-    for (var i = 0; i < 6; i++) {
-      await cStream.sendMicroPing(i);
-    }
-    final sStream = await sStreamFut;
-    for (var i = 0; i < 6; i++) {
-      final f = await sStream.receive();
-      expect(f!.isMicroControl, isTrue);
-    }
-    final stats = await cConn.stats();
-    expect(proxy.forwardedPackets, greaterThan(0));
-    expect(stats.pathSelector?.forceNetworkChanges, greaterThanOrEqualTo(1));
-    // Note: without PinToAddrSelector (verified in Rust netbench.rs), iroh may
-    // migrate onto direct loopback via QNT candidates and stay in 'cubic'.
-    expect(stats.selected?.ccMode, anyOf('cubic', 'bbr3'));
+      final accepted = server.incoming.first;
+      final cConn = await client.connect(
+        IrohAddr(server.id, addrs: ['127.0.0.1:${proxy.port}']),
+        alpn: _v3Alpn,
+      );
+      final sConn = await accepted;
 
-    cStream.release();
-    sStream.release();
-    cConn.close();
-    await sConn.closed;
-  });
+      final cStream = await cConn.openV3();
+      final sStreamFut = sConn.acceptV3();
+      for (var i = 0; i < 6; i++) {
+        await cStream.sendMicroPing(i);
+      }
+      final sStream = await sStreamFut;
+      for (var i = 0; i < 6; i++) {
+        final f = await sStream.receive();
+        expect(f!.isMicroControl, isTrue);
+      }
+      final stats = await cConn.stats();
+      expect(proxy.forwardedPackets, greaterThan(0));
+      expect(stats.pathSelector?.forceNetworkChanges, greaterThanOrEqualTo(1));
+      expect(stats.selected?.ccMode, 'bbr3');
+
+      cStream.release();
+      sStream.release();
+      cConn.close();
+      await sConn.closed;
+    },
+  );
 }
