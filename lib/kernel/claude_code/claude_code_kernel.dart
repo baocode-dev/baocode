@@ -326,6 +326,7 @@ class ClaudeCodeKernel
   final ProviderEnvironment _providerEnvironment;
   final Duration interruptTimeout;
   Timer? _cancelWatchdog;
+  String? _cancelWatchdogTurnId;
 
   static Future<String?> _usageOn() async => null;
 
@@ -1323,6 +1324,7 @@ class ClaudeCodeKernel
   void _clearCancelWatchdog() {
     _cancelWatchdog?.cancel();
     _cancelWatchdog = null;
+    _cancelWatchdogTurnId = null;
   }
 
   void _teardown() {
@@ -2023,7 +2025,7 @@ class ClaudeCodeKernel
     if (turn == null) return;
     _stoppedTurns.add(turn);
     _endTurn(interrupted: true);
-    _interruptAndRecover();
+    _interruptAndRecover(turnId: turn);
   }
 
   @override
@@ -2039,11 +2041,12 @@ class ClaudeCodeKernel
   /// process if it fails to acknowledge or remains stuck in `running` state
   /// past [_interruptTimeout], re-dispatching any follow-up turn onto a fresh
   /// process.
-  void _interruptAndRecover() {
+  void _interruptAndRecover({String? turnId}) {
     final transport = _transport;
     final control = _control;
     if (!_running || transport == null || control == null) return;
     _clearCancelWatchdog();
+    _cancelWatchdogTurnId = turnId;
     unawaited(
       control
           .request('interrupt', const {}, interruptTimeout)
@@ -2051,14 +2054,16 @@ class ClaudeCodeKernel
             (_) {
               if (_disposed ||
                   !identical(_transport, transport) ||
-                  !_cliWorking) {
+                  !_cliWorking ||
+                  (turnId != null && _cancelWatchdogTurnId != turnId)) {
                 return;
               }
-              _clearCancelWatchdog();
+              _cancelWatchdog?.cancel();
               _cancelWatchdog = Timer(interruptTimeout, () {
                 if (_disposed ||
                     !identical(_transport, transport) ||
-                    !_cliWorking) {
+                    !_cliWorking ||
+                    (turnId != null && _cancelWatchdogTurnId != turnId)) {
                   return;
                 }
                 _recoverFromStuckInterrupt(transport);
@@ -2965,9 +2970,17 @@ class ClaudeCodeKernel
 
   // --- Output -------------------------------------------------------------------------
 
+  bool _isStaleResult(Map<String, Object?> message) {
+    if (message['type'] != 'result') return false;
+    final turnId = message['turn_id'];
+    return turnId is String && turnId.isNotEmpty && turnId != _turn;
+  }
+
   void _receive(Map<String, Object?> message) {
     if (_control?.receive(message) ?? false) return;
-    _usage?.receive(message);
+    if (!(_isStaleResult(message) && _turn != null)) {
+      _usage?.receive(message);
+    }
     if (message['type'] == 'stream_event') {
       final told = _toldContext;
       _toldContext = _usage?.mainContextTokens ?? _toldContext;
@@ -3126,6 +3139,8 @@ class ClaudeCodeKernel
             contextRequest: _usage?.mainContextRequest,
           );
         }
+      case 'system' when message['subtype'] == 'output_reported':
+        _outputReported(message);
       case 'assistant':
         final told = _toldContext;
         if (_countRequest(message)) _reportStats();
@@ -3424,7 +3439,14 @@ class ClaudeCodeKernel
   }
 
   void _result(Map<String, Object?> message) {
-    _clearCancelWatchdog();
+    final stale = _isStaleResult(message);
+    final resultTurnId = message['turn_id'];
+    final matchesWatchdog =
+        !stale ||
+        (resultTurnId is String &&
+            resultTurnId.isNotEmpty &&
+            resultTurnId == _cancelWatchdogTurnId);
+    if (matchesWatchdog) _clearCancelWatchdog();
     // The session's cost so far: the turn's is what it grew by (all of it
     // when it fell, the CLI having started over). On the first result of a
     // resumed session without an explicit turn_cost_usd, treat total_cost_usd
@@ -3438,6 +3460,12 @@ class ClaudeCodeKernel
         turnCost = _cost! >= before ? _cost! - before : _cost;
       }
       _reportStats();
+    }
+    if (stale) {
+      if (_turn == null) {
+        unawaited(_refreshContext(completed: _custom == null || _onPlugin));
+      }
+      return;
     }
     if (_onPlugin) {
       if (message['turn_cost_usd'] case final num cost
@@ -3519,6 +3547,32 @@ class ClaudeCodeKernel
     }
   }
 
+  void _outputReported(Map<String, Object?> message) {
+    final turn = _turn;
+    if (turn == null) return;
+    final turnId = message['turn_id'];
+    if (turnId is String && turnId.isNotEmpty && turnId != turn) return;
+    final raw = message['output'];
+    if (raw is! Map) return;
+    final tokens = claudeInt(raw['tokens']);
+    if (tokens == null || tokens < 0) return;
+    final tokensPerSecond = switch (raw['tokens_per_second']) {
+      final num n when n.isFinite && n > 0 => n.toDouble(),
+      _ => null,
+    };
+    final estimated = switch (raw['estimated_tokens_per_second']) {
+      final num n when n.isFinite && n > 0 => n.toDouble(),
+      _ => null,
+    };
+    _translator.reportOutput(
+      TurnOutput(
+        tokens: tokens,
+        tokensPerSecond: tokensPerSecond,
+        estimatedTokensPerSecond: estimated,
+      ),
+    );
+  }
+
   TurnUsage _turnUsageFromResult(
     Map<Object?, Object?> usage, {
     double? costUsd,
@@ -3536,10 +3590,15 @@ class ClaudeCodeKernel
         n,
       _ => null,
     };
+    final tokensPerSecond = switch (usage['tokens_per_second']) {
+      final num n when n.isFinite && n > 0 => n.toDouble(),
+      _ => null,
+    };
     return TurnUsage(
       inputTokens: totalOnly != null ? null : input,
       outputTokens: totalOnly != null ? null : output,
       totalTokens: totalOnly,
+      tokensPerSecond: tokensPerSecond,
       costUsd: costUsd,
     );
   }

@@ -375,6 +375,7 @@ class ClaudeTranslator {
   /// last reported.
   final OutputMeter _meter = OutputMeter();
   DateTime? _outputReported;
+  TurnOutput? _reportedOutput;
 
   /// How often what is written is reported, at most, while it streams.
   static const _outputEvery = Duration(milliseconds: 250);
@@ -1151,8 +1152,15 @@ class ClaudeTranslator {
     _reportOutput(now);
   }
 
-  void _reportOutput([DateTime? now]) {
+  void reportOutput(TurnOutput output) {
     if (replaying) return;
+    _reportedOutput = output;
+    _outputReported = DateTime.now();
+    emit(OutputReported(nextSeq(), output));
+  }
+
+  void _reportOutput([DateTime? now]) {
+    if (replaying || _reportedOutput != null) return;
     _outputReported = now ?? DateTime.now();
     emit(OutputReported(nextSeq(), _meter.output));
   }
@@ -1170,11 +1178,13 @@ class ClaudeTranslator {
       // Cut off before its count: as guessed.
       tokens: _messageCounted ? output : null,
       // Its text's and calls', told apart from its thoughts'.
-      written: switch (_messageThinking) {
-        final thinking? => output - thinking,
-        null when !_messageThought => output,
-        null => null,
-      },
+      written: !_messageCounted
+          ? null
+          : switch (_messageThinking) {
+              final thinking? => output - thinking,
+              null when !_messageThought => output,
+              null => null,
+            },
     );
     _messageUsage = {};
     _messageCounted = false;
@@ -1191,6 +1201,7 @@ class ClaudeTranslator {
     _turnInput = _turnOutput = 0;
     _meter.begin();
     _outputReported = null;
+    _reportedOutput = null;
   }
 
   /// What the turn's requests spent, as streamed; null when none streamed.
@@ -1200,15 +1211,17 @@ class ClaudeTranslator {
       : TurnUsage(
           inputTokens: _turnInput,
           outputTokens: _turnOutput,
-          tokensPerSecond: _meter.averageSpeed,
+          tokensPerSecond: averageSpeed,
         );
 
   /// How fast the turn wrote, on average, as streamed: for a turn whose
   /// messages told no usage (Antigravity's), whose result alone counts it.
-  double? get averageSpeed => _meter.averageSpeed;
+  double? get averageSpeed =>
+      _reportedOutput?.tokensPerSecond ?? _meter.averageSpeed;
 
   /// Fallback estimated output speed for turns that never reached timed warm-up.
-  double? get estimatedSpeed => _meter.estimatedSpeed;
+  double? get estimatedSpeed =>
+      _reportedOutput?.estimatedTokensPerSecond ?? _meter.estimatedSpeed;
 
   void _completeThought(String id, String? whole) {
     final streamed = _thoughts.remove(id)?.toString() ?? '';

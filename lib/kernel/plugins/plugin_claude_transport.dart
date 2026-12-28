@@ -1307,12 +1307,19 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       return;
     }
 
-    _closeOpen(stopReason: 'end_turn');
-    _flushPendingRemoteCalls();
-    _cancelAllInteractions();
     final interrupted = turn.cancelled || (ended?.interrupted ?? false);
+    final emitEvents = !turn.cancelled;
+    _closeOpen(
+      stopReason: interrupted ? null : 'end_turn',
+      emitEvents: emitEvents,
+    );
+    _flushPendingRemoteCalls(emitEvents: emitEvents);
+    _cancelAllInteractions();
     final error = turn.error;
-    _settleCalls(interrupted: interrupted || error != null);
+    _settleCalls(
+      interrupted: interrupted || error != null,
+      emitEvents: emitEvents,
+    );
     _pruneRemoteCalls();
     if (interrupted) {
       _store.append({
@@ -1406,8 +1413,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     final durationMs =
         ended?.worked?.inMilliseconds ??
         DateTime.now().difference(turn.startedAt).inMilliseconds;
+    final tokensPerSecond = switch (usage?.tokensPerSecond) {
+      final double speed when speed.isFinite && speed > 0 => speed,
+      _ => null,
+    };
     _emit({
       'type': 'result',
+      'turn_id': turn.id,
       'subtype': interrupted || error != null
           ? 'error_during_execution'
           : 'success',
@@ -1423,6 +1435,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         'cache_creation_input_tokens': usage?.cacheCreationTokens ?? 0,
         'reasoning_tokens': usage?.reasoningTokens ?? 0,
         'total_tokens': ?totalOnlyTokens,
+        'tokens_per_second': ?tokensPerSecond,
       },
       if (effectiveModel case final model?)
         'modelUsage': {
@@ -1437,7 +1450,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (_plugin?.health.status == KernelHealthStatus.failed) {
       _disposePlugin();
     }
-    if (error == null && (!interrupted || turn.cancelled)) _next();
+    if (turn.cancelled || (error == null && !interrupted)) _next();
   }
 
   Future<String?> _writeHandoffTranscript(
@@ -1963,8 +1976,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             ..startCostUsd = _costUsd ?? 0
             ..statsCostUpdated = false;
         }
+        if (turn?.cancelled == true) break;
         _emit({'type': 'system', 'subtype': 'status', 'status': 'requesting'});
       case ActivityReported(:final activity):
+        if (_turn?.cancelled == true) break;
         final status = switch (activity?.kind) {
           KernelActivityKind.compacting => 'compacting',
           KernelActivityKind.waiting ||
@@ -1975,10 +1990,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         };
         _emit({'type': 'system', 'subtype': 'status', 'status': status});
       case ItemUpserted(:final id, :final item, :final streaming):
+        if (_turn?.cancelled == true) break;
         _handleItem(id, item, streaming: streaming, completed: false);
       case TextDelta(:final id, :final offset, :final text):
+        if (_turn?.cancelled == true) break;
         _handleTextDelta(id, offset, text);
       case ItemCompleted(:final id, :final item):
+        if (_turn?.cancelled == true) break;
         if (item != null) {
           _handleItem(id, item, streaming: false, completed: true);
         } else if (_activeMessage?.byItemId[id] case final block?) {
@@ -1987,6 +2005,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           _finishTrackedCall(call, output: call.lastOutput, isError: false);
         }
       case InteractionRequested(:final request):
+        if (_turn?.cancelled == true) break;
         _closeOpen();
         _handleInteractionRequest(request);
       case InteractionResolved(:final requestId):
@@ -2049,7 +2068,21 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             _hasCapability(_plugin, KernelCapability.backgroundTasks)) {
           _reportBackgroundCommands(tasks);
         }
+      case OutputReported(:final output):
+        if (_turn case final turn? when !turn.cancelled) {
+          _emit({
+            'type': 'system',
+            'subtype': 'output_reported',
+            'turn_id': turn.id,
+            'output': {
+              'tokens': output.tokens,
+              'tokens_per_second': ?output.tokensPerSecond,
+              'estimated_tokens_per_second': ?output.estimatedTokensPerSecond,
+            },
+          });
+        }
       case ItemRemoved(:final id):
+        if (_turn?.cancelled == true) break;
         _handleItemRemoved(id);
       case HistoryPrepended() ||
           QueueReordered() ||
@@ -2058,7 +2091,6 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           PlanWritten() ||
           ChangesReverted() ||
           Rewound() ||
-          OutputReported() ||
           GoalReported():
         break;
     }
@@ -2401,7 +2433,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     });
   }
 
-  void _closeOpen({String? stopReason}) {
+  void _closeOpen({String? stopReason, bool emitEvents = true}) {
     final msg = _activeMessage;
     if (msg == null) return;
     _activeMessage = null;
@@ -2420,15 +2452,21 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     for (final block in startedBlocks) {
       if (!block.stopped) {
         block.stopped = true;
-        _emitStreamEvent({'type': 'content_block_stop', 'index': block.index});
+        if (emitEvents) {
+          _emitStreamEvent({
+            'type': 'content_block_stop',
+            'index': block.index,
+          });
+        }
       }
     }
-    _emitStreamEvent({
-      'type': 'message_delta',
-      'delta': {'stop_reason': stopReason, 'stop_sequence': null},
-      'usage': const {'output_tokens': 0},
-    });
-    _emitStreamEvent({'type': 'message_stop'});
+    if (emitEvents) {
+      _emitStreamEvent({
+        'type': 'message_delta',
+        'delta': {'stop_reason': stopReason, 'stop_sequence': null},
+      });
+      _emitStreamEvent({'type': 'message_stop'});
+    }
     final allContent = <Map<String, Object?>>[
       for (final block in startedBlocks)
         if (block.kind == _BlockKind.thinking)
@@ -2448,13 +2486,15 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (persistedContent.isEmpty) {
       // Omit unsigned thinking from SessionStore so Anthropic does not reject
       // the session if handed back to Claude Code.
-      _emit({
-        'type': 'assistant',
-        'kernelId': pluginId,
-        'message': _assistantMessage(msg.messageId, allContent),
-        'parent_tool_use_id': null,
-        'uuid': newUuid(),
-      });
+      if (emitEvents) {
+        _emit({
+          'type': 'assistant',
+          'kernelId': pluginId,
+          'message': _assistantMessage(msg.messageId, allContent),
+          'parent_tool_use_id': null,
+          'uuid': newUuid(),
+        });
+      }
       return;
     }
     final entry = _store.append({
@@ -2462,13 +2502,15 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       'kernelId': pluginId,
       'message': _assistantMessage(msg.messageId, persistedContent),
     });
-    _emit({
-      'type': 'assistant',
-      'kernelId': pluginId,
-      'message': _assistantMessage(msg.messageId, allContent),
-      'parent_tool_use_id': null,
-      'uuid': entry['uuid'],
-    });
+    if (emitEvents) {
+      _emit({
+        'type': 'assistant',
+        'kernelId': pluginId,
+        'message': _assistantMessage(msg.messageId, allContent),
+        'parent_tool_use_id': null,
+        'uuid': entry['uuid'],
+      });
+    }
   }
 
   void _emitStreamEvent(Map<String, Object?> event) => _emit({
@@ -2491,20 +2533,26 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     'usage': const {'input_tokens': 0, 'output_tokens': 0},
   };
 
-  void _emitAssistant(String id, List<Map<String, Object?>> content) {
+  void _emitAssistant(
+    String id,
+    List<Map<String, Object?>> content, {
+    bool emitEvents = true,
+  }) {
     final message = _assistantMessage(id, content);
     final entry = _store.append({
       'type': 'assistant',
       'kernelId': pluginId,
       'message': message,
     });
-    _emit({
-      'type': 'assistant',
-      'kernelId': pluginId,
-      'message': entry['message'],
-      'parent_tool_use_id': null,
-      'uuid': entry['uuid'],
-    });
+    if (emitEvents) {
+      _emit({
+        'type': 'assistant',
+        'kernelId': pluginId,
+        'message': entry['message'],
+        'parent_tool_use_id': null,
+        'uuid': entry['uuid'],
+      });
+    }
   }
 
   void _handleToolCallItem(
@@ -2866,6 +2914,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     Map<String, Object?>? structured,
     List<ImageAttachment> images = const [],
     List<String> imageFiles = const [],
+    bool emitEvents = true,
   }) {
     if (call.done) return;
     call.done = true;
@@ -2892,13 +2941,15 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       'message': message,
       'toolUseResult': ?structured,
     });
-    _emit({
-      'type': 'user',
-      'message': entry['message'],
-      'parent_tool_use_id': null,
-      'uuid': entry['uuid'],
-      'tool_use_result': ?structured,
-    });
+    if (emitEvents) {
+      _emit({
+        'type': 'user',
+        'message': entry['message'],
+        'parent_tool_use_id': null,
+        'uuid': entry['uuid'],
+        'tool_use_result': ?structured,
+      });
+    }
   }
 
   static Object _buildToolResultContent({
@@ -2963,7 +3014,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     return text.isEmpty && isError ? '(no output)' : text;
   }
 
-  void _settleCalls({required bool interrupted}) {
+  void _settleCalls({required bool interrupted, bool emitEvents = true}) {
     for (final call in _calls.values) {
       if (call.told && !call.done) {
         final remoteEntry = call.remoteCallId != null
@@ -2980,6 +3031,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             structured: _structuredForRemote(remoteResult),
             images: call.lastImages,
             imageFiles: call.lastImageFiles,
+            emitEvents: emitEvents,
           );
           continue;
         }
@@ -2997,10 +3049,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           isError: interrupted,
           images: call.lastImages,
           imageFiles: call.lastImageFiles,
+          emitEvents: emitEvents,
         );
       }
     }
-    _settleRemoteCalls(interrupted: interrupted);
+    _settleRemoteCalls(interrupted: interrupted, emitEvents: emitEvents);
   }
 
   static ({String name, Map<String, Object?> input}) _claudeToolFor(
@@ -4176,8 +4229,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         _cancelRemoteWorkspace();
         _pruneRemoteCalls(clearStreamTools: true);
         unawaited(_flushRemoteStore());
+        final turnId = message['uuid'];
         _emit({
           'type': 'result',
+          if (turnId is String && turnId.isNotEmpty) 'turn_id': turnId,
           'subtype': 'error_during_execution',
           'is_error': true,
           'result': _cleanError(error),
@@ -4788,7 +4843,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     _settledRemoteCallIds.add(callId);
   }
 
-  void _settleRemoteCalls({required bool interrupted}) {
+  void _settleRemoteCalls({required bool interrupted, bool emitEvents = true}) {
     for (final entry in List.of(_remoteCalls)) {
       entry.synthTimer?.cancel();
       entry.synthTimer = null;
@@ -4812,6 +4867,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
               ? '[Tool call interrupted: no result]'
               : '(no output)',
           isError: interrupted,
+          emitEvents: emitEvents,
         );
       } else if (entry.result == null) {
         // Retire unsynthesized in-flight calls once the turn ends so a late
@@ -4856,6 +4912,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
+  bool get _emitEvents => _turn?.cancelled != true;
+
   void _onRemoteCallStarted(RemoteMcpCallStart call) {
     if (_closed) return;
     _settledRemoteCallIds.remove(call.callId);
@@ -4879,7 +4937,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (!_isClaudeStream && !entry.observedByPlugin) {
       entry.synthTimer = Timer(_remoteStartSynthDelay, () {
         if (_closed || entry.observedByPlugin || entry.synthesized) return;
-        _synthesizeRemoteEntry(entry);
+        _synthesizeRemoteEntry(entry, emitEvents: _emitEvents);
       });
     }
   }
@@ -4911,24 +4969,27 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     entry.result = result;
     if (entry.observedByPlugin) return;
     if (entry.synthesized && !entry.resultConsumed) {
-      _finishSynthesizedRemoteEntry(entry);
+      _finishSynthesizedRemoteEntry(entry, emitEvents: _emitEvents);
       return;
     }
     if (!_isClaudeStream) {
       final target = entry;
       target.synthTimer = Timer(_remoteFinishSynthDelay, () {
         if (_closed || target.observedByPlugin || target.resultConsumed) return;
-        _synthesizeRemoteEntry(target);
+        _synthesizeRemoteEntry(target, emitEvents: _emitEvents);
       });
     }
   }
 
-  void _synthesizeRemoteEntry(_RemoteCallEntry entry) {
+  void _synthesizeRemoteEntry(
+    _RemoteCallEntry entry, {
+    bool emitEvents = true,
+  }) {
     if (_closed || entry.observedByPlugin) return;
     entry.synthTimer?.cancel();
     entry.synthTimer = null;
     if (!entry.synthesized) {
-      if (!_isClaudeStream) _closeOpen();
+      if (!_isClaudeStream) _closeOpen(emitEvents: emitEvents);
       entry.synthesized = true;
       final claudeId =
           entry.claudeId ?? _makeToolId('rmcp_${entry.start.callId}');
@@ -4944,14 +5005,17 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           'name': entry.start.claudeToolName,
           'input': emitInput,
         },
-      ]);
+      ], emitEvents: emitEvents);
     }
     if (entry.result != null && !entry.resultConsumed) {
-      _finishSynthesizedRemoteEntry(entry);
+      _finishSynthesizedRemoteEntry(entry, emitEvents: emitEvents);
     }
   }
 
-  void _finishSynthesizedRemoteEntry(_RemoteCallEntry entry) {
+  void _finishSynthesizedRemoteEntry(
+    _RemoteCallEntry entry, {
+    bool emitEvents = true,
+  }) {
     final result = entry.result;
     final claudeId = entry.claudeId;
     if (result == null || claudeId == null || entry.resultConsumed) return;
@@ -4970,14 +5034,15 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       contentBlocks: _remoteImageOrTextBlocks(result),
       isError: result.isError,
       structured: _structuredForRemote(result),
+      emitEvents: emitEvents,
     );
   }
 
-  void _flushPendingRemoteCalls() {
+  void _flushPendingRemoteCalls({bool emitEvents = true}) {
     for (final entry in List.of(_remoteCalls)) {
       if (entry.observedByPlugin || entry.resultConsumed) continue;
       if (entry.result != null) {
-        _synthesizeRemoteEntry(entry);
+        _synthesizeRemoteEntry(entry, emitEvents: emitEvents);
       }
     }
   }
