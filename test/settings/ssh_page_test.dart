@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:bao_remote/claude.dart' show ClaudeUnavailable;
 import 'package:bao_remote/client.dart';
 import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/l10n/l10n.dart';
@@ -167,6 +168,42 @@ void main() {
       await tester.runAsync(gpu.close);
     },
   );
+
+  testWidgets('a version error keeps the manual check available', (
+    tester,
+  ) async {
+    final connector = MemoryConnector(dir.path);
+    final hosts = SshHosts.instance = SshHosts(connect: connector.call);
+    settings.setCore('gpu', SshCore.cli);
+    final gpu = hosts['gpu'];
+    await tester.runAsync(() => gpu.ready);
+    connector.links.single.server.peer.handlers[RemoteProtocol.claudeUpdate] =
+        (params, _) async {
+          if (params case {'check': true}) {
+            return {'latest': false, 'version': '2.1.353'};
+          }
+          throw const ClaudeUnavailable('Version probe failed');
+        };
+    await pumpPage(tester);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Version probe failed'), findsOneWidget);
+    final updates = find.bySemanticsLabel('gpu, CLI Updates');
+    await tester.tap(updates);
+    await tester.pumpAndSettle();
+    expect(find.text('Only Stable'), findsNothing);
+    await tester.tap(find.text('Check for Updates'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2.1.353'), findsOneWidget);
+    expect(find.textContaining('Version probe failed'), findsNothing);
+    await tester.tap(updates);
+    await tester.pumpAndSettle();
+    expect(find.text('Only Stable'), findsOneWidget);
+    await tester.runAsync(gpu.close);
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('only a connected CLI has channel and manual checks', (
     tester,

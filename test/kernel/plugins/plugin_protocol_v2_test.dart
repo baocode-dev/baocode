@@ -1652,6 +1652,7 @@ void main() {
     });
 
     test('PluginProcess.stop() before session_state_changed:running still ends claude-stream turn', () async {
+      final rawMessageSent = Completer<void>();
       final process = PluginProcess(
         pluginId: 'agy-early-stop',
         pluginDir: temp.path,
@@ -1670,6 +1671,7 @@ void main() {
               case 'session/rawMessage':
                 // Succeeds without emitting session_state_changed: running yet.
                 ch.sendResult(id, {'ok': true});
+                if (!rawMessageSent.isCompleted) rawMessageSent.complete();
               case 'session/dispose':
               case 'shutdown':
                 ch.sendResult(id, {'ok': true});
@@ -1702,7 +1704,23 @@ void main() {
       addTearDown(transport.close);
 
       final emitted = <Map<String, Object?>>[];
-      final sub = transport.messages.listen(emitted.add);
+      final errorResult = Completer<void>();
+      final becameIdle = Completer<void>();
+      final sub = transport.messages.listen((m) {
+        emitted.add(m);
+        if (m['type'] == 'result' &&
+            m['is_error'] == true &&
+            '${m['result']}'.contains('disabled') &&
+            !errorResult.isCompleted) {
+          errorResult.complete();
+        }
+        if (m['type'] == 'system' &&
+            m['subtype'] == 'session_state_changed' &&
+            m['state'] == 'idle' &&
+            !becameIdle.isCompleted) {
+          becameIdle.complete();
+        }
+      });
       addTearDown(sub.cancel);
 
       transport.write({
@@ -1710,10 +1728,12 @@ void main() {
         'uuid': 'u-early',
         'message': {'role': 'user', 'content': 'hello'},
       });
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await rawMessageSent.future.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
 
       await process.stop(reason: 'Plugin "agy-early-stop" was disabled.');
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await Future.wait([errorResult.future, becameIdle.future])
+          .timeout(const Duration(seconds: 5));
 
       expect(
         emitted.any(
@@ -2841,125 +2861,128 @@ export default defineKernel({
     expect(afterUninstall, isNot(contains('scoped-plugin')));
   });
 
-  test(
-    'IoKernelPluginManager pushes proxyEnv updates to running local and remote plugins',
-    () async {
-      final dataDir = Directory.systemTemp.createTempSync('baocode-proxy-push-');
-      addTearDown(() => dataDir.deleteSync(recursive: true));
-      final kernelsDir = p.join(dataDir.path, 'kernels');
-      final pluginSrc = _writePkg(
-        dataDir,
-        'proxy-demo',
-        {
-          'name': 'proxy-demo',
-          'version': '1.0.0',
-          'baocode': {
-            'type': 'kernel',
-            'apiVersion': 2,
-            'id': 'proxy-demo',
-            'label': 'Proxy Demo',
-            'entry': 'index.ts',
-            'capabilities': ['statusPanel'],
-          },
+  test('IoKernelPluginManager pushes proxyEnv updates to running local and remote plugins', () async {
+    final dataDir = Directory.systemTemp.createTempSync('baocode-proxy-push-');
+    addTearDown(() => dataDir.deleteSync(recursive: true));
+    final kernelsDir = p.join(dataDir.path, 'kernels');
+    final pluginSrc = _writePkg(
+      dataDir,
+      'proxy-demo',
+      {
+        'name': 'proxy-demo',
+        'version': '1.0.0',
+        'baocode': {
+          'type': 'kernel',
+          'apiVersion': 2,
+          'id': 'proxy-demo',
+          'label': 'Proxy Demo',
+          'entry': 'index.ts',
+          'capabilities': ['statusPanel'],
         },
-        files: {'index.ts': 'export default { createSession() { return {}; } };'},
-      );
+      },
+      files: {'index.ts': 'export default { createSession() { return {}; } };'},
+    );
 
-      final localUpdates = <Map<String, Object?>>[];
-      final remoteUpdates = <Map<String, Object?>>[];
-      late _MockChannel localChannel;
-      late _MockChannel remoteChannel;
+    final localUpdates = <Map<String, Object?>>[];
+    final remoteUpdates = <Map<String, Object?>>[];
+    late _MockChannel localChannel;
+    late _MockChannel remoteChannel;
 
-      _MockChannel makeChannel(List<Map<String, Object?>> bucket) {
-        return _MockChannel(
-          onFrame: (ch, msg) {
-            final method = msg['method'];
-            final id = msg['id']!;
-            if (method == 'initialize') {
-              ch.sendResult(id, {
-                'protocolVersion': 2,
-                'capabilities': ['statusPanel'],
-              });
-            } else if (method == 'plugin/status') {
-              ch.sendResult(id, {'setupStage': 'ready', 'cards': <Object?>[]});
-            } else if (method == 'plugin/configUpdated') {
-              bucket.add(
-                Map<String, Object?>.from(msg['params']! as Map<Object?, Object?>),
-              );
-              ch.sendResult(id, {'ok': true});
-            } else if (method == 'shutdown') {
-              ch.sendResult(id, {'ok': true});
-            }
-          },
-        );
-      }
-
-      var currentLocalProxy = <String, String>{
-        'HTTPS_PROXY': 'http://127.0.0.1:7890',
-      };
-      var currentRemoteProxy = <String, String>{
-        'HTTPS_PROXY': 'http://127.0.0.1:17890',
-      };
-      final routeChanges = ValueNotifier<int>(0);
-      addTearDown(routeChanges.dispose);
-
-      final manager = IoKernelPluginManager(
-        secrets: MemorySecretStore(),
-        kernelsDir: kernelsDir,
-        dataDir: dataDir.path,
-        logsDir: p.join(dataDir.path, 'logs'),
-        runtimeAssets: _FakeRuntimeAssets(),
-        proxyEnvironment: () async => Map.of(currentLocalProxy),
-        proxyRouteChanges: routeChanges,
-        channelFactoryFor: (_) => (_) async {
-          localChannel = makeChannel(localUpdates);
-          return localChannel;
+    _MockChannel makeChannel(List<Map<String, Object?>> bucket) {
+      return _MockChannel(
+        onFrame: (ch, msg) {
+          final method = msg['method'];
+          final id = msg['id']!;
+          if (method == 'initialize') {
+            ch.sendResult(id, {
+              'protocolVersion': 2,
+              'capabilities': ['statusPanel'],
+            });
+          } else if (method == 'plugin/status') {
+            ch.sendResult(id, {'setupStage': 'ready', 'cards': <Object?>[]});
+          } else if (method == 'plugin/configUpdated') {
+            bucket.add(
+              Map<String, Object?>.from(
+                msg['params']! as Map<Object?, Object?>,
+              ),
+            );
+            ch.sendResult(id, {'ok': true});
+          } else if (method == 'shutdown') {
+            ch.sendResult(id, {'ok': true});
+          }
         },
       );
-      manager.remoteBridge = _FakeRemoteBridge(
-        channelBuilder: (host, pluginId) {
-          remoteChannel = makeChannel(remoteUpdates);
-          return remoteChannel;
-        },
-        proxyEnvBuilder: (_) async => Map.of(currentRemoteProxy),
-      );
-      addTearDown(() async {
-        await manager.disposeAll();
-        manager.dispose();
-      });
+    }
 
-      await manager.initialize();
-      await manager.install(LocalPluginSource(pluginSrc.path));
+    var currentLocalProxy = <String, String>{
+      'HTTPS_PROXY': 'http://127.0.0.1:7890',
+    };
+    var currentRemoteProxy = <String, String>{
+      'HTTPS_PROXY': 'http://127.0.0.1:17890',
+    };
+    final routeChanges = ValueNotifier<int>(0);
+    addTearDown(routeChanges.dispose);
 
-      // Start both local and remote plugin processes.
-      await manager.refreshPluginStatus('proxy-demo');
-      await manager.refreshPluginStatus('proxy-demo', host: 'dev-host');
-      expect(localUpdates, isEmpty);
-      expect(remoteUpdates, isEmpty);
+    final manager = IoKernelPluginManager(
+      secrets: MemorySecretStore(),
+      kernelsDir: kernelsDir,
+      dataDir: dataDir.path,
+      logsDir: p.join(dataDir.path, 'logs'),
+      runtimeAssets: _FakeRuntimeAssets(),
+      proxyEnvironment: () async => Map.of(currentLocalProxy),
+      proxyRouteChanges: routeChanges,
+      channelFactoryFor: (_) => (_) async {
+        localChannel = makeChannel(localUpdates);
+        return localChannel;
+      },
+    );
+    manager.remoteBridge = _FakeRemoteBridge(
+      channelBuilder: (host, pluginId) {
+        remoteChannel = makeChannel(remoteUpdates);
+        return remoteChannel;
+      },
+      proxyEnvBuilder: (_) async => Map.of(currentRemoteProxy),
+    );
+    addTearDown(() async {
+      await manager.disposeAll();
+      manager.dispose();
+    });
 
-      // Simulate proxy route change.
-      currentLocalProxy = {
-        'HTTP_PROXY': 'http://127.0.0.1:8888',
-        'HTTPS_PROXY': 'http://127.0.0.1:8888',
-        'NO_PROXY': '127.0.0.1,localhost',
-      };
-      currentRemoteProxy = {
-        'HTTP_PROXY': 'http://127.0.0.1:18888',
-        'HTTPS_PROXY': 'http://127.0.0.1:18888',
-        'NO_PROXY': '127.0.0.1,localhost',
-      };
-      routeChanges.value++;
+    await manager.initialize();
+    await manager.install(LocalPluginSource(pluginSrc.path));
 
-      for (var i = 0; i < 40 && (localUpdates.isEmpty || remoteUpdates.isEmpty); i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+    // Start both local and remote plugin processes.
+    await manager.refreshPluginStatus('proxy-demo');
+    await manager.refreshPluginStatus('proxy-demo', host: 'dev-host');
+    expect(localUpdates, isEmpty);
+    expect(remoteUpdates, isEmpty);
 
-      expect(localUpdates, hasLength(1));
-      expect(localUpdates.single, {'proxyEnv': currentLocalProxy});
-      expect(remoteUpdates, hasLength(1));
-      expect(remoteUpdates.single, {'proxyEnv': currentRemoteProxy});
-      expect(localChannel.closed, isFalse);
-      expect(remoteChannel.closed, isFalse);
-    },
-  );
+    // Simulate proxy route change.
+    currentLocalProxy = {
+      'HTTP_PROXY': 'http://127.0.0.1:8888',
+      'HTTPS_PROXY': 'http://127.0.0.1:8888',
+      'NO_PROXY': '127.0.0.1,localhost',
+    };
+    currentRemoteProxy = {
+      'HTTP_PROXY': 'http://127.0.0.1:18888',
+      'HTTPS_PROXY': 'http://127.0.0.1:18888',
+      'NO_PROXY': '127.0.0.1,localhost',
+    };
+    routeChanges.value++;
+
+    for (
+      var i = 0;
+      i < 40 && (localUpdates.isEmpty || remoteUpdates.isEmpty);
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    expect(localUpdates, hasLength(1));
+    expect(localUpdates.single, {'proxyEnv': currentLocalProxy});
+    expect(remoteUpdates, hasLength(1));
+    expect(remoteUpdates.single, {'proxyEnv': currentRemoteProxy});
+    expect(localChannel.closed, isFalse);
+    expect(remoteChannel.closed, isFalse);
+  });
 }

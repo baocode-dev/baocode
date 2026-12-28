@@ -3942,6 +3942,22 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get explorerSymbolicLink => 'Symbolic link';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return 'Symbolic link → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => 'Broken symbolic link';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return 'Broken symbolic link → $target';
+  }
+
+  @override
   String get explorerNameRequired => 'A file or folder name must be provided.';
 
   @override
@@ -6669,6 +6685,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get explorerCompactFoldersSettingDescription =>
       'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)';
+
+  @override
+  String get editorPreviewSetting => 'Preview editors';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      'Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)';
 
   @override
   String get gitAutoFetchSetting => 'Git auto-fetch';
@@ -16302,6 +16325,25 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get swarmStallDismiss => 'Dismiss';
+
+  @override
+  String get orchestratorCoordinatorBlockedQuota =>
+      'Coordinator stopped: quota reached';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return 'Coordinator stopped: quota reached (resets $time)';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth =>
+      'Coordinator stopped: sign-in required';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => 'Switch model';
+
+  @override
+  String get orchestratorCoordinatorRetry => 'Retry';
 
   @override
   String get modelsDisplayNames => 'Model Display Names';

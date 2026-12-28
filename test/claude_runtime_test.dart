@@ -106,6 +106,65 @@ void main() {
     expect(asked('only'), 0);
   });
 
+  for (final (failure, command) in [
+    ('a nonzero exit', 'exit 1'),
+    ('a timeout', 'exec sleep 30'),
+    ('invalid output', 'echo unknown'),
+    ('an oversized version component', 'echo 2.1.999999999999999999999'),
+  ]) {
+    test('the same CLI can report its version after $failure', () async {
+      final file = File(p.join(home.path, 'claude'))
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          'if [ -f "\$HOME/ready" ]; then echo "2.1.353 (Claude Code)"\n'
+          'else $command\nfi\n',
+        );
+      Process.runSync('chmod', ['+x', file.path]);
+      CliLocator.candidatesOverride = (_) => [file.path];
+      final cli = await runtime.locate(checkUpdates: false);
+      final timeout = ClaudeRuntime.askTimeout;
+      addTearDown(() => ClaudeRuntime.askTimeout = timeout);
+      ClaudeRuntime.askTimeout = const Duration(milliseconds: 100);
+      expect(await runtime.versionOf(cli), isNull);
+      ClaudeRuntime.askTimeout = timeout;
+      final cache = File(p.join(runtime.managed.directory, 'versions.json'));
+      expect(cache.existsSync(), isFalse);
+
+      // The readiness marker changes while the executable keeps its stamp.
+      final ready = File(p.join(home.path, 'ready'))..createSync();
+      expect(await runtime.versionOf(cli), '2.1.353');
+      ready.deleteSync();
+      final again = ClaudeRuntime(managed: runtime.managed, platform: platform);
+      expect(await again.versionOf(cli), '2.1.353');
+    });
+  }
+
+  test(
+    'legacy invalid entries let the newer user CLI be found again',
+    () async {
+      final user = build('user', '2.1.353');
+      CliLocator.candidatesOverride = (_) => [user];
+      final cli = await runtime.locate(checkUpdates: false);
+      expect(await runtime.versionOf(cli), '2.1.353');
+      final cache = File(p.join(runtime.managed.directory, 'versions.json'));
+      final entries = jsonDecode(cache.readAsStringSync()) as Map;
+      install('2.1.352');
+      const invalidVersions = [null, '', 'unknown', '1.0.0-invalid'];
+      for (final invalid in invalidVersions) {
+        entries.values.single['version'] = invalid;
+        cache.writeAsStringSync(jsonEncode(entries));
+        final again = ClaudeRuntime(
+          managed: runtime.managed,
+          platform: platform,
+        );
+        final selected = await again.locate(checkUpdates: false);
+        expect(selected.executable, user);
+        expect(await again.versionOf(selected), '2.1.353');
+      }
+      expect(asked('user'), 1 + invalidVersions.length);
+    },
+  );
+
   test('the one installed where it is newer, its updater off; the user\'s '
       'where it is as new', () async {
     final own = build('own', '2.0.0');

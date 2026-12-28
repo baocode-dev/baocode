@@ -144,6 +144,9 @@ abstract final class SessionTools {
 
   static const _resendAfter = Duration(minutes: 10);
 
+  /// Minimum length required to resolve a session by a unique ID prefix.
+  static const minShortPrefixLength = 8;
+
   /// A reply read whole: long enough for an agent's report.
   static const _whole = 20000;
 
@@ -285,7 +288,7 @@ abstract final class SessionTools {
 
     AgentThread? findThreadById(String candidate) {
       for (final thread in workspace.threads) {
-        if (thread.id == candidate || BotTools.idOf(thread) == candidate) {
+        if (_idsOf(thread).contains(candidate)) {
           return thread;
         }
       }
@@ -329,8 +332,28 @@ abstract final class SessionTools {
           }
         }
       }
-      if (found == null && id is String) {
-        found = findThreadById(id);
+      if (found == null && raw != null && raw.isNotEmpty) {
+        found = findThreadById(raw);
+      }
+      if (found == null && raw != null && raw.isNotEmpty) {
+        final callerMatch = _matchesCallerQuery(workspace, call, raw);
+        if (callerMatch == _CallerMatch.exact) {
+          throw ArgumentError('That is this conversation.');
+        }
+        if (callerMatch == _CallerMatch.prefix) {
+          final prefixMatches = _prefixMatches(chats(call), raw);
+          if (prefixMatches.isNotEmpty) {
+            final caller = _callerOf(workspace, call);
+            throw StateError(
+              _formatAmbiguous(raw, [
+                ?caller,
+                ...prefixMatches,
+              ], extraId: caller == null ? call.sessionId : null),
+            );
+          }
+          throw ArgumentError('That is this conversation.');
+        }
+        return resolveThread(chats(call), raw);
       }
       if (found == null) {
         throw StateError('No session $id. List them with session_list.');
@@ -1355,16 +1378,29 @@ abstract final class SessionTools {
     return '<system-reminder>$trimmed</system-reminder>';
   }
 
-  static String _displayIdOf(String? callerSessionId, AgentThread thread) {
-    final raw = idOf(thread);
+  static String? _sameOrchestrationDisplayName(
+    String? callerSessionId,
+    AgentThread thread,
+  ) {
     final bridge = orchestratorBridge;
-    if (bridge == null) return raw;
-    return bridge.displayNameForSession(callerSessionId, raw) ??
-        (thread.id != null && thread.id != raw
-            ? bridge.displayNameForSession(callerSessionId, thread.id!)
-            : null) ??
-        raw;
+    if (bridge == null || callerSessionId == null || callerSessionId.isEmpty) {
+      return null;
+    }
+    final raw = idOf(thread);
+    if (bridge.isSameOrchestration(callerSessionId, raw)) {
+      return bridge.displayNameForSession(callerSessionId, raw);
+    }
+    final tid = thread.id;
+    if (tid != null &&
+        tid != raw &&
+        bridge.isSameOrchestration(callerSessionId, tid)) {
+      return bridge.displayNameForSession(callerSessionId, tid);
+    }
+    return null;
   }
+
+  static String _displayIdOf(String? callerSessionId, AgentThread thread) =>
+      _sameOrchestrationDisplayName(callerSessionId, thread) ?? idOf(thread);
 
   /// [text] to [thread] from the agent asking: as another agent's message,
   /// shown as such, with what the agent there should know of it. The one
@@ -1400,7 +1436,7 @@ abstract final class SessionTools {
     final targetId = idOf(thread);
     final fromLabel =
         bot ??
-        (callerInOrch
+        (callerInOrch && bridge.isSameOrchestration(targetId, callerId)
             ? bridge.displayNameForSession(targetId, callerId)
             : null) ??
         from?.title ??
@@ -1489,11 +1525,143 @@ abstract final class SessionTools {
   /// from run to run), else the one it goes by until then.
   static String idOf(AgentThread thread) => thread.id ?? BotTools.idOf(thread);
 
+  static Iterable<String> _idsOf(AgentThread thread) sync* {
+    final primary = thread.id;
+    if (primary != null && primary.isNotEmpty) yield primary;
+    final bridgeId = BotTools.idOf(thread);
+    if (bridgeId.isNotEmpty && bridgeId != primary) yield bridgeId;
+    final alias = BotTools.syntheticAliasOf(thread);
+    if (alias != null &&
+        alias.isNotEmpty &&
+        alias != primary &&
+        alias != bridgeId) {
+      yield alias;
+    }
+  }
+
+  /// Resolves [rawQuery] against [candidates] using a 3-tier deterministic
+  /// lookup shared by `session_*` and `bot_*` tools:
+  /// 1. Exact ID match (`thread.id`, `BotTools.idOf(thread)`, or synthetic
+  ///    `new-*` alias).
+  /// 2. Unique case-insensitive ID prefix match when length >=
+  ///    [minShortPrefixLength]. Synthetic `new-*` handles match only in Tier 1
+  ///    (never Tier 2 prefix match) so an archived/deleted `new-<run>-1` cannot
+  ///    prefix-match a live `new-<run>-10`.
+  /// 3. Unique case-insensitive exact title match.
+  ///
+  /// Throws a [StateError] listing matching candidates whenever tiers 2–3 are
+  /// ambiguous so callers never act on the wrong conversation.
+  static AgentThread resolveThread(
+    Iterable<AgentThread> candidates,
+    String rawQuery, {
+    String notFoundLabel = 'No session',
+  }) {
+    final query = rawQuery.trim();
+    if (query.isEmpty) {
+      throw StateError(
+        '$notFoundLabel $rawQuery. List them with session_list.',
+      );
+    }
+    final list = candidates is List<AgentThread>
+        ? candidates
+        : candidates.toList(growable: false);
+
+    // Tier 1: Exact ID match (including synthetic new-* aliases).
+    for (final thread in list) {
+      if (_idsOf(thread).contains(query)) return thread;
+    }
+
+    final lower = query.toLowerCase();
+
+    // Tier 2: Unique case-insensitive ID prefix match (8+ characters).
+    // Synthetic new-* handles are excluded from prefix matching so an archived
+    // or deleted new-<run>-1 never prefix-matches a live new-<run>-10.
+    final prefixMatches = _prefixMatches(list, query);
+    if (prefixMatches.length == 1) return prefixMatches.single;
+    if (prefixMatches.length > 1) {
+      throw StateError(_formatAmbiguous(query, prefixMatches));
+    }
+
+    // Tier 3: Unique case-insensitive exact title match.
+    final exactTitleMatches = [
+      for (final thread in list)
+        if (thread.title.trim().toLowerCase() == lower) thread,
+    ];
+    if (exactTitleMatches.length == 1) return exactTitleMatches.single;
+    if (exactTitleMatches.length > 1) {
+      throw StateError(_formatAmbiguous(query, exactTitleMatches));
+    }
+
+    throw StateError('$notFoundLabel $rawQuery. List them with session_list.');
+  }
+
+  static List<AgentThread> _prefixMatches(
+    Iterable<AgentThread> candidates,
+    String rawQuery,
+  ) {
+    final lower = rawQuery.trim().toLowerCase();
+    if (lower.length < minShortPrefixLength || lower.startsWith('new-')) {
+      return const [];
+    }
+    return [
+      for (final thread in candidates)
+        if (_idsOf(thread).any((id) {
+          final idLower = id.toLowerCase();
+          return !idLower.startsWith('new-') && idLower.startsWith(lower);
+        }))
+          thread,
+    ];
+  }
+
+  static String _formatAmbiguous(
+    String query,
+    List<AgentThread> matches, {
+    String? extraId,
+  }) {
+    const maxListed = 10;
+    final total = matches.length + (extraId == null ? 0 : 1);
+    final lines = [
+      'Ambiguous session "$query" matches $total conversations. '
+          'Specify a full or longer session id:',
+      if (extraId != null) '  $extraId | (this conversation)',
+      for (final thread in matches.take(maxListed))
+        '  ${idOf(thread)} | ${thread.project.name} | ${thread.title}',
+      if (matches.length > maxListed)
+        '  ... and ${matches.length - maxListed} more.',
+    ];
+    return lines.join('\n');
+  }
+
+  static _CallerMatch _matchesCallerQuery(
+    Workspace workspace,
+    ClaudeSdkCall call,
+    String rawQuery,
+  ) {
+    final query = rawQuery.trim();
+    if (query.isEmpty) return _CallerMatch.none;
+    final lower = query.toLowerCase();
+    final caller = _callerOf(workspace, call);
+    final ids = <String>{
+      if (call.sessionId case final sid? when sid.isNotEmpty) sid,
+      if (caller != null) ..._idsOf(caller),
+    };
+    if (ids.contains(query)) return _CallerMatch.exact;
+    if (lower.length >= minShortPrefixLength && !lower.startsWith('new-')) {
+      for (final id in ids) {
+        final idLower = id.toLowerCase();
+        if (!idLower.startsWith('new-') && idLower.startsWith(lower)) {
+          return _CallerMatch.prefix;
+        }
+      }
+    }
+    return _CallerMatch.none;
+  }
+
   /// The conversation [id] names ([idOf], the one it went by before its
   /// session started, or an orchestrator short name); null for none.
   static AgentThread? threadOf(Workspace workspace, String id) {
     for (final thread in workspace.threads) {
-      if (thread.id == id || BotTools.idOf(thread) == id) return thread;
+      if (_idsOf(thread).contains(id)) return thread;
     }
     final bridge = orchestratorBridge;
     if (bridge != null) {
@@ -1502,7 +1670,7 @@ abstract final class SessionTools {
           bridge.resolveMemberSessionId(null, id);
       if (resolved != null && resolved != id) {
         for (final thread in workspace.threads) {
-          if (thread.id == resolved || BotTools.idOf(thread) == resolved) {
+          if (_idsOf(thread).contains(resolved)) {
             return thread;
           }
         }
@@ -1651,10 +1819,7 @@ abstract final class SessionTools {
     ChatSession session, {
     String? callerSessionId,
   }) {
-    final shortName = orchestratorBridge?.displayNameForSession(
-      callerSessionId,
-      idOf(thread),
-    );
+    final shortName = _sameOrchestrationDisplayName(callerSessionId, thread);
     final name = shortName ?? '${idOf(thread)} ("${thread.title}")';
     String reply() => switch (session.lastTurnReply) {
       final reply? => '\nIts reply:\n\n${_clip(reply, _whole)}',
@@ -1680,10 +1845,7 @@ abstract final class SessionTools {
     ChatSession session, {
     String? recipientSessionId,
   }) {
-    final shortName = orchestratorBridge?.displayNameForSession(
-      recipientSessionId,
-      idOf(thread),
-    );
+    final shortName = _sameOrchestrationDisplayName(recipientSessionId, thread);
     final name = shortName ?? '${idOf(thread)} ("${thread.title}")';
     final reply = switch (session.lastTurnReply) {
       final reply? => _clip(reply, _whole),
@@ -1961,9 +2123,8 @@ class _Reports {
       }
       _undelivered.remove(report);
       final fromId = SessionTools.idOf(from);
-      final bridge = SessionTools.orchestratorBridge;
       final displayName =
-          bridge?.displayNameForSession(to, fromId) ?? from.title;
+          SessionTools._sameOrchestrationDisplayName(to, from) ?? from.title;
       session.send(
         ComposerMessage(
           text: SessionTools.agentMessage(displayName, text, session: fromId),
@@ -1980,3 +2141,5 @@ class _Reports {
 
   void dispose() => workspace.removeListener(_changed);
 }
+
+enum _CallerMatch { none, exact, prefix }

@@ -6661,6 +6661,30 @@ abstract class AppLocalizations {
   /// **'Cannot read folder: {error}'**
   String explorerCannotReadFolder(String error);
 
+  /// No description provided for @explorerSymbolicLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Symbolic link'**
+  String get explorerSymbolicLink;
+
+  /// No description provided for @explorerSymbolicLinkTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Symbolic link → {target}'**
+  String explorerSymbolicLinkTarget(String target);
+
+  /// No description provided for @explorerBrokenSymbolicLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Broken symbolic link'**
+  String get explorerBrokenSymbolicLink;
+
+  /// No description provided for @explorerBrokenSymbolicLinkTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Broken symbolic link → {target}'**
+  String explorerBrokenSymbolicLinkTarget(String target);
+
   /// No description provided for @explorerNameRequired.
   ///
   /// In en, this message translates to:
@@ -10723,6 +10747,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)'**
   String get explorerCompactFoldersSettingDescription;
+
+  /// No description provided for @editorPreviewSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview editors'**
+  String get editorPreviewSetting;
+
+  /// No description provided for @editorPreviewSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)'**
+  String get editorPreviewSettingDescription;
 
   /// No description provided for @gitAutoFetchSetting.
   ///
@@ -26495,6 +26531,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Dismiss'**
   String get swarmStallDismiss;
+
+  /// No description provided for @orchestratorCoordinatorBlockedQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator stopped: quota reached'**
+  String get orchestratorCoordinatorBlockedQuota;
+
+  /// No description provided for @orchestratorCoordinatorBlockedQuotaWithReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator stopped: quota reached (resets {time})'**
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time);
+
+  /// No description provided for @orchestratorCoordinatorBlockedAuth.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator stopped: sign-in required'**
+  String get orchestratorCoordinatorBlockedAuth;
+
+  /// No description provided for @orchestratorCoordinatorSwitchModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch model'**
+  String get orchestratorCoordinatorSwitchModel;
+
+  /// No description provided for @orchestratorCoordinatorRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get orchestratorCoordinatorRetry;
 
   /// No description provided for @modelsDisplayNames.
   ///

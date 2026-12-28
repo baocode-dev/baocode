@@ -2582,6 +2582,24 @@
       }
     }
   },
+  "explorerSymbolicLink": "Symbolic link",
+  "explorerSymbolicLinkTarget": "Symbolic link → {target}",
+  "@explorerSymbolicLinkTarget": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "explorerBrokenSymbolicLink": "Broken symbolic link",
+  "explorerBrokenSymbolicLinkTarget": "Broken symbolic link → {target}",
+  "@explorerBrokenSymbolicLinkTarget": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
   "explorerNameRequired": "A file or folder name must be provided.",
   "explorerNameStartsWithSlash": "A file or folder name cannot start with a slash.",
   "explorerNameExists": "A file or folder {name} already exists at this location. Please choose a different name.",
@@ -4783,6 +4801,8 @@
   "explorerExcludeSettingPlaceholder": "e.g. .git, node_modules, *.log",
   "explorerCompactFoldersSetting": "Compact folders",
   "explorerCompactFoldersSettingDescription": "Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)",
+  "editorPreviewSetting": "Preview editors",
+  "editorPreviewSettingDescription": "Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)",
   "gitAutoFetchSetting": "Git auto-fetch",
   "gitAutoFetchSettingDescription": "Periodically fetch the current branch's remote in the background so incoming commits appear without a manual Fetch. (git.autofetchInterval)",
   "gitAutoFetchOff": "Off",
@@ -10179,6 +10199,18 @@
   },
   "swarmStallResume": "Resume",
   "swarmStallDismiss": "Dismiss",
+  "orchestratorCoordinatorBlockedQuota": "Coordinator stopped: quota reached",
+  "orchestratorCoordinatorBlockedQuotaWithReset": "Coordinator stopped: quota reached (resets {time})",
+  "@orchestratorCoordinatorBlockedQuotaWithReset": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "orchestratorCoordinatorBlockedAuth": "Coordinator stopped: sign-in required",
+  "orchestratorCoordinatorSwitchModel": "Switch model",
+  "orchestratorCoordinatorRetry": "Retry",
   "modelsDisplayNames": "Model Display Names",
   "modelsDisplayNamesDescription": "Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.",
   "modelsDisplayNamesEdit": "Edit",

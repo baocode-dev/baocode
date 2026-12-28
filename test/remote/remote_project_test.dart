@@ -245,6 +245,27 @@ void main() {
       expect(host.down, isFalse);
     });
 
+    test('retryDelay preserves sub-second/fractional maxBackoff and avoids '
+        'overflow', () {
+      const halfSecond = Duration(milliseconds: 500);
+      const oneAndHalf = Duration(milliseconds: 1500);
+      const oneMinute = Duration(minutes: 1);
+
+      expect(SshHost.retryDelay(0, halfSecond), Duration.zero);
+      expect(
+        SshHost.retryDelay(5, oneMinute, immediately: true),
+        Duration.zero,
+      );
+      expect(SshHost.retryDelay(1, halfSecond), halfSecond);
+      expect(SshHost.retryDelay(1, oneAndHalf), const Duration(seconds: 1));
+      expect(SshHost.retryDelay(2, oneAndHalf), oneAndHalf);
+      for (final failures in [31, 45, 64, 100]) {
+        expect(SshHost.retryDelay(failures, halfSecond), halfSecond);
+        expect(SshHost.retryDelay(failures, oneAndHalf), oneAndHalf);
+        expect(SshHost.retryDelay(failures, oneMinute), oneMinute);
+      }
+    });
+
     test('a project\'s sessions are listed once its host is reached', () async {
       final mock = MockKernels.claudeCode;
       final workspace = Workspace(
@@ -1029,7 +1050,7 @@ printf '%s\n' "$line"
           isA<ClaudeUnavailable>().having(
             (error) => error.message,
             'message',
-            ClaudeCore.noModel,
+            remoteClaudeNoModel('dev'),
           ),
         ),
       );

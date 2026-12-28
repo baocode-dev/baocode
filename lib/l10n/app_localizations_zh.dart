@@ -3788,6 +3788,22 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get explorerSymbolicLink => '符号链接';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return '符号链接 → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => '失效的符号链接';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return '失效的符号链接 → $target';
+  }
+
+  @override
   String get explorerNameRequired => '必须提供文件或文件夹名称。';
 
   @override
@@ -6244,6 +6260,13 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get explorerCompactFoldersSettingDescription =>
       '以紧凑形式显示文件夹，将仅包含单个子文件夹的层级合并为一行（例如 java/com/example）。（explorer.compactFolders）';
+
+  @override
+  String get editorPreviewSetting => '预览标签';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      '在资源管理器中单击文件时以预览标签打开，再次打开其他文件会替换它；双击标签或编辑后固定。（workbench.editor.enablePreview）';
 
   @override
   String get gitAutoFetchSetting => 'Git 自动获取';
@@ -15376,6 +15399,23 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get swarmStallDismiss => '忽略';
+
+  @override
+  String get orchestratorCoordinatorBlockedQuota => '指挥官已停止：额度受限';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return '指挥官已停止：额度受限（预计 $time恢复）';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth => '指挥官已停止：登录失效或认证失败';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => '切换模型';
+
+  @override
+  String get orchestratorCoordinatorRetry => '重试';
 
   @override
   String get modelsDisplayNames => '模型显示名';

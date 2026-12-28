@@ -1,11 +1,29 @@
 import 'package:path/path.dart' as p;
 
 class IdeFile {
-  const IdeFile(this.path, this.name, {required this.isDirectory});
+  const IdeFile(
+    this.path,
+    this.name, {
+    required this.isDirectory,
+    this.isSymbolicLink = false,
+    this.linkTarget,
+    this.linkBroken = false,
+  });
 
   final String path;
   final String name;
   final bool isDirectory;
+
+  /// Whether [path] is a symbolic link. The path is the link itself, not
+  /// its target.
+  final bool isSymbolicLink;
+
+  /// The link's target when [isSymbolicLink] and it is known, as stored
+  /// (not resolved).
+  final String? linkTarget;
+
+  /// Whether a symbolic link's target does not exist.
+  final bool linkBroken;
 }
 
 /// A save refused because the file changed since it was read or last saved.

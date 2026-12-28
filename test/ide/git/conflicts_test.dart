@@ -88,7 +88,7 @@ void main() {
       'lib/a.dart',
       'lib/b.dart',
     ]);
-    expect(git.callsTo('-c').last, [
+    expect(git.callsTo('rebase').last, [
       '-c',
       'core.editor=:',
       'rebase',
@@ -100,7 +100,7 @@ void main() {
     expect(find.textContaining('Abort? Rebasing stops'), findsOneWidget);
     await tester.tap(find.text('Abort').last);
     await tester.pumpAndSettle();
-    expect(git.callsTo('-c').last, [
+    expect(git.callsTo('rebase').last, [
       '-c',
       'core.editor=:',
       'rebase',

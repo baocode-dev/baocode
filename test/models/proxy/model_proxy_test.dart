@@ -561,6 +561,160 @@ void main() {
         isNot(contains('service_tier')),
       );
     });
+
+    group('Magpie Messages', () {
+      late FakeUpstream magpieUpstream;
+      late ModelProxy magpieProxy;
+      late ModelProvider magpie;
+      late ModelProvider plainAnthropic;
+
+      setUp(() async {
+        magpieUpstream = await FakeUpstream.start();
+        final origin = Uri.parse(magpieUpstream.base).origin;
+        magpie = ModelProvider(
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: origin,
+          auth: ProviderAuth.bearer,
+          follows: 'magpie',
+          headers: const {'x-model': '{{ANTHROPIC_MODEL}}'},
+          models: const [
+            ProviderModel(id: 'codex/gpt-6.2-astra', fast: true),
+            ProviderModel(id: 'claude/claude-opus-5-5'),
+          ],
+        );
+        plainAnthropic = ModelProvider(
+          id: 'an',
+          name: 'Anthropic',
+          baseUrl: origin,
+          auth: ProviderAuth.apiKey,
+          models: const [ProviderModel(id: 'codex/gpt-6.2-astra', fast: true)],
+        );
+        magpieProxy = ModelProxy(
+          provider: (id) => {'magpie': magpie, 'an': plainAnthropic}[id],
+          key: (_) async => 'magpie-baocode',
+          onError: (_, error) => errors.add(error),
+          findProxy: (_) => 'DIRECT',
+          token: 'tok',
+        );
+      });
+
+      tearDown(() async {
+        await magpieProxy.close();
+        await magpieUpstream.close();
+      });
+
+      Future<Uri> urlFor(String id, [String path = '']) async => Uri.parse(
+        '${(await magpieProxy.endpoint(id)).baseUrl}/v1/messages$path',
+      );
+
+      test('injects speed: fast and strips (;fast) when Fast is on', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"id":"m1"}']);
+        final answer = await post(
+          await urlFor('magpie'),
+          {
+            'model': 'codex/gpt-6.2-astra(;fast)',
+            'max_tokens': 100,
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        expect(answer.status, 200);
+        final sent = magpieUpstream.requests.single;
+        expect(sent.path, '/v1/messages');
+        expect(sent.headers['x-model'], 'codex/gpt-6.2-astra');
+        final body = sent.body! as Map;
+        expect(body['model'], 'codex/gpt-6.2-astra');
+        expect(body['speed'], 'fast');
+      });
+
+      test('omits speed when Fast is off', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"id":"m1"}']);
+        await post(
+          await urlFor('magpie'),
+          {
+            'model': 'codex/gpt-6.2-astra',
+            'max_tokens': 100,
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        final body = magpieUpstream.requests.single.body! as Map;
+        expect(body['model'], 'codex/gpt-6.2-astra');
+        expect(body, isNot(contains('speed')));
+      });
+
+      test('preserves an explicit speed already in the request body', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"id":"m1"}']);
+        await post(
+          await urlFor('magpie'),
+          {
+            'model': 'codex/gpt-6.2-astra(;fast)',
+            'speed': 'standard',
+            'max_tokens': 100,
+            'messages': [],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        final body = magpieUpstream.requests.single.body! as Map;
+        expect(body['model'], 'codex/gpt-6.2-astra');
+        expect(body['speed'], 'standard');
+      });
+
+      test('strips (;fast) without injecting speed on count_tokens', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"input_tokens":12}']);
+        final answer = await post(
+          await urlFor('magpie', '/count_tokens'),
+          {
+            'model': 'codex/gpt-6.2-astra(;fast)',
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        expect(answer.status, 200);
+        final sent = magpieUpstream.requests.single;
+        expect(sent.path, '/v1/messages/count_tokens');
+        final body = sent.body! as Map;
+        expect(body['model'], 'codex/gpt-6.2-astra');
+        expect(body, isNot(contains('speed')));
+      });
+
+      test('does not inject speed for models without priority or non-Magpie '
+          'Anthropic providers', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"id":"m1"}']);
+        await post(
+          await urlFor('magpie'),
+          {
+            'model': 'claude/claude-opus-5-5(;fast)',
+            'max_tokens': 100,
+            'messages': [],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        final noTier = magpieUpstream.requests.last.body! as Map;
+        expect(noTier['model'], 'claude/claude-opus-5-5');
+        expect(noTier, isNot(contains('speed')));
+
+        await post(
+          await urlFor('an'),
+          {
+            'model': 'codex/gpt-6.2-astra(;fast)',
+            'max_tokens': 100,
+            'messages': [],
+          },
+          headers: {'x-api-key': 'tok'},
+        );
+        final nonMagpie = magpieUpstream.requests.last.body! as Map;
+        expect(nonMagpie['model'], 'codex/gpt-6.2-astra');
+        expect(nonMagpie, isNot(contains('speed')));
+      });
+    });
   });
 
   group('prompt_cache_key', () {

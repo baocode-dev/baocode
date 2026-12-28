@@ -270,6 +270,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     if (event is KernelInfoChanged || _transcript.apply(event)) {
       switch (event) {
+        case ItemRemoved(:final id, hold: final item?):
+          _holdQueued(id, item);
         case TurnStarted(:final turnId):
           _pendingQueuedIds.remove(turnId);
           _queueOrder.remove(turnId);
@@ -1989,6 +1991,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return result;
   }
 
+  void _holdQueued(String id, UserMessageItem item) {
+    final meta = _queuedMeta[id];
+    _heldQueued[id] = _HeldQueuedMessage(
+      id: id,
+      item: item.copyWith(queued: true, held: true),
+      message:
+          meta?.message ??
+          ComposerMessage(text: item.text, images: item.images),
+      from: meta?.from,
+      notes: meta?.notes ?? const [],
+    );
+  }
+
   /// Marks the queued message [id] as held (待定, will not auto-send when the
   /// current turn ends) or restores it back to auto-send ([held] == false).
   /// Returns the item's resulting id when the state was applied, or `null` if
@@ -2018,16 +2033,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
               _transcript.queued.any((entry) => entry.$1 == currentId)) {
             return null;
           }
-          final meta = _queuedMeta[id];
-          _heldQueued[id] = _HeldQueuedMessage(
-            id: id,
-            item: item.copyWith(queued: true, held: true),
-            message:
-                meta?.message ??
-                ComposerMessage(text: item.text, images: item.images),
-            from: meta?.from,
-            notes: meta?.notes ?? const [],
-          );
+          _holdQueued(id, item);
           _cache.clear();
           notifyListeners();
           return id;

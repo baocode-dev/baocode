@@ -1668,6 +1668,99 @@ void main() {
         'o3',
       );
     });
+
+    test('Magpie Messages Fast depends on follows, Anthropic protocol, and '
+        'model priority capability', () {
+      const fastModel = ProviderModel(id: 'codex/gpt-6.2-astra', fast: true);
+      const plainModel = ProviderModel(id: 'claude/claude-opus-5-5');
+      const chatOverride = ProviderModel(
+        id: 'codex/gpt-6.2-sol',
+        protocol: ProviderProtocol.openaiChat,
+        fast: true,
+      );
+
+      // ProviderModel.fast JSON round-trip and copyWith.
+      expect(fastModel.toJson()['fast'], isTrue);
+      expect(plainModel.toJson(), isNot(contains('fast')));
+      expect(ProviderModel.fromJson(fastModel.toJson()), fastModel);
+      expect(fastModel.copyWith(fast: false).fast, isFalse);
+      expect(fastModel, isNot(plainModel.copyWith(id: fastModel.id)));
+
+      const magpie = ModelProvider(
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'http://127.0.0.1:3425',
+        follows: 'magpie',
+        models: [fastModel, plainModel, chatOverride],
+      );
+      expect(magpie.supportsFast(fastModel), isTrue);
+      expect(magpie.supportsFast(plainModel), isFalse);
+      expect(magpie.supportsFast(chatOverride), isFalse);
+      expect(
+        requestedModel(magpie, fastModel, effort: 'high', fast: true),
+        'codex/gpt-6.2-astra(;fast)',
+      );
+      expect(
+        requestedModel(magpie, fastModel, effort: 'high', fast: false),
+        'codex/gpt-6.2-astra',
+      );
+      expect(
+        requestedModel(magpie, plainModel, effort: 'high', fast: true),
+        'claude/claude-opus-5-5',
+      );
+
+      // throughProxy and launchFingerprint reflect Magpie Fast models.
+      const magpiePlain = ModelProvider(
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'http://127.0.0.1:3425',
+        follows: 'magpie',
+        models: [plainModel],
+      );
+      expect(magpiePlain.throughProxy, isFalse);
+      final magpieFast = magpiePlain.copyWith(models: [fastModel, plainModel]);
+      expect(magpieFast.throughProxy, isTrue);
+      expect(
+        magpieFast.launchFingerprint,
+        isNot(magpiePlain.launchFingerprint),
+      );
+      expect(
+        magpieFast
+            .copyWith(models: [plainModel, fastModel], modelsOrdered: true)
+            .launchFingerprint,
+        magpieFast.launchFingerprint,
+      );
+
+      // Non-Magpie Anthropic provider does not enable Fast even if fast: true.
+      const nonMagpie = ModelProvider(
+        id: 'an',
+        name: 'Anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        models: [fastModel],
+      );
+      expect(nonMagpie.supportsFast(fastModel), isFalse);
+      expect(nonMagpie.throughProxy, isFalse);
+      expect(
+        requestedModel(nonMagpie, fastModel, effort: 'high', fast: true),
+        'codex/gpt-6.2-astra',
+      );
+
+      // Responses and Codex stay Fast-capable regardless of ProviderModel.fast.
+      const responses = ModelProvider(
+        id: 'rsp',
+        name: 'Responses',
+        protocol: ProviderProtocol.openaiResponses,
+        models: [plainModel],
+      );
+      const codex = ModelProvider(
+        id: 'cdx',
+        name: 'Codex',
+        protocol: ProviderProtocol.codex,
+        models: [plainModel],
+      );
+      expect(responses.supportsFast(plainModel), isTrue);
+      expect(codex.supportsFast(plainModel), isTrue);
+    });
   });
 
   group('ClaudeLaunch', () {

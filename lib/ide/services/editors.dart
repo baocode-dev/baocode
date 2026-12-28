@@ -136,6 +136,11 @@ class EditorService extends ChangeNotifier
   bool get closing => _closing;
   bool _closing = false;
 
+  /// The document key being opened by [open] while awaiting [flush], so a
+  /// double-click arriving before [_ws.open] starts still pins it.
+  String? _openingKey;
+  bool _pinOpening = false;
+
   void _setBusy(bool busy) {
     if (_busy == busy) return;
     _busy = busy;
@@ -296,22 +301,32 @@ class EditorService extends ChangeNotifier
 
   /// Runs [action], an editor's opening, once the editor's changes are
   /// written back, telling of a failure. Nothing while another opens.
-  Future<void> _whileBusy(Future<void> Function() action) async {
+  Future<void> _whileBusy(
+    Future<void> Function() action, {
+    String? openingKey,
+  }) async {
     if (_busy) return;
     _setBusy(true);
+    _openingKey = openingKey;
+    _pinOpening = false;
     try {
       await flush();
       await action();
     } catch (error) {
       host.report(error);
     } finally {
+      _openingKey = null;
+      _pinOpening = false;
       _setBusy(false);
     }
   }
 
   /// Opens [path] in an editor: at [range] (selected where [select], in
   /// the middle where [center]; [afterReveal] once shown) or [line] and
-  /// [column], with the keyboard where [focusEditor].
+  /// [column], with the keyboard where [focusEditor]. With [preview], a
+  /// file that is not open yet is a preview tab (the explorer, when that
+  /// setting is on); an open tab is selected as it is, and pinned when
+  /// [preview] is false.
   Future<void> open(
     String path, {
     int? line,
@@ -323,9 +338,10 @@ class EditorService extends ChangeNotifier
     bool pulse = false,
     bool focusEditor = false,
     bool local = false,
+    bool preview = false,
     VoidCallback? afterReveal,
-  }) => _whileBusy(() async {
-    await _ws.open(path, local: local);
+  }) => _whileBusy(openingKey: _ws.documentKey(path, local: local), () async {
+    await _ws.open(path, local: local, preview: preview && !_pinOpening);
     if (host.context == null) return;
     onShowEditor?.call();
     // The active one opened again changes nothing the workbench follows,
@@ -350,6 +366,19 @@ class EditorService extends ChangeNotifier
       }
     });
   });
+
+  /// Pins [doc], or the active preview, so the next preview open keeps it.
+  void pin([IdeDocument? doc]) => _ws.pin(doc);
+
+  /// Pins the file at [path] whether it is already open or its async open is
+  /// still in flight, so a double-click never pins the previously active tab.
+  void pinPath(String path, {bool local = false}) {
+    if (_openingKey != null &&
+        _openingKey == _ws.documentKey(path, local: local)) {
+      _pinOpening = true;
+    }
+    _ws.pinPath(path, local: local);
+  }
 
   /// Opens [location] (another file too), recording where the caret was
   /// for Go Back where [record].

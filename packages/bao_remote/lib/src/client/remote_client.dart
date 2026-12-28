@@ -258,6 +258,34 @@ extension on RpcPeer {
   }
 }
 
+/// One `fs/list` row. Three elements (an old server, or a new one that was
+/// not asked for links) carry no link info. When asked, the server appends
+/// `[isSymbolicLink, targetOrNull, linkBroken]`.
+IdeFile? _ideFileFromListEntry(Object? entry) {
+  if (entry is! List || entry.length < 3) return null;
+  final path = entry[0];
+  final name = entry[1];
+  final directory = entry[2];
+  if (path is! String || name is! String || directory is! bool) return null;
+  if (entry.length < 6) return IdeFile(path, name, isDirectory: directory);
+  final link = entry[3];
+  final target = entry[4];
+  final broken = entry[5];
+  if (link is! bool ||
+      broken is! bool ||
+      (target != null && target is! String)) {
+    return IdeFile(path, name, isDirectory: directory);
+  }
+  return IdeFile(
+    path,
+    name,
+    isDirectory: directory,
+    isSymbolicLink: link,
+    linkTarget: target as String?,
+    linkBroken: broken,
+  );
+}
+
 /// The app's side of a connection to a remote host's server: its methods
 /// typed, its streams and processes fed by their notifications.
 class RemoteClient {
@@ -521,9 +549,11 @@ class RemoteClient {
     for (final entry in await _call<List>(RemoteProtocol.fsList, {
       'root': root,
       'path': path,
+      // Asks for symlink fields after the 3-tuple. A server that does not
+      // know the param still returns three elements, read as not a link.
+      'links': true,
     }))
-      if (entry case [final String path, final String name, final bool dir])
-        IdeFile(path, name, isDirectory: dir),
+      ?_ideFileFromListEntry(entry),
   ];
 
   Future<String> read(String root, String path, {bool force = false}) => _call(

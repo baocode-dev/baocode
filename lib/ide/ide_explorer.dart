@@ -71,6 +71,9 @@ class IdeExplorerRow {
     this.error,
     this.isRoot = false,
     this.segments = const [],
+    this.isSymbolicLink = false,
+    this.linkTarget,
+    this.linkBroken = false,
   });
 
   final String path;
@@ -93,6 +96,15 @@ class IdeExplorerRow {
   /// The compacted folder chain (top-most first, [path] last) when single-child
   /// folders are combined into one row; empty for files and uncompacted rows.
   final List<IdeExplorerSegment> segments;
+
+  /// Whether this entry is a symbolic link. The path is the link itself.
+  final bool isSymbolicLink;
+
+  /// The link's target when [isSymbolicLink] and it is known.
+  final String? linkTarget;
+
+  /// Whether the link's target does not exist.
+  final bool linkBroken;
 
   /// Whether this row combines two or more nested single-child folders.
   bool get isCompacted => segments.length > 1;
@@ -324,6 +336,39 @@ class IdeExplorerController extends ChangeNotifier {
     return (path: paths.join(directory, only.name), name: only.name);
   }
 
+  IdeFile? _listedChild(String directory, String name) {
+    for (final entry in _children[directory] ?? const <IdeFile>[]) {
+      if (entry.name == name) return entry;
+    }
+    return null;
+  }
+
+  /// Link info for [entry], or for a later folder in a compacted [segments]
+  /// chain when the top folder itself is not a link.
+  ({bool isSymbolicLink, String? linkTarget, bool linkBroken}) _symlinkOf(
+    IdeFile entry,
+    List<IdeExplorerSegment> segments,
+  ) {
+    if (entry.isSymbolicLink) {
+      return (
+        isSymbolicLink: true,
+        linkTarget: entry.linkTarget,
+        linkBroken: entry.linkBroken,
+      );
+    }
+    for (final segment in segments.skip(1)) {
+      final child = _listedChild(paths.dirname(segment.path), segment.name);
+      if (child != null && child.isSymbolicLink) {
+        return (
+          isSymbolicLink: true,
+          linkTarget: child.linkTarget,
+          linkBroken: child.linkBroken,
+        );
+      }
+    }
+    return (isSymbolicLink: false, linkTarget: null, linkBroken: false);
+  }
+
   List<IdeExplorerRow> _buildRows() {
     final rows = <IdeExplorerRow>[];
     final compact = compactFolders;
@@ -352,6 +397,9 @@ class IdeExplorerController extends ChangeNotifier {
               name: entry.name,
               depth: depth,
               isDirectory: false,
+              isSymbolicLink: entry.isSymbolicLink,
+              linkTarget: entry.linkTarget,
+              linkBroken: entry.linkBroken,
             ),
           );
           continue;
@@ -365,6 +413,9 @@ class IdeExplorerController extends ChangeNotifier {
               depth: depth,
               isDirectory: true,
               expanded: expanded,
+              isSymbolicLink: entry.isSymbolicLink,
+              linkTarget: entry.linkTarget,
+              linkBroken: entry.linkBroken,
             ),
           );
           if (expanded) add(path, depth + 1);
@@ -383,6 +434,7 @@ class IdeExplorerController extends ChangeNotifier {
         }
         final expanded = _expanded.contains(current);
         final compacted = segments.length > 1;
+        final link = _symlinkOf(entry, segments);
         rows.add(
           IdeExplorerRow(
             path: current,
@@ -393,6 +445,9 @@ class IdeExplorerController extends ChangeNotifier {
             isDirectory: true,
             expanded: expanded,
             segments: compacted ? segments : const [],
+            isSymbolicLink: link.isSymbolicLink,
+            linkTarget: link.linkTarget,
+            linkBroken: link.linkBroken,
           ),
         );
         if (expanded) add(current, depth + 1);
@@ -773,6 +828,7 @@ class IdeExplorer extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpen,
+    this.onPin,
     this.focusNode,
     this.git,
     this.onMoved,
@@ -816,6 +872,10 @@ class IdeExplorer extends StatefulWidget {
 
   /// Opens a file; [focusEditor] when opened from the keyboard.
   final void Function(String path, bool focusEditor) onOpen;
+
+  /// A double click on a file, after the click that opened it: pins that
+  /// preview by path. None: the second click is another click.
+  final ValueChanged<String>? onPin;
   final FocusNode? focusNode;
 
   /// For the rows' colors and letters.
@@ -2503,6 +2563,9 @@ class IdeExplorerState extends State<IdeExplorer>
                     _focusNode.requestFocus();
                     _click(row, segment: segment);
                   },
+                  onDoubleTap: row.isDirectory || widget.onPin == null
+                      ? null
+                      : () => widget.onPin!(row.path),
                   onContextMenu: (position, segment) {
                     _focusNode.requestFocus();
                     unawaited(_showMenu(position, row, segment: segment));
@@ -2643,6 +2706,44 @@ class _ExplorerFileDrop implements FileDropDelegate {
   }
 }
 
+/// A small link mark on a file or folder icon (VS Code's symlink badge).
+/// A broken link is dimmed, and the mark uses the warning color.
+class _SymlinkIcon extends StatelessWidget {
+  const _SymlinkIcon({required this.broken, required this.icon});
+
+  final bool broken;
+  final Widget icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final badge =
+        themeColors[broken
+            ? 'problemsWarningIcon.foreground'
+            : 'icon.foreground'];
+    return SizedBox(
+      width: 16,
+      height: 16,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          if (broken) Opacity(opacity: 0.45, child: icon) else icon,
+          Positioned(
+            right: -1,
+            bottom: -1,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: themeColors['sideBar.background'],
+                shape: BoxShape.circle,
+              ),
+              child: Icon(Codicons.link, size: 10, color: badge),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ExplorerRowView extends StatefulWidget {
   const _ExplorerRowView({
     required this.row,
@@ -2653,6 +2754,7 @@ class _ExplorerRowView extends StatefulWidget {
     required this.decoration,
     required this.onTap,
     required this.onContextMenu,
+    this.onDoubleTap,
   });
 
   final IdeExplorerRow row;
@@ -2667,6 +2769,7 @@ class _ExplorerRowView extends StatefulWidget {
   final bool focused;
   final IdeGitDecoration? decoration;
   final ValueChanged<IdeExplorerSegment?> onTap;
+  final VoidCallback? onDoubleTap;
   final void Function(Offset position, IdeExplorerSegment? segment)
   onContextMenu;
 
@@ -2723,6 +2826,29 @@ class _ExplorerRowViewState extends State<_ExplorerRowView> {
 
   void _clearHover() {
     if (_hoveredSegment != null) setState(() => _hoveredSegment = null);
+  }
+
+  String _rowTooltip(
+    BuildContext context,
+    IdeExplorerRow row,
+    String pathLabel,
+    IdeGitDecoration? decoration,
+  ) {
+    final l10n = context.l10n;
+    final target = row.linkTarget;
+    final parts = <String>[
+      pathLabel,
+      if (row.isSymbolicLink)
+        row.linkBroken
+            ? (target == null
+                  ? l10n.explorerBrokenSymbolicLink
+                  : l10n.explorerBrokenSymbolicLinkTarget(target))
+            : (target == null
+                  ? l10n.explorerSymbolicLink
+                  : l10n.explorerSymbolicLinkTarget(target)),
+      ?decoration?.localizedTooltip(l10n),
+    ];
+    return parts.join(' • ');
   }
 
   Widget _buildLabel(Color foreground, Color? color, IdeGitDecoration? deco) {
@@ -2853,14 +2979,12 @@ class _ExplorerRowViewState extends State<_ExplorerRowView> {
       focusedItem: widget.focusedItem,
       focused: widget.focused,
       onTap: () => widget.onTap(_segmentAt(_lastPointerDown)),
+      onDoubleTap: widget.onDoubleTap,
       onContextMenu: (position) =>
           widget.onContextMenu(position, _segmentAt(position)),
       // ResourceLabel's title (labels.ts): the path label, tildified as
-      // `labelService.getUriLabel` does, then the decoration's.
-      tooltip: switch (decoration?.localizedTooltip(context.l10n)) {
-        final tooltip? => '${_pathLabel(tooltipPath)} • $tooltip',
-        null => _pathLabel(tooltipPath),
-      },
+      // `labelService.getUriLabel` does, then the link's and the decoration's.
+      tooltip: _rowTooltip(context, row, _pathLabel(tooltipPath), decoration),
       builder: (context, hovered) {
         // The row's color (`listWidget.ts` `DefaultStyleController`), and
         // its twistie's: `icon.foreground`, but the row's when selected
@@ -2880,6 +3004,15 @@ class _ExplorerRowViewState extends State<_ExplorerRowView> {
                   ) ??
                   foreground
             : themeColors['icon.foreground'];
+        final labelColor = row.linkBroken && color == null && !widget.selected
+            ? foreground.withValues(alpha: 0.55)
+            : color;
+        final fileIcon = row.isDirectory
+            ? FolderIcon(row.path, size: 16, expanded: row.expanded)
+            : FileIcon(row.path, size: 16);
+        final icon = row.isSymbolicLink
+            ? _SymlinkIcon(broken: row.linkBroken, icon: fileIcon)
+            : fileIcon;
         return Stack(
           children: [
             Positioned.fill(child: guides),
@@ -2900,12 +3033,11 @@ class _ExplorerRowViewState extends State<_ExplorerRowView> {
                         : null,
                   ),
                   const SizedBox(width: 2),
-                  if (row.isDirectory)
-                    FolderIcon(row.path, size: 16, expanded: row.expanded)
-                  else
-                    FileIcon(row.path, size: 16),
+                  icon,
                   const SizedBox(width: 5),
-                  Expanded(child: _buildLabel(foreground, color, decoration)),
+                  Expanded(
+                    child: _buildLabel(foreground, labelColor, decoration),
+                  ),
                   if (letter == '•')
                     // `bubble`: a dot for a folder with changes inside.
                     Padding(

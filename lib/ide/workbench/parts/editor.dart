@@ -111,6 +111,7 @@ class EditorPart extends StatelessWidget {
                     unawaited(editors.select(doc, focusEditor: true)),
                 onClose: (doc) => unawaited(editors.close(doc)),
                 onAction: editors.tabAction,
+                onDoubleTap: (doc) => editors.pin(doc),
                 onMove: workspace.moveDocument,
                 local: local,
                 markdownPreview:

@@ -3963,6 +3963,22 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String get explorerSymbolicLink => 'Liên kết tượng trưng';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return 'Liên kết tượng trưng → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => 'Liên kết tượng trưng bị hỏng';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return 'Liên kết tượng trưng bị hỏng → $target';
+  }
+
+  @override
   String get explorerNameRequired => 'Tên tệp hoặc thư mục phải được cung cấp.';
 
   @override
@@ -6690,6 +6706,13 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get explorerCompactFoldersSettingDescription =>
       'Hiển thị thư mục dạng thu gọn, gộp các thư mục chỉ có một thư mục con thành một dòng (ví dụ: java/com/example). (explorer.compactFolders)';
+
+  @override
+  String get editorPreviewSetting => 'Tab xem trước';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      'Mở tệp được bấm trong trình khám phá bằng tab xem trước, được thay bằng tệp mở tiếp theo cho đến khi ghim bằng nhấp đúp hoặc chỉnh sửa. (workbench.editor.enablePreview)';
 
   @override
   String get gitAutoFetchSetting => 'Tự động fetch Git';
@@ -16344,6 +16367,25 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get swarmStallDismiss => 'Bỏ qua';
+
+  @override
+  String get orchestratorCoordinatorBlockedQuota =>
+      'Điều phối viên đã dừng: hết hạn mức';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return 'Điều phối viên đã dừng: hết hạn mức (đặt lại $time)';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth =>
+      'Điều phối viên đã dừng: cần đăng nhập lại';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => 'Đổi mô hình';
+
+  @override
+  String get orchestratorCoordinatorRetry => 'Thử lại';
 
   @override
   String get modelsDisplayNames => 'Tên hiển thị mô hình';
