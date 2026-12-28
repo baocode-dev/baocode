@@ -230,4 +230,36 @@ void main() {
     tampered[0] ^= 0xff;
     expect(await download.matchesAsync(tampered), isFalse);
   });
+
+  test('DownloadedServerBinaries exposes download metadata via '
+      'DownloadableRemoteServerBinaries without fetching locally', () {
+    installer();
+    final binaries = found()!;
+    expect(binaries, isA<DownloadableRemoteServerBinaries>());
+    final downloadable = binaries as DownloadableRemoteServerBinaries;
+
+    final download = downloadable.downloadFor('linux-x64');
+    expect(download, isA<ServerDownload>());
+    expect(download, isA<RemoteServerDownload>());
+    final expectedGz = gzip.encode(build);
+    expect(
+      download!.url,
+      Uri.parse(
+        'http://127.0.0.1:${server.port}/remote/1.0.0.1-abc/'
+        'baocode-server-linux-x64.gz',
+      ),
+    );
+    expect(download.size, expectedGz.length);
+    expect(download.sha256, '${crypto.sha256.convert(expectedGz)}');
+    expect(downloadable.downloadFor('darwin-arm64'), isNull);
+    expect(requested, isEmpty);
+  });
+
+  test('DirectoryServerBinaries does not implement DownloadableRemoteServerBinaries', () {
+    installer();
+    File(p.join(remote, 'baocode-server-linux-x64')).writeAsStringSync('raw');
+    final binaries = found()!;
+    expect(binaries, isA<DirectoryServerBinaries>());
+    expect(binaries, isNot(isA<DownloadableRemoteServerBinaries>()));
+  });
 }

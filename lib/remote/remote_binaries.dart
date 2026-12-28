@@ -67,16 +67,12 @@ class DirectoryServerBinaries implements RemoteServerBinaries {
 
 /// One build `servers.json` names: where it is downloaded from, gzipped,
 /// and the size and SHA-256 (lowercase hex) of what is downloaded.
-class ServerDownload {
+class ServerDownload extends RemoteServerDownload {
   const ServerDownload({
-    required this.url,
-    required this.size,
-    required this.sha256,
+    required super.url,
+    required super.size,
+    required super.sha256,
   });
-
-  final Uri url;
-  final int size;
-  final String sha256;
 
   /// Whether [bytes] are this download.
   bool matches(List<int> bytes) =>
@@ -97,7 +93,8 @@ class ServerDownload {
 /// only be the build this app was made with, and kept in
 /// `<cacheDir>/<version>/` for the next host; it is sent to the host as the
 /// carried builds were (see [SshLauncher]).
-class DownloadedServerBinaries implements GzippedRemoteServerBinaries {
+class DownloadedServerBinaries
+    implements GzippedRemoteServerBinaries, DownloadableRemoteServerBinaries {
   DownloadedServerBinaries(
     this.version,
     this.downloads, {
@@ -164,6 +161,9 @@ class DownloadedServerBinaries implements GzippedRemoteServerBinaries {
   /// Those being fetched, so that two hosts connecting at once download
   /// one build once.
   final Map<String, Future<List<int>>> _fetching = {};
+
+  @override
+  RemoteServerDownload? downloadFor(String platform) => downloads[platform];
 
   @override
   Future<List<int>?> readGzipped(String platform) async {
