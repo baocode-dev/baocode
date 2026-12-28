@@ -99,8 +99,16 @@ class DiskSwarmFiles implements SwarmFiles {
     });
   }
 
+  final Map<String, String> _savedViews = {};
+
   @override
   void keep(String swarm, SwarmBoard board) {
+    final view = board.overview == null
+        ? null
+        : jsonEncode({
+            'headline': board.overview,
+            'as_of_seq': board.overviewSeq,
+          });
     // Capture this snapshot now. A later keep may refer to an append
     // queued after this write, so it cannot replace this one's contents.
     final snapshot = const JsonEncoder.withIndent('  ').convert(board.toJson());
@@ -108,6 +116,13 @@ class DiskSwarmFiles implements SwarmFiles {
       final file = _members(swarm);
       await file.parent.create(recursive: true);
       await writeFileAtomically(file, snapshot);
+      if (view != null && _savedViews[swarm] != view) {
+        await writeFileAtomically(
+          File(p.join(_folder(swarm), 'view.json')),
+          view,
+        );
+        _savedViews[swarm] = view;
+      }
     });
   }
 

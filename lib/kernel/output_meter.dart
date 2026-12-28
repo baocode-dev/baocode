@@ -1,4 +1,4 @@
-import '../chat/chat_models.dart';
+import '../conversation/chat_models.dart';
 
 /// Meters what a turn's model writes as it streams: how much so far, how
 /// fast it writes now (as last sampled), and how fast it wrote on average.

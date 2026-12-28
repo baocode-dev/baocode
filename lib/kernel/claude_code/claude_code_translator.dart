@@ -1,11 +1,11 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
-import '../../chat/chat_models.dart';
+import '../../conversation/chat_models.dart';
 import '../../chat/compaction_text.dart';
 import '../../l10n/l10n.dart';
 import '../../platform/native_path.dart' show fileUriToPath;
-import '../../swarm/swarm_model.dart';
+import '../antigravity_swarm.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import '../output_meter.dart';

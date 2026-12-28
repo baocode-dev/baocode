@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import '../../chat/reply_suggestions.dart';
+import '../../conversation/reply_suggestions.dart';
 import '../mock/mock_script.dart';
 import 'claude_code_translator.dart';
 import 'claude_code_transport.dart';

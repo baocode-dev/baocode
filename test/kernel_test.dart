@@ -7919,6 +7919,219 @@ void main() {
       });
     });
 
+    testWidgets(
+      'workers reconnect only transient MCP failures once without replay',
+      (tester) async {
+        final old = ExtensionSwitches.current;
+        addTearDown(() => ExtensionSwitches.current = old);
+        final cli = FakeCli(
+          answers: {
+            'mcp_status': {
+              'mcpServers': [
+                for (final name in ['coagent-test', 'off'])
+                  {
+                    'name': name,
+                    'status': 'failed',
+                    'error': 'UND_ERR_CONNECT_TIMEOUT',
+                  },
+                {
+                  'name': 'credentials',
+                  'status': 'needs-auth',
+                  'error': 'ETIMEDOUT',
+                },
+                {'name': 'gone', 'status': 'disabled', 'error': 'ETIMEDOUT'},
+                {
+                  'name': 'broken',
+                  'status': 'failed',
+                  'error': 'invalid configuration',
+                },
+                {'name': 'ready', 'status': 'connected'},
+              ],
+            },
+          },
+        );
+        final kernel = claude(
+          cli,
+          context: KernelContext(
+            cwd: '/p',
+            workspace: () => const KernelWorkspace(
+              folders: [],
+              tools: ['Read'],
+              userServers: true,
+            ),
+          ),
+        ).kernel;
+        kernel.send(const KernelTurn(id: 'w', text: 'work'));
+        await tester.pump();
+        expect(cli.requests('mcp_status'), isEmpty);
+        ExtensionSwitches.current = () =>
+            const ExtensionSwitches(disabledServers: {'off'});
+        await tester.pump(const Duration(seconds: 45));
+        await tester.pump(const Duration(minutes: 2));
+        expect(
+          cli.requests('mcp_reconnect').single['serverName'],
+          'coagent-test',
+        );
+        expect(cli.requests('mcp_status'), hasLength(2));
+        expect(cli.users, hasLength(1));
+        kernel.dispose();
+        await tester.pump(const Duration(seconds: 1));
+      },
+    );
+
+    testWidgets('normal sessions and closed workers do not start recovery', (
+      tester,
+    ) async {
+      final ordinary = FakeCli();
+      final worker = FakeCli();
+      final main = claude(ordinary).kernel;
+      final child = claude(
+        worker,
+        context: KernelContext(
+          cwd: '/p',
+          workspace: () => const KernelWorkspace(
+            folders: [],
+            tools: ['Bash'],
+            userServers: true,
+          ),
+        ),
+      ).kernel;
+      for (final k in [main, child]) {
+        k.send(const KernelTurn(id: 'u', text: 'go'));
+      }
+      await tester.pump();
+      child.dispose();
+      await tester.pump(const Duration(minutes: 1));
+      expect(ordinary.requests('mcp_status'), isEmpty);
+      expect(worker.requests('mcp_status'), isEmpty);
+      main.dispose();
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    test(
+      'a worker can decline an accidental home scan before Bash runs',
+      () async {
+        final cli = FakeCli();
+        final kernel = claude(
+          cli,
+          context: KernelContext(
+            cwd: '/p',
+            workspace: () => KernelWorkspace(
+              folders: [],
+              refuseShellCommand: (command) =>
+                  command == 'find ~' ? 'narrow the path' : null,
+            ),
+          ),
+        ).kernel;
+        kernel.send(const KernelTurn(id: 'w', text: 'go'));
+        await pumpEventQueue();
+        final hooks = cli.requests('initialize').single['hooks'] as Map;
+        final shell = (hooks['PreToolUse'] as List).single as Map;
+        expect(shell['matcher'], 'Bash');
+        for (final command in ['find ~', 'find ./lib']) {
+          cli.push({
+            'type': 'control_request',
+            'request_id': command,
+            'request': {
+              'subtype': 'hook_callback',
+              'callback_id': (shell['hookCallbackIds'] as List).single,
+              'input': {
+                'tool_name': 'Bash',
+                'tool_input': {'command': command},
+              },
+            },
+          });
+        }
+        await pumpEventQueue();
+        expect(
+          (cli.responses.first['hookSpecificOutput']
+              as Map)['permissionDecision'],
+          'deny',
+        );
+        expect(cli.responses.last, isEmpty);
+        kernel.dispose();
+      },
+    );
+
+    test(
+      'live command tools are hidden until requested, respecting user settings',
+      () async {
+        final old = ExtensionSwitches.current;
+        ExtensionSwitches.current = () => const ExtensionSwitches(
+          disabledTools: {
+            'baocode': {'user_off'},
+          },
+        );
+        addTearDown(() => ExtensionSwitches.current = old);
+        ClaudeSdkTools.register(
+          ClaudeSdkTool(
+            name: 'board_test',
+            description: 'test',
+            inputSchema: const {},
+            visibleIn: (_, commands) => commands.contains('/swarm'),
+            run: (_, _) async => 'ok',
+          ),
+        );
+        addTearDown(() => ClaudeSdkTools.unregister('board_test'));
+        final cli = FakeCli();
+        final kernel = claude(cli).kernel;
+        addTearDown(kernel.dispose);
+        kernel.send(const KernelTurn(id: 'first', text: 'ordinary'));
+        await pumpEventQueue();
+        List denied() =>
+            ((cli.requests('apply_flag_settings').last['settings']
+                        as Map)['permissions']
+                    as Map)['deny']
+                as List;
+        expect(denied(), [
+          'mcp__baocode__board_test',
+          'mcp__baocode__user_off',
+        ]);
+        kernel.send(const KernelTurn(id: 'second', text: '/swarm work'));
+        await pumpEventQueue();
+        expect(denied(), ['mcp__baocode__user_off']);
+        expect(cli.requests('initialize'), hasLength(1));
+        expect(cli.users, hasLength(2));
+        final sent = [
+          for (final message in cli.written)
+            if (message['type'] == 'user')
+              'user'
+            else if ((message['request'] as Map?)?['subtype'] ==
+                'apply_flag_settings')
+              'rules',
+        ];
+        expect(sent, ['rules', 'user', 'rules', 'user']);
+      },
+    );
+
+    test(
+      'a provider retry on an interrupted stream does not resubmit the task',
+      () async {
+        final cli = FakeCli();
+        final (:kernel, :transcript, events: _) = claude(cli);
+        addTearDown(kernel.dispose);
+        kernel.send(const KernelTurn(id: 'work', text: 'test the change'));
+        await pumpEventQueue();
+        cli.push({
+          'type': 'system',
+          'subtype': 'api_retry',
+          'attempt': 1,
+          'max_retries': 3,
+          'retry_delay_ms': 900,
+          'error': 'unexpected EOF',
+        });
+        await pumpEventQueue();
+        expect(
+          shown(transcript).where((line) => line.contains('retrying in 1s')),
+          hasLength(1),
+        );
+        cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+        await pumpEventQueue();
+        expect(transcript.activeTurn, isNull);
+        expect(cli.users, hasLength(1));
+      },
+    );
+
     test('lists MCP servers; toggling and signing in go to the CLI', () async {
       final cli = FakeCli(
         answers: {

@@ -3,9 +3,6 @@ import '../chat/chat_session.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/kernel_types.dart';
-import '../models/magpie_stub.dart'
-    if (dart.library.io) '../models/magpie_io.dart'
-    as magpie;
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'swarm_board.dart';
@@ -23,23 +20,18 @@ abstract final class SwarmTools {
 
   static void unregister() => names.forEach(ClaudeSdkTools.unregister);
 
-  /// [groups]: what the user's routing groups pick from
-  /// ([SwarmPolicy.refuses]), as it is when asked.
-  static void register(
-    SwarmRuntime runtime, {
-    Future<Map<String, List<String>>> Function() groups =
-        magpie.readMagpieGroups,
-  }) {
-    for (final tool in _tools(runtime, groups)) {
+  static void register(SwarmRuntime runtime) {
+    for (final tool in _tools(runtime)) {
       ClaudeSdkTools.register(tool);
     }
   }
 
-  static List<ClaudeSdkTool> _tools(
-    SwarmRuntime runtime,
-    Future<Map<String, List<String>>> Function() groups,
-  ) {
+  static List<ClaudeSdkTool> _tools(SwarmRuntime runtime) {
     final workspace = runtime.workspace;
+
+    bool visibleIn(String? session, Set<String> commands) =>
+        commands.contains('/swarm') || runtime.memberOf(session) != null;
+
     (Swarm, SwarmBoardMember) member(ClaudeSdkCall call) =>
         runtime.memberOf(call.sessionId) ??
         (throw const SwarmRefusal(
@@ -68,38 +60,26 @@ abstract final class SwarmTools {
         } ??
         (throw const SwarmRefusal('This conversation is not known.'));
 
-    /// The model [asked] names, for workers; for none, [caller]'s own, or
-    /// the one the user's new conversations start on where that is not one.
-    Future<KernelOption> modelFor(ChatSession caller, Object? asked) async {
+    /// Any model in the caller's picker can be used for a worker.
+    KernelOption modelFor(ChatSession caller, Object? asked) {
       final options = caller.models?.options ?? const <KernelOption>[];
-      final known = await groups();
-      String? refused(KernelOption option) =>
-          runtime.policy.refuses(option, known);
-      String theirs() => [
-        'Those that are:',
-        for (final option in options)
-          if (refused(option) == null) '${option.id} | ${option.label}',
-      ].join('\n');
+      String available() =>
+          [for (final option in options) '${option.id} | ${option.label}']
+              .join('\n');
       if (asked is String && asked.trim().isNotEmpty) {
         final name = asked.trim();
-        final option = SwarmPolicy.named(name, options);
-        final why = option == null
-            ? runtime.policy.refusesName(name) ?? 'There is no model "$name".'
-            : refused(option);
-        if (why != null) throw SwarmRefusal('$why ${theirs()}');
-        return option!;
+        return SwarmPolicy.named(name, options) ??
+            (throw SwarmRefusal('There is no model "$name".\n${available()}'));
       }
       for (final id in [
         caller.selected(KernelChoiceKind.model),
         workspace.newAgentModel,
       ]) {
         final option = options.where((option) => option.id == id).firstOrNull;
-        if (option != null && refused(option) == null) return option;
+        if (option != null) return option;
       }
       throw SwarmRefusal(
-        'Neither the model you are on nor the one the user\'s new '
-        'conversations start on is for workers: name one (`model`). '
-        '${theirs()}',
+        'Choose an available model with `model`.\n${available()}',
       );
     }
 
@@ -121,7 +101,7 @@ abstract final class SwarmTools {
         ),
       };
       final (swarm, by) = leading(call, caller);
-      final model = await modelFor(caller.session, input['model']);
+      final model = modelFor(caller.session, input['model']);
       // Initial coordinator launch stages into the confirmation card when enabled.
       if (by == SwarmBoard.coordinator &&
           swarm.board.liveWorkers.isEmpty &&
@@ -156,6 +136,8 @@ abstract final class SwarmTools {
             '${briefs.length == 1 ? 'The brief is' : 'Their briefs are'} '
             '${[for (final brief in briefs) '#${brief.seq}'].join(', ')} on '
             'the board.',
+        if (briefs.length > workers.length)
+          'Support roles: ${briefs.skip(workers.length).map((brief) => brief.text.split(" ").first).join(", ")}.',
         if (copies) ...[
           for (final (:name, brief: _) in workers)
             '@$name works in ${board.members[name]!.folder} (branch '
@@ -230,7 +212,7 @@ abstract final class SwarmTools {
             'workspace is "inherit" or "share", not "$other".',
           ),
         };
-        final model = await modelFor(caller.session, map['model']);
+        final model = modelFor(caller.session, map['model']);
         staged.add((
           name: name,
           role: role,
@@ -244,14 +226,18 @@ abstract final class SwarmTools {
           for (final w in staged)
             (name: w.name, brief: w.brief, model: w.model, copies: w.copies),
         ]);
-        return 'Auto-launched ${[for (final w in staged) '@${w.name} (${w.model.label})'].join(', ')}: '
+        final launched = [
+          for (final brief in briefs)
+            swarm.board.members[brief.text.split(' ').first.substring(1)]!,
+        ];
+        return 'Auto-launched ${[for (final w in launched) '@${w.name} (${w.model})'].join(', ')}: '
             'briefs ${[for (final b in briefs) '#${b.seq}'].join(', ')} are on '
             'the board. End your turn; you are woken when a post calls on @$by.';
       }
       final draft = runtime.stageDraft(swarm, by, staged, replace: true);
       return 'Proposed draft roster (round ${draft.round}) with '
-          '${staged.length} workers: '
-          '${[for (final w in staged) '@${w.name} (${w.model.label})'].join(', ')}. '
+          '${draft.workers.length} workers: '
+          '${[for (final w in draft.workers) '@${w.name} (${w.modelLabel})'].join(', ')}. '
           'Tell the user briefly and end your turn — nothing starts until they '
           'confirm launch or send back revisions.';
     }
@@ -267,7 +253,10 @@ abstract final class SwarmTools {
         for (final member in board.live)
           [
             '@${member.name}${member == asking ? ' (you)' : ''}',
-            _doing(runtime, swarm, member),
+            [
+              _doing(runtime, swarm, member),
+              if (member.support case final role?) role.skill,
+            ].join(' '),
             _lastPost(board, member),
             '#${member.lastRead}',
             member.model ?? '?',
@@ -281,7 +270,7 @@ abstract final class SwarmTools {
       ].join('\n');
     }
 
-    Future<String> move(Map<String, Object?> input, ClaudeSdkCall call) async {
+    String move(Map<String, Object?> input, ClaudeSdkCall call) {
       final (swarm, by) = member(call);
       final name = _nameIn(input);
       if (name == SwarmBoard.coordinator) {
@@ -290,7 +279,7 @@ abstract final class SwarmTools {
         );
       }
       swarm.board.checkManages(by.name, name, 'switch the model of');
-      final model = await modelFor(callerOf(call).session, input['model']);
+      final model = modelFor(callerOf(call).session, input['model']);
       runtime.moveTo(swarm, name, model);
       return '@$name is on ${model.label} now.';
     }
@@ -329,14 +318,25 @@ abstract final class SwarmTools {
             'posted on the board and all it knows. `status` says what each '
             'does. `model` moves a sleeping worker to another model. `kill` '
             'ends a worker for good. `title` names the swarm. A worker may '
-            'add helpers for its own part, and move and end those.',
+            'add helpers for its own part, and move and end those. '
+            'Only the narrator uses overview (headline, as_of_seq).',
         inputSchema: const {
           'type': 'object',
           'properties': {
             'action': {
               'type': 'string',
-              'enum': ['propose', 'add', 'status', 'model', 'kill', 'title'],
+              'enum': [
+                'propose',
+                'add',
+                'status',
+                'model',
+                'kill',
+                'title',
+                'overview',
+              ],
             },
+            'headline': {'type': 'string', 'maxLength': 1600},
+            'as_of_seq': {'type': 'integer', 'minimum': 1},
             'workers': {
               'type': 'array',
               'description':
@@ -389,9 +389,8 @@ abstract final class SwarmTools {
             'model': {
               'type': 'string',
               'description':
-                  'For add and model: its id or name. Left out, a worker is '
-                  'on yours, or on the one the user\'s new conversations '
-                  'start on where yours is not for workers.',
+                  'For add and model: choose an available model by id or name. '
+                  'Defaults to the current model or the new conversation default.',
             },
             'workspace': {
               'type': 'string',
@@ -407,6 +406,7 @@ abstract final class SwarmTools {
           'required': ['action'],
         },
         offeredIn: runtime.runsIn,
+        visibleIn: visibleIn,
         annotations: _ownDoing,
         kind: ToolKind.agent,
         summary: (input, _) => [
@@ -417,7 +417,17 @@ abstract final class SwarmTools {
           'propose' => await propose(input, call),
           'add' => await add(input, call),
           'status' => status(call),
-          'model' => await move(input, call),
+          'overview' => () {
+            final (swarm, author) = member(call);
+            runtime.publishOverview(
+              swarm,
+              author.name,
+              input['headline'] is String ? input['headline']! as String : '',
+              input['as_of_seq'] is int ? input['as_of_seq']! as int : 0,
+            );
+            return 'Overview updated.';
+          }(),
+          'model' => move(input, call),
           'kill' => kill(input, call),
           'title' => () {
             final (swarm, by) = leading(call, callerOf(call));
@@ -430,7 +440,7 @@ abstract final class SwarmTools {
             return 'The swarm is "$title".';
           }(),
           final other => throw SwarmRefusal(
-            'action is propose, add, status, model, kill or title, not '
+            'action is propose, add, status, model, kill, title or overview, not '
             '"$other".',
           ),
         },
@@ -449,6 +459,7 @@ abstract final class SwarmTools {
           'required': ['text'],
         },
         offeredIn: runtime.runsIn,
+        visibleIn: visibleIn,
         annotations: _ownDoing,
         kind: ToolKind.message,
         summary: (input, _) => '${input['text'] ?? ''}'.split('\n').first,
@@ -483,6 +494,10 @@ abstract final class SwarmTools {
           'type': 'object',
           'properties': {
             'since': {'type': 'integer'},
+            'status': {
+              'type': 'boolean',
+              'description': 'Show the roster instead of reading posts.',
+            },
             'seqs': {
               'type': 'array',
               'items': {'type': 'integer'},
@@ -491,10 +506,12 @@ abstract final class SwarmTools {
           },
         },
         offeredIn: runtime.runsIn,
+        visibleIn: visibleIn,
         annotations: const {..._ownDoing, 'readOnlyHint': true},
         kind: ToolKind.read,
         summary: (_, _) => 'swarm board',
         run: (input, call) async {
+          if (input['status'] == true) return status(call);
           final (swarm, reader) = member(call);
           final (:posts, :more, :missed) = runtime.read(
             swarm,
@@ -533,6 +550,7 @@ abstract final class SwarmTools {
           },
         },
         offeredIn: runtime.runsIn,
+        visibleIn: visibleIn,
         annotations: _ownDoing,
         kind: ToolKind.other,
         summary: (_, _) => 'swarm board',

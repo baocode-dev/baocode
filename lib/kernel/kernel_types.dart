@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 
-import '../chat/chat_models.dart';
+import '../conversation/chat_models.dart';
 
 /// One entry of a kernel's choice, e.g. a model or a mode.
 class KernelOption {

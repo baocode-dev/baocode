@@ -398,12 +398,15 @@ class CustomizeViewState extends State<CustomizeView> {
       item.kind == CustomizationKind.mcps &&
       item.server != null &&
       item.enabled != false &&
+      _isEnabled(item) &&
       widget.store.isLocal &&
       CustomizeView.mcpProber != null;
 
   McpProbeResult? _statusOf(Customization item) {
     if (item.kind != CustomizationKind.mcps) return null;
-    if (item.enabled == false) return McpProbeResult.disabled;
+    if (item.enabled == false || !_isEnabled(item)) {
+      return McpProbeResult.disabled.withTools(_probes[_probeKey(item)]?.tools);
+    }
     if (!_probeable(item)) return null;
     return _probes[_probeKey(item)] ?? McpProbeResult.checking;
   }
@@ -411,7 +414,13 @@ class CustomizeViewState extends State<CustomizeView> {
   void _probeNew() {
     if (_kind != CustomizationKind.mcps) return;
     for (final item in _items ?? const <Customization>[]) {
-      if (_probeable(item) && !_probing.containsKey(_probeKey(item))) {
+      if (item.kind != CustomizationKind.mcps) continue;
+      final key = _probeKey(item);
+      if (!_probeable(item)) {
+        // Invalidate any in-flight probe. Keep cached tools for the detail
+        // view and request a fresh list when the server is enabled again.
+        _probing.remove(key);
+      } else if (!_probing.containsKey(key)) {
         unawaited(_probe(item));
       }
     }
@@ -429,7 +438,7 @@ class CustomizeViewState extends State<CustomizeView> {
     } on Object catch (error) {
       result = McpProbeResult(McpProbeStatus.failed, message: '$error');
     }
-    if (!mounted || _probing[key] != count) return;
+    if (!mounted || _probing[key] != count || !_probeable(item)) return;
     setState(() => _probes[key] = result);
   }
 
@@ -454,11 +463,14 @@ class CustomizeViewState extends State<CustomizeView> {
   };
 
   void _switchesChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    _probeNew();
   }
 
   Future<void> _switch(ExtensionSwitches switches) async {
     setState(() => _switched = switches);
+    _probeNew();
     final save = ExtensionSwitches.save;
     if (save == null) return;
     try {
@@ -468,6 +480,7 @@ class CustomizeViewState extends State<CustomizeView> {
     }
     if (mounted && identical(_switched, switches)) {
       setState(() => _switched = null);
+      _probeNew();
     }
   }
 

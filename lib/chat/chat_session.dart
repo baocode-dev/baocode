@@ -12,15 +12,15 @@ import '../kernel/prompt_suggestions.dart';
 import '../kernel/transcript.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
-import '../swarm/swarm_model.dart';
+import '../kernel/antigravity_swarm.dart';
 import 'auto_keep_changes_setting.dart';
 import 'chat_feed.dart';
-import 'chat_models.dart';
+import '../conversation/chat_models.dart';
 import 'composer/composer_draft.dart';
 import 'composer/paste_store.dart';
 import 'mock_conversation.dart';
 import 'open_editor.dart';
-import 'reply_suggestions.dart';
+import '../conversation/reply_suggestions.dart';
 import 'review/change_review.dart';
 import 'review/review_store.dart';
 import 'turn_notes.dart';
@@ -784,17 +784,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// The session's Antigravity native swarm snapshot, if any.
   SwarmSnapshot? get swarm => _swarmOverride ?? _transcript.swarm;
 
-  /// Sequence when the swarm first appeared, for opening the Swarm panel once.
-  int get swarmSeq => _swarmOverrideSeq ?? _transcript.swarmSeq;
-
   SwarmSnapshot? _swarmOverride;
-  int? _swarmOverrideSeq;
 
   /// Sets a mock or synthetic swarm snapshot (for widget & screenshot tests).
   @visibleForTesting
   void setSwarmForTest(SwarmSnapshot? snapshot) {
     _swarmOverride = snapshot;
-    _swarmOverrideSeq = snapshot == null ? null : (_swarmOverrideSeq ?? 0) + 1;
     notifyListeners();
   }
 

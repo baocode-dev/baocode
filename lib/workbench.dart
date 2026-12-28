@@ -305,6 +305,16 @@ class Workbench extends StatefulWidget {
   State<Workbench> createState() => _WorkbenchState();
 }
 
+/// A single full-page destination replaces the conversation grid.
+sealed class _ChatReplacement {}
+
+enum _BuiltInPage implements _ChatReplacement { customize, plugins, stash }
+
+final class _RegisteredPage implements _ChatReplacement {
+  const _RegisteredPage(this.id);
+  final String id;
+}
+
 class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   static const _duration = Duration(milliseconds: 200);
 
@@ -1626,12 +1636,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   static const _customizeCommand = 'baocode.chat.customize';
 
   /// Claude Code's customizations show in place of the chat.
-  bool _customizing = false;
+  _ChatReplacement? _replacement;
+  bool get _customizing => _replacement == _BuiltInPage.customize;
   CustomizationKind _customizeKind = CustomizationKind.skills;
   final GlobalKey<CustomizeViewState> _customizeKey = GlobalKey();
 
   /// The plugins manager shows in place of the chat.
-  bool _pluginsOpen = false;
+  bool get _pluginsOpen => _replacement == _BuiltInPage.plugins;
   String? _selectedPluginId;
   final GlobalKey<PluginsViewState> _pluginsKey = GlobalKey();
 
@@ -1649,10 +1660,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _customizeKey.currentState?.show(kind);
     }
     setState(() {
-      _customizing = true;
-      _stashing = false;
-      _pageId = null;
-      _pluginsOpen = false;
+      _replacement = _BuiltInPage.customize;
       if (kind != null) _customizeKind = kind;
     });
   }
@@ -1663,10 +1671,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     _pluginsKey.currentState?.selectPlugin(pluginId);
     setState(() {
-      _pluginsOpen = true;
-      _customizing = false;
-      _stashing = false;
-      _pageId = null;
+      _replacement = _BuiltInPage.plugins;
       _selectedPluginId = pluginId;
     });
   }
@@ -1703,18 +1708,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// The conversations show again, in place of Plugins, Customize, the
   /// stashes or a registered page.
   void _closeCustomize() {
-    if (_customizing || _stashing || _pageId != null || _pluginsOpen) {
-      setState(() {
-        _customizing = _stashing = _pluginsOpen = false;
-        _pageId = null;
-      });
-    }
+    if (_replacingChat) setState(() => _replacement = null);
   }
 
   // --- The registered pages (workbench_pages.dart) ----------------------------
 
   /// The registered page that shows in place of the chat; null for none.
-  String? _pageId;
+  String? get _pageId => switch (_replacement) {
+    _RegisteredPage(:final id) => id,
+    _ => null,
+  };
 
   /// A page was registered or taken back (a feature turned on or off): the
   /// sidebar's rows follow, and the chat shows again in place of one gone.
@@ -1722,17 +1725,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (!mounted) return;
     setState(() {
       if (_pageId case final id? when WorkbenchPages.byId(id) == null) {
-        _pageId = null;
+        _replacement = null;
       }
     });
   }
 
   void _showPage(String id) {
     _closeDrawer();
-    setState(() {
-      _pageId = id;
-      _customizing = _stashing = _pluginsOpen = false;
-    });
+    setState(() => _replacement = _RegisteredPage(id));
   }
 
   // --- The stashes ------------------------------------------------------------
@@ -1741,13 +1741,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   static const _stashCommand = 'baocode.stash.show';
 
   /// The stashes (docs/stash.md) show in place of the chat.
-  bool _stashing = false;
+  bool get _stashing => _replacement == _BuiltInPage.stash;
   int? _stashShown;
   final GlobalKey<StashViewState> _stashKey = GlobalKey();
 
   /// Something shows in place of the conversations.
-  bool get _replacingChat =>
-      _customizing || _stashing || _pageId != null || _pluginsOpen;
+  bool get _replacingChat => _replacement != null;
 
   /// Shows the stashes, [id]'s if given.
   void _showStash([int? id]) {
@@ -1755,10 +1754,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     if (id != null) _stashKey.currentState?.show(id);
     setState(() {
-      _stashing = true;
-      _customizing = false;
-      _pageId = null;
-      _pluginsOpen = false;
+      _replacement = _BuiltInPage.stash;
       _stashShown = id;
     });
   }

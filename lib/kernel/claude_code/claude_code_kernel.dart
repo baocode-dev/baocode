@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../channel/channel_setup.dart';
-import '../../chat/chat_models.dart';
+import '../../conversation/chat_models.dart';
 import '../../chat/composer/paste_store.dart';
 import '../../chat/composer/remote_drops.dart';
 import '../../models/codex/codex_service.dart';
@@ -25,7 +25,7 @@ import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
 import '../../settings/user_settings.dart';
-import '../../swarm/swarm_model.dart';
+import '../antigravity_swarm.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
 import '../../usage/usage_ledger.dart';
@@ -822,6 +822,8 @@ class ClaudeCodeKernel
   /// The [ExtensionSwitches] the process has: at start, then each change
   /// sent ([_applySwitches]).
   ExtensionSwitches _appliedSwitches = ExtensionSwitches.none;
+  final _activeCommands = <String>{};
+  Future<void>? _updatingSwitches;
 
   /// The context window, as the CLI reports it: the smaller of the
   /// model's and [_window].
@@ -1008,6 +1010,8 @@ class ClaudeCodeKernel
         }
       }
       final workspace = _workspace;
+      _refuseShellCommand = workspace?.refuseShellCommand;
+      _activeCommands.addAll(workspace?.activeCommands ?? const {});
       _launchedProvider = target.provider;
       _launchedModel = custom != null ? _model : null;
       _modelRefused = false;
@@ -1152,7 +1156,8 @@ class ClaudeCodeKernel
           // of the CLI's, each a request of its own.
           'promptSuggestions': false,
           if (sdkServers.isNotEmpty) 'sdkMcpServers': sdkServers,
-          if (_editWatch != null) 'hooks': _editHooks,
+          if (_editWatch != null || _refuseShellCommand != null)
+            'hooks': _toolHooks,
         }),
       );
       if (_mode != _cliMode) {
@@ -1166,6 +1171,9 @@ class ClaudeCodeKernel
         return await _launch();
       }
       _setHealth(KernelHealth.ready);
+      if (workspace?.tools != null && workspace?.userServers == true) {
+        _scheduleServerCheck(control);
+      }
       // Switched since it was started.
       _applySwitches();
       _syncGoal();
@@ -1251,6 +1259,10 @@ class ClaudeCodeKernel
     _usage = null;
     unawaited(_subscription?.cancel());
     _subscription = null;
+    _serverCheck?.cancel();
+    _serverCheck = null;
+    _updatingSwitches = null;
+    _servers = null;
     _control?.failAll('Claude Code stopped');
     _control = null;
     if (_transport case final transport?) {
@@ -1273,6 +1285,7 @@ class ClaudeCodeKernel
   void _whenReady(void Function(ClaudeCodeTransport transport) write) {
     _writes = _writes
         .then((_) => _ensureStarted())
+        .then((_) => _updatingSwitches)
         .then((_) {
           if (_transport case final transport?) write(transport);
         })
@@ -1382,15 +1395,33 @@ class ClaudeCodeKernel
   /// to the model without them.
   void _applySwitches() {
     final launch = _launched;
-    final switches = ExtensionSwitches.current();
-    if (!_running || launch == null || switches == _appliedSwitches) return;
+    if (!_running || launch == null) return;
+    // Startup deny rules stick for the life of the CLI. Add temporary
+    // restrictions only here, so a later /swarm can reveal its tools.
+    var switches = ExtensionSwitches.current();
+    for (final name in ClaudeSdkTools.hiddenTools(
+      _cwd,
+      _sessionId,
+      _activeCommands,
+    )) {
+      switches = switches.withTool(ClaudeSdkTools.server, name, false);
+    }
+    if (switches == _appliedSwitches) return;
     _appliedSwitches = switches;
-    _change([
-      (
-        'apply_flag_settings',
-        {'settings': launch.switchSettings(switches, whole: true)},
-      ),
-    ]);
+    final control = _control!;
+    final previous = _updatingSwitches;
+    _updatingSwitches = () async {
+      if (previous != null) await previous;
+      if (control != _control) return;
+      try {
+        await control.request('apply_flag_settings', {
+          'settings': launch.switchSettings(switches, whole: true),
+        }, const Duration(seconds: 5));
+      } on ControlError {
+        // Older hosts may not implement live settings. Tool handlers still
+        // enforce membership and require the user's own /swarm request.
+      }
+    }();
   }
 
   @override
@@ -1427,8 +1458,9 @@ class ClaudeCodeKernel
   @override
   void send(KernelTurn sent) {
     if (_sent.containsKey(sent.id)) return;
-    if (_work == 'plan' && _swarmSlashPattern.hasMatch(sent.text.trimLeft())) {
-      startBuilding();
+    if (_swarmSlashPattern.hasMatch(sent.text.trimLeft())) {
+      if (_activeCommands.add('/swarm')) _applySwitches();
+      if (_work == 'plan') startBuilding();
     }
     var turn = sent;
     if (_startsPlan) {
@@ -2167,6 +2199,56 @@ class ClaudeCodeKernel
 
   // --- MCP servers ------------------------------------------------------------------
 
+  // Several workers start together. After the CLI's initial connection
+  // window, stagger one recovery pass across them. Never replay a model
+  // message or tool call, or start a stopped CLI just to check a server.
+  static int _serverSlot = 0;
+  Timer? _serverCheck;
+  static final _transientConnection = RegExp(
+    r'\b(?:ETIMEDOUT|ECONNREFUSED|ECONNRESET|UND_ERR_CONNECT_TIMEOUT|'
+    r'EAI_AGAIN|connect(?:ion)? timed? ?out|timed out connecting)\b',
+    caseSensitive: false,
+  );
+
+  void _scheduleServerCheck(ControlChannel control) {
+    _serverCheck?.cancel();
+    final delay = Duration(seconds: 33 + _serverSlot++ % 12);
+    _serverCheck = Timer(delay, () => unawaited(_recoverServers(control)));
+  }
+
+  Future<void> _recoverServers(ControlChannel control) async {
+    bool active() => !_disposed && _running && identical(control, _control);
+    if (!active()) return;
+    try {
+      final before = _servers;
+      final status = await control.request('mcp_status');
+      if (!active() || !identical(before, _servers)) return;
+      _applyServers(status);
+      final servers = _servers!;
+      var attempted = false;
+      for (final server in servers) {
+        if (!active() || !identical(servers, _servers)) return;
+        if (server.status != McpServerStatus.failed ||
+            !_transientConnection.hasMatch(server.error ?? '') ||
+            !ExtensionSwitches.current().serverEnabled(server.name)) {
+          continue;
+        }
+        attempted = true;
+        try {
+          await control.request('mcp_reconnect', {'serverName': server.name});
+        } on ControlError {
+          // Keep the CLI's reported failure visible.
+        }
+      }
+      if (attempted && active() && identical(servers, _servers)) {
+        final refreshed = await control.request('mcp_status');
+        if (active() && identical(servers, _servers)) _applyServers(refreshed);
+      }
+    } on ControlError {
+      // Unsupported transport, timeout, or the session was closed.
+    }
+  }
+
   @override
   List<McpServer>? get mcpServers => _servers;
 
@@ -2862,35 +2944,60 @@ class ClaudeCodeKernel
   static const _afterEdit = 'baocode-after-edit';
   static const _editTools = 'Edit|Write|MultiEdit|NotebookEdit';
 
-  static final Map<String, Object?> _editHooks = {
+  String? Function(String)? _refuseShellCommand;
+  static const _beforeShell = 'baocode-before-shell';
+
+  Map<String, Object?> get _toolHooks => {
     'PreToolUse': [
-      {
-        'matcher': _editTools,
-        'hookCallbackIds': [_beforeEdit],
-      },
-    ],
-    // Done, failed, or not let do.
-    for (final event in const [
-      'PostToolUse',
-      'PostToolUseFailure',
-      'PermissionDenied',
-    ])
-      event: [
+      if (_refuseShellCommand != null)
+        {
+          'matcher': 'Bash',
+          'hookCallbackIds': [_beforeShell],
+        },
+      if (_editWatch != null)
         {
           'matcher': _editTools,
-          'hookCallbackIds': [_afterEdit],
+          'hookCallbackIds': [_beforeEdit],
         },
-      ],
+    ],
+    // Done, failed, or not let do.
+    if (_editWatch != null)
+      for (final event in const [
+        'PostToolUse',
+        'PostToolUseFailure',
+        'PermissionDenied',
+      ])
+        event: [
+          {
+            'matcher': _editTools,
+            'hookCallbackIds': [_afterEdit],
+          },
+        ],
   };
 
   /// How long an edit waits on the watch at most.
   static const _editWait = Duration(seconds: 10);
 
-  /// One of [_editHooks] called back: the watch told of the edit, and the
+  /// One of [_toolHooks] called back: the watch told of the edit, and the
   /// CLI answered once it is done with it (the edit waits on that).
   Future<void> _hookCallback(String id, Map<String, Object?> request) async {
     final input = (request['input'] as Map?)?.cast<String, Object?>();
     final tool = (input?['tool_input'] as Map?)?.cast<String, Object?>();
+    if (request['callback_id'] == _beforeShell) {
+      final command = tool?['command'];
+      final reason = command is String
+          ? _refuseShellCommand?.call(command)
+          : null;
+      _control?.respond(id, {
+        if (reason != null)
+          'hookSpecificOutput': {
+            'hookEventName': 'PreToolUse',
+            'permissionDecision': 'deny',
+            'permissionDecisionReason': reason,
+          },
+      });
+      return;
+    }
     final path = tool?['file_path'] ?? tool?['notebook_path'];
     final watch = _editWatch;
     // A plan is not a change to review.

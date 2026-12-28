@@ -3,7 +3,7 @@ import 'dart:async';
 import '../agent_kernel.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
-import '../../chat/chat_models.dart';
+import '../../conversation/chat_models.dart';
 import 'plugin_channel.dart';
 import 'plugin_event_codec.dart';
 import 'plugin_process.dart';

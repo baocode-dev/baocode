@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
-import '../chat/chat_models.dart';
-import '../swarm/swarm_model.dart';
+import '../conversation/chat_models.dart';
+import 'antigravity_swarm.dart';
 import 'kernel_event.dart';
 import 'kernel_types.dart';
 
@@ -104,9 +104,6 @@ class Transcript {
 
   /// The session's Antigravity native swarm, if one is active or kept.
   SwarmSnapshot? swarm;
-
-  /// Sequence of the first swarm report, to auto-open the Swarm panel once.
-  int swarmSeq = 0;
 
   int get length => _historyCount + _items.length;
 
@@ -263,7 +260,6 @@ class Transcript {
       case GoalReported(goal: final reported):
         goal = reported;
       case SwarmReported(swarm: final reported):
-        if (swarm == null && reported != null) swarmSeq = event.seq;
         swarm = reported;
       case StatsReported(stats: final reported):
         stats = reported;

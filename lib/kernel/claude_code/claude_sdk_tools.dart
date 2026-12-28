@@ -7,7 +7,7 @@
 
 import 'dart:async';
 
-import '../../chat/chat_models.dart' show ToolCallItem, ToolKind;
+import '../../conversation/chat_models.dart' show ToolCallItem, ToolKind;
 import '../kernel_types.dart' show ApprovalDecision, ApprovalRequest;
 
 /// Asks the user [request] on the agent's conversation, as the agent's
@@ -59,6 +59,7 @@ class ClaudeSdkTool {
     this.files,
     this.alwaysLoad = false,
     this.offeredIn,
+    this.visibleIn,
     this.asksItself = false,
     this.annotations,
   });
@@ -71,6 +72,11 @@ class ClaudeSdkTool {
   /// the tool itself says, besides [ClaudeSdkTools.gate]; everywhere for
   /// null.
   final bool Function(String cwd)? offeredIn;
+
+  /// Some tools should only reach a model after a command. The CLI caches
+  /// tools/list at startup, so filter them through live session permissions.
+  /// Calls still need their own authorization.
+  final bool Function(String? sessionId, Set<String> commands)? visibleIn;
 
   final String name;
   final String description;
@@ -192,6 +198,19 @@ abstract final class ClaudeSdkTools {
   static bool _offers(String cwd, String tool) =>
       (_tools[tool]?.offeredIn?.call(cwd) ?? true) &&
       (gate?.offersTool(cwd, tool) ?? true);
+
+  static Iterable<String> hiddenTools(
+    String cwd,
+    String? sessionId,
+    Set<String> commands,
+  ) sync* {
+    for (final tool in _tools.values) {
+      if (tool.visibleIn case final visible?
+          when _offers(cwd, tool.name) && !visible(sessionId, commands)) {
+        yield tool.name;
+      }
+    }
+  }
 
   static bool _tells(String cwd, String feature) =>
       gate?.tellsFeature(cwd, feature) ?? true;

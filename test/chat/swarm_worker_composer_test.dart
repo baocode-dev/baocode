@@ -233,6 +233,29 @@ Widget _composerHarness({
 
 void main() {
   group('SwarmWorkerComposer layout & alignment', () {
+    testWidgets('long worker names leave room to type in narrow windows', (
+      tester,
+    ) async {
+      for (final width in [268.2, 270.2, 320.0, 520.0]) {
+        await tester.pumpWidget(
+          _composerHarness(
+            width: width,
+            locale: const Locale('zh'),
+            child: SwarmWorkerComposer(
+              workerName: 'security-remote-reviewer',
+              canSend: true,
+              onSend: (_) {},
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull, reason: 'composer width $width');
+        expect(
+          tester.getSize(find.byType(EditableText)).width,
+          greaterThan(90),
+        );
+      }
+    });
+
     testWidgets(
       'prefix, hint, TextField line 1, and send button align on single line (zh & en)',
       (tester) async {

@@ -1,108 +1,59 @@
 import 'package:baocode/kernel/kernel_types.dart';
-import 'package:baocode/models/magpie.dart';
 import 'package:baocode/swarm/swarm_policy.dart';
 import 'package:baocode/swarm/swarm_texts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  /// Of magpie's providers.json: one the user made of models not for workers
-  /// under a name that says nothing of it, one inside another, and one magpie
-  /// found.
-  final groups = Magpie.groupsOf({
-    'providers': [
-      {'id': 'openai', 'key': 'secret'},
-    ],
-    'groups': [
-      {
-        'id': 'fallback',
-        'members': ['openai/gpt-6-astra', 'other/claude-opus-5.5'],
-      },
-      {
-        'id': 'deepseekv4.1-flash',
-        'members': ['work/deepseek-v4.1-flash', 'api/deepseek-v4.1'],
-      },
-      {
-        'id': 'subagent',
-        'members': ['work/kimi-k3.2-flash', 'group/fallback'],
-      },
-      {
-        'id': 'loop',
-        'members': ['group/loop', 'x/glm-5'],
-      },
-      {'id': 'auto-glm-5'},
-    ],
-  });
-
-  String? refused(String id, String label) => const SwarmPolicy().refuses(
-    KernelOption(id, label, Icons.abc, ''),
-    groups,
-  );
-
-  test('opus, gpt, neon and carbon are not for workers, whoever serves '
-      'them; the rest are', () {
-    for (final (id, label) in [
-      ('@magpie/claude/claude-opus-5-6', 'Claude Opus 5.6 · Claude'),
-      ('opus[1m]', 'Opus 5.5 (1M context)'),
-      ('@magpie/relay/gpt-6.2-sol', 'GPT-6.2 Sol · Relay'),
-      ('@magpie/chat/gpt-6.3-astra', 'GPT-6.3 Astra · Chat'),
-      ('@plugin:codex/openai/gpt-6.3-astra', 'GPT-6.3 Astra · OpenAI'),
-      ('@plugin:opencode/google/gemini-4-carbon', 'Gemini 4 Carbon'),
-      ('@plugin:opencode/google/gemini-4-neon', 'Gemini 4 Neon'),
-      // Named for it by the user alone.
-      ('@magpie/x/m1', 'My GPT'),
+  test('a broad SDK lookup is redirected to the project', () {
+    for (final command in [
+      r'find /opt/homebrew /usr/local "$HOME" -maxdepth 6 -path "*/lib/convert/utf.dart"',
+      'cd . && /usr/bin/find ~ -name dart',
+      r'find ${HOME}/ -type d',
+      'find /Users/test -maxdepth 4',
     ]) {
-      expect(refused(id, label), contains('not for workers'), reason: id);
+      expect(SwarmPolicy.refuseHomeScan(command), contains('command -v'));
     }
-    for (final (id, label) in [
-      ('@magpie/claude/claude-fable-5-2', 'Claude Fable 5.2 · Claude'),
-      ('@magpie/claude/claude-sonnet-5-6', 'Claude Sonnet 5.6 · Claude'),
-      ('@magpie/work/cn:deepseek-v4.1-flash', 'Deepseek-V4.1-Flash'),
-      ('@plugin:codex/work/kimi-k3.2-flash', 'Kimi K3.2 Flash'),
-      ('@plugin:opencode/google/gemini-4-hydrogen', 'Hydrogen'),
-      ('@plugin:opencode/opencode/big-pickle', 'OpenCode / Big Pickle'),
-      ('sonnet', 'Sonnet 5'),
+    for (final command in [
+      'find . -name dart',
+      r'find "$HOME/.pub-cache" -name dart',
+      'find /Users/test/project -name dart',
+      'find ~/src -name dart',
+      'echo "find ~"',
+      'command -v dart',
     ]) {
-      expect(refused(id, label), isNull, reason: id);
+      expect(SwarmPolicy.refuseHomeScan(command), isNull);
     }
   });
 
-  test('a routing group is as good as what it picks from', () {
-    String? group(String id, [String owner = '@magpie/']) =>
-        refused('$owner$id', 'A group');
-    expect(group('group/deepseekv4.1-flash'), isNull);
-    expect(group('group/deepseekv4.1-flash', '@plugin:codex/'), isNull);
-    expect(
-      group('group/fallback'),
-      'A group is not for workers: it may use openai/gpt-6-astra.',
-    );
-    // In a group inside it.
-    expect(group('group/subagent'), contains('openai/gpt-6-astra'));
-    expect(group('group/loop'), isNull);
-    // One magpie found is named for its model; one gone is not known.
-    expect(group('auto/glm-5'), isNull);
-    expect(group('group/auto-glm-5'), isNull);
-    expect(group('group/gone'), contains('is not known'));
+  test('real models, aliases, routing groups and plugin defaults can all be selected', () {
+    const models = [
+      KernelOption(
+        'claudecode/claude-opus-5-6',
+        'Claude Opus 5.6',
+        Icons.abc,
+        '',
+      ),
+      KernelOption('openai/gpt-6.3-astra', 'GPT-6.3 Astra', Icons.abc, ''),
+      KernelOption('freecode/gemini-neon', 'Gemini Helium', Icons.abc, ''),
+      KernelOption('carbon', 'Carbon', Icons.abc, ''),
+      KernelOption(
+        'haiku',
+        'Haiku',
+        Icons.abc,
+        '',
+        standsFor: 'openai/gpt-6.3-astra',
+      ),
+      KernelOption('group/fallback', 'Routing group', Icons.abc, ''),
+      KernelOption('@plugin:gemini/default', 'Default', Icons.abc, ''),
+    ];
+    for (final model in models) {
+      expect(SwarmPolicy.named(model.id, models), same(model));
+      expect(SwarmPolicy.named(model.label, models), same(model));
+    }
   });
 
-  test('a name set to another model is as good as that one', () {
-    String? alias(String standsFor) => const SwarmPolicy().refuses(
-      KernelOption('haiku', 'Haiku', Icons.abc, '', standsFor: standsFor),
-      groups,
-    );
-    expect(alias('claude-haiku-5-5'), isNull);
-    expect(alias('group/deepseekv4.1-flash'), isNull);
-    expect(alias('openai/gpt-6.2-sol'), contains('"gpt" models are not'));
-    expect(alias('group/fallback'), contains('may use openai/gpt-6-astra'));
-  });
-
-  test('one that does not say which model it is, is not for workers', () {
-    expect(refused('@plugin:gemini/default', 'Gemini CLI'), contains('which'));
-    expect(refused('default', 'Default'), contains('which model'));
-  });
-
-  test('a model is found by its id, its label, or its id without who serves '
-      'it; one there is none of is refused by its name all the same', () {
+  test('models resolve by id, label, or id without the provider', () {
     const pickle = KernelOption(
       '@plugin:opencode/opencode/big-pickle',
       'OpenCode / Big Pickle',
@@ -117,16 +68,11 @@ void main() {
     expect(named('opencode/Big-Pickle'), pickle);
     expect(named('big-pickle'), pickle);
     expect(named('pickle'), isNull);
-    expect(
-      const SwarmPolicy().refusesName('codex/GPT-6.3 Astra'),
-      'codex/GPT-6.3 Astra is not for workers ("gpt" models are not).',
-    );
-    expect(const SwarmPolicy().refusesName('nonsense'), isNull);
   });
 
   test('older catalogs cannot replace the roster and board instructions', () {
-    expect(SwarmPolicy.api, 3);
-    for (final api in [1, 2]) {
+    expect(SwarmPolicy.api, 5);
+    for (final api in [1, 2, 3, 4]) {
       final policy = SwarmPolicy.of({
         'api': api,
         'coordinator': ['add'],
@@ -135,6 +81,9 @@ void main() {
       });
       expect(policy.coordinator, contains('action:"propose"'));
       expect(policy.worker, contains('@user'));
+      expect(policy.coordinator, contains('any available model'));
+      expect(policy.coordinator, contains('swarm_monitor'));
+      expect(policy.coordinator, contains('swarm_narrator'));
       expect(policy.workerTools, contains('Skill'));
     }
   });
@@ -150,29 +99,35 @@ void main() {
       'worker': ['You are {name}.'],
     });
     expect(theirs.workerTools, ['Read']);
-    expect(theirs.denyModels, ['kimi']);
+    expect(
+      of({
+        'api': SwarmPolicy.api,
+        'workerTools': ['Read', 'Agent', 'Task', 'Skill'],
+      }).workerTools,
+      ['Read', 'Skill'],
+    );
     expect(theirs.coordinator, '# Lead\n\nGo.');
     expect(theirs.worker, 'You are {name}.');
     // For another engine, or none: the app's own.
     for (final feature in [
       null,
       const <String, Object?>{
-        'denyModels': ['kimi'],
+        'workerTools': ['Read'],
       },
       const <String, Object?>{
         'api': SwarmPolicy.api - 1,
-        'denyModels': ['kimi'],
+        'workerTools': ['Read'],
       },
     ]) {
-      expect(SwarmPolicy.of(feature).denyModels, own.denyModels);
+      expect(SwarmPolicy.of(feature).workerTools, own.workerTools);
     }
     // What is wrong in it, too: never no rule at all.
     final wrong = of({
       'api': SwarmPolicy.api,
-      'denyModels': <Object?>[],
+      'workerTools': <Object?>[],
       'worker': [1],
     });
-    expect(wrong.denyModels, own.denyModels);
+    expect(wrong.workerTools, own.workerTools);
     expect(wrong.worker, own.worker);
   });
 

@@ -18,6 +18,7 @@ abstract final class InteractionCodec {
                   for (final option in question.options)
                     {
                       'label': option.label,
+                      'preview': ?option.preview,
                       if (option.description.isNotEmpty)
                         'description': option.description,
                     },

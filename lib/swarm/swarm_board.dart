@@ -5,9 +5,8 @@ library;
 
 import 'dart:convert';
 
+import 'package:bao_remote/acp.dart' show parseMentions;
 import 'package:path/path.dart' as p;
-
-import 'swarm_model.dart' show parseMentions;
 
 /// Why the board does not do as asked, as the agent asking is told.
 class SwarmRefusal implements Exception {
@@ -89,12 +88,27 @@ class SwarmPost {
   };
 }
 
+/// Only the coordinator can start these roles. Persist the assignment so a
+/// pre-existing ordinary worker called "monitor" keeps its original job.
+enum SwarmSupport {
+  monitor,
+  narrator;
+
+  String get skill => 'swarm_$name';
+
+  static SwarmSupport? named(String name) {
+    final base = name.replaceFirst(RegExp(r'-[0-9]+$'), '');
+    return values.where((role) => role.name == base).firstOrNull;
+  }
+}
+
 /// One of the swarm: the coordinator, or a worker.
 class SwarmBoardMember {
   SwarmBoardMember(
     this.name, {
     this.conversation,
     this.addedBy,
+    this.support,
     this.model,
     this.permission,
     this.folder,
@@ -116,6 +130,9 @@ class SwarmBoardMember {
             ? conversation
             : null,
         addedBy: json['added_by'] as String?,
+        support: SwarmSupport.values
+            .where((r) => r.name == json['support'])
+            .firstOrNull,
         model: json['model'] as String?,
         permission: json['permission'] as String?,
         folder: json['workspace'] as String?,
@@ -142,6 +159,7 @@ class SwarmBoardMember {
 
   /// Who added it, and hears from it; null for the coordinator.
   final String? addedBy;
+  final SwarmSupport? support;
 
   /// The model it is on, as the user picks them.
   String? model;
@@ -190,6 +208,7 @@ class SwarmBoardMember {
     'conversation_id': conversation ?? '',
     'role': isCoordinator ? 'coordinator' : 'worker',
     'added_by': ?addedBy,
+    'support': ?support?.name,
     'model': ?model,
     'permission': ?permission,
     'workspace_mode': folder == null ? 'inherit' : 'share',
@@ -218,6 +237,10 @@ class SwarmBoard {
   }) {
     final board = SwarmBoard(title: '${json['title'] ?? ''}', clock: clock)
       ..held = json['held'] == true;
+    if (json['overview'] case final String text) {
+      board.overview = text;
+      board.overviewSeq = (json['overview_seq'] as num?)?.toInt() ?? 0;
+    }
     if (json['members'] case final Map<Object?, Object?> members) {
       members.forEach((name, member) {
         if (name is String && member is Map) {
@@ -245,6 +268,23 @@ class SwarmBoard {
 
   String title;
 
+  /// The last summary is separate from posts: refreshing it never wakes anyone.
+  String? overview;
+  int overviewSeq = 0;
+
+  SwarmBoardMember? supportMember(SwarmSupport role) =>
+      liveWorkers.where((m) => m.support == role).firstOrNull;
+
+  Iterable<SwarmBoardMember> get authors =>
+      liveWorkers.where((m) => m.support == null);
+
+  bool get readyForMonitor =>
+      !held &&
+      !finished &&
+      authors.isNotEmpty &&
+      members[coordinator]?.cutOff == false &&
+      live.where((m) => m.support == null).every((m) => m.asleep);
+
   /// The user stopped them all: nobody is woken until they go on.
   bool held = false;
 
@@ -262,6 +302,8 @@ class SwarmBoard {
 
   Map<String, Object?> toJson() => {
     'title': title,
+    if (overview != null) 'overview': overview,
+    if (overview != null) 'overview_seq': overviewSeq,
     if (held) 'held': true,
     'members': {
       for (final member in members.values) member.name: member.toJson(),
@@ -414,6 +456,35 @@ class SwarmBoard {
         const prefix = '@all ';
         if (bytes + prefix.length > maxText) throw tooLong;
         said = '$prefix$said';
+      }
+    }
+    if (from?.support == SwarmSupport.narrator) {
+      throw const SwarmRefusal('Use swarm overview. Narrators do not post.');
+    }
+    if (from?.support == SwarmSupport.monitor) {
+      final target = RegExp(r'^@([\w-]+)\s+\[stall\]\s+')
+          .firstMatch(said)
+          ?.group(1);
+      final recipient = members[target];
+      final targets = parseMentions(spoken, members.keys.toSet());
+      final refs = RegExp(r'#(\d+)')
+          .allMatches(said)
+          .map((m) => int.tryParse(m[1]!))
+          .toList();
+      if (!readyForMonitor ||
+          recipient == null ||
+          targets.isAll ||
+          targets.mentions.length != 1 ||
+          targets.mentions.single != target ||
+          recipient.killed ||
+          recipient.support != null ||
+          _called.allMatches(spoken).length != 1 ||
+          warnings.isNotEmpty ||
+          refs.isEmpty ||
+          refs.any((seq) => seq == null || seq < 1 || seq > head)) {
+        throw const SwarmRefusal(
+          'Only during a stall, address one live member with @name [stall] and a post number.',
+        );
       }
     }
     final post = _append(author, said);
@@ -627,9 +698,11 @@ class SwarmBoard {
     _letGo(name);
     final member = members[name]!;
     if (member.killed) return null;
-    final wake = how == SwarmTurnEnd.replied
-        ? member._asked ?? SwarmWake.mentions
-        : SwarmWake.mentions;
+    final wake = switch ((how, member.support)) {
+      (SwarmTurnEnd.replied, SwarmSupport.narrator) => SwarmWake.anything,
+      (SwarmTurnEnd.replied, null) => member._asked ?? SwarmWake.mentions,
+      _ => SwarmWake.mentions,
+    };
     member
       ..wake = wake
       ..waitSince = member.lastRead
@@ -644,7 +717,11 @@ class SwarmBoard {
         member.cutOff = true;
         return null;
       case SwarmTurnEnd.replied:
-        if (!member._posted && !member.isCoordinator) member.unposted = said;
+        if (!member._posted &&
+            !member.isCoordinator &&
+            member.support == null) {
+          member.unposted = said;
+        }
         return ringsNow(name);
     }
   }
@@ -711,8 +788,8 @@ class SwarmBoard {
         held ||
         finished ||
         _stallTold == head ||
-        liveWorkers.isEmpty ||
-        live.any((member) => !member.asleep)) {
+        authors.isEmpty ||
+        live.any((member) => member.support == null && !member.asleep)) {
       return null;
     }
     final unread = [
@@ -721,7 +798,7 @@ class SwarmBoard {
           '#${post.seq}',
     ];
     final reasons = [
-      for (final member in liveWorkers)
+      for (final member in authors)
         if (member.failure case final failure?)
           '@${member.name} stopped on $failure'
         else if (member.unposted case final said?)

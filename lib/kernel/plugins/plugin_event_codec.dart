@@ -3,10 +3,10 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-import '../../chat/chat_models.dart';
-import '../../chat/reply_suggestions.dart';
+import '../../conversation/chat_models.dart';
+import '../../conversation/reply_suggestions.dart';
 import '../../icons/brand_logos.dart';
-import '../../swarm/swarm_model.dart' show SwarmSnapshot;
+import '../antigravity_swarm.dart' show SwarmSnapshot;
 import '../agent_kernel.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';

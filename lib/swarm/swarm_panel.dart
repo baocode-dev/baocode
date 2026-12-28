@@ -39,7 +39,6 @@ class _SwarmPanelState extends State<SwarmPanel> {
   _FeedFilter _filter = _FeedFilter.all;
   final Set<int> _expandedBriefs = {};
   final TextEditingController _bossController = TextEditingController();
-  List<({KernelOption option, String? refusal})> _models = const [];
 
   @override
   void dispose() {
@@ -64,18 +63,10 @@ class _SwarmPanelState extends State<SwarmPanel> {
     _menuMember = null;
     _filter = _FeedFilter.all;
     _expandedBriefs.clear();
-    _models = const [];
   }
 
-  Future<void> _toggleWorkerMenu(Swarm swarm, String name) async {
-    if (_menuMember == name) {
-      setState(() => _menuMember = null);
-      return;
-    }
-    setState(() => _menuMember = name);
-    final options = await widget.runtime.workerModelOptions(swarm);
-    if (!mounted || _swarmId != swarm.id) return;
-    setState(() => _models = options);
+  void _toggleWorkerMenu(String name) {
+    setState(() => _menuMember = _menuMember == name ? null : name);
   }
 
   void _submitBossPost(Swarm swarm) {
@@ -134,6 +125,9 @@ class _SwarmPanelState extends State<SwarmPanel> {
 
   Widget _shown(BuildContext context, Swarm swarm, SwarmBoardMember here) {
     _syncSwarm(swarm);
+    final models = _menuMember == null
+        ? const <KernelOption>[]
+        : widget.runtime.workerModelOptions(swarm);
     final board = swarm.board;
     if (board.members.length <= 1 &&
         swarm.draft != null &&
@@ -170,6 +164,19 @@ class _SwarmPanelState extends State<SwarmPanel> {
           padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
           child: _header(context, swarm),
         ),
+        if (board.overview case final headline?)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: Tooltip(
+              message: headline,
+              child: Text(
+                '${context.l10n.swarmOverview} · #${board.overviewSeq}  $headline',
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: AppColors.text),
+              ),
+            ),
+          ),
         if (board.held) _heldBanner(context),
         SizedBox(height: 1, child: line),
         Expanded(
@@ -184,10 +191,10 @@ class _SwarmPanelState extends State<SwarmPanel> {
                         here: here,
                         selectedMember: _selectedMember,
                         menuMember: _menuMember,
-                        models: _models,
+                        models: models,
                         onSelect: _toggleMember,
                         onOpen: (thread) => _openMember(context, thread),
-                        onToggleMenu: (name) => _toggleWorkerMenu(swarm, name),
+                        onToggleMenu: _toggleWorkerMenu,
                         onSwitchModel: (name, option) {
                           widget.runtime.switchWorkerModel(swarm, name, option);
                           setState(() => _menuMember = null);
@@ -212,12 +219,11 @@ class _SwarmPanelState extends State<SwarmPanel> {
                           here: here,
                           selectedMember: _selectedMember,
                           menuMember: _menuMember,
-                          models: _models,
+                          models: models,
                           onSelect: (name) =>
                               setState(() => _selectedMember = name),
                           onOpen: (thread) => _openMember(context, thread),
-                          onToggleMenu: (name) =>
-                              _toggleWorkerMenu(swarm, name),
+                          onToggleMenu: _toggleWorkerMenu,
                           onSwitchModel: (name, option) {
                             widget.runtime.switchWorkerModel(
                               swarm,
@@ -418,7 +424,7 @@ class _MembersRail extends StatelessWidget {
   final Swarm swarm;
   final SwarmBoardMember here;
   final String? selectedMember, menuMember;
-  final List<({KernelOption option, String? refusal})> models;
+  final List<KernelOption> models;
   final ValueChanged<String?> onSelect;
   final ValueChanged<AgentThread> onOpen;
   final ValueChanged<String> onToggleMenu;
@@ -823,7 +829,7 @@ class _MemberRibbon extends StatelessWidget {
   final Swarm swarm;
   final SwarmBoardMember here;
   final String? selectedMember, menuMember;
-  final List<({KernelOption option, String? refusal})> models;
+  final List<KernelOption> models;
   final ValueChanged<String?> onSelect;
   final ValueChanged<AgentThread> onOpen;
   final ValueChanged<String> onToggleMenu;
@@ -1512,12 +1518,16 @@ class _PostCard extends StatelessWidget {
                                 shape: BoxShape.circle,
                               ),
                             ),
-                            Text(
-                              senderLabel,
-                              style: TextStyle(
-                                color: senderColor,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
+                            Flexible(
+                              child: Text(
+                                senderLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: senderColor,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ],
@@ -1799,7 +1809,7 @@ class _WorkerControlDrawer extends StatelessWidget {
 
   final String name;
   final String? currentModel;
-  final List<({KernelOption option, String? refusal})> models;
+  final List<KernelOption> models;
   final bool canSwitchModel;
   final ValueChanged<KernelOption> onSwitchModel;
   final VoidCallback onKill;
@@ -1807,11 +1817,6 @@ class _WorkerControlDrawer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final allowed = [
-      for (final m in models)
-        if (m.refusal == null) m.option,
-    ];
-
     return Container(
       margin: const EdgeInsets.fromLTRB(4, 2, 4, 6),
       padding: const EdgeInsets.all(8),
@@ -1823,44 +1828,25 @@ class _WorkerControlDrawer extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (canSwitchModel && allowed.isNotEmpty) ...[
+          if (canSwitchModel && models.isNotEmpty) ...[
             PopupMenuButton<KernelOption>(
               tooltip: '',
               padding: EdgeInsets.zero,
               color: AppColors.surfaceRaised,
               onSelected: onSwitchModel,
               itemBuilder: (context) => [
-                for (final entry in models)
+                for (final model in models)
                   PopupMenuItem<KernelOption>(
-                    value: entry.option,
-                    enabled: entry.refusal == null,
+                    value: model,
                     height: 30,
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            entry.option.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: entry.refusal == null
-                                  ? AppColors.textPrimary
-                                  : AppColors.textFaint,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                        if (entry.refusal != null) ...[
-                          const SizedBox(width: 6),
-                          Text(
-                            l10n.swarmDraftPolicyDenied,
-                            style: TextStyle(
-                              color: AppColors.textFaint,
-                              fontSize: 10.5,
-                            ),
-                          ),
-                        ],
-                      ],
+                    child: Text(
+                      model.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
               ],

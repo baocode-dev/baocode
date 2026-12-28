@@ -7,7 +7,7 @@ import 'dart:convert';
 import 'package:bao_remote/client.dart' show RpcCancelled, SshCore;
 
 import '../../channel/channel_setup.dart';
-import '../../chat/chat_models.dart' show ImageAttachment;
+import '../../conversation/chat_models.dart' show ImageAttachment;
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
 import '../../remote/remote_claude.dart';

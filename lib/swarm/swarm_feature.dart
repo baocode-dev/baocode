@@ -8,9 +8,6 @@ import '../feature_plugins.dart';
 import '../kernel/claude_code/claude_launch_additions.dart';
 import '../kernel/plugins/kernel_plugin_manager.dart';
 import '../l10n/l10n.dart';
-import '../models/magpie_stub.dart'
-    if (dart.library.io) '../models/magpie_io.dart'
-    as magpie;
 import '../platform/data_dir.dart';
 import '../theme/codicons.dart';
 import '../workspace/workspace.dart';
@@ -26,7 +23,7 @@ import 'swarm_tools.dart';
 /// `/swarm` for the conversations started from then on, their tools and a
 /// page of each conversation's side panel; off, none of the three, those at
 /// work stopped and all they said kept. Off until the user turns it on, as
-/// it costs them. Its texts and limits are the plugins catalog's
+/// it costs them. Its texts and worker tools are the plugins catalog's
 /// ([plugins]), where it has them.
 FeaturePlugin swarmFeature(
   Workspace workspace, {
@@ -55,7 +52,6 @@ FeaturePlugin swarmFeature(
       workspace,
       files: kept,
       policy: policy,
-      groups: magpie.readMagpieGroups,
       confirmBeforeLaunch: true,
     );
     SwarmTools.register(runtime);

@@ -1,4 +1,4 @@
-import '../../chat/chat_models.dart' show ImageAttachment;
+import '../../conversation/chat_models.dart' show ImageAttachment;
 import 'claude_haiku.dart';
 
 /// The web runs no Claude Code.

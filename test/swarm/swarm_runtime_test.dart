@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/claude.dart' show ClaudeHistoryPage;
@@ -12,12 +13,14 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/swarm/swarm_board.dart';
 import 'package:baocode/swarm/swarm_files.dart';
 import 'package:baocode/swarm/swarm_panel.dart';
 import 'package:baocode/swarm/swarm_policy.dart';
 import 'package:baocode/swarm/swarm_runtime.dart';
+import 'package:baocode/swarm/swarm_texts.dart';
 import 'package:baocode/swarm/swarm_tools.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
@@ -50,14 +53,16 @@ void main() {
   Future<void> begin({
     bool persist = true,
     bool confirmBeforeLaunch = false,
+    Set<String>? skills,
   }) async {
     runtime = SwarmRuntime(
       workspace,
       files: persist ? SwarmFiles(p.join(folder, 'swarm')) : null,
       policy: () => policy,
+      supportSkills: skills == null ? null : (_) => skills,
       confirmBeforeLaunch: confirmBeforeLaunch,
     );
-    SwarmTools.register(runtime, groups: () async => const {});
+    SwarmTools.register(runtime);
     await runtime.start();
   }
 
@@ -295,6 +300,314 @@ void main() {
     );
   });
 
+  group('Swarm support roles', () {
+    Future<(AgentThread, Swarm)> roster(
+      Set<String> skills, {
+      bool confirm = true,
+    }) async {
+      runtime.dispose();
+      await begin(confirmBeforeLaunch: confirm, skills: skills);
+      final lead = await asked('/swarm inspect');
+      final result = await swarm(lead.id, {
+        'action': 'propose',
+        'workers': [
+          {'name': 'reader', 'brief': 'review', 'model': 'haiku'},
+        ],
+      });
+      expect(result, startsWith(confirm ? 'Proposed draft' : 'Auto-launched'));
+      final it = runtime.swarms[lead.id]!;
+      agentOf(lead).reply('Proposed');
+      await until(() => !lead.session.isStreaming);
+      return (lead, it);
+    }
+
+    Future<AgentThread> running(Swarm it, String name) async {
+      final thread = runtime.threadOf(it, name)!;
+      await until(() => thread.id != null && thread.session.isStreaming);
+      return thread;
+    }
+
+    Future<void> finish(AgentThread thread) async {
+      agentOf(thread).reply('Waiting.');
+      await until(() => !thread.session.isStreaming);
+    }
+
+    test('absent skills cost nothing, explicit opt-in and removal survive confirmation', () async {
+      final (_, it) = await roster({});
+      expect(it.draft!.workers.single.name, 'reader');
+      runtime.selectSupport(it, SwarmSupport.monitor, true);
+      runtime.selectSupport(it, SwarmSupport.narrator, true);
+      runtime.selectSupport(it, SwarmSupport.monitor, false);
+      expect(it.draft!.workers.map((w) => w.name), ['reader', 'narrator']);
+      expect(_Agent.started, hasLength(1));
+      await runtime.launchDraft(it);
+      expect(it.draft!.error, isNull);
+      final narrator = await running(it, 'narrator');
+      expect(narrator.session.selected(KernelChoiceKind.model), 'sonnet');
+      expect(it.board.supportMember(SwarmSupport.monitor), isNull);
+      expect(it.board.authors.single.name, 'reader');
+    });
+
+    test(
+      'disabled support skills stay off, including on auto-launch',
+      () async {
+        final original = ExtensionSwitches.current;
+        addTearDown(() => ExtensionSwitches.current = original);
+        ExtensionSwitches.current = () => const ExtensionSwitches(
+          disabledSkills: {'swarm_monitor', 'swarm_narrator'},
+        );
+        final (_, it) = await roster({
+          'swarm_monitor',
+          'swarm_narrator',
+        }, confirm: false);
+        expect(it.board.liveWorkers.single.name, 'reader');
+        expect(runtime.availableSupport(it), isEmpty);
+        expect(runtime.canEnable(it, SwarmSupport.monitor), isFalse);
+      },
+    );
+
+    test('monitor failure restores the built-in alert and a silent narrator does not trigger one', () async {
+      final (lead, it) = await roster({
+        'swarm_monitor',
+        'swarm_narrator',
+      }, confirm: false);
+      final reader = await running(it, 'reader');
+      final monitor = await running(it, 'monitor');
+      final narrator = await running(it, 'narrator');
+      await finish(narrator);
+      agentOf(monitor).fail('API error');
+      await until(() => !monitor.session.isStreaming);
+      expect(agentOf(lead).heard, hasLength(1));
+      await finish(reader);
+      await until(() => agentOf(lead).heard.length == 2);
+      expect(agentOf(lead).given.single, contains('@reader ended'));
+      expect(agentOf(lead).given.single, isNot(contains('@narrator ended')));
+      runtime.checkMonitor(it);
+      expect(agentOf(monitor).heard, hasLength(1));
+    });
+
+    test('the monitor can re-ping one worker and caps checks on an unchanged board', () async {
+      final (lead, it) = await roster({'swarm_monitor'}, confirm: false);
+      final reader = await running(it, 'reader');
+      final monitor = await running(it, 'monitor');
+      await finish(monitor);
+      await finish(reader);
+      runtime.checkMonitor(it);
+      await until(() => agentOf(monitor).heard.length == 2);
+      expect(
+        await post(monitor.id, '@reader [stall] #999'),
+        contains('Only during'),
+      );
+      expect(
+        await post(monitor.id, '@reader [stall] #1 please report'),
+        contains('Posted'),
+      );
+      await until(() => agentOf(reader).heard.length == 2);
+      await call(reader.id, 'read_board');
+      await finish(reader);
+      await finish(monitor);
+      expect(agentOf(lead).heard, hasLength(1));
+      for (var cycle = 0; cycle < 2; cycle++) {
+        for (var tick = 0; tick < 3; tick++) {
+          runtime.checkMonitor(it);
+        }
+        await until(() => agentOf(monitor).heard.length == cycle + 3);
+        await finish(monitor);
+      }
+      for (var i = 0; i < 12; i++) {
+        runtime.checkMonitor(it);
+      }
+      await while_();
+      expect(agentOf(monitor).heard, hasLength(4));
+      runtime.kill(it, 'monitor');
+      expect(it.board.supportMember(SwarmSupport.monitor), isNull);
+    });
+
+    test('enabled roles stage once, and the narrator publishes without ringing the lead', () async {
+      final (lead, it) = await roster({'swarm_narrator', 'swarm_monitor'});
+      expect(it.draft!.workers, hasLength(3));
+      await swarm(lead.id, {
+        'action': 'add',
+        'name': 'second',
+        'brief': 'cross check',
+      });
+      expect(it.draft!.workers, hasLength(4));
+      expect(_Agent.started, hasLength(1));
+      await runtime.launchDraft(it);
+      expect(it.draft!.error, isNull);
+      final reader = await running(it, 'reader');
+      final narrator = await running(it, 'narrator');
+      final monitor = await running(it, 'monitor');
+      expect(agentOf(narrator).launch.instructions, contains('swarm narrator'));
+      expect(agentOf(monitor).launch.instructions, contains('swarm monitor'));
+      expect(
+        await post(narrator.id, '@coordinator test'),
+        contains('Narrators do not post'),
+      );
+      expect(
+        await swarm(monitor.id, {
+          'action': 'add',
+          'name': 'fake',
+          'brief': 'oops',
+        }),
+        contains('cannot delegate'),
+      );
+      expect(
+        await post(monitor.id, '@reader [stall] #1'),
+        contains('Only during'),
+      );
+      final head = it.board.head;
+      final overview = {
+        'action': 'overview',
+        'headline': 'Checking #1',
+        'as_of_seq': head,
+      };
+      expect(await swarm(reader.id, overview), contains('Only the narrator'));
+      expect(await swarm(narrator.id, overview), 'Overview updated.');
+      expect(it.board.head, head);
+      await finish(narrator);
+      expect(it.board.members['narrator']!.wake, SwarmWake.anything);
+      await post(reader.id, 'partial progress');
+      await until(() => agentOf(narrator).heard.length == 2);
+      expect(agentOf(lead).heard, hasLength(1));
+      expect(
+        await swarm(narrator.id, {...overview, 'as_of_seq': head + 1}),
+        contains('current board cursor'),
+      );
+      await call(narrator.id, 'read_board');
+      expect(
+        await swarm(narrator.id, {...overview, 'as_of_seq': head + 1}),
+        contains('updated'),
+      );
+      await runtime.files!.written;
+      final restored = (await runtime.files!.load())[it.id]!;
+      expect(restored.supportMember(SwarmSupport.narrator)!.name, 'narrator');
+      expect(restored.overview, 'Checking #1');
+      expect(restored.overviewSeq, head + 1);
+      final file = File(p.join(folder, 'swarm', 'boards', it.id, 'view.json'));
+      expect(jsonDecode(file.readAsStringSync())['as_of_seq'], head + 1);
+    });
+
+    test('monitor waits out busy turns, throttles alerts and goes dormant after done', () async {
+      final (lead, it) = await roster({'swarm_monitor'}, confirm: false);
+      final monitor = await running(it, 'monitor');
+      final reader = await running(it, 'reader');
+      await finish(monitor);
+      runtime.checkMonitor(it);
+      expect(agentOf(monitor).heard, hasLength(1));
+      await finish(reader);
+      expect(agentOf(lead).heard, hasLength(1));
+      runtime.checkMonitor(it);
+      await until(() => agentOf(monitor).heard.length == 2);
+      expect(agentOf(monitor).heard.last, contains('[monitor]'));
+      expect(
+        await call(monitor.id, 'read_board', {'status': true}),
+        contains('@reader'),
+      );
+      expect(
+        await post(monitor.id, '@all [stall] #1'),
+        contains('Only during'),
+      );
+      expect(
+        await post(monitor.id, '@reader [stall] #1 @coordinator'),
+        contains('Only during'),
+      );
+      expect(
+        await post(monitor.id, '@coordinator [stall] #1 has no report'),
+        contains('Posted'),
+      );
+      await until(() => agentOf(lead).heard.length == 2);
+      await call(lead.id, 'read_board');
+      await finish(monitor);
+      await finish(lead);
+      runtime.checkMonitor(it);
+      runtime.checkMonitor(it);
+      expect(agentOf(monitor).heard, hasLength(2));
+      runtime.stopAll(it);
+      runtime.checkMonitor(it);
+      expect(agentOf(monitor).heard, hasLength(2));
+      runtime.goOn(it);
+      await post(lead.id, '[done] complete');
+      for (var i = 0; i < 9; i++) {
+        runtime.checkMonitor(it);
+      }
+      expect(agentOf(monitor).heard, hasLength(2));
+    });
+
+    test('a worker adds a helper with the same MCP access but cannot manage siblings', () async {
+      final (lead, [parent, sibling]) = await swarmOf(['parent', 'sibling']);
+      expect(
+        await swarm(parent.id, {
+          'action': 'add',
+          'name': 'check',
+          'brief': 'verify',
+        }),
+        contains('Added @check'),
+      );
+      final helper = await running(runtime.swarms[lead.id]!, 'check');
+      expect(agentOf(helper).launch.userServers, isTrue);
+      expect(agentOf(helper).launch.tools, isNot(contains('Agent')));
+      await finish(helper);
+      expect(
+        await swarm(parent.id, {
+          'action': 'model',
+          'name': 'check',
+          'model': 'haiku',
+        }),
+        startsWith('@check is on'),
+      );
+      expect(helper.session.selected(KernelChoiceKind.model), 'haiku');
+      expect(
+        await swarm(sibling.id, {'action': 'kill', 'name': 'check'}),
+        contains('only the workers you added'),
+      );
+      expect(
+        await swarm(parent.id, {'action': 'kill', 'name': 'check'}),
+        startsWith('Ended @check'),
+      );
+    });
+  });
+
+  for (final confirmAfterReply in [true, false]) {
+    test(
+      'coordinator wakes on a report when confirmation follows its reply: $confirmAfterReply',
+      () async {
+        runtime.dispose();
+        await begin(persist: false, confirmBeforeLaunch: true);
+        final lead = await asked('/swarm review');
+        expect(
+          await swarm(lead.id, {
+            'action': 'propose',
+            'workers': [
+              {'name': 'reader', 'brief': 'review'},
+            ],
+          }),
+          startsWith('Proposed draft'),
+        );
+        final it = runtime.swarms[lead.id]!;
+        Future<void> reply() async {
+          agentOf(lead).reply('Waiting for approval');
+          await until(() => !lead.session.isStreaming);
+          await while_();
+        }
+
+        if (confirmAfterReply) await reply();
+        await runtime.launchDraft(it);
+        final reader = runtime.threadOf(it, 'reader')!;
+        await until(() => reader.id != null && reader.session.isStreaming);
+        if (!confirmAfterReply) await reply();
+        await post(reader.id, '@coordinator [done] review complete');
+        agentOf(reader).reply('Report sent.');
+        await until(() => !reader.session.isStreaming);
+        await until(
+          () => agentOf(lead).heard.length == 2,
+          "The first worker report should wake the coordinator.",
+        );
+        expect(agentOf(lead).heard.last, contains('new board message #2'));
+      },
+    );
+  }
+
   test('a shared worker starts inside its own worktree', () async {
     Future<void> git(List<String> args) async {
       final result = await Process.run('git', args, workingDirectory: folder);
@@ -402,6 +715,20 @@ void main() {
     },
   );
 
+  test('board tools are hidden in ordinary chats and kept on resume', () async {
+    final (lead, [worker]) = await swarmOf(['parser']);
+    Set<String> hidden(String? id, [Set<String> commands = const {}]) =>
+        ClaudeSdkTools.hiddenTools(folder, id, commands).toSet();
+    expect(hidden('ordinary'), containsAll(SwarmTools.names));
+    expect(hidden(null), containsAll(SwarmTools.names));
+    expect(hidden(null, {'/swarm'}), isEmpty);
+    expect(hidden(lead.id), isEmpty);
+    expect(hidden(worker.id), isEmpty);
+    final setup = workspace.conversationSetup!(worker.id!, null)!;
+    expect(hidden(null, setup.activeCommands), isEmpty);
+    expect(setup.refuseShellCommand!('find ~'), isNotNull);
+  });
+
   test('only the user starts one: they typed /swarm', () async {
     final chat = await asked('please use a swarm for this');
     expect(
@@ -458,8 +785,14 @@ void main() {
     final agent = agentOf(worker);
     expect(agent.launch.tools, isNot(contains('Agent')));
     expect(agent.launch.tools, containsAll(['Bash', 'Skill']));
-    expect(agent.launch.userServers, isFalse);
-    expect(agent.launch.instructions, 'You are parser, for coordinator.');
+    expect(agent.launch.userServers, isTrue);
+    expect(agent.launch.arguments, isNot(contains('--strict-mcp-config')));
+    expect(agent.launch.arguments, contains('--mcp-config'));
+    expect(workspace.conversationSetup!(worker.id!, null)!.userServers, isTrue);
+    expect(
+      agent.launch.instructions,
+      '${SwarmTexts.searchScope}\n\nYou are parser, for coordinator.',
+    );
     // What the lead says is not the user's: no hook on theirs hears it.
     expect(agent.given.single, contains('#1 on the board:\n\nYou own reader'));
     expect(
@@ -726,8 +1059,40 @@ void main() {
     expect(await post(parser.id, 'hi'), contains('was ended'));
   });
 
-  test('a model not for workers is refused, with those that are; the lead\'s '
-      'own where it may be', () async {
+  test('the roster and launch use every model in the picker, even with legacy rules', () async {
+    runtime.dispose();
+    policy = SwarmPolicy.of({
+      'api': SwarmPolicy.api,
+      'denyModels': ['opus'],
+    });
+    await begin(confirmBeforeLaunch: true);
+    final lead = await asked('/swarm audit');
+    final result = await swarm(lead.id, {
+      'action': 'propose',
+      'workers': [
+        {'name': 'reader', 'brief': 'review', 'model': 'opus'},
+      ],
+    });
+    expect(result, startsWith('Proposed draft'));
+    final it = runtime.swarms[lead.id]!;
+    expect(runtime.workerModelOptions(it), lead.session.models!.options);
+    expect(it.draft!.workers.single.modelId, 'opus');
+    expect(_Agent.started, hasLength(1));
+    await runtime.launchDraft(it);
+    expect(it.draft!.error, isNull);
+    final worker = runtime.threadOf(it, 'reader')!;
+    expect(worker.session.selected(KernelChoiceKind.model), 'opus');
+    await until(() => worker.id != null && worker.session.isStreaming);
+    final models = lead.session.models!.options;
+    runtime.switchWorkerModel(
+      it,
+      'reader',
+      models.firstWhere((m) => m.id == 'sonnet'),
+    );
+    expect(worker.session.selected(KernelChoiceKind.model), 'sonnet');
+  });
+
+  test('add inherits the chosen model and accepts explicit changes', () async {
     final lead = await asked('/swarm x', model: 'opus');
     Future<String> add(String name, [String? model]) => swarm(lead.id, {
       'action': 'add',
@@ -735,22 +1100,15 @@ void main() {
       'brief': 'x',
       'model': ?model,
     });
-    expect(
-      await add('a', 'opus'),
-      allOf(
-        contains('is not for workers ("opus" models are not)'),
-        contains('sonnet | '),
-        isNot(contains('opus | ')),
-      ),
-    );
     expect(await add('a', 'nonsense'), startsWith('There is no model'));
-    expect(await add('a', 'gpt-9'), startsWith('gpt-9 is not for workers'));
-    // Neither the lead's nor the user's own default will do.
-    expect(await add('a'), startsWith('Neither the model you are on'));
-    // Nothing was made of any of it.
+    expect(await add('a', 'gpt-9'), startsWith('There is no model'));
     expect(runtime.swarms[lead.id]?.board.head ?? 0, 0);
     expect(workspace.asidesOf(lead), isEmpty);
-
+    final previousDefault = workspace.newAgentModel;
+    expect(await add('inherited'), startsWith('Added @inherited on '));
+    final inherited = runtime.threadOf(runtime.swarms[lead.id]!, 'inherited')!;
+    expect(inherited.session.selected(KernelChoiceKind.model), 'opus');
+    expect(await add('explicit', 'opus'), startsWith('Added @explicit on '));
     expect(await add('a', 'sonnet'), startsWith('Added @a on '));
     final a = runtime.threadOf(runtime.swarms[lead.id]!, 'a')!;
     await until(() => a.id != null && a.session.isStreaming);
@@ -764,17 +1122,13 @@ void main() {
     await until(() => !a.session.isStreaming);
     expect(
       await swarm(lead.id, {'action': 'model', 'name': 'a', 'model': 'opus'}),
-      contains('not for workers'),
-    );
-    expect(
-      await swarm(lead.id, {'action': 'model', 'name': 'a', 'model': 'haiku'}),
       startsWith('@a is on '),
     );
-    expect(a.session.selected(KernelChoiceKind.model), 'haiku');
+    expect(a.session.selected(KernelChoiceKind.model), 'opus');
     await until(() => agentOf(a).heard.length == 2);
     expect(agentOf(a).heard.last, contains('go on from where you left off'));
     // The user's own were not changed by it.
-    expect(workspace.newAgentModel, isNot('haiku'));
+    expect(workspace.newAgentModel, previousDefault);
   });
 
   test('several of a kind, as many as there are parts, and none while '
@@ -841,7 +1195,7 @@ void main() {
     // As a worker, when its conversation is started again.
     expect(
       workspace.conversationSetup!(parser.id!, null)!.instructions,
-      'You are parser, for coordinator.',
+      '${SwarmTexts.searchScope}\n\nYou are parser, for coordinator.',
     );
     expect(workspace.conversationSetup!(lead.id!, null), isNull);
     expect(
