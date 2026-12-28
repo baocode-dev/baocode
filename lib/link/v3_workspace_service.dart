@@ -1302,13 +1302,37 @@ class V3WorkspaceService {
         final fallback = fallbackRpcHandler;
         if (fallback != null) {
           _rejectIfEarlyData(request, request.method);
-          _requireScope(
-            authGuard,
-            peerId,
-            requiredScopeForLegacyMethod(request.method),
-          );
           final params = _decodeJsonMap(request.payload);
-          final result = await fallback(peerId, request.method, params);
+          if (allowedSessions != null && request.method != LinkMethods.ping) {
+            if (!sessionScopedLegacyMethods.contains(request.method)) {
+              throw V3ProtocolException(
+                proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+                'Legacy method ${request.method} is denied for session-scoped peers',
+                requiredCapability: MeshScope.sessionRead,
+              );
+            }
+            final sessionId = params['session'];
+            if (sessionId is! String || !allowedSessions.contains(sessionId)) {
+              throw V3ProtocolException(
+                proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+                'Peer is not authorized for session $sessionId',
+                requiredCapability: requiredScopeForLegacyMethod(
+                  request.method,
+                ),
+              );
+            }
+          }
+          final scope = requiredScopeForLegacyMethod(request.method);
+          final Object? detail = scope == MeshScope.filesProject
+              ? _resolveLegacyProjectDetail(params)
+              : null;
+          _requireScope(authGuard, peerId, scope, detail: detail);
+          final Object? result;
+          try {
+            result = await fallback(peerId, request.method, params);
+          } on LinkRemoteException catch (error) {
+            throw _mapLinkRemoteException(error);
+          }
           return _encodeJson(
             result is Map<String, Object?>
                 ? result
@@ -1322,9 +1346,48 @@ class V3WorkspaceService {
     }
   }
 
+  /// Explicit allowlist of legacy `WorkspaceBridge` methods that operate on a
+  /// single `params['session']` and may be forwarded for session-scoped peers.
+  static const Set<String> sessionScopedLegacyMethods = {
+    LinkMethods.open,
+    LinkMethods.earlier,
+    LinkMethods.close,
+    LinkMethods.send,
+    LinkMethods.edit,
+    LinkMethods.rewindPlan,
+    LinkMethods.stop,
+    LinkMethods.cancelQueued,
+    LinkMethods.sendQueuedNow,
+    LinkMethods.moveQueued,
+    LinkMethods.setQueuedHeld,
+    LinkMethods.answer,
+    LinkMethods.startPlan,
+    LinkMethods.choose,
+    LinkMethods.rename,
+    LinkMethods.pin,
+    LinkMethods.archive,
+    LinkMethods.delete,
+    LinkMethods.keep,
+    LinkMethods.undo,
+    LinkMethods.stopTask,
+    LinkMethods.output,
+    LinkMethods.watchOutput,
+    LinkMethods.unwatchOutput,
+    LinkMethods.draft,
+    LinkMethods.polishPrompt,
+    LinkMethods.cancelPolishPrompt,
+  };
+
   /// Resolves the minimum `AuthGuard` capability scope required to forward a
   /// legacy `WorkspaceBridge` JSON-RPC method over Protocol v3.
   static String requiredScopeForLegacyMethod(String method) => switch (method) {
+    LinkMethods.files ||
+    LinkMethods.folder ||
+    LinkMethods.read ||
+    LinkMethods.image ||
+    LinkMethods.download ||
+    LinkMethods.upload ||
+    LinkMethods.uploadPieces => MeshScope.filesProject,
     LinkMethods.ping ||
     LinkMethods.state ||
     LinkMethods.open ||
@@ -1335,11 +1398,6 @@ class V3WorkspaceService {
     LinkMethods.output ||
     LinkMethods.watchOutput ||
     LinkMethods.unwatchOutput ||
-    LinkMethods.files ||
-    LinkMethods.folder ||
-    LinkMethods.read ||
-    LinkMethods.image ||
-    LinkMethods.download ||
     LinkMethods.extensions ||
     LinkMethods.botAvatar ||
     LinkMethods.botMemory ||
@@ -1356,6 +1414,45 @@ class V3WorkspaceService {
     _ => MeshScope.sessionInteract,
   };
 
+  String? _resolveLegacyProjectDetail(Map<String, Object?> params) {
+    final botRef = params['bot'];
+    if (botRef is String && botRef.isNotEmpty) {
+      final botList = bots?.bots ?? const [];
+      for (final bot in botList) {
+        if (bot.id == botRef) return bot.folder;
+      }
+      throw V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+        'Unknown bot $botRef',
+      );
+    }
+    final projRef = params['project'];
+    if (projRef is String && projRef.isNotEmpty) {
+      for (final project in workspace.projects) {
+        if (project.path == projRef || project.name == projRef) {
+          return project.path;
+        }
+      }
+      return projRef;
+    }
+    return null;
+  }
+
+  static V3ProtocolException _mapLinkRemoteException(
+    LinkRemoteException error,
+  ) => V3ProtocolException(switch (error.code) {
+    LinkErrors.unpaired => proto.ErrorCode.ERROR_CODE_UNPAIRED,
+    LinkErrors.badToken => proto.ErrorCode.ERROR_CODE_BAD_TOKEN,
+    LinkErrors.notFound => proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+    LinkErrors.notPairing => proto.ErrorCode.ERROR_CODE_NOT_PAIRING,
+    LinkErrors.busy => proto.ErrorCode.ERROR_CODE_BUSY,
+    LinkErrors.rejected => proto.ErrorCode.ERROR_CODE_REJECTED,
+    LinkErrors.unsupported => proto.ErrorCode.ERROR_CODE_UNSUPPORTED,
+    LinkErrors.unknown => proto.ErrorCode.ERROR_CODE_UNKNOWN_METHOD,
+    LinkErrors.unreachable => proto.ErrorCode.ERROR_CODE_DEADLINE_EXCEEDED,
+    _ => proto.ErrorCode.ERROR_CODE_INTERNAL,
+  }, error.message);
+
   void _rejectIfEarlyData(V3RpcRequest request, String method) {
     if (request.isEarlyData) {
       throw V3ProtocolException(
@@ -1370,10 +1467,11 @@ class V3WorkspaceService {
     AuthGuard guard,
     String peerId,
     String scope, {
+    Object? detail,
     bool consumeOnce = true,
   }) {
     if (consumeOnce) {
-      return guard.authorize(peerId, scope, nowMs: _nowMs());
+      return guard.authorize(peerId, scope, detail: detail, nowMs: _nowMs());
     }
     final normalized = peerId.toLowerCase();
     final policy = guard.store.policyFor(normalized);
@@ -1403,9 +1501,14 @@ class V3WorkspaceService {
     return AuthAllowed(scope: scope, grant: grant);
   }
 
-  void _requireScope(AuthGuard? guard, String peerId, String scope) {
+  void _requireScope(
+    AuthGuard? guard,
+    String peerId,
+    String scope, {
+    Object? detail,
+  }) {
     if (guard == null) return;
-    final decision = _checkScope(guard, peerId, scope);
+    final decision = _checkScope(guard, peerId, scope, detail: detail);
     if (decision is PermissionRequired) {
       throw V3ProtocolException(
         decision.reason == 'peer_revoked'

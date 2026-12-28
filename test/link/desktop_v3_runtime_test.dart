@@ -19,6 +19,7 @@ import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/link_platform.dart';
 import 'package:baocode/link/link_platform_io.dart';
 import 'package:baocode/link/remote_active_banner.dart';
+import 'package:baocode/link/v3_workspace_service.dart';
 import 'package:baocode/notifications/background_host_controller.dart';
 import 'package:baocode/remote/iroh_peer_backend.dart';
 import 'package:baocode/remote/remote_host_broker.dart';
@@ -1335,6 +1336,486 @@ void main() {
       );
     }, timeout: const Timeout(Duration(seconds: 15)));
   });
+
+  group('Board #394 fallback RPC & revocation regressions', () {
+    test('allowedSessions isolates legacy fallback RPCs fail-closed', () async {
+      final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+      final syncHub = SyncHub();
+      final blobStore = CasBlobStore(
+        rootDir: Directory(p.join(tempDir.path, 'b394_allowed_cas')),
+        authorizer: V3BlobScopeAuthorizer(),
+      );
+      await blobStore.init();
+      addTearDown(() async {
+        await blobStore.close();
+        workspace.dispose();
+      });
+
+      final forwarded = <String>[];
+      final service = V3WorkspaceService(
+        workspace: workspace,
+        syncHub: syncHub,
+        blobStore: blobStore,
+        fallbackRpcHandler: (peerId, method, params) async {
+          forwarded.add('$method:${params['session'] ?? ''}');
+          return {'ok': true};
+        },
+      );
+      addTearDown(service.dispose);
+
+      final peerId = LinkIdentity.generate().id;
+      final policyStore = MeshPolicyStore()
+        ..grant(
+          peerId,
+          CapabilityGrant(
+            scope: MeshScope.sessionRead,
+            duration: CapabilityGrantDuration.permanent,
+          ),
+        )
+        ..grant(
+          peerId,
+          CapabilityGrant(
+            scope: MeshScope.sessionInteract,
+            duration: CapabilityGrantDuration.permanent,
+          ),
+        )
+        ..grant(
+          peerId,
+          CapabilityGrant(
+            scope: MeshScope.filesProject,
+            duration: CapabilityGrantDuration.permanent,
+          ),
+        );
+      final guard = AuthGuard(store: policyStore);
+      final callbacks = service.callbacksForPeer(
+        peerId,
+        authGuard: guard,
+        allowedSessions: const {'sess-allowed'},
+      );
+
+      V3RpcRequest makeReq(String method, Map<String, Object?> params) =>
+          V3RpcRequest(
+            requestId: 1,
+            method: method,
+            payload: _encodeJson(params),
+            clientOpId: Uint8List(0),
+            isEarlyData: false,
+            traceId: 'trace-b394',
+            cancelToken: V3CancelToken(),
+            stream: _NoopV3FramedStream(),
+            envelope: pb.FrameEnvelope(),
+          );
+
+      // ping is allowed for session-scoped peers.
+      await callbacks.onRpc(makeReq(LinkMethods.ping, const {}));
+      // Session-scoped methods on allowed session pass through.
+      await callbacks.onRpc(
+        makeReq(LinkMethods.open, const {'session': 'sess-allowed'}),
+      );
+      await callbacks.onRpc(
+        makeReq(LinkMethods.send, const {'session': 'sess-allowed'}),
+      );
+      expect(forwarded, ['ping:', 'open:sess-allowed', 'send:sess-allowed']);
+
+      // Disallowed session, missing session, files, and global state fail closed.
+      for (final req in [
+        makeReq(LinkMethods.open, const {'session': 'sess-other'}),
+        makeReq(LinkMethods.send, const {'session': 'sess-other'}),
+        makeReq(LinkMethods.open, const {}),
+        makeReq(LinkMethods.read, const {'project': '/demo', 'path': 'a.txt'}),
+        makeReq(LinkMethods.state, const {}),
+      ]) {
+        await expectLater(
+          callbacks.onRpc(req),
+          throwsA(
+            isA<V3ProtocolException>().having(
+              (e) => e.code,
+              'code',
+              pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+            ),
+          ),
+        );
+      }
+      expect(forwarded.length, 3);
+    });
+
+    test(
+      'legacy file RPCs enforce files.project grant and allowlist',
+      () async {
+        final workspace = Workspace(
+          projects: const [
+            Project('demo', '/demo'),
+            Project('secret', '/secret'),
+          ],
+        );
+        final syncHub = SyncHub();
+        final blobStore = CasBlobStore(
+          rootDir: Directory(p.join(tempDir.path, 'b394_files_cas')),
+          authorizer: V3BlobScopeAuthorizer(),
+        );
+        await blobStore.init();
+        addTearDown(() async {
+          await blobStore.close();
+          workspace.dispose();
+        });
+
+        final forwarded = <String>[];
+        final service = V3WorkspaceService(
+          workspace: workspace,
+          syncHub: syncHub,
+          blobStore: blobStore,
+          fallbackRpcHandler: (peerId, method, params) async {
+            forwarded.add('$method:${params['project'] ?? ''}');
+            return {'ok': true};
+          },
+        );
+        addTearDown(service.dispose);
+
+        final noFilesPeer = LinkIdentity.generate().id;
+        final allowlistedPeer = LinkIdentity.generate().id;
+        final policyStore = MeshPolicyStore()
+          ..grant(
+            noFilesPeer,
+            CapabilityGrant(
+              scope: MeshScope.sessionRead,
+              duration: CapabilityGrantDuration.permanent,
+            ),
+          )
+          ..grant(
+            noFilesPeer,
+            CapabilityGrant(
+              scope: MeshScope.sessionInteract,
+              duration: CapabilityGrantDuration.permanent,
+            ),
+          )
+          ..grant(
+            allowlistedPeer,
+            CapabilityGrant(
+              scope: MeshScope.filesProject,
+              allowlist: const ['/demo'],
+              duration: CapabilityGrantDuration.permanent,
+            ),
+          );
+        final guard = AuthGuard(store: policyStore);
+        final noFilesCallbacks = service.callbacksForPeer(
+          noFilesPeer,
+          authGuard: guard,
+        );
+        final allowlistedCallbacks = service.callbacksForPeer(
+          allowlistedPeer,
+          authGuard: guard,
+        );
+
+        V3RpcRequest makeReq(String method, Map<String, Object?> params) =>
+            V3RpcRequest(
+              requestId: 1,
+              method: method,
+              payload: _encodeJson(params),
+              clientOpId: Uint8List(0),
+              isEarlyData: false,
+              traceId: 'trace-files',
+              cancelToken: V3CancelToken(),
+              stream: _NoopV3FramedStream(),
+              envelope: pb.FrameEnvelope(),
+            );
+
+        for (final method in const [
+          LinkMethods.files,
+          LinkMethods.folder,
+          LinkMethods.read,
+          LinkMethods.image,
+          LinkMethods.download,
+          LinkMethods.upload,
+          LinkMethods.uploadPieces,
+        ]) {
+          expect(
+            V3WorkspaceService.requiredScopeForLegacyMethod(method),
+            MeshScope.filesProject,
+          );
+          await expectLater(
+            noFilesCallbacks.onRpc(makeReq(method, const {'project': '/demo'})),
+            throwsA(
+              isA<V3ProtocolException>().having(
+                (e) => e.code,
+                'code',
+                pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+              ),
+            ),
+          );
+        }
+
+        // Allowlisted peer is denied on /secret and missing project, admitted on /demo (and name 'demo').
+        await expectLater(
+          allowlistedCallbacks.onRpc(
+            makeReq(LinkMethods.read, const {'project': '/secret'}),
+          ),
+          throwsA(
+            isA<V3ProtocolException>().having(
+              (e) => e.code,
+              'code',
+              pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+            ),
+          ),
+        );
+        await expectLater(
+          allowlistedCallbacks.onRpc(makeReq(LinkMethods.files, const {})),
+          throwsA(
+            isA<V3ProtocolException>().having(
+              (e) => e.code,
+              'code',
+              pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+            ),
+          ),
+        );
+        await allowlistedCallbacks.onRpc(
+          makeReq(LinkMethods.files, const {'project': '/demo'}),
+        );
+        await allowlistedCallbacks.onRpc(
+          makeReq(LinkMethods.read, const {'project': 'demo'}),
+        );
+        expect(forwarded, ['files:/demo', 'read:demo']);
+      },
+    );
+
+    test(
+      '0-RTT early data rejects legacy RPCs and LinkRemoteException maps 1:1',
+      () async {
+        final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+        final syncHub = SyncHub();
+        final blobStore = CasBlobStore(
+          rootDir: Directory(p.join(tempDir.path, 'b394_0rtt_cas')),
+          authorizer: V3BlobScopeAuthorizer(),
+        );
+        await blobStore.init();
+        addTearDown(() async {
+          await blobStore.close();
+          workspace.dispose();
+        });
+
+        final service = V3WorkspaceService(
+          workspace: workspace,
+          syncHub: syncHub,
+          blobStore: blobStore,
+          fallbackRpcHandler: (peerId, method, params) async {
+            switch (method) {
+              case 'sim.busy':
+                throw LinkRemoteException(LinkErrors.busy, 'busy now');
+              case 'sim.notFound':
+                throw LinkRemoteException(LinkErrors.notFound, 'missing');
+              case 'sim.unknown':
+                throw LinkRemoteException(LinkErrors.unknown, 'nope');
+              default:
+                return {'ok': true};
+            }
+          },
+        );
+        addTearDown(service.dispose);
+
+        final peerId = LinkIdentity.generate().id;
+        final policyStore = MeshPolicyStore()
+          ..grant(
+            peerId,
+            CapabilityGrant(
+              scope: MeshScope.sessionRead,
+              duration: CapabilityGrantDuration.permanent,
+            ),
+          )
+          ..grant(
+            peerId,
+            CapabilityGrant(
+              scope: MeshScope.sessionInteract,
+              duration: CapabilityGrantDuration.permanent,
+            ),
+          )
+          ..grant(
+            peerId,
+            CapabilityGrant(
+              scope: MeshScope.filesProject,
+              duration: CapabilityGrantDuration.permanent,
+            ),
+          );
+        final callbacks = service.callbacksForPeer(
+          peerId,
+          authGuard: AuthGuard(store: policyStore),
+        );
+
+        V3RpcRequest makeReq(String method, {bool isEarlyData = false}) =>
+            V3RpcRequest(
+              requestId: 1,
+              method: method,
+              payload: _encodeJson(const {}),
+              clientOpId: Uint8List(0),
+              isEarlyData: isEarlyData,
+              traceId: 'trace-0rtt',
+              cancelToken: V3CancelToken(),
+              stream: _NoopV3FramedStream(),
+              envelope: pb.FrameEnvelope(),
+            );
+
+        for (final method in const [
+          LinkMethods.ping,
+          LinkMethods.state,
+          LinkMethods.read,
+        ]) {
+          await expectLater(
+            callbacks.onRpc(makeReq(method, isEarlyData: true)),
+            throwsA(
+              isA<V3ProtocolException>().having(
+                (e) => e.code,
+                'code',
+                pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+              ),
+            ),
+          );
+        }
+
+        for (final entry in const {
+          'sim.busy': pb.ErrorCode.ERROR_CODE_BUSY,
+          'sim.notFound': pb.ErrorCode.ERROR_CODE_NOT_FOUND,
+          'sim.unknown': pb.ErrorCode.ERROR_CODE_UNKNOWN_METHOD,
+        }.entries) {
+          await expectLater(
+            callbacks.onRpc(makeReq(entry.key)),
+            throwsA(
+              isA<V3ProtocolException>().having(
+                (e) => e.code,
+                'code',
+                entry.value,
+              ),
+            ),
+          );
+        }
+      },
+    );
+
+    test('concurrent legacy RPCs for the same peer coalesce to a single WorkspaceBridge', () async {
+      final fx = await startDualIrohPair();
+      final serverInfo = await fx.serverLink.info();
+      final session = await fx.clientMesh.connectPeer(
+        LinkAddress(fx.serverId.id, addrs: _loopback(serverInfo)),
+      );
+      expect(session, isNotNull);
+
+      final results = await Future.wait([
+        session!.v3Peer.callRpc(
+          LinkMethods.ping,
+          _encodeJson(const {}),
+          clientOpId: _opId(41),
+        ),
+        session.v3Peer.callRpc(
+          LinkMethods.state,
+          _encodeJson(const {}),
+          clientOpId: _opId(42),
+        ),
+        session.v3Peer.callRpc(
+          LinkMethods.ping,
+          _encodeJson(const {}),
+          clientOpId: _opId(43),
+        ),
+      ]);
+      expect(results.length, 3);
+      expect(fx.runtime.legacyBridgeCount, 1);
+    }, timeout: const Timeout(Duration(seconds: 25)));
+
+    test('revoking sessionInteract alone aborts an in-flight media upload without revoking peer', () async {
+      final fx = await startDualIrohPair(
+        grantWorkspace: true,
+        grantRemoteHost: false,
+        grantTunnel: false,
+      );
+      final serverInfo = await fx.serverLink.info();
+      final session = await fx.clientMesh.connectPeer(
+        LinkAddress(fx.serverId.id, addrs: _loopback(serverInfo)),
+      );
+      expect(session, isNotNull);
+
+      final firstChunk = Uint8List.fromList(List<int>.filled(1024, 0x41));
+      final secondChunk = Uint8List.fromList(List<int>.filled(1024, 0x42));
+      final fullPayload = Uint8List(firstChunk.length + secondChunk.length)
+        ..setRange(0, firstChunk.length, firstChunk)
+        ..setRange(
+          firstChunk.length,
+          firstChunk.length + secondChunk.length,
+          secondChunk,
+        );
+      final digest = sha256Hex(fullPayload);
+
+      final incoming = await session!.v3Peer.openBlobStream(raw: true);
+      final channel = V3RawBlobByteChannel.outbound(
+        (incoming as V3IncomingRawStream).stream,
+      );
+      final chunkController = StreamController<List<int>>();
+      final uploadFuture = const BlobTransferSession().put(
+        channel,
+        sha256: digest,
+        totalSize: fullPayload.length,
+        openFromOffset: (offset) {
+          if (offset == 0) {
+            chunkController.add(firstChunk);
+          } else {
+            chunkController.add(fullPayload.sublist(offset));
+          }
+          return chunkController.stream;
+        },
+        pool: BlobPool.chatMedia,
+      );
+
+      // Give the upload stream time to open and register its teardown hook.
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      // Revoke ONLY sessionInteract; peer itself remains unrevoked.
+      fx.runtime.policyStore.revoke(
+        fx.clientId.id,
+        scope: MeshScope.sessionInteract,
+        reason: 'revoke_write_only',
+      );
+
+      // Push the remaining payload and finish the client stream so put()
+      // observes the server-side reset/abort instead of blocking locally.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      if (!chunkController.isClosed) {
+        chunkController.add(secondChunk);
+        await chunkController.close();
+      }
+
+      await expectLater(uploadFuture, throwsA(isA<Object>()));
+      expect(
+        fx.runtime.policyStore.policyFor(fx.clientId.id)?.revoked,
+        isFalse,
+      );
+      expect(
+        fx.runtime.policyStore
+            .policyFor(fx.clientId.id)
+            ?.grants
+            .containsKey(MeshScope.sessionRead),
+        isTrue,
+      );
+      channel.dispose();
+    }, timeout: const Timeout(Duration(seconds: 25)));
+  });
+}
+
+final class _NoopV3FramedStream implements V3FramedStream {
+  @override
+  bool get isEarlyData => false;
+
+  @override
+  bool get isClosed => false;
+
+  @override
+  void setPriority(int priority) {}
+
+  @override
+  Future<void> sendFrame(int flags, int dictId, Uint8List bytes) async {}
+
+  @override
+  Stream<V3Frame> get frames => const Stream<V3Frame>.empty();
+
+  @override
+  Future<void> finish() async {}
+
+  @override
+  void reset() {}
 }
 
 final class _CountingPolicyDiskStore extends MeshPolicyDiskStore {

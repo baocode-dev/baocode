@@ -335,6 +335,11 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     ({WorkspaceBridge bridge, LinkPeer client, MemoryLinkNetwork net})
   >
   _legacyBridges = {};
+  final Map<
+    String,
+    Future<({WorkspaceBridge bridge, LinkPeer client, MemoryLinkNetwork net})>
+  >
+  _pendingLegacyBridges = {};
   MeshNode? _meshNode;
   StreamSubscription<MeshNodeEvent>? _meshEventsSub;
   ChannelAttentionHost? _attentionHost;
@@ -706,6 +711,10 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     }
   }
 
+  /// Active legacy WorkspaceBridge count (visible for concurrency regression tests).
+  @visibleForTesting
+  int get legacyBridgeCount => _legacyBridges.length;
+
   Future<Object?> _handleLegacyWorkspaceRpc(
     String peerId,
     String method,
@@ -714,39 +723,71 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     final normalized = peerId.toLowerCase();
     var entry = _legacyBridges[normalized];
     if (entry == null) {
-      final net = MemoryLinkNetwork();
-      final serverNode = net.node('server-$normalized');
-      final clientNode = net.node('client-$normalized');
-      final serverConnFut = serverNode.incoming.first;
-      final clientConn = await clientNode.connect(
-        LinkAddress('server-$normalized'),
+      final pending = _pendingLegacyBridges[normalized] ??= _createLegacyBridge(
+        normalized,
       );
-      final serverConn = await serverConnFut;
-      final peers = await Future.wait<LinkPeer>([
-        LinkPeer.accept(serverConn),
-        LinkPeer.connect(clientConn),
-      ]);
-      final serverPeer = peers[0];
-      final clientPeer = peers[1];
-      final bridge = WorkspaceBridge(
-        workspace: workspace,
-        peer: serverPeer,
-        device: _currentDeviceInfo,
-        filesOf: linkHost?.filesOf ?? hostFilesOf,
-        reachHost: linkHost?.reachHost ?? reachProjectHost,
-        customizations: customizations,
-        bots: bots,
-        quota: linkHost?.quota,
-        screenHost: screenHost,
-      )..start();
-      entry = (bridge: bridge, client: clientPeer, net: net);
-      _legacyBridges[normalized] = entry;
+      try {
+        entry = await pending;
+      } finally {
+        if (identical(_pendingLegacyBridges[normalized], pending)) {
+          _pendingLegacyBridges.remove(normalized);
+        }
+      }
     }
     return entry.bridge.handle(method, params);
   }
 
+  Future<({WorkspaceBridge bridge, LinkPeer client, MemoryLinkNetwork net})>
+  _createLegacyBridge(String normalized) async {
+    final net = MemoryLinkNetwork();
+    final serverNode = net.node('server-$normalized');
+    final clientNode = net.node('client-$normalized');
+    final serverConnFut = serverNode.incoming.first;
+    final clientConn = await clientNode.connect(
+      LinkAddress('server-$normalized'),
+    );
+    final serverConn = await serverConnFut;
+    final peers = await Future.wait<LinkPeer>([
+      LinkPeer.accept(serverConn),
+      LinkPeer.connect(clientConn),
+    ]);
+    final serverPeer = peers[0];
+    final clientPeer = peers[1];
+    final bridge = WorkspaceBridge(
+      workspace: workspace,
+      peer: serverPeer,
+      device: _currentDeviceInfo,
+      filesOf: linkHost?.filesOf ?? hostFilesOf,
+      reachHost: linkHost?.reachHost ?? reachProjectHost,
+      customizations: customizations,
+      bots: bots,
+      quota: linkHost?.quota,
+      screenHost: screenHost,
+    )..start();
+    final revoked = policyStore.policyFor(normalized)?.revoked ?? false;
+    final stillConnected = _meshNode?.peerIds.contains(normalized) ?? false;
+    if (_disposed || revoked || !stillConnected) {
+      bridge.dispose();
+      unawaited(clientPeer.close());
+      if (revoked) {
+        throw const V3ProtocolException(
+          pb.ErrorCode.ERROR_CODE_REVOKED,
+          'Peer revoked while opening legacy workspace bridge',
+        );
+      }
+      throw const V3ClosedException(
+        'Peer disconnected while opening legacy workspace bridge',
+      );
+    }
+    final created = (bridge: bridge, client: clientPeer, net: net);
+    _legacyBridges[normalized] = created;
+    return created;
+  }
+
   void _disposeLegacyBridge(String peerId) {
-    final entry = _legacyBridges.remove(peerId.toLowerCase());
+    final normalized = peerId.toLowerCase();
+    _pendingLegacyBridges.remove(normalized);
+    final entry = _legacyBridges.remove(normalized);
     if (entry == null) return;
     entry.bridge.dispose();
     unawaited(entry.client.close());
@@ -882,6 +923,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       unawaited(remoteBroker.revokePeer(peerId, reason: event.reason));
     } else {
       if (event.revokedCapabilities.contains(MeshScope.sessionRead) ||
+          event.revokedCapabilities.contains(MeshScope.sessionInteract) ||
           event.revokedCapabilities.contains(MeshScope.remoteHost)) {
         _killBlobHooks(peerId);
       }

@@ -708,6 +708,9 @@ class _DesktopIrohLinkNode implements LinkNode, LinkForceNetworkChange {
   final IrohLinkNode linkNode;
   final bool externalAcceptManaged;
   void Function()? _onClosedCallback;
+  StreamController<LinkConnection>? _incomingController;
+  StreamSubscription<NegotiatedLinkConnection>? _incomingSub;
+  bool _closed = false;
 
   @override
   String get id => linkNode.id;
@@ -715,34 +718,55 @@ class _DesktopIrohLinkNode implements LinkNode, LinkForceNetworkChange {
   @override
   late final Stream<LinkConnection> incoming = externalAcceptManaged
       ? const Stream<LinkConnection>.empty()
-      : linkNode.incomingNegotiated
-            .asyncMap((conn) async {
-              if (conn is! NegotiatedV2Connection) {
-                // No v3 runtime attached: close unowned v3 inbound cleanly.
-                conn.close();
-                return null;
-              }
-              final v2Conn = conn.connection;
-              if (v2Conn.remote.isEmpty) {
-                try {
-                  final conf = await v2Conn.rawConnection.handshakeConfirmed
-                      .timeout(const Duration(seconds: 5));
-                  if (v2Conn.isClosed ||
-                      !conf.confirmed ||
-                      conf.remote.isEmpty) {
-                    v2Conn.close();
-                    return null;
-                  }
-                  v2Conn.setConfirmedRemote(conf.remote);
-                } on Object {
+      : _startLegacyIncomingStream();
+
+  Stream<LinkConnection> _startLegacyIncomingStream() {
+    final controller = _incomingController = StreamController<LinkConnection>();
+    _incomingSub = linkNode.incomingNegotiated.listen(
+      (conn) {
+        if (_closed || controller.isClosed) {
+          conn.close();
+          return;
+        }
+        if (conn is! NegotiatedV2Connection) {
+          // No v3 runtime attached: close unowned v3 inbound cleanly.
+          conn.close();
+          return;
+        }
+        final v2Conn = conn.connection;
+        if (v2Conn.remote.isNotEmpty) {
+          controller.add(_DesktopIrohLinkConnection._(v2Conn));
+          return;
+        }
+        // Confirm concurrently per connection so one slow/stalled handshake
+        // never blocks subsequent inbound connections.
+        unawaited(
+          v2Conn.rawConnection.handshakeConfirmed
+              .timeout(const Duration(seconds: 5))
+              .then((conf) {
+                if (_closed ||
+                    controller.isClosed ||
+                    v2Conn.isClosed ||
+                    !conf.confirmed ||
+                    conf.remote.isEmpty) {
                   v2Conn.close();
-                  return null;
+                  return;
                 }
-              }
-              return _DesktopIrohLinkConnection._(v2Conn);
-            })
-            .where((conn) => conn != null)
-            .cast<LinkConnection>();
+                v2Conn.setConfirmedRemote(conf.remote);
+                controller.add(_DesktopIrohLinkConnection._(v2Conn));
+              })
+              .catchError((_) {
+                v2Conn.close();
+              }),
+        );
+      },
+      onDone: () {
+        if (!controller.isClosed) unawaited(controller.close());
+      },
+      onError: (_) {},
+    );
+    return controller.stream;
+  }
 
   @override
   Future<LinkConnection> connect(
@@ -769,6 +793,13 @@ class _DesktopIrohLinkNode implements LinkNode, LinkForceNetworkChange {
 
   @override
   Future<void> close() async {
+    _closed = true;
+    await _incomingSub?.cancel();
+    _incomingSub = null;
+    if (_incomingController case final controller? when !controller.isClosed) {
+      await controller.close();
+    }
+    _incomingController = null;
     final cb = _onClosedCallback;
     _onClosedCallback = null;
     await linkNode.close();
