@@ -180,6 +180,34 @@ abstract interface class GzippedRemoteServerBinaries
   Future<List<int>?> readGzipped(String platform);
 }
 
+/// Download metadata for a gzip-compressed remote server build, allowing the
+/// remote host to fetch the artifact directly and verify its SHA-256 digest
+/// before falling back to a local upload.
+class RemoteServerDownload {
+  const RemoteServerDownload({
+    required this.url,
+    required this.size,
+    required this.sha256,
+  });
+
+  final Uri url;
+  final int size;
+
+  /// Expected SHA-256 digest of the gzip-compressed archive (lowercase hex).
+  final String sha256;
+}
+
+/// Optional capability for [RemoteServerBinaries] that can supply a direct
+/// download URL and SHA-256 checksum for a platform's gzip-compressed build,
+/// so [SshLauncher] can let the remote host download it directly before
+/// falling back to uploading from the local machine.
+abstract interface class DownloadableRemoteServerBinaries
+    implements RemoteServerBinaries {
+  /// Download metadata for [platform]'s gzip-compressed build; null when none
+  /// is available for [platform].
+  RemoteServerDownload? downloadFor(String platform);
+}
+
 /// Starts processes, as [Process.start] does: replaced under test.
 typedef SshProcessStarter = Future<Process> Function(
   String executable,
@@ -1930,7 +1958,9 @@ class SshLauncher {
   }
 
   /// One-line POSIX `sh` command that probes the host, installs the server
-  /// from stdin when missing (given `gz <bytes>` or `raw <bytes>` after
+  /// when missing (preferring remote direct download on `url <url> <sha256>`
+  /// with strict SHA-256 verification and same-connection `BAOCODE-FALLBACK`,
+  /// else reading `gz <bytes>` or `raw <bytes>` from stdin after
   /// `BAOCODE-NEED`), and `exec`s the session bridge — all over a single
   /// SSH connection so a jump host or one-time code is signed in only once.
   /// Contains no single quotes, backslashes, exclamation marks or newlines,
@@ -1942,6 +1972,7 @@ class SshLauncher {
   String _bootstrapScript(String id, String nonce, {required bool tcp}) {
     final session = sessionCommand(id, tcp: tcp);
     final temporary = '$_folder/.upload-$nonce';
+    final archive = '$_folder/.download-$nonce.gz';
     return [
       r's=$(uname -s); m=$(uname -m)',
       r'echo "BAOCODE-PROBE $s $m"',
@@ -1950,16 +1981,71 @@ class SshLauncher {
       'if command -v gzip >/dev/null 2>&1; then echo BAOCODE-GZIP; fi',
       'if echo x | head -c 1 >/dev/null 2>&1; then echo BAOCODE-HEADC; fi',
       'echo BAOCODE-NEED',
-      'read -r mode size || exit 1',
+      'read -r mode arg1 arg2 || exit 1',
+      'if [ "\$mode" = url ]; then '
+          'ok=0; fb=no_tool; '
+          'if command -v curl >/dev/null 2>&1; then dl=curl; '
+          'elif command -v wget >/dev/null 2>&1; then dl=wget; '
+          'else dl=; fi; '
+          'if command -v sha256sum >/dev/null 2>&1; then hs=sha256sum; '
+          'elif command -v shasum >/dev/null 2>&1; then hs=shasum; '
+          'else hs=; fi; '
+          'if [ -n "\$dl" ] && [ -n "\$hs" ] && [ -n "\$arg1" ] && '
+          '[ -n "\$arg2" ] && command -v gzip >/dev/null 2>&1; then '
+          'fb=download; '
+          'mkdir -p $_folder 2>/dev/null && '
+          'if [ "\$dl" = curl ]; then '
+          'curl -fsSL --connect-timeout 8 --max-time 30 -o $archive -- "\$arg1" >/dev/null 2>&1; '
+          'else '
+          'if command -v timeout >/dev/null 2>&1 && timeout 1 true >/dev/null 2>&1; then to="timeout 30"; else to=; fi; '
+          'if wget --version >/dev/null 2>&1; then '
+          '\$to wget -q -T 8 -t 1 -O $archive -- "\$arg1" >/dev/null 2>&1; '
+          'else '
+          '\$to wget -q -T 8 -O $archive "\$arg1" >/dev/null 2>&1; '
+          'fi; '
+          'fi && '
+          'fb=checksum && '
+          'if [ "\$hs" = sha256sum ]; then '
+          'line=\$(sha256sum $archive 2>/dev/null); '
+          'else '
+          'line=\$(shasum -a 256 $archive 2>/dev/null); '
+          'fi && '
+          '[ "\${line%% *}" = "\$arg2" ] && '
+          'fb=extract && '
+          'gzip -dc $archive > $temporary 2>/dev/null && '
+          'chmod 755 $temporary && '
+          'mv -f $temporary $serverPath && '
+          'ok=1; '
+          'fi; '
+          'rm -f $archive $temporary; '
+          'if [ "\$ok" = 1 ]; then echo BAOCODE-READY; exec $session; fi; '
+          'echo "BAOCODE-FALLBACK \$fb"; '
+          'read -r mode arg1 || exit 1; '
+          'fi',
       r'case "$mode" in gz|raw) ;; *) exit 0;; esac',
       'mkdir -p $_folder || exit 1',
       'echo BAOCODE-SEND',
-      'if [ "\$mode" = gz ]; then head -c "\$size" | gzip -dc > $temporary || exit 1; '
-          'else head -c "\$size" > $temporary || exit 1; fi',
+      'if [ "\$mode" = gz ]; then head -c "\$arg1" | gzip -dc > $temporary || exit 1; '
+          'else head -c "\$arg1" > $temporary || exit 1; fi',
       'chmod 755 $temporary && mv -f $temporary $serverPath || exit 1',
       'echo BAOCODE-READY',
       'exec $session',
     ].join('; ');
+  }
+
+  /// Validates [download] before sending it on stdin to the remote bootstrap
+  /// script: requires an HTTP(S) URL without whitespace/control characters and
+  /// a 64-character hex SHA-256 digest.
+  static RemoteServerDownload? _validDownload(RemoteServerDownload? download) {
+    if (download == null) return null;
+    final scheme = download.url.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    final urlText = download.url.toString();
+    if (urlText.isEmpty || RegExp(r'[\s\x00-\x1f]').hasMatch(urlText)) {
+      return null;
+    }
+    if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(download.sha256)) return null;
+    return download;
   }
 
   /// What the host is asked first: its system and architecture, whether
@@ -2518,172 +2604,270 @@ exit 2
         );
       }
 
+      var installMethod = 'none';
       if (state == 'BAOCODE-NEED') {
-        progress('Installing the BaoCode server on ${target.name}');
-        final List<int>? payload;
-        try {
-          if (hasGzip && binaries is GzippedRemoteServerBinaries) {
-            payload = await (binaries as GzippedRemoteServerBinaries)
-                .readGzipped(platform);
-          } else {
-            final binary = await binaries.read(platform);
-            payload = binary == null
-                ? null
-                : hasGzip
-                ? await _gzipLevel6Aside(binary)
-                : binary;
+        var installedByDownload = false;
+        final download = binaries is DownloadableRemoteServerBinaries
+            ? _validDownload(
+                (binaries as DownloadableRemoteServerBinaries).downloadFor(
+                  platform,
+                ),
+              )
+            : null;
+        if (download != null) {
+          progress('Downloading the BaoCode server on ${target.name}');
+          final downloadStarted = Stopwatch()..start();
+          try {
+            process.stdin.add(
+              utf8.encode(
+                'url ${download.url} ${download.sha256.toLowerCase()}\n',
+              ),
+            );
+            await process.stdin.flush();
+          } on Object {
+            // Reported below once ssh exits.
           }
-        } on SshConnectException catch (error) {
-          await abortProcess();
-          _log(
-            target,
-            'connect failed (stage=server_binary, session=$shortId, '
-            'platform=$platform, failure=${error.failure.name}, '
-            'prompted=${prompted || error.prompted}, '
-            'elapsed=${started.elapsedMilliseconds}ms)',
-          );
-          throw SshConnectException(
-            error.failure,
-            error.message,
-            detail: error.detail,
-            prompted: prompted || error.prompted,
-            needsInteraction: error.needsInteraction,
-          );
-        } on Object {
-          await abortProcess();
-          _log(
-            target,
-            'connect failed (stage=server_binary, session=$shortId, '
-            'platform=$platform, prompted=$prompted, '
-            'elapsed=${started.elapsedMilliseconds}ms)',
-          );
-          rethrow;
-        }
-        if (payload == null) {
-          await abortProcess();
-          _log(
-            target,
-            'connect failed (stage=server_binary, session=$shortId, '
-            'platform=$platform, failure=server, prompted=$prompted, '
-            'elapsed=${started.elapsedMilliseconds}ms)',
-          );
-          throw SshConnectException(
-            SshFailure.server,
-            'This build of the app has no server for ${describe(platform)}',
-            prompted: prompted,
-          );
-        }
-        if (!hasHeadC) {
-          // Rare fallback for hosts without `head -c`.
-          await abortProcess();
-          final upload = await _run(
-            target,
-            uploadCommand(_nonce(), gzip: hasGzip),
-            extra,
-            stdin: payload,
-          );
-          if (upload.exitCode != 0) {
+          String? downloadResult;
+          String? fallbackReason;
+          while (true) {
+            final line = await stream.nextLine().timeout(
+              const Duration(seconds: 45),
+              onTimeout: () => null,
+            );
+            if (line == null || line == 'BAOCODE-READY') {
+              downloadResult = line;
+              break;
+            }
+            if (line == 'BAOCODE-FALLBACK' ||
+                line.startsWith('BAOCODE-FALLBACK ')) {
+              downloadResult = 'BAOCODE-FALLBACK';
+              fallbackReason = line.length > 'BAOCODE-FALLBACK '.length
+                  ? line.substring('BAOCODE-FALLBACK '.length).trim()
+                  : 'unknown';
+              break;
+            }
+          }
+          if (downloadResult == 'BAOCODE-READY') {
+            installedByDownload = true;
+            installMethod = 'direct_download';
+            _log(
+              target,
+              'server installed via direct download (session=$shortId, '
+              'platform=$platform, '
+              'elapsed=${downloadStarted.elapsedMilliseconds}ms)',
+            );
+          } else if (downloadResult == 'BAOCODE-FALLBACK') {
+            _log(
+              target,
+              'server direct download failed, falling back to local upload '
+              '(session=$shortId, platform=$platform, '
+              'reason=${fallbackReason ?? 'unknown'}, '
+              'elapsed=${downloadStarted.elapsedMilliseconds}ms)',
+            );
+          } else {
+            _killProcessTree(process);
+            final code = await process.exitCode.timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => -1,
+            );
+            await stream.cancel();
+            await keeper.close();
+            final saidText = said.join('\n');
+            _log(
+              target,
+              'connect failed (stage=server_direct_download, '
+              'session=$shortId, exit=$code, prompted=$prompted, '
+              'hint=${stderrHint(saidText)}, '
+              'elapsed=${started.elapsedMilliseconds}ms)',
+            );
+            if (!wsl && code == 255 && isMuxFailure(saidText)) {
+              await onMuxError?.call();
+            }
+            if (code == 255) {
+              throw _failure(code, saidText, prompted: prompted, wsl: wsl);
+            }
             throw SshConnectException(
               SshFailure.server,
               'The server could not be installed on ${target.name}',
-              detail: _tail(upload.stderr),
+              detail: _tail(saidText),
               prompted: prompted,
             );
           }
-          progress('Starting the BaoCode server on ${target.name}');
-          return await _launch(target, extra);
         }
-        try {
-          process.stdin.add(
-            utf8.encode('${hasGzip ? 'gz' : 'raw'} ${payload.length}\n'),
-          );
-          await process.stdin.flush();
-        } on Object {
-          // Reported below once ssh exits.
-        }
-        String? ack;
-        while (true) {
-          final line = await stream.nextLine().timeout(
-            const Duration(seconds: 30),
-            onTimeout: () => null,
-          );
-          if (line == null || line == 'BAOCODE-SEND') {
-            ack = line;
-            break;
+
+        if (!installedByDownload) {
+          progress('Uploading the BaoCode server to ${target.name}');
+          final List<int>? payload;
+          try {
+            if (hasGzip && binaries is GzippedRemoteServerBinaries) {
+              payload = await (binaries as GzippedRemoteServerBinaries)
+                  .readGzipped(platform);
+            } else {
+              final binary = await binaries.read(platform);
+              payload = binary == null
+                  ? null
+                  : hasGzip
+                  ? await _gzipLevel6Aside(binary)
+                  : binary;
+            }
+          } on SshConnectException catch (error) {
+            await abortProcess();
+            _log(
+              target,
+              'connect failed (stage=server_binary, session=$shortId, '
+              'platform=$platform, failure=${error.failure.name}, '
+              'prompted=${prompted || error.prompted}, '
+              'elapsed=${started.elapsedMilliseconds}ms)',
+            );
+            throw SshConnectException(
+              error.failure,
+              error.message,
+              detail: error.detail,
+              prompted: prompted || error.prompted,
+              needsInteraction: error.needsInteraction,
+            );
+          } on Object {
+            await abortProcess();
+            _log(
+              target,
+              'connect failed (stage=server_binary, session=$shortId, '
+              'platform=$platform, prompted=$prompted, '
+              'elapsed=${started.elapsedMilliseconds}ms)',
+            );
+            rethrow;
           }
-        }
-        if (ack != 'BAOCODE-SEND') {
-          _killProcessTree(process);
-          final code = await process.exitCode.timeout(
-            const Duration(seconds: 2),
-            onTimeout: () => -1,
-          );
-          await stream.cancel();
-          await keeper.close();
-          final saidText = said.join('\n');
-          _log(
-            target,
-            'connect failed (stage=server_upload_ack, session=$shortId, '
-            'exit=$code, prompted=$prompted, hint=${stderrHint(saidText)}, '
-            'elapsed=${started.elapsedMilliseconds}ms)',
-          );
-          if (!wsl && code == 255 && isMuxFailure(saidText)) {
-            await onMuxError?.call();
+          if (payload == null) {
+            await abortProcess();
+            _log(
+              target,
+              'connect failed (stage=server_binary, session=$shortId, '
+              'platform=$platform, failure=server, prompted=$prompted, '
+              'elapsed=${started.elapsedMilliseconds}ms)',
+            );
+            throw SshConnectException(
+              SshFailure.server,
+              'This build of the app has no server for ${describe(platform)}',
+              prompted: prompted,
+            );
           }
-          if (code == 255) {
-            throw _failure(code, saidText, prompted: prompted, wsl: wsl);
+          if (!hasHeadC) {
+            // Rare fallback for hosts without `head -c`.
+            await abortProcess();
+            final upload = await _run(
+              target,
+              uploadCommand(_nonce(), gzip: hasGzip),
+              extra,
+              stdin: payload,
+            );
+            if (upload.exitCode != 0) {
+              throw SshConnectException(
+                SshFailure.server,
+                'The server could not be installed on ${target.name}',
+                detail: _tail(upload.stderr),
+                prompted: prompted,
+              );
+            }
+            _log(
+              target,
+              'server installed via local upload (session=$shortId, '
+              'platform=$platform, headc=false)',
+            );
+            progress('Starting the BaoCode server on ${target.name}');
+            return await _launch(target, extra);
           }
-          throw SshConnectException(
-            SshFailure.server,
-            'The server could not be installed on ${target.name}',
-            detail: _tail(saidText),
-            prompted: prompted,
-          );
-        }
-        try {
-          process.stdin.add(payload);
-          await process.stdin.flush();
-        } on Object {
-          // Reported below once ssh exits.
-        }
-        String? ready;
-        while (true) {
-          final line = await stream.nextLine().timeout(
-            const Duration(minutes: 10),
-            onTimeout: () => null,
-          );
-          if (line == null || line == 'BAOCODE-READY') {
-            ready = line;
-            break;
+          try {
+            process.stdin.add(
+              utf8.encode('${hasGzip ? 'gz' : 'raw'} ${payload.length}\n'),
+            );
+            await process.stdin.flush();
+          } on Object {
+            // Reported below once ssh exits.
           }
-        }
-        if (ready != 'BAOCODE-READY') {
-          _killProcessTree(process);
-          final code = await process.exitCode.timeout(
-            const Duration(seconds: 2),
-            onTimeout: () => -1,
-          );
-          await stream.cancel();
-          await keeper.close();
-          final saidText = said.join('\n');
-          _log(
-            target,
-            'connect failed (stage=server_upload_ready, session=$shortId, '
-            'exit=$code, prompted=$prompted, hint=${stderrHint(saidText)}, '
-            'elapsed=${started.elapsedMilliseconds}ms)',
-          );
-          if (!wsl && code == 255 && isMuxFailure(saidText)) {
-            await onMuxError?.call();
+          String? ack;
+          while (true) {
+            final line = await stream.nextLine().timeout(
+              const Duration(seconds: 30),
+              onTimeout: () => null,
+            );
+            if (line == null || line == 'BAOCODE-SEND') {
+              ack = line;
+              break;
+            }
           }
-          if (code == 255) {
-            throw _failure(code, saidText, prompted: prompted, wsl: wsl);
+          if (ack != 'BAOCODE-SEND') {
+            _killProcessTree(process);
+            final code = await process.exitCode.timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => -1,
+            );
+            await stream.cancel();
+            await keeper.close();
+            final saidText = said.join('\n');
+            _log(
+              target,
+              'connect failed (stage=server_upload_ack, session=$shortId, '
+              'exit=$code, prompted=$prompted, hint=${stderrHint(saidText)}, '
+              'elapsed=${started.elapsedMilliseconds}ms)',
+            );
+            if (!wsl && code == 255 && isMuxFailure(saidText)) {
+              await onMuxError?.call();
+            }
+            if (code == 255) {
+              throw _failure(code, saidText, prompted: prompted, wsl: wsl);
+            }
+            throw SshConnectException(
+              SshFailure.server,
+              'The server could not be installed on ${target.name}',
+              detail: _tail(saidText),
+              prompted: prompted,
+            );
           }
-          throw SshConnectException(
-            SshFailure.server,
-            'The server could not be installed on ${target.name}',
-            detail: _tail(saidText),
-            prompted: prompted,
-          );
+          try {
+            process.stdin.add(payload);
+            await process.stdin.flush();
+          } on Object {
+            // Reported below once ssh exits.
+          }
+          String? ready;
+          while (true) {
+            final line = await stream.nextLine().timeout(
+              const Duration(minutes: 10),
+              onTimeout: () => null,
+            );
+            if (line == null || line == 'BAOCODE-READY') {
+              ready = line;
+              break;
+            }
+          }
+          if (ready != 'BAOCODE-READY') {
+            _killProcessTree(process);
+            final code = await process.exitCode.timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => -1,
+            );
+            await stream.cancel();
+            await keeper.close();
+            final saidText = said.join('\n');
+            _log(
+              target,
+              'connect failed (stage=server_upload_ready, session=$shortId, '
+              'exit=$code, prompted=$prompted, hint=${stderrHint(saidText)}, '
+              'elapsed=${started.elapsedMilliseconds}ms)',
+            );
+            if (!wsl && code == 255 && isMuxFailure(saidText)) {
+              await onMuxError?.call();
+            }
+            if (code == 255) {
+              throw _failure(code, saidText, prompted: prompted, wsl: wsl);
+            }
+            throw SshConnectException(
+              SshFailure.server,
+              'The server could not be installed on ${target.name}',
+              detail: _tail(saidText),
+              prompted: prompted,
+            );
+          }
+          installMethod = 'upload';
         }
       }
 
@@ -2714,7 +2898,8 @@ exit 2
       _log(
         target,
         'connected (session=$shortId, platform=$platform, '
-        'transport=$transport, uploaded=${state == 'BAOCODE-NEED'}, '
+        'transport=$transport, install=$installMethod, '
+        'uploaded=${installMethod == 'upload'}, '
         'prompted=$prompted, elapsed=${started.elapsedMilliseconds}ms)',
       );
       return connection;
@@ -3240,9 +3425,10 @@ class _SocketReader {
 }
 
 /// Reads lines from [source] (`process.stdout`) during the bootstrap phase
-/// (`BAOCODE-PROBE`, `BAOCODE-NEED`, `BAOCODE-SEND`, `BAOCODE-READY`), then
-/// hands the remaining raw bytes of the same stream directly to
-/// [ResumableChannel] once [handoff] is called — with no bytes lost.
+/// (`BAOCODE-PROBE`, `BAOCODE-NEED`, `BAOCODE-FALLBACK`, `BAOCODE-SEND`,
+/// `BAOCODE-READY`), then hands the remaining raw bytes of the same stream
+/// directly to [ResumableChannel] once [handoff] is called — with no bytes
+/// lost.
 class _BootstrapStream {
   _BootstrapStream(Stream<List<int>> source) {
     _subscription = source.listen(
