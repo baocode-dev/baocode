@@ -23,6 +23,9 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate, NSSoundDelega
   /// Whether notifications were asked leave for, this run.
   private var authorizationAsked = false
 
+  /// System sleep/wake observers registered on NSWorkspace.
+  private var powerObservers: [NSObjectProtocol] = []
+
   init(messenger: FlutterBinaryMessenger, window: NSWindow) {
     channel = FlutterMethodChannel(name: "baocode/attention", binaryMessenger: messenger)
     self.window = window
@@ -31,7 +34,27 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate, NSSoundDelega
       self?.handle(call, result: result)
     }
     UNUserNotificationCenter.current().delegate = self
+    let workspaceCenter = NSWorkspace.shared.notificationCenter
+    powerObservers = [
+      workspaceCenter.addObserver(
+        forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        self?.channel.invokeMethod("willSleep", arguments: nil)
+      },
+      workspaceCenter.addObserver(
+        forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        self?.channel.invokeMethod("didWake", arguments: nil)
+      },
+    ]
     Attention.shared = self
+  }
+
+  deinit {
+    let workspaceCenter = NSWorkspace.shared.notificationCenter
+    for observer in powerObservers {
+      workspaceCenter.removeObserver(observer)
+    }
   }
 
   /// The close button hides the window while the menu bar icon can bring it

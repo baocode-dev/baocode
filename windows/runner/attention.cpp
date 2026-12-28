@@ -804,6 +804,15 @@ std::optional<LRESULT> Attention::HandleMessage(HWND window, UINT message,
     BadgeWindow(window);
     return std::nullopt;
   }
+  if (message == WM_POWERBROADCAST) {
+    if (wparam == PBT_APMSUSPEND) {
+      channel_->InvokeMethod("willSleep", nullptr);
+    } else if (wparam == PBT_APMRESUMEAUTOMATIC ||
+               wparam == PBT_APMRESUMESUSPEND) {
+      channel_->InvokeMethod("didWake", nullptr);
+    }
+    return std::nullopt;
+  }
   if (message == WM_SETTINGCHANGE && lparam != 0 &&
       std::wcscmp(reinterpret_cast<const wchar_t*>(lparam),
                   L"ImmersiveColorSet") == 0) {
