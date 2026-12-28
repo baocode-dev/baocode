@@ -29,7 +29,8 @@ List<String> filterActiveRelays(Iterable<String> urls) {
 }
 
 /// [text] as a relay URL (`https://host[:port]`, a bare host taken as
-/// https), or null when it is not one.
+/// https; `ws://` and `wss://` are accepted and normalized to `http://` and
+/// `https://`), or null when it is not one.
 String? parseRelayUrl(String text) {
   var value = text.trim();
   if (value.isEmpty || value.contains(RegExp(r'\s'))) return null;
@@ -40,13 +41,18 @@ String? parseRelayUrl(String text) {
   } on FormatException {
     return null;
   }
-  if ((uri.scheme != 'https' && uri.scheme != 'http') || uri.host.isEmpty) {
+  final scheme = switch (uri.scheme.toLowerCase()) {
+    'https' || 'wss' => 'https',
+    'http' || 'ws' => 'http',
+    _ => null,
+  };
+  if (scheme == null || uri.host.isEmpty) {
     return null;
   }
   if (uri.path.isNotEmpty && uri.path != '/') return null;
   final port = uri.hasPort ? ':${uri.port}' : '';
   final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
-  return '${uri.scheme}://$host$port';
+  return '$scheme://$host$port';
 }
 
 /// The relays to keep to: BaoCode's, and the user's own [custom] ones (a

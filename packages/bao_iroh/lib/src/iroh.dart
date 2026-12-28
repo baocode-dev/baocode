@@ -38,6 +38,10 @@ abstract final class Iroh {
   /// iroh's warnings and errors, for the app's log.
   static void Function(String line)? onLog;
 
+  /// Cumulative framing and compression statistics across all streams.
+  static Future<IrohFrameStats> frameStats() async =>
+      IrohFrameStats.fromJson(await _json((req) => biFrameStats(req)));
+
   static void _ensure() {
     if (_callable != null) return;
     final callable = _callable = NativeCallable<BiCallback>.listener(_reply)
@@ -242,6 +246,151 @@ class IrohEndpointInfo {
   IrohAddr get addr => IrohAddr(id, relays: relays, addrs: addrs);
 }
 
+/// Standard 4-level QUIC send-stream priorities (higher transmits first).
+abstract final class IrohStreamPriority {
+  static const int control = 100;
+  static const int interactive = 50;
+  static const int normal = 0;
+  static const int bulk = -50;
+}
+
+/// Cumulative framing/compression statistics from the native frame codec.
+class IrohFrameStats {
+  const IrohFrameStats({
+    this.encodeRawBytes = 0,
+    this.encodeWireBytes = 0,
+    this.encodeFrames = 0,
+    this.encodeCompressedFrames = 0,
+    this.encodeRawPassthroughBytes = 0,
+    this.encodeRawPassthroughFrames = 0,
+    this.decodeWireBytes = 0,
+    this.decodeRawBytes = 0,
+    this.decodeFrames = 0,
+    this.compressionRatio = 1.0,
+  });
+
+  factory IrohFrameStats.fromJson(Map<String, Object?> json) => IrohFrameStats(
+    encodeRawBytes: (json['encodeRawBytes'] as num?)?.toInt() ?? 0,
+    encodeWireBytes: (json['encodeWireBytes'] as num?)?.toInt() ?? 0,
+    encodeFrames: (json['encodeFrames'] as num?)?.toInt() ?? 0,
+    encodeCompressedFrames:
+        (json['encodeCompressedFrames'] as num?)?.toInt() ?? 0,
+    encodeRawPassthroughBytes:
+        (json['encodeRawPassthroughBytes'] as num?)?.toInt() ?? 0,
+    encodeRawPassthroughFrames:
+        (json['encodeRawPassthroughFrames'] as num?)?.toInt() ?? 0,
+    decodeWireBytes: (json['decodeWireBytes'] as num?)?.toInt() ?? 0,
+    decodeRawBytes: (json['decodeRawBytes'] as num?)?.toInt() ?? 0,
+    decodeFrames: (json['decodeFrames'] as num?)?.toInt() ?? 0,
+    compressionRatio: (json['compressionRatio'] as num?)?.toDouble() ?? 1.0,
+  );
+
+  final int encodeRawBytes;
+  final int encodeWireBytes;
+  final int encodeFrames;
+  final int encodeCompressedFrames;
+  final int encodeRawPassthroughBytes;
+  final int encodeRawPassthroughFrames;
+  final int decodeWireBytes;
+  final int decodeRawBytes;
+  final int decodeFrames;
+  final double compressionRatio;
+}
+
+/// Selected-path QUIC transport and congestion-controller statistics.
+class IrohPathStats {
+  const IrohPathStats({
+    this.kind = 'ip',
+    this.rtt = Duration.zero,
+    this.cwnd = 0,
+    this.currentMtu = 0,
+    this.congestionEvents = 0,
+    this.spuriousCongestionEvents = 0,
+    this.blackHolesDetected = 0,
+    this.bandwidthEstimate,
+    this.sentPackets = 0,
+    this.sentBytes = 0,
+    this.lostPackets = 0,
+    this.lostBytes = 0,
+    this.ccMode,
+    this.ccLossRate,
+    this.ccSwitches,
+  });
+
+  factory IrohPathStats.fromJson(Map<String, Object?> json) => IrohPathStats(
+    kind: json['kind'] as String? ?? 'ip',
+    rtt: Duration(milliseconds: (json['rttMs'] as num?)?.toInt() ?? 0),
+    cwnd: (json['cwnd'] as num?)?.toInt() ?? 0,
+    currentMtu: (json['currentMtu'] as num?)?.toInt() ?? 0,
+    congestionEvents: (json['congestionEvents'] as num?)?.toInt() ?? 0,
+    spuriousCongestionEvents:
+        (json['spuriousCongestionEvents'] as num?)?.toInt() ?? 0,
+    blackHolesDetected: (json['blackHolesDetected'] as num?)?.toInt() ?? 0,
+    bandwidthEstimate: (json['bandwidthEstimate'] as num?)?.toInt(),
+    sentPackets: (json['sentPackets'] as num?)?.toInt() ?? 0,
+    sentBytes: (json['sentBytes'] as num?)?.toInt() ?? 0,
+    lostPackets: (json['lostPackets'] as num?)?.toInt() ?? 0,
+    lostBytes: (json['lostBytes'] as num?)?.toInt() ?? 0,
+    ccMode: json['ccMode'] as String?,
+    ccLossRate: (json['ccLossRate'] as num?)?.toDouble(),
+    ccSwitches: (json['ccSwitches'] as num?)?.toInt(),
+  );
+
+  final String kind;
+  final Duration rtt;
+  final int cwnd;
+  final int currentMtu;
+  final int congestionEvents;
+  final int spuriousCongestionEvents;
+  final int blackHolesDetected;
+  final int? bandwidthEstimate;
+  final int sentPackets;
+  final int sentBytes;
+  final int lostPackets;
+  final int lostBytes;
+  final String? ccMode;
+  final double? ccLossRate;
+  final int? ccSwitches;
+}
+
+/// Snapshot of a connection's QUIC statistics (`Connection::stats()`).
+class IrohConnectionStats {
+  const IrohConnectionStats({
+    this.remote = '',
+    this.alpn = '',
+    this.sentPackets = 0,
+    this.sentBytes = 0,
+    this.lostPackets = 0,
+    this.lostBytes = 0,
+    this.lossRate = 0.0,
+    this.selected,
+  });
+
+  factory IrohConnectionStats.fromJson(Map<String, Object?> json) =>
+      IrohConnectionStats(
+        remote: json['remote'] as String? ?? '',
+        alpn: json['alpn'] as String? ?? '',
+        sentPackets: (json['sentPackets'] as num?)?.toInt() ?? 0,
+        sentBytes: (json['sentBytes'] as num?)?.toInt() ?? 0,
+        lostPackets: (json['lostPackets'] as num?)?.toInt() ?? 0,
+        lostBytes: (json['lostBytes'] as num?)?.toInt() ?? 0,
+        lossRate: (json['lossRate'] as num?)?.toDouble() ?? 0.0,
+        selected: switch (json['selected']) {
+          final Map<String, Object?> path => IrohPathStats.fromJson(path),
+          _ => null,
+        },
+      );
+
+  final String remote;
+  final String alpn;
+  final int sentPackets;
+  final int sentBytes;
+  final int lostPackets;
+  final int lostBytes;
+  final double lossRate;
+  final IrohPathStats? selected;
+}
+
 /// An iroh endpoint: this device on the network, as its key.
 class IrohEndpoint {
   IrohEndpoint._(this._handle, this.id) {
@@ -256,15 +405,18 @@ class IrohEndpoint {
   bool _closed = false;
 
   /// Binds an endpoint as [secret] (an ed25519 key's 32-byte seed) for
-  /// [alpn]. [relays] are its relays' URLs (none: direct only). [port], the
-  /// UDP port wanted (any other if taken, unless [strictPort]; 0, any).
-  /// [accept]: takes connections ([incoming]). [ip] false: relays only
-  /// (under test). [portmap] false: disables automatic UPnP / NAT-PMP / PCP
-  /// port mapping. [externalAddrs]: static external socket addresses
-  /// (`ip:port`, `[ip6]:port`) advertised directly by the endpoint.
+  /// [alpn] (or [alpns] for multi-ALPN negotiation). [proxyUrl]: optional
+  /// `http://` or `https://` CONNECT proxy forwarded to iroh (`socks5://` is
+  /// not supported by `iroh-relay 1.4.1`). [holdOpen]: whether accepted
+  /// connections auto-enable NAT keepalive probes on timeout (defaults to
+  /// `true`; set `false` and call [IrohConnection.setHoldOpen] after auth to
+  /// avoid unauthenticated probes).
   static Future<IrohEndpoint> bind({
     required Uint8List secret,
     required String alpn,
+    List<String>? alpns,
+    String? proxyUrl,
+    bool holdOpen = true,
     List<String> relays = const [],
     int port = 0,
     bool strictPort = false,
@@ -279,6 +431,10 @@ class IrohEndpoint {
     final config = utf8.encode(
       jsonEncode({
         'alpn': alpn,
+        if (alpns != null && alpns.isNotEmpty) 'alpns': alpns,
+        if (proxyUrl != null && proxyUrl.trim().isNotEmpty)
+          'proxyUrl': proxyUrl.trim(),
+        'holdOpen': holdOpen,
         'relays': relays,
         'port': port,
         'strictPort': strictPort,
@@ -324,12 +480,18 @@ class IrohEndpoint {
   }
 
   /// Connects to [addr], trying all its relays and addresses at once.
+  /// Optionally overrides the negotiated [alpn].
   Future<IrohConnection> connect(
     IrohAddr addr, {
+    String? alpn,
     Duration timeout = const Duration(seconds: 15),
   }) async {
     final args = utf8.encode(
-      jsonEncode({...addr.toJson(), 'timeoutMs': timeout.inMilliseconds}),
+      jsonEncode({
+        ...addr.toJson(),
+        if (alpn != null && alpn.trim().isNotEmpty) 'alpn': alpn.trim(),
+        'timeoutMs': timeout.inMilliseconds,
+      }),
     );
     final (handle, data) = await Iroh._done(
       (req) => Iroh._withBytes(
@@ -337,7 +499,8 @@ class IrohEndpoint {
         (pointer, len) => biEndpointConnect(req, _handle, pointer, len),
       ),
     );
-    return IrohConnection._(handle, _remoteOf(data));
+    final (remote, negotiated) = _peerInfoOf(data);
+    return IrohConnection._(handle, remote, alpn: negotiated);
   }
 
   /// The connections taken, as they come; done once it closes. Only for
@@ -348,7 +511,8 @@ class IrohEndpoint {
       final (handle, data) = await Iroh._done(
         (req) => biEndpointAccept(req, _handle),
       );
-      return IrohConnection._(handle, _remoteOf(data));
+      final (remote, negotiated) = _peerInfoOf(data);
+      return IrohConnection._(handle, remote, alpn: negotiated);
     },
     (connection) => connection.close(),
   );
@@ -371,9 +535,12 @@ class IrohEndpoint {
     biRelease(_handle);
   }
 
-  static String _remoteOf(Uint8List data) {
+  static (String, String) _peerInfoOf(Uint8List data) {
     final json = jsonDecode(utf8.decode(data));
-    return json is Map<String, Object?> ? json['remote'] as String? ?? '' : '';
+    if (json is Map<String, Object?>) {
+      return (json['remote'] as String? ?? '', json['alpn'] as String? ?? '');
+    }
+    return ('', '');
   }
 }
 
@@ -432,7 +599,7 @@ class IrohPathInfo {
 /// A connection with another endpoint: authenticated both ways, encrypted
 /// end to end, over whichever path is best now.
 class IrohConnection {
-  IrohConnection._(this._handle, this.remote) {
+  IrohConnection._(this._handle, this.remote, {this.alpn = ''}) {
     Iroh._handles.attach(this, _handle, detach: this);
     _closed = () async {
       try {
@@ -453,6 +620,9 @@ class IrohConnection {
   /// The other end's id (hex).
   final String remote;
 
+  /// The ALPN negotiated during the TLS handshake.
+  final String alpn;
+
   late final Future<String> _closed;
   bool _isClosed = false;
 
@@ -461,6 +631,12 @@ class IrohConnection {
 
   bool get isClosed => _isClosed;
 
+  /// Enables or disables `hold_open` NAT keepalive probes for an accepted
+  /// (inbound) connection (e.g. enable only after peer authentication
+  /// succeeds). Returns `false` for outbound connections or once closed.
+  bool setHoldOpen(bool enabled) =>
+      biConnectionSetHoldOpen(_handle, enabled ? 1 : 0) == biOk;
+
   /// A new stream both ways (the other end sees it once something is sent).
   Future<IrohStream> open() async {
     final (handle, _) = await Iroh._done(
@@ -468,6 +644,34 @@ class IrohConnection {
     );
     return IrohStream._(handle);
   }
+
+  /// A new unframed raw byte stream both ways (bypasses framing and deflate).
+  ///
+  /// The accepting peer must accept it with [acceptRaw]; do not mix [acceptRaw]
+  /// and [incoming] on the same connection, as both pull from the same QUIC
+  /// `accept_bi` queue.
+  Future<IrohRawStream> openRaw() async {
+    final (handle, _) = await Iroh._done(
+      (req) => biConnectionOpenRaw(req, _handle),
+    );
+    return IrohRawStream._(handle);
+  }
+
+  /// Accepts the next incoming stream as an unframed raw byte stream.
+  ///
+  /// Shares the underlying QUIC `accept_bi` queue with [incoming]; do not mix
+  /// the two on the same connection.
+  Future<IrohRawStream> acceptRaw() async {
+    final (handle, _) = await Iroh._done(
+      (req) => biConnectionAcceptRaw(req, _handle),
+    );
+    return IrohRawStream._(handle);
+  }
+
+  /// Snapshot of connection- and selected-path QUIC statistics.
+  Future<IrohConnectionStats> stats() async => IrohConnectionStats.fromJson(
+    await Iroh._json((req) => biConnectionStats(req, _handle)),
+  );
 
   /// The streams the other end opens; done once closed. Listened to once.
   late final Stream<IrohStream> incoming = Iroh._taking(
@@ -523,6 +727,11 @@ class IrohStream {
 
   final int _handle;
   bool _released = false;
+
+  /// Sets the QUIC send-stream priority (higher transmits first; see
+  /// [IrohStreamPriority]). Returns `false` if the stream is already gone.
+  bool setPriority(int priority) =>
+      !_released && biStreamSetPriority(_handle, priority) == biOk;
 
   /// Sends [message]; completes once written (the stream's flow control
   /// holds it back while the other end does not read).
@@ -609,6 +818,71 @@ class IrohStream {
 
   /// Lets go of it: a read under way ends; what was sent is still written
   /// to the end, then finished.
+  void release() {
+    if (_released) return;
+    _released = true;
+    Iroh._handles.detach(this);
+    biRelease(_handle);
+  }
+}
+
+/// An unframed bidirectional raw byte stream on a connection, bypassing
+/// `frame.rs` headers and compression (for PTY, LSP, TCP port forwarding, blobs).
+class IrohRawStream {
+  IrohRawStream._(this._handle) {
+    Iroh._handles.attach(this, _handle, detach: this);
+  }
+
+  final int _handle;
+  bool _released = false;
+
+  /// Sets the QUIC send-stream priority (higher transmits first).
+  bool setPriority(int priority) =>
+      !_released && biStreamSetPriority(_handle, priority) == biOk;
+
+  /// Writes raw bytes directly onto the stream.
+  Future<void> write(List<int> data) async {
+    final bytes = data is Uint8List ? data : Uint8List.fromList(data);
+    await Iroh._done(
+      (req) => Iroh._withBytes(
+        bytes,
+        (pointer, len) => biRawStreamWrite(req, _handle, pointer, len),
+      ),
+    );
+  }
+
+  /// Reads up to [maxBytes] raw bytes (`0` uses the native 64 KiB default);
+  /// returns `null` on clean EOF.
+  Future<Uint8List?> read({int maxBytes = 65536}) async {
+    if (maxBytes < 0) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be >= 0');
+    }
+    try {
+      final (_, data) = await Iroh._done(
+        (req) => biRawStreamRead(req, _handle, maxBytes),
+      );
+      return data;
+    } on IrohClosedException catch (error) {
+      if (error.reason == 'finished') return null;
+      rethrow;
+    }
+  }
+
+  /// Finishes the send half once queued writes drain.
+  Future<void> finish() async {
+    try {
+      await Iroh._done((req) => biRawStreamFinish(req, _handle));
+    } on IrohClosedException {
+      // Gone already.
+    }
+  }
+
+  /// Resets both halves immediately.
+  void reset() {
+    if (!_released) biRawStreamReset(_handle);
+  }
+
+  /// Lets go of the native handle.
   void release() {
     if (_released) return;
     _released = true;

@@ -130,11 +130,13 @@ dependencies = [
  "futures-util",
  "iroh",
  "libc",
+ "noq-proto",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
