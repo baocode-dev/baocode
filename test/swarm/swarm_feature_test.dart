@@ -1,12 +1,14 @@
 import 'dart:io';
 
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/panels/chat_dock_panels.dart';
 import 'package:baocode/chat/side_panel/side_panel_pages.dart';
 import 'package:baocode/feature_plugins.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_launch_additions.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/swarm/swarm_board.dart';
 import 'package:baocode/swarm/swarm_feature.dart';
@@ -14,6 +16,7 @@ import 'package:baocode/swarm/swarm_files.dart';
 import 'package:baocode/swarm/swarm_panel.dart';
 import 'package:baocode/swarm/swarm_runtime.dart';
 import 'package:baocode/swarm/swarm_tools.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -159,9 +162,13 @@ void main() {
     });
 
     /// Beside the conversation of [id].
-    Future<void> show(WidgetTester tester, String id) async {
+    Future<void> show(
+      WidgetTester tester,
+      String id, {
+      Size size = const Size(820, 700),
+    }) async {
       tester.view
-        ..physicalSize = const Size(520, 700)
+        ..physicalSize = size
         ..devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final session = _Named(id);
@@ -182,7 +189,12 @@ void main() {
     }
 
     /// One led by [id], whose conversations are gone.
-    Swarm add(String id, String title, {List<String> workers = const []}) {
+    Swarm add(
+      String id,
+      String title, {
+      List<String> workers = const [],
+      String brief = 'your part',
+    }) {
       final board = SwarmBoard(title: title);
       board.members[SwarmBoard.coordinator] = SwarmBoardMember(
         SwarmBoard.coordinator,
@@ -197,7 +209,7 @@ void main() {
                 conversation: '$id-$name',
                 model: 'DeepSeek · routing group',
               ),
-              brief: 'your part',
+              brief: brief,
             ),
         ]);
       }
@@ -222,22 +234,232 @@ void main() {
         ..post('parser', '@coordinator [done] it **works**')
         ..kill('old');
       add('b', 'Another', workers: ['docs']);
-      for (final (id, here) in [('a', 'coordinator'), ('a-parser', 'parser')]) {
+      for (final id in ['a', 'a-parser']) {
         await show(tester, id);
         expect(find.text('The parser'), findsOneWidget);
         expect(find.text('Another'), findsNothing);
-        expect(find.text('$here  this conversation'), findsOneWidget);
+        expect(find.text('this conversation'), findsOneWidget);
         expect(find.text('Its conversation is gone · Lead'), findsOneWidget);
         expect(
           find.text('Its conversation is gone · DeepSeek'),
           findsOneWidget,
         );
         expect(find.text('Ended · DeepSeek'), findsOneWidget);
-        expect(
-          find.textContaining('#3  parser  → coordinator'),
-          findsOneWidget,
-        );
+        expect(find.text('#3'), findsOneWidget);
+        expect(find.text('@coordinator'), findsOneWidget);
+        expect(find.text('Done'), findsOneWidget);
       }
+    });
+
+    testWidgets('collapses briefs by default and expands them on tap', (
+      tester,
+    ) async {
+      add(
+        'a',
+        'Audit',
+        workers: ['viewer'],
+        brief: 'Check the cover.\n\nDetailed secret line at bottom.',
+      );
+      await show(tester, 'a');
+      expect(find.text('Expand'), findsOneWidget);
+      expect(find.text('Collapse'), findsNothing);
+
+      await tester.tap(find.text('Expand'));
+      await tester.pump();
+      expect(find.text('Collapse'), findsOneWidget);
+      expect(find.textContaining('Detailed secret line'), findsWidgets);
+
+      await tester.tap(find.text('Collapse'));
+      await tester.pump();
+      expect(find.text('Expand'), findsOneWidget);
+    });
+
+    testWidgets('filters by type and member, and fits narrow side panels', (
+      tester,
+    ) async {
+      final swarm = add('a', 'Audit', workers: ['bili', 'xhs']);
+      swarm.board.post('bili', '@coordinator frame check ready');
+      await show(tester, 'a');
+
+      expect(find.text('All (3)'), findsOneWidget);
+      expect(find.text('Updates (1)'), findsOneWidget);
+      expect(find.text('Tasks (2)'), findsOneWidget);
+
+      await tester.tap(find.text('Updates (1)'));
+      await tester.pump();
+      expect(find.text('Expand'), findsNothing);
+      expect(find.text('#3'), findsOneWidget);
+
+      await tester.tap(find.text('All (3)'));
+      await tester.pump();
+      expect(find.text('Expand'), findsNWidgets(2));
+
+      // Filter by xhs: should show only xhs's brief (#2), hiding bili's #3.
+      await tester.tap(find.text('xhs').first);
+      await tester.pump();
+      expect(find.text('@xhs'), findsWidgets);
+      expect(find.text('#3'), findsNothing);
+
+      // Narrow layout (< 640px) renders horizontal member ribbon cleanly.
+      await show(tester, 'a', size: const Size(480, 700));
+      expect(find.text('All members'), findsOneWidget);
+      expect(find.text('bili'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('shows launch confirmation card for staged drafts and supports '
+        'editing, toggling worktree, adding workers, and sending back', (
+      tester,
+    ) async {
+      final swarm = add('a', 'Three-platform audit');
+      const model = KernelOption(
+        'deepseek',
+        'DeepSeek',
+        Codicons.organization,
+        '',
+      );
+      runtime.stageDraft(swarm, SwarmBoard.coordinator, [
+        (
+          name: 'bili',
+          role: 'B站',
+          brief: 'Audit Bilibili cut',
+          model: model,
+          copies: false,
+        ),
+        (
+          name: 'xhs',
+          role: '小红书',
+          brief: 'Audit Xiaohongshu cover',
+          model: model,
+          copies: false,
+        ),
+      ]);
+      await show(tester, 'a');
+
+      expect(find.text('Confirm roster'), findsOneWidget);
+      expect(find.text('Confirm & launch (2)'), findsOneWidget);
+      expect(find.text('Shared dir'), findsNWidgets(2));
+
+      // Toggle xhs off -> count updates to 1.
+      final xhsId = swarm.draft!.workers[1].id;
+      await tester.tap(find.byKey(ValueKey('swarm-draft-check-$xhsId')));
+      await tester.pump();
+      expect(find.text('Confirm & launch (1)'), findsOneWidget);
+
+      // Toggle bili to own branch.
+      final biliId = swarm.draft!.workers[0].id;
+      await tester.tap(find.byKey(ValueKey('swarm-draft-ws-$biliId')));
+      await tester.pump();
+      expect(find.text('Own branch'), findsOneWidget);
+      expect(swarm.draft!.workers[0].copies, isTrue);
+
+      // Add a custom worker row.
+      await tester.tap(find.text('Add worker'));
+      await tester.pump();
+      expect(swarm.draft!.workers.length, 3);
+      expect(find.text('Confirm & launch (2)'), findsOneWidget);
+
+      // Send back with feedback folds round 1 cleanly.
+      await tester.tap(find.text('Send back'));
+      await tester.pump();
+      await tester.enterText(
+        find.byType(TextField).last,
+        'Merge into 1 worker',
+      );
+      await tester.tap(find.text('Send feedback'));
+      await tester.pump();
+      expect(
+        find.textContaining(
+          'Roster round 1 (2) · Sent back: Merge into 1 worker',
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('supports boss direct board posting and single-worker kill', (
+      tester,
+    ) async {
+      final swarm = add('a', 'Audit', workers: ['bili', 'xhs']);
+      await show(tester, 'a');
+
+      // A typo keeps the message editable and never posts to @all.
+      final field = find.byKey(const ValueKey('swarm-boss-input'));
+      final head = swarm.board.head;
+      await tester.enterText(field, '@bilii check');
+      await tester.tap(find.byKey(const ValueKey('swarm-boss-send')));
+      await tester.pumpAndSettle();
+      expect(swarm.board.head, head);
+      expect(tester.widget<TextField>(field).controller!.text, '@bilii check');
+      expect(find.textContaining('@bilii is no member'), findsOneWidget);
+
+      // Post directly as the user from the board composer.
+      await tester.enterText(
+        find.byKey(const ValueKey('swarm-boss-input')),
+        '@bili check first 15 seconds',
+      );
+      await tester.tap(find.byKey(const ValueKey('swarm-boss-send')));
+      await tester.pump();
+      expect(find.textContaining('@bilii is no member'), findsNothing);
+      expect(find.text('You'), findsOneWidget);
+      expect(swarm.board.posts.last.agent, SwarmBoard.user);
+      expect(swarm.board.posts.last.text, '@bili check first 15 seconds');
+
+      // Open xhs control drawer and end only xhs.
+      await tester.tap(find.byKey(const ValueKey('swarm-menu-xhs')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('swarm-kill-xhs')));
+      await tester.pump();
+      expect(swarm.board.members['xhs']!.killed, isTrue);
+      expect(swarm.board.members['bili']!.killed, isFalse);
+      expect(find.text('Ended (1)'), findsOneWidget);
+
+      // Narrow ribbon (< 640px) also exposes worker controls when selected.
+      await show(tester, 'a', size: const Size(480, 700));
+      await tester.tap(find.text('bili').first);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('swarm-ribbon-menu-bili')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('swarm-kill-bili')));
+      await tester.pump();
+      expect(swarm.board.members['bili']!.killed, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('ChatDockPanels registers and clears feature dock cards', (
+      tester,
+    ) async {
+      final session = _Named('dock-test');
+      addTearDown(session.dispose);
+      ChatDockPanels.register(
+        ChatDockPanel(
+          id: 'test-feature',
+          build: (_, s) =>
+              s.sessionId == 'dock-test' ? const Text('Docked card') : null,
+        ),
+      );
+      addTearDown(() => ChatDockPanels.unregister('test-feature'));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) =>
+                Column(children: ChatDockPanels.buildAll(context, session)),
+          ),
+        ),
+      );
+      expect(find.text('Docked card'), findsOneWidget);
+
+      ChatDockPanels.unregister('test-feature');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) =>
+                Column(children: ChatDockPanels.buildAll(context, session)),
+          ),
+        ),
+      );
+      expect(find.text('Docked card'), findsNothing);
     });
   });
 }

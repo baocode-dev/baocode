@@ -25063,6 +25063,264 @@ abstract class AppLocalizations {
   /// **'Ended ({count})'**
   String swarmEndedGroup(int count);
 
+  /// No description provided for @swarmAllMembers.
+  ///
+  /// In en, this message translates to:
+  /// **'All members'**
+  String get swarmAllMembers;
+
+  /// No description provided for @swarmFilterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All ({count})'**
+  String swarmFilterAll(int count);
+
+  /// No description provided for @swarmFilterUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'Updates ({count})'**
+  String swarmFilterUpdates(int count);
+
+  /// No description provided for @swarmFilterBriefs.
+  ///
+  /// In en, this message translates to:
+  /// **'Tasks ({count})'**
+  String swarmFilterBriefs(int count);
+
+  /// No description provided for @swarmExpandBrief.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand'**
+  String get swarmExpandBrief;
+
+  /// No description provided for @swarmCollapseBrief.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse'**
+  String get swarmCollapseBrief;
+
+  /// No description provided for @swarmDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get swarmDone;
+
+  /// No description provided for @swarmOpenChat.
+  ///
+  /// In en, this message translates to:
+  /// **'Open chat'**
+  String get swarmOpenChat;
+
+  /// No description provided for @swarmClearFilter.
+  ///
+  /// In en, this message translates to:
+  /// **'Show all'**
+  String get swarmClearFilter;
+
+  /// No description provided for @swarmNoPostsFiltered.
+  ///
+  /// In en, this message translates to:
+  /// **'No posts match this filter.'**
+  String get swarmNoPostsFiltered;
+
+  /// No description provided for @swarmWaitingCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} waiting on you'**
+  String swarmWaitingCount(int count);
+
+  /// No description provided for @swarmDraftPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm roster'**
+  String get swarmDraftPending;
+
+  /// No description provided for @swarmDraftRound.
+  ///
+  /// In en, this message translates to:
+  /// **'Round {round}'**
+  String swarmDraftRound(int round);
+
+  /// No description provided for @swarmDraftSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No worker starts or uses quota until you confirm. Adjust workers, models, worktrees, or task briefs below.'**
+  String get swarmDraftSubtitle;
+
+  /// No description provided for @swarmDraftAddWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Add worker'**
+  String get swarmDraftAddWorker;
+
+  /// No description provided for @swarmDraftBatchLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply to all'**
+  String get swarmDraftBatchLabel;
+
+  /// No description provided for @swarmDraftBatchModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Set all models…'**
+  String get swarmDraftBatchModel;
+
+  /// No description provided for @swarmDraftAllShared.
+  ///
+  /// In en, this message translates to:
+  /// **'All shared'**
+  String get swarmDraftAllShared;
+
+  /// No description provided for @swarmDraftAllBranch.
+  ///
+  /// In en, this message translates to:
+  /// **'All branches'**
+  String get swarmDraftAllBranch;
+
+  /// No description provided for @swarmDraftSelectedCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} selected'**
+  String swarmDraftSelectedCount(int count);
+
+  /// No description provided for @swarmDraftSharedDir.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared dir'**
+  String get swarmDraftSharedDir;
+
+  /// No description provided for @swarmDraftWorktree.
+  ///
+  /// In en, this message translates to:
+  /// **'Own branch'**
+  String get swarmDraftWorktree;
+
+  /// No description provided for @swarmDraftEditBrief.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit task'**
+  String get swarmDraftEditBrief;
+
+  /// No description provided for @swarmDraftHideBrief.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide task'**
+  String get swarmDraftHideBrief;
+
+  /// No description provided for @swarmDraftBriefHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Describe what this worker owns, red lines, and what done means…'**
+  String get swarmDraftBriefHint;
+
+  /// No description provided for @swarmDraftAutoLaunch.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-launch next time'**
+  String get swarmDraftAutoLaunch;
+
+  /// No description provided for @swarmDraftSendBack.
+  ///
+  /// In en, this message translates to:
+  /// **'Send back'**
+  String get swarmDraftSendBack;
+
+  /// No description provided for @swarmDraftSendBackHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tell the lead how to revise the roster…'**
+  String get swarmDraftSendBackHint;
+
+  /// No description provided for @swarmDraftSendBackSubmit.
+  ///
+  /// In en, this message translates to:
+  /// **'Send feedback'**
+  String get swarmDraftSendBackSubmit;
+
+  /// No description provided for @swarmDraftCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get swarmDraftCancel;
+
+  /// No description provided for @swarmDraftSentBackLine.
+  ///
+  /// In en, this message translates to:
+  /// **'Roster round {round} ({count}) · Sent back: {feedback}'**
+  String swarmDraftSentBackLine(int round, int count, String feedback);
+
+  /// No description provided for @swarmDraftLaunch.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm & launch ({count})'**
+  String swarmDraftLaunch(int count);
+
+  /// No description provided for @swarmDraftLaunched.
+  ///
+  /// In en, this message translates to:
+  /// **'Launched'**
+  String get swarmDraftLaunched;
+
+  /// No description provided for @swarmDraftLaunching.
+  ///
+  /// In en, this message translates to:
+  /// **'Launching…'**
+  String get swarmDraftLaunching;
+
+  /// No description provided for @swarmDraftWaitingRevision.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for the lead to propose a revised roster…'**
+  String get swarmDraftWaitingRevision;
+
+  /// No description provided for @swarmDraftCustomRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom'**
+  String get swarmDraftCustomRole;
+
+  /// No description provided for @swarmDraftPolicyDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Policy blocked'**
+  String get swarmDraftPolicyDenied;
+
+  /// No description provided for @swarmYou.
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get swarmYou;
+
+  /// No description provided for @swarmWorkerActions.
+  ///
+  /// In en, this message translates to:
+  /// **'Worker controls'**
+  String get swarmWorkerActions;
+
+  /// No description provided for @swarmSwitchModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch model'**
+  String get swarmSwitchModel;
+
+  /// No description provided for @swarmEndWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'End worker'**
+  String get swarmEndWorker;
+
+  /// No description provided for @swarmBossInputHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Post directly to the board (use @name, or send to @all)…'**
+  String get swarmBossInputHint;
+
+  /// No description provided for @swarmSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send'**
+  String get swarmSend;
+
   /// No description provided for @scheduleTitle.
   ///
   /// In en, this message translates to:

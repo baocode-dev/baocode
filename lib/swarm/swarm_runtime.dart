@@ -20,13 +20,75 @@ import 'swarm_files.dart';
 import 'swarm_policy.dart';
 import 'swarm_texts.dart';
 
-/// A swarm: its board, and the conversations of its members.
+/// One editable worker row inside a pending [SwarmDraft].
+class SwarmDraftWorker {
+  SwarmDraftWorker({
+    required this.id,
+    required this.name,
+    required this.brief,
+    required this.modelId,
+    required this.modelLabel,
+    this.role = '',
+    this.copies = false,
+    this.enabled = true,
+  });
+
+  final String id;
+  String name;
+  String role;
+  String brief;
+  String modelId;
+  String modelLabel;
+  bool copies;
+  bool enabled;
+}
+
+/// A previous draft round sent back by the user with revision feedback.
+class SwarmDraftRound {
+  const SwarmDraftRound({
+    required this.round,
+    required this.workerCount,
+    required this.feedback,
+  });
+
+  final int round;
+  final int workerCount;
+  final String feedback;
+}
+
+/// A proposed swarm roster awaiting user confirmation before any worker
+/// conversation is created or consumes quota.
+class SwarmDraft {
+  SwarmDraft({required this.by});
+
+  final String by;
+  int round = 1;
+  final List<SwarmDraftWorker> workers = [];
+  final List<SwarmDraftRound> sentBack = [];
+  bool launched = false;
+  bool dismissed = false;
+  bool launching = false;
+  String? error;
+  List<({String name, String modelLabel, bool copies})> launchedSummary =
+      const [];
+
+  List<SwarmDraftWorker> get activeWorkers => [
+    for (final worker in workers)
+      if (worker.enabled && worker.name.trim().isNotEmpty) worker,
+  ];
+}
+
+/// A swarm: its board, pending launch draft (if any), and the conversations of
+/// its members.
 class Swarm {
   Swarm(this.id, this.board);
 
   /// Its coordinator's session.
   final String id;
   final SwarmBoard board;
+
+  /// Pending or recently launched roster confirmation state.
+  SwarmDraft? draft;
 
   /// The workers' conversations started in this run, by name: a new one's
   /// session has no id yet.
@@ -40,20 +102,48 @@ class Swarm {
 /// conversations, sees their turns begin and end, and wakes them as their
 /// board says ([SwarmBoard]).
 class SwarmRuntime extends ChangeNotifier {
-  SwarmRuntime(this.workspace, {this.files, SwarmPolicy Function()? policy})
-    : _policy = policy ?? (() => const SwarmPolicy());
+  SwarmRuntime(
+    this.workspace, {
+    this.files,
+    SwarmPolicy Function()? policy,
+    Future<Map<String, List<String>>> Function()? groups,
+    this._confirmBeforeLaunch = false,
+  }) : _policy = policy ?? (() => const SwarmPolicy()),
+       _groups = groups ?? (() async => const {});
 
   static const feature = 'swarm';
 
   final Workspace workspace;
   final SwarmFiles? files;
   final SwarmPolicy Function() _policy;
+  final Future<Map<String, List<String>>> Function() _groups;
   SwarmPolicy get policy => _policy();
+
+  bool _confirmBeforeLaunch;
+
+  /// Whether initial swarm launch waits for the user to confirm the roster.
+  bool get confirmBeforeLaunch => _confirmBeforeLaunch;
+
+  /// A preference change applies to the next roster. Sending a draft back
+  /// for revision keeps that draft pending even while its worker list is empty.
+  bool needsConfirmation(Swarm swarm) =>
+      confirmBeforeLaunch || swarm.draft?.launched == false;
+
+  /// Whether new swarms skip confirmation and launch immediately.
+  bool get autoLaunch => !_confirmBeforeLaunch;
+
+  void setAutoLaunch(bool value) {
+    if (_confirmBeforeLaunch == !value) return;
+    _confirmBeforeLaunch = !value;
+    files?.writeAutoLaunch(value);
+    if (!_disposed) notifyListeners();
+  }
 
   /// By their coordinators' sessions, in the order they were made.
   final Map<String, Swarm> swarms = {};
 
   bool _disposed = false;
+  int _draftSeq = 0;
 
   Future<void> start() async {
     workspace
@@ -63,6 +153,10 @@ class SwarmRuntime extends ChangeNotifier {
     TurnNotes.register(feature, _noteFor);
     ClaudeSdkTools.refuse(feature, _refuses);
     EditRefusals.register(feature, _keepsFrom);
+    if (_confirmBeforeLaunch &&
+        await (files?.readAutoLaunch() ?? Future.value(false))) {
+      _confirmBeforeLaunch = false;
+    }
     final kept = await files?.load() ?? const {};
     if (_disposed) return;
     for (final MapEntry(key: id, value: board) in kept.entries) {
@@ -257,6 +351,37 @@ class SwarmRuntime extends ChangeNotifier {
     }
   }
 
+  /// The swarm whose coordinator is [session] and its active/recent draft.
+  (Swarm, SwarmDraft)? draftOf(String? session) {
+    if (session == null) return null;
+    final found = memberOf(session);
+    if (found == null) return null;
+    final (swarm, member) = found;
+    if (!member.isCoordinator) return null;
+    final draft = swarm.draft;
+    if (draft == null || draft.dismissed) return null;
+    return (swarm, draft);
+  }
+
+  /// Available models for workers in [swarm], paired with any policy refusal.
+  Future<List<({KernelOption option, String? refusal})>> workerModelOptions(
+    Swarm swarm,
+  ) async {
+    final lead = threadOf(swarm, SwarmBoard.coordinator);
+    final options =
+        lead?.session.models?.options ??
+        swarm.board.live
+            .map((m) => threadOf(swarm, m.name)?.session.models?.options)
+            .nonNulls
+            .firstOrNull ??
+        const <KernelOption>[];
+    final known = await _groups();
+    return [
+      for (final option in options)
+        (option: option, refusal: policy.refuses(option, known)),
+    ];
+  }
+
   /// Adds [workers] for [by], on [model], each in a working copy of its own
   /// with [copies]: their conversations started, and briefed.
   Future<List<SwarmPost>> add(
@@ -265,7 +390,19 @@ class SwarmRuntime extends ChangeNotifier {
     List<({String name, String brief})> workers, {
     required KernelOption model,
     bool copies = false,
-  }) async {
+  }) => addBatch(swarm, by, [
+    for (final worker in workers)
+      (name: worker.name, brief: worker.brief, model: model, copies: copies),
+  ]);
+
+  /// Adds [workers] for [by], where each worker carries its own model and
+  /// working-copy mode.
+  Future<List<SwarmPost>> addBatch(
+    Swarm swarm,
+    String by,
+    List<({String name, String brief, KernelOption model, bool copies})>
+    workers,
+  ) async {
     final board = swarm.board;
     final names = [for (final worker in workers) worker.name];
     void check() {
@@ -279,12 +416,12 @@ class SwarmRuntime extends ChangeNotifier {
     final from = threadOf(swarm, by);
     if (from == null) throw SwarmRefusal('@$by has no conversation left.');
     final copied = <({String path, String branch})?>[
-      for (final name in names)
-        copies
+      for (final worker in workers)
+        worker.copies
             ? await SessionTools.newWorktree(
                 workspace,
                 from.project,
-                'swarm/${swarm.id.split('-').first}-$name',
+                'swarm/${swarm.id.split('-').first}-${worker.name}',
                 asItStands: true,
               )
             : null,
@@ -292,44 +429,44 @@ class SwarmRuntime extends ChangeNotifier {
     check();
     final caller = from.session;
     final briefs = board.add(by, [
-      for (final (i, (:name, :brief)) in workers.indexed)
+      for (final (i, worker) in workers.indexed)
         (
           member: SwarmBoardMember(
-            name,
+            worker.name,
             addedBy: by,
-            model: model.label,
+            model: worker.model.label,
             folder: copied[i]?.path,
             branch: copied[i]?.branch,
           ),
-          brief: brief,
+          brief: worker.brief,
         ),
     ]);
     briefs.forEach(_kept(swarm));
-    for (final (i, (:name, :brief)) in workers.indexed) {
-      final member = board.members[name]!;
+    for (final (i, worker) in workers.indexed) {
+      final member = board.members[worker.name]!;
       final thread = workspace.startChild(
         member.folder == null
             ? from.project
             : workspace.projectAt(member.folder!),
         from,
         settings: {
-          KernelChoiceKind.model.name: model.id,
-          if (caller.selected(KernelChoiceKind.model) == model.id)
+          KernelChoiceKind.model.name: worker.model.id,
+          if (caller.selected(KernelChoiceKind.model) == worker.model.id)
             KernelChoiceKind.effort.name: ?caller.selected(
               KernelChoiceKind.effort,
             ),
         },
         setup: (folder) => _workerSetup(member, folder),
       );
-      workspace.rename(thread, name);
-      swarm._started[name] = thread;
+      workspace.rename(thread, worker.name);
+      swarm._started[worker.name] = thread;
       // On those of who adds it, from its start.
       member.permission = thread.session.selected(KernelChoiceKind.permission);
       _follow(swarm, member, thread.session);
       _tell(
         swarm,
-        name,
-        'Your part, #${briefs[i].seq} on the board:\n\n$brief',
+        worker.name,
+        'Your part, #${briefs[i].seq} on the board:\n\n${worker.brief}',
         starter: '[swarm] start on your part, #${briefs[i].seq}.',
         from: by,
       );
@@ -337,6 +474,204 @@ class SwarmRuntime extends ChangeNotifier {
     _changed(swarm);
     _deliver();
     return briefs;
+  }
+
+  /// Stages proposed [workers] onto [swarm]'s confirmation draft without
+  /// launching any worker conversation yet.
+  SwarmDraft stageDraft(
+    Swarm swarm,
+    String by,
+    List<
+      ({
+        String name,
+        String role,
+        String brief,
+        KernelOption model,
+        bool copies,
+      })
+    >
+    workers, {
+    bool replace = false,
+  }) {
+    _checkRunning(swarm);
+    final board = swarm.board;
+    board.alive(by);
+    if (swarm.draft?.launching == true) {
+      throw const SwarmRefusal('The roster is already launching.');
+    }
+    final names = [for (final w in workers) w.name];
+    board.checkNew(names);
+    final draft = (swarm.draft == null || swarm.draft!.launched)
+        ? (swarm.draft = SwarmDraft(by: by))
+        : swarm.draft!;
+    if (replace) draft.workers.clear();
+    for (final w in workers) {
+      final existingIdx = draft.workers.indexWhere((e) => e.name == w.name);
+      final item = SwarmDraftWorker(
+        id: 'dw-${++_draftSeq}',
+        name: w.name,
+        role: w.role,
+        brief: w.brief,
+        modelId: w.model.id,
+        modelLabel: w.model.label,
+        copies: w.copies,
+      );
+      if (existingIdx >= 0) {
+        draft.workers[existingIdx] = item;
+      } else {
+        draft.workers.add(item);
+      }
+    }
+    draft
+      ..error = null
+      ..dismissed = false;
+    if (!_disposed) notifyListeners();
+    return draft;
+  }
+
+  /// Mutates [swarm]'s pending draft from the confirmation card UI.
+  void updateDraft(Swarm swarm, void Function(SwarmDraft draft) mutate) {
+    final draft = swarm.draft;
+    if (draft == null || draft.launched || draft.launching) return;
+    mutate(draft);
+    draft.error = null;
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Launches all enabled workers in [swarm]'s pending draft with the user's
+  /// edited names, briefs, models, and working-copy choices.
+  Future<void> launchDraft(Swarm swarm) async {
+    final draft = swarm.draft;
+    if (draft == null || draft.launched || draft.launching) return;
+    final active = draft.activeWorkers;
+    if (active.isEmpty) {
+      draft.error = 'Select at least one worker to launch.';
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    draft
+      ..launching = true
+      ..error = null;
+    if (!_disposed) notifyListeners();
+    try {
+      final options = await workerModelOptions(swarm);
+      final specs =
+          <({String name, String brief, KernelOption model, bool copies})>[];
+      for (final worker in active) {
+        var name = worker.name.trim().toLowerCase();
+        if (name.startsWith('@')) name = name.substring(1);
+        final brief = worker.brief.trim();
+        if (brief.isEmpty) {
+          throw SwarmRefusal('@$name has an empty task brief.');
+        }
+        final matched = options
+            .where((o) => o.option.id == worker.modelId)
+            .firstOrNull;
+        if (matched == null) {
+          throw SwarmRefusal(
+            'The model "${worker.modelLabel}" for @$name is no longer '
+            'available. Choose another model before launching.',
+          );
+        }
+        if (matched.refusal case final why?) throw SwarmRefusal(why);
+        specs.add((
+          name: name,
+          brief: brief,
+          model: matched.option,
+          copies: worker.copies,
+        ));
+      }
+      await addBatch(swarm, draft.by, specs);
+      draft
+        ..launched = true
+        ..launchedSummary = [
+          for (final spec in specs)
+            (
+              name: spec.name,
+              modelLabel: spec.model.label,
+              copies: spec.copies,
+            ),
+        ];
+    } on Object catch (error) {
+      draft.error = '$error';
+    } finally {
+      draft.launching = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Sends the current draft roster back to the coordinator with user feedback.
+  void sendBackDraft(Swarm swarm, String feedback) {
+    final draft = swarm.draft;
+    if (draft == null || draft.launched || draft.launching) return;
+    final note = feedback.trim();
+    if (note.isEmpty) return;
+    draft.sentBack.add(
+      SwarmDraftRound(
+        round: draft.round,
+        workerCount: draft.activeWorkers.length,
+        feedback: note,
+      ),
+    );
+    draft
+      ..round += 1
+      ..workers.clear()
+      ..error = null;
+    final lead = swarm.board.members[SwarmBoard.coordinator];
+    if (lead != null) lead.wake = SwarmWake.working;
+    _tell(
+      swarm,
+      SwarmBoard.coordinator,
+      '[swarm] The user sent back draft roster round ${draft.round - 1} with '
+      'feedback:\n$note\n\nRevise the roster and call swarm{action:"propose"} '
+      'again.',
+    );
+    if (!_disposed) notifyListeners();
+    _deliver();
+  }
+
+  /// Hides a launched confirmation receipt card from the chat dock.
+  void dismissDraft(Swarm swarm) {
+    final draft = swarm.draft;
+    if (draft == null) return;
+    draft.dismissed = true;
+    if (!_disposed) notifyListeners();
+  }
+
+  /// The board checks the intended recipients before waking anyone.
+  SwarmPost postFromUser(Swarm swarm, String text) =>
+      post(swarm, SwarmBoard.user, text).post;
+
+  /// Switches a worker's model from the user UI, stopping its current turn
+  /// first if it is mid-flight, then resuming on the new model.
+  void switchWorkerModel(Swarm swarm, String name, KernelOption model) {
+    _checkRunning(swarm);
+    final member = swarm.board.alive(name);
+    final thread = threadOf(swarm, name);
+    final choice = thread?.session.models;
+    if (choice == null) throw SwarmRefusal('@$name has no conversation left.');
+    if (member.asleep && !_streams(thread)) {
+      moveTo(swarm, name, model);
+      return;
+    }
+    swarm._running.remove(name);
+    _toTell.removeWhere((told) => told.swarm == swarm && told.name == name);
+    if (_streams(thread)) thread!.session.stop();
+    choice.onSelected(model);
+    member
+      ..model = model.label
+      ..wake = SwarmWake.working
+      ..cutOff = false
+      ..failure = null
+      ..failedOn = null;
+    _tell(
+      swarm,
+      name,
+      '[swarm] the user switched you to ${model.label}: continue from where '
+      'you left off.',
+    );
+    _changed(swarm);
+    _deliver();
   }
 
   /// [text] posted by [author]: those it calls on are woken.

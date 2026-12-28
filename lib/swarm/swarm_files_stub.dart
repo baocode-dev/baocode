@@ -20,4 +20,10 @@ class DiskSwarmFiles implements SwarmFiles {
 
   @override
   Future<String?> writeSkill(String text) async => null;
+
+  @override
+  Future<bool> readAutoLaunch() async => false;
+
+  @override
+  void writeAutoLaunch(bool value) {}
 }

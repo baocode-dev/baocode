@@ -111,6 +111,30 @@ class DiskSwarmFiles implements SwarmFiles {
     });
   }
 
+  File _prefs() => File(p.join(root, 'prefs.json'));
+
+  @override
+  Future<bool> readAutoLaunch() async {
+    try {
+      final file = _prefs();
+      if (!await file.exists()) return false;
+      final data = jsonDecode(await file.readAsString());
+      return data is Map && data['auto_launch'] == true;
+    } on Object {
+      return false;
+    }
+  }
+
+  @override
+  void writeAutoLaunch(bool value) {
+    final encoded = jsonEncode({'auto_launch': value});
+    _then(() async {
+      final file = _prefs();
+      await file.parent.create(recursive: true);
+      await writeFileAtomically(file, encoded);
+    });
+  }
+
   @override
   Future<String?> writeSkill(String text) async {
     final folder = p.join(root, 'skill');

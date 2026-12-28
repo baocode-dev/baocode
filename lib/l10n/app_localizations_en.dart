@@ -15457,6 +15457,156 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get swarmAllMembers => 'All members';
+
+  @override
+  String swarmFilterAll(int count) {
+    return 'All ($count)';
+  }
+
+  @override
+  String swarmFilterUpdates(int count) {
+    return 'Updates ($count)';
+  }
+
+  @override
+  String swarmFilterBriefs(int count) {
+    return 'Tasks ($count)';
+  }
+
+  @override
+  String get swarmExpandBrief => 'Expand';
+
+  @override
+  String get swarmCollapseBrief => 'Collapse';
+
+  @override
+  String get swarmDone => 'Done';
+
+  @override
+  String get swarmOpenChat => 'Open chat';
+
+  @override
+  String get swarmClearFilter => 'Show all';
+
+  @override
+  String get swarmNoPostsFiltered => 'No posts match this filter.';
+
+  @override
+  String swarmWaitingCount(int count) {
+    return '$count waiting on you';
+  }
+
+  @override
+  String get swarmDraftPending => 'Confirm roster';
+
+  @override
+  String swarmDraftRound(int round) {
+    return 'Round $round';
+  }
+
+  @override
+  String get swarmDraftSubtitle =>
+      'No worker starts or uses quota until you confirm. Adjust workers, models, worktrees, or task briefs below.';
+
+  @override
+  String get swarmDraftAddWorker => 'Add worker';
+
+  @override
+  String get swarmDraftBatchLabel => 'Apply to all';
+
+  @override
+  String get swarmDraftBatchModel => 'Set all models…';
+
+  @override
+  String get swarmDraftAllShared => 'All shared';
+
+  @override
+  String get swarmDraftAllBranch => 'All branches';
+
+  @override
+  String swarmDraftSelectedCount(int count) {
+    return '$count selected';
+  }
+
+  @override
+  String get swarmDraftSharedDir => 'Shared dir';
+
+  @override
+  String get swarmDraftWorktree => 'Own branch';
+
+  @override
+  String get swarmDraftEditBrief => 'Edit task';
+
+  @override
+  String get swarmDraftHideBrief => 'Hide task';
+
+  @override
+  String get swarmDraftBriefHint =>
+      'Describe what this worker owns, red lines, and what done means…';
+
+  @override
+  String get swarmDraftAutoLaunch => 'Auto-launch next time';
+
+  @override
+  String get swarmDraftSendBack => 'Send back';
+
+  @override
+  String get swarmDraftSendBackHint =>
+      'Tell the lead how to revise the roster…';
+
+  @override
+  String get swarmDraftSendBackSubmit => 'Send feedback';
+
+  @override
+  String get swarmDraftCancel => 'Cancel';
+
+  @override
+  String swarmDraftSentBackLine(int round, int count, String feedback) {
+    return 'Roster round $round ($count) · Sent back: $feedback';
+  }
+
+  @override
+  String swarmDraftLaunch(int count) {
+    return 'Confirm & launch ($count)';
+  }
+
+  @override
+  String get swarmDraftLaunched => 'Launched';
+
+  @override
+  String get swarmDraftLaunching => 'Launching…';
+
+  @override
+  String get swarmDraftWaitingRevision =>
+      'Waiting for the lead to propose a revised roster…';
+
+  @override
+  String get swarmDraftCustomRole => 'Custom';
+
+  @override
+  String get swarmDraftPolicyDenied => 'Policy blocked';
+
+  @override
+  String get swarmYou => 'You';
+
+  @override
+  String get swarmWorkerActions => 'Worker controls';
+
+  @override
+  String get swarmSwitchModel => 'Switch model';
+
+  @override
+  String get swarmEndWorker => 'End worker';
+
+  @override
+  String get swarmBossInputHint =>
+      'Post directly to the board (use @name, or send to @all)…';
+
+  @override
+  String get swarmSend => 'Send';
+
+  @override
   String get scheduleTitle => 'Scheduled tasks';
 
   @override

@@ -47,11 +47,15 @@ void main() {
   late String folder;
   late SwarmPolicy policy;
 
-  Future<void> begin({bool persist = true}) async {
+  Future<void> begin({
+    bool persist = true,
+    bool confirmBeforeLaunch = false,
+  }) async {
     runtime = SwarmRuntime(
       workspace,
       files: persist ? SwarmFiles(p.join(folder, 'swarm')) : null,
       policy: () => policy,
+      confirmBeforeLaunch: confirmBeforeLaunch,
     );
     SwarmTools.register(runtime, groups: () async => const {});
     await runtime.start();
@@ -156,6 +160,140 @@ void main() {
     await until(() => !lead.session.isStreaming);
     return (lead, workers);
   }
+
+  group('Swarm launch and addressing regressions', () {
+    test('skip next time leaves a sent-back roster pending', () async {
+      runtime.dispose();
+      await begin(confirmBeforeLaunch: true);
+      final lead = await asked('/swarm audit');
+      Future<String> propose(String name) => swarm(lead.id, {
+        'action': 'propose',
+        'workers': [
+          {'name': name, 'brief': 'review $name'},
+        ],
+      });
+      expect(await propose('parser'), contains('Proposed draft'));
+      final it = runtime.swarms[lead.id]!;
+      runtime.setAutoLaunch(true);
+      agentOf(lead).reply('Please confirm');
+      await until(() => !lead.session.isStreaming);
+      runtime.sendBackDraft(it, 'Review only the lexer');
+      await until(() => agentOf(lead).heard.length == 2);
+      final response = await propose('lexer');
+      expect(it.board.liveWorkers, isEmpty, reason: response);
+      expect(it.draft!.round, 2);
+      expect(it.draft!.activeWorkers.single.name, 'lexer');
+      final more = await swarm(lead.id, {
+        'action': 'add',
+        'name': 'checker',
+        'brief': 'check lexer',
+      });
+      expect(more, startsWith('Staged @checker'));
+      expect(it.draft!.activeWorkers.length, 2);
+      expect(_Agent.started, hasLength(1));
+
+      // A separate swarm does use the newly saved preference.
+      final next = await asked('/swarm another task');
+      expect(
+        await swarm(next.id, {
+          'action': 'propose',
+          'workers': [
+            {'name': 'reader', 'brief': 'review'},
+          ],
+        }),
+        startsWith('Auto-launched'),
+      );
+      expect(runtime.swarms[next.id]!.board.liveWorkers.single.name, 'reader');
+      expect(it.board.liveWorkers, isEmpty);
+    });
+
+    test('an unknown mention never becomes a broadcast', () async {
+      final (lead, workers) = await swarmOf(['parser', 'docs']);
+      final it = runtime.swarms[lead.id]!;
+      for (final worker in workers) {
+        agentOf(worker).reply('Waiting.');
+        await until(() => !worker.session.isStreaming);
+      }
+      await while_();
+      final before = [
+        for (final worker in workers) agentOf(worker).heard.length,
+      ];
+      final head = it.board.head;
+      expect(
+        () => runtime.postFromUser(it, '@parsr please recheck'),
+        throwsA(isA<SwarmRefusal>()),
+      );
+      await while_();
+      expect(it.board.head, head);
+      expect([
+        for (final worker in workers) agentOf(worker).heard.length,
+      ], before);
+    });
+
+    test('a missing model requires a new choice before launch', () async {
+      runtime.dispose();
+      await begin(confirmBeforeLaunch: true);
+      final lead = await asked('/swarm check');
+      final response = await swarm(lead.id, {
+        'action': 'propose',
+        'workers': [
+          {'name': 'parser', 'brief': 'check'},
+        ],
+      });
+      expect(response, contains('Proposed draft'));
+      final it = runtime.swarms[lead.id]!;
+      // Simulate a previously selected model going away before confirmation.
+      runtime.updateDraft(it, (draft) {
+        draft.workers.single
+          ..modelId = 'unavailable'
+          ..modelLabel = 'Gone';
+      });
+      await runtime.launchDraft(it);
+      expect(
+        it.draft!.launched,
+        isFalse,
+        reason: '${it.draft!.launchedSummary}',
+      );
+      expect(it.board.liveWorkers, isEmpty);
+      expect(it.draft!.error, contains('Gone'));
+      expect(_Agent.started, hasLength(1));
+      runtime.updateDraft(it, (draft) {
+        draft.workers.single
+          ..modelId = 'haiku'
+          ..modelLabel = 'Haiku';
+      });
+      await runtime.launchDraft(it);
+      expect(it.draft!.launched, isTrue);
+      expect(it.draft!.error, isNull);
+      expect(
+        runtime
+            .threadOf(it, 'parser')!
+            .session
+            .selected(KernelChoiceKind.model),
+        'haiku',
+      );
+    });
+
+    test(
+      'a roster can exceed eight workers but keeps the per-call guard',
+      () async {
+        runtime.dispose();
+        await begin(confirmBeforeLaunch: true);
+        final lead = await asked('/swarm review');
+        Future<String> propose(int count) => swarm(lead.id, {
+          'action': 'propose',
+          'workers': [
+            for (var i = 0; i < count; i++)
+              {'name': 'reader-$i', 'brief': 'read'},
+          ],
+        });
+        expect(await propose(9), startsWith('Proposed draft'));
+        expect(await propose(601), contains('At most 600'));
+        expect(runtime.swarms[lead.id]!.draft!.activeWorkers, hasLength(9));
+        expect(_Agent.started, hasLength(1));
+      },
+    );
+  });
 
   test('a shared worker starts inside its own worktree', () async {
     Future<void> git(List<String> args) async {
@@ -927,9 +1065,9 @@ void main() {
     expect(find.text('Ended (1)'), findsOneWidget);
     // The lead's, the two at work's.
     expect(find.text('1 unread'), findsNWidgets(3));
-    // Its own is not opened: it is here.
-    await tester.tap(find.text('coordinator  this conversation'));
-    await tester.tap(find.text('lexer'));
+    // Its own has no jump button: it is here.
+    expect(find.byKey(const ValueKey('swarm-open-coordinator')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('swarm-open-lexer')));
     expect(opened.ids, [lexer.id]);
     expect(beside, [lexer.session]);
 
@@ -951,6 +1089,104 @@ void main() {
     expect(find.text('Working · $model'), findsNWidgets(2));
     await tester.pumpWidget(const SizedBox());
   });
+
+  test(
+    'confirmBeforeLaunch stages propose/add, launches user-edited models & '
+    'briefs, supports send-back, user board posts, and mid-flight model switch',
+    () async {
+      runtime.dispose();
+      await begin(confirmBeforeLaunch: true);
+
+      final lead = await asked('/swarm audit three platforms');
+      final proposed = await swarm(lead.id, {
+        'action': 'propose',
+        'title': 'Platform audit',
+        'workers': [
+          {'name': 'bili', 'role': 'B站', 'brief': 'check bili'},
+          {'name': 'xhs', 'role': '小红书', 'brief': 'check xhs'},
+        ],
+      });
+      expect(proposed, contains('Proposed draft roster (round 1)'));
+      // No worker conversation has started yet.
+      expect(_Agent.started.length, 1);
+
+      final it = runtime.swarms[lead.id]!;
+      expect(runtime.draftOf(lead.id)?.$2.workers.length, 2);
+
+      // Send back round 1 -> coordinator is woken with user feedback.
+      agentOf(lead).reply('Waiting for your confirmation.');
+      await until(() => !lead.session.isStreaming);
+      runtime.sendBackDraft(it, 'Just keep bili');
+      await until(() => agentOf(lead).heard.length == 2);
+      expect(agentOf(lead).heard.last, contains('Just keep bili'));
+      expect(it.draft!.round, 2);
+      expect(it.draft!.sentBack.single.round, 1);
+
+      // Round 2: coordinator uses plain `add` calls — still staged while unlaunched.
+      final staged = await swarm(lead.id, {
+        'action': 'add',
+        'name': 'bili',
+        'brief': 'check bili v2',
+      });
+      expect(staged, contains('Staged @bili'));
+      expect(_Agent.started.length, 1);
+
+      // User customizes model to haiku and edits brief, then launches.
+      final haiku = lead.session.models!.options.firstWhere(
+        (o) => o.id == 'haiku',
+      );
+      runtime.updateDraft(it, (draft) {
+        draft.workers.single
+          ..modelId = haiku.id
+          ..modelLabel = haiku.label
+          ..brief = 'check bili with user redline';
+      });
+      await runtime.launchDraft(it);
+      expect(it.draft!.launched, isTrue);
+      final bili = runtime.threadOf(it, 'bili')!;
+      expect(bili.session.selected(KernelChoiceKind.model), 'haiku');
+      await until(
+        () => _Agent.started.length == 2 && agentOf(bili).heard.isNotEmpty,
+      );
+      expect(
+        agentOf(bili).given.single,
+        contains('check bili with user redline'),
+      );
+      expect(
+        agentOf(bili).heard.single,
+        contains('[swarm] start on your part'),
+      );
+      expect(
+        agentOf(bili).heard.single,
+        isNot(contains('check bili with user redline')),
+      );
+
+      // User posts directly to the board without @ -> auto-prefixes @all and wakes.
+      agentOf(bili).reply('Standing by.');
+      await until(() => !bili.session.isStreaming);
+      final userPost = runtime.postFromUser(it, 'focus on intro pacing');
+      expect(userPost.agent, SwarmBoard.user);
+      expect(userPost.text, '@all focus on intro pacing');
+      await until(() => agentOf(bili).heard.length == 2);
+      expect(agentOf(bili).heard.last, contains('#${userPost.seq}'));
+
+      // User switches bili's model mid-flight while streaming.
+      final sonnet = lead.session.models!.options.firstWhere(
+        (o) => o.id == 'sonnet',
+      );
+      runtime.switchWorkerModel(it, 'bili', sonnet);
+      expect(bili.session.selected(KernelChoiceKind.model), 'sonnet');
+      expect(it.board.members['bili']!.model, sonnet.label);
+
+      // Persisting autoLaunch skips confirmation on restart.
+      runtime.setAutoLaunch(true);
+      await runtime.files?.written;
+      runtime.dispose();
+      await begin(confirmBeforeLaunch: true);
+      expect(runtime.autoLaunch, isTrue);
+      expect(runtime.confirmBeforeLaunch, isFalse);
+    },
+  );
 }
 
 /// An agent whose turns the test ends: it begins one for each message, and

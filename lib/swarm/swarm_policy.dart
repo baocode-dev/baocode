@@ -36,7 +36,7 @@ class SwarmPolicy {
   }
 
   /// The engine the texts are for: raised when what they tell of changes.
-  static const api = 2;
+  static const api = 3;
 
   /// The built-in tools a worker has: the user's skills among them, none to
   /// start agents of its own with.

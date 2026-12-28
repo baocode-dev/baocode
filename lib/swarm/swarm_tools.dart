@@ -122,6 +122,26 @@ abstract final class SwarmTools {
       };
       final (swarm, by) = leading(call, caller);
       final model = await modelFor(caller.session, input['model']);
+      // Initial coordinator launch stages into the confirmation card when enabled.
+      if (by == SwarmBoard.coordinator &&
+          swarm.board.liveWorkers.isEmpty &&
+          runtime.needsConfirmation(swarm)) {
+        final draft = runtime.stageDraft(swarm, by, [
+          for (final worker in workers)
+            (
+              name: worker.name,
+              role: '',
+              brief: worker.brief,
+              model: model,
+              copies: copies,
+            ),
+        ]);
+        return 'Staged ${[for (final worker in workers) '@${worker.name}'].join(', ')} '
+            'in the pending launch roster (${draft.workers.length} staged, '
+            'round ${draft.round}) for user confirmation. Stage any remaining '
+            'workers, then briefly summarize the plan and end your turn — '
+            'nothing starts until the user confirms.';
+      }
       final briefs = await runtime.add(
         swarm,
         by,
@@ -146,6 +166,94 @@ abstract final class SwarmTools {
         'Add the others there are to be, then end your turn: you are woken '
             'when a post calls on @$by.',
       ].join('\n');
+    }
+
+    Future<String> propose(
+      Map<String, Object?> input,
+      ClaudeSdkCall call,
+    ) async {
+      final caller = callerOf(call);
+      if (caller.session.selected(KernelChoiceKind.mode) case final mode?
+          when mode != 'agent') {
+        throw SwarmRefusal(
+          'You are in $mode mode, and workers do the work: tell the user what '
+          'a swarm would do, and propose them once they have you start.',
+        );
+      }
+      final (swarm, by) = leading(call, caller);
+      if (by != SwarmBoard.coordinator) {
+        throw const SwarmRefusal(
+          'Only the coordinator proposes a launch roster; use `add` for '
+          'helpers.',
+        );
+      }
+      final rawTitle = '${input['title'] ?? ''}'.trim();
+      if (rawTitle.isNotEmpty) runtime.entitle(swarm, rawTitle);
+      final rawWorkers = input['workers'];
+      if (rawWorkers is! List || rawWorkers.isEmpty) {
+        throw const SwarmRefusal(
+          'propose needs a non-empty `workers` array of {name, brief, ...}.',
+        );
+      }
+      if (rawWorkers.length > _mostAtOnce) {
+        throw SwarmRefusal(
+          'At most $_mostAtOnce workers may be proposed per call.',
+        );
+      }
+      final staged =
+          <
+            ({
+              String name,
+              String role,
+              String brief,
+              KernelOption model,
+              bool copies,
+            })
+          >[];
+      for (final entry in rawWorkers) {
+        if (entry is! Map) {
+          throw const SwarmRefusal(
+            'Each worker in `workers` must be an object.',
+          );
+        }
+        final map = entry.cast<String, Object?>();
+        final name = _nameIn(map);
+        final brief = '${map['brief'] ?? ''}'.trim();
+        if (brief.isEmpty) {
+          throw SwarmRefusal('@$name needs a non-empty `brief`.');
+        }
+        final role = '${map['role'] ?? ''}'.trim();
+        final copies = switch (map['workspace']) {
+          null || 'inherit' => false,
+          'share' => true,
+          final other => throw SwarmRefusal(
+            'workspace is "inherit" or "share", not "$other".',
+          ),
+        };
+        final model = await modelFor(caller.session, map['model']);
+        staged.add((
+          name: name,
+          role: role,
+          brief: brief,
+          model: model,
+          copies: copies,
+        ));
+      }
+      if (!runtime.needsConfirmation(swarm)) {
+        final briefs = await runtime.addBatch(swarm, by, [
+          for (final w in staged)
+            (name: w.name, brief: w.brief, model: w.model, copies: w.copies),
+        ]);
+        return 'Auto-launched ${[for (final w in staged) '@${w.name} (${w.model.label})'].join(', ')}: '
+            'briefs ${[for (final b in briefs) '#${b.seq}'].join(', ')} are on '
+            'the board. End your turn; you are woken when a post calls on @$by.';
+      }
+      final draft = runtime.stageDraft(swarm, by, staged, replace: true);
+      return 'Proposed draft roster (round ${draft.round}) with '
+          '${staged.length} workers: '
+          '${[for (final w in staged) '@${w.name} (${w.model.label})'].join(', ')}. '
+          'Tell the user briefly and end your turn — nothing starts until they '
+          'confirm launch or send back revisions.';
     }
 
     String status(ClaudeSdkCall call) {
@@ -214,7 +322,9 @@ abstract final class SwarmTools {
             'The swarm this conversation is in: workers, each an agent in a '
             'conversation of its own, who talk on one message board. Only '
             'once the user typed /swarm, or in a swarm already: never begin '
-            'one yourself. `add` starts a worker (`name`, `brief`; `tasks` '
+            'one yourself. `propose` the initial roster for review. '
+            'When confirmation is on, initial `add` calls also wait for '
+            'the user. Otherwise `add` starts a worker (`name`, `brief`; `tasks` '
             'for one each, name-1, name-2…; `n` for copies), its brief '
             'posted on the board and all it knows. `status` says what each '
             'does. `model` moves a sleeping worker to another model. `kill` '
@@ -225,7 +335,30 @@ abstract final class SwarmTools {
           'properties': {
             'action': {
               'type': 'string',
-              'enum': ['add', 'status', 'model', 'kill', 'title'],
+              'enum': ['propose', 'add', 'status', 'model', 'kill', 'title'],
+            },
+            'workers': {
+              'type': 'array',
+              'description':
+                  'For propose: initial roster of workers for user '
+                  'confirmation before launch.',
+              'items': {
+                'type': 'object',
+                'properties': {
+                  'name': {'type': 'string'},
+                  'role': {
+                    'type': 'string',
+                    'description': 'Short 2-6 word role label shown in UI.',
+                  },
+                  'brief': {'type': 'string'},
+                  'model': {'type': 'string'},
+                  'workspace': {
+                    'type': 'string',
+                    'enum': ['inherit', 'share'],
+                  },
+                },
+                'required': ['name', 'brief'],
+              },
             },
             'name': {
               'type': 'string',
@@ -281,6 +414,7 @@ abstract final class SwarmTools {
           input['name'] ?? input['title'],
         ].nonNulls.join(' '),
         run: (input, call) async => switch (input['action']) {
+          'propose' => await propose(input, call),
           'add' => await add(input, call),
           'status' => status(call),
           'model' => await move(input, call),
@@ -296,7 +430,8 @@ abstract final class SwarmTools {
             return 'The swarm is "$title".';
           }(),
           final other => throw SwarmRefusal(
-            'action is add, status, model, kill or title, not "$other".',
+            'action is propose, add, status, model, kill or title, not '
+            '"$other".',
           ),
         },
       ),

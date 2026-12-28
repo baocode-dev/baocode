@@ -237,6 +237,7 @@ class SwarmBoard {
   }
 
   static const coordinator = 'coordinator';
+  static const user = 'user';
   static const maxText = 64 * 1024;
   static const maxName = 24;
 
@@ -384,15 +385,15 @@ class SwarmBoard {
     String author,
     String text,
   ) {
-    final from = alive(author);
-    final said = text.trim();
+    final from = author == user ? null : alive(author);
+    var said = text.trim();
     if (said.isEmpty) throw const SwarmRefusal('text is empty.');
-    if (utf8.encode(said).length > maxText) {
-      throw const SwarmRefusal(
-        'The post is too long (64 KB at most): put it in a file and post '
-        'its path.',
-      );
-    }
+    const tooLong = SwarmRefusal(
+      'The post is too long (64 KB at most): put it in a file and post '
+      'its path.',
+    );
+    final bytes = utf8.encode(said).length;
+    if (bytes > maxText) throw tooLong;
     final spoken = _spoken(said);
     if (_placeholder.firstMatch(spoken)?[0]?.trim() case final placeholder?) {
       throw SwarmRefusal(
@@ -400,10 +401,27 @@ class SwarmBoard {
         'backticks to quote it).',
       );
     }
+    final warnings = _nobody(spoken);
+    if (author == user) {
+      // Only an unaddressed message defaults to @all. An unknown or ended
+      // recipient must not turn a directed instruction into a broadcast.
+      if (warnings.isNotEmpty) throw SwarmRefusal(warnings.first);
+      final targets = parseMentions(spoken, members.keys.toSet());
+      if (!targets.isAll && targets.mentions.isEmpty) {
+        if (_address.hasMatch(spoken)) {
+          throw const SwarmRefusal('Choose a member or use @all.');
+        }
+        const prefix = '@all ';
+        if (bytes + prefix.length > maxText) throw tooLong;
+        said = '$prefix$said';
+      }
+    }
     final post = _append(author, said);
-    from
-      .._posted = true
-      ..unposted = null;
+    if (from != null) {
+      from
+        .._posted = true
+        ..unposted = null;
+    }
     final rings = <String>[
       for (final member in live)
         if (_wakes(member, post)) member.name,
@@ -411,7 +429,7 @@ class SwarmBoard {
     for (final name in rings) {
       members[name]!.wake = SwarmWake.working;
     }
-    return (post: post, rings: rings, warnings: _nobody(spoken));
+    return (post: post, rings: rings, warnings: warnings);
   }
 
   SwarmPost _append(String author, String text, {String? kind}) {
@@ -445,6 +463,7 @@ class SwarmBoard {
     r'(?:^|(?<=[^\w-]))@(?:<[^>\s]*>|(?:name|mention)(?![\w-]))',
     caseSensitive: false,
   );
+  static final _address = RegExp(r'(?:^|[^\w@./-])@');
   static final _called = RegExp(r'(?:^|[^\w@./-])@([A-Za-z0-9][\w-]*)');
 
   /// What to tell the author of the names called on in [spoken] that no

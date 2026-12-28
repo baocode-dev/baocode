@@ -57,6 +57,7 @@ import 'composer/composer_mock_data.dart';
 import 'composer/file_mentions.dart';
 import 'composer/paste_store.dart';
 import 'panels/activity_strip.dart';
+import 'panels/chat_dock_panels.dart';
 import 'panels/health_banner.dart';
 import 'panels/interaction_panel.dart';
 import 'panels/limit_reset_panel.dart';
@@ -1771,6 +1772,24 @@ class _ChatScreenState extends State<ChatScreen>
                     onAnswer: _answer,
                   ),
                   null => null,
+                },
+              ),
+              ListenableBuilder(
+                listenable: ChatDockPanels.changes,
+                builder: (context, _) {
+                  final cards = ChatDockPanels.buildAll(context, _session);
+                  if (cards.isEmpty) return const SizedBox.shrink();
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final card in cards)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: card,
+                        ),
+                    ],
+                  );
                 },
               ),
               if (widget.start case final start? when _starting)

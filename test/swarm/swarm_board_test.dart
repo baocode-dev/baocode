@@ -146,6 +146,30 @@ void main() {
       ]);
     });
 
+    test('user posts reject invalid recipients without changing the board', () {
+      board.kill('docs');
+      final head = board.head;
+      for (final text in [
+        '@docs go',
+        '@无效',
+        '@parser @oops go',
+        '@name go',
+        'x' * SwarmBoard.maxText,
+      ]) {
+        expect(
+          () => board.post(SwarmBoard.user, text),
+          throwsA(isA<SwarmRefusal>()),
+        );
+      }
+      expect(board.head, head);
+      expect(board.post(SwarmBoard.user, '@parser go').post.text, '@parser go');
+      expect(board.post(SwarmBoard.user, '@all go').post.text, '@all go');
+      expect(
+        board.post(SwarmBoard.user, 'see `@oops`').post.text,
+        '@all see `@oops`',
+      );
+    });
+
     test('is refused empty, too long, or with a placeholder', () {
       expect(refused(() => board.post('parser', '  ')), contains('empty'));
       expect(
