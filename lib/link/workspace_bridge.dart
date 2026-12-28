@@ -1739,7 +1739,7 @@ class WorkspaceBridge {
     } else if (out.startsWith('//?/') || out.startsWith('//./')) {
       out = out.substring(4);
     }
-    final hasWindowsDrive = RegExp(r'^[a-z]:/').hasMatch(out);
+    final hasWindowsDrive = RegExp(r'^[a-z]:').hasMatch(out);
     // Strip NTFS alternate data streams such as `file.json::$DATA` only for
     // Windows paths (or when running on Windows), preserving POSIX directory
     // and file names that legitimately contain `:`.
@@ -1819,14 +1819,17 @@ class WorkspaceBridge {
       '/appdata/roaming/microsoft/credentials/',
       '/appdata/roaming/microsoft/protect/',
     ];
-    final padded = '$candidate/';
+    final matchBase = RegExp(r'^[a-z]:[^/]').hasMatch(candidate)
+        ? '${candidate.substring(0, 2)}/${candidate.substring(2)}'
+        : candidate;
+    final padded = '$matchBase/';
     for (final segment in sensitiveSegments) {
       if (padded.contains(segment)) return true;
     }
 
     // Block BaoCode mobile identity file regardless of custom data dir layout.
-    if (candidate.endsWith('/mobile.json') &&
-        (candidate.contains('/state/') || candidate.contains('baocode'))) {
+    if (matchBase.endsWith('/mobile.json') &&
+        (matchBase.contains('/state/') || matchBase.contains('baocode'))) {
       return true;
     }
 
@@ -2349,16 +2352,12 @@ class _Follow {
       return;
     }
     if (_pendingFull) {
-      _pendingFull = false;
-      _dirty = false;
-      _sent = const [];
-      _sentEncoded = const [];
-      _restSent = null;
-      _slimmer = LinkSessionSlimmer();
-      final wire = start();
-      if (acks) wire['seq'] = ++_seq;
-      _lastSent = DateTime.now();
-      unawaited(peer.emit(LinkEvents.session, wire));
+      if (!_paused) {
+        _dirty = false;
+        unawaited(_flushAsync());
+      } else {
+        _dirty = true;
+      }
       return;
     }
     if (_dirty && !_paused) {
@@ -2721,11 +2720,6 @@ class _Follow {
     final preparing = Completer<void>();
     _preparing = preparing.future;
     try {
-      final uncached = _uncachedPendingImages();
-      if (uncached.isNotEmpty) {
-        await _base64Cache.warm(uncached);
-        if (_disposed) return;
-      }
       final isPendingFull = _pendingFull;
       if (isPendingFull) {
         _pendingFull = false;
@@ -2737,6 +2731,11 @@ class _Follow {
         if (window case final window?) {
           _from = math.max(0, session.itemCount - window);
         }
+      }
+      final uncached = _uncachedPendingImages();
+      if (uncached.isNotEmpty) {
+        await _base64Cache.warm(uncached);
+        if (_disposed) return;
       }
       final update = _update(full: isPendingFull);
       if (update == null) return;

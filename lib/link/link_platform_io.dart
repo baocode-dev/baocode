@@ -46,6 +46,7 @@ class IoLinkPlatform
 
   @override
   set onProxyChanged(void Function()? callback) {
+    _proxyWatchGen++;
     _onProxyChanged = callback;
     if (callback != null && !_listeningProxy) {
       _listeningProxy = true;
@@ -61,18 +62,24 @@ class IoLinkPlatform
     if (relays == null || relays.isEmpty || _onProxyChanged == null) return;
     final gen = ++_proxyWatchGen;
     unawaited(() async {
-      final route = await _proxy.resolve(maxAge: NetworkProxy.connectionMaxAge);
-      if (gen != _proxyWatchGen || _onProxyChanged == null) return;
-      final activeRelays = _boundRelays;
-      if (activeRelays == null || activeRelays.isEmpty) return;
-      final nextProxy = resolveRelayProxyUrl(route, activeRelays);
-      if (nextProxy == _boundProxyUrl) return;
-      _boundProxyUrl = nextProxy;
-      appEvent(
-        'link',
-        'proxy changed for relay (proxy=${nextProxy != null ? 'set' : 'direct'})',
-      );
-      _onProxyChanged?.call();
+      try {
+        final route = await _proxy.resolve(
+          maxAge: NetworkProxy.connectionMaxAge,
+        );
+        if (gen != _proxyWatchGen || _onProxyChanged == null) return;
+        final activeRelays = _boundRelays;
+        if (activeRelays == null || activeRelays.isEmpty) return;
+        final nextProxy = resolveRelayProxyUrl(route, activeRelays);
+        if (nextProxy == _boundProxyUrl) return;
+        _boundProxyUrl = nextProxy;
+        appEvent(
+          'link',
+          'proxy changed for relay (proxy=${nextProxy != null ? 'set' : 'direct'})',
+        );
+        _onProxyChanged?.call();
+      } on Object catch (error) {
+        appEvent('link', 'proxy route resolve failed: $error');
+      }
     }());
   }
 
@@ -113,13 +120,9 @@ class IoLinkPlatform
     final lower = output.toLowerCase();
     if (isWindows) {
       return lower.contains('incorrect function') ||
-          lower.contains('not supported') ||
-          lower.contains('the parameter is incorrect') ||
-          lower.contains('invalid parameter');
+          lower.contains('not supported');
     }
-    return lower.contains('operation not supported') ||
-        lower.contains('not supported') ||
-        lower.contains('invalid argument') ||
+    return lower.contains('not supported') ||
         lower.contains('function not implemented');
   }
 
@@ -443,17 +446,58 @@ class IoLinkPlatform
     }
   }
 
+  /// Resolves the relay health-check `/ping` URI without introducing `//ping`.
+  @visibleForTesting
+  static Uri? resolveProbeUri(String url) {
+    final base = Uri.tryParse(url);
+    if (base == null || base.host.isEmpty) return null;
+    return base.resolve('/ping');
+  }
+
+  static ProxyServer? _matchingProxyServer(
+    ProxyRoute route,
+    String host,
+    int port,
+  ) {
+    final lowerHost = host.toLowerCase();
+    for (final server in [route.https, route.http]) {
+      if (server == null) continue;
+      if (server.host.toLowerCase() == lowerHost && server.port == port) {
+        return server;
+      }
+    }
+    return null;
+  }
+
   @override
   Future<bool> probeRelay(String url) async {
-    final uri = Uri.tryParse('$url/ping');
-    if (uri == null || uri.host.isEmpty) return false;
+    final uri = resolveProbeUri(url);
+    if (uri == null) return false;
     final route = await _proxy.resolve(maxAge: NetworkProxy.connectionMaxAge);
-    final proxyUrl = resolveRelayProxyUrl(route, [url]);
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 5)
-      ..findProxy = (_) {
+    final attempted = <String>{};
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    client
+      ..findProxy = (targetUri) {
+        final proxyUrl = resolveRelayProxyUrl(route, [targetUri.toString()]);
         if (proxyUrl == null) return 'DIRECT';
-        return route.serverFor(uri)?.directive ?? 'DIRECT';
+        return route.serverFor(targetUri)?.directive ?? 'DIRECT';
+      }
+      ..authenticateProxy = (host, port, scheme, realm) async {
+        if (scheme.toLowerCase() != 'basic') return false;
+        final realmKey = realm ?? '';
+        if (!attempted.add('$host:$port:$realmKey')) return false;
+        final server = _matchingProxyServer(route, host, port);
+        final username = server?.username;
+        if (server == null || username == null || username.isEmpty) {
+          return false;
+        }
+        client.addProxyCredentials(
+          host,
+          port,
+          realmKey,
+          HttpClientBasicCredentials(username, server.password ?? ''),
+        );
+        return true;
       };
     try {
       final request = await client.getUrl(uri);

@@ -327,6 +327,7 @@ class LinkHost extends ChangeNotifier {
   Timer? _wakeTimer;
   DateTime? _lastWakeTick;
   bool _rebindingForProxy = false;
+  bool _proxyRebindPending = false;
 
   bool get supported => platform != null;
 
@@ -388,11 +389,15 @@ class LinkHost extends ChangeNotifier {
   /// [_recheck] is for the relay kept to being out of reach.
   bool _recheckDown = false;
   bool _rechecking = false;
+  bool _recheckPending = false;
+  int _recheckGen = 0;
 
   /// Self-healing timer for auto mode or single-relay pinned mode when the
   /// endpoint loses its relay connection while the relay itself is reachable.
   Timer? _healTimer;
   bool _healing = false;
+  bool _healPending = false;
+  int _healGen = 0;
   int _healStep = 0;
 
   int _linkPort = defaultLinkPort;
@@ -801,15 +806,30 @@ class LinkHost extends ChangeNotifier {
   }
 
   void _onProxyChanged() {
-    if (_disposed || !_enabled || _status != LinkHostStatus.listening) return;
-    if (_rebindingForProxy) return;
+    if (_disposed || !_enabled) return;
+    if (_rebindingForProxy) {
+      _proxyRebindPending = true;
+      return;
+    }
+    if (_status != LinkHostStatus.listening &&
+        _status != LinkHostStatus.failed) {
+      return;
+    }
     _rebindingForProxy = true;
     unawaited(() async {
       try {
-        appEvent('link', 'proxy route changed; rebinding endpoint');
-        await _stop();
-        if (_enabled && !_disposed) await _start();
+        do {
+          _proxyRebindPending = false;
+          appEvent('link', 'proxy route changed; rebinding endpoint');
+          await _stop();
+          if (_enabled && !_disposed) await _start();
+        } while (_proxyRebindPending &&
+            _enabled &&
+            !_disposed &&
+            (_status == LinkHostStatus.listening ||
+                _status == LinkHostStatus.failed));
       } finally {
+        _proxyRebindPending = false;
         _rebindingForProxy = false;
       }
     }());
@@ -851,13 +871,29 @@ class LinkHost extends ChangeNotifier {
     if (node == null || _disposed || !_enabled) return;
     _healStep = 0;
     node.networkChanged();
-    if (_status == LinkHostStatus.listening &&
-        _relayMode != LinkRelayMode.direct &&
-        _info?.online != true &&
-        !_healing) {
-      _cancelHeal();
-      unawaited(_healRelay());
+    if (_status != LinkHostStatus.listening ||
+        _relayMode == LinkRelayMode.direct ||
+        _info?.online == true ||
+        _info?.denied != null) {
+      return;
     }
+    if (activeRelay != null && relays.length >= 2) {
+      _cancelRecheck();
+      if (_rechecking) {
+        _recheckPending = true;
+        _recheckGen++;
+        return;
+      }
+      unawaited(_fallBack());
+      return;
+    }
+    _cancelHeal();
+    if (_healing) {
+      _healPending = true;
+      _healGen++;
+      return;
+    }
+    unawaited(_healRelay());
   }
 
   Future<void> setRelayMode(LinkRelayMode mode) async {
@@ -1021,7 +1057,8 @@ class LinkHost extends ChangeNotifier {
         _disposed ||
         !_enabled ||
         _status != LinkHostStatus.listening ||
-        _relayMode == LinkRelayMode.direct) {
+        _relayMode == LinkRelayMode.direct ||
+        _info?.denied != null) {
       return;
     }
     if (_info?.online == true) {
@@ -1030,7 +1067,9 @@ class LinkHost extends ChangeNotifier {
     }
     final list = relays;
     if (list.isEmpty) return;
+    final gen = _healGen;
     _healing = true;
+    var shouldReschedule = false;
     try {
       var reachable = false;
       for (final url in list) {
@@ -1038,11 +1077,14 @@ class LinkHost extends ChangeNotifier {
           reachable = true;
           break;
         }
+        if (gen != _healGen) break;
       }
+      if (gen != _healGen) return;
       if (_disposed ||
           !_enabled ||
           _status != LinkHostStatus.listening ||
-          _info?.online == true) {
+          _info?.online == true ||
+          _info?.denied != null) {
         return;
       }
       _healStep = (_healStep + 1).clamp(0, 2);
@@ -1053,10 +1095,24 @@ class LinkHost extends ChangeNotifier {
         if (_enabled && !_disposed) await _start();
         return;
       }
+      shouldReschedule = true;
     } finally {
       _healing = false;
+      if (_healPending) {
+        _healPending = false;
+        final rerun =
+            !_disposed &&
+            _enabled &&
+            _status == LinkHostStatus.listening &&
+            _relayMode != LinkRelayMode.direct &&
+            _info?.online != true &&
+            _info?.denied == null &&
+            (activeRelay == null || relays.length < 2);
+        if (rerun) unawaited(_healRelay());
+      } else if (shouldReschedule) {
+        _scheduleHeal();
+      }
     }
-    _scheduleHeal();
   }
 
   /// [relay], the one kept to, cannot be kept to now.
@@ -1086,12 +1142,18 @@ class LinkHost extends ChangeNotifier {
     if (platform == null || relay == null || _rechecking) return;
     final down = _down(relay);
     final list = relays;
+    final gen = _recheckGen;
     _rechecking = true;
+    var reran = false;
     try {
       for (var i = 0; i < list.length; i++) {
         if (i == _active || (!down && i > _active)) continue;
         if (_turnedAway.contains(list[i])) continue;
-        if (!await platform.probeRelay(list[i])) continue;
+        if (!await platform.probeRelay(list[i])) {
+          if (gen != _recheckGen) return;
+          continue;
+        }
+        if (gen != _recheckGen) return;
         // The settings, or the link, changed meanwhile.
         if (!listEquals(list, relays) ||
             activeRelay != relay ||
@@ -1109,7 +1171,20 @@ class LinkHost extends ChangeNotifier {
       }
     } finally {
       _rechecking = false;
+      if (_recheckPending) {
+        _recheckPending = false;
+        reran =
+            !_disposed &&
+            _enabled &&
+            _status == LinkHostStatus.listening &&
+            activeRelay != null &&
+            relays.length >= 2 &&
+            _info?.online != true &&
+            _info?.denied == null;
+        if (reran) unawaited(_fallBack());
+      }
     }
+    if (reran) return;
     // Still where it was: looked at again later.
     if (activeRelay == relay &&
         _status == LinkHostStatus.listening &&
@@ -1171,7 +1246,11 @@ class LinkHost extends ChangeNotifier {
     final node = _node;
     _node = null;
     _cancelRecheck();
+    _recheckPending = false;
+    _recheckGen++;
     _cancelHeal();
+    _healPending = false;
+    _healGen++;
     _cancelWakeMonitor();
     await _accepting?.cancel();
     _accepting = null;

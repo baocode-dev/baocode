@@ -2033,6 +2033,10 @@ void main() {
       r'\\?\C:\Users\alice\AppData\Roaming\baocode\state\mobile.json',
       r'C:\Users\alice\.ssh\id_rsa::$DATA',
       r'\\server\share\state\mobile.json::$DATA',
+      r'C:.ssh\id_rsa',
+      r'C:foo\.ssh\id_rsa',
+      r'C:state\mobile.json::$DATA',
+      r'C:baocode\state\mobile.json::$DATA',
       '/Users/alice/dir:2026/.ssh/id_rsa',
     ]) {
       expect(

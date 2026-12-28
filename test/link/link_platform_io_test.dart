@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/link/link_platform_io.dart';
@@ -143,6 +144,13 @@ void main() {
         'chmod: changing permissions: Invalid argument',
         isWindows: false,
       ),
+      isFalse,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'chmod: changing permissions: Function not implemented',
+        isWindows: false,
+      ),
       isTrue,
     );
     expect(
@@ -171,7 +179,14 @@ void main() {
         'The parameter is incorrect.',
         isWindows: true,
       ),
-      isTrue,
+      isFalse,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError(
+        'Invalid parameter',
+        isWindows: true,
+      ),
+      isFalse,
     );
     expect(
       IoLinkPlatform.isUnsupportedPermissionError(
@@ -180,6 +195,62 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  test('resolveProbeUri normalizes relay /ping without double slashes', () {
+    expect(
+      IoLinkPlatform.resolveProbeUri('https://relay.example.com')?.toString(),
+      'https://relay.example.com/ping',
+    );
+    expect(
+      IoLinkPlatform.resolveProbeUri('https://relay.example.com/')?.toString(),
+      'https://relay.example.com/ping',
+    );
+    expect(
+      IoLinkPlatform.resolveProbeUri('https://relay.example.com/custom/')
+          ?.toString(),
+      'https://relay.example.com/ping',
+    );
+    expect(IoLinkPlatform.resolveProbeUri('not-a-url'), isNull);
+  });
+
+  test('probeRelay sends Basic proxy credentials on 407 challenge', () async {
+    final seenAuth = <String>[];
+    final proxyServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => proxyServer.close(force: true));
+    proxyServer.listen((req) {
+      final auth = req.headers.value(HttpHeaders.proxyAuthorizationHeader);
+      if (auth == null) {
+        req.response.statusCode = HttpStatus.proxyAuthenticationRequired;
+        req.response.headers.set(
+          HttpHeaders.proxyAuthenticateHeader,
+          'Basic realm="test"',
+        );
+      } else {
+        seenAuth.add(auth);
+        req.response.statusCode = req.uri.path == '/ping' ? 200 : 404;
+      }
+      req.response.close();
+    });
+
+    final proxy = NetworkProxy(
+      system: () async => ProxyRoute.manual(
+        ProxyServer(
+          '127.0.0.1',
+          proxyServer.port,
+          username: 'alice',
+          password: 'secret',
+        ),
+      ),
+      environment: () async => const {},
+    );
+    await proxy.resolve();
+    final platform = IoLinkPlatform(proxy: proxy);
+    await HttpOverrides.runWithHttpOverrides(() async {
+      expect(await platform.probeRelay('http://relay.invalid/'), isTrue);
+    }, _RealHttpOverrides());
+    final expected = 'Basic ${base64Encode(utf8.encode('alice:secret'))}';
+    expect(seenAuth, [expected]);
   });
 
   test(

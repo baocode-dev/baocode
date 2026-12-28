@@ -1645,8 +1645,25 @@ void main() {
     expect(holdPlatform.holdOpenCalls, [true]);
   });
 
-  test('proxy change callback triggers gentle rebind', () async {
-    final proxyPlatform = _ProxyAwarePlatform();
+  test('proxy change callback triggers gentle rebind, queues reentrant '
+      'changes, and recovers from failed status', () async {
+    final gate = Completer<void>();
+    var failFirst = true;
+    var blockSecond = false;
+    var secondStarted = false;
+    final proxyPlatform = _ProxyAwarePlatform(
+      onBind: () async {
+        if (failFirst) {
+          failFirst = false;
+          throw StateError('proxy unreachable');
+        }
+        if (blockSecond) {
+          blockSecond = false;
+          secondStarted = true;
+          await gate.future;
+        }
+      },
+    );
     final proxyHost = LinkHost(
       workspace: workspace,
       platform: proxyPlatform,
@@ -1655,9 +1672,89 @@ void main() {
     addTearDown(proxyHost.dispose);
     await proxyHost.load();
     await proxyHost.setEnabled(true);
-    final before = proxyPlatform.binds;
+    expect(proxyHost.status, LinkHostStatus.failed);
+
+    // Recover from failed status via proxy update.
     proxyPlatform.triggerProxyChange();
-    await _until(() => proxyPlatform.binds == before + 1);
+    await _until(() => proxyHost.status == LinkHostStatus.listening);
+
+    // Trigger two overlapping proxy changes: the second must rerun after the
+    // first completes instead of being dropped.
+    final before = proxyPlatform.binds;
+    blockSecond = true;
+    proxyPlatform.triggerProxyChange();
+    await _until(() => secondStarted);
+    proxyPlatform.triggerProxyChange();
+    gate.complete();
+    await _until(() => proxyPlatform.binds == before + 2);
+  });
+
+  test('notifyNetworkChanged respects denied guard, routes multi-pinned relays '
+      'to fallback, and reruns after in-flight heal probe', () async {
+    // 1) Denied relay must not trigger heal probing.
+    final deniedPlatform = _ProbeOverridePlatform();
+    deniedPlatform.network.relaysDenying[defaultLinkRelays.first] = 'banned';
+    final deniedHost = LinkHost(
+      workspace: workspace,
+      platform: deniedPlatform,
+      relayHeal: const Duration(hours: 1),
+    );
+    addTearDown(deniedHost.dispose);
+    await deniedHost.load();
+    await deniedHost.setEnabled(true);
+    await deniedHost.setPinnedRelays([defaultLinkRelays.first]);
+    deniedPlatform.probed.clear();
+    deniedHost.notifyNetworkChanged();
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(deniedPlatform.probed, isEmpty);
+
+    // 2) Multiple pinned relays must route to _fallBack (probing standby, not
+    // the active relay).
+    const r1 = 'https://relay-a.example.com';
+    const r2 = 'https://relay-b.example.com';
+    final multiPlatform = _ProbeOverridePlatform()..probeResult = false;
+    multiPlatform.network.relaysDown.add(r1);
+    final multiHost = LinkHost(
+      workspace: workspace,
+      platform: multiPlatform,
+      relayFailover: const Duration(hours: 1),
+      relayRecheck: const Duration(hours: 1),
+    );
+    addTearDown(multiHost.dispose);
+    await multiHost.load();
+    await multiHost.setEnabled(true);
+    await multiHost.setPinnedRelays([r1, r2]);
+    multiPlatform.probed.clear();
+    multiHost.notifyNetworkChanged();
+    await _until(() => multiPlatform.probed.contains(r2));
+    expect(multiPlatform.probed, isNot(contains(r1)));
+
+    // 3) Wake arriving mid-probe must trigger a fresh probe after the stale
+    // probe returns.
+    final firstProbe = Completer<bool>();
+    var calls = 0;
+    final stalePlatform = _GatedProbePlatform(
+      probe: (url) {
+        calls++;
+        if (calls == 1) return firstProbe.future;
+        return Future.value(false);
+      },
+    );
+    stalePlatform.network.relaysDown.add(defaultLinkRelays.first);
+    final staleHost = LinkHost(
+      workspace: workspace,
+      platform: stalePlatform,
+      relayHeal: const Duration(hours: 1),
+    );
+    addTearDown(staleHost.dispose);
+    await staleHost.load();
+    await staleHost.setEnabled(true);
+    await staleHost.setPinnedRelays([defaultLinkRelays.first]);
+    staleHost.notifyNetworkChanged();
+    expect(calls, 1, reason: 'first probe should start immediately');
+    staleHost.notifyNetworkChanged();
+    firstProbe.complete(false);
+    await _until(() => calls >= 2);
   });
 
   test(
@@ -1800,12 +1897,47 @@ class _WorkspaceDirectories extends ProjectWorkspaceDirectories {
 }
 
 class _ProxyAwarePlatform extends FakeLinkPlatform implements LinkProxyUpdates {
+  _ProxyAwarePlatform({this.onBind});
+
+  final Future<void> Function()? onBind;
   void Function()? _onProxyChanged;
 
   @override
   set onProxyChanged(void Function()? callback) => _onProxyChanged = callback;
 
   void triggerProxyChange() => _onProxyChanged?.call();
+
+  @override
+  Future<LinkNode> bind(
+    LinkIdentity identity, {
+    required List<String> relays,
+    required int port,
+    bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
+  }) async {
+    await onBind?.call();
+    return super.bind(
+      identity,
+      relays: relays,
+      port: port,
+      strictPort: strictPort,
+      portmap: portmap,
+      externalAddrs: externalAddrs,
+    );
+  }
+}
+
+class _GatedProbePlatform extends FakeLinkPlatform {
+  _GatedProbePlatform({required this.probe});
+
+  final Future<bool> Function(String url) probe;
+
+  @override
+  Future<bool> probeRelay(String url) {
+    probed.add(url);
+    return probe(url);
+  }
 }
 
 class _FailingWritePlatform extends FakeLinkPlatform {
