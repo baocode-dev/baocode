@@ -173,6 +173,7 @@ class _FakeKernel
   Future<void> loadUntil(String promptUuid) async {}
 
   void setLoadingHistory(bool loading) {
+    if (_events.isClosed) return;
     _loadingHistory = loading;
     _events.add(KernelInfoChanged(++_seq));
   }
@@ -181,6 +182,7 @@ class _FakeKernel
   KernelHealth get health => _health;
 
   void setHealth(KernelHealth next) {
+    if (_events.isClosed) return;
     _health = next;
     _events.add(KernelInfoChanged(++_seq));
   }
@@ -206,6 +208,7 @@ class _FakeKernel
   }
 
   void emitToolCall(String path, {ToolKind kind = ToolKind.edit}) {
+    if (_events.isClosed) return;
     _events.add(
       ItemUpserted(
         ++_seq,
@@ -216,16 +219,19 @@ class _FakeKernel
   }
 
   void emitTextDelta(String id, String text) {
+    if (_events.isClosed) return;
     _events.add(ItemUpserted(++_seq, id, AssistantTextItem(text)));
   }
 
   void emitError(String text) {
+    if (_events.isClosed) return;
     _events.add(
       ItemUpserted(++_seq, 'err-$_seq', NoticeItem(NoticeKind.error, text)),
     );
   }
 
   void emitInteraction(InteractionRequest request) {
+    if (_events.isClosed) return;
     _events.add(InteractionRequested(++_seq, request));
   }
 
@@ -359,6 +365,9 @@ void main() {
     void setupWorkspace({
       Duration stallDelay = const Duration(milliseconds: 40),
       Duration liveThrottleDuration = const Duration(milliseconds: 120),
+      Duration? doneReapDelay,
+      Duration? idleReapDelay,
+      DateTime Function()? clock,
       String? coordInitialModel,
       String coordInitialEffort = 'high',
       Set<String> restartingModels = const {},
@@ -424,6 +433,9 @@ void main() {
         cwd: '/repo',
         stallDelay: stallDelay,
         liveThrottleDuration: liveThrottleDuration,
+        doneReapDelay: doneReapDelay ?? const Duration(minutes: 5),
+        idleReapDelay: idleReapDelay ?? const Duration(minutes: 30),
+        clock: clock,
       );
       runtime = OrchestratorRuntime(
         host: host,
@@ -676,6 +688,162 @@ void main() {
       expect(runtime.snapshot.coordinatorPaused, isFalse);
       expect(coordKernel.receivedTurns.length, coordBefore + 1);
       expect(coordKernel.receivedTurns.last.text, contains('continue wrap-up'));
+    });
+
+    test('idle done worker is reaped past the delay and revived cold on the next wake', () async {
+      var now = DateTime(2026, 1, 1, 12);
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 30),
+        doneReapDelay: const Duration(minutes: 5),
+        idleReapDelay: const Duration(minutes: 30),
+        clock: () => now,
+      );
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '收割',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Reap check',
+      );
+      host.attachWorkerThread('收割', wThread);
+      await runtime.postMessage(from: '指挥官', text: '@收割 do things');
+      await Future<void>.delayed(Duration.zero);
+      expect(wKernel.receivedTurns, hasLength(1));
+      wKernel.finishLastTurn(reply: 'things done');
+      await Future<void>.delayed(Duration.zero);
+
+      // The worker posts [done]: its task is complete.
+      await runtime.postMessage(from: '收割', text: '@指挥官 [done] finished');
+      await Future<void>.delayed(Duration.zero);
+      expect(runtime.snapshot.memberByNameOrSession('收割')!.taskDone, isTrue);
+
+      // Not reaped before the delay: the session and its process are kept.
+      host.reapIdleWorkers();
+      expect(workspace.threads.contains(wThread), isTrue);
+      expect(wThread.session.isDisposed, isFalse);
+      expect(host.threadForMember('收割'), same(wThread));
+
+      now = now.add(const Duration(minutes: 4, seconds: 59));
+      host.reapIdleWorkers();
+      expect(workspace.threads.contains(wThread), isTrue);
+
+      // Past the delay: the session closes with its CLI process, the thread
+      // leaves the list, and only the board keeps the member.
+      now = now.add(const Duration(seconds: 2));
+      host.reapIdleWorkers();
+      expect(workspace.threads.contains(wThread), isFalse);
+      expect(wThread.session.isDisposed, isTrue);
+      expect(host.threadForMember('收割'), isNull);
+
+      // Waking it again revives it cold, on a new session that resumes the
+      // board's session id for it.
+      final before = spawnedKernels.length;
+      await runtime.postMessage(from: '指挥官', text: '@收割 one more slice');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length, before + 1);
+      final revived = host.threadForMember('收割')!;
+      expect(revived, isNot(same(wThread)));
+      expect(revived.session.kernel.id, 'claude-code');
+      expect(
+        spawnedKernels.last.receivedTurns.single.text,
+        contains('one more slice'),
+      );
+    });
+
+    test('parked worker is reaped only past the idle delay, never while working', () async {
+      var now = DateTime(2026, 1, 1, 12);
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 30),
+        doneReapDelay: const Duration(minutes: 5),
+        idleReapDelay: const Duration(minutes: 30),
+        clock: () => now,
+      );
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '驻留',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Park check',
+      );
+      host.attachWorkerThread('驻留', wThread);
+      await runtime.postMessage(from: '指挥官', text: '@驻留 first slice');
+      await Future<void>.delayed(Duration.zero);
+      expect(wKernel.receivedTurns, hasLength(1));
+
+      // At work: never reaped, whatever the clock says.
+      now = now.add(const Duration(minutes: 31));
+      host.reapIdleWorkers();
+      expect(workspace.threads.contains(wThread), isTrue);
+      expect(wThread.session.isDisposed, isFalse);
+
+      wKernel.finishLastTurn(reply: 'slice done');
+      await Future<void>.delayed(Duration.zero);
+
+      // Parked, not done: past the done delay, before the idle one.
+      now = now.add(const Duration(minutes: 10));
+      host.reapIdleWorkers();
+      expect(workspace.threads.contains(wThread), isTrue);
+
+      // Paused: parked by the user on purpose, never reaped.
+      await runtime.pauseMember('驻留');
+      now = now.add(const Duration(minutes: 21));
+      host.reapIdleWorkers();
+      expect(workspace.threads.contains(wThread), isTrue);
+      expect(wThread.session.isDisposed, isFalse);
+
+      // Resumed and parked again: the idle clock starts over, then the
+      // worker is reaped once the idle delay is past.
+      await runtime.resumeMember('驻留', text: 'carry on');
+      await Future<void>.delayed(Duration.zero);
+      wKernel.finishLastTurn(reply: 'carried on');
+      await Future<void>.delayed(Duration.zero);
+      now = now.add(const Duration(minutes: 31));
+      host.reapIdleWorkers();
+      expect(workspace.threads.contains(wThread), isTrue);
+      now = now.add(const Duration(minutes: 31));
+      host.reapIdleWorkers();
+      expect(workspace.threads.contains(wThread), isFalse);
+      expect(wThread.session.isDisposed, isTrue);
+    });
+
+    test('killing a worker closes its session with its process', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '刀下',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Kill check',
+      );
+      host.attachWorkerThread('刀下', wThread);
+      await runtime.postMessage(from: '指挥官', text: '@刀下 begin');
+      await Future<void>.delayed(Duration.zero);
+      expect(wKernel.receivedTurns, hasLength(1));
+
+      await runtime.recordKill('刀下');
+      await Future<void>.delayed(Duration.zero);
+      expect(workspace.threads.contains(wThread), isFalse);
+      expect(wThread.session.isDisposed, isTrue);
+      expect(host.threadForMember('刀下'), isNull);
+      expect(
+        runtime.snapshot.memberByNameOrSession('刀下')!.status,
+        OrchestratorLiveStatus.killed,
+      );
     });
 
     test('0-token Stall Watchdog detects idle deadlock, caps at 3 per head, and skips paused/closed boards', () async {

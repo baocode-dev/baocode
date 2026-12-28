@@ -5429,6 +5429,23 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  /// Ends an orchestrator worker [thread]'s live conversation and takes it
+  /// off the list: its CLI process is closed, and nothing of it kept in
+  /// memory. What it did stays in its kept session, the id of which the
+  /// orchestrator board holds, so a later wake or resume opens it anew. The
+  /// session catalog is left alone: the conversation itself is kept, unlike
+  /// [delete]. The orchestrator reaps idle workers with this. One shown in a
+  /// pane or an IDE chat is left alone: the user may be reading it.
+  void closeOrchestratorWorker(AgentThread thread) {
+    if (_disposed || !_threads.contains(thread)) return;
+    if (!isOrchestratorWorkerThread(thread)) return;
+    if (_hasPane(thread) ||
+        _ideChats.values.any((tabs) => tabs.contains(thread))) {
+      return;
+    }
+    _discard(thread);
+  }
+
   /// The agents with a turn under way since last seen: one that ends
   /// without the usage limit has gone on, nothing to continue then.
   final Set<AgentThread> _turnsRun = {};
