@@ -408,6 +408,7 @@ class AgentThread {
   _Snapshot get _snapshot => (
     status: status,
     background: runsInBackground,
+    subagents: hasRunningSubagents,
     lastCompletedSeq: _completedSeq,
     title: title,
     lastUserMessage: lastUserMessage,
@@ -425,6 +426,7 @@ class AgentThread {
 typedef _Snapshot = ({
   ThreadStatus status,
   bool background,
+  bool subagents,
   int lastCompletedSeq,
   String title,
   String? lastUserMessage,
@@ -5033,14 +5035,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Whether [thread] is a delegated child conversation started via
   /// `session_new` (an attached child with `at == null`), excluding
   /// user-initiated `/btw` side questions (which record the forked item id in
-  /// `at`) and detached conversations.
+  /// `at`), detached conversations, and children whose parent is gone.
   bool isDelegatedChildThread(AgentThread thread) {
-    if (_pendingAsides.containsKey(thread)) return true;
+    if (_pendingAsides[thread] case (:final parent, from: _)) {
+      return _threads.contains(parent);
+    }
     final id = thread.id;
     if (id == null) return false;
     return switch (_asides[id]) {
-      (:final at, parent: _, from: _) => at == null,
-      null => false,
+      (:final parent, from: _, at: null) => _threadWithId(parent) != null,
+      _ => false,
     };
   }
 
