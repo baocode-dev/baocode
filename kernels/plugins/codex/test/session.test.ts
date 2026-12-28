@@ -79,6 +79,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       tid = params.threadId;
       reply({
         thread:{id:tid},
+        ...(tid === "saved-plan" ? { collaborationMode: { mode: "plan", settings: { model: "test" } } } : {}),
         ...(process.env.RESUME_SERVICE_TIER ? { serviceTier: process.env.RESUME_SERVICE_TIER } : {}),
       }); break;
     case "thread/unsubscribe":
@@ -408,6 +409,38 @@ describe("Codex integrated session", () => {
     await send("retry");
     expect(ended()[0].interrupted).toBe(true);
     expect(requests("thread/start")).toHaveLength(0);
+  });
+
+  test("resuming a saved plan syncs the selected mode on the first turn", async () => {
+    const { session, emit, send, requests } = await make({
+      resume: { id: "saved-plan", title: "Saved", cwd: "/project", updatedAt: 0 },
+      settings: { mode: "agent" },
+    });
+    await session.prepare!(emit);
+    await send("implement");
+    await send("continue");
+    const [first, next] = requests("turn/start").map((m) => m.params);
+    expect(first).toMatchObject({
+      threadId: "saved-plan",
+      sandboxPolicy: { type: "workspaceWrite" },
+      collaborationMode: { mode: "default", settings: { model: "test" } },
+    });
+    expect(next.collaborationMode).toBeUndefined();
+  });
+
+  test("resume without mode metadata honors the mode selected after prepare", async () => {
+    const { session, emit, send, requests } = await make({
+      resume: { id: "legacy", title: "Saved", cwd: "/project", updatedAt: 0 },
+      settings: { mode: "plan" },
+    });
+    await session.prepare!(emit);
+    await session.select!("mode", "ask");
+    await send("explain");
+    expect(requests("turn/start")[0].params).toMatchObject({
+      threadId: "legacy",
+      sandboxPolicy: { type: "readOnly" },
+      collaborationMode: { mode: "default" },
+    });
   });
 
   test("Plan mode omits collaborationMode instead of sending a placeholder model when catalog fails", async () => {

@@ -629,7 +629,7 @@ class CodexSession implements KernelSession {
   private selectedPermission: string;
   private contextUsed = 0;
   private pendingPlan?: { id: string; text: string };
-  private inPlanMode = false;
+  private needsDefaultModeSync = false;
   private manualCompact = false;
   private hasServerModels = false;
   private modelRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1610,7 +1610,7 @@ class CodexSession implements KernelSession {
           params.serviceTier = desiredServiceTier;
         }
         const plan = this.selectedMode === "plan";
-        if ((plan || this.inPlanMode) && requestedModel) {
+        if ((plan || this.needsDefaultModeSync) && requestedModel) {
           params.collaborationMode = {
             mode: plan ? "plan" : "default",
             settings: {
@@ -1630,7 +1630,7 @@ class CodexSession implements KernelSession {
             typeof params.serviceTier === "string" ? params.serviceTier : null;
         }
         this.threadHasRollout = true;
-        this.inPlanMode = plan && !!requestedModel;
+        if (params.collaborationMode) this.needsDefaultModeSync = plan;
         this.acceptTurnId(turn.id, started.turn?.id);
         const subInterrupted = await subTurnDone;
         if (this.activeTurnId !== turn.id) return;
@@ -2197,7 +2197,7 @@ class CodexSession implements KernelSession {
     this.threadPromise = null;
     this.lastTotalUsage = null;
     this.contextUsed = 0;
-    this.inPlanMode = false;
+    this.needsDefaultModeSync = false;
     this.pendingPlan = undefined;
     this.turnIds.clear();
     this.extraTurnItems.clear();
@@ -3102,6 +3102,9 @@ class CodexSession implements KernelSession {
           { syncSelection: true },
         );
         this.threadId = res.thread?.id ?? resumeId;
+        // Codex can retain Plan across processes. Older servers may omit the
+        // mode on resume, so explicitly sync it on the next turn either way.
+        this.needsDefaultModeSync = true;
         this.historyMode = res.thread?.historyMode;
         // The shared chat replays BaoCode's SessionStore itself. Direct
         // catalog sessions need the persisted Codex history, exactly once.
@@ -3263,6 +3266,7 @@ class CodexSession implements KernelSession {
       emit,
     );
     this.threadId = id;
+    this.needsDefaultModeSync = false;
     this.historyMode = started.thread?.historyMode;
     this.loadedHistory = true;
     this.appliedContextWindow = targetContextWindow ?? null;
