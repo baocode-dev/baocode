@@ -25,24 +25,30 @@ export const DEFAULT_OUT_PATH = 'CONTRIBUTORS.md';
 export const CORE_MAINTAINERS = Object.freeze(['leookun', 'kun6687']);
 export const RUBRIC_KEYS = Object.freeze(['impact', 'design', 'craft', 'verification', 'scope']);
 
-export const TIER_MULTIPLIERS = Object.freeze({
-  trivial: 0.25,
-  small: 0.6,
-  standard: 1.0,
-  major: 1.5,
-  critical: 2.0,
-});
+export const TIER_MULTIPLIERS = Object.freeze(
+  Object.assign(Object.create(null), {
+    trivial: 0.25,
+    small: 0.6,
+    standard: 1.0,
+    major: 1.5,
+    critical: 2.0,
+  }),
+);
 
-export const POLISH_FACTORS = Object.freeze({
-  clean: 1.0,
-  minor: 0.9,
-  major: 0.65,
-});
+export const POLISH_FACTORS = Object.freeze(
+  Object.assign(Object.create(null), {
+    clean: 1.0,
+    minor: 0.9,
+    major: 0.65,
+  }),
+);
 
-export const ISSUE_POINTS = Object.freeze({
-  issue_standard: 5,
-  issue_root_cause: 12,
-});
+export const ISSUE_POINTS = Object.freeze(
+  Object.assign(Object.create(null), {
+    issue_standard: 5,
+    issue_root_cause: 12,
+  }),
+);
 
 export const PR_STATES = new Set(['merged', 'superseded', 'closed']);
 export const ISSUE_STATES = new Set(['open', 'closed']);
@@ -69,14 +75,13 @@ const BOT_LOGINS = new Set([
 const CONVENTIONAL_TITLE_RE =
   /^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)(\([^()]+\))?!?: \S/;
 
-// Hard privacy guards: reject private repository references while allowing
-// public companion repos (e.g. baocode-dev/baocode, baocode-dev/bash-exe,
-// baocode-dev/relay, baocode-dev/people).
-const PRIVATE_LEAK_PATTERNS = [
-  /baocode-dev[/:](?:mobile|private|internal|server-private|baocode-mobile|ios|android|secret)[a-z0-9._-]*(?:\.git|\/|#|\b)/i,
-  /github\.com[/:]baocode-dev\/(?:mobile|private|internal|server-private|baocode-mobile|ios|android|secret)[a-z0-9._-]*/i,
-  /(?:ssh:\/\/|git@)github\.com[/:]baocode-dev\/(?!baocode(?:\.git|[/?#.\s)'"\]]|$))[a-z0-9._-]+/i,
-];
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?$/;
+
+// Explicit allowlist of public baocode-dev/<repo> repositories.
+// ANY other baocode-dev/<repo> reference (including private/internal repos,
+// HTTPS/SSH URLs, or bare slugs) is hard-rejected.
+export const PUBLIC_ORG_REPOS = new Set(['baocode', 'bash-exe', 'iroh', 'relay']);
+const ORG_REPO_REF_RE = /\bbaocode-dev[/:]([a-z0-9._-]+)/gi;
 
 const SPECIALTY_RULES = [
   { name: 'chat', pattern: /^(?:lib|test)\/chat\// },
@@ -128,11 +133,12 @@ export function isBotLogin(login) {
  */
 export function assertNoPrivateLeaks(value, path = '$') {
   if (typeof value === 'string') {
-    for (const pattern of PRIVATE_LEAK_PATTERNS) {
-      const match = value.match(pattern);
-      if (match) {
+    for (const match of value.matchAll(ORG_REPO_REF_RE)) {
+      const rawRepo = match[1].toLowerCase().replace(/\.+$/, '');
+      const repoName = rawRepo.replace(/\.git$/i, '');
+      if (!PUBLIC_ORG_REPOS.has(repoName)) {
         throw new Error(
-          `Privacy leak rejected at ${path}: forbidden private repository reference "${match[0]}"`,
+          `Privacy leak rejected at ${path}: forbidden non-public repository reference "${match[0]}"`,
         );
       }
     }
@@ -291,6 +297,9 @@ export function computePoints(record) {
     }
     let quality = 0;
     for (const key of RUBRIC_KEYS) {
+      if (!Object.hasOwn(rubric, key)) {
+        throw new Error(`Missing rubric.${key} for ${record.id || '(unknown)'}`);
+      }
       const val = rubric[key];
       if (!Number.isInteger(val) || val < 0 || val > 20) {
         throw new Error(
@@ -299,15 +308,18 @@ export function computePoints(record) {
       }
       quality += val;
     }
-    const multiplier = TIER_MULTIPLIERS[record.tier];
-    if (multiplier === undefined) {
+    if (typeof record.tier !== 'string' || !Object.hasOwn(TIER_MULTIPLIERS, record.tier)) {
       throw new Error(`Invalid PR tier "${record.tier}" for ${record.id || '(unknown)'}`);
     }
-    const polishFactor = POLISH_FACTORS[record.polish];
-    if (polishFactor === undefined) {
+    const multiplier = TIER_MULTIPLIERS[record.tier];
+    if (typeof record.polish !== 'string' || !Object.hasOwn(POLISH_FACTORS, record.polish)) {
       throw new Error(`Invalid PR polish "${record.polish}" for ${record.id || '(unknown)'}`);
     }
+    const polishFactor = POLISH_FACTORS[record.polish];
     const points = record.state === 'closed' ? 0 : round1(quality * multiplier * polishFactor);
+    if (!Number.isFinite(points)) {
+      throw new Error(`Computed non-finite points for ${record.id || '(unknown)'}`);
+    }
     return { quality, multiplier, polishFactor, points };
   }
 
@@ -315,9 +327,12 @@ export function computePoints(record) {
     if (!ISSUE_STATES.has(record.state)) {
       throw new Error(`Invalid issue state "${record.state}" for ${record.id || '(unknown)'}`);
     }
-    const points = ISSUE_POINTS[record.tier];
-    if (points === undefined) {
+    if (typeof record.tier !== 'string' || !Object.hasOwn(ISSUE_POINTS, record.tier)) {
       throw new Error(`Invalid issue tier "${record.tier}" for ${record.id || '(unknown)'}`);
+    }
+    const points = ISSUE_POINTS[record.tier];
+    if (!Number.isFinite(points)) {
+      throw new Error(`Computed non-finite points for ${record.id || '(unknown)'}`);
     }
     return { points };
   }
@@ -461,8 +476,8 @@ function validateRecord(record, index) {
   if (record.id !== expectedId) {
     throw new Error(`${loc}: id "${record.id}" must equal "${expectedId}"`);
   }
-  if (typeof record.author !== 'string' || !record.author.trim()) {
-    throw new Error(`${loc} (${record.id}): author must be a non-empty string`);
+  if (typeof record.author !== 'string' || !GITHUB_LOGIN_RE.test(record.author)) {
+    throw new Error(`${loc} (${record.id}): author "${record.author}" is not a valid GitHub login`);
   }
   if (typeof record.title !== 'string' || !record.title.trim()) {
     throw new Error(`${loc} (${record.id}): title must be a non-empty string`);
@@ -542,8 +557,11 @@ export function validateLedger(ledger) {
     throw new Error('ledger.contributions must be an array');
   }
   if (ledger.coreMaintainers !== undefined) {
-    if (!Array.isArray(ledger.coreMaintainers) || ledger.coreMaintainers.some((m) => typeof m !== 'string')) {
-      throw new Error('ledger.coreMaintainers must be an array of strings');
+    if (
+      !Array.isArray(ledger.coreMaintainers) ||
+      ledger.coreMaintainers.some((m) => typeof m !== 'string' || !GITHUB_LOGIN_RE.test(m))
+    ) {
+      throw new Error('ledger.coreMaintainers must be an array of valid GitHub logins');
     }
   }
 
@@ -696,7 +714,7 @@ export function recomputeLedger(inputLedger, { now } = {}) {
     const cleanMergeRate = prCount > 0 ? round3(cleanCount / prCount) : null;
 
     const tier = computeContributorTier({ totalPoints, avgQuality, avgDesign, prCount });
-    if (tier && tier in tierCounts) tierCounts[tier] += 1;
+    if (tier && Object.hasOwn(tierCounts, tier)) tierCounts[tier] += 1;
 
     const highlights = [...bucket.creditedPrs]
       .sort((a, b) => b.points - a.points || b.quality - a.quality || b.number - a.number)
@@ -818,18 +836,48 @@ export function upsertRecords(ledger, incomingRecords, options = {}) {
   );
 }
 
-function escapeMdCell(text) {
+/**
+ * Applies a live-scored PR or Issue record to an existing ledger while
+ * protecting audited (`ai` / `manual`) scores from being downgraded by a
+ * `heuristic_pending_ai` fallback.
+ */
+export function applyLiveScoreToLedger(ledger, record, options = {}) {
+  const base = ledger && typeof ledger === 'object' ? ledger : createEmptyLedger();
+  const normalized = normalizeRecord(record);
+  if (normalized.scoringMode === 'heuristic_pending_ai') {
+    const existing = (Array.isArray(base.contributions) ? base.contributions : []).find(
+      (c) => c && c.id === normalized.id,
+    );
+    if (existing && (existing.scoringMode === 'ai' || existing.scoringMode === 'manual')) {
+      return {
+        ledger: base,
+        skippedDowngrade: true,
+        existing,
+        reason: `Preserved existing ${existing.scoringMode} score for ${normalized.id}; skipping heuristic_pending_ai downgrade`,
+      };
+    }
+  }
+  return {
+    ledger: upsertRecords(base, [normalized], options),
+    skippedDowngrade: false,
+  };
+}
+
+function normalizeMdCell(text) {
   return String(text ?? '')
     .replace(/\r?\n+/g, ' ')
-    .replace(/\|/g, '\\|')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-function truncateText(text, maxLen) {
-  const clean = escapeMdCell(text);
-  if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, maxLen - 1)}…`;
+export function escapeMdCell(text) {
+  return normalizeMdCell(text).replace(/[\\|`<>[\]]/g, (ch) => `\\${ch}`);
+}
+
+export function truncateText(text, maxLen) {
+  const normalized = normalizeMdCell(text);
+  const truncated = normalized.length <= maxLen ? normalized : `${normalized.slice(0, maxLen - 1)}…`;
+  return truncated.replace(/[\\|`<>[\]]/g, (ch) => `\\${ch}`);
 }
 
 function formatNumber(n) {
@@ -915,9 +963,11 @@ export function renderContributorsMarkdown(ledger) {
   return lines.join('\n');
 }
 
-function neutralizeDelimiter(text, tag) {
+export function neutralizeDelimiter(text, tag) {
   const safe = String(text ?? '');
-  return safe.replace(new RegExp(`</?${tag}>`, 'gi'), (m) => m.replace('<', '&lt;').replace('>', '&gt;'));
+  return safe.replace(new RegExp(`</?\\s*${tag}(?:\\s[^>]*)?>`, 'gi'), (m) =>
+    m.replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+  );
 }
 
 function truncateUtf8(text, maxBytes) {
@@ -971,7 +1021,7 @@ export function parseScorerResponse(rawText, kind = 'pr') {
     throw new Error('Scorer response missing non-empty summary');
   }
   const summary = parsed.summary.trim().replace(/\s+/g, ' ');
-  if (/<\/?UNTRUSTED_(?:PR|ISSUE)_DATA>/i.test(summary)) {
+  if (/<\/?\s*UNTRUSTED_(?:PR|ISSUE)_DATA(?:\s[^>]*)?>/i.test(summary)) {
     throw new Error('Scorer summary contains untrusted delimiter tags');
   }
   const cleanSummary = summary.length > 240 ? `${summary.slice(0, 239)}…` : summary;
@@ -982,16 +1032,19 @@ export function parseScorerResponse(rawText, kind = 'pr') {
     }
     const rubric = {};
     for (const key of RUBRIC_KEYS) {
+      if (!Object.hasOwn(parsed.rubric, key)) {
+        throw new Error(`Scorer PR rubric.${key} is missing`);
+      }
       const val = parsed.rubric[key];
       if (!Number.isInteger(val) || val < 0 || val > 20) {
         throw new Error(`Scorer PR rubric.${key} must be an integer in 0..20 (got ${JSON.stringify(val)})`);
       }
       rubric[key] = val;
     }
-    if (!(parsed.tier in TIER_MULTIPLIERS)) {
+    if (typeof parsed.tier !== 'string' || !Object.hasOwn(TIER_MULTIPLIERS, parsed.tier)) {
       throw new Error(`Scorer PR tier "${parsed.tier}" is invalid`);
     }
-    if (!(parsed.polish in POLISH_FACTORS)) {
+    if (typeof parsed.polish !== 'string' || !Object.hasOwn(POLISH_FACTORS, parsed.polish)) {
       throw new Error(`Scorer PR polish "${parsed.polish}" is invalid`);
     }
     return {
@@ -1002,7 +1055,7 @@ export function parseScorerResponse(rawText, kind = 'pr') {
     };
   }
 
-  if (!(parsed.tier in ISSUE_POINTS)) {
+  if (typeof parsed.tier !== 'string' || !Object.hasOwn(ISSUE_POINTS, parsed.tier)) {
     throw new Error(`Scorer issue tier "${parsed.tier}" is invalid`);
   }
   return {
@@ -1110,6 +1163,7 @@ async function githubFetch(path, { accept = 'application/vnd.github+json', rawTe
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
   if (token) {
     const res = await fetch(`https://api.github.com${path}`, {
+      signal: AbortSignal.timeout(30_000),
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: accept,
@@ -1126,7 +1180,11 @@ async function githubFetch(path, { accept = 'application/vnd.github+json', rawTe
 
   // Local fallback via `gh api` (no shell interpolation).
   const ghArgs = ['api', path, '-H', `Accept: ${accept}`, '-H', 'X-GitHub-Api-Version: 2022-11-28'];
-  const stdout = execFileSync('gh', ghArgs, { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+  const stdout = execFileSync('gh', ghArgs, {
+    encoding: 'utf8',
+    maxBuffer: 20 * 1024 * 1024,
+    timeout: 30_000,
+  });
   return rawText ? stdout : JSON.parse(stdout);
 }
 
@@ -1205,11 +1263,70 @@ function buildIssuePrompt({ issue }) {
   };
 }
 
+function isBlockedIpv4(ip) {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function isBlockedHost(hostname) {
+  const host = String(hostname || '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (isBlockedIpv4(host)) return true;
+  if (host === '::1' || host === '::' || /^0+:0+:0+:0+:0+:0+:0+:[01]$/.test(host)) return true;
+  if (/^fe[89ab][0-9a-f]:/i.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host)) return true;
+
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or URL-normalized ::ffff:7f00:1)
+  const mappedDotted = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+  if (mappedDotted) return isBlockedIpv4(mappedDotted[1]);
+  const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16);
+    const lo = parseInt(mappedHex[2], 16);
+    return isBlockedIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+  }
+  return false;
+}
+
+/**
+ * Validates CONTRIBUTOR_SCORER_BASE_URL against SSRF: requires https: and
+ * rejects loopback, link-local, and RFC1918 private addresses.
+ */
+export function validateScorerBaseUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw new Error(`Invalid CONTRIBUTOR_SCORER_BASE_URL: "${rawUrl}"`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`CONTRIBUTOR_SCORER_BASE_URL must use https: (got "${parsed.protocol}")`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('CONTRIBUTOR_SCORER_BASE_URL must not contain embedded credentials');
+  }
+  if (isBlockedHost(parsed.hostname)) {
+    throw new Error(`CONTRIBUTOR_SCORER_BASE_URL host "${parsed.hostname}" is blocked (loopback/link-local/private)`);
+  }
+  return parsed.href.replace(/\/+$/, '');
+}
+
 async function callAiScorer(prompt, kind) {
   const apiKey = (process.env.CONTRIBUTOR_SCORER_API_KEY || '').trim();
   if (!apiKey) return null;
 
-  const baseUrl = (process.env.CONTRIBUTOR_SCORER_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const baseUrl = validateScorerBaseUrl(
+    process.env.CONTRIBUTOR_SCORER_BASE_URL || 'https://api.openai.com/v1',
+  );
   const model = (process.env.CONTRIBUTOR_SCORER_MODEL || 'gpt-4o-mini').trim();
   const endpoint = `${baseUrl}/chat/completions`;
 
@@ -1537,8 +1654,12 @@ export async function main(argv = process.argv.slice(2)) {
       return 0;
     }
     if (values.write) {
-      const ledger = upsertRecords(readLedgerOrEmpty(values.ledger), [res.record]);
-      writeLedgerAndMarkdown(ledger, values.ledger, values.out);
+      const applied = applyLiveScoreToLedger(readLedgerOrEmpty(values.ledger), res.record);
+      if (applied.skippedDowngrade) {
+        console.log(applied.reason);
+      } else {
+        writeLedgerAndMarkdown(applied.ledger, values.ledger, values.out);
+      }
     }
     console.log(JSON.stringify(res.record, null, 2));
     return 0;
@@ -1573,8 +1694,12 @@ export async function main(argv = process.argv.slice(2)) {
       return 0;
     }
     if (values.write) {
-      const ledger = upsertRecords(readLedgerOrEmpty(values.ledger), [res.record]);
-      writeLedgerAndMarkdown(ledger, values.ledger, values.out);
+      const applied = applyLiveScoreToLedger(readLedgerOrEmpty(values.ledger), res.record);
+      if (applied.skippedDowngrade) {
+        console.log(applied.reason);
+      } else {
+        writeLedgerAndMarkdown(applied.ledger, values.ledger, values.out);
+      }
     }
     console.log(JSON.stringify(res.record, null, 2));
     return 0;

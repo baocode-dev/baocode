@@ -37,7 +37,7 @@ Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-de
 | 25 | [@duzefu](https://github.com/duzefu) | **B** | **109.6** | 2 | 1 | 70.5 | 14 | 0% | `editor`, `l10n`, `chat` | [#1358](https://github.com/baocode-dev/baocode/pull/1358) fix(chat): resolve remote ~/ and support direct… |
 | 26 | [@wzh2545498854](https://github.com/wzh2545498854) | **B** | **90** | 0 | 18 | — | — | — | — | 18 accepted issues |
 | 27 | [@payAgain](https://github.com/payAgain) | **A** | **87** | 1 | 1 | 82 | 16 | 100% | — | [#1746](https://github.com/baocode-dev/baocode/pull/1746) feat(sidebar): import dropped folders as chat p… |
-| 28 | [@Jialeiv](https://github.com/Jialeiv) | **A** | **81** | 1 | 0 | 90 | 18 | 0% | `workbench`, `kernels` | [#1487](https://github.com/baocode-dev/baocode/pull/1487) fix(claude_code): preserve [1m] model launch, c… |
+| 28 | [@Jialeiv](https://github.com/Jialeiv) | **A** | **81** | 1 | 0 | 90 | 18 | 0% | `workbench`, `kernels` | [#1487](https://github.com/baocode-dev/baocode/pull/1487) fix(claude_code): preserve \[1m\] model launch, c… |
 | 29 | [@duyaofei](https://github.com/duyaofei) | **B** | **73.4** | 1 | 1 | 76 | 16 | 0% | — | [#1305](https://github.com/baocode-dev/baocode/pull/1305) fix(appearance): resolve Linux code fonts under… |
 | 30 | [@wangbingnan136](https://github.com/wangbingnan136) | **B** | **71.2** | 1 | 0 | 73 | 14 | 0% | `kernels` | [#1680](https://github.com/baocode-dev/baocode/pull/1680) fix(codex): restore native history and rewind p… |
 | 31 | [@lkfd246](https://github.com/lkfd246) | **B** | **69.8** | 1 | 1 | 72 | 14 | 0% | `l10n`, `workbench` | [#1703](https://github.com/baocode-dev/baocode/pull/1703) feat(sidebar): add an optional folder tree for … |

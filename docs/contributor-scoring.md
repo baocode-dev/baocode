@@ -91,7 +91,7 @@ Real-time updates run via [`.github/workflows/contributor_score.yml`](../.github
    - `workflow_dispatch` (manual PR/issue scoring or full recompute)
 2. **Security**:
    - Always checks out `main` (`ref: main`) — never untrusted PR code.
-   - All PR/issue titles, bodies, and diffs (bounded to 40 KB) are wrapped in `<UNTRUSTED_PR_DATA>` / `<UNTRUSTED_ISSUE_DATA>` delimiters with tag neutralization and strict JSON schema validation to defeat prompt injection.
+   - All PR/issue titles, bodies, and diffs (PR diffs bounded to 40 KB, issue bodies bounded to 16 KB) are wrapped in `<UNTRUSTED_PR_DATA>` / `<UNTRUSTED_ISSUE_DATA>` delimiters with tag neutralization and strict JSON schema validation to defeat prompt injection.
    - Hard-rejects any private repository reference or non-public repo URL.
 3. **AI Scorer & Deterministic Fallback**:
    - When optional repository secrets `CONTRIBUTOR_SCORER_API_KEY` (+ optional `CONTRIBUTOR_SCORER_BASE_URL`, `CONTRIBUTOR_SCORER_MODEL`) are configured, calls an OpenAI-compatible `/chat/completions` endpoint (`scoringMode: "ai"`).
@@ -179,6 +179,6 @@ $$\text{points} = \text{round}(Q \times M \times P,\ 1)$$
 ### 实时评分与增量更新
 
 - **GitHub Action 自动触发**：`.github/workflows/contributor_score.yml` 在 PR 合入（`pull_request_target` + `merged == true`）和 Issue 被标记 `accepted` 时自动运行，始终只检出 `main` 分支，不执行 PR 代码。
-- **防 Prompt 注入**：PR 标题、正文和截断至 40KB 的 diff 全部包裹在 `<UNTRUSTED_PR_DATA>` 隔离边界中，响应经严格 JSON Schema 校验。
+- **防 Prompt 注入**：PR 标题、正文与截断至 40 KB 的 diff（以及截断至 16 KB 的 Issue 正文）全部包裹在 `<UNTRUSTED_PR_DATA>` / `<UNTRUSTED_ISSUE_DATA>` 隔离边界中，响应经严格 JSON Schema 校验。
 - **可选 AI + 确定性降级**：配置 `CONTRIBUTOR_SCORER_API_KEY`（及可选 `CONTRIBUTOR_SCORER_BASE_URL` / `CONTRIBUTOR_SCORER_MODEL`）即启用 OpenAI 兼容模型实时评分；未配置或网络异常时自动降级为保守的确定性基线（`heuristic_pending_ai`），绝不阻塞 CI。
 - **双盲复核覆盖（`bc-orch`）**：维护者或双盲审查流水线可随时通过 `node tool/score_contributors.mjs upsert --in <records.json>` 覆盖更新精确评分并重算 `contributors/ledger.json` 与 `CONTRIBUTORS.md`。
