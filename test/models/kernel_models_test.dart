@@ -1062,7 +1062,7 @@ void main() {
     await pumpEventQueue();
     kernel.send(const KernelTurn(id: 'u2', text: 'and this'));
     await pumpEventQueue();
-    expect(first.users.map((u) => u['uuid']), ['u1', 'u2']);
+    expect(first.users.map((u) => u['uuid']), ['u1']);
 
     kernel.model.select('@other/m');
     await pumpEventQueue();
@@ -1070,10 +1070,13 @@ void main() {
     await pumpEventQueue();
     expect(ended, ['u1']);
     expect(first.closed, isTrue);
-    expect(first.users.map((u) => u['uuid']), ['u1', 'u2']);
+    expect(first.users.map((u) => u['uuid']), ['u1']);
     expect(launches, hasLength(2));
     expect(launches.last.resume, 's1');
     expect(launches.last.model, 'm');
+    expect(clis.last.users.map((u) => u['uuid']), ['u2']);
+    clis.last.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await pumpEventQueue();
     expect(clis.last.users.map((u) => u['uuid']), ['u2', 'u3']);
     kernel.dispose();
   });
@@ -1088,6 +1091,15 @@ void main() {
     clis.last.push({'type': 'system', 'subtype': 'init', 'session_id': 's1'});
     await pumpEventQueue();
     kernel.send(const KernelTurn(id: 'u2', text: 'and this'));
+    await pumpEventQueue();
+    expect(launches, hasLength(1));
+    expect(clis.single.closed, isFalse);
+    expect(clis.single.users.map((u) => u['uuid']), ['u1']);
+    clis.single.push({
+      'type': 'result',
+      'subtype': 'success',
+      'is_error': false,
+    });
     await pumpEventQueue();
     expect(launches, hasLength(1));
     expect(clis.single.closed, isFalse);

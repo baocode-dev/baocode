@@ -145,20 +145,27 @@ void main() {
         )
         .topFadeAmount!();
 
+    // Below the top fade (4..36): full unfaded brightness for reference.
+    await put(40);
+    final whole = await brightness(40);
+
     // Stuck once it is less than 24 from the top (as far as from the
     // sides, the chat's gutter): the copy takes over under the list's top
     // fade, as its message was, the list shown below it.
     await put(24.5);
     final inList = await brightness(24.5);
+    expect(inList, lessThan(whole - 0.5));
     await put(23.5);
     expect(await brightness(23.5), closeTo(inList, 1.5));
     expect(copyFade(_TwoTurnFeed.second), closeTo(63 / 64, 0.001));
     expect(listFade(), closeTo(1 / 64, 0.001));
 
-    // Whole, and the list faded out below it, 32 on: as bright, its top
-    // below the list's fade already where it was taken over.
+    // Whole, and the list faded out below it, 32 on: back to full
+    // brightness once its own top fade has cleared.
     await put(-8.5);
-    expect(await brightness(24), closeTo(inList, 1.5));
+    final settled = await brightness(24);
+    expect(settled, closeTo(whole, 0.5));
+    expect(settled, greaterThan(inList));
     expect(copyFade(_TwoTurnFeed.second), 0);
     expect(listFade(), 1);
 
