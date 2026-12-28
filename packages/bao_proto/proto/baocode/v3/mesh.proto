@@ -285,7 +285,7 @@ message RendezvousEnvelope {
   // derivation to prevent precomputation; optional context for PAKE).
   bytes salt = 4;
 
-  // Optional PAKE protocol message (CPace/SPAKE2) for two-leg key exchange.
+  // Optional PAKE protocol message (CPace/SPAKE2) for multi-leg (2- or 3-round) key exchange.
   bytes pake_msg = 5;
 
   // 24-byte random XChaCha20-Poly1305 nonce.

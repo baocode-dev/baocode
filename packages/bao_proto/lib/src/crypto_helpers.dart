@@ -53,42 +53,85 @@ const String domainApprovalSig = 'baocode/approval-sig/v1';
 /// Canonical domain-separation prefix for symmetric 6-digit SAS derivation.
 const String sasDomainV3 = 'baocode-sas-v3';
 
-final RegExp _crockfordStripPattern = RegExp(r'[-\s]+');
-final RegExp _crockfordAlphabetPattern = RegExp(r'^[0-9A-HJKMNP-TV-Z]+$');
+/// Expected raw Ed25519 public key length in bytes for SAS derivation.
+const int sasPublicKeyBytes = 32;
+
+/// Expected random nonce length in bytes for SAS derivation.
+const int sasNonceBytes = 16;
+
 final RegExp _lowerHex32Pattern = RegExp(r'^[0-9a-f]{32}$');
 
 /// Normalizes a human-entered Crockford Base32 pairing code identically on all
 /// peers before passing its UTF-8 bytes into Argon2id:
 ///
-/// 1. Strips ASCII hyphens (`-`) and whitespace (` `, `\t`, `\r`, `\n`).
-/// 2. Uppercases ASCII letters (`a`–`z` -> `A`–`Z`).
-/// 3. Maps lookalike characters: `I`/`L` -> `1`, `O` -> `0`.
-/// 4. Validates the Crockford Base32 alphabet `[0-9A-HJKMNP-TV-Z]`.
-/// 5. Validates [expectedLength] when non-null (defaults to [pairingCodeLength]).
+/// 1. Rejects any non-ASCII code unit (`> 0x7F`).
+/// 2. Strips ASCII hyphens (`-`) and ASCII whitespace (` `, `\t`, `\r`, `\n`).
+/// 3. Uppercases ASCII letters (`0x61`..`0x7A` -> `0x41`..`0x5A`).
+/// 4. Maps lookalike characters: `I`/`L` -> `1`, `O` -> `0`.
+/// 5. Validates the Crockford Base32 alphabet `[0-9A-HJKMNP-TV-Z]`.
+/// 6. Validates [expectedLength] when non-null (defaults to [pairingCodeLength]).
+///
+/// Error messages intentionally omit the raw pairing code to avoid leaking
+/// secrets into logs.
 String normalizePairingCode(
   String raw, {
   int? expectedLength = pairingCodeLength,
 }) {
-  final stripped = raw.replaceAll(_crockfordStripPattern, '').toUpperCase();
+  if (expectedLength != null && expectedLength <= 0) {
+    throw ArgumentError.value(
+      expectedLength,
+      'expectedLength',
+      'expectedLength must be positive when provided',
+    );
+  }
+
   final buffer = StringBuffer();
-  for (var i = 0; i < stripped.length; i++) {
-    final codeUnit = stripped.codeUnitAt(i);
-    if (codeUnit == 0x49 || codeUnit == 0x4C) {
-      // 'I' or 'L' -> '1'
-      buffer.write('1');
-    } else if (codeUnit == 0x4F) {
-      // 'O' -> '0'
-      buffer.write('0');
-    } else {
-      buffer.writeCharCode(codeUnit);
+  for (var i = 0; i < raw.length; i++) {
+    var codeUnit = raw.codeUnitAt(i);
+    if (codeUnit > 0x7F) {
+      throw const FormatException(
+        'Invalid non-ASCII character in pairing code',
+      );
     }
+    // Strip only ASCII '-' and [ \t\r\n].
+    if (codeUnit == 0x2D ||
+        codeUnit == 0x20 ||
+        codeUnit == 0x09 ||
+        codeUnit == 0x0D ||
+        codeUnit == 0x0A) {
+      continue;
+    }
+    // Uppercase ASCII 'a'..'z' only.
+    if (codeUnit >= 0x61 && codeUnit <= 0x7A) {
+      codeUnit -= 0x20;
+    }
+    // Map Crockford lookalikes: 'I'/'L' -> '1', 'O' -> '0'.
+    if (codeUnit == 0x49 || codeUnit == 0x4C) {
+      codeUnit = 0x31;
+    } else if (codeUnit == 0x4F) {
+      codeUnit = 0x30;
+    }
+    // Strict Crockford Base32 alphabet: [0-9A-HJKMNP-TV-Z] (no I, L, O, U).
+    final isDigit = codeUnit >= 0x30 && codeUnit <= 0x39;
+    final isAllowedLetter =
+        (codeUnit >= 0x41 && codeUnit <= 0x48) || // A..H
+        codeUnit == 0x4A || // J
+        codeUnit == 0x4B || // K
+        codeUnit == 0x4D || // M
+        codeUnit == 0x4E || // N
+        (codeUnit >= 0x50 && codeUnit <= 0x54) || // P..T
+        (codeUnit >= 0x56 && codeUnit <= 0x5A); // V..Z
+    if (!isDigit && !isAllowedLetter) {
+      throw const FormatException(
+        'Invalid Crockford Base32 character in pairing code',
+      );
+    }
+    buffer.writeCharCode(codeUnit);
   }
 
   final normalized = buffer.toString();
-  if (normalized.isEmpty || !_crockfordAlphabetPattern.hasMatch(normalized)) {
-    throw FormatException(
-      'Invalid Crockford Base32 pairing code characters in "$raw"',
-    );
+  if (normalized.isEmpty) {
+    throw const FormatException('Pairing code must not be empty');
   }
   if (expectedLength != null && normalized.length != expectedLength) {
     throw FormatException(
@@ -155,12 +198,44 @@ int _compareUnsignedBytes(Uint8List a, Uint8List b) {
 
 /// Builds the symmetric SHA-256 input for the 6-digit Short Authentication String:
 /// `utf8("baocode-sas-v3") || pk_low || pk_high || nonce_low || nonce_high`.
+///
+/// Enforces fixed lengths ([sasPublicKeyBytes] = 32 B Ed25519 public keys and
+/// [sasNonceBytes] = 16 B nonces) so concatenation boundaries are unambiguous.
 Uint8List computeSasInput({
   required Uint8List pubKeyA,
   required Uint8List pubKeyB,
   required Uint8List nonceA,
   required Uint8List nonceB,
 }) {
+  if (pubKeyA.length != sasPublicKeyBytes) {
+    throw ArgumentError.value(
+      pubKeyA.length,
+      'pubKeyA.length',
+      'Ed25519 public key must be $sasPublicKeyBytes bytes',
+    );
+  }
+  if (pubKeyB.length != sasPublicKeyBytes) {
+    throw ArgumentError.value(
+      pubKeyB.length,
+      'pubKeyB.length',
+      'Ed25519 public key must be $sasPublicKeyBytes bytes',
+    );
+  }
+  if (nonceA.length != sasNonceBytes) {
+    throw ArgumentError.value(
+      nonceA.length,
+      'nonceA.length',
+      'SAS nonce must be $sasNonceBytes bytes',
+    );
+  }
+  if (nonceB.length != sasNonceBytes) {
+    throw ArgumentError.value(
+      nonceB.length,
+      'nonceB.length',
+      'SAS nonce must be $sasNonceBytes bytes',
+    );
+  }
+
   final (pkLow, pkHigh) = _compareUnsignedBytes(pubKeyA, pubKeyB) <= 0
       ? (pubKeyA, pubKeyB)
       : (pubKeyB, pubKeyA);

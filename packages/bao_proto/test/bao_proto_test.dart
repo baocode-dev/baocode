@@ -99,6 +99,17 @@ void main() {
         ),
         throwsArgumentError,
       );
+      // ZSTD_DICT requires non-zero dictId on both encode and decode.
+      expect(
+        () => encodeWireHeader(
+          const WireFrameHeader(
+            bodyLength: 1,
+            codec: CompressionCodec.COMPRESSION_CODEC_ZSTD_DICT,
+            dictId: 0,
+          ),
+        ),
+        throwsArgumentError,
+      );
 
       expect(
         () => decodeWireHeader(Uint8List.fromList([0, 0, 0, 1, 0])),
@@ -123,6 +134,11 @@ void main() {
         () => decodeWireHeader(Uint8List.fromList([0, 0, 0, 1, 0x01, 0x01])),
         throwsFormatException,
       );
+      // Zero dict_id when codec == ZSTD_DICT (0x02).
+      expect(
+        () => decodeWireHeader(Uint8List.fromList([0, 0, 0, 1, 0x02, 0x00])),
+        throwsFormatException,
+      );
     });
   });
 
@@ -144,6 +160,12 @@ void main() {
         expect(pongBytes.length, microControlFrameBytes);
         expect(pingBytes.sublist(0, 7), [0, 0, 0, 9, 0x20, 0, 0x01]);
         expect(pongBytes.sublist(0, 7), [0, 0, 0, 9, 0x20, 0, 0x02]);
+        // Exact big-endian u64 timestamp bytes check.
+        final expectedTsBytes = [
+          for (var shift = 56; shift >= 0; shift -= 8) (ts >>> shift) & 0xFF,
+        ];
+        expect(pingBytes.sublist(7, 15), expectedTsBytes);
+        expect(pongBytes.sublist(7, 15), expectedTsBytes);
 
         expect(
           decodeMicroPing(pingBytes),
@@ -280,6 +302,45 @@ void main() {
         () => normalizePairingCode('ABCD234\u00e9'),
         throwsFormatException,
       );
+      // Non-ASCII whitespace, BOM, dotless-i/long-s, and vertical tab.
+      for (final bad in [
+        'ABCD\u30002345',
+        'ABCD\u00A02345',
+        '\uFEFFABCD2345',
+        'ABCD234\u0131',
+        'ABCD234\u017F',
+        'ABCD\v2345',
+      ]) {
+        expect(
+          () => normalizePairingCode(bad),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              isNot(contains('ABCD')),
+            ),
+          ),
+        );
+      }
+      // Error message must never leak raw pairing code characters.
+      expect(
+        () => normalizePairingCode('SECRET!9'),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            isNot(contains('SECRET')),
+          ),
+        ),
+      );
+      expect(
+        () => normalizePairingCode('ABCD2345', expectedLength: 0),
+        throwsArgumentError,
+      );
+      expect(
+        () => normalizePairingCode('ABCD2345', expectedLength: -1),
+        throwsArgumentError,
+      );
     });
 
     test('builds canonical domain-separated SignedEnvelope input', () {
@@ -354,6 +415,53 @@ void main() {
       );
       expect(ab, equals(ba));
       expect(ab.sublist(0, sasDomainV3.length), utf8.encode(sasDomainV3));
+
+      // Fixed byte-layout vector: prefix(14) || pkLow(32) || pkHigh(32) ||
+      // nonceLow(16) || nonceHigh(16) = 110 bytes.
+      final prefixLen = sasDomainV3.length;
+      expect(ab.length, prefixLen + 32 + 32 + 16 + 16);
+      expect(ab.sublist(prefixLen, prefixLen + 32), pkA);
+      expect(ab.sublist(prefixLen + 32, prefixLen + 64), pkB);
+      expect(ab.sublist(prefixLen + 64, prefixLen + 80), nonceA);
+      expect(ab.sublist(prefixLen + 80, prefixLen + 96), nonceB);
+
+      // Fixed length validation on public keys (32 B) and nonces (16 B).
+      expect(
+        () => computeSasInput(
+          pubKeyA: _bytes(31),
+          pubKeyB: pkB,
+          nonceA: nonceA,
+          nonceB: nonceB,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => computeSasInput(
+          pubKeyA: pkA,
+          pubKeyB: _bytes(33),
+          nonceA: nonceA,
+          nonceB: nonceB,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => computeSasInput(
+          pubKeyA: pkA,
+          pubKeyB: pkB,
+          nonceA: _bytes(15),
+          nonceB: nonceB,
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => computeSasInput(
+          pubKeyA: pkA,
+          pubKeyB: pkB,
+          nonceA: nonceA,
+          nonceB: _bytes(17),
+        ),
+        throwsArgumentError,
+      );
     });
   });
 

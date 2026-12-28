@@ -1665,7 +1665,7 @@ class RendezvousEnvelope extends $pb.GeneratedMessage {
   @$pb.TagNumber(4)
   void clearSalt() => $_clearField(4);
 
-  /// Optional PAKE protocol message (CPace/SPAKE2) for two-leg key exchange.
+  /// Optional PAKE protocol message (CPace/SPAKE2) for multi-leg (2- or 3-round) key exchange.
   @$pb.TagNumber(5)
   $core.List<$core.int> get pakeMsg => $_getN(2);
   @$pb.TagNumber(5)

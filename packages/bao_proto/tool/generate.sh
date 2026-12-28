@@ -21,7 +21,7 @@ if ! command -v protoc-gen-dart >/dev/null 2>&1; then
   fi
 fi
 
-TMP_DESC="$(mktemp -t baocode_v3_desc.XXXXXX.pb)"
+TMP_DESC="$(mktemp "${TMPDIR:-/tmp}/baocode_v3_desc.XXXXXX")"
 trap 'rm -f "${TMP_DESC}"' EXIT
 
 echo "Validating Protocol v3 schemas with protoc --include_imports..."

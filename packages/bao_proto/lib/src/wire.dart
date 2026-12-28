@@ -177,6 +177,14 @@ Uint8List encodeWireHeader(WireFrameHeader header) {
       'dictId must be 0 when codec is ${header.codec.name}',
     );
   }
+  if (header.codec == CompressionCodec.COMPRESSION_CODEC_ZSTD_DICT &&
+      header.dictId == 0) {
+    throw ArgumentError.value(
+      header.dictId,
+      'dictId',
+      'dictId must be non-zero when codec is COMPRESSION_CODEC_ZSTD_DICT',
+    );
+  }
 
   final out = Uint8List(wireHeaderBytes);
   final view = ByteData.sublistView(out);
@@ -222,6 +230,11 @@ WireFrameHeader decodeWireHeader(Uint8List bytes, {int offset = 0}) {
   if (codec != CompressionCodec.COMPRESSION_CODEC_ZSTD_DICT && dictId != 0) {
     throw FormatException(
       'Expected dictId 0 for codec ${codec.name}, got $dictId',
+    );
+  }
+  if (codec == CompressionCodec.COMPRESSION_CODEC_ZSTD_DICT && dictId == 0) {
+    throw const FormatException(
+      'Expected non-zero dictId for codec COMPRESSION_CODEC_ZSTD_DICT',
     );
   }
 
