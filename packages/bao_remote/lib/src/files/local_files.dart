@@ -70,21 +70,26 @@ class LocalFiles {
       // leading nowhere, a file. The listed path stays the link's own.
       String? linkTarget;
       var linkBroken = false;
+      bool? isDirectory;
       if (entry is Link) {
-        linkTarget = await entry.target();
-        final targetPath = p.isAbsolute(linkTarget)
-            ? linkTarget
-            : p.normalize(p.join(p.dirname(entry.path), linkTarget));
-        linkBroken =
-            await FileSystemEntity.type(targetPath, followLinks: false) ==
-            FileSystemEntityType.notFound;
+        try {
+          linkTarget = await entry.target();
+        } on FileSystemException {
+          linkTarget = null;
+        }
+        final targetType = await FileSystemEntity.type(
+          entry.path,
+          followLinks: true,
+        );
+        linkBroken = targetType == FileSystemEntityType.notFound;
+        isDirectory = targetType == FileSystemEntityType.directory;
+      } else {
+        isDirectory = switch (entry) {
+          Directory() => true,
+          File() => false,
+          _ => null,
+        };
       }
-      final isDirectory = switch (entry) {
-        Directory() => true,
-        File() => false,
-        Link() => await FileSystemEntity.isDirectory(entry.path),
-        _ => null,
-      };
       if (isDirectory == null) continue;
       final name = p.basename(entry.path);
       if ((isDirectory ? _hiddenDirectories : _hiddenFiles).contains(name)) {

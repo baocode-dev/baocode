@@ -122,7 +122,7 @@ void main() {
         ],
         linkDir: [
           IdeFile(
-            p.join(linkDir, 'inside.txt'),
+            p.posix.join(linkDir, 'inside.txt'),
             'inside.txt',
             isDirectory: false,
           ),

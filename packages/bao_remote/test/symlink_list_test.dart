@@ -132,6 +132,42 @@ void main() {
       expect(named(files, 'subdir').isSymbolicLink, isFalse);
     });
 
+    test(
+      'chained broken symlinks and symlink loops are marked broken',
+      () async {
+        Link(p.join(project.path, 'chain-b')).createSync('missing.txt');
+        Link(p.join(project.path, 'chain-a')).createSync('chain-b');
+        Link(p.join(project.path, 'loop-a')).createSync('loop-b');
+        Link(p.join(project.path, 'loop-b')).createSync('loop-a');
+
+        final files = await listed();
+
+        final chainA = named(files, 'chain-a');
+        expect(chainA.isSymbolicLink, isTrue);
+        expect(chainA.linkTarget, 'chain-b');
+        expect(chainA.linkBroken, isTrue);
+        expect(chainA.isDirectory, isFalse);
+
+        final chainB = named(files, 'chain-b');
+        expect(chainB.isSymbolicLink, isTrue);
+        expect(chainB.linkTarget, 'missing.txt');
+        expect(chainB.linkBroken, isTrue);
+        expect(chainB.isDirectory, isFalse);
+
+        final loopA = named(files, 'loop-a');
+        expect(loopA.isSymbolicLink, isTrue);
+        expect(loopA.linkTarget, 'loop-b');
+        expect(loopA.linkBroken, isTrue);
+        expect(loopA.isDirectory, isFalse);
+
+        final loopB = named(files, 'loop-b');
+        expect(loopB.isSymbolicLink, isTrue);
+        expect(loopB.linkTarget, 'loop-a');
+        expect(loopB.linkBroken, isTrue);
+        expect(loopB.isDirectory, isFalse);
+      },
+    );
+
     test('the server appends link fields only when links is true', () async {
       File(p.join(project.path, 'real.txt')).writeAsStringSync('hi');
       Link(p.join(project.path, 'file-link')).createSync('real.txt');
