@@ -1263,6 +1263,20 @@ void main() {
       );
       expect(
         WorkspaceOrchestratorHost.parseResetTime(
+          'Resets in 1h 0m 0s',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 28, 11, 0),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
+          'Resets 3:00 PM UTC',
+          now: now,
+        ),
+        DateTime.utc(2026, 12, 28, 15, 0),
+      );
+      expect(
+        WorkspaceOrchestratorHost.parseResetTime(
           'Resets at 3:00 PM UTC',
           now: now,
         ),

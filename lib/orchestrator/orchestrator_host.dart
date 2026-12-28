@@ -429,7 +429,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       for (final unit in _durationUnitPattern.allMatches(raw)) {
         final value = int.tryParse(unit.group(1) ?? '');
         final label = (unit.group(2) ?? '').toLowerCase();
-        if (value == null || value <= 0) return null;
+        if (value == null) return null;
+        if (value <= 0) continue;
         if (label.startsWith('d')) {
           if (value > _maxResetDays) return null;
           total += Duration(days: value);
@@ -457,49 +458,59 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       final parsed = DateTime.tryParse(match.group(1) ?? '');
       if (parsed != null) return parsed.toUtc();
     }
+    final clockMatch = _clockResetPattern.firstMatch(text);
+    if (clockMatch != null && clockMatch.group(4) != null) {
+      if (_parseClockReset(clockMatch, base) case final parsed?) {
+        return parsed;
+      }
+    }
     if (parseUsageLimitReset(text, now: base.toLocal()) case final parsed?) {
       return parsed.toUtc();
     }
-    if (_clockResetPattern.firstMatch(text) case final match?) {
-      var hour = int.tryParse(match.group(1) ?? '');
-      final minuteGroup = match.group(2);
-      final amPm = match.group(3)?.toLowerCase();
-      if (minuteGroup == null && amPm == null) return null;
-      final minute = minuteGroup != null ? int.tryParse(minuteGroup) : 0;
-      if (hour == null || minute == null || minute < 0 || minute >= 60) {
-        return null;
-      }
-      if (amPm != null) {
-        if (hour < 1 || hour > 12) return null;
-        hour = hour % 12;
-        if (amPm == 'pm') hour += 12;
-      } else if (hour < 0 || hour >= 24) {
-        return null;
-      }
-      final isUtc = match.group(4) != null;
-      DateTime candidate;
-      if (isUtc) {
-        candidate = DateTime.utc(base.year, base.month, base.day, hour, minute);
-        if (!candidate.isAfter(base)) {
-          candidate = candidate.add(const Duration(days: 1));
-        }
-      } else {
-        final localBase = base.toLocal();
-        var localCandidate = DateTime(
-          localBase.year,
-          localBase.month,
-          localBase.day,
-          hour,
-          minute,
-        );
-        if (!localCandidate.isAfter(localBase)) {
-          localCandidate = localCandidate.add(const Duration(days: 1));
-        }
-        candidate = localCandidate.toUtc();
-      }
-      return candidate;
+    if (clockMatch != null) {
+      return _parseClockReset(clockMatch, base);
     }
     return null;
+  }
+
+  static DateTime? _parseClockReset(RegExpMatch match, DateTime base) {
+    var hour = int.tryParse(match.group(1) ?? '');
+    final minuteGroup = match.group(2);
+    final amPm = match.group(3)?.toLowerCase();
+    if (minuteGroup == null && amPm == null) return null;
+    final minute = minuteGroup != null ? int.tryParse(minuteGroup) : 0;
+    if (hour == null || minute == null || minute < 0 || minute >= 60) {
+      return null;
+    }
+    if (amPm != null) {
+      if (hour < 1 || hour > 12) return null;
+      hour = hour % 12;
+      if (amPm == 'pm') hour += 12;
+    } else if (hour < 0 || hour >= 24) {
+      return null;
+    }
+    final isUtc = match.group(4) != null;
+    DateTime candidate;
+    if (isUtc) {
+      candidate = DateTime.utc(base.year, base.month, base.day, hour, minute);
+      if (!candidate.isAfter(base)) {
+        candidate = candidate.add(const Duration(days: 1));
+      }
+    } else {
+      final localBase = base.toLocal();
+      var localCandidate = DateTime(
+        localBase.year,
+        localBase.month,
+        localBase.day,
+        hour,
+        minute,
+      );
+      if (!localCandidate.isAfter(localBase)) {
+        localCandidate = localCandidate.add(const Duration(days: 1));
+      }
+      candidate = localCandidate.toUtc();
+    }
+    return candidate;
   }
 
   /// Inspects the tail of the coordinator's latest turn for a quota/rate-limit
