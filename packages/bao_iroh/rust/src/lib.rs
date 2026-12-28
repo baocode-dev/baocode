@@ -1258,6 +1258,9 @@ async fn write_loop(
                 };
                 answer(generation, req, written.map(|()| (Vec::new(), 0)));
                 if fatal {
+                    // `noq::SendStream::drop` calls `finish()`, so reset explicitly
+                    // to avoid turning a truncated frame/raw write into a clean EOF.
+                    let _ = send.reset(VarInt::from_u32(0));
                     break;
                 }
             }
@@ -1275,6 +1278,7 @@ async fn write_loop(
                 };
                 answer(generation, req, written.map(|()| (Vec::new(), 0)));
                 if fatal {
+                    let _ = send.reset(VarInt::from_u32(0));
                     break;
                 }
             }
@@ -1330,6 +1334,7 @@ async fn raw_write_loop(
                 };
                 answer(generation, req, written.map(|()| (Vec::new(), 0)));
                 if fatal {
+                    let _ = send.reset(VarInt::from_u32(0));
                     break;
                 }
             }
@@ -2048,5 +2053,86 @@ mod tests {
         out.enqueue(64, |_| {});
         assert_eq!(rx.recv().await.unwrap(), 64);
         assert!(out.tail.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn raw_write_loop_mid_write_reset_sends_reset_not_eof() {
+        let server_cfg = BindConfig {
+            alpn: "baocode/test-reset".into(),
+            alpns: None,
+            proxy_url: None,
+            hold_open: false,
+            relays: Vec::new(),
+            port: 0,
+            strict_port: false,
+            ip: true,
+            portmap: false,
+            external_addrs: Vec::new(),
+            accept: true,
+            keep_alive_ms: 5_000,
+            idle_timeout_ms: 20_000,
+        };
+        let client_cfg = BindConfig {
+            alpn: "baocode/test-reset".into(),
+            alpns: None,
+            proxy_url: None,
+            hold_open: false,
+            relays: Vec::new(),
+            port: 0,
+            strict_port: false,
+            ip: true,
+            portmap: false,
+            external_addrs: Vec::new(),
+            accept: false,
+            keep_alive_ms: 5_000,
+            idle_timeout_ms: 20_000,
+        };
+        let alpns = effective_alpns(&server_cfg).unwrap();
+        let server = bind(&[3u8; 32], &server_cfg, &alpns, 0).await.unwrap();
+        let client = bind(&[4u8; 32], &client_cfg, &alpns, 0).await.unwrap();
+        let port = server.bound_sockets()[0].port();
+        let addr = EndpointAddr::from_parts(
+            server.id(),
+            [TransportAddr::Ip(SocketAddr::from(([127, 0, 0, 1], port)))],
+        );
+
+        let accept_fut = async { server.accept().await.unwrap().await.unwrap() };
+        let (c_conn, s_conn) =
+            tokio::join!(client.connect(addr, b"baocode/test-reset"), accept_fut);
+        let c_conn = c_conn.unwrap();
+
+        let (c_send, _c_recv) = c_conn.open_bi().await.unwrap();
+        let (tx, rx) = mpsc::channel(4);
+        let (reset_tx, reset_rx) = watch::channel(false);
+        let (_prio_tx, prio_rx) = watch::channel(0);
+        let writer = tokio::spawn(raw_write_loop(c_send, rx, reset_rx, prio_rx));
+
+        // Enqueue a payload larger than the initial flow-control window so
+        // `write_chunked` is actively paused mid-write when reset triggers.
+        let big = vec![0xABu8; 16 << 20];
+        tx.send(RawOut::Bytes(big, 1, 0)).await.unwrap();
+
+        let (_s_send, mut s_recv) = s_conn.accept_bi().await.unwrap();
+        let mut first = [0u8; 1024];
+        let n = s_recv.read(&mut first).await.unwrap().unwrap();
+        assert!(n > 0);
+
+        // Trigger reset mid-write; peer must observe a read error (reset), NOT EOF.
+        reset_tx.send_replace(true);
+        writer.await.unwrap();
+
+        let mut buf = vec![0u8; 64 * 1024];
+        let saw_error = loop {
+            match s_recv.read(&mut buf).await {
+                Ok(Some(_)) => continue,
+                Ok(None) => break false,
+                Err(_) => break true,
+            }
+        };
+        assert!(saw_error, "peer saw clean EOF instead of stream reset");
+
+        c_conn.close(VarInt::from_u32(0), b"done");
+        client.close().await;
+        server.close().await;
     }
 }

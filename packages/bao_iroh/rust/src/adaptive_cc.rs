@@ -255,7 +255,9 @@ impl AdaptiveController {
                 let mut cfg = CubicConfig::default();
                 cfg.initial_window(seed_window);
                 let mut cubic = Arc::new(cfg).build(now, self.current_mtu);
-                cubic.on_congestion_event(now, now, false, false, 0, 0);
+                // Pass `is_ecn = true` so `Cubic` does not save the slow-start
+                // state (`ssthresh = u64::MAX`) into `pre_congestion_state`.
+                cubic.on_congestion_event(now, now, false, true, 0, 0);
                 cubic
             }
             ActiveCc::Bbr3 => {
@@ -486,6 +488,10 @@ mod tests {
         assert_eq!(cc.switch_count(), 2);
         let cwnd_back = cc.window();
         assert!(cwnd_back >= cwnd_before && cwnd_back <= cwnd_before + 1);
+        assert_eq!(cc.metrics().ssthresh, Some(cwnd_back));
+
+        // A spurious congestion event right after returning must NOT restore slow start.
+        cc.on_spurious_congestion_event();
         assert_eq!(cc.metrics().ssthresh, Some(cwnd_back));
     }
 
