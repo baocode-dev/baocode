@@ -5,19 +5,19 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-28T12:40:09.396Z",
+  "updatedAt": "2026-12-28T14:30:55.101Z",
   "summary": {
-    "totalContributors": 95,
-    "totalContributions": 323,
-    "totalPrs": 164,
-    "totalMergedPrs": 164,
+    "totalContributors": 96,
+    "totalContributions": 324,
+    "totalPrs": 165,
+    "totalMergedPrs": 165,
     "totalIssues": 159,
     "totalRootCauseIssues": 40,
-    "totalPoints": 12099.9,
+    "totalPoints": 12150.9,
     "tiers": {
       "S": 9,
       "A": 14,
-      "B": 19,
+      "B": 20,
       "C": 53
     }
   },
@@ -1470,6 +1470,37 @@
       ]
     },
     {
+      "login": "larry-zy",
+      "tier": "B",
+      "totalPoints": 51,
+      "prPoints": 51,
+      "issuePoints": 0,
+      "prCount": 1,
+      "mergedPrCount": 1,
+      "supersededPrCount": 0,
+      "issueCount": 0,
+      "rootCauseIssueCount": 0,
+      "avgQuality": 85,
+      "avgDesign": 17,
+      "cleanMergeRate": 1,
+      "specialties": [
+        "kernels"
+      ],
+      "lastActiveAt": "2026-12-28T14:30:22Z",
+      "highlights": [
+        {
+          "id": "pr#1840",
+          "number": 1840,
+          "title": "fix(codex): sync collaboration mode on the first turn after resume",
+          "points": 51,
+          "quality": 85,
+          "tier": "small",
+          "polish": "clean",
+          "summary": "将 inPlanMode 改为 resume 后的待同步标记 needsDefaultModeSync 并仅在 turn/start 成功后更新，修复 Codex 恢复会话首轮误按 Plan 执行的问题；附两条有效回归测试且打包产物与 VERSION 严格一致。"
+        }
+      ]
+    },
+    {
       "login": "Thebearcoding",
       "tier": "B",
       "totalPoints": 48.6,
@@ -2667,6 +2698,45 @@
     }
   ],
   "contributions": [
+    {
+      "id": "pr#1840",
+      "kind": "pr",
+      "number": 1840,
+      "author": "larry-zy",
+      "title": "fix(codex): sync collaboration mode on the first turn after resume",
+      "state": "merged",
+      "mergedAt": "2026-12-28T14:30:22Z",
+      "mergeSha": "1c94ecfa2a4e",
+      "filesChanged": 4,
+      "additions": 42,
+      "deletions": 5,
+      "testFilesCount": 1,
+      "files": [
+        "assets/kernel_host/VERSION",
+        "assets/kernel_host/bundled.tar.gz",
+        "kernels/plugins/codex/src/index.ts",
+        "kernels/plugins/codex/test/session.test.ts"
+      ],
+      "linkedIssues": [
+        1839
+      ],
+      "rubric": {
+        "impact": 15,
+        "design": 17,
+        "craft": 17,
+        "verification": 17,
+        "scope": 19
+      },
+      "tier": "small",
+      "polish": "clean",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "将 inPlanMode 改为 resume 后的待同步标记 needsDefaultModeSync 并仅在 turn/start 成功后更新，修复 Codex 恢复会话首轮误按 Plan 执行的问题；附两条有效回归测试且打包产物与 VERSION 严格一致。",
+      "quality": 85,
+      "multiplier": 0.6,
+      "polishFactor": 1,
+      "points": 51
+    },
     {
       "id": "issue#1836",
       "kind": "issue",
