@@ -1102,12 +1102,7 @@ class _SessionKeeper {
   void _schedule() {
     if (closing || stalled || channel.isClosed || channel.linked) return;
     if (_dialing != null) return;
-    final maxSeconds = maxBackoff.inSeconds;
-    final exp = _failures - 1;
-    final seconds = _failures <= 0
-        ? 0
-        : (exp >= 30 || (1 << exp) >= maxSeconds ? maxSeconds : (1 << exp));
-    final delay = Duration(seconds: seconds);
+    final delay = SshLauncher.retryDelay(_failures, maxBackoff);
     retryAt = DateTime.now().add(delay);
     _changed();
     _retry?.cancel();
@@ -1206,6 +1201,16 @@ class SshLauncher {
                : heartbeat),
        useDynamicForward =
            useDynamicForward ?? (Platform.isWindows && start == null);
+
+  /// Computes exponential reconnect backoff without integer or Duration
+  /// overflow and without truncating sub-second or fractional [maxBackoff].
+  static Duration retryDelay(int failures, Duration maxBackoff) {
+    if (failures <= 0) return Duration.zero;
+    final exp = failures - 1;
+    if (exp >= 30) return maxBackoff;
+    final candidate = Duration(seconds: 1 << exp);
+    return candidate > maxBackoff ? maxBackoff : candidate;
+  }
 
   /// The `ssh` executable.
   final String ssh;
