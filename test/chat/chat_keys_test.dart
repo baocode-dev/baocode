@@ -7,9 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_history_view.dart';
+import 'package:baocode/chat/chat_keys.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/composer/composer.dart';
 import 'package:baocode/chat/composer/composer_controller.dart';
 import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:baocode/chat/composer/file_mentions.dart';
@@ -936,4 +938,215 @@ void main() {
       });
     });
   });
+
+  group('lazy key command lookup', () {
+    testWidgets('ordinary typing skips chatCommands evaluation', (
+      tester,
+    ) async {
+      var lookups = 0;
+      var submitted = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: _SpyKeyTarget(
+              onLookup: () => lookups++,
+              onSubmit: () => submitted++,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await press(tester, LogicalKeyboardKey.keyA, character: 'a');
+      await press(tester, LogicalKeyboardKey.keyB, character: 'b');
+      await press(tester, LogicalKeyboardKey.space, character: ' ');
+      expect(lookups, 0);
+      expect(submitted, 0);
+
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(lookups, 1);
+      expect(submitted, 1);
+    });
+
+    testWidgets(
+      'composer avoids scanning history on typing and stops early on lookup',
+      (tester) async {
+        final session = _CountingChatSession(
+          items: const [
+            UserMessageItem(text: 'first'),
+            AssistantTextItem('first reply'),
+            UserMessageItem(text: 'second'),
+            AssistantTextItem('latest reply'),
+          ],
+        );
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: ChatScreen(session: session),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+
+        // Ordinary keys should never ask the composer for chatCommands or scan
+        // session history.
+        session.itemAtCalls = 0;
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyH, character: 'h');
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyI, character: 'i');
+        expect(session.itemAtCalls, 0);
+
+        // Reading chatCommands scans backwards from the newest item and stops
+        // at index 2 ('second') without visiting indices 1 or 0.
+        final composerState = tester.state<ChatComposerState>(
+          find.byType(ChatComposer),
+        );
+        session.itemAtCalls = 0;
+        final commands = composerState.chatCommands;
+        expect(commands.containsKey(ChatCommandIds.showPreviousPrompt), isTrue);
+        expect(session.itemAtCalls, 2);
+
+        // Navigating to the earliest prompt (_historyAt == 0) disables
+        // showPreviousPrompt without scanning history again.
+        moveCaret(tester, 0);
+        await press(tester, LogicalKeyboardKey.arrowUp);
+        expect(composerText(tester), 'second');
+        moveCaret(tester, 0);
+        await press(tester, LogicalKeyboardKey.arrowUp);
+        expect(composerText(tester), 'first');
+
+        session.itemAtCalls = 0;
+        expect(
+          composerState.chatCommands.containsKey(
+            ChatCommandIds.showPreviousPrompt,
+          ),
+          isFalse,
+        );
+        expect(session.itemAtCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'composer ignores blank and agent-authored messages in prompt lookup',
+      (tester) async {
+        final nonUserOnly = _CountingChatSession(
+          items: const [
+            UserMessageItem(text: '   '),
+            UserMessageItem(text: 'from worker', fromAgent: '@worker'),
+            AssistantTextItem('ack'),
+          ],
+        );
+        addTearDown(nonUserOnly.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: ChatScreen(session: nonUserOnly),
+          ),
+        );
+        await tester.pump();
+
+        final emptyComposer = tester.state<ChatComposerState>(
+          find.byType(ChatComposer),
+        );
+        expect(
+          emptyComposer.chatCommands.containsKey(
+            ChatCommandIds.showPreviousPrompt,
+          ),
+          isFalse,
+        );
+
+        final mixed = _CountingChatSession(
+          items: const [
+            UserMessageItem(text: 'earlier'),
+            AssistantTextItem('old reply'),
+            UserMessageItem(text: 'latest'),
+            UserMessageItem(text: '   '),
+            UserMessageItem(text: 'from worker', fromAgent: '@worker'),
+          ],
+        );
+        addTearDown(mixed.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: ChatScreen(session: mixed),
+          ),
+        );
+        await tester.pump();
+
+        final mixedComposer = tester.state<ChatComposerState>(
+          find.byType(ChatComposer),
+        );
+        mixed.itemAtCalls = 0;
+        expect(
+          mixedComposer.chatCommands.containsKey(
+            ChatCommandIds.showPreviousPrompt,
+          ),
+          isTrue,
+        );
+        // Scanned indices 4 (agent), 3 (blank), and stopped at 2 ('latest').
+        expect(mixed.itemAtCalls, 3);
+      },
+    );
+  });
+}
+
+class _CountingChatSession extends ChatSession {
+  _CountingChatSession({this.items}) : super(historyCount: 0);
+
+  final List<ChatItem>? items;
+  int itemAtCalls = 0;
+
+  @override
+  int get itemCount => items?.length ?? super.itemCount;
+
+  @override
+  ChatItem itemAt(int index) {
+    itemAtCalls++;
+    return items?[index] ?? super.itemAt(index);
+  }
+}
+
+class _SpyKeyTarget extends StatefulWidget {
+  const _SpyKeyTarget({required this.onLookup, required this.onSubmit});
+
+  final VoidCallback onLookup;
+  final VoidCallback onSubmit;
+
+  @override
+  State<_SpyKeyTarget> createState() => _SpyKeyTargetState();
+}
+
+class _SpyKeyTargetState extends State<_SpyKeyTarget> with ChatKeyTarget {
+  final _focus = FocusNode();
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Object? chatContextKey(String key) => switch (key) {
+    ChatContextKeys.inChatInput ||
+    'inputFocus' ||
+    'textInputFocus' => _focus.hasFocus,
+    _ => null,
+  };
+
+  @override
+  Map<String, VoidCallback> get chatCommands {
+    widget.onLookup();
+    return {ChatCommandIds.submit: widget.onSubmit};
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    focusNode: _focus,
+    autofocus: true,
+    onKeyEvent: (_, event) =>
+        ChatKeys.dispatch(event) ?? KeyEventResult.ignored,
+    child: const SizedBox.square(dimension: 40),
+  );
 }

@@ -1389,7 +1389,7 @@ class ChatComposerState extends State<ChatComposer>
       // Paste the clipboard as plain text, past the long-paste tag.
       ChatCommandIds.pasteRaw: () => unawaited(_paste(raw: true)),
       ChatCommandIds.cancelEdit: ?widget.onCancel,
-      if (history && (_historyAt ?? _sentPrompts().length) > 0)
+      if (history && (_historyAt != null ? _historyAt! > 0 : _hasSentPrompt()))
         ChatCommandIds.showPreviousPrompt: () => _showPrompt(-1),
       if (history && _historyAt != null)
         ChatCommandIds.showNextPrompt: () => _showPrompt(1),
@@ -1596,15 +1596,29 @@ class ChatComposerState extends State<ChatComposer>
   String? _historyShown;
   bool _recalling = false;
 
+  static String? _sentPromptText(ChatItem item) => switch (item) {
+    UserMessageItem(:final text, fromAgent: null) when text.trim().isNotEmpty =>
+      text,
+    _ => null,
+  };
+
+  /// Whether this conversation has at least one non-empty user message.
+  bool _hasSentPrompt() {
+    final session = widget.session;
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      if (_sentPromptText(session.itemAt(i)) != null) return true;
+    }
+    return false;
+  }
+
   /// The messages sent in this conversation, oldest first, a message sent
   /// again in a row once.
   List<String> _sentPrompts() {
     final session = widget.session;
     final prompts = <String>[];
     for (var i = 0; i < session.itemCount; i++) {
-      if (session.itemAt(i) case UserMessageItem(:final text, fromAgent: null)
-          when text.trim().isNotEmpty &&
-              (prompts.isEmpty || prompts.last != text)) {
+      final text = _sentPromptText(session.itemAt(i));
+      if (text != null && (prompts.isEmpty || prompts.last != text)) {
         prompts.add(text);
       }
     }
