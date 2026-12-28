@@ -589,6 +589,18 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   String? _suppressedCoordinatorErrorId;
   final List<({String from, String message, int? seq})>
   _pendingCoordinatorWakes = [];
+  bool _deliveringCoordinatorWake = false;
+  int? _deliveringCoordinatorWakeEndSeq;
+
+  bool _clearDeliveringWake() {
+    if (!_deliveringCoordinatorWake &&
+        _deliveringCoordinatorWakeEndSeq == null) {
+      return false;
+    }
+    _deliveringCoordinatorWake = false;
+    _deliveringCoordinatorWakeEndSeq = null;
+    return true;
+  }
 
   // 0-token stall watchdog state.
   Timer? _stallTimer;
@@ -906,6 +918,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _triedFallbackKeys.clear();
     _deferredWorkerWakes.clear();
     _pendingCoordinatorWakes.clear();
+    _clearDeliveringWake();
     _coordinatorBoundThread = null;
     _coordinatorListener = null;
     _coordinatorWasStreaming = false;
@@ -1051,6 +1064,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   }
 
   @override
+  bool get hasPendingCoordinatorWakes =>
+      _pendingCoordinatorWakes.isNotEmpty || _deliveringCoordinatorWake;
+
+  @override
   Future<void> wakeCoordinator({
     required String from,
     required String message,
@@ -1082,14 +1099,28 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         !coord.session.isStreaming &&
         _pendingCoordinatorWakes.isEmpty &&
         _canDeliverNow(coord.session)) {
-      _deliverWakeToCoordinator(coord.session, payload);
+      final wasDelivering = _deliveringCoordinatorWake;
+      final startEndSeq = coord.session.lastTurnEndSeq;
+      _deliveringCoordinatorWake = true;
+      _deliveringCoordinatorWakeEndSeq = startEndSeq;
+      final sent = _deliverWakeToCoordinator(coord.session, payload);
+      if (!sent ||
+          coord.session.isStreaming ||
+          coord.session.lastTurnEndSeq > startEndSeq) {
+        final cleared = _clearDeliveringWake();
+        if (!sent && cleared) _runtime?.notifyLiveChanged(structural: true);
+      } else if (!wasDelivering) {
+        _runtime?.notifyLiveChanged(structural: true);
+      }
       return;
     }
     if (seq != null &&
         _pendingCoordinatorWakes.any((w) => w.from == from && w.seq == seq)) {
       return;
     }
+    final wasEmpty = _pendingCoordinatorWakes.isEmpty;
     _pendingCoordinatorWakes.add(payload);
+    if (wasEmpty) _runtime?.notifyLiveChanged(structural: true);
     if (_runtime?.coordinatorBlock == null &&
         coord.isOpen &&
         !coord.session.isStreaming &&
@@ -1287,11 +1318,16 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   @override
   Future<void> pauseCoordinator() async {
+    final clearedDelivering = _clearDeliveringWake();
+    final hadWakes = _pendingCoordinatorWakes.isNotEmpty || clearedDelivering;
     _pendingCoordinatorWakes.clear();
     _stallTimer?.cancel();
     _stallTimer = null;
     final coord = _coordinatorThread();
-    if (coord == null || !coord.isOpen || coord.session.isDisposed) return;
+    if (coord == null || !coord.isOpen || coord.session.isDisposed) {
+      if (hadWakes) _runtime?.notifyLiveChanged(structural: true);
+      return;
+    }
     final session = coord.session;
     for (final (turnId, item) in List.of(session.queued)) {
       if (!item.held) unawaited(session.cancelQueued(turnId));
@@ -1375,6 +1411,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           !coord.session.isDisposed &&
           coord.session.isStreaming;
       if (_coordinatorWasStreaming) {
+        if (_deliveringCoordinatorWake) {
+          _clearDeliveringWake();
+          _runtime?.notifyLiveChanged(structural: true);
+        }
         _stallTimer?.cancel();
         _stallTimer = null;
         _suppressedCoordinatorErrorId = null;
@@ -1392,7 +1432,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _lastWorkerSummaries.remove(member.name);
     _rateLimitInFlight.remove(member.name);
     _deferredWorkerWakes.remove(member.name);
+    final hadWakes = _pendingCoordinatorWakes.isNotEmpty;
     _pendingCoordinatorWakes.removeWhere((w) => w.from == member.name);
+    final clearedWakes = hadWakes && _pendingCoordinatorWakes.isEmpty;
     if (thread != null) {
       SessionTools.unwatchReports(thread);
       if (thread.isOpen && !thread.session.isDisposed) {
@@ -1403,6 +1445,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         if (thread.session.isStreaming) thread.session.stop();
       }
     }
+    if (clearedWakes) _runtime?.notifyLiveChanged(structural: true);
   }
 
   @override
@@ -1410,6 +1453,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _stallTimer?.cancel();
     _stallTimer = null;
     _deferredWorkerWakes.clear();
+    final clearedDelivering = _clearDeliveringWake();
+    final hadWakes = _pendingCoordinatorWakes.isNotEmpty || clearedDelivering;
     _pendingCoordinatorWakes.clear();
     for (final thread in List.of(_workerThreads.values)) {
       if (!thread.isOpen || thread.session.isDisposed) continue;
@@ -1419,6 +1464,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
       if (session.isStreaming) session.stop();
     }
+    if (hadWakes) _runtime?.notifyLiveChanged(structural: true);
   }
 
   @override
@@ -1866,6 +1912,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         _coordinatorWasStreaming = isStreaming;
 
         if (isStreaming) {
+          if (_clearDeliveringWake()) {
+            _runtime?.notifyLiveChanged(structural: true);
+          }
           _stallTimer?.cancel();
           _stallTimer = null;
           if (!wasStreaming) {
@@ -1873,6 +1922,12 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             _runtime?.clearCoordinatorBlock();
           }
           return;
+        }
+
+        if (_deliveringCoordinatorWake &&
+            session.lastTurnEndSeq > (_deliveringCoordinatorWakeEndSeq ?? -1)) {
+          _clearDeliveringWake();
+          _runtime?.notifyLiveChanged(structural: true);
         }
 
         var clearedOnModelSwitch = false;
@@ -1941,7 +1996,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
   }
 
-  void _deliverWakeToCoordinator(
+  bool _deliverWakeToCoordinator(
     ChatSession session,
     ({String from, String message, int? seq}) payload,
   ) {
@@ -1956,19 +2011,22 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       now: true,
       notes: [?reminder],
     );
-    if (turnId != null && payload.from != 'watchdog' && payload.seq != null) {
-      _runtime?.markCoordinatorDelivered([payload.seq!]);
+    if (turnId != null) {
+      if (payload.from != 'watchdog' && payload.seq != null) {
+        _runtime?.markCoordinatorDelivered([payload.seq!]);
+      }
+      return true;
     }
+    return false;
   }
 
-  void _deliverCoordinatorBatch(
+  bool _deliverCoordinatorBatch(
     ChatSession session,
     List<({String from, String message, int? seq})> payloads,
   ) {
-    if (payloads.isEmpty) return;
+    if (payloads.isEmpty) return false;
     if (payloads.length == 1) {
-      _deliverWakeToCoordinator(session, payloads.single);
-      return;
+      return _deliverWakeToCoordinator(session, payloads.single);
     }
     final uniqueSenders = <String>[];
     for (final item in payloads) {
@@ -2004,19 +2062,25 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (deliveredSeqs.isNotEmpty) {
         _runtime?.markCoordinatorDelivered(deliveredSeqs);
       }
+      return true;
     }
+    return false;
   }
 
   void _flushCoordinatorWakes() {
     if (_disposed || _pendingCoordinatorWakes.isEmpty) return;
     if (_runtime?.snapshot.coordinatorPaused ?? false) {
       _pendingCoordinatorWakes.clear();
+      _clearDeliveringWake();
+      _runtime?.notifyLiveChanged(structural: true);
       return;
     }
     if (_runtime?.coordinatorBlock != null) return;
     final coord = _coordinatorBoundThread ?? _coordinatorThread();
     if (coord == null || coord.archived) {
       _pendingCoordinatorWakes.clear();
+      _clearDeliveringWake();
+      _runtime?.notifyLiveChanged(structural: true);
       return;
     }
     if (!coord.isOpen || coord.session.isDisposed) return;
@@ -2039,8 +2103,19 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
       ready.add(next);
     }
-    if (ready.isEmpty) return;
-    _deliverCoordinatorBatch(session, ready);
+    if (ready.isEmpty) {
+      _clearDeliveringWake();
+      _runtime?.notifyLiveChanged(structural: true);
+      return;
+    }
+    final startEndSeq = session.lastTurnEndSeq;
+    _deliveringCoordinatorWake = true;
+    _deliveringCoordinatorWakeEndSeq = startEndSeq;
+    final sent = _deliverCoordinatorBatch(session, ready);
+    if (!sent || session.isStreaming || session.lastTurnEndSeq > startEndSeq) {
+      _clearDeliveringWake();
+      if (!sent) _runtime?.notifyLiveChanged(structural: true);
+    }
   }
 
   bool _isCoordinatorStreaming() {

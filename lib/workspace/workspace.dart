@@ -334,11 +334,28 @@ class AgentThread {
     return ThreadStatus.idle;
   }
 
-  /// A subagent, a command, or an orchestrator worker still running in the
-  /// background, the turn that started it over or not.
+  /// A subagent, a command, an orchestrator worker still running in the
+  /// background, or a queued coordinator wake about to start the next turn,
+  /// the turn that started it over or not.
   bool get runsInBackground =>
       (_session?.tasks?.isNotEmpty ?? false) ||
-      (_session?.hasRunningOrchestratorMembers ?? false);
+      (_session?.hasRunningOrchestratorMembers ?? false) ||
+      (_session?.hasPendingCoordinatorWakes ?? false);
+
+  /// Whether a background subagent, orchestrator worker, or queued
+  /// coordinator wake is still active for this thread (excluding background
+  /// shell commands such as dev servers or test watchers, which should not
+  /// delay a finished turn's completion notification).
+  bool get hasRunningSubagents {
+    final session = _session;
+    if (session == null) return false;
+    if (session.hasRunningOrchestratorMembers ||
+        session.hasPendingCoordinatorWakes) {
+      return true;
+    }
+    return session.tasks?.any((task) => task.kind == KernelTaskKind.agent) ??
+        false;
+  }
 
   /// [status] as the lists show it: running too while something it started
   /// runs on in the background. What tells the user a turn ended (a
@@ -391,6 +408,7 @@ class AgentThread {
   _Snapshot get _snapshot => (
     status: status,
     background: runsInBackground,
+    subagents: hasRunningSubagents,
     lastCompletedSeq: _completedSeq,
     title: title,
     lastUserMessage: lastUserMessage,
@@ -408,6 +426,7 @@ class AgentThread {
 typedef _Snapshot = ({
   ThreadStatus status,
   bool background,
+  bool subagents,
   int lastCompletedSeq,
   String title,
   String? lastUserMessage,
@@ -5012,6 +5031,22 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'agent may still be working in the same folder meanwhile: read a file '
       'again before changing it, and do not undo or overwrite what it is '
       'changing.</system-reminder>';
+
+  /// Whether [thread] is a delegated child conversation started via
+  /// `session_new` (an attached child with `at == null`), excluding
+  /// user-initiated `/btw` side questions (which record the forked item id in
+  /// `at`), detached conversations, and children whose parent is gone.
+  bool isDelegatedChildThread(AgentThread thread) {
+    if (_pendingAsides[thread] case (:final parent, from: _)) {
+      return _threads.contains(parent);
+    }
+    final id = thread.id;
+    if (id == null) return false;
+    return switch (_asides[id]) {
+      (:final parent, from: _, at: null) => _threadWithId(parent) != null,
+      _ => false,
+    };
+  }
 
   /// The conversation [thread] is listed under (asked beside via [askBeside],
   /// or started from via [attachChild]); null for one that is not, or once
