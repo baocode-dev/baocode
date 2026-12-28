@@ -414,13 +414,6 @@ class _ActivityStripState extends State<ActivityStrip> {
                                 final delete? => () => delete(conversation),
                                 null => null,
                               },
-                              onArchiveFinished:
-                                  switch (widget.onArchiveManyHanded) {
-                                    final archiveMany?
-                                        when settledHanded.isNotEmpty =>
-                                      () => archiveMany(settledHanded),
-                                    _ => null,
-                                  },
                             ),
                         ],
                       ),
@@ -909,20 +902,14 @@ class _HandedRow extends StatelessWidget {
     this.onOpen,
     this.onArchive,
     this.onDelete,
-    this.onArchiveFinished,
   });
 
   final HandedConversation conversation;
   final VoidCallback? onOpen;
   final VoidCallback? onArchive;
   final VoidCallback? onDelete;
-  final VoidCallback? onArchiveFinished;
 
-  bool get _hasMenu =>
-      onOpen != null ||
-      onArchive != null ||
-      onDelete != null ||
-      onArchiveFinished != null;
+  bool get _hasMenu => onOpen != null || onArchive != null || onDelete != null;
 
   void _showMenu(BuildContext context, Offset position) {
     final l10n = context.l10n;
@@ -936,16 +923,11 @@ class _HandedRow extends StatelessWidget {
               IdeMenuAction(l10n.chatOpenLink, onSelected: open),
             if (onArchive case final archive?)
               IdeMenuAction(l10n.sidebarArchive, onSelected: archive),
+          ],
+          [
             if (onDelete case final delete?)
               IdeMenuAction(l10n.commonDelete, onSelected: delete),
           ],
-          if (onArchiveFinished case final archiveFinished?)
-            [
-              IdeMenuAction(
-                l10n.stripArchiveFinished,
-                onSelected: archiveFinished,
-              ),
-            ],
         ]),
       ),
     );

@@ -42,10 +42,29 @@ class HandedConversation {
   int get hashCode => Object.hash(id, title, status, model);
 }
 
+int _handedRank(HandedStatus status) => switch (status) {
+  HandedStatus.waiting => 0,
+  HandedStatus.running => 1,
+  HandedStatus.done || HandedStatus.failed => 2,
+};
+
 /// Orders [handed] so conversations waiting on the user come first, then
 /// running ones, then finished/failed ones, keeping their original relative
-/// order within each group.
+/// order within each group. Returns [handed] unchanged when already ordered.
 List<HandedConversation> prioritizeHanded(Iterable<HandedConversation> handed) {
+  if (handed is List<HandedConversation>) {
+    var maxRank = -1;
+    var ordered = true;
+    for (final conversation in handed) {
+      final rank = _handedRank(conversation.status);
+      if (rank < maxRank) {
+        ordered = false;
+        break;
+      }
+      maxRank = rank;
+    }
+    if (ordered) return handed;
+  }
   final waiting = <HandedConversation>[];
   final running = <HandedConversation>[];
   final settled = <HandedConversation>[];

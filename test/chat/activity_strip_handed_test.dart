@@ -1,6 +1,7 @@
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/panels/activity_strip.dart';
 import 'package:baocode/chat/session_links.dart';
+import 'package:baocode/ide/ide_menu.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:flutter/gestures.dart';
@@ -63,6 +64,56 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
   }
+
+  Finder menuSeparators() => find.byWidgetPredicate(
+    (widget) =>
+        widget is Container &&
+        widget.constraints?.minHeight == 1 &&
+        widget.constraints?.maxHeight == 1 &&
+        widget.color == IdeMenuColors.separator,
+  );
+
+  test('prioritizeHanded returns already-ordered lists without allocating', () {
+    const empty = <HandedConversation>[];
+    expect(prioritizeHanded(empty), same(empty));
+
+    const single = [
+      HandedConversation(
+        id: 'f1',
+        title: 'Failed',
+        status: HandedStatus.failed,
+      ),
+    ];
+    expect(prioritizeHanded(single), same(single));
+
+    const ordered = [
+      HandedConversation(id: 'w1', title: 'Wait', status: HandedStatus.waiting),
+      HandedConversation(id: 'r1', title: 'Run', status: HandedStatus.running),
+      HandedConversation(id: 'f1', title: 'Fail', status: HandedStatus.failed),
+      HandedConversation(id: 'd1', title: 'Done', status: HandedStatus.done),
+    ];
+    expect(prioritizeHanded(ordered), same(ordered));
+
+    const unordered = [
+      HandedConversation(id: 'd1', title: 'Done', status: HandedStatus.done),
+      HandedConversation(
+        id: 'r1',
+        title: 'Run 1',
+        status: HandedStatus.running,
+      ),
+      HandedConversation(id: 'w1', title: 'Wait', status: HandedStatus.waiting),
+      HandedConversation(id: 'f1', title: 'Fail', status: HandedStatus.failed),
+      HandedConversation(
+        id: 'r2',
+        title: 'Run 2',
+        status: HandedStatus.running,
+      ),
+    ];
+    final sorted = prioritizeHanded(unordered);
+    expect(sorted, isNot(same(unordered)));
+    expect(sorted.map((c) => c.id).toList(), ['w1', 'r1', 'r2', 'd1', 'f1']);
+    expect(prioritizeHanded(sorted), same(sorted));
+  });
 
   testWidgets('orders waiting and running sub-conversations ahead of finished '
       'and failed ones while keeping relative order', (tester) async {
@@ -186,8 +237,16 @@ void main() {
     expect(find.text('Open'), findsOneWidget);
     expect(find.text('Archive'), findsOneWidget);
     expect(find.text('Delete'), findsOneWidget);
-    // No finished items: batch "Archive Finished" is omitted.
+    // Single row menu omits batch "Archive Finished" and isolates Delete.
     expect(find.text('Archive Finished'), findsNothing);
+    expect(menuSeparators(), findsOneWidget);
+    final openY = tester.getTopLeft(find.text('Open')).dy;
+    final archiveY = tester.getTopLeft(find.text('Archive')).dy;
+    final separatorY = tester.getTopLeft(menuSeparators()).dy;
+    final deleteY = tester.getTopLeft(find.text('Delete')).dy;
+    expect(openY, lessThan(archiveY));
+    expect(archiveY, lessThan(separatorY));
+    expect(separatorY, lessThan(deleteY));
 
     await pickMenu(tester, 'Archive');
     expect(archived, ['r1']);
@@ -200,11 +259,19 @@ void main() {
     await pickMenu(tester, 'Open');
     expect(opened, ['r1']);
 
+    // Delete-only row menu omits leading separator.
+    await pumpStrip(tester, solo, onDeleteHanded: (c) => deleted.add(c.id));
+    await rightClick(tester, find.text('Solo worker'));
+    expect(find.text('Open'), findsNothing);
+    expect(find.text('Archive'), findsNothing);
+    expect(find.text('Delete'), findsOneWidget);
+    expect(menuSeparators(), findsNothing);
+
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('header and row context menus archive finished or all '
-      'sub-conversations', (tester) async {
+  testWidgets('header menu archives finished or all sub-conversations while '
+      'row menu omits batch archive', (tester) async {
     final archivedMany = <List<String>>[];
     const handed = [
       HandedConversation(
@@ -234,20 +301,32 @@ void main() {
       onDeleteHanded: (_) {},
     );
 
-    // Row menu offers batch archiving finished (done + failed) items.
+    // Row menu keeps single-item actions with Delete isolated at bottom.
     await rightClick(tester, find.text('Failed worker'));
-    expect(find.text('Archive Finished'), findsOneWidget);
-    await pickMenu(tester, 'Archive Finished');
-    expect(archivedMany, [
-      ['f1', 'd1'],
-    ]);
+    expect(find.text('Open'), findsOneWidget);
+    expect(find.text('Archive'), findsOneWidget);
+    expect(find.text('Delete'), findsOneWidget);
+    expect(find.text('Archive Finished'), findsNothing);
+    expect(menuSeparators(), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Archive')).dy,
+      lessThan(tester.getTopLeft(menuSeparators()).dy),
+    );
+    expect(
+      tester.getTopLeft(menuSeparators()).dy,
+      lessThan(tester.getTopLeft(find.text('Delete')).dy),
+    );
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pump(const Duration(milliseconds: 250));
 
     // Header menu offers both Archive Finished and Archive All.
     await rightClick(tester, find.text('3 sub-conversations'));
     expect(find.text('Archive Finished'), findsOneWidget);
     expect(find.text('Archive All'), findsOneWidget);
     await pickMenu(tester, 'Archive Finished');
-    expect(archivedMany.last, ['f1', 'd1']);
+    expect(archivedMany, [
+      ['f1', 'd1'],
+    ]);
 
     await rightClick(tester, find.text('3 sub-conversations'));
     await pickMenu(tester, 'Archive All');
@@ -279,6 +358,7 @@ void main() {
     await rightClick(tester, find.text('Running worker'));
     expect(find.text('Open'), findsNothing);
     expect(find.text('Archive'), findsNothing);
+    expect(find.text('Delete'), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
   });
