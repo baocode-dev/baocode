@@ -220,6 +220,45 @@ class LinkPathCounts {
   Map<String, int> toJson() => {..._counts};
 }
 
+/// Web-safe summary of one peer's persisted Mesh policy shown in Settings.
+class MeshPeerPolicyEntry {
+  const MeshPeerPolicyEntry({
+    required this.peerId,
+    required this.revoked,
+    required this.capabilities,
+  });
+
+  final String peerId;
+  final bool revoked;
+  final List<String> capabilities;
+}
+
+/// Web-safe bridge exposing `DesktopV3Runtime` Mesh pairing, permission
+/// management, and graceful shutdown to `LinkHost` and Settings without
+/// importing `dart:io`.
+abstract interface class MeshSettingsBridge implements Listenable {
+  /// Currently generated 8-char formatted Crockford pairing code, if any.
+  String? get activePairingCode;
+
+  /// Connected v3 Mesh peer count.
+  int get connectedMeshPeerCount;
+
+  /// Snapshot of known peer policies for display and one-click revocation.
+  List<MeshPeerPolicyEntry> get meshPolicyEntries;
+
+  /// Generates a fresh 8-char Crockford Base32 pairing code.
+  Future<String?> generatePairingCode();
+
+  /// Clears the displayed pairing short code.
+  void clearPairingCode();
+
+  /// Immediately revokes [peerId] across workspace, remote broker, and mesh.
+  Future<void> revokeMeshPeer(String peerId);
+
+  /// Graceful shutdown hook invoked before application exit.
+  Future<void> shutdown();
+}
+
 /// The desktop's end of the link with its phones: on the network as its
 /// key (iroh: phones reach it directly when they can, through a relay when
 /// not), pairs new ones by QR code, and gives each one paired a
@@ -240,6 +279,7 @@ class LinkHost extends ChangeNotifier {
     this.quota,
     this.filesOf = hostFilesOf,
     this.reachHost = reachProjectHost,
+    this.autoRelays,
     this.pathSettle = const Duration(seconds: 15),
     this.relayFailover = const Duration(seconds: 5),
     this.relayRecheck = const Duration(minutes: 2),
@@ -280,6 +320,14 @@ class LinkHost extends ChangeNotifier {
 
   /// A project's host connected, before its files are asked of it.
   final Future<void> Function(Project project) reachHost;
+
+  /// Optional override supplying ordered relays in [LinkRelayMode.auto]
+  /// (for example from a signed `RelayDirectoryClient` with
+  /// `last_good_home_relay` promoted first).
+  List<String> Function()? autoRelays;
+
+  /// Optional desktop v3 / Mesh runtime bridge exposed to Settings UI.
+  MeshSettingsBridge? meshSettings;
 
   /// None on the web: the link is not there.
   final LinkPlatform? platform;
@@ -442,7 +490,10 @@ class LinkHost extends ChangeNotifier {
   /// The relays kept to; while [relayMode] is pinned, those listed, in
   /// order.
   List<String> get relays => switch (_relayMode) {
-    LinkRelayMode.auto => linkRelays(),
+    LinkRelayMode.auto => switch (autoRelays?.call()) {
+      final list? when list.isNotEmpty => list,
+      _ => linkRelays(),
+    },
     LinkRelayMode.pinned =>
       _pinnedRelays.isEmpty ? [defaultLinkRelays.first] : _pinnedRelays,
     LinkRelayMode.direct => const [],
@@ -871,6 +922,13 @@ class LinkHost extends ChangeNotifier {
     if (node == null || _disposed || !_enabled) return;
     _healStep = 0;
     node.networkChanged();
+    if (node case final LinkForceNetworkChange force) {
+      unawaited(
+        force.forceNetworkChange().catchError((Object error) {
+          appEvent('link', 'forceNetworkChange failed: $error');
+        }),
+      );
+    }
     if (_status != LinkHostStatus.listening ||
         _relayMode == LinkRelayMode.direct ||
         _info?.online == true ||
@@ -1481,6 +1539,19 @@ class LinkHost extends ChangeNotifier {
   }
 
   // --- Phones -----------------------------------------------------------------
+
+  /// Accepts a legacy `baocode/link/2` connection forwarded by a dual-ALPN
+  /// `MeshNode` sharing this host's underlying `IrohLinkNode`.
+  void acceptLegacyConnection(LinkConnection connection) {
+    if (_disposed || !_enabled) {
+      connection.close();
+      return;
+    }
+    unawaited(_accept(connection));
+  }
+
+  /// Active underlying network node, if currently bound.
+  LinkNode? get activeNode => _node;
 
   Future<void> _accept(LinkConnection link) async {
     final key = keyOfDeviceId(link.remote);

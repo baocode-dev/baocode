@@ -24,6 +24,12 @@ abstract interface class LinkConnectionHoldOpen {
   void setHoldOpen(bool enabled);
 }
 
+/// Optional capability implemented by dual-ALPN iroh nodes that can force
+/// immediate path re-evaluation even when the OS IP address looks unchanged.
+abstract interface class LinkForceNetworkChange {
+  Future<void> forceNetworkChange();
+}
+
 /// This desktop made known on the LAN, until stopped.
 abstract interface class LinkAdvertising {
   Future<void> stop();

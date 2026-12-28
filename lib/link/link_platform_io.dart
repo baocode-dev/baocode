@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-// ignore: depend_on_referenced_packages
-import 'package:bao_iroh/bao_iroh.dart';
 import 'package:bao_link/bao_link_io.dart';
 import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:bonsoir/bonsoir.dart';
@@ -27,6 +25,11 @@ class IoLinkPlatform
     this.onBranchUpdated,
     void Function()? onProxyChanged,
     NetworkProxy? proxy,
+    this.enableDualAlpn = true,
+    this.enable0Rtt = true,
+    this.sessionCachePath,
+    this.onIrohNodeBound,
+    this.onIrohNodeClosed,
   }) : _proxy = proxy ?? NetworkProxy.instance {
     IrohLinkNode.onLog ??= (line) => appEvent('iroh', line);
     this.onProxyChanged = onProxyChanged;
@@ -34,6 +37,24 @@ class IoLinkPlatform
 
   final String? path;
   final NetworkProxy _proxy;
+
+  /// Enables dual-ALPN `['baocode/v3', 'baocode/link/2']` binding.
+  final bool enableDualAlpn;
+
+  /// Enables TLS 0-RTT ticket acceptance on dual-ALPN bindings.
+  final bool enable0Rtt;
+
+  /// Optional path to persist TLS 0-RTT session tickets.
+  final String? sessionCachePath;
+
+  /// Invoked when a live [IrohLinkNode] is bound so `DesktopV3Runtime` can
+  /// attach a single shared `MeshNode` on top of it. When set, the listener
+  /// owns `node.incomingNegotiated` and must forward legacy `baocode/link/2`
+  /// connections to `LinkHost.acceptLegacyConnection`.
+  void Function(LinkIdentity identity, IrohLinkNode node)? onIrohNodeBound;
+
+  /// Invoked when a previously bound [IrohLinkNode] is closed.
+  void Function(IrohLinkNode node)? onIrohNodeClosed;
 
   @override
   void Function()? onBranchUpdated;
@@ -144,24 +165,64 @@ class IoLinkPlatform
   @override
   Future<void> write(Map<String, Object?> json) async {
     final file = _file;
+    await rejectSymlinkPath(file.path);
     await file.parent.create(recursive: true);
     final bytes = utf8.encode(const JsonEncoder.withIndent('  ').convert(json));
-    await _writePrivateFileAtomically(file, bytes);
+    await writePrivateFileAtomically(file, bytes);
   }
 
   static int _privateTmpSeq = 0;
   static String? _windowsUserSid;
   static bool _windowsUserSidLookedUp = false;
 
-  /// Writes private key material atomically with owner-only permissions set
-  /// on the temp file before any secret bytes are written (avoiding the
-  /// plaintext-then-chmod TOCTOU window on Unix) and applies a user-only SID
-  /// ACL on Windows. Fails closed if permissions cannot be secured or if the
-  /// atomic rename fails (never falls back to non-atomic plaintext overwrite).
-  static Future<void> _writePrivateFileAtomically(
+  /// Wraps an [IrohLinkConnection] with [LinkConnectionHoldOpen] so
+  /// `LinkHost` enables NAT `hold_open` keepalives after legacy v2 auth.
+  static LinkConnection wrapLegacyHoldOpen(LinkConnection connection) =>
+      connection is IrohLinkConnection
+      ? _DesktopIrohLinkConnection._(connection)
+      : connection;
+
+  static const Set<String> _macOsSystemSymlinks = {'/var', '/tmp', '/etc'};
+
+  /// Rejects paths where the target or any existing ancestor directory is a
+  /// symbolic link (checked before creating directories to block dangling
+  /// symlink traversal). Allows macOS's immutable root system symlinks
+  /// (`/var`, `/tmp`, `/etc`).
+  static Future<void> rejectSymlinkPath(String path) async {
+    final normalized = p.normalize(p.absolute(path));
+    var current = normalized;
+    while (true) {
+      final isMacOsSystemAlias =
+          Platform.isMacOS &&
+          current != normalized &&
+          _macOsSystemSymlinks.contains(current);
+      if (!isMacOsSystemAlias) {
+        final type = await FileSystemEntity.type(current, followLinks: false);
+        if (type == FileSystemEntityType.link) {
+          throw FileSystemException(
+            current == normalized
+                ? 'Refusing symlink private file'
+                : 'Refusing symlink ancestor directory for private file',
+            current,
+          );
+        }
+      }
+      final parent = p.dirname(current);
+      if (parent == current) break;
+      current = parent;
+    }
+  }
+
+  /// Writes private key or policy material atomically with owner-only
+  /// permissions set on the temp file before any sensitive bytes are written
+  /// (avoiding the plaintext-then-chmod TOCTOU window on Unix) and applies a
+  /// user-only SID ACL on Windows. Refuses symlinks and fails closed if
+  /// permissions cannot be secured or if the atomic rename fails.
+  static Future<void> writePrivateFileAtomically(
     File file,
     List<int> bytes,
   ) async {
+    await rejectSymlinkPath(file.path);
     final aside = File('${file.path}.$pid.${_privateTmpSeq++}.tmp');
     try {
       await aside.create(exclusive: true);
@@ -301,11 +362,17 @@ class IoLinkPlatform
     final proxyUrl = resolveRelayProxyUrl(route, relays);
     _boundRelays = List.unmodifiable(relays);
     _boundProxyUrl = proxyUrl;
+    final resolvedSessionCache =
+        sessionCachePath ??
+        (path == null
+            ? p.join(DataDirectory.current.stateDir, 'iroh_0rtt_cache.bin')
+            : null);
     appEvent(
       'link',
-      'bind relays=${relays.length} proxy=${proxyUrl != null ? 'set' : 'direct'}',
+      'bind dual=$enableDualAlpn 0rtt=$enable0Rtt relays=${relays.length} '
+          'proxy=${proxyUrl != null ? 'set' : 'direct'}',
     );
-    return _DesktopIrohLinkNode.bind(
+    final node = await _DesktopIrohLinkNode.bind(
       identity: identity,
       relays: relays,
       port: port,
@@ -315,7 +382,14 @@ class IoLinkPlatform
       externalAddrs: externalAddrs,
       proxyUrl: proxyUrl,
       holdOpen: false,
+      enableDualAlpn: enableDualAlpn,
+      enable0Rtt: enable0Rtt,
+      sessionCachePath: resolvedSessionCache,
+      externalAcceptManaged: onIrohNodeBound != null,
     );
+    node._onClosedCallback = () => onIrohNodeClosed?.call(node.linkNode);
+    onIrohNodeBound?.call(identity, node.linkNode);
+    return node;
   }
 
   @override
@@ -578,10 +652,11 @@ class _Advertising implements LinkAdvertising {
   }
 }
 
-/// Desktop [LinkNode] wrapping [IrohEndpoint] directly so HTTP(S) `proxyUrl`
-/// and post-auth `holdOpen` work before `bao_link` re-exposes them.
-class _DesktopIrohLinkNode implements LinkNode {
-  _DesktopIrohLinkNode._(this._endpoint);
+/// Desktop [LinkNode] wrapping a dual-ALPN [IrohLinkNode] so HTTP(S)
+/// `proxyUrl`, post-auth `holdOpen`, TLS 0-RTT, and `forceNetworkChange()`
+/// work over a single shared endpoint.
+class _DesktopIrohLinkNode implements LinkNode, LinkForceNetworkChange {
+  _DesktopIrohLinkNode._(this.linkNode, {required this.externalAcceptManaged});
 
   static Future<_DesktopIrohLinkNode> bind({
     required LinkIdentity identity,
@@ -593,126 +668,164 @@ class _DesktopIrohLinkNode implements LinkNode {
     required List<String> externalAddrs,
     required String? proxyUrl,
     required bool holdOpen,
-  }) async => _DesktopIrohLinkNode._(
-    await IrohEndpoint.bind(
-      secret: identity.privateKey,
-      alpn: linkAlpn,
-      relays: relays,
-      port: port,
-      strictPort: strictPort,
-      accept: accept,
-      ip: true,
-      portmap: portmap,
-      externalAddrs: externalAddrs,
-      proxyUrl: proxyUrl,
-      holdOpen: holdOpen,
-    ),
-  );
+    required bool enableDualAlpn,
+    required bool enable0Rtt,
+    required String? sessionCachePath,
+    required bool externalAcceptManaged,
+  }) async {
+    final node = enableDualAlpn
+        ? await IrohLinkNode.bindDual(
+            identity: identity,
+            relays: relays,
+            port: port,
+            strictPort: strictPort,
+            accept: accept,
+            portmap: portmap,
+            externalAddrs: externalAddrs,
+            proxyUrl: proxyUrl,
+            holdOpen: holdOpen,
+            enable0Rtt: enable0Rtt,
+            sessionCachePath: sessionCachePath,
+          )
+        : await IrohLinkNode.bind(
+            identity: identity,
+            relays: relays,
+            port: port,
+            strictPort: strictPort,
+            accept: accept,
+            portmap: portmap,
+            externalAddrs: externalAddrs,
+            proxyUrl: proxyUrl,
+            holdOpen: holdOpen,
+            enable0Rtt: false,
+          );
+    return _DesktopIrohLinkNode._(
+      node,
+      externalAcceptManaged: externalAcceptManaged,
+    );
+  }
 
-  final IrohEndpoint _endpoint;
+  final IrohLinkNode linkNode;
+  final bool externalAcceptManaged;
+  void Function()? _onClosedCallback;
+  StreamController<LinkConnection>? _incomingController;
+  StreamSubscription<NegotiatedLinkConnection>? _incomingSub;
+  bool _closed = false;
 
   @override
-  String get id => _endpoint.id;
+  String get id => linkNode.id;
 
   @override
-  late final Stream<LinkConnection> incoming = _endpoint.incoming.map(
-    _DesktopIrohLinkConnection._,
-  );
+  late final Stream<LinkConnection> incoming = externalAcceptManaged
+      ? const Stream<LinkConnection>.empty()
+      : _startLegacyIncomingStream();
+
+  Stream<LinkConnection> _startLegacyIncomingStream() {
+    final controller = _incomingController = StreamController<LinkConnection>();
+    _incomingSub = linkNode.incomingNegotiated.listen(
+      (conn) {
+        if (_closed || controller.isClosed) {
+          conn.close();
+          return;
+        }
+        if (conn is! NegotiatedV2Connection) {
+          // No v3 runtime attached: close unowned v3 inbound cleanly.
+          conn.close();
+          return;
+        }
+        final v2Conn = conn.connection;
+        if (v2Conn.remote.isNotEmpty) {
+          controller.add(_DesktopIrohLinkConnection._(v2Conn));
+          return;
+        }
+        // Confirm concurrently per connection so one slow/stalled handshake
+        // never blocks subsequent inbound connections.
+        unawaited(
+          v2Conn.rawConnection.handshakeConfirmed
+              .timeout(const Duration(seconds: 5))
+              .then((conf) {
+                if (_closed ||
+                    controller.isClosed ||
+                    v2Conn.isClosed ||
+                    !conf.confirmed ||
+                    conf.remote.isEmpty) {
+                  v2Conn.close();
+                  return;
+                }
+                v2Conn.setConfirmedRemote(conf.remote);
+                controller.add(_DesktopIrohLinkConnection._(v2Conn));
+              })
+              .catchError((_) {
+                v2Conn.close();
+              }),
+        );
+      },
+      onDone: () {
+        if (!controller.isClosed) unawaited(controller.close());
+      },
+      onError: (_) {},
+    );
+    return controller.stream;
+  }
 
   @override
   Future<LinkConnection> connect(
     LinkAddress address, {
     Duration timeout = const Duration(seconds: 15),
   }) async {
-    final watch = Stopwatch()..start();
-    final addrs = await resolveDialAddrs(
-      address.addrs,
-      hasRelays: address.relays.isNotEmpty,
-      timeout: timeout,
-    );
-    if (addrs.isEmpty && address.relays.isEmpty) {
-      throw const LinkClosedException('nowhere to reach it');
-    }
-    final remaining = timeout - watch.elapsed;
-    final connectTimeout = remaining > const Duration(milliseconds: 1)
-        ? remaining
-        : const Duration(milliseconds: 1);
-    try {
-      return _DesktopIrohLinkConnection._(
-        await _endpoint.connect(
-          IrohAddr(address.id, relays: address.relays, addrs: addrs),
-          timeout: connectTimeout,
-        ),
-      );
-    } on IrohException catch (error) {
-      throw LinkClosedException(error.message);
-    } on IrohClosedException catch (error) {
-      throw LinkClosedException(error.reason);
-    }
+    final conn = await linkNode.connect(address, timeout: timeout);
+    return _DesktopIrohLinkConnection._(conn as IrohLinkConnection);
   }
 
   @override
-  Future<LinkNodeInfo> info() async => _info(await _endpoint.info());
+  Future<LinkNodeInfo> info() => linkNode.info();
 
   @override
-  late final Stream<LinkNodeInfo> changes = _endpoint
-      .watch()
-      .map(_info)
-      .asBroadcastStream();
-
-  static LinkNodeInfo _info(IrohEndpointInfo info) => LinkNodeInfo(
-    id: info.id,
-    addrs: info.addrs,
-    relays: info.relays,
-    home: [
-      for (final status in info.home)
-        LinkRelayStatus(
-          status.url,
-          connected: status.connected,
-          error: status.error,
-          denied: status.denied,
-        ),
-    ],
-    port: [
-      for (final socket in info.bound)
-        ?int.tryParse(socket.substring(socket.lastIndexOf(':') + 1)),
-    ].firstOrNull,
-  );
+  Stream<LinkNodeInfo> get changes => linkNode.changes;
 
   @override
-  void networkChanged() => _endpoint.networkChanged();
+  void networkChanged() => linkNode.networkChanged();
 
   @override
-  Future<void> close() => _endpoint.close();
+  Future<void> forceNetworkChange() async {
+    await linkNode.forceNetworkChange();
+  }
+
+  @override
+  Future<void> close() async {
+    _closed = true;
+    await _incomingSub?.cancel();
+    _incomingSub = null;
+    if (_incomingController case final controller? when !controller.isClosed) {
+      await controller.close();
+    }
+    _incomingController = null;
+    final cb = _onClosedCallback;
+    _onClosedCallback = null;
+    await linkNode.close();
+    cb?.call();
+  }
 }
 
 class _DesktopIrohLinkConnection
     implements LinkConnection, LinkConnectionHoldOpen {
   _DesktopIrohLinkConnection._(this._connection);
 
-  final IrohConnection _connection;
+  final IrohLinkConnection _connection;
 
   @override
   String get remote => _connection.remote;
 
   @override
   void setHoldOpen(bool enabled) {
-    if (!_connection.isClosed) _connection.setHoldOpen(enabled);
+    if (!_connection.isClosed) _connection.rawConnection.setHoldOpen(enabled);
   }
 
   @override
-  Future<LinkStream> open() async {
-    try {
-      return _DesktopIrohLinkStream(await _connection.open());
-    } on Object catch (error) {
-      throw LinkClosedException('$error');
-    }
-  }
+  Future<LinkStream> open() => _connection.open();
 
   @override
-  late final Stream<LinkStream> incoming = _connection.incoming.map(
-    _DesktopIrohLinkStream.new,
-  );
+  Stream<LinkStream> get incoming => _connection.incoming;
 
   @override
   Future<String> get closed => _connection.closed;
@@ -721,107 +834,11 @@ class _DesktopIrohLinkConnection
   bool get isClosed => _connection.isClosed;
 
   @override
-  Future<LinkPath> path() async {
-    try {
-      return _path(await _connection.info());
-    } on Object {
-      return LinkPath.none;
-    }
-  }
+  Future<LinkPath> path() => _connection.path();
 
   @override
-  Stream<LinkPath> get paths async* {
-    LinkPath? last;
-    await for (final info in _connection.watch()) {
-      final path = _path(info);
-      if (path != last) yield last = path;
-    }
-  }
-
-  static LinkPath _path(IrohPathInfo info) => switch (info.selected) {
-    null => LinkPath.none,
-    final IrohPath path when path.isRelay => LinkPath(
-      LinkPathKind.relay,
-      rtt: path.rtt,
-      relay: path.addr,
-    ),
-    final IrohPath path => LinkPath(
-      isLanAddress(path.addr) ? LinkPathKind.lan : LinkPathKind.direct,
-      rtt: path.rtt,
-      addr: path.addr,
-    ),
-  };
+  Stream<LinkPath> get paths => _connection.paths;
 
   @override
-  void close([int code = 0]) {
-    if (!_connection.isClosed) _connection.close(code);
-  }
-}
-
-class _DesktopIrohLinkStream implements LinkStream {
-  _DesktopIrohLinkStream(this._stream);
-
-  final IrohStream _stream;
-  bool _received = false;
-  bool _sent = false;
-
-  @override
-  late final Stream<Uint8List> messages = _stream.messages
-      .handleError((Object error) {
-        _received = true;
-        _releaseIfDone();
-        throw LinkClosedException(switch (error) {
-          IrohClosedException(:final reason) => reason,
-          _ => '$error',
-        });
-      })
-      .transform(
-        StreamTransformer.fromHandlers(
-          handleDone: (sink) {
-            _received = true;
-            _releaseIfDone();
-            sink.close();
-          },
-        ),
-      );
-
-  @override
-  Future<void> send(Uint8List message) async {
-    try {
-      await _stream.send(message);
-    } on IrohClosedException catch (error) {
-      throw LinkClosedException(error.reason);
-    } on IrohException catch (error) {
-      throw LinkClosedException(error.message);
-    }
-  }
-
-  @override
-  Future<void> sendRaw(Uint8List message) async {
-    try {
-      await _stream.sendRaw(message);
-    } on IrohClosedException catch (error) {
-      throw LinkClosedException(error.reason);
-    } on IrohException catch (error) {
-      throw LinkClosedException(error.message);
-    }
-  }
-
-  @override
-  Future<void> finish() async {
-    await _stream.finish();
-    _sent = true;
-    _releaseIfDone();
-  }
-
-  @override
-  void reset() {
-    _stream
-      ..reset()
-      ..release();
-  }
-
-  void _releaseIfDone() {
-    if (_received && _sent) _stream.release();
-  }
+  void close([int code = 0]) => _connection.close(code);
 }

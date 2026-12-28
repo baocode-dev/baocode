@@ -85,6 +85,7 @@ import 'chat/auto_keep_changes_setting.dart';
 import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import 'kernel/queued_messages.dart';
 import 'keybindings/keybindings_sync.dart';
+import 'link/desktop_v3_bootstrap.dart';
 import 'link/link_host.dart';
 import 'link/link_quota.dart';
 import 'keybindings/keymap.dart';
@@ -363,6 +364,14 @@ Future<void> main(List<String> arguments) async {
       paired = !paired;
       bots.phonesChanged();
     });
+  }
+  if (link != null) {
+    attachDesktopV3Runtime(
+      workspace: workspace,
+      linkHost: link,
+      customizations: customizations,
+      bots: bots,
+    );
   }
   unawaited(link?.load());
   // The first frame is in the kept theme, restored from storage as VS Code
@@ -1124,6 +1133,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
               debugPrint('Kernel plugins dispose failed: $error');
             }),
         ?_settings.link?.stopAdvertising(),
+        ?_settings.link?.meshSettings?.shutdown(),
       ]);
       await _workspace.finishPendingDeletes();
       // The remote hosts' servers end, and all they run with them.

@@ -9,8 +9,6 @@ import 'dart:typed_data';
 import 'package:bao_link/blob.dart';
 import 'package:bao_link/mesh.dart';
 import 'package:bao_link/v3.dart';
-// `bao_proto` is a workspace package transitively referenced through `bao_link`.
-// ignore: depend_on_referenced_packages
 import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/server.dart';
 import 'package:baocode/remote/iroh_peer_backend.dart';
@@ -441,9 +439,8 @@ void main() {
         final wrongBytes = Uint8List.fromList(utf8.encode('tampered-bytes'));
         final fakeExpectedSha = _sha256Hex(utf8.encode('expected-good-bytes'));
         final incoming = await v3A.openBlobStream(raw: true);
-        final channel = V3RawBlobByteChannel(
+        final channel = V3RawBlobByteChannel.outbound(
           (incoming as V3IncomingRawStream).stream,
-          stripOutgoingStreamKind: true,
         );
         final ack = await const BlobTransferSession().put(
           channel,
@@ -468,9 +465,8 @@ void main() {
           await uV3B.close();
         });
         final uIncoming = await uV3A.openBlobStream(raw: true);
-        final uChannel = V3RawBlobByteChannel(
+        final uChannel = V3RawBlobByteChannel.outbound(
           (uIncoming as V3IncomingRawStream).stream,
-          stripOutgoingStreamKind: true,
         );
         await expectLater(
           const BlobTransferSession().put(

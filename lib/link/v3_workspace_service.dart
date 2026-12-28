@@ -8,7 +8,6 @@ import 'package:bao_link/blob.dart' hide bytesToHex, hexToBytes;
 import 'package:bao_link/mesh.dart';
 import 'package:bao_link/sync.dart' hide bytesToHex;
 import 'package:bao_link/v3.dart';
-// ignore: depend_on_referenced_packages
 import 'package:bao_proto/bao_proto.dart' as proto;
 
 import '../bots/bots.dart';
@@ -194,6 +193,14 @@ typedef V3StaticResourceLoader = FutureOr<Object?> Function(
   StaticResourceKind kind,
 );
 
+/// Callback invoked for non-v3-native workspace JSON-RPC methods forwarded
+/// from [V3WorkspaceService] (for example to `WorkspaceBridge.handle`).
+typedef V3WorkspaceRpcFallback = Future<Object?> Function(
+  String peerId,
+  String method,
+  Map<String, Object?> params,
+);
+
 /// Desktop Protocol v3 unified service wiring [Workspace] projections,
 /// [SyncHub], [CasBlobStore], [AuthGuard], and [V3Peer] sessions together.
 ///
@@ -225,6 +232,7 @@ class V3WorkspaceService {
     this.onSendMessage,
     this.onResolveInteraction,
     this.staticResourceLoader,
+    this.fallbackRpcHandler,
     this.throttle = const Duration(milliseconds: 100),
     int Function()? nowMs,
   }) : blobAuthorizer = _resolveAuthorizer(blobStore, blobAuthorizer),
@@ -285,6 +293,7 @@ class V3WorkspaceService {
   final V3SendMessageHandler? onSendMessage;
   final V3ResolveInteractionHandler? onResolveInteraction;
   final V3StaticResourceLoader? staticResourceLoader;
+  final V3WorkspaceRpcFallback? fallbackRpcHandler;
   final Duration throttle;
   final int Function() _nowMs;
   final BlobTransferSession _blobTransfer;
@@ -1290,12 +1299,176 @@ class V3WorkspaceService {
         _requireScope(authGuard, peerId, MeshScope.sessionRead);
         return _rpcBlobStat(peerId, request);
       default:
+        final fallback = fallbackRpcHandler;
+        if (fallback != null) {
+          _rejectIfEarlyData(request, request.method);
+          final params = _decodeJsonMap(request.payload);
+          if (allowedSessions != null && request.method != LinkMethods.ping) {
+            if (!sessionScopedLegacyMethods.contains(request.method)) {
+              throw V3ProtocolException(
+                proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+                'Legacy method ${request.method} is denied for session-scoped peers',
+                requiredCapability: MeshScope.sessionRead,
+              );
+            }
+            if (params['bot'] != null || params['project'] != null) {
+              throw V3ProtocolException(
+                proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+                'Legacy method ${request.method} cannot target bot or project for session-scoped peers',
+                requiredCapability: requiredScopeForLegacyMethod(
+                  request.method,
+                ),
+              );
+            }
+            final sessionId = params['session'];
+            if (sessionId is! String || !allowedSessions.contains(sessionId)) {
+              throw V3ProtocolException(
+                proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+                'Peer is not authorized for session $sessionId',
+                requiredCapability: requiredScopeForLegacyMethod(
+                  request.method,
+                ),
+              );
+            }
+          }
+          final scope = requiredScopeForLegacyMethod(request.method);
+          final Object? detail = scope == MeshScope.filesProject
+              ? _resolveLegacyProjectDetail(request.method, params)
+              : null;
+          _requireScope(authGuard, peerId, scope, detail: detail);
+          final Object? result;
+          try {
+            result = await fallback(peerId, request.method, params);
+          } on LinkRemoteException catch (error) {
+            throw _mapLinkRemoteException(error);
+          }
+          return _encodeJson(
+            result is Map<String, Object?>
+                ? result
+                : <String, Object?>{'result': result},
+          );
+        }
         throw V3ProtocolException(
           proto.ErrorCode.ERROR_CODE_UNKNOWN_METHOD,
           'Unknown RPC method: ${request.method}',
         );
     }
   }
+
+  /// Explicit allowlist of legacy `WorkspaceBridge` methods that operate on a
+  /// single `params['session']` and may be forwarded for session-scoped peers.
+  static const Set<String> sessionScopedLegacyMethods = {
+    LinkMethods.open,
+    LinkMethods.earlier,
+    LinkMethods.close,
+    LinkMethods.send,
+    LinkMethods.edit,
+    LinkMethods.rewindPlan,
+    LinkMethods.stop,
+    LinkMethods.cancelQueued,
+    LinkMethods.sendQueuedNow,
+    LinkMethods.moveQueued,
+    LinkMethods.setQueuedHeld,
+    LinkMethods.answer,
+    LinkMethods.startPlan,
+    LinkMethods.choose,
+    LinkMethods.rename,
+    LinkMethods.pin,
+    LinkMethods.archive,
+    LinkMethods.delete,
+    LinkMethods.keep,
+    LinkMethods.undo,
+    LinkMethods.stopTask,
+    LinkMethods.output,
+    LinkMethods.watchOutput,
+    LinkMethods.unwatchOutput,
+    LinkMethods.polishPrompt,
+    LinkMethods.cancelPolishPrompt,
+  };
+
+  /// Resolves the minimum `AuthGuard` capability scope required to forward a
+  /// legacy `WorkspaceBridge` JSON-RPC method over Protocol v3.
+  static String requiredScopeForLegacyMethod(String method) => switch (method) {
+    LinkMethods.files ||
+    LinkMethods.folder ||
+    LinkMethods.read ||
+    LinkMethods.image ||
+    LinkMethods.download ||
+    LinkMethods.upload ||
+    LinkMethods.uploadPieces => MeshScope.filesProject,
+    LinkMethods.ping ||
+    LinkMethods.state ||
+    LinkMethods.open ||
+    LinkMethods.earlier ||
+    LinkMethods.quota ||
+    LinkMethods.close ||
+    LinkMethods.rewindPlan ||
+    LinkMethods.output ||
+    LinkMethods.watchOutput ||
+    LinkMethods.unwatchOutput ||
+    LinkMethods.extensions ||
+    LinkMethods.botAvatar ||
+    LinkMethods.botMemory ||
+    LinkMethods.openGroup ||
+    LinkMethods.earlierGroup ||
+    LinkMethods.closeGroup ||
+    LinkMethods.groupImage ||
+    LinkMethods.icon => MeshScope.sessionRead,
+    LinkMethods.screenStatus ||
+    LinkMethods.screenListModes => MeshScope.screenView,
+    LinkMethods.screenClipboardRead ||
+    LinkMethods.screenClipboardWrite ||
+    LinkMethods.screenSetResolution => MeshScope.screenControl,
+    _ => MeshScope.sessionInteract,
+  };
+
+  String? _resolveLegacyProjectDetail(
+    String method,
+    Map<String, Object?> params,
+  ) {
+    // WorkspaceBridge handles `files` and `folder` solely via `params['project']`
+    // and ignores `params['bot']`, so never let a bot parameter satisfy allowlist.
+    final usesBotFolder =
+        method != LinkMethods.files && method != LinkMethods.folder;
+    if (usesBotFolder) {
+      final botRef = params['bot'];
+      if (botRef is String && botRef.isNotEmpty) {
+        final botList = bots?.bots ?? const [];
+        for (final bot in botList) {
+          if (bot.id == botRef) return bot.folder;
+        }
+        throw V3ProtocolException(
+          proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+          'Unknown bot $botRef',
+        );
+      }
+    }
+    final projRef = params['project'];
+    if (projRef is String && projRef.isNotEmpty) {
+      for (final project in workspace.projects) {
+        if (project.path == projRef || project.name == projRef) {
+          return project.path;
+        }
+      }
+      return projRef;
+    }
+    return null;
+  }
+
+  static V3ProtocolException _mapLinkRemoteException(
+    LinkRemoteException error,
+  ) => V3ProtocolException(switch (error.code) {
+    LinkErrors.unpaired => proto.ErrorCode.ERROR_CODE_UNPAIRED,
+    LinkErrors.badToken => proto.ErrorCode.ERROR_CODE_BAD_TOKEN,
+    LinkErrors.notFound => proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+    LinkErrors.notPairing => proto.ErrorCode.ERROR_CODE_NOT_PAIRING,
+    LinkErrors.busy => proto.ErrorCode.ERROR_CODE_BUSY,
+    LinkErrors.rejected => proto.ErrorCode.ERROR_CODE_REJECTED,
+    LinkErrors.unsupported => proto.ErrorCode.ERROR_CODE_UNSUPPORTED,
+    LinkErrors.unknown => proto.ErrorCode.ERROR_CODE_UNKNOWN_METHOD,
+    LinkErrors.unreachable => proto.ErrorCode.ERROR_CODE_DEADLINE_EXCEEDED,
+    _ => proto.ErrorCode.ERROR_CODE_INTERNAL,
+  }, error.message);
 
   void _rejectIfEarlyData(V3RpcRequest request, String method) {
     if (request.isEarlyData) {
@@ -1311,10 +1484,11 @@ class V3WorkspaceService {
     AuthGuard guard,
     String peerId,
     String scope, {
+    Object? detail,
     bool consumeOnce = true,
   }) {
     if (consumeOnce) {
-      return guard.authorize(peerId, scope, nowMs: _nowMs());
+      return guard.authorize(peerId, scope, detail: detail, nowMs: _nowMs());
     }
     final normalized = peerId.toLowerCase();
     final policy = guard.store.policyFor(normalized);
@@ -1344,9 +1518,14 @@ class V3WorkspaceService {
     return AuthAllowed(scope: scope, grant: grant);
   }
 
-  void _requireScope(AuthGuard? guard, String peerId, String scope) {
+  void _requireScope(
+    AuthGuard? guard,
+    String peerId,
+    String scope, {
+    Object? detail,
+  }) {
     if (guard == null) return;
-    final decision = _checkScope(guard, peerId, scope);
+    final decision = _checkScope(guard, peerId, scope, detail: detail);
     if (decision is PermissionRequired) {
       throw V3ProtocolException(
         decision.reason == 'peer_revoked'
@@ -1933,7 +2112,7 @@ class V3WorkspaceService {
             ) is AuthAllowed);
     final transfer = canUpload ? _blobTransfer : _blobTransferReadOnly;
 
-    final _ManagedBlobChannel channel = switch (stream) {
+    final ManagedBlobChannel channel = switch (stream) {
       V3IncomingRawStream(:final prefixByte, stream: final raw) =>
         V3RawBlobByteChannel.inbound(raw, prefixByte: prefixByte),
       V3IncomingFramedStream(:final prefixByte, stream: final framed) =>
@@ -2115,7 +2294,8 @@ class V3WorkspaceService {
       connection.negotiatedAlpn == proto.alpnV3;
 }
 
-abstract interface class _ManagedBlobChannel implements BlobByteChannel {
+/// Managed [BlobByteChannel] supporting explicit subscription/buffer disposal.
+abstract interface class ManagedBlobChannel implements BlobByteChannel {
   void dispose();
 }
 
@@ -2136,13 +2316,13 @@ final class _AttachedV3Peer {
   bool away;
   final void Function()? unsubscribeRevocation;
 
-  final Set<_ManagedBlobChannel> _activeBlobChannels = {};
+  final Set<ManagedBlobChannel> _activeBlobChannels = {};
   V3RoutedFramedStream? _pushStream;
   Future<V3RoutedFramedStream>? _openingPush;
   Future<void> _sendChain = Future<void>.value();
   bool _disposed = false;
 
-  void addBlobChannel(_ManagedBlobChannel channel) {
+  void addBlobChannel(ManagedBlobChannel channel) {
     if (_disposed) {
       channel.reset();
       return;
@@ -2150,7 +2330,7 @@ final class _AttachedV3Peer {
     _activeBlobChannels.add(channel);
   }
 
-  void removeBlobChannel(_ManagedBlobChannel channel) {
+  void removeBlobChannel(ManagedBlobChannel channel) {
     _activeBlobChannels.remove(channel);
   }
 
@@ -2207,7 +2387,7 @@ final class _AttachedV3Peer {
     if (_disposed) return;
     _disposed = true;
     unsubscribeRevocation?.call();
-    final blobs = List<_ManagedBlobChannel>.of(_activeBlobChannels);
+    final blobs = List<ManagedBlobChannel>.of(_activeBlobChannels);
     _activeBlobChannels.clear();
     for (final blob in blobs) {
       blob.reset();
@@ -2233,7 +2413,7 @@ const int _blobReadLowWatermarkBytes = 128 * 1024;
 /// prefix consumed by `V3Router`) and [outbound] on the client side (strips
 /// the leading `0x04` prefix written by `BlobTransferSession`, because
 /// `V3Router.openBlob` already prefixes it).
-class V3RawBlobByteChannel implements _ManagedBlobChannel {
+class V3RawBlobByteChannel implements ManagedBlobChannel {
   V3RawBlobByteChannel._(
     this._stream, {
     int? prependPrefixByte,
@@ -2376,7 +2556,7 @@ class V3RawBlobByteChannel implements _ManagedBlobChannel {
 }
 
 /// Adapts a [V3FramedStream] into a [BlobByteChannel] for [BlobTransferSession].
-class V3FramedBlobByteChannel implements _ManagedBlobChannel {
+class V3FramedBlobByteChannel implements ManagedBlobChannel {
   V3FramedBlobByteChannel._(
     this._stream, {
     int? prependPrefixByte,

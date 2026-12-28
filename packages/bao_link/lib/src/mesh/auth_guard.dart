@@ -173,7 +173,8 @@ class CapabilityPolicy {
     'grants': [
       for (final grant in grants.values)
         if (!permanentOnly ||
-            grant.duration == CapabilityGrantDuration.permanent)
+            (grant.duration == CapabilityGrantDuration.permanent &&
+                grant.expiresAtMs == 0))
           grant.toJson(),
     ],
   };

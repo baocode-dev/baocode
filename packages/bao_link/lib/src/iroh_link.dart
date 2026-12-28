@@ -192,6 +192,7 @@ class IrohLinkNode implements LinkNode {
     bool accept = false,
     bool direct = true,
     bool portmap = true,
+    String? proxyUrl,
     List<String> externalAddrs = const [],
     List<String> allowedDirectAddrs = const [],
     V3AlpnNegotiator? alpnNegotiator,
@@ -203,6 +204,7 @@ class IrohLinkNode implements LinkNode {
       secret: identity.privateKey,
       alpn: alpn,
       alpns: alpns,
+      proxyUrl: proxyUrl,
       enable0Rtt: enable0Rtt,
       sessionCachePath: sessionCachePath,
       holdOpen: holdOpen,
@@ -236,6 +238,7 @@ class IrohLinkNode implements LinkNode {
     bool accept = true,
     bool direct = true,
     bool portmap = true,
+    String? proxyUrl,
     List<String> externalAddrs = const [],
     List<String> allowedDirectAddrs = const [],
     V3AlpnNegotiator? alpnNegotiator,
@@ -253,6 +256,7 @@ class IrohLinkNode implements LinkNode {
     accept: accept,
     direct: direct,
     portmap: portmap,
+    proxyUrl: proxyUrl,
     externalAddrs: externalAddrs,
     allowedDirectAddrs: allowedDirectAddrs,
     alpnNegotiator: alpnNegotiator,
@@ -507,9 +511,24 @@ class IrohLinkConnection implements LinkConnection {
   IrohLinkConnection._(this._connection);
 
   final IrohConnection _connection;
+  String? _confirmedRemote;
+
+  /// Underlying native [IrohConnection] (e.g. for post-auth `setHoldOpen`).
+  IrohConnection get rawConnection => _connection;
+
+  /// Records the verified remote device ID exactly once after TLS handshake
+  /// confirmation when an inbound connection arrived with an empty
+  /// pre-confirmation ID.
+  void setConfirmedRemote(String remoteId) {
+    if (remoteId.isNotEmpty &&
+        _confirmedRemote == null &&
+        _connection.remote.isEmpty) {
+      _confirmedRemote = remoteId;
+    }
+  }
 
   @override
-  String get remote => _connection.remote;
+  String get remote => _confirmedRemote ?? _connection.remote;
 
   @override
   Future<LinkStream> open() async {

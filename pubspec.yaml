@@ -51,6 +51,8 @@ dependencies:
     path: packages/bao_editor
   bao_link:
     path: packages/bao_link
+  bao_proto:
+    path: packages/bao_proto
   bao_pty:
     path: packages/bao_pty
   bao_remote:

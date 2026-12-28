@@ -6,8 +6,6 @@ import 'dart:typed_data';
 
 import 'package:bao_link/blob.dart' hide hexToBytes;
 import 'package:bao_link/v3.dart';
-// `bao_proto` is a workspace package transitively referenced through `bao_link`.
-// ignore: depend_on_referenced_packages
 import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/client.dart';
 
@@ -1070,22 +1068,27 @@ final class IrohPeerConnector extends RemoteHostConnector {
       raw: true,
     );
     final raw = (incoming as V3IncomingRawStream).stream;
-    final channel = V3RawBlobByteChannel(raw, stripOutgoingStreamKind: true);
+    final channel = V3RawBlobByteChannel.outbound(raw);
     final session = const BlobTransferSession();
     final safeResume = resumeOffset >= 0 && resumeOffset <= artifact.totalSize
         ? resumeOffset
         : 0;
-    final ack = await session.put(
-      channel,
-      sha256: artifact.sha256Hex,
-      totalSize: artifact.totalSize,
-      openFromOffset: artifact.openFromOffset,
-      resumeOffset: safeResume,
-      mime: 'application/octet-stream',
-      pool: BlobPool.remoteServer,
-      posixMode: blobModeExecutable,
-      filename: artifact.filename,
-    );
+    final BlobPutAck ack;
+    try {
+      ack = await session.put(
+        channel,
+        sha256: artifact.sha256Hex,
+        totalSize: artifact.totalSize,
+        openFromOffset: artifact.openFromOffset,
+        resumeOffset: safeResume,
+        mime: 'application/octet-stream',
+        pool: BlobPool.remoteServer,
+        posixMode: blobModeExecutable,
+        filename: artifact.filename,
+      );
+    } finally {
+      channel.dispose();
+    }
     if (!ack.ok) {
       throw IrohPeerConnectException(
         pb.ErrorCode.ERROR_CODE_BLOB_HASH_MISMATCH,

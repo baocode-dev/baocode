@@ -8,7 +8,6 @@ import 'package:bao_link/blob.dart' hide bytesToHex, hexToBytes;
 import 'package:bao_link/mesh.dart';
 import 'package:bao_link/sync.dart' hide bytesToHex;
 import 'package:bao_link/v3.dart';
-// ignore: depend_on_referenced_packages
 import 'package:bao_proto/bao_proto.dart' as proto;
 import 'package:bao_screen/bao_screen.dart';
 import 'package:baocode/chat/chat_models.dart';

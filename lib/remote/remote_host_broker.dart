@@ -7,14 +7,18 @@ import 'dart:typed_data';
 import 'package:bao_link/blob.dart';
 import 'package:bao_link/mesh.dart';
 import 'package:bao_link/v3.dart';
-// `bao_proto` is a workspace package transitively referenced through `bao_link`.
-// ignore: depend_on_referenced_packages
 import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/client.dart'
     show MuxProtocol, RemoteProtocol, RemoteTarget, TcpMuxClient;
 import 'package:bao_remote/server.dart' show ServerSession;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
+
+import '../link/v3_workspace_service.dart'
+    show V3FramedBlobByteChannel, V3RawBlobByteChannel;
+
+export '../link/v3_workspace_service.dart'
+    show V3FramedBlobByteChannel, V3RawBlobByteChannel;
 
 /// Extension marker written in place of a canonical `RawTunnelOpen` protobuf
 /// length when opening auxiliary raw sub-streams (`rpc`, `blob`, `ssh_jump`)
@@ -269,106 +273,6 @@ final class V3RawStreamReader {
   Future<void> cancel() async {
     await _sub.cancel();
     if (!_rest.isClosed) unawaited(_rest.close());
-  }
-}
-
-/// Adapts a [V3RawStream] to [BlobByteChannel] for `BlobTransferSession`.
-///
-/// On the server side ([prependStreamKind] = `true`), injects the already-
-/// consumed `0x04` `STREAM_KIND_BLOB` prefix byte on the first read so
-/// `BlobTransferSession.serve` works verbatim over `V3Router`.
-/// On the client side ([stripOutgoingStreamKind] = `true`), consumes the
-/// leading `0x04` byte written by `BlobTransferSession.put`/`get`/`stat`
-/// because `V3Connection.openRaw(StreamKind.STREAM_KIND_BLOB)` already sends
-/// the prefix byte on the wire.
-final class V3RawBlobByteChannel implements BlobByteChannel {
-  V3RawBlobByteChannel(
-    this._stream, {
-    bool prependStreamKind = false,
-    bool stripOutgoingStreamKind = false,
-  }) : _pendingPrefix = prependStreamKind
-           ? BlobTransferCodec.streamKindBlob
-           : null,
-       _stripOutgoingPrefix = stripOutgoingStreamKind {
-    _sub = _stream.bytes.listen(
-      (chunk) {
-        if (chunk.isEmpty) return;
-        _queue.add(chunk);
-        _wake();
-      },
-      onError: (Object error) {
-        _error ??= error;
-        _wake();
-      },
-      onDone: () {
-        _done = true;
-        _wake();
-      },
-      cancelOnError: false,
-    );
-  }
-
-  final V3RawStream _stream;
-  late final StreamSubscription<Uint8List> _sub;
-  final List<Uint8List> _queue = [];
-  int? _pendingPrefix;
-  bool _stripOutgoingPrefix;
-  Completer<void>? _waiter;
-  Object? _error;
-  bool _done = false;
-
-  void _wake() {
-    final waiter = _waiter;
-    if (waiter != null && !waiter.isCompleted) {
-      _waiter = null;
-      waiter.complete();
-    }
-  }
-
-  @override
-  Future<void> write(List<int> data) async {
-    if (data.isEmpty) return;
-    if (_stripOutgoingPrefix) {
-      _stripOutgoingPrefix = false;
-      if (data.first == BlobTransferCodec.streamKindBlob) {
-        if (data.length == 1) return;
-        await _stream.write(Uint8List.fromList(data.sublist(1)));
-        return;
-      }
-    }
-    await _stream.write(data is Uint8List ? data : Uint8List.fromList(data));
-  }
-
-  @override
-  Future<Uint8List?> read({int maxBytes = 65536}) async {
-    final prefix = _pendingPrefix;
-    if (prefix != null) {
-      _pendingPrefix = null;
-      return Uint8List.fromList([prefix]);
-    }
-    while (_queue.isEmpty) {
-      if (_error case final error?) throw error;
-      if (_done) return null;
-      final waiter = _waiter ??= Completer<void>();
-      await waiter.future;
-    }
-    final first = _queue.first;
-    if (first.length <= maxBytes) {
-      _queue.removeAt(0);
-      return first;
-    }
-    final head = Uint8List.fromList(Uint8List.sublistView(first, 0, maxBytes));
-    _queue[0] = Uint8List.fromList(Uint8List.sublistView(first, maxBytes));
-    return head;
-  }
-
-  @override
-  Future<void> finish() => _stream.finish();
-
-  @override
-  void reset() {
-    unawaited(_sub.cancel());
-    _stream.reset();
   }
 }
 
@@ -1325,6 +1229,12 @@ final class RemoteHostBroker {
     hooks.clear();
   }
 
+  /// Detaches [peerId] on disconnect without marking the peer revoked,
+  /// tearing down active sessions, PTY/proc streams, raw TCP/SSH tunnels,
+  /// pending SSH jumps, and `#520` [activeTracker] entries.
+  Future<void> detachPeer(String peerId) =>
+      _teardownPeer(peerId.toLowerCase(), closePeer: false);
+
   /// Immediately revokes [peerId] in [authGuard], tears down every active
   /// session, PTY, proc stream, TCP tunnel, SSH jump tunnel, and closes the
   /// underlying [V3Peer] connection.
@@ -1812,22 +1722,29 @@ final class RemoteHostBroker {
   void handleBlobStream(String peerId, V3IncomingStream incoming) {
     final normalizedPeer = peerId.toLowerCase();
     final blobSession = _blobSession;
-    if (blobSession == null || incoming is! V3IncomingRawStream) {
+    if (blobSession == null) {
       incoming.reset();
       return;
     }
-    final stream = incoming.stream;
-    void kill() => stream.reset();
+    final channel = switch (incoming) {
+      V3IncomingRawStream(:final prefixByte, stream: final raw) =>
+        V3RawBlobByteChannel.inbound(raw, prefixByte: prefixByte),
+      V3IncomingFramedStream(:final prefixByte, stream: final framed) =>
+        V3FramedBlobByteChannel.inbound(framed, prefixByte: prefixByte),
+    };
+    void kill() => channel.reset();
     _registerPeerTeardown(normalizedPeer, kill);
-    final channel = V3RawBlobByteChannel(stream, prependStreamKind: true);
     unawaited(
       blobSession
           .serve(channel, peerId: normalizedPeer)
           .catchError((Object error) {
             _say('blob stream error for $normalizedPeer: $error');
-            stream.reset();
+            channel.reset();
           })
-          .whenComplete(() => _unregisterPeerTeardown(normalizedPeer, kill)),
+          .whenComplete(() {
+            channel.dispose();
+            _unregisterPeerTeardown(normalizedPeer, kill);
+          }),
     );
   }
 
