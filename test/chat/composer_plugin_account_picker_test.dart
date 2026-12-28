@@ -54,6 +54,21 @@ class _FakeComposerPluginManager extends KernelPluginManager {
   final Map<String, PluginAccountsSnapshot> _accounts;
   final _quotaNotifier = ChangeNotifier();
   final List<_ActionCall> calls = [];
+  int refreshCalls = 0;
+  bool syncNotifyOnRefresh = false;
+
+  @override
+  Future<PluginAccountsSnapshot?> refreshPluginAccounts(
+    String id, {
+    bool refresh = false,
+    String? host,
+  }) async {
+    refreshCalls++;
+    if (syncNotifyOnRefresh) {
+      notifyListeners();
+    }
+    return _accounts[id];
+  }
 
   @override
   Listenable get quotaChanges => _quotaNotifier;
@@ -498,6 +513,86 @@ void main() {
       await tester.pumpAndSettle();
       expect(kernel.sentTurns, hasLength(1));
       expect(kernel.sentTurns.single.text, 'hello multi-account');
+    },
+  );
+
+  testWidgets(
+    'PluginAccountPicker defers refreshPluginAccounts past build and guards disposed sessions',
+    (tester) async {
+      final agyModel = KernelOption(
+        pluginModelRef('antigravity', 'gemini-4-neon'),
+        'Gemini 4 Neon',
+        Icons.auto_awesome,
+        '',
+      );
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (_) =>
+            _ComposerKernel(descriptor, [agyModel], selected: agyModel.id),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/tmp/composer-test'),
+        historyCount: 0,
+      );
+      addTearDown(() {
+        if (!session.isDisposed) session.dispose();
+      });
+
+      final manager = _FakeComposerPluginManager(
+        installed: [_pluginRecord('antigravity', 'Antigravity')],
+        accounts: const {},
+      )..syncNotifyOnRefresh = true;
+      // Mirror ClaudeCodeKernel._pluginsChanged synchronously notifying
+      // ChatSession when plugin manager notifies listeners.
+      void forwardPluginChange() {
+        if (!session.isDisposed) {
+          // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+          session.notifyListeners();
+        }
+      }
+
+      manager.addListener(forwardPluginChange);
+      addTearDown(() => manager.removeListener(forwardPluginChange));
+
+      final prev = KernelPluginManager.current;
+      KernelPluginManager.current = manager;
+      addTearDown(() => KernelPluginManager.current = prev);
+
+      final errors = <FlutterErrorDetails>[];
+      final prevOnError = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      addTearDown(() => FlutterError.onError = prevOnError);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(body: PluginAccountPicker(session: session)),
+        ),
+      );
+      await tester.pump();
+
+      expect(manager.refreshCalls, 1);
+      expect(errors, isEmpty);
+
+      // Disposing the session before unmount must not throw when rebuilt.
+      session.dispose();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(body: PluginAccountPicker(session: session)),
+        ),
+      );
+      expect(errors, isEmpty);
     },
   );
 }
