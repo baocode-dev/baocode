@@ -190,7 +190,16 @@ class AgentSidePanel extends ChangeNotifier {
   bool _changed = false;
 
   void _read(Map<String, Object?>? state) {
-    if (state?['shown'] case final bool shown) _shown = shown;
+    if (state?['shown'] case final bool shown) {
+      _shown = shown;
+      _restoreShownPending = shown;
+      if (shown) {
+        if (_pane case final pane?) {
+          _restoreShownPending = false;
+          _shownIn[pane] ??= true;
+        }
+      }
+    }
     if (state?['width'] case final num width) {
       _width = width.toDouble().clamp(minWidth, maxWidth);
     }
@@ -345,32 +354,61 @@ class AgentSidePanel extends ChangeNotifier {
   bool get hasFocus =>
       focusNode.hasFocus || _focusNodes.values.any((node) => node.hasFocus);
 
-  /// The conversation of the focused pane, of agents side by side, each
-  /// with a panel of its own: [show], [hide] and what opens a page or a tab
-  /// in it are its, or the conversation's they name. None (or none given):
-  /// the window's one panel, [shown].
+  /// The active conversation whose [_shownIn] entry [show], [hide], [isShown]
+  /// and tab/page opening operate on (single-pane or focused split pane).
+  /// None: the standalone window panel, [_shown].
   Object? Function()? pane;
+
+  /// Whether [pane] drives a single window-level view (rather than one view
+  /// per side-by-side pane): changes to [pane] are also kept as `'shown'` in
+  /// [toJson], and [givenWay] reads the window's layout state.
+  bool Function()? singlePane;
 
   Object? get _pane => pane?.call();
 
-  /// Each pane's panel shown or not, by its conversation: as it was left
-  /// there, hidden until asked for there.
+  /// Whether a restored `'shown': true` state still waits to seed the first
+  /// active conversation once one exists.
+  bool _restoreShownPending = false;
+
+  /// Each conversation's panel shown or not: hidden until asked for there.
   final Expando<bool> _shownIn = Expando();
 
-  /// Whether [conversation]'s pane has its panel shown, of agents side by
-  /// side.
+  /// Seeds a restored `'shown': true` state onto [conversation] once, if it
+  /// was read before a conversation became active.
+  void applyRestoredShown(Object conversation) {
+    if (!_restoreShownPending) return;
+    _restoreShownPending = false;
+    if (_shownIn[conversation] != null) return;
+    _shownIn[conversation] = true;
+    notifyListeners();
+  }
+
+  /// Whether [conversation]'s pane has its panel shown.
   bool shownIn(Object conversation) => _shownIn[conversation] ?? false;
 
-  /// Shown, or hidden, beside [conversation]'s pane.
-  void setShownIn(Object conversation, bool shown) {
+  /// Shown, or hidden, for [conversation].
+  void setShownIn(
+    Object conversation,
+    bool shown, {
+    bool resetListAway = true,
+  }) {
+    final isActive = identical(conversation, _pane);
+    if (isActive) _restoreShownPending = false;
+    final keeps = isActive && (singlePane?.call() ?? false);
     if (shown) {
       _asks += 1;
       _asksIn[conversation] = asksIn(conversation) + 1;
-      _listAway = false;
+      if (resetListAway) _listAway = false;
     }
     if (shownIn(conversation) == shown && !shown) return;
     _shownIn[conversation] = shown;
+    final saved = keeps && _shown != shown;
+    if (saved) {
+      _shown = shown;
+      _changed = true;
+    }
     notifyListeners();
+    if (saved) onSave?.call();
   }
 
   /// The tabs open for [conversation] (its session).
@@ -544,7 +582,8 @@ class AgentSidePanel extends ChangeNotifier {
 
   /// [gaveWay] the focused pane's, of agents side by side, else the
   /// window's: what [show] and [hide] are for.
-  bool get givenWay => gaveWay(_pane);
+  bool get givenWay =>
+      (singlePane?.call() ?? false) ? gaveWay() : gaveWay(_pane);
 
   /// As AgentSidePanelArea lays it out.
   void setGaveWay(Object? conversation, bool gaveWay) {
@@ -732,7 +771,9 @@ class AgentSidePanel extends ChangeNotifier {
   /// Shown, as a page or tab asked for in it: for [conversation], beside
   /// its pane where it is one of agents side by side.
   void _showAsked(Object conversation) {
-    if (_pane != null) return setShownIn(conversation, true);
+    if (_pane != null) {
+      return setShownIn(conversation, true, resetListAway: false);
+    }
     _asks += 1;
     if (!_shown) {
       _shown = true;
