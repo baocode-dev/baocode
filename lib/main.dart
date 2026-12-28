@@ -134,6 +134,7 @@ import 'forge/forge_io_stub.dart'
     if (dart.library.io) 'forge/forge_io.dart'
     show IoForgeHttp;
 import 'stash/stash_controller.dart';
+import 'tool_plugins/addon_commands.dart';
 import 'tool_plugins/tool_plugins.dart';
 import 'feature_plugins.dart';
 import 'schedule/schedule_feature.dart';
@@ -393,6 +394,9 @@ Future<void> main(List<String> arguments) async {
     // of those off by default the ones they have on.
     Iterable<String> kept(String key) =>
         files?.storage.get<List<Object?>>(key)?.whereType<String>() ?? const [];
+    AddonCommands.readDefault = (key) => files?.storage.get<String>(key);
+    AddonCommands.saveDefault = (key, level) =>
+        unawaited(files?.storage.set(key, level));
     FeaturePlugins.restore(
       kept(FeaturePlugins.offKey),
       (off) => unawaited(files?.storage.set(FeaturePlugins.offKey, off)),

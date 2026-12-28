@@ -33,7 +33,12 @@ import '../kernel/plugins/plugin_transport_factory_io.dart'
 import '../models/launch_environment.dart';
 import '../models/model_providers.dart';
 import '../platform/data_dir.dart' show DataDirectory;
+import '../tool_plugins/addon_commands.dart';
+import '../tool_plugins/project_map.dart';
+import '../tool_plugins/tool_plugins.dart' show claudeRuns;
 import 'local_tools.dart';
+import 'remote_customization_disk.dart';
+import 'remote_command_proxy.dart';
 import 'remote_claude_install.dart';
 import 'remote_host_settings.dart';
 import 'remote_location.dart';
@@ -55,6 +60,16 @@ String remoteClaudeNoModel(String host) =>
     'No model to run on ${RemoteLocation.hostName(host)}: BaoCode\'s own core '
     'runs on the upstreams of Settings → Models. Add one there, or switch '
     'this server\'s core to the Claude Code CLI in Settings → SSH.';
+
+/// Reads only on the machine that owns the project.
+Future<String?> workspaceProjectMap(String cwd) async {
+  final host = RemoteLocation.hostOf(cwd);
+  if (host == null) return projectMap(cwd);
+  final client = SshHosts.instance[host].client;
+  return client == null
+      ? null
+      : projectMap(RemoteLocation.pathOf(cwd), remote: client);
+}
 
 /// Claude Code where [launch]'s project is: on its host for a remote one.
 /// BaoCode's own core only on an upstream's model ([ClaudeLaunch.env]):
@@ -149,7 +164,9 @@ Future<ClaudeCodeTransport> _startRemotePlugin(
             : r'%USERPROFILE%\AppData\Local\Temp\baocode-drops')
       : '/tmp/baocode-drops';
   final localToolsEnabled = LocalTools.hostOffered(launch.cwd) != null;
+  final proxy = await RemoteCommandProxy.find(client, pluginId);
   final mcpServer = RemoteMcpServer(
+    commandProxy: proxy,
     host: host,
     remoteCwd: remoteCwd,
     sessionId: sessionId,
@@ -171,7 +188,10 @@ Future<ClaudeCodeTransport> _startRemotePlugin(
       // ensureRemoteBash handles errors internally; never block plugin start.
     }
   }
-  final remoteInstructions = mcpServer.serverInstructions;
+  final remoteInstructions = [
+    mcpServer.serverInstructions,
+    if (!launch.ownPrompt) ?proxy?.spec.instructions,
+  ].join('\n\n');
   final existingInstructions = launch.instructions?.trim();
   final mergedInstructions =
       existingInstructions == null || existingInstructions.isEmpty
@@ -673,11 +693,36 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
     final cwd = RemoteLocation.pathOf(launch.cwd);
     final env = await remoteModelEnvironment(client, launch.env);
     final skillsRoot = await RemoteSkills.stageFor(client);
+    final proxy = await RemoteCommandProxy.find(client, 'claude-code');
+    String? own;
+    if (proxy != null || AddonCommands.enabled.isNotEmpty) {
+      final disk = RemoteCustomizationDisk(host);
+      own = await disk.read(
+        disk.paths.join(await disk.configDir(), 'settings.json'),
+      );
+    }
+    final notes = [
+      ?launch.instructions,
+      if (!launch.ownPrompt) ...[
+        for (final addon in AddonCommands.enabled.values)
+          if (addon.agents.contains('claude-code') &&
+              !claudeRuns(addon.id, own))
+            addon.instructions,
+        if (proxy != null && !claudeRuns(proxy.spec.binary, own))
+          ?proxy.spec.instructions,
+      ],
+    ];
     final started = launch.copyWith(
+      instructions: notes.isEmpty ? null : notes.join('\n\n'),
       cwd: cwd,
       env: env,
       skillsDirectory: skillsRoot,
     );
+    final settings = proxy != null && !claudeRuns(proxy.spec.binary, own)
+        ? {...started.settings, 'hooks': proxy.spec.hooks}
+        : started.hasSecrets
+        ? started.settings
+        : null;
     final forwarded = await PortForwards.instance.remoteEnvironment(host.host);
     try {
       final process = await startRemoteCore(
@@ -688,10 +733,10 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
         start: (core) => client.startClaude(
           cwd: cwd,
           // A key in its flag settings: written to a file there instead.
-          arguments: started.hasSecrets
+          arguments: settings != null
               ? started.argumentsWithoutSettings
               : started.arguments,
-          settings: started.hasSecrets ? started.settings : null,
+          settings: settings,
           cleared: [if (env != null) ...ClaudeModelVariables.inherited],
           environment: {
             ...ClaudeLaunch.environment,

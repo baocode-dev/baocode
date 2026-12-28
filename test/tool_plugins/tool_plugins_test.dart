@@ -6,6 +6,7 @@ import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_launch_additions.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/tool_plugins/tool_plugins.dart';
+import 'package:baocode/tool_plugins/addon_commands.dart';
 import 'package:baocode/tool_plugins/tool_runtime.dart';
 import 'package:baocode/tool_plugins/tool_spec.dart';
 import 'package:flutter/widgets.dart';
@@ -554,6 +555,7 @@ void main() {
       for (final settings in [
         '{"enabledPlugins": {"calm@market": true}}',
         hook("export CLAUDE_PLUGIN_ROOT='/u/library/plugins/calm'; node x"),
+        '{"hooks":{"PreToolUse":[{"hooks":[{"command":"calm hook claude"}]}]}}',
         hook(r'node C:\Users\u\plugins\calm\hook.js'),
       ]) {
         expect(claudeRuns('calm', settings), isTrue, reason: settings);
@@ -570,6 +572,161 @@ void main() {
       }
     });
   });
+
+  test(
+    'the remote proxy follows the user switch even without a desktop binary',
+    () {
+      final raw = rtkEntry['tool'] as Map;
+      manager.downloaded([
+        {
+          ...rtkEntry,
+          'tool': {...raw, 'remote': 'rewrite'},
+        },
+      ]);
+      expect(ToolPlugins.remoteTools, isEmpty);
+      runtimes.single.folder = null;
+      FeaturePlugins.setOn('rtk', true);
+      expect(ToolPlugins.remoteTools.keys, ['rtk']);
+      FeaturePlugins.setOn('rtk', false);
+      expect(ToolPlugins.remoteTools, isEmpty);
+      manager.downloaded([rtkEntry]);
+      FeaturePlugins.setOn('rtk', true);
+      expect(ToolPlugins.remoteTools, isEmpty);
+    },
+  );
+
+  test(
+    'catalog commands are session scoped, explicit, and defer to native skills',
+    () {
+      final settings = <String, String>{};
+      AddonCommands.readDefault = (key) => settings[key];
+      AddonCommands.saveDefault = (key, value) => settings[key] = value;
+      addTearDown(() {
+        AddonCommands.readDefault = null;
+        AddonCommands.saveDefault = null;
+      });
+      const ids = ['claude-code', 'codex', 'antigravity'];
+      manager
+        ..installed = [_agent('codex'), _agent('antigravity')]
+        ..downloaded([
+          {
+            'id': 'tiny',
+            'type': 'addon',
+            'label': 'Tiny',
+            'addon': {
+              'agents': ids,
+              'instructions': 'Fallback.',
+              'mode': {
+                'levels': ['lite', 'full', 'ultra', 'off'],
+                'default': 'full',
+                'stop': ['stop tiny', 'normal mode'],
+              },
+              'commands': {
+                'tiny': {'description': 'Switch', 'body': 'Base skill.'},
+                'tiny-review': {
+                  'description': 'Review',
+                  'body': 'Review this.',
+                },
+                'tiny-task': {
+                  'description': 'Task',
+                  'body': 'Ask first.',
+                  'include': 'tiny-review',
+                },
+              },
+            },
+          },
+        ]);
+      expect(AddonCommands.enabled, isEmpty);
+      FeaturePlugins.setOn('tiny', true);
+      expect(
+        ClaudeLaunchAdditions.snapshot().told(launch).instructions,
+        contains('Base skill.'),
+      );
+      for (final id in ids) {
+        expect(AddonCommands.commands(id, {'tiny-review'}).map((c) => c.name), [
+          'tiny',
+          'tiny-task',
+        ]);
+        final session = AddonSession();
+        expect(session.expand('normal question', id, {}).note, isNull);
+        expect(
+          session.expand('/tiny ultra', id, {}).note,
+          contains('level: ultra'),
+        );
+        final review = session.expand('/tiny-review staged', id, {});
+        expect(review.text, contains('staged'));
+        expect(review.text, isNot(startsWith('/')));
+        expect(review.note, contains('Review this.'));
+        expect(review.note, isNot(contains('Ask first.')));
+        expect(session.expand('next', id, {}).note, contains('level: ultra'));
+        expect(
+          session.expand(r'$tiny:tiny-task please', id, {}).note,
+          contains('Ask first.'),
+        );
+        expect(session.expand('stop tiny', id, {}).note, contains('MODE OFF'));
+        expect(session.expand('next', id, {}).note, contains('MODE OFF'));
+        expect(session.expand('/tiny', id, {}).note, contains('level: full'));
+        expect(
+          session.expand('/tiny-review', id, {'tiny-review'}).note,
+          isNull,
+        );
+        expect(session.expand('run /tiny-task', id, {}).note, isNull);
+        expect(session.expand('/tiny-task-more', id, {}).note, isNull);
+        expect(session.expand('/tiny-task', 'elsewhere', {}).note, isNull);
+        expect(
+          session.expand('/tiny default lite', id, {}).note,
+          contains('unchanged'),
+        );
+        expect(session.expand('next', id, {}).note, isNull);
+        expect(
+          AddonSession().expand('next', id, {}).note,
+          contains('level: lite'),
+        );
+        settings.clear();
+      }
+      FeaturePlugins.setOn('tiny', false);
+      expect(AddonCommands.enabled, isEmpty);
+      expect(AddonSession().expand('/tiny-review', 'codex', {}).note, isNull);
+    },
+  );
+
+  if (Platform.environment['BAOCODE_PLUGINS_CATALOG'] case final path?) {
+    test(
+      'the live portable catalog expands all commands on all three agents',
+      () {
+        final entries = (jsonDecode(File(path).readAsStringSync()) as List)
+            .cast<Map<String, Object?>>();
+        manager.downloaded(
+          entries.where((e) => e['id'] == 'ponytail').toList(),
+        );
+        FeaturePlugins.setOn('ponytail', true);
+        for (final agent in ['claude-code', 'codex', 'antigravity']) {
+          final session = AddonSession();
+          final commands = AddonCommands.commands(agent, {}).toList();
+          expect(commands, hasLength(7));
+          expect(
+            session.expand('/ponytail ultra', agent, {}).note,
+            contains('level: ultra'),
+          );
+          for (final command in commands.skip(1)) {
+            final expanded = session.expand(
+              '/${command.name} staged',
+              agent,
+              {},
+            );
+            expect(expanded.note, contains('One-shot skill /${command.name}'));
+            expect(expanded.text, endsWith('staged'));
+            expect(expanded.note, contains('level: ultra'));
+            expect(expanded.note!.length, greaterThan(800));
+          }
+          expect(
+            session.expand('normal mode', agent, {}).note,
+            contains('MODE OFF'),
+          );
+        }
+      },
+    );
+  }
 
   test('the app names no tool: what they are is the catalog\'s to say', () {
     final named = RegExp(r'\brtk\b|Rtk|RTK|agy-fast|[Pp]onytail');

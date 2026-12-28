@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../channel/channel_setup.dart';
+import '../../feature_plugins.dart';
 import '../../conversation/chat_models.dart';
 import '../../chat/composer/paste_store.dart';
 import '../../chat/composer/remote_drops.dart';
@@ -22,10 +23,11 @@ import '../../models/model_runtime.dart';
 import '../../models/plugin_quota_windows.dart'
     show isPluginQuotaEmpty, maskPluginAccount, pluginQuotaToLimits;
 import '../../remote/port_forwards.dart';
-import '../../remote/remote_claude.dart' show remoteCoreOf;
+import '../../remote/remote_claude.dart' show remoteCoreOf, workspaceProjectMap;
 import '../../remote/remote_location.dart';
 import '../../settings/user_settings.dart';
 import '../antigravity_swarm.dart';
+import '../../tool_plugins/addon_commands.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
 import '../../usage/usage_ledger.dart';
@@ -185,6 +187,7 @@ class ClaudeCodeKernel
     _bindPluginManager();
     KernelPluginManager.currentChanges.addListener(_pluginManagerChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
+    FeaturePlugins.changes.addListener(emitInfoChanged);
     _live.add(this);
     if (_modelRefreshWanted && _remoteHost == null && _builtinOffered) {
       scheduleMicrotask(() => unawaited(refreshBuiltinModels()));
@@ -1021,6 +1024,17 @@ class ClaudeCodeKernel
       _appliedSwitches = ExtensionSwitches.current();
       final sdkServers = ClaudeSdkTools.serversFor(_cwd);
       _launchEnv = env;
+      var instructions = workspace?.instructions;
+      if (AddonCommands.enabled.isNotEmpty &&
+          workspace?.ownPrompt != true &&
+          _sessionId == null &&
+          _addonSession.wantsMap(_activeKernelId, _nativeCommands)) {
+        final symbols = await workspaceProjectMap(_cwd);
+        if (_disposed) return;
+        if (symbols != null) {
+          instructions = [?instructions, symbols].join('\n\n');
+        }
+      }
       final transport = await _start(
         _launched = ClaudeLaunch(
           cwd: _cwd,
@@ -1062,7 +1076,7 @@ class ClaudeCodeKernel
           readable: RemoteLocation.isRemote(_cwd)
               ? RemoteDrops.folders
               : [?PasteStore.directory],
-          instructions: workspace?.instructions,
+          instructions: instructions,
           ownPrompt: workspace?.ownPrompt ?? false,
           approvesAll: workspace?.approvesAll ?? false,
           tools: workspace?.tools,
@@ -1410,6 +1424,7 @@ class ClaudeCodeKernel
   /// started, given it as flag settings: taken up at once, the next request
   /// to the model without them.
   void _applySwitches() {
+    _commandCache = null;
     final launch = _launched;
     if (!_running || launch == null) return;
     // Startup deny rules stick for the life of the CLI. Add temporary
@@ -1450,6 +1465,7 @@ class ClaudeCodeKernel
     _pluginManager?.quotaChanges.removeListener(_pluginQuotaChanged);
     _pluginManager = null;
     ExtensionSwitches.changes?.removeListener(_applySwitches);
+    FeaturePlugins.changes.removeListener(emitInfoChanged);
     _live.remove(this);
     _cancelSdkCalls();
     _stopFollowing();
@@ -1626,6 +1642,11 @@ class ClaudeCodeKernel
           _queued.contains(turn.id) &&
           _translator.workingInBackground;
       _results.mark(turn.id);
+      final prompt = _startOf(turn);
+      final expanded =
+          AddonCommands.enabled.isEmpty || _workspace?.ownPrompt == true
+          ? (text: prompt, note: null)
+          : _addonSession.expand(prompt, _activeKernelId, _nativeCommands);
       if (_ahead[turn.id] case final ahead?) {
         transport.write({
           'type': 'user',
@@ -1675,13 +1696,14 @@ class ClaudeCodeKernel
               },
             ],
             for (final note in turn.notes) {'type': 'text', 'text': note},
+            if (expanded.note case final note?) {'type': 'text', 'text': note},
             if (ask)
               {'type': 'text', 'text': _askNote}
             else if (askEnded)
               {'type': 'text', 'text': _askEndedNote},
             // Last: the CLI takes a message for a command (`/compact`)
             // only by its last block.
-            if (_startOf(turn) case final text when text.isNotEmpty)
+            if (expanded.text case final text when text.isNotEmpty)
               {'type': 'text', 'text': text},
           ],
         },
@@ -4545,8 +4567,16 @@ class ClaudeCodeKernel
         ),
   ];
 
+  final _addonSession = AddonSession();
+  Set<String> get _nativeCommands => {
+    ...ExtensionSwitches.current().disabledSkills,
+    for (final command in _catalog.commands) command.name,
+  };
+
   @override
   List<KernelCommand> get commands => _commandCache ??= [
+    if (AddonCommands.enabled.isNotEmpty && _workspace?.ownPrompt != true)
+      ...AddonCommands.commands(_activeKernelId, _nativeCommands),
     for (final command in _catalog.commands)
       if (!_catalog.terminalOnly.contains(command.name)) command,
   ];

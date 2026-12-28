@@ -10,8 +10,16 @@ import '../kernel/claude_code/claude_settings_guard_stub.dart'
     show readClaudeSettingsFile;
 import '../kernel/plugins/kernel_plugin_manager.dart';
 import '../l10n/l10n.dart';
+import 'addon_commands.dart';
 import 'tool_runtime.dart';
 import 'tool_spec.dart';
+
+// The remote protocol only permits the proxy's native pre-command hook.
+bool _hasCommandHook(ToolSpec spec) => switch (spec.hooks['PreToolUse']) {
+  [{'matcher': 'Bash', 'hooks': [{'command': final String command}]}] =>
+    spec.hooks.length == 1 && command == '${spec.binary} hook claude',
+  _ => false,
+};
 
 /// A tool the plugins catalog lists ([entry], a [CatalogEntryType.tool]) as
 /// one of the Plugins page's Features: on, the Claude Code sessions started
@@ -48,6 +56,12 @@ FeaturePlugin toolFeature(
     },
     changes: runtime,
     start: () {
+      if (entry.tool?['remote'] == 'rewrite' &&
+          entry.id == spec.binary &&
+          spec.repository.endsWith('/${entry.id}') &&
+          _hasCommandHook(spec)) {
+        ToolPlugins.remoteTools[entry.id] = spec;
+      }
       ClaudeLaunchAdditions.register(
         entry.id,
         () => switch (runtime.folder) {
@@ -66,6 +80,7 @@ FeaturePlugin toolFeature(
         (_) => unawaited(runtime.follow()),
       );
       return () {
+        ToolPlugins.remoteTools.remove(entry.id);
         timer.cancel();
         runtime.cancel();
         ClaudeLaunchAdditions.unregister(entry.id);
@@ -77,7 +92,12 @@ FeaturePlugin toolFeature(
 /// What an add-on's entry in the catalog says: a plugin of an agent's own,
 /// which that agent loads from its repository on GitHub ([source]); or words
 /// that each of [agents] is told ([instructions]).
-typedef _Addon = ({Set<String> agents, String? source, String? instructions});
+typedef _Addon = ({
+  Set<String> agents,
+  String? source,
+  String? instructions,
+  AddonCommands? commands,
+});
 
 /// An add-on the plugins catalog lists ([entry], a [CatalogEntryType.addon])
 /// as one of the Plugins page's Features. Off until the user turns it on: it
@@ -103,7 +123,12 @@ FeaturePlugin _addonFeature(
     description: (context) => entry.descriptionFor(locale(context)),
     start: () {
       final text = addon.instructions;
-      if (text == null || !addon.agents.contains('claude-code')) return () {};
+      if (addon.commands case final commands?) {
+        AddonCommands.enabled[entry.id] = commands;
+      }
+      if (text == null || !addon.agents.contains('claude-code')) {
+        return () => AddonCommands.enabled.remove(entry.id);
+      }
       var own = false;
       Future<void> look() async =>
           own = claudeRuns(entry.id, await claudeSettings());
@@ -113,14 +138,16 @@ FeaturePlugin _addonFeature(
         unawaited(look());
         return own ? null : ClaudeLaunchAddition(instructions: text);
       });
-      return () => ClaudeLaunchAdditions.unregister(entry.id);
+      return () {
+        AddonCommands.enabled.remove(entry.id);
+        ClaudeLaunchAdditions.unregister(entry.id);
+      };
     },
   );
 }
 
 /// Whether Claude Code's own [settings] run the plugin [id]: one installed
 /// from a marketplace, or whose hooks another manager wrote into them.
-@visibleForTesting
 bool claudeRuns(String id, String? settings) {
   final Object? json;
   try {
@@ -136,6 +163,17 @@ bool claudeRuns(String id, String? settings) {
       )) {
     return true;
   }
+  if (json['hooks'] case {'PreToolUse': final List groups}) {
+    for (final group in groups.whereType<Map>()) {
+      if (group['hooks'] case final List hooks) {
+        if (hooks.whereType<Map>().any(
+          (hook) => hook['command'] == '$id hook claude',
+        )) {
+          return true;
+        }
+      }
+    }
+  }
   return RegExp('[/\\\\]plugins[/\\\\]+${RegExp.escape(id)}(?![\\w-])')
       .hasMatch(jsonEncode(json['hooks']));
 }
@@ -145,6 +183,9 @@ bool claudeRuns(String id, String? settings) {
 /// registered, one that changed takes its place, one that went is forgotten.
 /// Nothing here names one: what they are is the catalog's to say.
 class ToolPlugins {
+  /// A host uses its own installed copy, independent of desktop downloads.
+  static final remoteTools = <String, ToolSpec>{};
+
   ToolPlugins(
     this.manager, {
     ToolRuntime Function(String, ToolSpec)? runtime,
@@ -173,19 +214,30 @@ class ToolPlugins {
     r'^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$',
   );
 
-  static _Addon? _addonOf(CatalogEntry entry) => switch (entry.addon) {
-    {'kernel': final String kernel, 'source': final String source}
-        when _repository.hasMatch(source) =>
-      (agents: {kernel}, source: source, instructions: null),
-    {'agents': final List agents, 'instructions': final String text}
-        when text.trim().isNotEmpty =>
-      (
-        agents: agents.whereType<String>().toSet(),
-        source: null,
-        instructions: text.trim(),
-      ),
-    _ => null,
-  };
+  static _Addon? _addonOf(CatalogEntry entry) {
+    switch (entry.addon) {
+      case {'kernel': final String kernel, 'source': final String source}
+          when _repository.hasMatch(source):
+        return (
+          agents: {kernel},
+          source: source,
+          instructions: null,
+          commands: null,
+        );
+      case {'agents': final List agents, 'instructions': final String text}
+          when text.trim().isNotEmpty:
+        final ids = agents.whereType<String>().toSet();
+        final commands = AddonCommands.parse(entry.id, ids, entry.addon);
+        return (
+          agents: ids,
+          source: null,
+          instructions: commands?.instructions ?? text.trim(),
+          commands: commands,
+        );
+      default:
+        return null;
+    }
+  }
 
   void _forget(String id) {
     _addons.remove(id);

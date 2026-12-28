@@ -35,6 +35,9 @@ import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/remote/port_forwards.dart';
 import 'package:baocode/remote/remote_claude.dart';
+import 'package:baocode/remote/remote_command_proxy.dart';
+import 'package:baocode/tool_plugins/tool_plugins.dart';
+import 'package:baocode/tool_plugins/tool_spec.dart';
 import 'package:baocode/remote/remote_mcp_server.dart';
 import 'package:baocode/remote/remote_plugin_host.dart';
 import 'package:baocode/remote/remote_skills.dart';
@@ -1750,6 +1753,117 @@ void main() {
     expect(files['new'], 'created-line-1\ncreated-line-2\n');
     expect(files['existing'], 'ext-1\nupdated-2\n');
   }, timeout: _e2eTimeout);
+
+  if (Platform.environment['BAOCODE_PLUGINS_CATALOG'] case final path?) {
+    test(
+      'remote command proxy on a real host with the catalog tool installed',
+      () async {
+        final catalog = CatalogEntry.parseList(
+          jsonDecode(File(path).readAsStringSync()) as List,
+        );
+        final entry = catalog.singleWhere((e) => e.id == 'rtk');
+        final spec = ToolSpec.parse(entry.tool)!;
+        final client = await hosts[_hostAlias].ready;
+        expect(await RemoteCommandProxy.find(client, 'codex'), isNull);
+        ToolPlugins.remoteTools[entry.id] = spec;
+        addTearDown(() => ToolPlugins.remoteTools.remove(entry.id));
+        expect(await RemoteCommandProxy.find(client, 'claude-code'), isNotNull);
+        expect(await RemoteCommandProxy.find(client, 'other'), isNull);
+        if (Platform.environment['BAOCODE_TEST_MODEL_URL'] case final url?) {
+          expect(Uri.parse(url).host, '127.0.0.1');
+          final transport = await startClaude(
+            ClaudeLaunch(
+              cwd: _remoteProjUri,
+              model: 'claude-sonnet-4-6',
+              allowed: const ['Bash(ls /home)', 'Bash(rtk ls /home)'],
+              persist: false,
+              env: {
+                'ANTHROPIC_BASE_URL': url,
+                'ANTHROPIC_API_KEY': 'fixture',
+                'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+              },
+            ),
+          );
+          addTearDown(transport.close);
+          final messages = <Map<String, Object?>>[];
+          final done = transport.messages
+              .map((m) {
+                messages.add(m);
+                return m;
+              })
+              .firstWhere((m) => m['type'] == 'result');
+          transport.write({
+            'type': 'user',
+            'uuid': '0dc2682b-d497-4296-a943-5f4c0f444f98',
+            'session_id': '',
+            'parent_tool_use_id': null,
+            'message': {'role': 'user', 'content': 'List /home.'},
+          });
+          final result = await done.timeout(const Duration(seconds: 25));
+          expect(result['is_error'], isFalse, reason: '${result['result']}');
+          expect(jsonEncode(messages), contains('test/'));
+          transport.close();
+        }
+        for (final agent in ['codex', 'antigravity']) {
+          final proxy = await RemoteCommandProxy.find(client, agent);
+          expect(proxy, isNotNull);
+          final cancel = Completer<void>();
+          expect(
+            await proxy!.rewrite('git status', _remoteProj, cancel.future),
+            'rtk git status',
+          );
+          expect(
+            await proxy.rewrite('rtk git status', _remoteProj, cancel.future),
+            'rtk git status',
+          );
+          expect(
+            await proxy.rewrite('echo untouched', _remoteProj, cancel.future),
+            'echo untouched',
+          );
+          expect(
+            await proxy.rewrite(
+              'git status && git diff',
+              _remoteProj,
+              cancel.future,
+            ),
+            'git status && git diff',
+          );
+        }
+        // Use the harness's installed plugin, which sends tools over the
+        // same bridge as Codex and Antigravity.
+        final raw = entry.tool!;
+        ToolPlugins.remoteTools[entry.id] = ToolSpec.parse({
+          ...raw,
+          'agents': {_pluginAId: (raw['agents'] as Map)['codex']},
+        })!;
+        final session = await startRemoteSession();
+        addTearDown(session.close);
+        final result = await session.callTool('Bash', {'command': 'ls /home'});
+        expect(result['isError'], isNot(isTrue));
+        expect(_resultText(result), contains('test/'));
+        final fail = await session.callTool('Bash', {
+          'command': 'echo failed; exit 7',
+        });
+        expect(fail['isError'], isTrue);
+        expect(_resultText(fail), contains('failed'));
+        await session.setPermissionMode('dontAsk');
+        final denied = await session.callTool('Bash', {
+          'command': 'echo nope > disallowed.txt',
+        });
+        expect(denied['isError'], isTrue);
+        expect(
+          (await dockerExec('test ! -e $_remoteProj/disallowed.txt')).exitCode,
+          0,
+        );
+        ToolPlugins.remoteTools.clear();
+        final plain = await startRemoteSession();
+        addTearDown(plain.close);
+        final unchanged = await plain.callTool('Bash', {'command': 'ls /home'});
+        expect(_resultText(unchanged).trim(), 'test');
+      },
+      timeout: _e2eTimeout,
+    );
+  }
 
   test('5. Bash: stdout/stderr, non-zero exit, persistent cwd, explicit cwd override, >30k middle truncation, timeout + killTree, \$/cancel', () async {
     final session = await startRemoteSession();

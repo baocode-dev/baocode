@@ -29,6 +29,7 @@ import '../kernel/plugins/plugin_claude_transport.dart'
         RemoteWorkspaceHostCallbacks;
 import '../network/network_proxy_io.dart';
 import 'port_forwards.dart';
+import 'remote_command_proxy.dart';
 import 'remote_location.dart';
 
 /// Builds the system-prompt instructions injected into a locally running
@@ -126,6 +127,7 @@ class RemoteMcpServer {
     required this.client,
     this.extraDirectories = const [],
     this.localToolsEnabled = false,
+    this.commandProxy,
     this._shellNote,
     this.dropsFolder,
     this.onShellNoteChanged,
@@ -170,6 +172,7 @@ class RemoteMcpServer {
   final RemoteClient client;
   final List<String> extraDirectories;
   final bool localToolsEnabled;
+  final RemoteCommandProxy? commandProxy;
   final String? dropsFolder;
   final void Function(String? note)? onShellNoteChanged;
   final PortForwards? _portForwards;
@@ -888,15 +891,33 @@ class RemoteMcpServer {
         // Detached background tasks do not bind to foreground turn
         // `cancelActive()`; they stay alive across turns until `TaskStop`,
         // timeout, or `close()` (`_closedCompleter` + `toolCloseSession`).
+        final stopped = runInBackground
+            ? _closedCompleter.future
+            : cancel.future;
+        var command = rawCommand;
+        if (commandProxy case final proxy?) {
+          command = await proxy.rewrite(
+            rawCommand,
+            workdir == null ? _trackedCwd : _resolveRemotePath(workdir),
+            stopped,
+          );
+          if (_closed || (!runInBackground && cancel.isCompleted)) {
+            return _cancelledResult(
+              callId: callId,
+              toolName: 'Bash',
+              input: input,
+            );
+          }
+        }
         final result = await client.toolBash(
           sessionId: sessionId,
-          command: rawCommand,
+          command: command,
           cwd: remoteCwd,
           workdir: workdir,
           timeout: timeoutMs ?? defaultTimeout,
           description: description,
           runInBackground: runInBackground,
-          cancel: runInBackground ? _closedCompleter.future : cancel.future,
+          cancel: stopped,
         );
         if (result == null) {
           return _errorResult(

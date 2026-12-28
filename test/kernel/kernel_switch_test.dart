@@ -9,6 +9,7 @@ import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/transcript.dart';
+import 'package:baocode/tool_plugins/addon_commands.dart';
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
@@ -251,6 +252,44 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await Future<void>.delayed(Duration.zero);
   }
+
+  test('the agent gets the requested add-on and the chat keeps the original command', () async {
+    AddonCommands.enabled['small'] = AddonCommands.parse(
+      'small',
+      {'antigravity'},
+      {
+        'mode': {
+          'levels': ['full', 'off'],
+          'default': 'full',
+          'stop': ['stop small'],
+        },
+        'commands': {
+          'small': {'description': 'Switch', 'body': 'Be brief.'},
+          'small-check': {'description': 'Check', 'body': 'Check the diff.'},
+        },
+      },
+    )!;
+    addTearDown(() => AddonCommands.enabled.remove('small'));
+    final transport = _FakeTransport();
+    final transcript = Transcript();
+    final kernel = ClaudeCodeKernel(
+      descriptor,
+      const KernelContext(cwd: '/tmp/project'),
+      providers: providersWithAgy(),
+      start: (_) async => transport,
+    );
+    addTearDown(kernel.dispose);
+    kernel.events.listen(transcript.apply);
+    kernel.model.select(agyModel);
+    expect(kernel.commands.map((c) => c.name), contains('small-check'));
+    kernel.send(const KernelTurn(id: 'u1', text: '/small-check staged'));
+    await settle();
+    final sent = transport.written.where((m) => m['type'] == 'user').single;
+    final blocks = (sent['message'] as Map)['content'] as List;
+    expect(blocks.first['text'], contains('Check the diff.'));
+    expect(blocks.last['text'], 'DioCode command /small-check staged');
+    expect(_summary(transcript), ['user:/small-check staged']);
+  });
 
   test("another agent's words go to a plugin's agent as one message: it has "
       'none that starts no turn', () async {
