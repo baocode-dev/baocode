@@ -94,8 +94,17 @@ void main() {
       'lib/a.dart',
     ]);
     expect(
-      git.callsTo('-c').single,
-      containsAllInOrder(['rebase', '-i', '--autosquash', '--autostash']),
+      git.callsTo('rebase').single,
+      containsAllInOrder([
+        '-c',
+        'sequence.editor=:',
+        '-c',
+        'core.editor=:',
+        'rebase',
+        '-i',
+        '--autosquash',
+        '--autostash',
+      ]),
     );
   });
 

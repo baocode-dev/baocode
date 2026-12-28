@@ -108,6 +108,10 @@ void main() {
   // line loop (TokenizationSupportWithLineLimit around
   // TextMateTokenizationSupport) and what it sends back.
   test('the worker tokenizes every sample as VS Code', () async {
+    // testColorTheme ('Dark 2026') is not in tokens.json.gz; switch to a
+    // fixture theme for this parity check without altering test defaults.
+    const fixtureTheme = 'Dark Modern';
+    await WorkbenchThemeService.instance.setColorTheme(fixtureTheme);
     final fixture = loadTextMateFixture();
     // vscode-textmate makes one grammar per scope name, for the first
     // language to ask (ini and properties share source.ini).
@@ -119,7 +123,7 @@ void main() {
     var checked = 0;
     for (final sample in samples) {
       final cases = sample['cases']! as Map<String, Object?>;
-      var expected = cases[testColorTheme];
+      var expected = cases[fixtureTheme];
       if (expected is Map) expected = cases[expected['sameAs']];
       expected as List;
       final lines = File('$textMateFixtures/${sample['path']}')

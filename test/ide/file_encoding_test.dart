@@ -12,6 +12,7 @@ import 'package:baocode/ide/ide_quick_input.dart';
 import 'package:baocode/ide/ide_status_bar.dart' show ideEolEdits, ideEolLabel;
 import 'package:baocode/ide/ide_workspace.dart';
 import 'package:baocode/settings/user_settings.dart';
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -349,7 +350,7 @@ void main() {
   });
 
   group('Chat side panel FilePreview encoding', () {
-    testWidgets('decodes GBK file and shows GBK button in preview bar', (
+    testWidgets('decodes GBK file and exposes encoding in right-click menu', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(900, 600);
@@ -385,7 +386,14 @@ void main() {
 
       expect(editEncoding, 'gbk');
       expect(editText, source);
-      expect(find.text('GBK'), findsOneWidget);
+      expect(find.text('GBK'), findsNothing);
+
+      await tester.tap(
+        find.text('QFunction-0.lua'),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Select Encoding (GBK)'), findsOneWidget);
     });
   });
 }

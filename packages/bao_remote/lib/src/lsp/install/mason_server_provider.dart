@@ -611,8 +611,13 @@ class MasonServerProvider implements LspServerProvider {
     for (final directory in path.split(platform.isWindows ? ';' : ':')) {
       if (directory.isEmpty || !seen.add(directory)) continue;
       for (final extension in extensions) {
-        final candidate = p.join(directory, '$command$extension');
-        if (!await _isExecutable(candidate)) continue;
+        var candidate = p.join(directory, '$command$extension');
+        if (!await _isExecutable(candidate)) {
+          final lower = extension.toLowerCase();
+          if (!platform.isWindows || lower == extension) continue;
+          candidate = p.join(directory, '$command$lower');
+          if (!await _isExecutable(candidate)) continue;
+        }
         if (await _isUninstalledRustupProxy(candidate, command, environment)) {
           continue;
         }
