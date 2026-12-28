@@ -5,20 +5,20 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-28T12:08:04.194Z",
+  "updatedAt": "2026-12-28T12:40:09.396Z",
   "summary": {
-    "totalContributors": 94,
-    "totalContributions": 321,
+    "totalContributors": 95,
+    "totalContributions": 323,
     "totalPrs": 164,
     "totalMergedPrs": 164,
-    "totalIssues": 157,
-    "totalRootCauseIssues": 39,
-    "totalPoints": 12082.9,
+    "totalIssues": 159,
+    "totalRootCauseIssues": 40,
+    "totalPoints": 12099.9,
     "tiers": {
       "S": 9,
       "A": 14,
       "B": 19,
-      "C": 52
+      "C": 53
     }
   },
   "contributors": [
@@ -1766,6 +1766,24 @@
       "highlights": []
     },
     {
+      "login": "yonlea42",
+      "tier": "C",
+      "totalPoints": 17,
+      "prPoints": 0,
+      "issuePoints": 17,
+      "prCount": 0,
+      "mergedPrCount": 0,
+      "supersededPrCount": 0,
+      "issueCount": 2,
+      "rootCauseIssueCount": 1,
+      "avgQuality": null,
+      "avgDesign": null,
+      "cleanMergeRate": null,
+      "specialties": [],
+      "lastActiveAt": "2026-12-28T12:39:29Z",
+      "highlights": []
+    },
+    {
       "login": "226961",
       "tier": "C",
       "totalPoints": 12,
@@ -2522,6 +2540,24 @@
       "highlights": []
     },
     {
+      "login": "weipeng321",
+      "tier": "C",
+      "totalPoints": 5,
+      "prPoints": 0,
+      "issuePoints": 5,
+      "prCount": 0,
+      "mergedPrCount": 0,
+      "supersededPrCount": 0,
+      "issueCount": 1,
+      "rootCauseIssueCount": 0,
+      "avgQuality": null,
+      "avgDesign": null,
+      "cleanMergeRate": null,
+      "specialties": [],
+      "lastActiveAt": "2026-12-28T12:26:16Z",
+      "highlights": []
+    },
+    {
       "login": "whr884657",
       "tier": "C",
       "totalPoints": 5,
@@ -2573,24 +2609,6 @@
       "cleanMergeRate": null,
       "specialties": [],
       "lastActiveAt": "2026-12-08T07:59:43Z",
-      "highlights": []
-    },
-    {
-      "login": "yonlea42",
-      "tier": "C",
-      "totalPoints": 5,
-      "prPoints": 0,
-      "issuePoints": 5,
-      "prCount": 0,
-      "mergedPrCount": 0,
-      "supersededPrCount": 0,
-      "issueCount": 1,
-      "rootCauseIssueCount": 0,
-      "avgQuality": null,
-      "avgDesign": null,
-      "cleanMergeRate": null,
-      "specialties": [],
-      "lastActiveAt": "2026-12-15T10:48:49Z",
       "highlights": []
     },
     {
@@ -2649,6 +2667,24 @@
     }
   ],
   "contributions": [
+    {
+      "id": "issue#1836",
+      "kind": "issue",
+      "number": 1836,
+      "author": "yonlea42",
+      "title": "[Bug] 共享对话使用 events 插件时，停止后立即重发可能丢失停止按钮，实时输出统计也未转发",
+      "state": "closed",
+      "createdAt": "2026-12-28T11:54:13Z",
+      "closedAt": "2026-12-28T12:39:29Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "提供可复现路径并精准定位取消后迟到 result 误杀新轮次，以及事件插件跳过 OutputReported 与硬编码 output_tokens: 0 两处核心根因。",
+      "points": 12
+    },
     {
       "id": "pr#1834",
       "kind": "pr",
@@ -3120,6 +3156,25 @@
       "multiplier": 1,
       "polishFactor": 1,
       "points": 85
+    },
+    {
+      "id": "issue#1794",
+      "kind": "issue",
+      "number": 1794,
+      "author": "weipeng321",
+      "title": "[功能建议] 打开项目能否支持使用 Winc",
+      "state": "closed",
+      "createdAt": "2026-12-26T13:04:46Z",
+      "closedAt": "2026-12-28T12:26:16Z",
+      "labels": [
+        "question",
+        "accepted"
+      ],
+      "tier": "issue_standard",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "提出项目打开方式支持 Winc 编辑器需求，已按三端启动入口完整合入（PR #1838）。",
+      "points": 5
     },
     {
       "id": "issue#1793",
