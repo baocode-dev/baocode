@@ -232,7 +232,7 @@ bool shouldSendRawPiece(Uint8List bytes) {
       bytes[7] == 0x70) {
     return true;
   }
-  // 7z / XZ / BZip2 / RAR / SQLite / WOFF2 / WebM
+  // 7z / XZ / BZip2 / RAR / WebM
   if (n >= 4 &&
       bytes[0] == 0x37 &&
       bytes[1] == 0x7A &&
@@ -570,10 +570,13 @@ class LinkPeer {
       var sent = 0;
       var sendRawMode = raw;
       await for (final piece in pieces) {
-        sendRawMode ??= shouldSendRawPiece(piece);
+        if (piece.isNotEmpty) {
+          sendRawMode ??= shouldSendRawPiece(piece);
+        }
+        final useRaw = sendRawMode ?? false;
         for (final part in _parts(piece)) {
           if (done) break;
-          final send = (sendRawMode ? stream.sendRaw(part) : stream.send(part))
+          final send = (useRaw ? stream.sendRaw(part) : stream.send(part))
             ..catchError((Object _) {});
           await Future.any([send, settled]).timeout(idle);
           if (done) break;
@@ -900,9 +903,12 @@ class LinkPeer {
         var sent = 0;
         var sendRawMode = pieces.raw;
         await for (final piece in pieces.bytes) {
-          sendRawMode ??= shouldSendRawPiece(piece);
+          if (piece.isNotEmpty) {
+            sendRawMode ??= shouldSendRawPiece(piece);
+          }
+          final useRaw = sendRawMode ?? false;
           for (final part in _parts(piece)) {
-            if (sendRawMode) {
+            if (useRaw) {
               await stream.sendRaw(part);
             } else {
               await stream.send(part);

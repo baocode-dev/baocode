@@ -1012,9 +1012,9 @@ void main() {
           LinkMethods.uploadPieces,
           const {},
           payload.length,
-          Stream.value(payload),
+          Stream.fromIterable([Uint8List(0), payload]),
         );
-        expect(up, {'count': 1});
+        expect(up, {'count': 2});
         expect(recorded.rawSends, beforeRaw + 1);
         await desktop.close();
       },

@@ -146,19 +146,28 @@ impl ConnectionObj {
         ));
     }
 
-    fn set_hold_open(&self, enabled: bool) {
+    fn set_hold_open(&self, enabled: bool) -> bool {
+        if self.accept_ctx.is_none() {
+            return false;
+        }
         self.hold_open_allowed.store(enabled, Ordering::Release);
         if enabled {
             self.ensure_hold_open_started();
         }
+        true
     }
 }
 
-/// Strictly-ordered bounded outbound sender that never blocks leaf FFI calls.
+/// Strictly-ordered outbound sender that never blocks leaf FFI calls.
 ///
-/// Fast path uses `mpsc::Sender::try_send` directly. When the bounded channel
-/// hits its high-water mark, overflow items are chained via `oneshot` tickets
-/// so strict FIFO ordering is preserved without blocking Dart's thread.
+/// Fast path uses `mpsc::Sender::try_send` against the bounded channel
+/// (`STREAM_OUT_CAPACITY`). When the hot queue is momentarily full, overflow
+/// items are chained via `oneshot` tickets to preserve strict FIFO order
+/// without blocking Dart's isolate thread or dropping frames; once the last
+/// overflow ticket closes, `tail` is cleared by `try_recv()` and calls return
+/// to the zero-spawn fast path. Note that because leaf FFI calls cannot await
+/// backpressure, producers that ignore returned Dart `Future`s can still queue
+/// overflow items in memory.
 struct OrderedOut<T: Send + 'static> {
     tx: mpsc::Sender<T>,
     tail: Mutex<Option<oneshot::Receiver<()>>>,
@@ -176,6 +185,11 @@ impl<T: Send + 'static> OrderedOut<T> {
 
     fn enqueue(&self, item: T, on_closed: impl FnOnce(T) + Send + 'static) {
         let mut tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = tail.as_mut()
+            && matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed))
+        {
+            *tail = None;
+        }
         if tail.is_none() {
             match self.tx.try_send(item) {
                 Ok(()) => return,
@@ -608,7 +622,8 @@ fn parse_proxy_url(raw: &str) -> Result<url::Url, Fail> {
     }
     let url = url::Url::parse(trimmed).map_err(|e| Fail::Err(format!("invalid proxyUrl: {e}")))?;
     match url.scheme() {
-        "http" | "https" | "socks5" | "socks5h" => {}
+        // `iroh-relay 1.4.1` supports HTTP/HTTPS CONNECT proxies only.
+        "http" | "https" => {}
         other => {
             return Err(Fail::Err(format!("unsupported proxyUrl scheme: {other}")));
         }
@@ -1179,7 +1194,7 @@ async fn write_chunked(
             res = send.write(&data[offset..end]) => res.map_err(|e| Fail::End(e.to_string()))?,
         };
         if written == 0 {
-            break;
+            return Err(Fail::End("short write".into()));
         }
         offset += written;
     }
@@ -1201,6 +1216,7 @@ async fn write_loop(
     mut reset: watch::Receiver<bool>,
     mut priority: watch::Receiver<i32>,
 ) {
+    let mut drain_reason = "reset".to_string();
     loop {
         let next = tokio::select! {
             biased;
@@ -1233,14 +1249,34 @@ async fn write_loop(
                     Err(e) => Err(Fail::Err(e)),
                     Ok(frame) => write_chunked(&mut send, &frame, &mut priority, &mut reset).await,
                 };
+                let fatal = match &written {
+                    Err(Fail::End(reason)) => {
+                        drain_reason = reason.clone();
+                        true
+                    }
+                    _ => false,
+                };
                 answer(generation, req, written.map(|()| (Vec::new(), 0)));
+                if fatal {
+                    break;
+                }
             }
             Some(Out::RawMessage(message, req, generation)) => {
                 let written = match frame::encode_raw(&message) {
                     Err(e) => Err(Fail::Err(e)),
                     Ok(frame) => write_chunked(&mut send, &frame, &mut priority, &mut reset).await,
                 };
+                let fatal = match &written {
+                    Err(Fail::End(reason)) => {
+                        drain_reason = reason.clone();
+                        true
+                    }
+                    _ => false,
+                };
                 answer(generation, req, written.map(|()| (Vec::new(), 0)));
+                if fatal {
+                    break;
+                }
             }
             Some(Out::Finish(req, generation)) => {
                 let _ = send.finish();
@@ -1248,11 +1284,11 @@ async fn write_loop(
             }
         }
     }
-    // Reset: what was asked to be written never will be.
+    // Reset or fatal write failure: drain remaining queued items without encoding.
     queue.close();
     while let Some(out) = queue.recv().await {
         let (req, generation) = out.req();
-        answer(generation, req, Err(Fail::End("reset".into())));
+        answer(generation, req, Err(Fail::End(drain_reason.clone())));
     }
 }
 
@@ -1263,6 +1299,7 @@ async fn raw_write_loop(
     mut reset: watch::Receiver<bool>,
     mut priority: watch::Receiver<i32>,
 ) {
+    let mut drain_reason = "reset".to_string();
     loop {
         let next = tokio::select! {
             biased;
@@ -1284,7 +1321,17 @@ async fn raw_write_loop(
             }
             Some(RawOut::Bytes(bytes, req, generation)) => {
                 let written = write_chunked(&mut send, &bytes, &mut priority, &mut reset).await;
+                let fatal = match &written {
+                    Err(Fail::End(reason)) => {
+                        drain_reason = reason.clone();
+                        true
+                    }
+                    _ => false,
+                };
                 answer(generation, req, written.map(|()| (Vec::new(), 0)));
+                if fatal {
+                    break;
+                }
             }
             Some(RawOut::Finish(req, generation)) => {
                 let _ = send.finish();
@@ -1295,7 +1342,7 @@ async fn raw_write_loop(
     queue.close();
     while let Some(out) = queue.recv().await {
         let (req, generation) = out.req();
-        answer(generation, req, Err(Fail::End("reset".into())));
+        answer(generation, req, Err(Fail::End(drain_reason.clone())));
     }
 }
 
@@ -1414,14 +1461,18 @@ pub extern "C" fn bi_connection_closed(req: i64, handle: i64) {
 }
 
 /// Enables or disables `hold_open` NAT keepalive probes for an accepted
-/// connection. Returns [OK] if the connection exists, [END] otherwise.
+/// connection. Returns [OK] if applied, [END] if missing, or [ERR] for an
+/// outbound connection.
 #[unsafe(no_mangle)]
 pub extern "C" fn bi_connection_set_hold_open(handle: i64, enabled: i32) -> i32 {
     let Ok(obj) = connection_obj_of(handle) else {
         return END;
     };
-    obj.set_hold_open(enabled != 0);
-    OK
+    if obj.set_hold_open(enabled != 0) {
+        OK
+    } else {
+        ERR
+    }
 }
 
 /// A new unframed raw stream both ways: its handle.
@@ -1856,16 +1907,9 @@ mod tests {
                 .scheme(),
             "https"
         );
-        assert_eq!(
-            parse_proxy_url("socks5://127.0.0.1:1080").unwrap().scheme(),
-            "socks5"
-        );
-        assert_eq!(
-            parse_proxy_url("socks5h://127.0.0.1:1080")
-                .unwrap()
-                .scheme(),
-            "socks5h"
-        );
+        // `iroh-relay 1.4.1` only supports HTTP/HTTPS CONNECT proxies.
+        assert!(parse_proxy_url("socks5://127.0.0.1:1080").is_err());
+        assert!(parse_proxy_url("socks5h://127.0.0.1:1080").is_err());
         assert!(parse_proxy_url("").is_err());
         assert!(parse_proxy_url("ftp://127.0.0.1:21").is_err());
         assert!(parse_proxy_url("http:///no-host").is_err());
@@ -1950,25 +1994,29 @@ mod tests {
         let n = c_recv.read(&mut buf).await.unwrap().unwrap();
         assert_eq!(&buf[..n], b"raw-world");
 
-        // Verify connection stats include AdaptiveController mode and cwnd.
+        // Verify connection stats include AdaptiveController mode strictly as cubic on clean loopback.
         let stats = connection_stats_json(&c_conn);
         assert_eq!(stats["alpn"], "baocode/v3");
         assert!(stats["sentPackets"].as_u64().unwrap() > 0);
         assert!(stats["selected"]["cwnd"].as_u64().unwrap() > 0);
-        assert!(
-            matches!(stats["selected"]["ccMode"].as_str(), Some("cubic" | "bbr3")),
-            "unexpected ccMode: {stats}"
+        assert_eq!(
+            stats["selected"]["ccMode"].as_str(),
+            Some("cubic"),
+            "clean loopback must stay in cubic: {stats}"
         );
 
         // Verify ConnectionObj respects delayed hold_open toggling.
         let s_obj = ConnectionObj::accepted(s_conn, server.clone(), Connected::default(), false);
         assert!(!s_obj.hold_open_allowed.load(Ordering::Acquire));
         assert!(!s_obj.hold_open_started.load(Ordering::Acquire));
-        s_obj.set_hold_open(true);
+        assert!(s_obj.set_hold_open(true));
         assert!(s_obj.hold_open_allowed.load(Ordering::Acquire));
         assert!(s_obj.hold_open_started.load(Ordering::Acquire));
-        s_obj.set_hold_open(false);
+        assert!(s_obj.set_hold_open(false));
         assert!(!s_obj.hold_open_allowed.load(Ordering::Acquire));
+
+        let c_obj = ConnectionObj::outbound(c_conn.clone());
+        assert!(!c_obj.set_hold_open(true));
 
         c_conn.close(VarInt::from_u32(0), b"done");
         client.close().await;
@@ -1993,5 +2041,12 @@ mod tests {
         }
         assert_eq!(dropped.load(Ordering::Relaxed), 0);
         assert_eq!(got, (0..64).collect::<Vec<_>>());
+
+        // After the overflow drains, the next enqueue returns to the fast path
+        // and clears the completed ticket rather than spawning forever.
+        tokio::task::yield_now().await;
+        out.enqueue(64, |_| {});
+        assert_eq!(rx.recv().await.unwrap(), 64);
+        assert!(out.tail.lock().unwrap().is_none());
     }
 }

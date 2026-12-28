@@ -406,10 +406,11 @@ class IrohEndpoint {
 
   /// Binds an endpoint as [secret] (an ed25519 key's 32-byte seed) for
   /// [alpn] (or [alpns] for multi-ALPN negotiation). [proxyUrl]: optional
-  /// `http://`, `https://`, `socks5://`, or `socks5h://` proxy forwarded to
-  /// iroh. [holdOpen]: whether accepted connections auto-enable NAT keepalive
-  /// probes on timeout (defaults to `true`; set `false` and call
-  /// [IrohConnection.setHoldOpen] after auth to avoid unauthenticated probes).
+  /// `http://` or `https://` CONNECT proxy forwarded to iroh (`socks5://` is
+  /// not supported by `iroh-relay 1.4.1`). [holdOpen]: whether accepted
+  /// connections auto-enable NAT keepalive probes on timeout (defaults to
+  /// `true`; set `false` and call [IrohConnection.setHoldOpen] after auth to
+  /// avoid unauthenticated probes).
   static Future<IrohEndpoint> bind({
     required Uint8List secret,
     required String alpn,
@@ -631,7 +632,8 @@ class IrohConnection {
   bool get isClosed => _isClosed;
 
   /// Enables or disables `hold_open` NAT keepalive probes for an accepted
-  /// connection (e.g. enable only after peer authentication succeeds).
+  /// (inbound) connection (e.g. enable only after peer authentication
+  /// succeeds). Returns `false` for outbound connections or once closed.
   bool setHoldOpen(bool enabled) =>
       biConnectionSetHoldOpen(_handle, enabled ? 1 : 0) == biOk;
 
@@ -644,6 +646,10 @@ class IrohConnection {
   }
 
   /// A new unframed raw byte stream both ways (bypasses framing and deflate).
+  ///
+  /// The accepting peer must accept it with [acceptRaw]; do not mix [acceptRaw]
+  /// and [incoming] on the same connection, as both pull from the same QUIC
+  /// `accept_bi` queue.
   Future<IrohRawStream> openRaw() async {
     final (handle, _) = await Iroh._done(
       (req) => biConnectionOpenRaw(req, _handle),
@@ -652,6 +658,9 @@ class IrohConnection {
   }
 
   /// Accepts the next incoming stream as an unframed raw byte stream.
+  ///
+  /// Shares the underlying QUIC `accept_bi` queue with [incoming]; do not mix
+  /// the two on the same connection.
   Future<IrohRawStream> acceptRaw() async {
     final (handle, _) = await Iroh._done(
       (req) => biConnectionAcceptRaw(req, _handle),
@@ -842,8 +851,12 @@ class IrohRawStream {
     );
   }
 
-  /// Reads up to [maxBytes] raw bytes; returns `null` on clean EOF.
+  /// Reads up to [maxBytes] raw bytes (`0` uses the native 64 KiB default);
+  /// returns `null` on clean EOF.
   Future<Uint8List?> read({int maxBytes = 65536}) async {
+    if (maxBytes < 0) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be >= 0');
+    }
     try {
       final (_, data) = await Iroh._done(
         (req) => biRawStreamRead(req, _handle, maxBytes),

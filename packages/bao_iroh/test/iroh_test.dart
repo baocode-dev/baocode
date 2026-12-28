@@ -370,17 +370,21 @@ void main() {
     expect(connStats.alpn, v3Alpn);
     expect(connStats.sentPackets, greaterThan(0));
     expect(connStats.selected?.cwnd, greaterThan(0));
-    expect(connStats.selected?.ccMode, anyOf('cubic', 'bbr3'));
+    expect(connStats.selected?.ccMode, 'cubic');
 
     final frameStats = await Iroh.frameStats();
     expect(frameStats.encodeFrames, greaterThan(0));
     expect(frameStats.encodeCompressedFrames, greaterThan(0));
     expect(frameStats.compressionRatio, greaterThan(0));
 
-    // Delayed holdOpen toggle succeeds on accepted connection.
+    // Negative read size is rejected.
+    await expectLater(rawClient.read(maxBytes: -1), throwsArgumentError);
+
+    // Delayed holdOpen toggle succeeds on accepted connection and returns
+    // false on outbound connections.
     expect(theirs.setHoldOpen(true), isTrue);
     expect(theirs.setHoldOpen(false), isTrue);
-    expect(connection.setHoldOpen(false), isTrue);
+    expect(connection.setHoldOpen(false), isFalse);
 
     rawClient.release();
     rawServer.release();
