@@ -725,6 +725,13 @@ class ScreenStreamConfig {
   final int? bitrateKbps;
   final bool forceIdr;
 
+  /// Whether this config specifies any encoder profile override field.
+  bool get hasProfileOverride =>
+      maxWidth != null ||
+      maxHeight != null ||
+      fps != null ||
+      bitrateKbps != null;
+
   factory ScreenStreamConfig.fromJson(Map<Object?, Object?> map) {
     final rawMode = map['mode'] as String?;
     return ScreenStreamConfig(

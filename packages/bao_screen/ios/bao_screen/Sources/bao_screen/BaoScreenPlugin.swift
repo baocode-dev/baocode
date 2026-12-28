@@ -158,6 +158,9 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
             textureRegistry: textureRegistry,
             onPipEvent: { [weak self] viewerId, state, error in
                 self?.emitPipEvent(viewerId: viewerId, state: state, error: error)
+            },
+            onNeedIdr: { [weak self] in
+                self?.emitNeedIdr(viewerId: id)
             }
         )
 
@@ -202,6 +205,19 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
                 args["error"] = error
             }
             self.controlChannel.invokeMethod("onPipEvent", arguments: args)
+        }
+    }
+
+    private func emitNeedIdr(viewerId: Int) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.controlChannel.invokeMethod(
+                "onDecodeEvent",
+                arguments: [
+                    "viewerId": viewerId,
+                    "type": "needIdr",
+                ]
+            )
         }
     }
 

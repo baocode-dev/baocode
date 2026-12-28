@@ -1,5 +1,7 @@
 package dev.baocode.bao_screen
 
+import android.os.Handler
+import android.os.Looper
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.BasicMessageChannel
 import io.flutter.plugin.common.BinaryCodec
@@ -24,6 +26,7 @@ class BaoScreenPlugin : FlutterPlugin, MethodCallHandler {
     private var decodeChannel: BasicMessageChannel<ByteBuffer>? = null
     private var textureRegistry: TextureRegistry? = null
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val nextViewerId = AtomicInteger(1)
     private val viewers = ConcurrentHashMap<Int, H264SurfaceDecoder>()
 
@@ -51,6 +54,7 @@ class BaoScreenPlugin : FlutterPlugin, MethodCallHandler {
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         controlChannel?.setMethodCallHandler(null)
         controlChannel = null
+        mainHandler.removeCallbacksAndMessages(null)
 
         decodeChannel?.setMessageHandler(null)
         decodeChannel = null
@@ -74,7 +78,11 @@ class BaoScreenPlugin : FlutterPlugin, MethodCallHandler {
                 }
                 try {
                     val viewerId = nextViewerId.getAndIncrement()
-                    val decoder = H264SurfaceDecoder(viewerId, registry)
+                    val decoder = H264SurfaceDecoder(
+                        viewerId = viewerId,
+                        textureRegistry = registry,
+                        onNeedIdr = { emitNeedIdr(viewerId) },
+                    )
                     viewers[viewerId] = decoder
                     result.success(
                         mapOf(
@@ -158,6 +166,18 @@ class BaoScreenPlugin : FlutterPlugin, MethodCallHandler {
     private fun handleDecodeFrame(message: ByteBuffer) {
         val packet = AnnexBParser.parseDecodeFrame(message) ?: return
         viewers[packet.viewerId]?.enqueueFrame(packet)
+    }
+
+    private fun emitNeedIdr(viewerId: Int) {
+        mainHandler.post {
+            controlChannel?.invokeMethod(
+                "onDecodeEvent",
+                mapOf(
+                    "viewerId" to viewerId,
+                    "type" to "needIdr",
+                ),
+            )
+        }
     }
 
     companion object {

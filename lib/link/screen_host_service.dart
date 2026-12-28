@@ -54,12 +54,28 @@ class RemoteScreenSessionBanner {
       'controlling: $controlling, displayName: $displayName)';
 }
 
+/// QUIC send-stream priority levels aligned with `IrohStreamPriority` so video
+/// frames stay below interactive control traffic without coupling
+/// `ScreenHostService` directly to `bao_iroh`.
+abstract final class ScreenStreamPriority {
+  static const int control = 100;
+  static const int interactive = 50;
+  static const int video = -50;
+}
+
+/// Optional transport hook allowing the host to apply a send-stream priority
+/// once `LinkChannel` exposes priority controls.
+typedef ScreenStreamPrioritySetter = void Function(
+  LinkChannel channel,
+  int priority,
+);
+
 /// Manages the desktop end of remote screen preview and control sessions over
 /// [LinkChannel], backed by [BaoScreenHost].
 ///
 /// Enforces desktop privacy toggles ([allowView], [allowControl]), OS-level
-/// screen/input permissions, single active session ownership, demand-driven
-/// backpressure (`maxInFlight = 1`), and dynamic rate/path adaptation.
+/// screen/input permissions, single active session ownership, closed-loop
+/// `FrameAck` backpressure, and dynamic rate/path adaptation.
 class ScreenHostService extends ChangeNotifier {
   ScreenHostService({
     BaoScreenHost? host,
@@ -68,6 +84,11 @@ class ScreenHostService extends ChangeNotifier {
     this.virtualDisplayReadyTimeout = const Duration(seconds: 4),
     this.virtualDisplayIdleDisableDelay = const Duration(seconds: 2),
     this.resolutionSettleDelay = const Duration(milliseconds: 250),
+    this.maxInFlightFrames = 2,
+    this.idrSafeInFlight = 1,
+    this.idrCooldown = const Duration(milliseconds: 1500),
+    this.onApplyStreamPriority,
+    this.rateClockMs,
   }) : _host = host,
        _ownsHost = host == null,
        _driverFetcher = driverFetcher ?? VirtualDisplayDriverFetcher() {
@@ -85,6 +106,23 @@ class ScreenHostService extends ChangeNotifier {
   final Duration virtualDisplayReadyTimeout;
   final Duration virtualDisplayIdleDisableDelay;
   final Duration resolutionSettleDelay;
+
+  /// Hard cap on end-to-end unacknowledged frames once `FrameAck` is active.
+  final int maxInFlightFrames;
+
+  /// Maximum `inFlightFrames` allowed when emitting a recovery IDR keyframe.
+  final int idrSafeInFlight;
+
+  /// Backoff cooldown between recovery IDR requests.
+  final Duration idrCooldown;
+
+  /// Optional callback invoked when a screen session starts so the transport
+  /// layer can lower the video channel below control/interactive traffic.
+  final ScreenStreamPrioritySetter? onApplyStreamPriority;
+
+  /// Optional monotonic millisecond clock for deterministic rate-controller
+  /// tests.
+  final int Function()? rateClockMs;
 
   bool _allowView = false;
   bool _allowControl = false;
@@ -704,6 +742,10 @@ class ScreenHostService extends ChangeNotifier {
       mode: initialMode,
       path: screenPath,
       maxInFlight: 1,
+      maxInFlightFrames: maxInFlightFrames,
+      idrSafeInFlight: idrSafeInFlight,
+      idrCooldown: idrCooldown,
+      clockMs: rateClockMs,
     );
 
     final initialOverride = _parseInitialConfigOverride(params);
@@ -1035,16 +1077,12 @@ class _ActiveScreenSession {
   int _seq = 0;
   int _lastWidth = 0;
   int _lastHeight = 0;
-  bool _idrRequestedWhileIdle = false;
   bool _localInputActive = false;
   bool _recheckingInputPermission = false;
   int _lastInputPermissionCheckMs = -10000;
   bool _closed = false;
   Future<void>? _closing;
 
-  /// Recent frame sequence numbers mapped to local monotonic send timestamps
-  /// (milliseconds) for RTT calculation from `FrameAckPacket`.
-  final Map<int, int> _sentAtMs = {};
   final Stopwatch _clock = Stopwatch()..start();
 
   bool get localInputActive => _localInputActive;
@@ -1058,6 +1096,7 @@ class _ActiveScreenSession {
       rateController.mode == ScreenMode.control && canControlNow;
 
   void start() {
+    service.onApplyStreamPriority?.call(channel, ScreenStreamPriority.video);
     _framesSub = host.frames.listen(_onFrame, onError: (Object _) {});
     _incomingSub = channel.incoming.listen(
       _onIncoming,
@@ -1095,22 +1134,24 @@ class _ActiveScreenSession {
 
   void _onFrame(EncodedVideoFrame frame) {
     if (_closed) return;
+    final timeoutAdj = rateController.checkAckTimeout();
+    if (timeoutAdj != null) {
+      _applyRateAdjustment(timeoutAdj);
+    }
+
     final decision = rateController.tryAcquireSendSlot(isIdr: frame.isIdr);
     if (decision != FrameSendDecision.send) {
-      if (decision == FrameSendDecision.dropAwaitingIdr &&
-          !rateController.isBusy &&
-          !_idrRequestedWhileIdle) {
-        _idrRequestedWhileIdle = true;
-        unawaited(host.updateCapture(forceIdr: true));
+      final recoveryAdj = rateController.pollPendingIdr();
+      if (recoveryAdj != null) {
+        _applyRateAdjustment(recoveryAdj);
       }
       return;
     }
 
-    _idrRequestedWhileIdle = false;
     final seq = ++_seq;
     _lastWidth = frame.width;
     _lastHeight = frame.height;
-    _recordSentTimestamp(seq);
+    rateController.onFrameSent(seq);
 
     final extraFlags = rateController.mode == ScreenMode.control
         ? EncodedVideoFrame.flagControlMode
@@ -1139,23 +1180,18 @@ class _ActiveScreenSession {
             onError: (Object _) {
               sendWatch.stop();
               if (_closed) return;
-              rateController.onSendFailed();
+              rateController.onSendFailed(seq: seq);
               if (channel.isClosed) {
                 unawaited(close());
-              } else if (!rateController.isBusy && !_idrRequestedWhileIdle) {
-                _idrRequestedWhileIdle = true;
-                unawaited(host.updateCapture(forceIdr: true));
+              } else {
+                final recoveryAdj = rateController.pollPendingIdr();
+                if (recoveryAdj != null) {
+                  _applyRateAdjustment(recoveryAdj);
+                }
               }
             },
           ),
     );
-  }
-
-  void _recordSentTimestamp(int seq) {
-    _sentAtMs[seq] = _clock.elapsedMilliseconds;
-    if (_sentAtMs.length > 128) {
-      _sentAtMs.remove(_sentAtMs.keys.first);
-    }
   }
 
   void _onIncoming(Uint8List bytes) {
@@ -1182,11 +1218,10 @@ class _ActiveScreenSession {
       case StreamConfigPacket(:final config):
         unawaited(_applyClientConfig(config));
       case FrameAckPacket(:final lastDecodedSeq):
-        final sentAt = _sentAtMs.remove(lastDecodedSeq);
-        final rttMs = sentAt == null
-            ? null
-            : (_clock.elapsedMilliseconds - sentAt).clamp(0, 60000);
-        rateController.onAck(lastDecodedSeq: lastDecodedSeq, rttMs: rttMs);
+        final adj = rateController.onAck(lastDecodedSeq: lastDecodedSeq);
+        if (adj != null) {
+          _applyRateAdjustment(adj);
+        }
       case VideoFramePacket():
       case StatusJsonPacket():
         break;
@@ -1242,6 +1277,24 @@ class _ActiveScreenSession {
       }
     }
 
+    if (config.forceIdr &&
+        config.mode == null &&
+        !config.hasProfileOverride &&
+        !displayChanged) {
+      final recovery = rateController.requestIdr();
+      if (recovery != null) {
+        final profile = recovery.profile;
+        await host.updateCapture(
+          maxWidth: profile.maxWidth,
+          maxHeight: profile.maxHeight,
+          fps: profile.fps,
+          bitrateKbps: profile.bitrateKbps,
+          forceIdr: recovery.forceIdr,
+        );
+      }
+      return;
+    }
+
     final adj = rateController.applyClientConfig(config);
     final profile = adj.profile;
     await host.updateCapture(
@@ -1250,7 +1303,7 @@ class _ActiveScreenSession {
       maxHeight: profile.maxHeight,
       fps: profile.fps,
       bitrateKbps: profile.bitrateKbps,
-      forceIdr: adj.forceIdr || config.forceIdr || displayChanged,
+      forceIdr: adj.forceIdr || displayChanged,
     );
     if (_closed) return;
 
@@ -1314,7 +1367,8 @@ class _ActiveScreenSession {
       stats: ScreenStreamStats(
         fps: rateController.currentProfile.fps.toDouble(),
         bitrateKbps: rateController.currentProfile.bitrateKbps,
-        rttMs: rateController.lastRttMs,
+        rttMs:
+            rateController.smoothedRttMs?.round() ?? rateController.lastRttMs,
         droppedFrames: rateController.droppedFrames,
         sentFrames: rateController.sentFrames,
         width: _lastWidth > 0 ? _lastWidth : activeDisplay.width,

@@ -154,6 +154,18 @@ void main() {
         config: ScreenStreamConfig(mode: ScreenMode.preview),
       );
       expect(ScreenProtocol.decode(ScreenProtocol.encode(minimal)), minimal);
+
+      const recovery = StreamConfigPacket(
+        config: ScreenStreamConfig(forceIdr: true),
+      );
+      final encodedRecovery = ScreenProtocol.encode(recovery);
+      expect(ScreenProtocol.decode(encodedRecovery), recovery);
+      expect(
+        (ScreenProtocol.decode(
+          encodedRecovery,
+        ) as StreamConfigPacket).config.forceIdr,
+        isTrue,
+      );
     });
 
     test('0x12 FrameAck round-trip and exact 9-byte layout', () {
@@ -166,6 +178,23 @@ void main() {
       expect(view.getUint32(5, Endian.little), 424242);
       expect(ScreenProtocol.decode(encoded), packet);
     });
+
+    test(
+      '0x12 FrameAck ignores trailing bytes and rejects truncated payloads',
+      () {
+        final extended = ScreenProtocol.decode(
+          Uint8List.fromList([0x12, 1, 0, 0, 0, 2, 0, 0, 0, 1]),
+        );
+        expect(
+          extended,
+          const FrameAckPacket(lastDecodedSeq: 1, clientTsMs: 2),
+        );
+        expect(
+          () => ScreenProtocol.decode(Uint8List.fromList([0x12, 1, 0, 0, 0])),
+          throwsFormatException,
+        );
+      },
+    );
   });
 
   group('0x10 InputEvent & native payload round-trip', () {
