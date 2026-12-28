@@ -4,7 +4,7 @@
 
 Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-dev/baocode) are scored by **Value × Taste × Craftsmanship** — never by LOC or raw PR count. See [`docs/contributor-scoring.md`](docs/contributor-scoring.md) for the full rubric and anti-gaming rules.
 
-> **Snapshot (2026-12-28)**: **94** community contributors · **160** credited PRs · **156** accepted issues (**38** root-cause) · **11803.4** total points · Tiers: S=8, A=15, B=19, C=52
+> **Snapshot (2026-12-28)**: **94** community contributors · **160** credited PRs · **157** accepted issues (**39** root-cause) · **11815.4** total points · Tiers: S=8, A=15, B=19, C=52
 
 ## Community Leaderboard
 
@@ -19,7 +19,7 @@ Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-de
 | 7 | [@zhanpoint](https://github.com/zhanpoint) | **S** | **409.4** | 5 | 8 | 78 | 15.4 | 40% | `chat`, `settings`, `kernels` | [#1495](https://github.com/baocode-dev/baocode/pull/1495) feat(theme): add theme customization overlays a… |
 | 8 | [@clddup](https://github.com/clddup) | **S** | **340** | 6 | 3 | 82.8 | 16.7 | 67% | `chat`, `l10n`, `kernels` | [#1716](https://github.com/baocode-dev/baocode/pull/1716) fix(plugins): preserve inline diffs for plugin … |
 | 9 | [@ShutUpAI](https://github.com/ShutUpAI) | **S** | **323.8** | 4 | 1 | 86 | 17.5 | 25% | `editor`, `l10n`, `platform` | [#1346](https://github.com/baocode-dev/baocode/pull/1346) fix(terminal): use installed UTF-8 locales on m… |
-| 10 | [@zkldwxz](https://github.com/zkldwxz) | **A** | **307.6** | 5 | 1 | 77.8 | 15.6 | 60% | `chat`, `l10n`, `workbench` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
+| 10 | [@zkldwxz](https://github.com/zkldwxz) | **A** | **319.6** | 5 | 2 | 77.8 | 15.6 | 60% | `chat`, `l10n`, `workbench` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
 | 11 | [@xhdyycx](https://github.com/xhdyycx) | **S** | **298.7** | 3 | 5 | 81.3 | 16.3 | 0% | `workbench`, `kernels`, `orchestrator` | [#1786](https://github.com/baocode-dev/baocode/pull/1786) fix(plugins): prevent cold-start enabledPlugins… |
 | 12 | [@cniu6](https://github.com/cniu6) | **B** | **221.7** | 6 | 0 | 56.3 | 12.7 | 50% | `settings`, `docs`, `l10n` | [#21](https://github.com/baocode-dev/baocode/pull/21) feat(models): native streaming tests with compa… |
 | 13 | [@hatricks-s](https://github.com/hatricks-s) | **S** | **194.9** | 3 | 1 | 79 | 16.3 | 33% | `browser`, `l10n`, `platform` | [#1440](https://github.com/baocode-dev/baocode/pull/1440) fix(proxy): give a reply whose upstream repeats… |

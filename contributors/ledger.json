@@ -5,15 +5,15 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-28T06:42:08.908Z",
+  "updatedAt": "2026-12-28T07:57:29.810Z",
   "summary": {
     "totalContributors": 94,
-    "totalContributions": 316,
+    "totalContributions": 317,
     "totalPrs": 160,
     "totalMergedPrs": 160,
-    "totalIssues": 156,
-    "totalRootCauseIssues": 38,
-    "totalPoints": 11803.4,
+    "totalIssues": 157,
+    "totalRootCauseIssues": 39,
+    "totalPoints": 11815.4,
     "tiers": {
       "S": 8,
       "A": 15,
@@ -501,14 +501,14 @@
     {
       "login": "zkldwxz",
       "tier": "A",
-      "totalPoints": 307.6,
+      "totalPoints": 319.6,
       "prPoints": 295.6,
-      "issuePoints": 12,
+      "issuePoints": 24,
       "prCount": 5,
       "mergedPrCount": 5,
       "supersededPrCount": 0,
-      "issueCount": 1,
-      "rootCauseIssueCount": 1,
+      "issueCount": 2,
+      "rootCauseIssueCount": 2,
       "avgQuality": 77.8,
       "avgDesign": 15.6,
       "cleanMergeRate": 0.6,
@@ -517,7 +517,7 @@
         "l10n",
         "workbench"
       ],
-      "lastActiveAt": "2026-12-28T06:41:48Z",
+      "lastActiveAt": "2026-12-28T07:56:53Z",
       "highlights": [
         {
           "id": "pr#1790",
@@ -2649,6 +2649,24 @@
     }
   ],
   "contributions": [
+    {
+      "id": "issue#1821",
+      "kind": "issue",
+      "number": 1821,
+      "author": "zkldwxz",
+      "title": "UsageLedger periodic flush performs synchronous file lock and fsync on the UI isolate",
+      "state": "closed",
+      "createdAt": "2026-12-28T06:21:48Z",
+      "closedAt": "2026-12-28T07:56:53Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "精准定位 UsageLedger 600ms 定时刷盘在 UI isolate 执行同步文件锁与 fsync 的根因，并提前指出 .tmp 碰撞、_indexRead 竞态、drain 重入与 clear() 版本隔离问题，直接解锁异步刷盘修复。",
+      "points": 12
+    },
     {
       "id": "pr#1817",
       "kind": "pr",
