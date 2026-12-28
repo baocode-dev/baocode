@@ -118,7 +118,16 @@ class AttentionService {
     final waiting = <AgentThread>[];
     final threads = workspace.threads;
     for (final thread in threads) {
-      final status = thread.status;
+      // Hold back completion while background subagents, orchestrator workers,
+      // or queued coordinator wakes are still active, so a main/coordinator
+      // agent notifies once after truly settling (without blocking on
+      // long-running background shell commands like dev servers).
+      final status = switch (thread.status) {
+        ThreadStatus.unread || ThreadStatus.idle
+            when thread.hasRunningSubagents =>
+          ThreadStatus.running,
+        final status => status,
+      };
       final before = _statuses[thread];
       _statuses[thread] = status;
       // A bot's conversation (see Bots) is the phone's, never shown here:
@@ -126,20 +135,27 @@ class AttentionService {
       if (thread.archived || workspace.isAppFolder(thread.project.path)) {
         continue;
       }
+      final isWorker = workspace.isOrchestratorWorkerThread(thread);
+      final isChild = isWorker || workspace.isDelegatedChildThread(thread);
       switch (status) {
         case ThreadStatus.needsInput:
           badge++;
           waiting.add(thread);
         case ThreadStatus.unread:
-          badge++;
+          // Hidden orchestrator workers never show in the sidebar, so their
+          // unread state must not leave a phantom count on the app icon.
+          if (!isWorker) badge++;
         case ThreadStatus.running:
-          running++;
+          if (!isWorker) running++;
         case ThreadStatus.idle:
       }
       if (before == null || before == status) continue;
       if (status == ThreadStatus.needsInput) {
+        // Always notify when user action is required, even for a worker or
+        // delegated child blocked on approval/input.
         _notify(thread, AttentionEvent.needsInput);
-      } else if (before == ThreadStatus.running &&
+      } else if (!isChild &&
+          before == ThreadStatus.running &&
           (status == ThreadStatus.unread || status == ThreadStatus.idle) &&
           !thread.session.lastTurnInterrupted) {
         // What the agent did about a background subagent's report (a

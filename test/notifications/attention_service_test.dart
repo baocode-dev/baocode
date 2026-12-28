@@ -1,13 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/notifications/attention_host.dart';
 import 'package:baocode/notifications/attention_service.dart';
 import 'package:baocode/notifications/attention_settings.dart';
+import 'package:baocode/orchestrator/orchestrator_host.dart';
+import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/workspace/workspace.dart';
 
 /// Records what the service asks of the system.
@@ -58,6 +65,93 @@ class _FakeHost implements AttentionHost {
 
 AgentThread _thread(Workspace workspace, String title) =>
     workspace.threads.firstWhere((thread) => thread.title == title);
+
+class _FakeKernel implements AgentKernel, RunsBackgroundTasks {
+  _FakeKernel(this.descriptor, {required this.sessionId});
+
+  @override
+  final KernelDescriptor descriptor;
+
+  @override
+  final String? sessionId;
+
+  final _events = StreamController<KernelEvent>.broadcast();
+  final _stopped = Completer<void>();
+  final List<KernelTurn> receivedTurns = [];
+  int _seq = 0;
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {
+    receivedTurns.add(turn);
+    _events.add(TurnStarted(++_seq, turn.id));
+  }
+
+  void ask(InteractionRequest request) {
+    _events.add(InteractionRequested(++_seq, request));
+  }
+
+  void reportTasks(List<KernelTask> tasks) {
+    _events.add(TasksReported(++_seq, tasks));
+  }
+
+  @override
+  bool get interruptStopsBackgroundTasks => false;
+
+  @override
+  void stopTask(String taskId) {}
+
+  @override
+  void moveToBackground(String toolUseId) {}
+
+  void finishLastTurn({String? reply}) {
+    if (_events.isClosed || receivedTurns.isEmpty) return;
+    final turnId = receivedTurns.last.id;
+    if (reply != null) {
+      _events.add(
+        ItemUpserted(++_seq, 'reply-$_seq', AssistantTextItem(reply)),
+      );
+    }
+    _events.add(TurnEnded(++_seq, turnId));
+  }
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {
+    _events.add(InteractionResolved(++_seq, requestId));
+  }
+
+  @override
+  void cancel() => finishLastTurn();
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release() {}
+
+  @override
+  void dispose() {
+    if (!_stopped.isCompleted) _stopped.complete();
+    unawaited(_events.close());
+  }
+
+  @override
+  Future<void> get stopped => _stopped.future;
+}
+
+Future<void> _pumpMicrotasks([int count = 4]) async {
+  for (var i = 0; i < count; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
 
 Future<void> _runUntilQuestion(WidgetTester tester, ChatSession session) async {
   for (var i = 0; i < 400 && session.pendingInteraction == null; i++) {
@@ -321,5 +415,371 @@ void main() {
       NotificationSoundValue.isFile(NotificationSoundValue.gulpGulpGulpGulp),
       isFalse,
     );
+  });
+
+  group('subagents and orchestrator workers', () {
+    late List<_FakeKernel> spawned;
+    late KernelDescriptor descriptor;
+    late Workspace liveWorkspace;
+    late WorkspaceOrchestratorHost liveHost;
+    late _FakeHost fakeHost;
+    late AttentionService liveService;
+    late List<AgentThread> liveOpened;
+    late OrchestratorHostDelegate Function({String? sessionId, String? cwd})?
+    prevBuilder;
+
+    setUp(() {
+      OrchestratorRuntimeRegistry.clear();
+      prevBuilder = OrchestratorRuntime.defaultHostBuilder;
+      spawned = [];
+      liveOpened = [];
+      var nextId = 1;
+      descriptor = KernelDescriptor(
+        id: 'fake-orch',
+        label: 'Fake Orch',
+        icon: Icons.smart_toy_rounded,
+        description: '',
+        create: (_, {sessionId, resume = false, cwd, project}) {
+          final kernel = _FakeKernel(
+            descriptor,
+            sessionId: sessionId ?? 'sess-${nextId++}',
+          );
+          spawned.add(kernel);
+          return kernel;
+        },
+      );
+      liveWorkspace = Workspace(
+        kernels: [descriptor],
+        projects: [const Project('repo', '/repo')],
+      );
+      OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) {
+        liveHost = WorkspaceOrchestratorHost(
+          workspace: liveWorkspace,
+          coordinatorSessionId: sessionId,
+          cwd: cwd,
+          stallDelay: const Duration(seconds: 60),
+          liveThrottleDuration: Duration.zero,
+        );
+        return liveHost;
+      };
+      fakeHost = _FakeHost();
+      liveService = AttentionService(
+        workspace: liveWorkspace,
+        host: fakeHost,
+        settings: () => settings,
+        l10n: () => englishLocalizations,
+        onOpen: liveOpened.add,
+        focused: () => focused,
+      )..start();
+      addTearDown(liveService.dispose);
+      addTearDown(liveWorkspace.dispose);
+      addTearDown(() {
+        OrchestratorRuntime.defaultHostBuilder = prevBuilder;
+        OrchestratorRuntimeRegistry.clear();
+      });
+    });
+
+    test(
+      'suppresses orchestrator worker completion and notifies coordinator once '
+      'after all workers settle',
+      () async {
+        final project = liveWorkspace.projectAt('/repo');
+        final coordThread = liveWorkspace.startAgent(project);
+        coordThread.session.enterOrchestratorMode();
+        final coordKernel = spawned.last;
+        liveWorkspace.rename(coordThread, 'Coordinator');
+
+        // Coordinator starts turn 1 and dispatches two workers.
+        coordThread.session.send(const ComposerMessage(text: 'coordinate'));
+        await _pumpMicrotasks();
+        expect(coordThread.status, ThreadStatus.running);
+
+        final worker1 = liveWorkspace.startAgent(
+          project,
+          hideFromSidebar: true,
+          parentSessionId: coordKernel.sessionId,
+        );
+        worker1.session;
+        final worker1Kernel = spawned.last;
+        liveWorkspace.rename(worker1, 'worker-1');
+        await coordThread.session.orchestrator.recordSpawn(
+          name: 'worker-1',
+          sessionId: worker1Kernel.sessionId!,
+          agent: 'fake-orch',
+          model: 'fake-model',
+          brief: 'Task 1',
+        );
+        liveHost.attachWorkerThread('worker-1', worker1);
+
+        final worker2 = liveWorkspace.startAgent(
+          project,
+          hideFromSidebar: true,
+          parentSessionId: coordKernel.sessionId,
+        );
+        worker2.session;
+        final worker2Kernel = spawned.last;
+        liveWorkspace.rename(worker2, 'worker-2');
+        await coordThread.session.orchestrator.recordSpawn(
+          name: 'worker-2',
+          sessionId: worker2Kernel.sessionId!,
+          agent: 'fake-orch',
+          model: 'fake-model',
+          brief: 'Task 2',
+        );
+        liveHost.attachWorkerThread('worker-2', worker2);
+
+        worker1.session.send(const ComposerMessage(text: 'work 1'));
+        worker2.session.send(const ComposerMessage(text: 'work 2'));
+        await _pumpMicrotasks();
+
+        // Tray running count tracks only the coordinator, not hidden workers.
+        expect(fakeHost.trays.last!.labels['running'], '1 running');
+
+        // Coordinator finishes intermediate turn while workers still run:
+        // NO premature notification.
+        coordKernel.finishLastTurn(reply: 'Waiting for workers');
+        await _pumpMicrotasks();
+        expect(coordThread.status, ThreadStatus.unread);
+        expect(coordThread.runsInBackground, isTrue);
+        expect(coordThread.shownStatus, ThreadStatus.running);
+        expect(fakeHost.notifications, isEmpty);
+        expect(fakeHost.sounds, isEmpty);
+
+        // Worker 1 finishes: suppressed (no notification, no sound, no badge).
+        worker1Kernel.finishLastTurn(reply: 'Worker 1 done');
+        await _pumpMicrotasks();
+        expect(fakeHost.notifications, isEmpty);
+        expect(fakeHost.sounds, isEmpty);
+        expect(fakeHost.badge, 0);
+        expect(coordThread.shownStatus, ThreadStatus.running);
+
+        // Worker 2 wakes coordinator and finishes: worker 2 suppressed,
+        // coordinator runs its review turn and notifies once on completion.
+        await liveHost.wakeCoordinator(
+          from: 'worker-2',
+          message: '[done] Worker 2 complete',
+          seq: 10,
+        );
+        worker2Kernel.finishLastTurn(reply: 'Worker 2 done');
+        await _pumpMicrotasks();
+        expect(fakeHost.notifications, isEmpty);
+        expect(fakeHost.badge, 0);
+
+        coordKernel.finishLastTurn(reply: 'All work complete');
+        await _pumpMicrotasks();
+        expect(coordThread.shownStatus, ThreadStatus.unread);
+        expect(fakeHost.notifications, hasLength(1));
+        expect(fakeHost.notifications.single.title, 'Coordinator');
+        expect(
+          fakeHost.notifications.single.body,
+          'Finished · All work complete',
+        );
+        expect(fakeHost.sounds, hasLength(1));
+        expect(fakeHost.badge, 1);
+      },
+    );
+
+    test('suppresses premature coordinator notification when a wake is queued '
+        'across the turn boundary', () async {
+      final project = liveWorkspace.projectAt('/repo');
+      final coordThread = liveWorkspace.startAgent(project);
+      coordThread.session.enterOrchestratorMode();
+      final coordKernel = spawned.last;
+      liveWorkspace.rename(coordThread, 'Coordinator');
+
+      coordThread.session.send(const ComposerMessage(text: 'start'));
+      await _pumpMicrotasks();
+
+      // Worker posts @coordinator while coordinator turn 1 is still streaming,
+      // queueing the wake in _pendingCoordinatorWakes.
+      await liveHost.wakeCoordinator(
+        from: 'worker-1',
+        message: '[done] Ready for review',
+        seq: 1,
+      );
+      expect(liveHost.hasPendingCoordinatorWakes, isTrue);
+
+      // Coordinator turn 1 finishes; queued wake keeps shownStatus running
+      // across the microtask flush so no premature notification fires.
+      coordKernel.finishLastTurn(reply: 'Intermediate');
+      expect(coordThread.shownStatus, ThreadStatus.running);
+      expect(fakeHost.notifications, isEmpty);
+
+      // Flush runs turn 2; final completion notifies exactly once.
+      await _pumpMicrotasks();
+      expect(coordKernel.receivedTurns, hasLength(2));
+      expect(fakeHost.notifications, isEmpty);
+
+      coordKernel.finishLastTurn(reply: 'Final');
+      await _pumpMicrotasks();
+      expect(fakeHost.notifications, hasLength(1));
+      expect(fakeHost.notifications.single.body, 'Finished · Final');
+    });
+
+    test(
+      'still notifies for needsInput on orchestrator worker and opens it',
+      () async {
+        final project = liveWorkspace.projectAt('/repo');
+        final coordThread = liveWorkspace.startAgent(project);
+        coordThread.session.enterOrchestratorMode();
+        final coordKernel = spawned.last;
+
+        final worker = liveWorkspace.startAgent(
+          project,
+          hideFromSidebar: true,
+          parentSessionId: coordKernel.sessionId,
+        );
+        worker.session;
+        final workerKernel = spawned.last;
+        liveWorkspace.rename(worker, 'worker-auth');
+
+        worker.session.send(const ComposerMessage(text: 'deploy'));
+        await _pumpMicrotasks();
+        workerKernel.ask(
+          const ApprovalRequest(
+            id: 'req-1',
+            toolName: 'Bash',
+            title: 'Run deploy script',
+          ),
+        );
+        await _pumpMicrotasks();
+
+        expect(fakeHost.notifications, hasLength(1));
+        final notif = fakeHost.notifications.single;
+        expect(notif.title, 'worker-auth');
+        expect(notif.body, startsWith('Needs your input'));
+        expect(fakeHost.attentionRequests, 1);
+        expect(fakeHost.badge, 1);
+        expect(fakeHost.trays.last!.waiting.single.title, 'worker-auth');
+
+        fakeHost.openHandler!(notif.id);
+        expect(liveOpened, [worker]);
+
+        // Once resolved and finished, completion is still suppressed.
+        worker.session.answer(const ApprovalAnswer(ApprovalDecision.allowOnce));
+        workerKernel.finishLastTurn(reply: 'Deployed');
+        await _pumpMicrotasks();
+        expect(fakeHost.notifications, hasLength(1));
+        expect(fakeHost.badge, 0);
+      },
+    );
+
+    test('suppresses completion for non-orchestrator session_new child, keeps '
+        'needsInput, and restores completion after detach', () async {
+      final project = liveWorkspace.projectAt('/repo');
+      final parent = liveWorkspace.startAgent(project);
+      parent.session;
+      liveWorkspace.rename(parent, 'Parent');
+
+      final child = liveWorkspace.startAgent(project);
+      child.session;
+      final childKernel = spawned.last;
+      liveWorkspace.rename(child, 'Child');
+      liveWorkspace.attachChild(child, parent);
+      expect(liveWorkspace.isDelegatedChildThread(child), isTrue);
+
+      // Completion of delegated child is suppressed.
+      child.session.send(const ComposerMessage(text: 'subtask'));
+      await _pumpMicrotasks();
+      childKernel.finishLastTurn(reply: 'Subtask done');
+      await _pumpMicrotasks();
+      expect(fakeHost.notifications, isEmpty);
+      expect(fakeHost.sounds, isEmpty);
+
+      // User-input request on delegated child still notifies.
+      child.session.send(const ComposerMessage(text: 'subtask 2'));
+      await _pumpMicrotasks();
+      childKernel.ask(
+        const ApprovalRequest(
+          id: 'req-child',
+          toolName: 'Bash',
+          title: 'Confirm cleanup',
+        ),
+      );
+      await _pumpMicrotasks();
+      expect(fakeHost.notifications, hasLength(1));
+      expect(fakeHost.notifications.single.title, 'Child');
+      expect(
+        fakeHost.notifications.single.body,
+        startsWith('Needs your input'),
+      );
+
+      // Finishing after approval is still suppressed while attached.
+      child.session.answer(const ApprovalAnswer(ApprovalDecision.allowOnce));
+      childKernel.finishLastTurn(reply: 'Cleaned up');
+      await _pumpMicrotasks();
+      expect(fakeHost.notifications, hasLength(1));
+
+      // Detached child becomes a standalone thread and notifies on finish.
+      liveWorkspace.detach(child);
+      expect(liveWorkspace.isDelegatedChildThread(child), isFalse);
+      child.session.send(const ComposerMessage(text: 'standalone'));
+      await _pumpMicrotasks();
+      childKernel.finishLastTurn(reply: 'Standalone done');
+      await _pumpMicrotasks();
+      expect(fakeHost.notifications, hasLength(2));
+      expect(fakeHost.notifications.last.body, 'Finished · Standalone done');
+    });
+
+    test(
+      'holds completion notification while a native background subagent task '
+      'is running, then notifies once when settled',
+      () async {
+        final project = liveWorkspace.projectAt('/repo');
+        final main = liveWorkspace.startAgent(project);
+        main.session;
+        final kernel = spawned.last;
+        liveWorkspace.rename(main, 'Main');
+
+        main.session.send(const ComposerMessage(text: 'delegate'));
+        await _pumpMicrotasks();
+        kernel.reportTasks([
+          KernelTask(
+            id: 'sub-1',
+            description: 'Explore codebase',
+            kind: KernelTaskKind.agent,
+            status: CommandStatus.running,
+            startedAt: DateTime(2026),
+          ),
+        ]);
+        await _pumpMicrotasks();
+
+        // Main turn finishes while background subagent is still running.
+        kernel.finishLastTurn(reply: 'Waiting for subagent');
+        await _pumpMicrotasks();
+        expect(main.hasRunningSubagents, isTrue);
+        expect(fakeHost.notifications, isEmpty);
+
+        // Background subagent finishes: notifies once.
+        kernel.reportTasks(const []);
+        await _pumpMicrotasks();
+        expect(main.hasRunningSubagents, isFalse);
+        expect(fakeHost.notifications, hasLength(1));
+        expect(fakeHost.notifications.single.title, 'Main');
+        expect(
+          fakeHost.notifications.single.body,
+          'Finished · Waiting for subagent',
+        );
+      },
+    );
+
+    test('regular standalone thread still notifies on completion', () async {
+      final project = liveWorkspace.projectAt('/repo');
+      final standalone = liveWorkspace.startAgent(project);
+      standalone.session;
+      final kernel = spawned.last;
+      liveWorkspace.rename(standalone, 'Solo');
+
+      standalone.session.send(const ComposerMessage(text: 'hello'));
+      await _pumpMicrotasks();
+      kernel.finishLastTurn(reply: 'World');
+      await _pumpMicrotasks();
+
+      expect(fakeHost.notifications, hasLength(1));
+      expect(fakeHost.notifications.single.title, 'Solo');
+      expect(fakeHost.notifications.single.body, 'Finished · World');
+      expect(fakeHost.sounds, hasLength(1));
+      expect(fakeHost.badge, 1);
+    });
   });
 }

@@ -231,6 +231,11 @@ class PushWatcher {
           !(status == ThreadStatus.idle && was == ThreadStatus.running)) {
         continue;
       }
+      // Delegated child sessions report back to their parent agent; suppress
+      // their completion push while still pushing manual user-input prompts.
+      if (!asking && workspace.isDelegatedChildThread(thread)) {
+        continue;
+      }
       final title = thread.localizedTitle(l10n);
       events.add(
         _AgentEvent(

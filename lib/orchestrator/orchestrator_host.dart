@@ -853,6 +853,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   }
 
   @override
+  bool get hasPendingCoordinatorWakes => _pendingCoordinatorWakes.isNotEmpty;
+
+  @override
   Future<void> wakeCoordinator({
     required String from,
     required String message,
@@ -1167,7 +1170,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _lastWorkerSummaries.remove(member.name);
     _rateLimitInFlight.remove(member.name);
     _deferredWorkerWakes.remove(member.name);
+    final hadWakes = _pendingCoordinatorWakes.isNotEmpty;
     _pendingCoordinatorWakes.removeWhere((w) => w.from == member.name);
+    final clearedWakes = hadWakes && _pendingCoordinatorWakes.isEmpty;
     if (thread != null) {
       SessionTools.unwatchReports(thread);
       if (thread.isOpen && !thread.session.isDisposed) {
@@ -1178,6 +1183,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         if (thread.session.isStreaming) thread.session.stop();
       }
     }
+    if (clearedWakes) _runtime?.notifyLiveChanged(structural: true);
   }
 
   @override
@@ -1185,6 +1191,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _stallTimer?.cancel();
     _stallTimer = null;
     _deferredWorkerWakes.clear();
+    final hadWakes = _pendingCoordinatorWakes.isNotEmpty;
     _pendingCoordinatorWakes.clear();
     for (final thread in List.of(_workerThreads.values)) {
       if (!thread.isOpen || thread.session.isDisposed) continue;
@@ -1194,6 +1201,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
       if (session.isStreaming) session.stop();
     }
+    if (hadWakes) _runtime?.notifyLiveChanged(structural: true);
   }
 
   @override
@@ -1707,11 +1715,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (_disposed || _pendingCoordinatorWakes.isEmpty) return;
     if (_runtime?.snapshot.coordinatorPaused ?? false) {
       _pendingCoordinatorWakes.clear();
+      _runtime?.notifyLiveChanged(structural: true);
       return;
     }
     final coord = _coordinatorBoundThread ?? _coordinatorThread();
     if (coord == null || coord.archived) {
       _pendingCoordinatorWakes.clear();
+      _runtime?.notifyLiveChanged(structural: true);
       return;
     }
     if (!coord.isOpen || coord.session.isDisposed) return;
@@ -1734,7 +1744,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
       ready.add(next);
     }
-    if (ready.isEmpty) return;
+    if (ready.isEmpty) {
+      _runtime?.notifyLiveChanged(structural: true);
+      return;
+    }
     _deliverCoordinatorBatch(session, ready);
   }
 

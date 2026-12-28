@@ -156,6 +156,10 @@ abstract interface class OrchestratorHostDelegate {
     required OrchestratorBoardMessage message,
   });
 
+  /// Whether the coordinator has queued inbound board wakes waiting for the
+  /// next flush microtask (or an idle turn window).
+  bool get hasPendingCoordinatorWakes;
+
   /// Wakes the coordinator with an inbound board mention or stall alert.
   Future<void> wakeCoordinator({
     required String from,
@@ -295,6 +299,9 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
     required OrchestratorMemberView member,
     required OrchestratorBoardMessage message,
   }) async {}
+
+  @override
+  bool get hasPendingCoordinatorWakes => false;
 
   @override
   Future<void> wakeCoordinator({
@@ -623,6 +630,9 @@ class OrchestratorRuntime extends ChangeNotifier {
 
   /// Live count of members currently streaming.
   int get runningMemberCount => snapshot.runningCount;
+
+  /// Whether the coordinator has queued board wakes waiting to be delivered.
+  bool get hasPendingCoordinatorWakes => host.hasPendingCoordinatorWakes;
 
   /// Whether at least one worker is currently streaming.
   bool get hasRunningMembers => runningMemberCount > 0;

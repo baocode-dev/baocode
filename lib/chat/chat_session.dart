@@ -615,6 +615,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// (even after the main coordinator turn has gone idle).
   bool get hasRunningOrchestratorMembers => runningOrchestratorMemberCount > 0;
 
+  /// Whether this session has queued orchestrator coordinator wakes waiting
+  /// for delivery before the next turn starts.
+  bool get hasPendingCoordinatorWakes =>
+      _orchestrator?.hasPendingCoordinatorWakes ?? false;
+
   /// Stops all running orchestrator workers immediately without cancelling an
   /// idle coordinator kernel.
   void stopOrchestratorMembers() {
