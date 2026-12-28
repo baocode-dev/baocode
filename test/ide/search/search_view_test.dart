@@ -306,9 +306,9 @@ void main() {
     texts['/p/a.txt'] = 'x\nfoo moved';
     changes['/p']!.add(null);
     await Future<void>.delayed(const Duration(milliseconds: 300));
-    // Folders first: b.txt's, then a.txt's.
-    expect(session.results.last.matches.single.line, 1);
-    expect(session.results.last.matches.single.text, 'foo moved');
+    // Files first: a.txt's, then sub/b.txt's.
+    expect(session.results.first.matches.single.line, 1);
+    expect(session.results.first.matches.single.text, 'foo moved');
 
     texts.remove('/p/sub/b.txt');
     changes['/p/sub']!.add(null);

@@ -1429,7 +1429,7 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
       if (thread.archived || isBotThread(thread)) continue;
       if (!workspace.listsInSidebar(thread)) continue;
       gone.remove(thread);
-      final now = thread.status;
+      final now = thread.shownStatus;
       final was = _statuses[thread];
       _statuses[thread] = now;
       if (now == ThreadStatus.running) {

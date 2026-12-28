@@ -19,7 +19,8 @@ class IdeSearchFileResult {
   late final List<String> _segmentsLower = _splitPathLower(path);
 }
 
-/// Folders before the files beside them, then by name (case-insensitive).
+/// Files before the subdirectories beside them, then by name
+/// (case-insensitive, natural numeric order).
 int compareSearchFileResults(IdeSearchFileResult a, IdeSearchFileResult b) {
   final aParts = a._segmentsLower;
   final bParts = b._segmentsLower;
@@ -27,12 +28,63 @@ int compareSearchFileResults(IdeSearchFileResult a, IdeSearchFileResult b) {
   for (var i = 0; i < limit; i++) {
     final aLast = i == aParts.length - 1;
     final bLast = i == bParts.length - 1;
-    if (aLast != bLast) return aLast ? 1 : -1;
-    final order = aParts[i].compareTo(bParts[i]);
+    if (aLast != bLast) return aLast ? -1 : 1;
+    final order = _compareNatural(aParts[i], bParts[i]);
     if (order != 0) return order;
   }
   final lengthOrder = aParts.length.compareTo(bParts.length);
   return lengthOrder != 0 ? lengthOrder : a.path.compareTo(b.path);
+}
+
+bool _isAsciiDigit(int unit) => unit >= 0x30 && unit <= 0x39;
+
+/// Compares two lowercased names naturally (ASCII digit runs by numeric value,
+/// ignoring leading zeros; everything else by code unit). Locale-independent
+/// and safe for arbitrarily long digit runs.
+int _compareNatural(String a, String b) {
+  var i = 0;
+  var j = 0;
+  final aLen = a.length;
+  final bLen = b.length;
+  while (i < aLen && j < bLen) {
+    final ca = a.codeUnitAt(i);
+    final cb = b.codeUnitAt(j);
+    if (_isAsciiDigit(ca) && _isAsciiDigit(cb)) {
+      var aEnd = i + 1;
+      while (aEnd < aLen && _isAsciiDigit(a.codeUnitAt(aEnd))) {
+        aEnd++;
+      }
+      var bEnd = j + 1;
+      while (bEnd < bLen && _isAsciiDigit(b.codeUnitAt(bEnd))) {
+        bEnd++;
+      }
+      var aStart = i;
+      while (aStart < aEnd - 1 && a.codeUnitAt(aStart) == 0x30) {
+        aStart++;
+      }
+      var bStart = j;
+      while (bStart < bEnd - 1 && b.codeUnitAt(bStart) == 0x30) {
+        bStart++;
+      }
+      final aDigits = aEnd - aStart;
+      final bDigits = bEnd - bStart;
+      if (aDigits != bDigits) return aDigits < bDigits ? -1 : 1;
+      for (var k = 0; k < aDigits; k++) {
+        final da = a.codeUnitAt(aStart + k);
+        final db = b.codeUnitAt(bStart + k);
+        if (da != db) return da < db ? -1 : 1;
+      }
+      i = aEnd;
+      j = bEnd;
+      continue;
+    }
+    if (ca != cb) return ca < cb ? -1 : 1;
+    i++;
+    j++;
+  }
+  if (i < aLen) return 1;
+  if (j < bLen) return -1;
+  return 0;
 }
 
 List<String> _splitPathLower(String path) {
@@ -502,7 +554,8 @@ class IdeSearchTree {
     while (low < high) {
       final mid = (low + high) >> 1;
       final other = dirs[mid];
-      var cmp = other.nameLower.compareTo(node.nameLower);
+      var cmp = _compareNatural(other.nameLower, node.nameLower);
+      if (cmp == 0) cmp = other.name.compareTo(node.name);
       if (cmp == 0) cmp = other.path.compareTo(node.path);
       if (cmp > 0) {
         high = mid;
@@ -522,7 +575,8 @@ class IdeSearchTree {
     while (low < high) {
       final mid = (low + high) >> 1;
       final other = files[mid];
-      var cmp = other._basenameLower.compareTo(file._basenameLower);
+      var cmp = _compareNatural(other._basenameLower, file._basenameLower);
+      if (cmp == 0) cmp = other.basename.compareTo(file.basename);
       if (cmp == 0) cmp = other.path.compareTo(file.path);
       if (cmp > 0) {
         high = mid;
