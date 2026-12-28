@@ -180,6 +180,53 @@ void main() {
     );
   });
 
+  test("a fork tells where Antigravity's session stood after the turns kept, "
+      'for that to be forked too', () async {
+    Map<String, Object?> agy(String synced, String? step) => {
+      'type': 'antigravity-session',
+      'agySessionId': 'agy-1',
+      'syncedUuid': synced,
+      'step': ?step,
+      'sessionId': 'with-agy',
+    };
+    writeSession('with-agy', [
+      user('u1', null, 'Turn 1'),
+      assistant('a1', 'u1', 'Answer 1'),
+      agy('a1', 'step-1'),
+      user('u2', 'a1', 'Turn 2'),
+      assistant('a2', 'u2', 'Answer 2'),
+      // Of an Antigravity that did not tell.
+      agy('a2', null),
+      user('u3', 'a2', 'Turn 3'),
+      assistant('a3', 'u3', 'Answer 3'),
+      agy('a3', 'step-7'),
+    ]);
+    final sessions = ClaudeSessions(
+      cacheFile: p.join(temp.path, 'cache.json'),
+      configDir: temp.path,
+    );
+    List<Object?> markers(String path) => [
+      for (final line in File(path).readAsLinesSync())
+        if (jsonDecode(line) case final Map<String, Object?> entry
+            when '${entry['type']}'.startsWith('antigravity'))
+          entry,
+    ];
+    final fork = await sessions.fork('with-agy', 'fork', before: 'u3');
+    // Not as its own session: both conversations would go on in it.
+    expect(markers(fork), [
+      {...agy('a1', 'step-1'), 'type': 'antigravity-fork', 'sessionId': 'fork'},
+    ]);
+    // Nor is it lost when that one is forked before a word is said in it.
+    final again = await sessions.fork('fork', 'again');
+    expect(markers(again), [
+      {
+        ...agy('a1', 'step-1'),
+        'type': 'antigravity-fork',
+        'sessionId': 'again',
+      },
+    ]);
+  });
+
   test('stops at an explicit null parentUuid instead of crossing into an '
       'earlier branch', () async {
     final file = writeSession('second-root', [

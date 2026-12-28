@@ -346,7 +346,10 @@ export default {
           process.exit(7);
         }
         emit.turnStarted(turn.id);
-        emit.assistantDone(`${turn.id}:a`, `js:${turn.text}`);
+        emit.assistantDone(
+          `${turn.id}:a`,
+          `js:${turn.text}:${process.execArgv.includes("--smol")}`,
+        );
         emit.turnEnded(turn.id);
       },
     };
@@ -389,7 +392,7 @@ export default {
         kernel.send(const KernelTurn(id: 'j1', text: 'ok'));
         await done.future.timeout(const Duration(seconds: 10));
         await sub.cancel();
-        expect(reply, 'js:ok');
+        expect(reply, 'js:ok:true');
 
         // Trigger unexpected crash and verify failed health + stderr tail.
         final failed = Completer<void>();
@@ -416,6 +419,28 @@ export default {
         expect(kernel.health.detail, contains('kaboom-marker'));
       },
     );
+
+    test('buildRunnerArgs enables Bun --smol before runner path', () {
+      final runtime = runtimePaths();
+      final args = PluginProcess.buildRunnerArgs(
+        runtime,
+        pluginDir: '/tmp/plugin',
+        entryPath: 'src/index.ts',
+      );
+      expect(args, [
+        'run',
+        '--smol',
+        runtime.runnerPath,
+        '--plugin',
+        '/tmp/plugin',
+        '--entry',
+        'src/index.ts',
+        '--sdk',
+        runtime.sdkPath,
+        '--acp',
+        runtime.acpPath,
+      ]);
+    });
 
     test('stop() during resolveBun aborts startup without spawning', () async {
       final gate = Completer<String>();

@@ -337,6 +337,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   /// Legacy Antigravity ACP session sync marker type.
   static const legacyAgySyncType = 'antigravity-session';
 
+  /// Antigravity's marker of a session it is still to fork: another
+  /// conversation's, or this one's from before it went back.
+  static const agyForkType = 'antigravity-fork';
+
   /// Starts a [PluginClaudeTransport] backed by the shared Claude Code session
   /// store for [launch].
   static Future<PluginClaudeTransport> start(
@@ -578,6 +582,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         _syncedUuid = synced is String && synced.isNotEmpty ? synced : null;
         return true;
       }
+      if (_acceptsLegacyAgySession && type == agyForkType) {
+        _remoteSessionId = null;
+        _syncedUuid = entry['syncedUuid'] as String?;
+        return true;
+      }
       return false;
     }
 
@@ -591,7 +600,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       final checkLegacy = _acceptsLegacyAgySession;
       for (final line in lines.reversed) {
         if (!line.contains('"$syncType"') &&
-            !(checkLegacy && line.contains('"$legacyAgySyncType"'))) {
+            !(checkLegacy &&
+                (line.contains('"$legacyAgySyncType"') ||
+                    line.contains('"$agyForkType"')))) {
           continue;
         }
         final decoded = jsonDecode(line);
@@ -3745,6 +3756,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   static const _forwardedExtraTypes = {
     syncType,
     legacyAgySyncType,
+    agyForkType,
     'custom-title',
     'ai-title',
   };
@@ -3803,6 +3815,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         final synced = entry['syncedUuid'];
         _syncedUuid = synced is String && synced.isNotEmpty ? synced : null;
       }
+    } else if (_acceptsLegacyAgySession && type == agyForkType) {
+      _syncedUuid = entry['syncedUuid'] as String?;
     }
   }
 

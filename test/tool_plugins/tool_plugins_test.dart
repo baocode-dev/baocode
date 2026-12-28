@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/feature_plugins.dart';
@@ -32,6 +33,11 @@ class _Runtime extends ToolRuntime {
   int follows = 0;
   int cancellations = 0;
 
+  void kept(String folder) {
+    this.folder = folder;
+    notifyListeners();
+  }
+
   @override
   void cancel() => cancellations++;
 
@@ -43,6 +49,27 @@ class _Runtime extends ToolRuntime {
 class _Manager extends ChangeNotifier implements KernelPluginManager {
   @override
   List<CatalogEntry> listings = [];
+
+  @override
+  bool initialized = true;
+
+  @override
+  List<InstalledPluginRecord> installed = [];
+
+  /// The settings of the agents, and how often each was given new ones.
+  final Map<String, Map<String, Object?>> configs = {};
+  final List<String> updates = [];
+
+  @override
+  Map<String, Object?> configOf(String id) => {...?configs[id]};
+
+  @override
+  Future<void> updateConfig(String id, Map<String, Object?> values) async {
+    updates.add(id);
+    configs[id] = {...?configs[id], ...values}
+      ..removeWhere((_, value) => value == null);
+    notifyListeners();
+  }
 
   @override
   Widget Function(double size, Color color)? catalogIconOf(
@@ -58,6 +85,31 @@ class _Manager extends ChangeNotifier implements KernelPluginManager {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+InstalledPluginRecord _agent(String id) => InstalledPluginRecord(
+  id: id,
+  name: id,
+  version: '1.0.0',
+  source: 'github:o/r/$id',
+  enabled: true,
+  installedAt: DateTime.utc(2026),
+  manifest: KernelPluginManifest(
+    id: id,
+    name: id,
+    version: '1.0.0',
+    label: id,
+    description: '',
+    entry: './src/index.ts',
+    apiVersion: 2,
+  ),
+);
+
+Map<String, Object?> _addon(String id, {String owner = 'someone'}) => {
+  'id': id,
+  'type': 'addon',
+  'label': id,
+  'addon': {'kernel': 'orbit', 'source': 'https://github.com/$owner/$id'},
+};
+
 void main() {
   const launch = ClaudeLaunch(cwd: '/w', instructions: 'Be brief.');
   const path = {'PATH': '/usr/bin'};
@@ -66,6 +118,7 @@ void main() {
   late List<_Runtime> runtimes;
   late List<String> keptOn;
   late ToolPlugins tools;
+  String? claudeSettings;
 
   setUp(() {
     keptOn = [];
@@ -78,9 +131,13 @@ void main() {
         runtimes.add(_Runtime(spec)..folder = '/kept/$id/bin');
         return runtimes.last;
       },
+      claudeSettings: () async => claudeSettings,
     );
   });
-  tearDown(() => tools.dispose());
+  tearDown(() {
+    tools.dispose();
+    claudeSettings = null;
+  });
 
   test('a tool the catalog lists is offered, off until the user turns it on: '
       'then local sessions get its hook, the one kept first on their PATH, '
@@ -261,7 +318,7 @@ void main() {
     manager.downloaded([
       {
         ...rtkEntry,
-        'tool': {...tool, 'binary': 'changed', 'hooks': {}},
+        'tool': {...tool, 'binary': 'changed', 'hooks': {}, 'agents': {}},
       },
     ]);
     expect(FeaturePlugins.isOn('rtk'), isFalse);
@@ -318,8 +375,204 @@ void main() {
     expect(FeaturePlugins.all.single.builtIn, isTrue);
   });
 
+  test("another agent's plugin is offered, off until the user turns it on: "
+      'then that agent is told where from, beside its other settings, and '
+      'told again when it is off', () {
+    manager
+      ..installed = [_agent('orbit'), _agent('comet')]
+      ..configs['orbit'] = {'path': '/bin/orbit'}
+      ..downloaded([_addon('swift')]);
+
+    final plugin = FeaturePlugins.all.single;
+    expect((plugin.id, plugin.builtIn), ('swift', false));
+    expect(FeaturePlugins.isOn('swift'), isFalse);
+    expect(manager.updates, isEmpty);
+
+    FeaturePlugins.setOn('swift', true);
+    expect(manager.configs, {
+      'orbit': {
+        'path': '/bin/orbit',
+        'addons': {'swift': 'https://github.com/someone/swift'},
+      },
+    });
+    // Nothing of it goes into Claude Code's sessions.
+    expect(ClaudeLaunchAdditions.snapshot().told(launch), same(launch));
+
+    FeaturePlugins.setOn('swift', false);
+    expect(manager.configs['orbit'], {'path': '/bin/orbit'});
+    expect(manager.updates, ['orbit', 'orbit']);
+  });
+
+  test('add-ons left on are neither taken away nor given anew as the app '
+      'starts; an agent installed later is told then', () {
+    manager.downloaded([_addon('swift'), _addon('swallow')]);
+    FeaturePlugins.setOn('swift', true);
+    FeaturePlugins.setOn('swallow', true);
+    expect(manager.updates, isEmpty);
+    manager
+      ..installed = [_agent('orbit')]
+      ..downloaded(const []);
+    // The catalog is what lists them: gone from it, they are off.
+    expect(manager.configs, isEmpty);
+    manager.downloaded([_addon('swift'), _addon('swallow')]);
+    final kept = {...manager.configs['orbit']!};
+    expect((kept['addons']! as Map).keys, ['swift', 'swallow']);
+
+    // The next start: the agents are read first, then the catalog.
+    final on = List.of(keptOn);
+    tools.dispose();
+    FeaturePlugins.restore(const [], (_) {}, on: on);
+    manager = _Manager()
+      ..initialized = false
+      ..installed = [_agent('orbit')]
+      ..configs['orbit'] = kept;
+    tools = ToolPlugins(manager);
+    manager
+      ..listings = CatalogEntry.parseList([_addon('swift'), _addon('swallow')])
+      ..initialized = true
+      ..notifyListeners();
+    expect(FeaturePlugins.isOn('swallow'), isTrue);
+    expect(manager.updates, isEmpty);
+  });
+
+  test('an add-on of another repository is off until turned on again, and '
+      'one from elsewhere than GitHub is not offered', () {
+    manager
+      ..installed = [_agent('orbit')]
+      ..downloaded([_addon('swift')]);
+    FeaturePlugins.setOn('swift', true);
+    manager.downloaded([_addon('swift', owner: 'another')]);
+    expect(FeaturePlugins.isOn('swift'), isFalse);
+    expect(manager.configs['orbit'], isEmpty);
+
+    for (final addon in [
+      null,
+      {'kernel': 'orbit'},
+      {'kernel': 'orbit', 'source': 'https://example.com/a/b'},
+      {'kernel': 'orbit', 'source': 'https://github.com/a/b --force'},
+      {'kernel': 'orbit', 'source': 'https://github.com/a/b/tree/main'},
+      {
+        'agents': ['orbit'],
+        'instructions': ' ',
+      },
+    ]) {
+      manager.downloaded([
+        {..._addon('swift'), 'addon': addon},
+      ]);
+      expect(FeaturePlugins.all, isEmpty, reason: '$addon');
+    }
+  });
+
+  test('a tool with hooks for another agent: that agent is told of its folder '
+      'too, once it is kept, and nothing any more when it is off', () {
+    manager
+      ..installed = [_agent('codex'), _agent('comet')]
+      ..downloaded([rtkEntry]);
+    runtimes.single.folder = null;
+    FeaturePlugins.setOn('rtk', true);
+    // Its hook would fail each command.
+    expect(manager.configs, isEmpty);
+
+    runtimes.single.kept('/kept/rtk/bin');
+    final tool = rtkEntry['tool']! as Map<String, Object?>;
+    expect(manager.configs, {
+      'codex': {
+        'addons': {
+          'rtk': {
+            'path': '/kept/rtk/bin',
+            'hooks': (tool['agents']! as Map)['codex'],
+            'instructions': tool['instructions'],
+          },
+        },
+      },
+    });
+    // A new release kept in the same place: nothing new to tell.
+    runtimes.single.kept('/kept/rtk/bin');
+    expect(manager.updates, ['codex']);
+
+    FeaturePlugins.setOn('rtk', false);
+    expect(manager.configs['codex'], isEmpty);
+  });
+
+  group('words for several agents', () {
+    const entry = {
+      'id': 'calm',
+      'type': 'addon',
+      'label': 'Calm',
+      'addon': {
+        'agents': ['claude-code', 'codex'],
+        'instructions': 'Take your time.',
+      },
+    };
+    String? told() =>
+        ClaudeLaunchAdditions.snapshot().told(launch).instructions;
+
+    test('Claude Code is told by the app, the others by their plugins', () {
+      manager
+        ..installed = [_agent('codex'), _agent('comet')]
+        ..downloaded([entry]);
+      expect(FeaturePlugins.isOn('calm'), isFalse);
+      expect(told(), 'Be brief.');
+
+      FeaturePlugins.setOn('calm', true);
+      expect(told(), 'Be brief.\n\nTake your time.');
+      expect(manager.configs, {
+        'codex': {
+          'addons': {
+            'calm': {'instructions': 'Take your time.'},
+          },
+        },
+      });
+
+      FeaturePlugins.setOn('calm', false);
+      expect(told(), 'Be brief.');
+      expect(manager.configs['codex'], isEmpty);
+    });
+
+    test('a user whose Claude Code has the plugin already is not told '
+        'twice, from the session after it came', () async {
+      manager.downloaded([entry]);
+      FeaturePlugins.setOn('calm', true);
+      claudeSettings = '{"enabledPlugins": {"calm@market": true}}';
+      expect(told(), contains('Take your time.'));
+      await pumpEventQueue();
+      expect(told(), 'Be brief.');
+    });
+
+    test('what counts as having it', () {
+      String hook(String command) => jsonEncode({
+        'hooks': {
+          'SessionStart': [
+            {
+              'hooks': [
+                {'type': 'command', 'command': command},
+              ],
+            },
+          ],
+        },
+      });
+      for (final settings in [
+        '{"enabledPlugins": {"calm@market": true}}',
+        hook("export CLAUDE_PLUGIN_ROOT='/u/library/plugins/calm'; node x"),
+        hook(r'node C:\Users\u\plugins\calm\hook.js'),
+      ]) {
+        expect(claudeRuns('calm', settings), isTrue, reason: settings);
+      }
+      for (final settings in [
+        null,
+        'not json',
+        '{}',
+        '{"enabledPlugins": {"calm@market": false, "calmer@market": true}}',
+        '{"permissions": {"allow": ["Read(/u/plugins/calm/**)"]}}',
+        hook('/u/plugins/calm-down/hook.sh'),
+      ]) {
+        expect(claudeRuns('calm', settings), isFalse, reason: '$settings');
+      }
+    });
+  });
+
   test('the app names no tool: what they are is the catalog\'s to say', () {
-    final named = RegExp(r'\brtk\b|Rtk|RTK');
+    final named = RegExp(r'\brtk\b|Rtk|RTK|agy-fast|[Pp]onytail');
     for (final file in Directory('lib').listSync(recursive: true)) {
       if (file is! File) continue;
       if (!file.path.endsWith('.dart') && !file.path.endsWith('.arb')) continue;

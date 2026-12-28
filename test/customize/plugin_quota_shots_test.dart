@@ -99,10 +99,11 @@ PluginQuotaSnapshot _sampleQuota() {
 }
 
 class _ShotManager extends KernelPluginManager {
-  _ShotManager(this._panel, this._quota);
+  _ShotManager(this._panel, this._quota, {this._accounts});
 
   final PluginStatusPanel _panel;
   final PluginQuotaSnapshot _quota;
+  final PluginAccountsSnapshot? _accounts;
   final _quotaNotifier = ChangeNotifier();
 
   @override
@@ -115,11 +116,21 @@ class _ShotManager extends KernelPluginManager {
   PluginQuotaSnapshot? quotaOf(String id, {String? host}) => _quota;
 
   @override
+  PluginAccountsSnapshot? accountsOf(String id, {String? host}) => _accounts;
+
+  @override
   Future<PluginStatusPanel?> refreshPluginStatus(
     String id, {
     bool refresh = false,
     String? host,
   }) async => _panel;
+
+  @override
+  Future<PluginAccountsSnapshot?> refreshPluginAccounts(
+    String id, {
+    bool refresh = false,
+    String? host,
+  }) async => _accounts;
 
   @override
   List<InstalledPluginRecord> get installed => [
@@ -130,14 +141,29 @@ class _ShotManager extends KernelPluginManager {
       source: 'bundled:sample',
       enabled: true,
       installedAt: DateTime(2026),
-      manifest: const KernelPluginManifest(
+      manifest: KernelPluginManifest(
         id: 'sample',
         name: '@baocode/kernel-sample',
         version: '1.0.0',
-        label: 'Sample Agent',
+        label: _accounts != null ? 'Antigravity' : 'Sample Agent',
         description: 'Official ACP coding agent',
         entry: 'src/index.ts',
-        capabilities: {KernelCapability.statusPanel, KernelCapability.quota},
+        capabilities: {
+          KernelCapability.statusPanel,
+          KernelCapability.quota,
+          if (_accounts != null) KernelCapability.accounts,
+        },
+        accounts: _accounts == null
+            ? null
+            : const PluginAccountsManifest(
+                strategies: [
+                  'manual',
+                  'fill-first',
+                  'round-robin',
+                  'most-remaining',
+                ],
+                defaultStrategy: 'fill-first',
+              ),
       ),
     ),
   ];
@@ -315,6 +341,87 @@ void main() {
       ),
       'plugin_status_panel_quota',
       const Size(1040, 620),
+    );
+  }, skip: _out == null);
+
+  testWidgets('agent plugins pane antigravity accounts compact quota', (
+    tester,
+  ) async {
+    await _loadFonts(tester);
+    final now = DateTime.now();
+    final accounts = PluginAccountsSnapshot(
+      activeAccountId: 'a1',
+      balanceStrategy: 'fill-first',
+      balanceOptions: const PluginAccountsManifest(
+        strategies: ['manual', 'fill-first', 'round-robin', 'most-remaining'],
+        defaultStrategy: 'fill-first',
+      ).resolvedBalanceOptions,
+      canToggle: true,
+      canActivate: true,
+      canRename: true,
+      canReorder: true,
+      accounts: [
+        PluginAccountInfo(
+          id: 'a1',
+          label: 'ui***np@gmail.com',
+          email: 'ui***np@gmail.com',
+          enabled: true,
+          active: true,
+          quotaGroups: [
+            PluginQuotaGroup(
+              name: const LocalizedText.plain('Gemini Models'),
+              buckets: [
+                const PluginQuotaBucket(
+                  id: 'g-5h',
+                  window: '5h',
+                  name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                  remainingFraction: 1.0,
+                ),
+                PluginQuotaBucket(
+                  id: 'g-weekly',
+                  window: 'weekly',
+                  name: const LocalizedText({'en': 'Weekly', 'zh': '每周'}),
+                  remainingFraction: 0.44,
+                  resetTime: now
+                      .add(const Duration(days: 2, hours: 1))
+                      .toUtc()
+                      .toIso8601String(),
+                ),
+              ],
+            ),
+            const PluginQuotaGroup(
+              name: LocalizedText.plain('Claude and GPT models'),
+              buckets: [
+                PluginQuotaBucket(
+                  id: 'c-5h',
+                  window: '5h',
+                  name: LocalizedText({'en': '5 hours', 'zh': '5 小时'}),
+                  remainingFraction: 1.0,
+                ),
+                PluginQuotaBucket(
+                  id: 'c-weekly',
+                  window: 'weekly',
+                  name: LocalizedText({'en': 'Weekly', 'zh': '每周'}),
+                  remainingFraction: 1.0,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+    const panel = PluginStatusPanel(
+      setupStage: PluginSetupStage.ready,
+      cards: [],
+    );
+    await _shootApp(
+      tester,
+      AgentPluginsPane(
+        manager: _ShotManager(panel, _sampleQuota(), accounts: accounts),
+        selectedPluginId: 'sample',
+      ),
+      'plugin_accounts_antigravity_compact',
+      const Size(960, 560),
     );
   }, skip: _out == null);
 }

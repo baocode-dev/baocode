@@ -58,6 +58,7 @@ class RunnerHarness {
     entry: string;
     sdkPath?: string;
     acpPath?: string;
+    env?: Record<string, string>;
     onHostRequest?: (method: string, params: unknown) => Promise<unknown> | unknown;
   }) {
     this.hostHandler = opts.onHostRequest;
@@ -75,6 +76,7 @@ class RunnerHarness {
 
     this.proc = Bun.spawn(args, {
       cwd: opts.pluginDir,
+      ...(opts.env ? { env: opts.env } : {}),
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -1396,6 +1398,153 @@ describe("kernels/host runner", () => {
     expect(
       harness.notifications.some((n) => n.method === "plugin/accountsUpdated"),
     ).toBe(true);
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
+
+  test("clears stale startup proxy variables on configUpdated and keeps process.env in sync", async () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      const updates: Array<{ proxyEnv: Record<string, string> }> = [];
+
+      export default defineKernel({
+        initialize(ctx) {
+          ctx.onConfigUpdated((u) => {
+            updates.push({ proxyEnv: { ...u.proxyEnv } });
+          });
+        },
+        async runAction(ctx) {
+          return {
+            ok: true,
+            data: {
+              proxyEnv: { ...ctx.proxyEnv },
+              ctxEnv: {
+                HTTP_PROXY: ctx.env.HTTP_PROXY ?? null,
+                HTTPS_PROXY: ctx.env.HTTPS_PROXY ?? null,
+                ALL_PROXY: ctx.env.ALL_PROXY ?? null,
+                NO_PROXY: ctx.env.NO_PROXY ?? null,
+              },
+              procEnv: {
+                HTTP_PROXY: process.env.HTTP_PROXY ?? null,
+                HTTPS_PROXY: process.env.HTTPS_PROXY ?? null,
+                ALL_PROXY: process.env.ALL_PROXY ?? null,
+                NO_PROXY: process.env.NO_PROXY ?? null,
+              },
+              updates,
+            },
+          };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const spawnEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) spawnEnv[k] = v;
+    }
+    spawnEnv.HTTP_PROXY = "http://127.0.0.1:7890";
+    spawnEnv.HTTPS_PROXY = "http://127.0.0.1:7890";
+    spawnEnv.ALL_PROXY = "http://127.0.0.1:7891";
+    spawnEnv.NO_PROXY = "localhost";
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      env: spawnEnv,
+    });
+
+    await harness.request("initialize", {
+      protocolVersion: 2,
+      proxyEnv: {
+        HTTP_PROXY: "http://127.0.0.1:7890",
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        NO_PROXY: "localhost",
+      },
+    });
+
+    const inspect = async () =>
+      ((await harness.request("plugin/action", { actionId: "inspect" })) as {
+        data: {
+          proxyEnv: Record<string, string>;
+          ctxEnv: Record<string, string | null>;
+          procEnv: Record<string, string | null>;
+          updates: Array<{ proxyEnv: Record<string, string> }>;
+        };
+      }).data;
+
+    // 1. Switching to ProxySource.none ({}) clears stale startup proxy vars.
+    await harness.request("plugin/configUpdated", { proxyEnv: {} });
+    const afterNone = await inspect();
+    expect(afterNone.proxyEnv).toEqual({});
+    expect(afterNone.ctxEnv).toEqual({
+      HTTP_PROXY: null,
+      HTTPS_PROXY: null,
+      ALL_PROXY: null,
+      NO_PROXY: null,
+    });
+    expect(afterNone.procEnv).toEqual({
+      HTTP_PROXY: null,
+      HTTPS_PROXY: null,
+      ALL_PROXY: null,
+      NO_PROXY: null,
+    });
+
+    // 2. Switching to manual proxy updates both ctx.env and process.env.
+    await harness.request("plugin/configUpdated", {
+      proxyEnv: {
+        HTTP_PROXY: "http://127.0.0.1:8888",
+        HTTPS_PROXY: "http://127.0.0.1:8888",
+        NO_PROXY: "127.0.0.1,localhost,.corp",
+      },
+    });
+    const afterManual = await inspect();
+    expect(afterManual.ctxEnv).toEqual({
+      HTTP_PROXY: "http://127.0.0.1:8888",
+      HTTPS_PROXY: "http://127.0.0.1:8888",
+      ALL_PROXY: null,
+      NO_PROXY: "127.0.0.1,localhost,.corp",
+    });
+    expect(afterManual.procEnv).toEqual({
+      HTTP_PROXY: "http://127.0.0.1:8888",
+      HTTPS_PROXY: "http://127.0.0.1:8888",
+      ALL_PROXY: null,
+      NO_PROXY: "127.0.0.1,localhost,.corp",
+    });
+
+    // 3. Switching to ProxyMode.off (empty strings) deletes from process.env while
+    // keeping explicit empty overrides on ctx.env / ctx.proxyEnv for child spawns.
+    await harness.request("plugin/configUpdated", {
+      proxyEnv: {
+        HTTP_PROXY: "",
+        HTTPS_PROXY: "",
+        ALL_PROXY: "",
+        NO_PROXY: "",
+      },
+    });
+    const afterOff = await inspect();
+    expect(afterOff.ctxEnv).toEqual({
+      HTTP_PROXY: "",
+      HTTPS_PROXY: "",
+      ALL_PROXY: "",
+      NO_PROXY: "",
+    });
+    expect(afterOff.procEnv).toEqual({
+      HTTP_PROXY: null,
+      HTTPS_PROXY: null,
+      ALL_PROXY: null,
+      NO_PROXY: null,
+    });
+    expect(afterOff.updates).toHaveLength(3);
 
     await harness.request("shutdown");
     expect(await harness.proc.exited).toBe(0);

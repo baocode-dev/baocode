@@ -619,13 +619,59 @@ async function main(): Promise<void> {
     sendNotification("host/log", params);
   }
 
+  const PROXY_ENV_KEYS = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+  ] as const;
+
+  const baseEnv: Record<string, string | undefined> = {
+    ...(process.env as Record<string, string | undefined>),
+  };
+  const appliedProxyKeys = new Set<string>();
+
   function buildMergedEnv(
     proxyEnv: Record<string, string>,
   ): Record<string, string | undefined> {
     return {
-      ...(process.env as Record<string, string | undefined>),
+      ...baseEnv,
       ...proxyEnv,
     };
+  }
+
+  function applyProxyEnv(
+    nextProxyEnv: Record<string, string>,
+    resetManaged: boolean,
+  ): void {
+    const keys = Object.keys(nextProxyEnv);
+    if (resetManaged) {
+      for (const k of PROXY_ENV_KEYS) {
+        delete baseEnv[k];
+        delete process.env[k];
+      }
+      for (const k of appliedProxyKeys) {
+        delete baseEnv[k];
+        delete process.env[k];
+      }
+      appliedProxyKeys.clear();
+    }
+    if (resetManaged || keys.length > 0) {
+      for (const [k, v] of Object.entries(nextProxyEnv)) {
+        appliedProxyKeys.add(k);
+        if (v === "") {
+          delete process.env[k];
+        } else {
+          process.env[k] = v;
+        }
+      }
+    }
+    hostCtx.proxyEnv = nextProxyEnv;
+    hostCtx.env = buildMergedEnv(nextProxyEnv);
   }
 
   const hostCtx: KernelHostContext = {
@@ -1121,8 +1167,7 @@ async function main(): Promise<void> {
         }
         hostCtx.config = asRecord(params.config);
         hostCtx.secrets = asStringMap(params.secrets);
-        hostCtx.proxyEnv = asStringMap(params.proxyEnv);
-        hostCtx.env = buildMergedEnv(hostCtx.proxyEnv);
+        applyProxyEnv(asStringMap(params.proxyEnv), false);
         hostCtx.hostInfo = parseHostInfo(
           params.hostInfo,
           hostCtx.platform,
@@ -1170,8 +1215,7 @@ async function main(): Promise<void> {
         if ("config" in params) hostCtx.config = asRecord(params.config);
         if ("secrets" in params) hostCtx.secrets = asStringMap(params.secrets);
         if ("proxyEnv" in params) {
-          hostCtx.proxyEnv = asStringMap(params.proxyEnv);
-          hostCtx.env = buildMergedEnv(hostCtx.proxyEnv);
+          applyProxyEnv(asStringMap(params.proxyEnv), true);
         }
         const update: ConfigUpdateEvent = {
           config: hostCtx.config,

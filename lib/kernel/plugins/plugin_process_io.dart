@@ -124,6 +124,29 @@ class PluginProcess {
   static const maxSecretKeyLength = 256;
   static final _controlChars = RegExp(r'[\x00-\x1f\x7f]');
 
+  /// Builds the CLI arguments used to spawn the local Bun plugin host.
+  ///
+  /// Passes `--smol` so JavaScriptCore runs GC more aggressively and returns
+  /// freed heap pages instead of letting RSS climb monotonically in long-lived
+  /// host processes.
+  static List<String> buildRunnerArgs(
+    KernelHostRuntimePaths runtime, {
+    required String pluginDir,
+    required String entryPath,
+  }) => [
+    'run',
+    '--smol',
+    runtime.runnerPath,
+    '--plugin',
+    pluginDir,
+    '--entry',
+    entryPath,
+    '--sdk',
+    runtime.sdkPath,
+    '--acp',
+    runtime.acpPath,
+  ];
+
   static final ChildProcessRegistry registry = ChildProcessRegistry(
     file: File(DataDirectory.current.processRegistryFile('kernel-plugins')),
   );
@@ -330,18 +353,11 @@ class PluginProcess {
       checkActive();
       final env = {...baseEnv, ...resolvedProxyEnv};
 
-      final args = [
-        'run',
-        runtime.runnerPath,
-        '--plugin',
-        pluginDir,
-        '--entry',
-        entryPath,
-        '--sdk',
-        runtime.sdkPath,
-        '--acp',
-        runtime.acpPath,
-      ];
+      final args = buildRunnerArgs(
+        runtime,
+        pluginDir: pluginDir,
+        entryPath: entryPath,
+      );
 
       final Process process;
       try {
@@ -1122,16 +1138,29 @@ class PluginProcess {
 
   Future<void> notifyConfigUpdated(
     Map<String, Object?> config,
-    Map<String, String> secrets,
-  ) async {
+    Map<String, String> secrets, {
+    Map<String, String>? proxyEnv,
+  }) async {
     if (!isRunning) return;
     try {
       await request('plugin/configUpdated', {
         'config': config,
         'secrets': secrets,
+        'proxyEnv': ?proxyEnv,
       }, const Duration(seconds: 5));
     } on Object catch (error) {
       _appendLog('[warn] plugin/configUpdated failed: $error');
+    }
+  }
+
+  Future<void> notifyProxyUpdated(Map<String, String> proxyEnv) async {
+    if (!isRunning) return;
+    try {
+      await request('plugin/configUpdated', {
+        'proxyEnv': proxyEnv,
+      }, const Duration(seconds: 5));
+    } on Object catch (error) {
+      _appendLog('[warn] plugin/configUpdated (proxy) failed: $error');
     }
   }
 

@@ -86,8 +86,9 @@ abstract class KernelPluginManager extends ChangeNotifier {
   /// The catalog's agent kernels, installed from their sources.
   List<CatalogEntry> get catalog;
 
-  /// The catalog's other entries ([CatalogEntryType.tool] and
-  /// [CatalogEntryType.feature]): nothing of them is installed here.
+  /// The catalog's other entries ([CatalogEntryType.tool],
+  /// [CatalogEntryType.feature] and [CatalogEntryType.addon]): nothing of
+  /// them is installed here.
   List<CatalogEntry> get listings => const [];
   Map<String, PluginCliProbe> get cliProbes;
   bool get initialized;

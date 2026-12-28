@@ -168,6 +168,21 @@ void main() {
     expect(proxy.findProxy(Uri.parse('https://x.example/')), 'DIRECT');
   });
 
+  test(
+    'tells of a route that changed, not of one read again the same',
+    () async {
+      final proxy = make();
+      await proxy.resolve();
+      var told = 0;
+      proxy.routeChanges.addListener(() => told++);
+      await proxy.resolve();
+      expect(told, 0);
+      system = const ProxyRoute.direct();
+      await proxy.resolve();
+      expect(told, 1);
+    },
+  );
+
   test('every HttpClient the app makes asks it', () async {
     final proxy = make();
     await proxy.resolve();

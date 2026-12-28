@@ -1437,6 +1437,31 @@ void main() {
       expect(cards, ['@active-worker']);
     },
   );
+
+  test(
+    'a member waiting for anything waits, though its phase says it runs',
+    () {
+      final snap = buildSwarmSnapshot(
+        swarmId: 's-wake-anything',
+        membersJson: jsonEncode({
+          'members': {
+            'reviewer': {
+              'conversation_id': 'c-1',
+              'role': 'worker',
+              'phase': 'RUNNING',
+              'wake_mode': 'anything',
+            },
+          },
+        }),
+        boardJsonl: jsonEncode({
+          'seq': 1,
+          'agent': 'reviewer',
+          'text': 'Done.',
+        }),
+      )!;
+      expect(snap.memberNamed('reviewer')!.status, SwarmMemberStatus.waiting);
+    },
+  );
 }
 
 class _SwarmUpdateTransport implements ClaudeCodeTransport {

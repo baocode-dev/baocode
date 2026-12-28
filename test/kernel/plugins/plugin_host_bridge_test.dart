@@ -3222,6 +3222,100 @@ void main() {
       expect((staleRes?['chain'] as List?)?.length, 1);
     });
 
+    test('history Antigravity takes along itself, forked, is not written out for it as well', () async {
+      Map<String, Object?> marker(String synced) => {
+        'type': PluginClaudeTransport.agyForkType,
+        'agySessionId': 'agy-1',
+        'syncedUuid': synced,
+        'step': 'step-1',
+      };
+      final store = SessionStore(sessionId: 's-agy-fork', cwd: cwd);
+      for (final (id, role) in [
+        ('u1', 'user'),
+        ('a1', 'assistant'),
+        ('u2', 'user'),
+        ('a2', 'assistant'),
+      ]) {
+        store.append({
+          'type': role,
+          'uuid': id,
+          'message': {'role': role, 'content': 'said in $id'},
+        });
+      }
+      // The conversation is a copy of another.
+      store.note(marker('a2'));
+
+      final handed = <Map<String, Object?>>[];
+      late _MockChannel channel;
+      late String instanceId;
+      final proc = makeProcess((ch, msg) {
+        channel = ch;
+        final id = msg['id'];
+        if (id == null) return;
+        final params = (msg['params'] as Map?)?.cast<String, Object?>();
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            instanceId = params!['instanceId']! as String;
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawMessage':
+            final message = params!['message']! as Map;
+            handed.add((message['_handoff']! as Map).cast<String, Object?>());
+            ch.sendResult(id, const <String, Object?>{});
+          default:
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: 'claude-stream',
+        store: store,
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+      Future<Map<String, Object?>> say(String text) async {
+        final n = handed.length;
+        transport.write({
+          'type': 'user',
+          'uuid': text,
+          'message': {'role': 'user', 'content': text},
+        });
+        for (var i = 0; i < 200 && handed.length == n; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        return handed.last;
+      }
+
+      // Nor is the session taken for this conversation's.
+      expect(await say('goes on'), {'syncedUuid': 'a2'});
+
+      // Gone back, to after the first turn.
+      void note(Map<String, Object?> entry) => channel.sendNotification(
+        'host/storeNote',
+        {'instanceId': instanceId, 'op': 'note', 'entry': entry},
+      );
+      note({
+        'op': 'rewindTo',
+        'entry': {'uuid': 'u2'},
+      });
+      note(marker('a1'));
+      for (var i = 0; i < 200 && store.extras.length < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(await say('another way'), {'syncedUuid': 'a1'});
+      expect(store.extras.last, containsPair('syncedUuid', 'a1'));
+    });
+
     test('host/readStoreChain projects pre-compaction stubs, strips toolUseResult, filters extras, and restores on rewind', () async {
       final store = SessionStore(sessionId: 's-proj-read', cwd: cwd);
       store.append({

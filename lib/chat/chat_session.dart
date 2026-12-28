@@ -1618,6 +1618,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   bool _disposed = false;
 
+  /// Whether [dispose] has been called on this session.
+  bool get isDisposed => _disposed;
+
   @override
   void dispose() {
     _disposed = true;

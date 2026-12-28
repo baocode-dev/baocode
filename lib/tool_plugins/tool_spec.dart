@@ -3,7 +3,8 @@ import 'package:flutter/foundation.dart';
 
 /// What a `tool` entry of the plugins catalog says of its tool
 /// ([CatalogEntry.tool]): a command line the app keeps from its upstream's
-/// releases, and what it adds to each Claude Code session started here. The
+/// releases, and what it adds to each Claude Code session started here, and
+/// to those of the other agents it has hooks for. The
 /// catalog is downloaded, so what it may name is narrow: a release on GitHub,
 /// and hooks that run the tool itself.
 ///
@@ -17,6 +18,8 @@ import 'package:flutter/foundation.dart';
 ///   },
 ///   "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
 ///     {"type": "command", "command": "tool hook"}]}]},
+///   "agents": {"codex": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+///     {"type": "command", "command": "tool hook codex"}]}]}},
 ///   "instructions": "What the agent is told."
 /// }
 /// ```
@@ -28,6 +31,7 @@ class ToolSpec {
     required this.assets,
     this.checksums = 'checksums.txt',
     this.hooks = const {},
+    this.agents = const {},
     this.instructions,
   });
 
@@ -52,6 +56,10 @@ class ToolSpec {
 
   /// Hooks as Claude Code's settings have them, each command the tool's own.
   final Map<String, List<Map<String, Object?>>> hooks;
+
+  /// The same for other agents, by their plugin's id, in each one's words
+  /// for its tools.
+  final Map<String, Map<String, List<Map<String, Object?>>>> agents;
 
   /// What the agent is told while the tool is kept.
   final String? instructions;
@@ -99,12 +107,21 @@ class ToolSpec {
     if (hooks == null || (instructions != null && instructions is! String)) {
       return null;
     }
+    final rawAgents = raw['agents'] ?? const <String, Object?>{};
+    if (rawAgents is! Map) return null;
+    final agents = <String, Map<String, List<Map<String, Object?>>>>{};
+    for (final MapEntry(:key, :value) in rawAgents.entries) {
+      final hooks = _hooks(value, binary);
+      if (key is! String || hooks == null || hooks.isEmpty) return null;
+      agents[key] = hooks;
+    }
     return ToolSpec(
       binary: binary,
       base: base,
       checksums: checksums,
       assets: assets,
       hooks: hooks,
+      agents: agents,
       instructions: switch (instructions) {
         final String text when text.trim().isNotEmpty => text.trim(),
         _ => null,

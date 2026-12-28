@@ -1497,6 +1497,8 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
     let client: AcpClient | null = null;
     let startPromise: Promise<void> | null = null;
+    let clientProxyKey: string | null = null;
+    let pendingProxyRestart = false;
     let resolvedMcp: ResolvedMcpEndpoints | null = null;
     let lastMcpServers: McpServer[] | null = null;
     let acpSessionId: string | null = ctx.resume?.id ?? null;
@@ -2382,6 +2384,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           "session",
         );
         assertActive();
+        clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
         currentEnv = buildMergedEnv(host, opts, spec.env);
         intentionalClose = false;
         serverModel = null;
@@ -2688,6 +2691,8 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       startGen++;
       intentionalClose = true;
       startPromise = null;
+      clientProxyKey = null;
+      pendingProxyRestart = false;
       lastMcpServers = null;
       lastSessionCostUsd = null;
       resetTurnUsage();
@@ -2702,6 +2707,31 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       }
       await closeResolvedMcp();
     }
+
+    const unsubConfig =
+      typeof host.onConfigUpdated === "function"
+        ? host.onConfigUpdated((update) => {
+            if (disposed) return;
+            const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
+            if (clientProxyKey === null || nextProxyKey === clientProxyKey) {
+              return;
+            }
+            if (!client && !startPromise) {
+              clientProxyKey = null;
+              return;
+            }
+            if (activeTurnId !== null) {
+              pendingProxyRestart = true;
+              return;
+            }
+            pendingProxyRestart = false;
+            void stopClient()
+              .then(() => {
+                if (!disposed) emit.health({ status: "idle" });
+              })
+              .catch(() => {});
+          })
+        : null;
 
     return {
       async prepare(): Promise<void> {
@@ -2857,6 +2887,14 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
             activeTurnId = null;
             resetTurnUsage();
           }
+          if (pendingProxyRestart && !disposed && activeTurnId === null) {
+            pendingProxyRestart = false;
+            void stopClient()
+              .then(() => {
+                if (!disposed) emit.health({ status: "idle" });
+              })
+              .catch(() => {});
+          }
         }
       },
 
@@ -2922,6 +2960,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
       async dispose(): Promise<void> {
         disposed = true;
+        unsubConfig?.();
         await stopClient();
       },
     };
