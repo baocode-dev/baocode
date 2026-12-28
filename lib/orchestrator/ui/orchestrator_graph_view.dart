@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals, mapEquals;
-import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerScrollEvent;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -328,9 +329,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       return;
     }
     if (details.delta == Offset.zero) return;
-    final scale = (_camera.value * _lastFitMatrix)
-        .getMaxScaleOnAxis()
-        .clamp(0.25, 4.0);
+    final scale = (_camera.value * _lastFitMatrix).getMaxScaleOnAxis().clamp(
+      0.25,
+      4.0,
+    );
     setState(() {
       final prev = _dragOffsets[canonicalId] ?? Offset.zero;
       _dragOffsets[canonicalId] = prev + details.delta / scale;
@@ -392,8 +394,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         snapshot.members.isNotEmpty ||
         messages.any(
           (m) =>
-              _isCoordinatorName(m.from) ||
-              m.mentions.any(_isCoordinatorName),
+              _isCoordinatorName(m.from) || m.mentions.any(_isCoordinatorName),
         ) ||
         snapshot.edges.any(
           (e) => _isCoordinatorName(e.from) || _isCoordinatorName(e.to),
@@ -416,13 +417,17 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       }
     }
     for (final m in messages) {
-      addNode(m.from);
+      if (m.from != orchestratorSystemName) {
+        addNode(m.from);
+      }
       for (final target in m.mentions) {
         addNode(target);
       }
     }
     for (final e in snapshot.edges) {
-      addNode(e.from);
+      if (e.from != orchestratorSystemName) {
+        addNode(e.from);
+      }
       addNode(e.to);
     }
 
@@ -458,10 +463,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
               !idByCanonical.containsKey(toC)) {
             continue;
           }
-          final entry = map.putIfAbsent(
-            (fromC, toC),
-            () => _MutableEdge(fromC, toC),
-          );
+          final entry = map.putIfAbsent((
+            fromC,
+            toC,
+          ), () => _MutableEdge(fromC, toC));
           entry.directCount += e.directCount;
           entry.viaAllCount += e.viaAllCount;
         }
@@ -474,19 +479,19 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
             final toC = canonicalOf(t);
             if (toC == fromC || !idByCanonical.containsKey(toC)) continue;
             directTargets.add(toC);
-            final entry = map.putIfAbsent(
-              (fromC, toC),
-              () => _MutableEdge(fromC, toC),
-            );
+            final entry = map.putIfAbsent((
+              fromC,
+              toC,
+            ), () => _MutableEdge(fromC, toC));
             entry.directCount += 1;
           }
           if (m.isAll) {
             for (final otherC in idByCanonical.keys) {
               if (otherC == fromC || directTargets.contains(otherC)) continue;
-              final entry = map.putIfAbsent(
-                (fromC, otherC),
-                () => _MutableEdge(fromC, otherC),
-              );
+              final entry = map.putIfAbsent((
+                fromC,
+                otherC,
+              ), () => _MutableEdge(fromC, otherC));
               entry.viaAllCount += 1;
             }
           }
@@ -508,10 +513,14 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
     final edgeMap = _isLive
         ? fullEdgeMap
-        : collectEdges(useSnapshotEdges: false, sourceMessages: visibleMessages);
+        : collectEdges(
+            useSnapshotEdges: false,
+            sourceMessages: visibleMessages,
+          );
 
-    final OrchestratorBoardMessage? activeMessage =
-        (!_isLive && step > 0) ? messages[step - 1] : null;
+    final OrchestratorBoardMessage? activeMessage = (!_isLive && step > 0)
+        ? messages[step - 1]
+        : null;
     final activeEdges = <(String, String)>{};
     final activeTargets = <String>{};
     String? activeSenderCanonical;
@@ -790,7 +799,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         final double canvasHeight = outerConstraints.maxHeight.isFinite
             ? math.min(
                 _preferredCanvasHeight,
-                math.max(96.0, outerConstraints.maxHeight - _bottomChromeReserve),
+                math.max(
+                  96.0,
+                  outerConstraints.maxHeight - _bottomChromeReserve,
+                ),
               )
             : _preferredCanvasHeight;
 
@@ -936,8 +948,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                       accentColor: accent,
                                                       passColor: pass,
                                                       edgeColor: edgeBase,
-                                                      labelBgColor:
-                                                          AppColors.surfaceRaised,
+                                                      labelBgColor: AppColors
+                                                          .surfaceRaised,
                                                       labelBorderColor:
                                                           AppColors.partBorder,
                                                       labelTextColor:
@@ -984,7 +996,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                                   null
                                                           ? null
                                                           : () =>
-                                                                widget.onTapNode!(
+                                                                widget
+                                                                    .onTapNode!(
                                                                   node.id,
                                                                 ),
                                                       child: _GraphNodeCard(
@@ -1016,7 +1029,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                             _draggingNodeCanonical ==
                                                             node.canonicalId,
                                                         isActiveSender:
-                                                            model.activeSenderCanonical ==
+                                                            model
+                                                                .activeSenderCanonical ==
                                                             node.canonicalId,
                                                         isActiveTarget: model
                                                             .activeTargetCanonicals
@@ -1024,11 +1038,13 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                               node.canonicalId,
                                                             ),
                                                         clickable:
-                                                            !node.isCoordinator &&
+                                                            !node
+                                                                .isCoordinator &&
                                                             widget.onTapNode !=
                                                                 null,
                                                         ports:
-                                                            layout.portsByNode[node
+                                                            layout
+                                                                .portsByNode[node
                                                                 .canonicalId] ??
                                                             const {},
                                                         onHoverChanged: (hovered) {
@@ -1036,9 +1052,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                             if (_hoveredNodeCanonical !=
                                                                 node.canonicalId) {
                                                               setState(
-                                                                () =>
-                                                                    _hoveredNodeCanonical =
-                                                                        node.canonicalId,
+                                                                () => _hoveredNodeCanonical =
+                                                                    node.canonicalId,
                                                               );
                                                             }
                                                           } else if (_hoveredNodeCanonical ==
@@ -1097,7 +1112,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
             // 1-line active message caption
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3.5),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 3.5,
+              ),
               decoration: BoxDecoration(
                 border: Border(
                   top: BorderSide(
@@ -1418,23 +1436,26 @@ class _GraphNodeCard extends StatelessWidget {
     final hc = colors.highContrast;
 
     final member = node.member;
-    final killed = !node.isCoordinator &&
-        member?.status == OrchestratorLiveStatus.killed;
+    final killed =
+        !node.isCoordinator && member?.status == OrchestratorLiveStatus.killed;
     final paused = node.isCoordinator
         ? coordinatorPaused
         : (member?.paused == true && !killed);
-    final hasFailure = !node.isCoordinator &&
+    final hasFailure =
+        !node.isCoordinator &&
         !killed &&
         member?.failure != null &&
         member!.failure!.trim().isNotEmpty;
     final failureIsQuota = member?.failureIsQuota ?? false;
-    final isWorking = !isReplay &&
+    final isWorking =
+        !isReplay &&
         !killed &&
         !paused &&
         (node.isCoordinator
             ? coordinatorStreaming
             : member?.status == OrchestratorLiveStatus.working);
-    final isDone = !node.isCoordinator &&
+    final isDone =
+        !node.isCoordinator &&
         !killed &&
         !paused &&
         !isWorking &&
@@ -1452,8 +1473,9 @@ class _GraphNodeCard extends StatelessWidget {
     } else if (isActiveTarget) {
       statusBorderOverride = accent.withValues(alpha: isDark ? 0.42 : 0.38);
     } else if (hasFailure) {
-      statusBorderOverride = (failureIsQuota ? warn : reject)
-          .withValues(alpha: 0.45);
+      statusBorderOverride = (failureIsQuota ? warn : reject).withValues(
+        alpha: 0.45,
+      );
     } else if (paused) {
       statusBorderOverride = warn.withValues(alpha: 0.38);
     } else if (isWorking) {
@@ -1497,7 +1519,8 @@ class _GraphNodeCard extends StatelessWidget {
           : (member.agentLabel.trim().isNotEmpty
                 ? member.agentLabel.trim()
                 : defaultOrchestratorAgentLabel(member.agent));
-      subtitle = (member.failedOverFrom != null &&
+      subtitle =
+          (member.failedOverFrom != null &&
               member.failedOverFrom!.trim().isNotEmpty)
           ? '$base (替补)'
           : base;
@@ -1544,8 +1567,7 @@ class _GraphNodeCard extends StatelessWidget {
               : AppColors.text.withValues(alpha: isDark ? 0.18 : 0.20);
           final portColor =
               tint ??
-              ((isWorking ||
-                      (node.isCoordinator && teamRunning && !isReplay))
+              ((isWorking || (node.isCoordinator && teamRunning && !isReplay))
                   ? accent
                   : hovered
                   ? borderStrong
@@ -1886,7 +1908,8 @@ class _GraphEdgesPainter extends CustomPainter {
       // the destination port dot's outer rim along its exact normal vector.
       const sourceRimOffset = 3.5;
       const targetRimOffset = 4.0;
-      final start = fromSide.pointOn(srcRect) + fromSide.normal * sourceRimOffset;
+      final start =
+          fromSide.pointOn(srcRect) + fromSide.normal * sourceRimOffset;
       final tip = toSide.pointOn(dstRect) + toSide.normal * targetRimOffset;
       final chord = tip - start;
       final dist = chord.distance;
@@ -2228,7 +2251,9 @@ class _ScrubberIconButton extends StatelessWidget {
                 ? Icon(
                     icon,
                     size: 13,
-                    color: enabled ? AppColors.textPrimary : AppColors.textFaint,
+                    color: enabled
+                        ? AppColors.textPrimary
+                        : AppColors.textFaint,
                   )
                 : Text(
                     label ?? '',

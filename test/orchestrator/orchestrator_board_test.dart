@@ -34,36 +34,45 @@ class _DelayedWorkerIdsStorage extends MemoryOrchestratorBoardStorage {
 
 void main() {
   group('formatting & path helpers', () {
-    test('formatOrchestratorShortModel strips provider and plugin prefixes', () {
-      expect(formatOrchestratorShortModel(''), '');
-      expect(formatOrchestratorShortModel('  inherit '), '');
-      expect(formatOrchestratorShortModel('claude-opus-4-6'), 'claude-opus-4-6');
-      expect(
-        formatOrchestratorShortModel('@relay/deepseek-v4.1-flash'),
-        'deepseek-v4.1-flash',
-      );
-      expect(
-        formatOrchestratorShortModel('@plugin:codex/gpt-5.4-codex'),
-        'gpt-5.4-codex',
-      );
-      expect(
-        formatOrchestratorShortModel('@plugin:antigravity/gemini-4-neon'),
-        'gemini-4-neon',
-      );
-    });
+    test(
+      'formatOrchestratorShortModel strips provider and plugin prefixes',
+      () {
+        expect(formatOrchestratorShortModel(''), '');
+        expect(formatOrchestratorShortModel('  inherit '), '');
+        expect(
+          formatOrchestratorShortModel('claude-opus-4-6'),
+          'claude-opus-4-6',
+        );
+        expect(
+          formatOrchestratorShortModel('@relay/deepseek-v4.1-flash'),
+          'deepseek-v4.1-flash',
+        );
+        expect(
+          formatOrchestratorShortModel('@plugin:codex/gpt-5.4-codex'),
+          'gpt-5.4-codex',
+        );
+        expect(
+          formatOrchestratorShortModel('@plugin:antigravity/gemini-4-neon'),
+          'gemini-4-neon',
+        );
+      },
+    );
 
-    test('formatOrchestratorModelAndEffort combines model and effort cleanly', () {
-      expect(formatOrchestratorModelAndEffort('', ''), '');
-      expect(formatOrchestratorModelAndEffort('inherit', 'high'), 'High');
-      expect(
-        formatOrchestratorModelAndEffort('@plugin:codex/gpt-5.4', 'xhigh'),
-        'gpt-5.4 · XHigh',
-      );
-      expect(
-        formatOrchestratorModelAndEffort('claude-sonnet-4-6', ''),
-        'claude-sonnet-4-6',
-      );
-    });
+    test(
+      'formatOrchestratorModelAndEffort combines model and effort cleanly',
+      () {
+        expect(formatOrchestratorModelAndEffort('', ''), '');
+        expect(formatOrchestratorModelAndEffort('inherit', 'high'), 'High');
+        expect(
+          formatOrchestratorModelAndEffort('@plugin:codex/gpt-5.4', 'xhigh'),
+          'gpt-5.4 · XHigh',
+        );
+        expect(
+          formatOrchestratorModelAndEffort('claude-sonnet-4-6', ''),
+          'claude-sonnet-4-6',
+        );
+      },
+    );
 
     test('canonicalOrchestratorAgentId & defaultOrchestratorAgentLabel', () {
       expect(canonicalOrchestratorAgentId(''), 'claude-code');
@@ -77,7 +86,10 @@ void main() {
 
     test('normalizeOrchestratorScopePath & orchestratorPathsOverlap', () {
       expect(normalizeOrchestratorScopePath('./lib/foo/'), 'lib/foo');
-      expect(normalizeOrchestratorScopePath(r'lib\foo\bar.dart'), 'lib/foo/bar.dart');
+      expect(
+        normalizeOrchestratorScopePath(r'lib\foo\bar.dart'),
+        'lib/foo/bar.dart',
+      );
       expect(orchestratorPathsOverlap('lib/a.dart', 'lib/a.dart'), isTrue);
       expect(orchestratorPathsOverlap('lib/a/', 'lib/a/b.dart'), isTrue);
       expect(orchestratorPathsOverlap('lib/a/**', 'lib/a/sub/x.dart'), isTrue);
@@ -199,7 +211,10 @@ void main() {
       final cjkNoSpace = OrchestratorMentions.parse('@前端请看一下样式', roster);
       expect(cjkNoSpace.mentions, ['前端']);
 
-      final broadcast = OrchestratorMentions.parse('@all freeze schema', roster);
+      final broadcast = OrchestratorMentions.parse(
+        '@all freeze schema',
+        roster,
+      );
       expect(broadcast.isAll, isTrue);
 
       final emailIgnored = OrchestratorMentions.parse(
@@ -244,25 +259,25 @@ Also cc @typo.
       expect(unmatched.mentions, ['后端']);
     });
 
-    test('isDoneMessage detects leading [done] with optional mentions only', () {
-      expect(OrchestratorMentions.isDoneMessage('[done] finished'), isTrue);
-      expect(
-        OrchestratorMentions.isDoneMessage('@指挥官 [done] 完成接口'),
-        isTrue,
-      );
-      expect(
-        OrchestratorMentions.isDoneMessage('@worker-1, @指挥官 [DONE]: ok'),
-        isTrue,
-      );
-      expect(
-        OrchestratorMentions.isDoneMessage('not [done] yet, keep going'),
-        isFalse,
-      );
-      expect(
-        OrchestratorMentions.isDoneMessage('Please post [done] when ready'),
-        isFalse,
-      );
-    });
+    test(
+      'isDoneMessage detects leading [done] with optional mentions only',
+      () {
+        expect(OrchestratorMentions.isDoneMessage('[done] finished'), isTrue);
+        expect(OrchestratorMentions.isDoneMessage('@指挥官 [done] 完成接口'), isTrue);
+        expect(
+          OrchestratorMentions.isDoneMessage('@worker-1, @指挥官 [DONE]: ok'),
+          isTrue,
+        );
+        expect(
+          OrchestratorMentions.isDoneMessage('not [done] yet, keep going'),
+          isFalse,
+        );
+        expect(
+          OrchestratorMentions.isDoneMessage('Please post [done] when ready'),
+          isFalse,
+        );
+      },
+    );
   });
 
   group('foldOrchestratorBoard', () {
@@ -622,10 +637,7 @@ Also cc @typo.
         ),
       ];
       final afterSteeredResume = foldOrchestratorBoard(withSteeredResume);
-      expect(
-        afterSteeredResume.memberByNameOrSession('w1')!.taskDone,
-        isFalse,
-      );
+      expect(afterSteeredResume.memberByNameOrSession('w1')!.taskDone, isFalse);
 
       // Post directed exclusively at killed w2 + coordinator closing [done] +
       // close event must NOT inflate w1's unread count.
@@ -690,48 +702,92 @@ Also cc @typo.
       expect(snap.members[1].name, '前端-2');
       expect(snap.members[1].sessionId, 'sid-2');
     });
+
+    test(
+      'orchestratorSystemName posts never match members or create graph edges',
+      () {
+        final t0 = DateTime.utc(2026, 12, 25, 12, 0, 0);
+        final events = [
+          OrchestratorEvent(
+            seq: 1,
+            ts: t0,
+            type: OrchestratorEventType.spawn,
+            name: orchestratorSystemName,
+            sessionId: 'sid-sys',
+            brief: 'Hypothetical colliding name',
+          ),
+          OrchestratorEvent(
+            seq: 2,
+            ts: t0.add(const Duration(seconds: 1)),
+            type: OrchestratorEventType.post,
+            from: orchestratorSystemName,
+            text: '@指挥官 [error] Worker failed',
+            mentions: const [orchestratorCoordinatorName],
+          ),
+        ];
+
+        final snap = foldOrchestratorBoard(events);
+        expect(
+          snap.memberByNameOrSession(orchestratorSystemName)!.postsCount,
+          0,
+        );
+        expect(
+          snap.edges.any((e) => e.from == orchestratorSystemName),
+          isFalse,
+        );
+        expect(snap.messages, hasLength(2));
+      },
+    );
   });
 
   group('OrchestratorBoardStore disk mutex & worker IDs', () {
-    test('serializes concurrent appends with strictly monotonic seqs', () async {
-      final dir = await Directory.systemTemp.createTemp('baocode-board-test-');
-      addTearDown(() => dir.delete(recursive: true));
+    test(
+      'serializes concurrent appends with strictly monotonic seqs',
+      () async {
+        final dir = await Directory.systemTemp.createTemp(
+          'baocode-board-test-',
+        );
+        addTearDown(() => dir.delete(recursive: true));
 
-      final store = OrchestratorBoardStore(
-        storage: FileOrchestratorBoardStorage(dir.path),
-      );
+        final store = OrchestratorBoardStore(
+          storage: FileOrchestratorBoardStorage(dir.path),
+        );
 
-      final futures = [
-        for (var i = 0; i < 20; i++)
-          store.appendEvent(
-            'session-abc',
-            (seq) => OrchestratorEvent(
-              seq: seq,
-              ts: DateTime.utc(2026, 12, 25, 12, 0, i),
-              type: OrchestratorEventType.post,
-              from: 'w-$i',
-              text: 'msg $i',
+        final futures = [
+          for (var i = 0; i < 20; i++)
+            store.appendEvent(
+              'session-abc',
+              (seq) => OrchestratorEvent(
+                seq: seq,
+                ts: DateTime.utc(2026, 12, 25, 12, 0, i),
+                type: OrchestratorEventType.post,
+                from: 'w-$i',
+                text: 'msg $i',
+              ),
             ),
-          ),
-      ];
-      final appended = await Future.wait(futures);
-      expect(appended.map((e) => e.seq).toList()..sort(), List.generate(20, (i) => i + 1));
+        ];
+        final appended = await Future.wait(futures);
+        expect(
+          appended.map((e) => e.seq).toList()..sort(),
+          List.generate(20, (i) => i + 1),
+        );
 
-      // Fresh store instance reads back all 20 events cleanly from disk.
-      final freshStore = OrchestratorBoardStore(
-        storage: FileOrchestratorBoardStorage(dir.path),
-      );
-      expect(await freshStore.exists('session-abc'), isTrue);
-      final loaded = await freshStore.readEvents('session-abc');
-      expect(loaded, hasLength(20));
-      expect(loaded.map((e) => e.seq), List.generate(20, (i) => i + 1));
+        // Fresh store instance reads back all 20 events cleanly from disk.
+        final freshStore = OrchestratorBoardStore(
+          storage: FileOrchestratorBoardStorage(dir.path),
+        );
+        expect(await freshStore.exists('session-abc'), isTrue);
+        final loaded = await freshStore.readEvents('session-abc');
+        expect(loaded, hasLength(20));
+        expect(loaded.map((e) => e.seq), List.generate(20, (i) => i + 1));
 
-      // Persists and reloads sidebar worker exclusion IDs.
-      await store.recordWorkerId('worker-sid-1');
-      await store.recordWorkerId('worker-sid-2');
-      final reloadedIds = await freshStore.loadWorkerIds();
-      expect(reloadedIds, containsAll(['worker-sid-1', 'worker-sid-2']));
-    });
+        // Persists and reloads sidebar worker exclusion IDs.
+        await store.recordWorkerId('worker-sid-1');
+        await store.recordWorkerId('worker-sid-2');
+        final reloadedIds = await freshStore.loadWorkerIds();
+        expect(reloadedIds, containsAll(['worker-sid-1', 'worker-sid-2']));
+      },
+    );
 
     test('coalesces cold-start load and serializes concurrent recordWorkerId / removeWorkerId without dropping entries', () async {
       final storage = _DelayedWorkerIdsStorage(

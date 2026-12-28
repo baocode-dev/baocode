@@ -17,6 +17,10 @@ const String orchestratorInternalSessionMarker =
 /// Canonical display name of the main coordinator on the shared board.
 const String orchestratorCoordinatorName = '指挥官';
 
+/// Reserved sender name used for framework-generated board notices (such as
+/// automatic worker turn-error wakeups).
+const String orchestratorSystemName = 'system';
+
 /// Normalizes an agent/kernel display label to its canonical kernel/plugin id.
 String canonicalOrchestratorAgentId(String raw) {
   final value = raw.trim().toLowerCase();
@@ -1218,7 +1222,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
         if (!event.isDone) {
           closed = false;
         }
-        final sender = findMember(from);
+        final sender = from == orchestratorSystemName ? null : findMember(from);
         if (sender != null) {
           sender.postsCount += 1;
           sender.lastPostSeq = event.seq;
@@ -1386,6 +1390,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
   final edgeMap = <(String, String), ({int direct, int viaAll})>{};
 
   for (final msg in messages) {
+    if (msg.from == orchestratorSystemName) continue;
     final directTargets = <String>{};
     for (final to in msg.mentions) {
       if (to == msg.from) continue;

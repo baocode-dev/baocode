@@ -361,6 +361,38 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   final DateTime Function() _clock;
 
   static const int maxStallAlertsPerHead = 3;
+  static const int maxWorkerErrorSummaryLength = 300;
+
+  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1F\x7F]');
+  static final RegExp _whitespaceRunPattern = RegExp(r'\s+');
+
+  /// Sanitizes untrusted external worker error text before posting it to the
+  /// shared board or delivering it to the coordinator: collapses newlines and
+  /// control characters, neutralizes `@` mentions and angle brackets to prevent
+  /// mention/prompt injection, and caps length to [maxLength] characters.
+  static String sanitizeWorkerErrorText(
+    String raw, {
+    int maxLength = maxWorkerErrorSummaryLength,
+  }) {
+    final cleaned = raw
+        .replaceAll(_controlCharsPattern, ' ')
+        .replaceAll(_whitespaceRunPattern, ' ')
+        .trim()
+        .replaceAll('@', '＠')
+        .replaceAll('<', '‹')
+        .replaceAll('>', '›');
+    if (cleaned.isEmpty) return 'unknown error';
+    if (maxLength <= 0) return '';
+    if (cleaned.length <= maxLength) return cleaned;
+    var cut = maxLength - 1;
+    if (cut > 0 && cut < cleaned.length) {
+      final lastUnit = cleaned.codeUnitAt(cut - 1);
+      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+        cut--;
+      }
+    }
+    return '${cleaned.substring(0, cut).trimRight()}…';
+  }
 
   static const List<String> _unattendedDisallowedTools = [
     'AskUserQuestion',
@@ -573,6 +605,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   final Map<String, AgentThread> _workerThreads = {};
   final Map<String, VoidCallback> _workerListeners = {};
   final Map<String, Set<String>> _seenErrorIds = {};
+  final Map<String, Set<String>> _notifiedWorkerErrorIds = {};
+  final Map<String, Set<int>> _notifiedWorkerErrorTurnEndSeqs = {};
+  final Map<String, int> _workerTurnStartBoardSeq = {};
+  final Set<String> _errorNoticeInFlight = {};
   final Map<String, bool> _workerWasStreaming = {};
   final Map<String, _WorkerLiveSummary> _lastWorkerSummaries = {};
   final Set<String> _rateLimitInFlight = {};
@@ -851,13 +887,26 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _workerThreads[memberName] = thread;
     final session = thread.session;
     final seenErrors = <String>{};
+    final notifiedErrors = <String>{};
     for (var i = 0; i < session.itemCount; i++) {
       final id = session.itemIdAt(i);
       if (id != null && id.isNotEmpty && session.itemAt(i) is NoticeItem) {
         seenErrors.add(id);
+        notifiedErrors.add(id);
       }
     }
+    final notifiedTurnEndSeqs = <int>{};
+    if (!session.isStreaming &&
+        session.lastTurnInterrupted &&
+        session.lastTurnEndSeq > 0) {
+      notifiedErrors.add('interrupted:${session.lastTurnEndSeq}');
+      notifiedTurnEndSeqs.add(session.lastTurnEndSeq);
+    }
     _seenErrorIds[memberName] = seenErrors;
+    _notifiedWorkerErrorIds[memberName] = notifiedErrors;
+    _notifiedWorkerErrorTurnEndSeqs[memberName] = notifiedTurnEndSeqs;
+    _workerTurnStartBoardSeq[memberName] = _runtime?.snapshot.head ?? 0;
+    _errorNoticeInFlight.remove(memberName);
     _workerWasStreaming[memberName] = session.isStreaming;
 
     _syncWorkerSessionId(memberName, thread, worktreePath: worktreePath);
@@ -912,6 +961,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _workerThreads.clear();
     _workerListeners.clear();
     _seenErrorIds.clear();
+    _notifiedWorkerErrorIds.clear();
+    _notifiedWorkerErrorTurnEndSeqs.clear();
+    _workerTurnStartBoardSeq.clear();
+    _errorNoticeInFlight.clear();
     _workerWasStreaming.clear();
     _lastWorkerSummaries.clear();
     _rateLimitInFlight.clear();
@@ -1428,6 +1481,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final thread = _workerThreads.remove(member.name);
     final listener = _workerListeners.remove(member.name);
     _seenErrorIds.remove(member.name);
+    _notifiedWorkerErrorIds.remove(member.name);
+    _notifiedWorkerErrorTurnEndSeqs.remove(member.name);
+    _workerTurnStartBoardSeq.remove(member.name);
+    _errorNoticeInFlight.remove(member.name);
     _workerWasStreaming.remove(member.name);
     _lastWorkerSummaries.remove(member.name);
     _rateLimitInFlight.remove(member.name);
@@ -1518,15 +1575,23 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             _rateLimitInFlight.add(memberName)) {
           final firstLine = text.split('\n').first.trim();
           unawaited(
-            handoverOnRateLimit(memberName, reason: firstLine).catchError((
-              Object error,
-              StackTrace _,
-            ) {
-              debugPrint(
-                'Orchestrator rate-limit handover failed for $memberName: $error',
-              );
-              return null;
-            }),
+            handoverOnRateLimit(memberName, reason: firstLine).then(
+              (replacement) {
+                if (replacement == null) {
+                  scheduleMicrotask(
+                    () => _maybeNotifyWorkerTurnError(memberName, thread),
+                  );
+                }
+              },
+              onError: (Object error, StackTrace _) {
+                debugPrint(
+                  'Orchestrator rate-limit handover failed for $memberName: $error',
+                );
+                scheduleMicrotask(
+                  () => _maybeNotifyWorkerTurnError(memberName, thread),
+                );
+              },
+            ),
           );
         }
       }
@@ -1537,6 +1602,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final wasStreaming = _workerWasStreaming[memberName] ?? false;
     final isStreaming = session.isStreaming;
     _workerWasStreaming[memberName] = isStreaming;
+    if (!wasStreaming && isStreaming) {
+      _workerTurnStartBoardSeq[memberName] = runtime.snapshot.head;
+    }
 
     // Diff the worker's live probe summary against the last notified state so
     // pure streamed text deltas cause zero notifications, activity/step bursts
@@ -1566,6 +1634,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     if (!isStreaming) {
+      if (_latestWorkerTurnError(session) != null) {
+        scheduleMicrotask(
+          () => _maybeNotifyWorkerTurnError(memberName, thread),
+        );
+      }
       if (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false) {
         // Defer outside the synchronous ChatSession/KernelEvent broadcast
         // callback so `session.send` never re-enters an emitting controller.
@@ -1578,6 +1651,150 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       _stallTimer?.cancel();
       _stallTimer = null;
     }
+  }
+
+  static ({String errorId, String text})? _latestWorkerTurnError(
+    ChatSession session,
+  ) {
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      final item = session.itemAt(i);
+      if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
+        final errorId = session.itemIdAt(i) ?? 'idx:$i:${text.hashCode}';
+        return (errorId: errorId, text: text);
+      }
+      if (item is UserMessageItem || item is AssistantTextItem) {
+        break;
+      }
+    }
+    if (session.lastTurnInterrupted &&
+        !session.lastTurnUserStopped &&
+        session.lastTurnEndSeq > 0) {
+      final health = session.health;
+      final msg = health.message?.trim() ?? '';
+      final detail = health.detail?.trim() ?? '';
+      final summary = msg.isNotEmpty
+          ? (detail.isNotEmpty ? '$msg ($detail)' : msg)
+          : (detail.isNotEmpty ? detail : 'Turn interrupted unexpectedly');
+      return (errorId: 'interrupted:${session.lastTurnEndSeq}', text: summary);
+    }
+    return null;
+  }
+
+  int _latestMemberSpawnOrModelSeq(
+    OrchestratorRuntime runtime,
+    String memberName,
+  ) {
+    final lower = memberName.toLowerCase();
+    var latest = 0;
+    for (final event in runtime.events) {
+      if ((event.type == OrchestratorEventType.spawn ||
+              event.type == OrchestratorEventType.model) &&
+          event.name?.toLowerCase() == lower &&
+          event.seq > latest) {
+        latest = event.seq;
+      }
+    }
+    return latest;
+  }
+
+  void _maybeNotifyWorkerTurnError(String memberName, AgentThread thread) {
+    final runtime = _runtime;
+    if (_disposed || runtime == null || !thread.isOpen) return;
+    if (!identical(_workerThreads[memberName], thread)) return;
+    final session = thread.session;
+    if (session.isDisposed || session.isStreaming) return;
+    if (session.lastTurnUserStopped) return;
+    if (_rateLimitInFlight.contains(memberName)) return;
+    if (_errorNoticeInFlight.contains(memberName)) return;
+
+    final snap = runtime.snapshot;
+    if (snap.closed || snap.coordinatorPaused) return;
+    final member = snap.memberByNameOrSession(memberName);
+    if (member == null ||
+        member.status == OrchestratorLiveStatus.killed ||
+        member.paused ||
+        member.taskDone) {
+      return;
+    }
+
+    final error = _latestWorkerTurnError(session);
+    if (error == null) return;
+
+    final notified = _notifiedWorkerErrorIds.putIfAbsent(
+      memberName,
+      () => <String>{},
+    );
+    final notifiedTurnEndSeqs = _notifiedWorkerErrorTurnEndSeqs.putIfAbsent(
+      memberName,
+      () => <int>{},
+    );
+    final isInterruptedFallback = error.errorId.startsWith('interrupted:');
+    if (notified.contains(error.errorId)) {
+      if (!isInterruptedFallback && session.lastTurnEndSeq > 0) {
+        notifiedTurnEndSeqs.add(session.lastTurnEndSeq);
+      }
+      return;
+    }
+    if (isInterruptedFallback &&
+        session.lastTurnEndSeq > 0 &&
+        notifiedTurnEndSeqs.contains(session.lastTurnEndSeq)) {
+      return;
+    }
+
+    final turnStartSeq =
+        _workerTurnStartBoardSeq[memberName] ??
+        _latestMemberSpawnOrModelSeq(runtime, member.name);
+    final workerNotifiedCoordinator = snap.messages.any(
+      (m) =>
+          m.from == member.name &&
+          m.seq > turnStartSeq &&
+          (m.mentions.contains(orchestratorCoordinatorName) || m.isAll),
+    );
+    if (workerNotifiedCoordinator) {
+      notified.add(error.errorId);
+      if (session.lastTurnEndSeq > 0) {
+        notifiedTurnEndSeqs.add(session.lastTurnEndSeq);
+      }
+      return;
+    }
+
+    // Record before awaiting so concurrent microtasks never double-wake.
+    notified.add(error.errorId);
+    if (session.lastTurnEndSeq > 0) {
+      notifiedTurnEndSeqs.add(session.lastTurnEndSeq);
+    }
+    _errorNoticeInFlight.add(memberName);
+
+    final modelLabel = formatOrchestratorModelAndEffort(
+      member.model,
+      member.effort,
+    );
+    final agentModel =
+        (modelLabel.isEmpty ? member.agent : '${member.agent}/$modelLabel')
+            .replaceAll('@', '＠');
+    final safeError = sanitizeWorkerErrorText(error.text);
+    final safeName = member.name.replaceAll('@', '＠');
+    final postText =
+        '@$orchestratorCoordinatorName [error] Worker "$safeName" '
+        '($agentModel) failed: $safeError. '
+        'Use `orchestrator_control(action: "model", session: "$safeName", ...)` '
+        'to switch model in place (preserving context), or '
+        '`orchestrator_control(action: "kill", session: "$safeName")` to reassign.';
+
+    unawaited(() async {
+      try {
+        await runtime.postMessageWithDelivery(
+          from: orchestratorSystemName,
+          text: postText,
+        );
+      } on Object catch (err) {
+        debugPrint(
+          'Orchestrator worker error wakeup failed for $memberName: $err',
+        );
+      } finally {
+        _errorNoticeInFlight.remove(memberName);
+      }
+    }());
   }
 
   _WorkerLiveSummary _sampleWorkerSummary(

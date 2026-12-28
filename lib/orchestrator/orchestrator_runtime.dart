@@ -2126,6 +2126,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (base.isEmpty ||
         base == orchestratorCoordinatorName ||
         lowerBase == 'coordinator' ||
+        lowerBase == orchestratorSystemName ||
         lowerBase == 'all') {
       base = '成员';
     }
