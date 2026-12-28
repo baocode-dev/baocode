@@ -14,6 +14,8 @@ environment:
 dependencies:
   bao_iroh:
     path: ../bao_iroh
+  bao_proto:
+    path: ../bao_proto
   pinenacl: ^0.6.0
 
 dev_dependencies:
